@@ -38,6 +38,8 @@ const { chatgptPullRequestUrl } = require('../../extension/codex/chatgpt-project
   assert.match(profile, /4–8 distinct attributed fan-art images/, 'Research encourages several distinct fan illustrations');
   assert.match(profile, /this is a target, not a maximum/, 'Additional verified artwork is welcome');
   assert.match(profile, /Do not require fan art to illustrate a canonical event/, 'Standalone fan art is welcome');
+  assert.match(profile, /show screencap and a traced or closely recreated vector of the same pose as one image/);
+  assert.match(profile, /image-count target never overrides visual diversity/);
   assert.match(profile, /Include canonical screenshots only when/, 'Show captures remain available for factual context');
   assert.match(profile, /takes precedence over any conflicting image-count or selection guidance/, 'Legacy image limits cannot override fan-art preferences');
   assert.match(profile, /dedicated `## Important moments` section/, 'Pony research includes a separate character-moment section');
@@ -53,6 +55,8 @@ const { chatgptPullRequestUrl } = require('../../extension/codex/chatgpt-project
   assert.match(enrichment, /already-cached pony/);
   assert.match(enrichment, /Do not rewrite the biography/);
   assert.match(enrichment, /4–8 or more distinct/);
+  assert.match(enrichment, /artwork behind the known links/);
+  assert.match(enrichment, /show screencap and a traced or closely recreated vector of the same pose as one image/);
   assert(enrichment.includes('https://example.com/old-post'));
   assert(enrichment.includes('https://example.com/old.png'));
   assert(enrichment.includes('https://example.com/old-art'));
