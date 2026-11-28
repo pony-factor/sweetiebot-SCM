@@ -249,6 +249,21 @@ async function recoverPonyImages(pony){
     return [{url,source:'https://derpibooru.org/images/'+image.id,label:'Show capture · Hasbro (via Derpibooru)'}];
   });
 }
+// Recognize individual artwork posts, not generic galleries or episode pages.
+function artworkPostKey(source){
+  try{
+    const url=new URL(source),host=url.hostname.toLowerCase().replace(/^www\./,'');
+    if(['derpibooru.org','manebooru.art','twibooru.org'].includes(host)){
+      const id=/^\/(?:images\/)?(\d+)\/?$/.exec(url.pathname)?.[1];
+      if(id)return host+':'+id;
+    }
+    if(host==='deviantart.com'){
+      const id=/^\/[^/]+\/art\/[^/]+-(\d+)\/?$/.exec(url.pathname)?.[1];
+      if(id)return host+':'+id;
+    }
+  }catch{}
+  return '';
+}
 function imageIndex(profile,pony,artwork=[],cacheEnabled=false){
   if(lightbox.open)lightbox.close();
   const generation=++imageGeneration;
@@ -269,7 +284,13 @@ function imageIndex(profile,pony,artwork=[],cacheEnabled=false){
   const displayLoaded=()=>{
     if(generation!==imageGeneration)return;
     const selected=imageSources[currentImage];
-    const loaded=candidates.filter(item=>item.loaded);
+    const displayedPosts=new Set();
+    const loaded=candidates.filter(item=>{
+      if(!item.loaded)return false;
+      if(item.postKey&&displayedPosts.has(item.postKey))return false;
+      if(item.postKey)displayedPosts.add(item.postKey);
+      return true;
+    });
     imageSources=loaded.map(item=>item.source);
     el('images').replaceChildren(...loaded.map(item=>item.figure));
     if(lightbox.open)fitLightboxToGallery();
@@ -291,7 +312,7 @@ function imageIndex(profile,pony,artwork=[],cacheEnabled=false){
     const sourceUrl=safeLink(page||'')||imageSourcePage(safe);
     const source={url:safe,source:sourceUrl,label:captionText};
     const figure=document.createElement('figure'),stage=document.createElement('div'),trigger=document.createElement('button'),img=document.createElement('img'),caption=document.createElement('figcaption');
-    const candidate={source,figure,loaded:false,failed:false};
+    const candidate={source,figure,postKey:artworkPostKey(sourceUrl),loaded:false,failed:false};
     candidates.push(candidate);
     stage.className='image-stage';
     trigger.type='button';
@@ -322,7 +343,7 @@ function imageIndex(profile,pony,artwork=[],cacheEnabled=false){
       source.width=img.naturalWidth;
       source.height=img.naturalHeight;
       displayLoaded();
-      if(cacheEnabled&&pony&&!known&&safe.startsWith('https:')&&sourceUrl.startsWith('https:')){
+      if(cacheEnabled&&pony&&!known&&imageSources.includes(source)&&safe.startsWith('https:')&&sourceUrl.startsWith('https:')){
         // Preserve only artwork actually displayed, including fallback show captures.
         void fetch(root+'/artwork',{method:'POST',headers:{'Content-Type':'application/json'},keepalive:true,
           body:JSON.stringify({url:safe,source:sourceUrl,alt:captionText,credit:source.plainLabel})}).catch(()=>{});
