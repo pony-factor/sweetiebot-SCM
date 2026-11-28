@@ -23,6 +23,9 @@ function scmToolkitStartPullRequestWorkflow(launchAddress = window.location.href
         && (prLaunch && /^\/kefania-draft\/[0-9a-f-]{36}\/(draft|pony)$/.test(candidate.pathname)
           || mergeLaunch && /^\/lindsey-merge\/[0-9a-f-]{36}$/.test(candidate.pathname))) callback = candidate;
   } catch { /* Older manual drafting links do not collect results automatically. */ }
+  const artworkLaunch = prLaunch && callback?.pathname.endsWith('/pony') && prompt?.includes('sweetiebot-pony-artwork-v1');
+  const validArtwork = value => typeof value === 'string' && (value.trim() === 'No additional verified fan art found' ||
+    (value.trim().length > 0 && value.trim().split(/\r?\n/).every(line => /^\[!\[[^\]\n]+\]\(https:\/\/[^\s)]+\)\]\(https:\/\/[^\s)]+\)$/.test(line.trim()))));
   // Give this action's new tab a blank draft without deleting or replacing the
   // user's shared draft. ChatGPT reads storage in its page world, not preload.
   if (collectOnly && !callback) return;
@@ -213,6 +216,7 @@ function scmToolkitStartPullRequestWorkflow(launchAddress = window.location.href
         const expectedKeys = mergeLaunch ? ['result', 'result_gz', 'result_id'] : callback.pathname.endsWith('/pony') ? ['profile'] : ['title', 'body'];
         if ([...result.keys()].some(key => !expectedKeys.includes(key)) ||
             (mergeLaunch ? !expectedKeys.some(key => result.get(key)?.trim()) : !expectedKeys.every(key => result.get(key)?.trim()))) continue;
+        if (artworkLaunch && (result.getAll('profile').length !== 1 || !validArtwork(result.get('profile')))) continue;
         if (mergeLaunch) {
           const values = ['result', 'result_gz', 'result_id'].filter(key => result.get(key)?.trim());
           if (values.length !== 1) continue;
@@ -309,6 +313,27 @@ function scmToolkitStartPullRequestWorkflow(launchAddress = window.location.href
             if (url.length <= 80000) latest = url;
             else if (stageAttemptRound !== formatPhase && !generating) stageCompressed(encoded, claimedStagingId);
           } catch { /* Incomplete code blocks remain in the chat until complete. */ }
+        }
+      }
+      if (artworkLaunch && !generating) {
+        // Prefer the complete structured artwork payload over a model-encoded
+        // link, which can lose Markdown delimiters, URL queries, or Unicode.
+        // The browser binds the result to the exact nonce-scoped pony route.
+        const messages = [...document.querySelectorAll('[data-message-author-role="assistant"]'),
+          ...document.querySelectorAll('[data-markdown-text-style="assistant-message"]'),
+          ...[...document.querySelectorAll('[data-conversation-role="assistant"]')]
+            .map(node => node.closest?.('[data-testid^="conversation-turn-"], article') || node.parentElement).filter(Boolean)];
+        const codes = new Set(messages.flatMap(node => [...node.querySelectorAll('pre code, pre, [data-testid="code-block"]')]));
+        for (const code of codes) {
+          try {
+            const text = code.textContent || '';
+            const start = text.indexOf('{'), end = text.lastIndexOf('}');
+            if (start < 0 || end < start) continue;
+            const input = JSON.parse(text.slice(start, end + 1));
+            if (input?.type !== 'sweetiebot-pony-artwork-v1' || input.callback !== callback.href || !validArtwork(input.profile)) continue;
+            const url = callback.href + '#profile=' + encodeURIComponent(input.profile).replace(/[!'()*]/g, c => '%' + c.charCodeAt(0).toString(16).toUpperCase());
+            if (url.length <= 80000) latest = url;
+          } catch { /* Incomplete or malformed assistant results are not collected. */ }
         }
       }
       // A response can repeat its return link with a revised draft. Stabilize
