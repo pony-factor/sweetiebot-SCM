@@ -306,6 +306,30 @@ const revisedUrl = callback+'#profile=Revised%20verified%20profile';
 f = fixture({url:collectLaunch,text:'',resultLinks:[returnUrl,revisedUrl]});
 f.tick(2500);
 assert.deepEqual(f.navigations,[revisedUrl], 'Repeated return links stabilize on the final result');
+const artworkLaunch = 'https://chatgpt.com/#'+new URLSearchParams({sweetiebot_pr:'1',q:'Return sweetiebot-pony-artwork-v1',return_to:callback});
+const artwork = "[![Artist's 🦄 + art](https://example.com/new.png?x=1&y=2)](https://example.com/art?name=a+b&v=2)";
+const artworkPayload = JSON.stringify({type:'sweetiebot-pony-artwork-v1',callback,profile:artwork});
+const artworkReturn = callback+'#profile='+encodeURIComponent(artwork).replace(/[!'()*]/g,c=>'%'+c.charCodeAt(0).toString(16).toUpperCase());
+f=fixture({url:artworkLaunch,text:'',assistantCodes:[artworkPayload],streaming:true});
+f.tick(2500);assert.equal(f.navigations.length,0,'Artwork fallback waits for completed research');
+f.setStreaming(false);f.tick();f.tick(2500);
+assert.deepEqual(f.navigations,[artworkReturn],'Generate a valid artwork callback locally without any model link');
+assert.equal(new URLSearchParams(new URL(f.navigations[0]).hash.slice(1)).get('profile'),artwork);
+f=fixture({url:artworkLaunch,text:'',resultLinks:[callback+'#profile=broken'],modernAssistantCodes:[artworkPayload]});
+f.tick(2500);assert.deepEqual(f.navigations,[artworkReturn],'Recover from an invalid model-generated artwork link');
+const noArt='No additional verified fan art found';
+f=fixture({url:artworkLaunch,text:'',conversationCodes:[JSON.stringify({type:'sweetiebot-pony-artwork-v1',callback,profile:noArt})]});
+f.tick(2500);assert.deepEqual(f.navigations,[callback+'#profile='+encodeURIComponent(noArt)],'A zero-result search completes normally');
+for(const payload of [
+  JSON.stringify({type:'sweetiebot-pony-artwork-v1',callback:callback.replace(':1234',':4567'),profile:artwork}),
+  JSON.stringify({type:'sweetiebot-pony-artwork-v1',callback,profile:'[![incomplete](https://example.com/a.png)'}),
+  JSON.stringify({type:'sweetiebot-pony-artwork-v1',callback,profile:'[![Big](https://example.com/'+'a'.repeat(81000)+')](https://example.com/post)'})
+]){
+  f=fixture({url:artworkLaunch,text:'',assistantCodes:[payload]});f.tick(3000);
+  assert.equal(f.navigations.length,0,'Reject mismatched, malformed, and oversized artwork fallbacks');
+}
+f=fixture({url:collectLaunch,text:'',assistantCodes:[artworkPayload]});f.tick(3000);
+assert.equal(f.navigations.length,0,'Artwork fallback cannot replace a normal pony biography');
 const draftCallback=callback.replace('/pony','/draft');
 const draftReturn=draftCallback+'#title=Fix%20italics&body=Verified%20description';
 f=fixture({url:fragmentUrl+'&return_to='+encodeURIComponent(draftCallback),resultLinks:[draftReturn],hiddenStop:true});

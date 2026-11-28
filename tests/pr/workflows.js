@@ -62,6 +62,11 @@ const { chatgptPullRequestUrl } = require('../../extension/codex/chatgpt-project
   assert(enrichment.includes('https://example.com/old-art'));
   assert(!enrichment.includes('Saved text'), 'Only known URLs are needed, not the saved biography');
   assert(!enrichment.includes('Important moments'), 'Enrichment does not repeat canonical scene research');
+  assert(enrichment.includes('"type":"sweetiebot-pony-artwork-v1"'));
+  assert(enrichment.includes('"callback":"http://127.0.0.1:1234/kefania-draft/test/pony"'));
+  assert.match(enrichment, /JSON block is required even if the clickable link cannot be produced/);
+  assert.match(enrichment, /do not percent-encode the JSON profile/);
+  assert.match(enrichment, /mandatory, even for zero results/);
   const userTab = {name:'User work'}, workflowTab = {name:'Draft'}, anotherTab = {name:'Later user work'};
   const group = {tabs:[userTab]};
   const closed = [];
