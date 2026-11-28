@@ -285,6 +285,11 @@ lightbox.close();
 assert.equal(context.imageSourcePage('https://derpicdn.net/img/download/2022/9/26/2954957__safe.png'),'https://derpibooru.org/images/2954957');
 assert.equal(context.imageSourcePage('https://static.manebooru.art/img/2021/12/25/4017785/large.png'),'https://manebooru.art/images/4017785');
 assert.equal(context.imageSourcePage('https://example.com/img/2021/12/25/4017785/large.png'),'https://example.com/img/2021/12/25/4017785/large.png','Unknown hosts are not guessed');
+const duplicatePostStart=pendingImages.length;
+context.imageIndex('[![Large](https://derpicdn.net/large.png)](https://derpibooru.org/images/42)\n[![Medium](https://derpicdn.net/medium.png)](https://www.derpibooru.org/42?ref=gallery)\n[![Different](https://derpicdn.net/different.png)](https://derpibooru.org/images/43)');
+for(const item of pendingImages.slice(duplicatePostStart)){item.naturalWidth=400;item.onload();}
+assert.equal(images.children.length,2,'Different representations of one individual post collapse, but distinct posts remain');
+assert.equal(images.children[0].children[1].textContent,'Large');
 const orderingStart=pendingImages.length;
 context.imageIndex('![First](https://example.com/first.png)\n![Second](https://example.com/second.png)\n![Duplicate](https://example.com/first.png)');
 assert.equal(images.children.length,0,'Unverified image URLs never reserve empty card slots');
