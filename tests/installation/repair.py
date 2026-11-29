@@ -82,6 +82,7 @@ class RepairTests(unittest.TestCase):
                 'await this.status(),await pause(5e3)}}'
                 'decorate([debounce(1e3)],Repository.prototype,'
                 '"eventuallyUpdateWhenIdleAndWait",1)'
+                '\nfunction command(e,a){return telemetry.sendTelemetryEvent("git.command",{command:e}),a.catch(c=>{let l={modal:!0};throw c})}'
                 + GIT_MODEL_FIXTURE
             )
             stack.enter_context(patch('sys.argv', ['install.py', '--repair', '--app', str(app)]))
@@ -111,6 +112,7 @@ class RepairTests(unittest.TestCase):
             self.assertIn(install.START, js.read_text())
             self.assertIn(install.START, css.read_text())
             self.assertIn(install.BACKGROUND_GIT_START, git_extension.read_text())
+            self.assertIn('/* sweetiebot-git-offline:start */', git_extension.read_text())
             self.assertIn('/* sweetiebot-repository-limit:start */', git_extension.read_text())
             destination = workspace_search.extension_destination(extensions)
             helper = wrapper_path.with_name(wrapper_path.name + '-spellcheck.py')
