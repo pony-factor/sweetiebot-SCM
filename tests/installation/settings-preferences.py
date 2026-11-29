@@ -82,8 +82,9 @@ class SettingsPreferencesTests(unittest.TestCase):
         parsed = configurator.parse_submission(values)
         self.assertEqual(parsed["aiReviewAccount"], "dedicated-reviewer")
         page = configurator.render_form(parsed, [], "Ready", "test-token", "Save")
-        self.assertIn(">AI Review Responder</button>", page)
+        self.assertIn(">AI GitHub Account</button>", page)
         self.assertIn('name="aiReviewAccount"', page)
+        self.assertIn('id="ai-review-setup">Set up account</button>', page)
         self.assertIn('id="ai-review-check"', page)
         self.assertIn('id="ai-review-status"', page)
         for invalid in ("someone@example.com", "bad username", "-leading", "a" * 40):
@@ -98,6 +99,31 @@ class SettingsPreferencesTests(unittest.TestCase):
             self.assertEqual(run.call_args_list[0].args[0][-1], "dedicated-reviewer")
             self.assertNotIn("GH_TOKEN", run.call_args_list[0].kwargs["env"])
             self.assertEqual(run.call_args_list[1].kwargs["env"]["GH_TOKEN"], "secret-token")
+
+    def test_ai_account_setup_starts_device_login_and_restores_previous_account(self):
+        account = "starlight-pony"
+        process = unittest.mock.MagicMock()
+        process.__enter__.return_value = process
+        process.stdout = iter(["! One-time code (ABCD-EFGH) copied to clipboard\n"])
+        process.wait.return_value = process.poll.return_value = 0
+        events = []
+        with patch.object(configurator.shutil, "which", return_value="/test/bin/gh"), \
+             patch.object(configurator, "check_ai_reviewer", side_effect=[
+                 RuntimeError("Missing login"), {"login": account}]) as check, \
+             patch.object(configurator.subprocess, "run", side_effect=[
+                 SimpleNamespace(stdout="original-account\n"), SimpleNamespace(stdout=account + "\n"),
+                 SimpleNamespace(returncode=0)]) as run, \
+             patch.object(configurator.subprocess, "Popen", return_value=process) as popen, \
+             patch.object(configurator.webbrowser, "open") as open_browser:
+            self.assertEqual(configurator.setup_ai_reviewer(account, events.append), {"login": account})
+        self.assertEqual(events, [{"code": "ABCD-EFGH"}])
+        self.assertEqual(popen.call_args.args[0], [
+            "/test/bin/gh", "auth", "login", "--hostname", "github.com", "--web", "--clipboard"])
+        self.assertNotIn("GH_TOKEN", popen.call_args.kwargs["env"])
+        open_browser.assert_called_once_with("https://github.com/login/device")
+        self.assertEqual(run.call_args.args[0], [
+            "/test/bin/gh", "auth", "switch", "--hostname", "github.com", "--user", "original-account"])
+        self.assertEqual([call.args for call in check.call_args_list], [(account,), (account,)])
 
     def test_kefania_chat_publication_is_opt_in_and_warns_before_saving(self):
         values = form_values()

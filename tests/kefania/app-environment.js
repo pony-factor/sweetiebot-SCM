@@ -111,6 +111,16 @@ async function run() {
     return { newPullRequest: { allowed: true } };
   } });
   assert.equal(upstreamSuccess.newPullRequest.allowed, true);
+  const localUpstreamModes = [];
+  const localUpstream = await runKefania('/tmp/repo', {
+    repository: 'upstream/project', headRepository: 'owner/fork'
+  }, { async attempt(_root, _input, options) {
+    localUpstreamModes.push(options);
+    if (!options.reviewerCli) throw denied;
+    return { url: 'https://github.com/upstream/project/pull/1' };
+  } });
+  assert.deepEqual(localUpstreamModes, [{ botOnly: true }, { botOnly: true, reviewerCli: true }]);
+  assert.equal(localUpstream.url, 'https://github.com/upstream/project/pull/1');
   let unrelatedCalls = 0;
   await assert.rejects(runKefania('/tmp/repo', { preparedDraft: { title: 'Test' } }, {
     botOnly: true, async attempt() {
