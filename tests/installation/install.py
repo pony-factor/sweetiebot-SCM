@@ -315,6 +315,7 @@ class IndependentRepairTests(WorkbenchFixture):
             'let x=api.workspace.getConfiguration("git",api.Uri.file(this.root));return "native"}'
             'async updateWhenIdleAndWait(){await this.whenIdleAndFocused(),await this.status(),await pause(5e3)}}'
             'decorate([debounce(1e3)],Repository.prototype,"eventuallyUpdateWhenIdleAndWait",1)'
+            '\nfunction command(e,a){return telemetry.sendTelemetryEvent("git.command",{command:e}),a.catch(c=>{let l={modal:!0};throw c})}'
             + GIT_MODEL_FIXTURE)
         self.preload = resources / 'out/vs/platform/browserView/electron-browser/preload-browserView.js'
         self.preload.parent.mkdir(parents=True)

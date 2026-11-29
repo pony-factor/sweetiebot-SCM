@@ -88,7 +88,8 @@ async function run(allowed, failCommit = false) {
     assert.equal(queued, asynchronous);
     assert.equal(committed, !asynchronous);
   }
-  for (const pushFails of [false, true]) {
+  for (const pushError of [null, new Error('push failed'),
+    Object.assign(new Error('Git error'), { stderr: 'fatal: Could not resolve host: github.com' })]) {
     const events = [];
     let finishPush;
     const repository = {
@@ -97,7 +98,7 @@ async function run(allowed, failCommit = false) {
       async push() {
         events.push('push');
         await new Promise(resolve => { finishPush = resolve; });
-        if (pushFails) throw new Error('push failed');
+        if (pushError) throw pushError;
       }
     };
     const commands = { async executeCommand(command, uri, options) {
@@ -126,8 +127,8 @@ async function run(allowed, failCommit = false) {
     for (let tries = 0; tries < 20 && !events.some(item => Array.isArray(item)); tries++) {
       await new Promise(resolve => setTimeout(resolve, 0));
     }
-    assert.deepEqual(events.at(-1), ['end', 'token', !pushFails]);
-    assert.equal(errors.length, pushFails ? 1 : 0);
+    assert.deepEqual(events.at(-1), ['end', 'token', !pushError]);
+    assert.equal(errors.length, pushError?.message === 'push failed' ? 1 : 0);
   }
   // Confirm immediate feedback, no premature success, and cancellation cleanup.
   {
@@ -165,9 +166,14 @@ async function run(allowed, failCommit = false) {
     const committing = repository.commit('', {});
     assert.deepEqual(events, ['progress', 'sweetiebot.checkCommitLimits'],
       'Notification must be queued before any asynchronous work');
+    await repository.commit('', {});
+    assert.equal(events.filter(event => event === 'sweetiebot.checkCommitLimits').length, 1,
+      'A second click during preflight must not start another commit');
     allowPreflight(true);
     await new Promise(resolve => setImmediate(resolve));
-    assert(events.includes('git commit'), 'The normal commit starts after preflight');
+    await repository.commit('', {});
+    assert.equal(events.filter(event => event === 'git commit').length, 1,
+      'A second click while Git is updating HEAD must not run Git again');
     assert(!events.includes('Commit created.'), 'Never announce success before Git finishes');
     finishCommit();
     await committing;

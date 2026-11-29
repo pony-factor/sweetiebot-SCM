@@ -776,7 +776,8 @@ async function scmToolkitPushWithPullRetry(repository, originalPush, expectedBra
 
 function scmToolkitGitRemoteUnavailable(error) {
     return /could not resolve host(?:name)?|temporary failure in name resolution|failed to connect|error connecting to api\.github\.com|network is unreachable|no route to host|connection (?:timed out|reset|closed|refused)|tls handshake timeout|i\/o timeout|dial tcp.*lookup|\b(?:ENOTFOUND|EAI_AGAIN|ENETUNREACH|ECONNRESET|ETIMEDOUT)\b|requested URL returned error: (?:502|503|504)/i
-        .test([error?.stderr, error?.stdout, error?.message, error?.code].filter(Boolean).join('\n'));
+        .test([error, error?.cause].flatMap(item =>
+            [item?.stderr, item?.stdout, item?.message, item?.code]).filter(Boolean).join('\n'));
 }
 
 function scmToolkitGuardCommit(repository, commands, configuration, notifications, settings = {}) {
@@ -2082,7 +2083,7 @@ function scmToolkitCreateControls(widget, observe, commands, notifications, conf
             );
             return Boolean(published);
         } catch (error) {
-            notifications.error(error);
+            if (!scmToolkitGitRemoteUnavailable(error)) notifications.error(error);
             return false;
         } finally {
             if (publishingBranch === branch) publishingBranch = undefined;

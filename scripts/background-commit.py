@@ -69,6 +69,10 @@ def retry_network_read(operation):
             time.sleep(2 ** attempt)
 
 
+class RemoteVerificationUnavailable(RuntimeError):
+    """An offline publication check must finish before finalizing a queued title."""
+
+
 class SyncConflicts(RuntimeError):
     def __init__(self, paths, method='Lindsey sync'):
         self.paths = paths
@@ -235,8 +239,10 @@ def remote_contains_commit(job, sha):
     try:
         result = git('ls-remote', '--refs', remote, destination, check=False, timeout=8)
     except subprocess.TimeoutExpired:
-        raise RuntimeError(error) from None
+        raise RemoteVerificationUnavailable(error) from None
     if result.returncode:
+        if transient_network_error(result.stderr):
+            raise RemoteVerificationUnavailable(error)
         raise RuntimeError(error)
     rows = [line.split() for line in result.stdout.splitlines()]
     if not rows:
@@ -250,6 +256,8 @@ def remote_contains_commit(job, sha):
         result = git('fetch', '--no-tags', '--no-write-fetch-head', remote, tip,
                      check=False, timeout=8)
         if result.returncode:
+            if transient_network_error(result.stderr):
+                raise RemoteVerificationUnavailable(error)
             raise RuntimeError(error)
     return git('merge-base', '--is-ancestor', sha, tip, check=False).returncode == 0
 
@@ -1451,6 +1459,9 @@ def work(directory, commit_only=False):
         except Exception as exc:
             if job['phase'] == 'generating':
                 log_event('background_commit', 'generation_pending', error_type=type(exc).__name__, outcome='retry')
+                return
+            if isinstance(exc, RemoteVerificationUnavailable):
+                log_event('background_commit', 'finalization_pending', outcome='retry')
                 return
             if job['phase'] == 'pushing' and transient_network_error(exc):
                 log_event('background_commit', 'push_pending', outcome='retry')

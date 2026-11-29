@@ -423,6 +423,30 @@ assert.equal(win.document.title,'new title');
         with self.assertRaisesRegex(ValueError, 'Incomplete fast Git status'):
             install.transform_git_refresh(installed.replace('/* sweetiebot-fast-status:end */', '', 1))
 
+    def test_native_remote_errors_stay_in_git_output(self):
+        original = (
+            'function command(e,a){return telemetry.sendTelemetryEvent("git.command",{command:e}),'
+            'a.catch(c=>{let l={modal:!0};notifications.push(c.message)})}'
+        )
+        installed = install.transform_git_offline_notifications(original)
+        self.assertEqual(install.transform_git_offline_notifications(installed), installed)
+        self.assertEqual(install.transform_git_offline_notifications(installed, remove=True), original)
+        subprocess.run(['node', '-'], text=True, check=True, input=installed + '''
+const assert = require('node:assert/strict');
+const telemetry = {sendTelemetryEvent() {}};
+const notifications = [];
+(async () => {
+    const dns = {message: 'Git error', stderr: 'fatal: Could not resolve host: github.com'};
+    for (const operation of ['git.push', 'git.fetchAll', 'git.sync', '_git.fetchRepository']) {
+        await command(operation, Promise.reject(dns));
+    }
+    assert.deepEqual(notifications, []);
+    await command('git.push', Promise.reject({message: 'Authentication failed'}));
+    await command('git.commit', Promise.reject(dns));
+    assert.deepEqual(notifications, ['Authentication failed', 'Git error']);
+})().catch(error => { console.error(error); process.exitCode = 1; });
+''')
+
     def test_native_push_handoff_is_reversible(self):
         original = ('class Repository{async commit(e,t=Object.create(null)){let r=[...this.indexGroup.resourceStates.map(o=>o.resourceUri.fsPath)];'
                     'let x=api.workspace.getConfiguration("git",api.Uri.file(this.root));}'
@@ -452,6 +476,9 @@ SOURCE
  await repo.commit('Captured',{postCommitCommand:push});assert.equal(requests.at(-1).push,true);
 }const repo=new Repository();repo.root='/test';repo.inputBox={};repo.getInputTemplate=async()=>'';repo.indexGroup={resourceStates:[]};
 assert.equal(await repo.commit('special',{amend:true}),'native');assert.equal(requests.length,2);
+repo._operations = {isRunning: kind => kind === 'Commit'};
+assert.equal(await repo.commit('Duplicate',{}),undefined);
+assert.equal(requests.length,2,'An in-flight native commit must not enqueue a second one');
 })().catch(e=>{console.error(e);process.exitCode=1});
 """.replace('SOURCE', installed)
         subprocess.run(['node', '-e', script], check=True, capture_output=True)
