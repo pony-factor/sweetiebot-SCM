@@ -505,7 +505,31 @@ class BackgroundCommitRecoveryTests(BackgroundCommitFixture):
         worker.reconcile_published_jobs(self.repo / '.git')
         self.assertEqual(self.job(directory)['phase'], 'blocked')
 
-    def test_tls_guard_retries_three_times_before_blocking_or_continuing(self):
+    def test_offline_publication_check_leaves_title_finalization_pending(self):
+        directory = self.queue(message='', push=True)
+        original_head = self.git('rev-parse', 'HEAD')
+        git = worker.git
+
+        def offline(*args, **kwargs):
+            if args[0] == 'ls-remote':
+                return subprocess.CompletedProcess(
+                    args, 128, stdout='', stderr='fatal: Could not resolve host: github.com')
+            return git(*args, **kwargs)
+
+        with patch.object(worker, 'git', side_effect=offline), \
+                patch.object(worker.core, 'generate_message', return_value=('🧪 Generated title', '')) as generate:
+            worker.work(directory)
+            generate.assert_called_once()
+        self.assertEqual(self.job(directory)['phase'], 'finalizing')
+        self.assertFalse(self.job(directory).get('error'))
+        self.assertEqual(self.git('rev-parse', 'HEAD'), original_head)
+        with patch.object(worker.core, 'generate_message') as generate:
+            worker.work(directory)
+            generate.assert_not_called()
+        self.assertEqual(self.job(directory)['phase'], 'done')
+        self.assertEqual(self.git('log', '-1', '--format=%s'), '🧪 Generated title')
+
+    def test_tls_guard_retries_then_keeps_push_pending_until_connectivity_returns(self):
         error = 'Post "https://api.github.com/graphql": net/http: TLS handshake timeout'
         directory = self.queue(push=True)
         with patch.object(merged_branch, 'require_unmerged', side_effect=[RuntimeError(error), RuntimeError(error), RuntimeError(error), None]) as guard, patch.object(worker.time, 'sleep') as sleep:
@@ -519,10 +543,13 @@ class BackgroundCommitRecoveryTests(BackgroundCommitFixture):
         with patch.object(merged_branch, 'require_unmerged', side_effect=RuntimeError(error)) as guard, patch.object(worker.time, 'sleep') as sleep:
             worker.work(failed)
             self.assertEqual(guard.call_count, 4)
-            self.assertEqual(self.job(failed)['phase'], 'blocked')
-            self.assertTrue(self.job(failed)['network_retries_exhausted'])
+            self.assertEqual(self.job(failed)['phase'], 'pushing')
+            self.assertFalse(self.job(failed).get('error'))
+        original_head = self.git('rev-parse', 'HEAD')
+        with patch.object(merged_branch, 'require_unmerged', return_value=None):
             worker.work(failed)
-            self.assertEqual(guard.call_count, 4, 'Exhausted jobs stay paused until a manual retry')
+        self.assertEqual(self.job(failed)['phase'], 'done')
+        self.assertEqual(self.git('rev-parse', 'HEAD'), original_head)
 
     def test_non_network_guard_failure_is_not_retried(self):
         with patch.object(worker.time, 'sleep') as sleep:

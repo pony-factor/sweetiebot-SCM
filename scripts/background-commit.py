@@ -49,8 +49,10 @@ def transient_network_error(error):
     message = str(error).lower()
     return any(fragment in message for fragment in (
         'tls handshake timeout', 'i/o timeout', 'connection timed out',
-        'connection reset by peer', 'temporary failure in name resolution',
-        'could not resolve host', 'network is unreachable',
+        'connection reset', 'connection closed', 'connection refused',
+        'temporary failure in name resolution', 'could not resolve host',
+        'failed to connect', 'error connecting to api.github.com',
+        'network is unreachable', 'no route to host', 'dial tcp: lookup',
     ))
 
 
@@ -63,9 +65,12 @@ def retry_network_read(operation):
             if not transient_network_error(error):
                 raise
             if attempt == 3:
-                error.network_retries_exhausted = True
                 raise
             time.sleep(2 ** attempt)
+
+
+class RemoteVerificationUnavailable(RuntimeError):
+    """An offline publication check must finish before finalizing a queued title."""
 
 
 class SyncConflicts(RuntimeError):
@@ -234,8 +239,10 @@ def remote_contains_commit(job, sha):
     try:
         result = git('ls-remote', '--refs', remote, destination, check=False, timeout=8)
     except subprocess.TimeoutExpired:
-        raise RuntimeError(error) from None
+        raise RemoteVerificationUnavailable(error) from None
     if result.returncode:
+        if transient_network_error(result.stderr):
+            raise RemoteVerificationUnavailable(error)
         raise RuntimeError(error)
     rows = [line.split() for line in result.stdout.splitlines()]
     if not rows:
@@ -249,6 +256,8 @@ def remote_contains_commit(job, sha):
         result = git('fetch', '--no-tags', '--no-write-fetch-head', remote, tip,
                      check=False, timeout=8)
         if result.returncode:
+            if transient_network_error(result.stderr):
+                raise RemoteVerificationUnavailable(error)
             raise RuntimeError(error)
     return git('merge-base', '--is-ancestor', sha, tip, check=False).returncode == 0
 
@@ -1259,11 +1268,11 @@ def work(directory, commit_only=False):
             if not any(entry['id'] == job['id'] for entry in entries):
                 raise RuntimeError('The background commit no longer owns this repository.')
             if (job['phase'] == 'blocked' and job.get('push') and job.get('sha')
-                    and transient_network_error(job.get('error', ''))
-                    and not job.get('network_retries_exhausted')):
-                # Repair jobs paused by the older immediate-notification path.
+                    and transient_network_error(job.get('error', ''))):
+                # Resume jobs paused by earlier versions during an outage.
                 job['phase'] = 'committed'
                 job.pop('error', None)
+                job.pop('network_retries_exhausted', None)
                 write_journal(file, job)
             if job['phase'] == 'blocked':
                 # An already-running older worker can finish generation after
@@ -1401,6 +1410,9 @@ def work(directory, commit_only=False):
                     permanent = permanent_push_error(job, result)
                     if permanent:
                         raise RuntimeError(permanent)
+                    if transient_network_error(result.stderr):
+                        log_event('background_commit', 'push_pending', outcome='retry')
+                        return
                     # A later finalized job may already have published this one.
                     published = git('ls-remote', job['remote'], job['destination'], check=False, timeout=30)
                     tip = published.stdout.split()[0] if published.returncode == 0 and published.stdout.strip() else ''
@@ -1448,11 +1460,15 @@ def work(directory, commit_only=False):
             if job['phase'] == 'generating':
                 log_event('background_commit', 'generation_pending', error_type=type(exc).__name__, outcome='retry')
                 return
+            if isinstance(exc, RemoteVerificationUnavailable):
+                log_event('background_commit', 'finalization_pending', outcome='retry')
+                return
+            if job['phase'] == 'pushing' and transient_network_error(exc):
+                log_event('background_commit', 'push_pending', outcome='retry')
+                return
             with nullcontext() if commit_only else repository_lock(job['gitdir']):
                 current = read_journal(file)
                 current.update(phase='blocked', error=str(exc), context='')
-                if getattr(exc, 'network_retries_exhausted', False):
-                    current['network_retries_exhausted'] = True
                 current.pop('conflictPaths', None)
                 if isinstance(exc, SyncConflicts):
                     current['conflictPaths'] = exc.paths

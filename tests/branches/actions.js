@@ -98,7 +98,7 @@ async function run() {
     repository.state.HEAD = { name: 'main', commit: 'local', upstream: { remote: 'origin', name: 'main' }, ahead: 0, behind: 0 };
     repository.fetch = async opts => { calls.push(['fetch', opts]); repository.state.HEAD.behind = 1; };
     assert.equal(await autoPullClean(repository, { fetch: true }), true);
-    assert.deepEqual(calls.find(call => call[0] === 'fetch'), ['fetch', { remote: 'origin', ref: 'main' }]);
+    assert.deepEqual(calls.find(call => call[0] === 'fetch'), ['fetch', { remote: 'origin', ref: 'main', silent: true }]);
     assert.deepEqual(calls.find(call => call[0] === 'merge'), ['merge', 'origin/main']);
   }
   for (const mutation of ['name', 'commit', 'upstream', 'ahead']) {
