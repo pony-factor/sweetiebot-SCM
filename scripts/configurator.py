@@ -435,7 +435,7 @@ SETTINGS = (
     Setting("mergeTimelineTimestampMode", "sweetiebot.merge-timeline-timestamp-mode", "Activity timeline timestamps", "Choose hidden, relative elapsed time, or local clock time in Lindsey’s activity timeline.", "Lindsey", "select", ("hidden", "relative", "clock")),
     Setting("mergeSidebarWidthPercent", "sweetiebot.merge-sidebar-width-percent", "PR list width (%)", "Starting share of the dashboard for the PR list. Drag the vertical divider to adjust it while reviewing.", "Lindsey", "integer", minimum=15, maximum=75),
     Setting("mergeTimelineHeightPercent", "sweetiebot.merge-timeline-height-percent", "Activity timeline height (%)", "Starting share of the left pane below its heading. Drag the timeline’s top divider to adjust it while reviewing.", "Lindsey", "integer", minimum=15, maximum=80),
-    Setting("aiReviewAccount", "sweetiebot.ai-review-account", "Dedicated GitHub account", "GitHub username for AI review replies and upstream PRs when Kefania lacks App access. Authenticate separately with gh auth login --hostname github.com. Leave blank to disable this identity; your normal account is never used for the upstream fallback.", "AI Review Responder", "optional_text"),
+    Setting("aiReviewAccount", "sweetiebot.ai-review-account", "Dedicated GitHub account", "GitHub username for AI review replies and upstream PRs when Kefania lacks App access. Authenticate separately with gh auth login --hostname github.com. Leave blank to disable this identity; your normal account is never used for the upstream fallback.", "AI GitHub Account", "optional_text"),
     Setting("kefaniaAutoShareCodexChat", "sweetiebot.kefania-auto-share-codex-chat", "Publicly share Codex chat when launching Kefania", "OFF by default. Clicking Kefania publishes a public snapshot of the currently open Codex chat, including your prompts and AI replies. Anyone with the link may read it, and the link goes into the PR Source details. Sweetiebot cannot unpublish or revoke a shared chat; treat sharing as permanent. Even when sharing is off, captured chat text is still sent to Kefania in your ChatGPT account as context for drafting the PR.", "Kefania"),
     Setting("kefaniaUseThemeColors", "sweetiebot.kefania-use-theme-colors", "Use VS Code theme colors", "Use the current theme for Kefania buttons, close icons, image controls, and page colors.", "Kefania"),
     Setting("kefaniaCloseAfterMerge", "sweetiebot.kefania-close-after-merge", "Close Kefania after squash and merge", "Close the Kefania confirmation window after GitHub confirms a successful squash and merge.", "Kefania"),
@@ -1076,7 +1076,7 @@ SIDEBAR_CATEGORIES = (
     ("Source Control & Commits", ("Message bar", "Source control", "Commits")),
     ("Branches & Workspaces", ("Branch names",)),
     ("AI & Spellcheck", ("AI", "Spellchecker", "Search")),
-    ("GitHub & Pull Requests", ("Pull requests", "Kefania", "AI Review Responder", "Lindsey", "GitHub", "GitHub Apps")),
+    ("GitHub & Pull Requests", ("Pull requests", "Kefania", "AI GitHub Account", "Lindsey", "GitHub", "GitHub Apps")),
     ("Interface & Customization", ("Codex", "Window", "Browser")),
     ("System & Diagnostics", ("Initialization", "Diagnostics")),
 )
@@ -1133,7 +1133,7 @@ def render_form(
                 '<div class="settings-group"><h3>AI commit generation</h3>'
                 + _commit_instructions_control() + controls + '</div>'
             )
-        if section == "AI Review Responder":
+        if section == "AI GitHub Account":
             controls += ('<div class="setting"><span><strong>Account connection</strong>'
                          '<small>Verify the selected login without changing the active GitHub account. Repository permissions are checked when publishing.</small></span>'
                          '<button type="button" id="ai-review-check">Test connection</button>'

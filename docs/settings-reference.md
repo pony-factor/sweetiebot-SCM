@@ -69,6 +69,6 @@ The repo-level `sweetiebot.postCommitSpellcheck` **does not turn the global spel
 
 Use the live settings page for remaining settings and effective values; a manual edit may require app repair/reload before a patched control updates.
 
-### Dedicated AI reviewer
+### AI GitHub account
 
-Open Magic Settings → AI Review Responder to enter and test the dedicated GitHub CLI account, or set `git config --global sweetiebot.ai-review-account YOUR_REVIEWER_USERNAME`. The account is used for automatic AI review replies, the explicit Codex review command, and upstream PR publication when Kefania lacks App access. The setting is local to the user's Git configuration, not a repository preference. See [AI review replies](ai-review-reply.md) for authentication and usage.
+Open Magic Settings → AI GitHub Account to enter and test the dedicated GitHub CLI account, or set `git config --global sweetiebot.ai-review-account YOUR_REVIEWER_USERNAME`. The account is used for automatic AI review replies, the explicit Codex review command, and upstream PR publication when Kefania lacks App access. The setting is local to the user's Git configuration, not a repository preference. See [AI review replies](ai-review-reply.md) for authentication and usage.

@@ -82,7 +82,7 @@ class SettingsPreferencesTests(unittest.TestCase):
         parsed = configurator.parse_submission(values)
         self.assertEqual(parsed["aiReviewAccount"], "dedicated-reviewer")
         page = configurator.render_form(parsed, [], "Ready", "test-token", "Save")
-        self.assertIn(">AI Review Responder</button>", page)
+        self.assertIn(">AI GitHub Account</button>", page)
         self.assertIn('name="aiReviewAccount"', page)
         self.assertIn('id="ai-review-check"', page)
         self.assertIn('id="ai-review-status"', page)

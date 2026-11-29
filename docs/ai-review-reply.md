@@ -8,9 +8,9 @@ Once the final one-commit change is visible on the remote branch, Sweetiebot ver
 
 **Safeguards:** It does not post while a commit title is pending finalization, before the push lands, if the PR/branch changes, if multiple commits intervened, if the reviewed file was untouched, if the diff is too large, or when Ollama cannot substantiate the resolution. It does not rewrite existing GitHub comments. Failed reply/resolution operations can be retried through the same button, without intentionally duplicating the inline reply. One selection may be pending per checkout/branch. The configured dedicated AI reviewer performs the writes; neither the normal VS Code session nor Lindsey read tokens are used to reply.
 
-## Dedicated AI reviewer account
+## AI GitHub account
 
-Authenticate a separate GitHub machine user with `gh auth login --hostname github.com`, then open Magic Settings → AI Review Responder, enter its GitHub username and click Test connection. Alternatively set the same local user-level preference:
+Authenticate a separate GitHub machine user with `gh auth login --hostname github.com`, then open Magic Settings → AI GitHub Account, enter its GitHub username and click Test connection. Alternatively set the same local user-level preference:
 
 ```sh
 git config --global sweetiebot.ai-review-account YOUR_REVIEWER_USERNAME

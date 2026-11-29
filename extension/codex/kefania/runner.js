@@ -72,17 +72,19 @@ async function runKefaniaAttempt(repositoryPath, input, { botOnly = false, perso
 }
 
 async function runKefania(repositoryPath, input, { botOnly = false, attempt = runKefaniaAttempt } = {}) {
+  const upstream = Boolean(input?.headRepository && input?.repository &&
+    input.headRepository.toLowerCase() !== input.repository.toLowerCase());
+  // Prevent Kefania's automatic transport from choosing a human login for upstream PRs.
+  const requireApp = botOnly || upstream;
   try {
-    return await attempt(repositoryPath, input, { botOnly });
+    return await attempt(repositoryPath, input, { botOnly: requireApp });
   } catch (error) {
     // Only missing repository access allows changing the PR opener identity.
     // No retry for other authentication, publication or transport failures.
     if (!missingAppRepositoryAccess(error)) throw error;
-    const upstream = input?.headRepository && input?.repository &&
-      input.headRepository.toLowerCase() !== input.repository.toLowerCase();
     // Cross-repository PRs must never fall back to the active human account.
     return attempt(repositoryPath, input, upstream
-      ? { botOnly, reviewerCli: true } : { botOnly, personalCli: true });
+      ? { botOnly: requireApp, reviewerCli: true } : { botOnly, personalCli: true });
   }
 }
 
