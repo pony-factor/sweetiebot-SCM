@@ -3061,13 +3061,16 @@ function scmToolkitCreateControls(widget, observe, commands, notifications, conf
 
 // Called by the native titlebar, including auxiliary windows. Browser resizeTo
 // cannot resize the Electron workspace window; use VS Code's native host bridge.
-function scmToolkitMountCompactWindow(doc, nativeHost, commands, configuration, settings = {}) {
+function scmToolkitMountCompactWindow(doc, nativeHost, commands, configuration, settings = {}, auxiliary = false) {
     // The SCM input widget may never mount in a tiny or hidden Source Control view.
     // The titlebar is always present, so watch for spelling reviews independently.
-    if (commands?.executeCommand) scmToolkitWatchSpellcheckPopups(doc, commands);
+    if (!auxiliary && commands?.executeCommand) scmToolkitWatchSpellcheckPopups(doc, commands);
     if (doc.__sweetiebotCompactWindow) return;
     const win = doc.defaultView;
     if (!win || !nativeHost?.positionWindow) return;
+    // VS Code only allows creating elements in the main window's JS realm.
+    // Appending these elements adopts them into the detached document.
+    const elementDocument = auxiliary ? document : doc;
     const state = { restore: null, busy: false, opening: false, autoLayoutStarted: false };
     doc.__sweetiebotCompactWindow = state;
     const placementKey = 'sweetiebot.compact-window-placements.v1';
@@ -3244,7 +3247,7 @@ function scmToolkitMountCompactWindow(doc, nativeHost, commands, configuration, 
         }
     };
     const startLayoutIfRequested = action => {
-        if (state.autoLayoutStarted) return;
+        if (auxiliary || state.autoLayoutStarted) return;
         const expanded = configuration?.getValue('sweetiebot.startExpandedMergeSession') === true;
         if (!expanded && configuration?.getValue('sweetiebot.startCompactPRSession') !== true) return;
         state.autoLayoutStarted = true;
@@ -3258,19 +3261,19 @@ function scmToolkitMountCompactWindow(doc, nativeHost, commands, configuration, 
         if (!left) return;
         let toolbar = left.querySelector('.sweetiebot-compact-window-toolbar');
         if (!toolbar) {
-            toolbar = doc.createElement('div');
+            toolbar = elementDocument.createElement('div');
             toolbar.className = 'monaco-action-bar sweetiebot-compact-window-toolbar';
-            const actions = doc.createElement('ul');
+            const actions = elementDocument.createElement('ul');
             actions.className = 'actions-container';
             toolbar.appendChild(actions);
             left.appendChild(toolbar);
         }
         const actions = toolbar.querySelector('.actions-container');
-        const item = doc.createElement('li');
+        const item = elementDocument.createElement('li');
         item.id = actionId;
         item.className = 'action-item sweetiebot-compact-window-action';
         item.setAttribute('role', 'presentation');
-        const action = doc.createElement('a');
+        const action = elementDocument.createElement('a');
         action.className = 'action-label codicon';
         action.setAttribute('role', 'button');
         action.setAttribute('tabindex', '0');
@@ -3290,11 +3293,11 @@ function scmToolkitMountCompactWindow(doc, nativeHost, commands, configuration, 
         item.appendChild(action);
         actions.prepend(item);
         if (commands?.executeCommand) {
-            const newItem = doc.createElement('li');
+            const newItem = elementDocument.createElement('li');
             newItem.id = newActionId;
             newItem.className = 'action-item sweetiebot-compact-window-action';
             newItem.setAttribute('role', 'presentation');
-            const newAction = doc.createElement('a');
+            const newAction = elementDocument.createElement('a');
             newAction.className = 'action-label codicon codicon-link-external';
             newAction.title = 'Open a window on shared main';
             newAction.setAttribute('aria-label', newAction.title);

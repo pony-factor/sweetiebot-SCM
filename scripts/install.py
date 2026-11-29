@@ -713,7 +713,7 @@ def compact_window_edits(js, command="fe", configuration="Xe"):
         "{if(",
         "{this.instantiationService.invokeFunction(accessor=>scmToolkitMountCompactWindow("
         f"this.element.ownerDocument,this.nativeHostService,accessor.get({command}),"
-        f"accessor.get({configuration}),scmToolkitSettings));if(",
+        f"accessor.get({configuration}),scmToolkitSettings,this.element.ownerDocument!==document));if(",
         1,
     )
     return [(original, replacement)]
