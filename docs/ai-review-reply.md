@@ -10,7 +10,7 @@ Once the final one-commit change is visible on the remote branch, Sweetiebot ver
 
 ## AI GitHub account
 
-Authenticate a separate GitHub machine user with `gh auth login --hostname github.com`, then open Magic Settings → AI GitHub Account, enter its GitHub username and click Test connection. Alternatively set the same local user-level preference:
+In **Magic Settings → AI GitHub Account**, enter the machine user's GitHub username and click **Set up account**. Sweetiebot starts GitHub CLI sign-in, opens GitHub's device authorization page, and verifies the username after you approve access. Save the settings to use that account. **Test connection** verifies an existing login. With GitHub CLI already authenticated, you can also set the same preference in Git:
 
 ```sh
 git config --global sweetiebot.ai-review-account YOUR_REVIEWER_USERNAME

@@ -31,6 +31,7 @@ import time
 import urllib.parse
 import urllib.request
 import webbrowser
+from collections.abc import Callable
 from pathlib import Path
 from dataclasses import dataclass
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -63,6 +64,8 @@ from github_apps import app_status, save_app, save_mode, check_connection
 
 OLLAMA_URL = "http://127.0.0.1:11434"
 MAX_FORM_BYTES = 512 * 1024
+GITHUB_LOGIN = re.compile(r"[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,37}[a-zA-Z0-9])?")
+GITHUB_DEVICE_URL = "https://github.com/login/device"
 STICKER_UPLOAD_LIMIT = codex_sticker.MAX_STICKER_BYTES
 COAUTHOR_ICON_UPLOAD_LIMIT = codex_button_icon.MAX_ICON_BYTES
 
@@ -435,7 +438,7 @@ SETTINGS = (
     Setting("mergeTimelineTimestampMode", "sweetiebot.merge-timeline-timestamp-mode", "Activity timeline timestamps", "Choose hidden, relative elapsed time, or local clock time in Lindsey’s activity timeline.", "Lindsey", "select", ("hidden", "relative", "clock")),
     Setting("mergeSidebarWidthPercent", "sweetiebot.merge-sidebar-width-percent", "PR list width (%)", "Starting share of the dashboard for the PR list. Drag the vertical divider to adjust it while reviewing.", "Lindsey", "integer", minimum=15, maximum=75),
     Setting("mergeTimelineHeightPercent", "sweetiebot.merge-timeline-height-percent", "Activity timeline height (%)", "Starting share of the left pane below its heading. Drag the timeline’s top divider to adjust it while reviewing.", "Lindsey", "integer", minimum=15, maximum=80),
-    Setting("aiReviewAccount", "sweetiebot.ai-review-account", "Dedicated GitHub account", "GitHub username for AI review replies and upstream PRs when Kefania lacks App access. Authenticate separately with gh auth login --hostname github.com. Leave blank to disable this identity; your normal account is never used for the upstream fallback.", "AI GitHub Account", "optional_text"),
+    Setting("aiReviewAccount", "sweetiebot.ai-review-account", "Dedicated GitHub account", "GitHub username for AI review replies and upstream PRs when Kefania lacks App access. Leave blank to disable this identity.", "AI GitHub Account", "optional_text"),
     Setting("kefaniaAutoShareCodexChat", "sweetiebot.kefania-auto-share-codex-chat", "Publicly share Codex chat when launching Kefania", "OFF by default. Clicking Kefania publishes a public snapshot of the currently open Codex chat, including your prompts and AI replies. Anyone with the link may read it, and the link goes into the PR Source details. Sweetiebot cannot unpublish or revoke a shared chat; treat sharing as permanent. Even when sharing is off, captured chat text is still sent to Kefania in your ChatGPT account as context for drafting the PR.", "Kefania"),
     Setting("kefaniaUseThemeColors", "sweetiebot.kefania-use-theme-colors", "Use VS Code theme colors", "Use the current theme for Kefania buttons, close icons, image controls, and page colors.", "Kefania"),
     Setting("kefaniaCloseAfterMerge", "sweetiebot.kefania-close-after-merge", "Close Kefania after squash and merge", "Close the Kefania confirmation window after GitHub confirms a successful squash and merge.", "Kefania"),
@@ -596,7 +599,7 @@ def parse_submission(values: dict[str, list[str]]) -> dict[str, bool | str]:
             continue
 
         value = raw_value.strip()
-        if setting.name == "aiReviewAccount" and value and not re.fullmatch(r"[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,37}[a-zA-Z0-9])?", value):
+        if setting.name == "aiReviewAccount" and value and not GITHUB_LOGIN.fullmatch(value):
             raise ValueError("Enter a valid GitHub username, not a token or email address.")
         if setting.kind == "chatgpt_project_url":
             if value:
@@ -685,16 +688,22 @@ def parse_submission(values: dict[str, list[str]]) -> dict[str, bool | str]:
     return parsed
 
 
-def check_ai_reviewer(account: str) -> dict:
-    """Verify the explicitly selected GitHub CLI login without switching accounts."""
-    if not re.fullmatch(r"[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,37}[a-zA-Z0-9])?", account):
-        raise ValueError("Enter a valid GitHub username first.")
+def github_cli_environment() -> dict[str, str]:
     env = dict(os.environ)
     for key in ("GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN",
                 "GITHUB_ENTERPRISE_TOKEN", "GH_HOST", "GH_DEBUG", "DEBUG"):
         env.pop(key, None)
     env["GH_PROMPT_DISABLED"] = "1"
+    env["GH_NO_UPDATE_NOTIFIER"] = "1"
     env["PATH"] = os.pathsep.join(filter(None, (env.get("PATH"), "/opt/homebrew/bin", "/usr/local/bin")))
+    return env
+
+
+def check_ai_reviewer(account: str) -> dict:
+    """Verify the explicitly selected GitHub CLI login without switching accounts."""
+    if not GITHUB_LOGIN.fullmatch(account):
+        raise ValueError("Enter a valid GitHub username first.")
+    env = github_cli_environment()
     options = dict(capture_output=True, text=True, timeout=15, check=True)
     try:
         token = subprocess.run(["gh", "auth", "token", "--hostname", "github.com", "--user", account],
@@ -705,10 +714,61 @@ def check_ai_reviewer(account: str) -> dict:
         login = subprocess.run(["gh", "api", "user", "--hostname", "github.com", "--jq", ".login"],
                                env=verified_env, **options).stdout.strip()
     except (OSError, subprocess.SubprocessError):
-        raise RuntimeError("Could not verify this account. Run gh auth login --hostname github.com.") from None
+        raise RuntimeError("Could not verify this account. Use Set up account to sign in with GitHub CLI.") from None
     if login.lower() != account.lower():
         raise RuntimeError("GitHub authenticated a different account.")
     return {"login": login}
+
+
+def setup_ai_reviewer(account: str, report: Callable[[dict], None]) -> dict:
+    if not GITHUB_LOGIN.fullmatch(account):
+        raise ValueError("Enter a valid GitHub username first.")
+    env = github_cli_environment()
+    gh = shutil.which("gh", path=env["PATH"])
+    if not gh:
+        raise RuntimeError("Install GitHub CLI, then click Set up account again.")
+    try:
+        return check_ai_reviewer(account)
+    except RuntimeError:
+        pass
+
+    # gh makes the newly authorized account active by default.
+    active_command = [gh, "auth", "status", "--active", "--hostname", "github.com",
+                      "--json", "hosts", "--jq", '.hosts["github.com"][0].login // empty']
+    current = subprocess.run(active_command, env=env, capture_output=True, text=True, timeout=15).stdout.strip()
+    with subprocess.Popen([gh, "auth", "login", "--hostname", "github.com", "--web", "--clipboard"],
+                          env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                          stderr=subprocess.STDOUT, text=True) as process:
+        timer = threading.Timer(900, process.kill)
+        timer.start()
+        try:
+            code_shown = False
+            for line in process.stdout:
+                match = re.search(r"\bone-time code\b.*?\b([A-Z0-9]{4}-[A-Z0-9]{4})\b", line, re.IGNORECASE)
+                if match and not code_shown:
+                    code_shown = True
+                    report({"code": match.group(1)})
+                    try:
+                        webbrowser.open(GITHUB_DEVICE_URL)
+                    except (OSError, webbrowser.Error):
+                        pass  # The settings page also shows the authorization link.
+            if process.wait() != 0:
+                raise RuntimeError("GitHub sign-in ended before authorization completed. Try setup again.")
+        finally:
+            timer.cancel()
+            if process.poll() is None:
+                process.kill()
+
+    active = subprocess.run(active_command, env=env, capture_output=True, text=True, timeout=15).stdout.strip()
+    if GITHUB_LOGIN.fullmatch(current) and current.lower() != active.lower():
+        restored = subprocess.run([gh, "auth", "switch", "--hostname", "github.com", "--user", current],
+                                  env=env, capture_output=True, timeout=15)
+        if restored.returncode != 0:
+            raise RuntimeError(f"GitHub CLI could not restore {current} as the active account.")
+    try:
+        return check_ai_reviewer(account)
+    except RuntimeError:
+        raise RuntimeError(f"GitHub CLI could not verify {account}. Try setup again and authorize that account on GitHub.") from None
 
 
 def save_settings(settings: dict[str, bool | str]) -> None:
@@ -1135,9 +1195,11 @@ def render_form(
             )
         if section == "AI GitHub Account":
             controls += ('<div class="setting"><span><strong>Account connection</strong>'
-                         '<small>Verify the selected login without changing the active GitHub account. Repository permissions are checked when publishing.</small></span>'
+                         '<small>Enter the GitHub username above, then authorize that account in your browser.</small></span>'
+                         '<button type="button" id="ai-review-setup">Set up account</button>'
                          '<button type="button" id="ai-review-check">Test connection</button>'
-                         '<output id="ai-review-status" role="status" aria-live="polite">Not checked</output></div>')
+                         '<output id="ai-review-status" role="status" aria-live="polite">Not checked</output>'
+                         f'<a id="ai-review-device" href="{GITHUB_DEVICE_URL}" target="_blank" rel="noopener noreferrer" hidden>Open GitHub authorization</a></div>')
         if section == "Diagnostics":
             controls = DIAGNOSTICS_PANEL
         if section == "GitHub Apps":
@@ -1544,10 +1606,50 @@ async function runLocalSetupAction(path, values = {{}}) {{
 const aiReviewAccount = document.querySelector('[name="aiReviewAccount"]');
 const aiReviewStatus = document.getElementById('ai-review-status');
 const aiReviewCheck = document.getElementById('ai-review-check');
+const aiReviewSetup = document.getElementById('ai-review-setup');
+const aiReviewDevice = document.getElementById('ai-review-device');
 aiReviewAccount?.addEventListener('input', () => {{ aiReviewStatus.textContent = 'Not checked'; }});
+aiReviewSetup?.addEventListener('click', async () => {{
+  const account = aiReviewAccount.value.trim();
+  aiReviewSetup.disabled = aiReviewCheck.disabled = aiReviewAccount.readOnly = true;
+  aiReviewStatus.textContent = 'Starting GitHub sign-in…';
+  try {{
+    const response = await fetch('/ai-review/setup' + location.search, {{
+      method: 'POST', body: new URLSearchParams({{account}})
+    }});
+    if (!response.ok) throw new Error((await response.json()).error || 'Could not start GitHub sign-in.');
+    const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
+    let buffer = '';
+    let login;
+    while (true) {{
+      const {{value, done}} = await reader.read();
+      if (done) break;
+      buffer += value;
+      const lines = buffer.split('\\n');
+      buffer = lines.pop();
+      for (const line of lines) {{
+        const result = JSON.parse(line);
+        if (result.error) throw new Error(result.error);
+        if (result.code) {{
+          aiReviewStatus.textContent = 'Enter code ' + result.code + ' on GitHub and authorize ' + account + '.';
+          aiReviewDevice.hidden = false;
+        }}
+        if (result.login) login = result.login;
+      }}
+    }}
+    if (!login) throw new Error('GitHub sign-in was interrupted. Try setup again.');
+    aiReviewAccount.value = login;
+    aiReviewStatus.textContent = 'Authenticated as ' + login + '. Save these settings to use this account.';
+  }} catch (error) {{
+    aiReviewStatus.textContent = error.message;
+  }} finally {{
+    aiReviewDevice.hidden = true;
+    aiReviewSetup.disabled = aiReviewCheck.disabled = aiReviewAccount.readOnly = false;
+  }}
+}});
 aiReviewCheck?.addEventListener('click', async () => {{
   const account = aiReviewAccount.value.trim();
-  aiReviewCheck.disabled = true;
+  aiReviewCheck.disabled = aiReviewSetup.disabled = true;
   aiReviewStatus.textContent = 'Checking…';
   try {{
     const response = await fetch('/ai-review/check' + location.search, {{
@@ -1558,7 +1660,7 @@ aiReviewCheck?.addEventListener('click', async () => {{
     if (aiReviewAccount.value.trim() === account) aiReviewStatus.textContent = 'Authenticated as ' + result.login;
   }} catch (error) {{
     if (aiReviewAccount.value.trim() === account) aiReviewStatus.textContent = error.message;
-  }} finally {{ aiReviewCheck.disabled = false; }}
+  }} finally {{ aiReviewCheck.disabled = aiReviewSetup.disabled = false; }}
 }});
 const useSigningKey = document.getElementById('use-signing-key');
 const signingKey = document.getElementById('signing-key');
@@ -1986,6 +2088,7 @@ def run_configurator(
     session_settings = dict(current)
     hotkey_lock = threading.Lock()
     app_lock = threading.Lock()
+    ai_setup_lock = threading.Lock()
     rebuild_lock = threading.Lock()
     rebuild_status = {"running": False, "finished": False, "error": False, "message": ""}
 
@@ -2089,8 +2192,8 @@ def run_configurator(
             if not self._authorized():
                 self._send("<h1>Not found</h1>", 404)
                 return
-            if (urllib.parse.urlsplit(self.path).path.startswith("/github-apps/")
-                    or urllib.parse.urlsplit(self.path).path in {"/kefania-setup/open", "/ai-review/check"}):
+            if (urllib.parse.urlsplit(self.path).path.startswith(("/github-apps/", "/ai-review/"))
+                    or urllib.parse.urlsplit(self.path).path == "/kefania-setup/open"):
                 expected = f"http://127.0.0.1:{self.server.server_port}"
                 if self.headers.get("Origin") != expected or self.headers.get("Host") != expected[7:]:
                     self._send_json({"error": "Invalid settings origin."}, 403)
@@ -2200,6 +2303,33 @@ def run_configurator(
                     self.wfile.write(b'{"error":"Download interrupted. Retry the download."}\n')
                 return
             path = urllib.parse.urlsplit(self.path).path
+            if path == "/ai-review/setup":
+                if not ai_setup_lock.acquire(blocking=False):
+                    self._send_json({"error": "GitHub sign-in is already in progress."}, 409)
+                    return
+                try:
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/x-ndjson")
+                    self.send_header("Cache-Control", "no-store")
+                    self.end_headers()
+
+                    def report(event: dict) -> None:
+                        self.wfile.write((json.dumps(event) + "\n").encode())
+                        self.wfile.flush()
+
+                    try:
+                        report(setup_ai_reviewer(values.get("account", [""])[0].strip(), report))
+                    except (ValueError, RuntimeError) as error:
+                        report({"error": str(error)})
+                    except (BrokenPipeError, ConnectionResetError):
+                        pass
+                    except (subprocess.SubprocessError, OSError):
+                        report({"error": "GitHub CLI could not complete sign-in. Try setup again."})
+                except (BrokenPipeError, ConnectionResetError):
+                    pass
+                finally:
+                    ai_setup_lock.release()
+                return
             if path == "/ai-review/check":
                 try:
                     self._send_json(check_ai_reviewer(values.get("account", [""])[0].strip()))
