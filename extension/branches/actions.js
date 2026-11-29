@@ -321,7 +321,7 @@ async function fastForwardWorktree(root, head, incoming) {
   }
 }
 
-async function autoPullClean(repository, { fetch = false, remote } = {}) {
+async function autoPullClean(repository, { fetch = false, remote, retry = true } = {}) {
   // A commit and a fast-forward both update HEAD. Never let Sweetiebot move the
   // branch ref while VS Code/Git is building or finalizing a commit.
   if (commitInProgress(repository) || await asyncCommitPending(repository)) return false;
@@ -333,7 +333,8 @@ async function autoPullClean(repository, { fetch = false, remote } = {}) {
   if (fetch) {
     if (repository.state.mergeChanges?.length) return false;
     const fetchStarted = Date.now();
-    await retryFetch(() => repository.fetch({ remote: target.remote, ref: target.name }));
+    const fetchTarget = () => repository.fetch({ remote: target.remote, ref: target.name, silent: true });
+    await (retry ? retryFetch(fetchTarget) : fetchTarget());
     if (repository.rootUri?.fsPath)
       await prepared.noteFetch(repository.rootUri.fsPath, target.remote, target.name, { now: fetchStarted });
     await repository.status();
@@ -377,7 +378,7 @@ async function autoPullClean(repository, { fetch = false, remote } = {}) {
   return true;
 }
 
-async function autoPullDefaultWorktree(repository, openRoots = new Set(), attempted = new Set()) {
+async function autoPullDefaultWorktree(repository, openRoots = new Set(), attempted = new Set(), retry = true) {
   const root = repository.rootUri?.fsPath;
   const head = repository.state.HEAD;
   if (!root || !existsSync(path.join(root, '.git')) || !head?.name) return false;
@@ -401,7 +402,8 @@ async function autoPullDefaultWorktree(repository, openRoots = new Set(), attemp
   const incoming = `refs/remotes/${remote}/${name}`;
   if (await asyncCommitPending(worktreeRepository, { refs: [ref] })) return false;
   const fetchStarted = Date.now();
-  await retryFetch(() => repository.fetch({ remote, ref: name }));
+  const fetchTarget = () => repository.fetch({ remote, ref: name, silent: true });
+  await (retry ? retryFetch(fetchTarget) : fetchTarget());
   await prepared.noteFetch(root, remote, name, { now: fetchStarted });
 
   const before = await git(['rev-parse', '--verify', ref]);
@@ -562,7 +564,8 @@ async function offerBlockedChangesOptions(vscode, repository, command, retry, st
 }
 
 function isTransientNetworkFailure(error) {
-  return /timed? out|timeout|tls handshake|connection (?:reset|closed|refused)|could not resolve host|failed to connect|network is unreachable|no route to host|HTTP (?:502|503|504)|requested URL returned error: (?:502|503|504)/i.test(errorText(error));
+  return /timed? out|timeout|tls handshake|connection (?:reset|closed|refused)|could not resolve host(?:name)?|temporary failure in name resolution|failed to connect|error connecting to api\.github\.com|network is unreachable|no route to host|\b(?:ENOTFOUND|EAI_AGAIN|ENETUNREACH|ECONNRESET|ETIMEDOUT)\b|HTTP (?:502|503|504)|requested URL returned error: (?:502|503|504)/i
+    .test([errorText(error), errorText(error?.cause), error?.code, error?.cause?.code].join('\n'));
 }
 
 async function verifiedLocalBranchStart(repository, defaultBranch) {
@@ -1788,7 +1791,7 @@ function registerBranchCommands(vscode, context) {
         try {
           return await queueRepositoryOperation(repository, attempt);
         } catch (error) {
-          if (error.lindseySyncFailed) throw error;
+          if (error.lindseySyncFailed || (options.automatic && isTransientNetworkFailure(error))) throw error;
           // Conflicts differ from a dirty checkout and must never be stashed.
           await repository.status();
           if (isConflictState(repository)) {
@@ -1903,6 +1906,7 @@ function registerBranchCommands(vscode, context) {
   let scanning = false, rescanRequested = false, disposed = false, gitApi;
   const lastFetch = new WeakMap();
   const retryAfter = new WeakMap();
+  const networkDelay = new WeakMap();
   const listeners = new Map();
   const fingerprint = repository => {
     const state = repository.state || {};
@@ -1976,14 +1980,23 @@ function registerBranchCommands(vscode, context) {
           if (fetch) {
             lastFetch.set(repository, Date.now());
             // A topic window may be the only open window for this Git repository.
-            await autoPullDefaultWorktree(repository, openRoots, checkedDefaultWorktrees).catch(() => {});
+            await autoPullDefaultWorktree(repository, openRoots, checkedDefaultWorktrees, false).catch(error => {
+              if (isTransientNetworkFailure(error)) throw error;
+            });
             if (disposed || repository.state.HEAD?.name !== head.name) return;
           }
-          await autoPullClean(repository, { fetch });
+          await autoPullClean(repository, { fetch, retry: false });
           retryAfter.delete(repository);
-        }).catch(() => {
-          // Respect a backoff before retrying overlapping changes.
-          retryAfter.set(repository, Date.now() + 5000);
+          if (fetch) networkDelay.delete(repository);
+        }).catch(error => {
+          if (isTransientNetworkFailure(error)) {
+            const delay = Math.min(300000, (networkDelay.get(repository) ?? 30000) * 2);
+            networkDelay.set(repository, delay);
+            retryAfter.set(repository, Date.now() + delay);
+          } else {
+            // Respect a backoff before retrying overlapping changes.
+            retryAfter.set(repository, Date.now() + 5000);
+          }
         }); // Git preserves edits when an incoming path overlaps.
       }
     } finally {
@@ -2026,6 +2039,7 @@ module.exports = {
   beginRepositoryCommit,
   endRepositoryCommit,
   commitInProgress,
+  isTransientNetworkFailure,
   formatGitError,
   explainGitError,
   isBlockedByLocalChanges,

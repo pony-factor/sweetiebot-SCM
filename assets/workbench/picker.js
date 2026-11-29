@@ -774,6 +774,11 @@ async function scmToolkitPushWithPullRetry(repository, originalPush, expectedBra
     }
 }
 
+function scmToolkitGitRemoteUnavailable(error) {
+    return /could not resolve host(?:name)?|temporary failure in name resolution|failed to connect|error connecting to api\.github\.com|network is unreachable|no route to host|connection (?:timed out|reset|closed|refused)|tls handshake timeout|i\/o timeout|dial tcp.*lookup|\b(?:ENOTFOUND|EAI_AGAIN|ENETUNREACH|ECONNRESET|ETIMEDOUT)\b|requested URL returned error: (?:502|503|504)/i
+        .test([error?.stderr, error?.stdout, error?.message, error?.code].filter(Boolean).join('\n'));
+}
+
 function scmToolkitGuardCommit(repository, commands, configuration, notifications, settings = {}) {
     if (!repository || typeof repository.commit !== 'function') return;
 
@@ -785,7 +790,7 @@ function scmToolkitGuardCommit(repository, commands, configuration, notification
         const originalCommit = repository.commit;
         const originalPush = repository.push;
 
-        const wrappedCommit = async function(message, options) {
+        const performCommit = async (message, options) => {
             // Blank-message commits generate their title inside Git's wrapper.
             // Show progress before any asynchronous preflight or model queueing.
             const generating = settings.aiCommit === true
@@ -892,7 +897,10 @@ function scmToolkitGuardCommit(repository, commands, configuration, notification
                 finishProgress(true);
                 // Preserve the branch being committed and run push/retry in the background.
                 pushTask = scmToolkitPushWithPullRetry(repository, originalPush, selectedBranch)
-                    .then(() => true, error => { notifications.error(error); return false; });
+                    .then(() => true, error => {
+                        if (!scmToolkitGitRemoteUnavailable(error)) notifications.error(error);
+                        return false;
+                    });
             } finally {
                 finishProgress(false);
                 if (commitLease) {
@@ -912,6 +920,17 @@ function scmToolkitGuardCommit(repository, commands, configuration, notification
                         await finish(false);
                     }
                 }
+            }
+        };
+
+        let committing = false;
+        const wrappedCommit = async function(message, options) {
+            if (committing) return;
+            committing = true;
+            try {
+                return await performCommit(message, options);
+            } finally {
+                committing = false;
             }
         };
 

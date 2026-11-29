@@ -1391,6 +1391,7 @@ def transform_git_background(source, remove=False):
     vscode = api[1]
     offset = source.index('{let ', match.start()) + 1
     injection = (BACKGROUND_GIT_START
+        + 'if(this._operations?.isRunning("Commit"))return;'
         + f'if({vscode}.workspace.getConfiguration("scmToolkit",{vscode}.Uri.file(this.root)).get("durableBackgroundCommits",false)&&!{options}.amend&&!{options}.empty&&!this.rebaseCommit)'
         + '{let sweetiebotResult=await '
         + f'{vscode}.commands.executeCommand("sweetiebot.queueCommit",{vscode}.Uri.file(this.root),'
@@ -1413,6 +1414,40 @@ def transform_git_background(source, remove=False):
             + '/* sweetiebot-background-push:end */')
         source = source[:push.end()] + handoff + source[push.end():]
     return source
+
+
+def transform_git_offline_notifications(source, remove=False):
+    """Leave expected transport failures in Git Output instead of prompting."""
+    start = '/* sweetiebot-git-offline:start */'
+    end = '/* sweetiebot-git-offline:end */'
+    if source.count(start) != source.count(end) or source.count(start) > 1:
+        raise ValueError('Incomplete Git offline notification patch.')
+    source = re.sub(re.escape(start) + r'.*?' + re.escape(end), '', source, flags=re.DOTALL)
+    if remove:
+        return source
+
+    ident = r'[A-Za-z_$][\w$]*'
+    pattern = (
+        rf'\.sendTelemetryEvent\("git\.command",\{{command:({ident})\}}\),'
+        rf'{ident}\.catch\(({ident})=>\{{(?=let {ident}=\{{modal:!0\}})'
+    )
+    matches = list(re.finditer(pattern, source))
+    if len(matches) != 1:
+        raise ValueError('Unsupported native Git command error handler.')
+    match = matches[0]
+    command, error = match.groups()
+    # Share the workbench's transport classifier across the two runtimes.
+    picker = (WORKBENCH_ASSETS / 'picker.js').read_text()
+    classifier = re.search(r'function scmToolkitGitRemoteUnavailable\(error\) \{\n.*?\n\}', picker, re.DOTALL)
+    if not classifier:
+        raise ValueError('Missing Git remote failure classifier.')
+    injection = (
+        start
+        + rf'if(/^(?:git\.(?:fetch|pull|push|sync|publish)|_git\.(?:fetch|pull))/.test({command})'
+        + f'&&({classifier[0]})({error}))return;'
+        + end
+    )
+    return source[:match.end()] + injection + source[match.end():]
 
 
 def transform_git_repository_limit(source, remove=False):
@@ -2167,9 +2202,11 @@ def main():
         git_old = git_extension.read_text()
         paths.append(git_extension)
         old.append(git_old)
-        new.append(transform_git_repository_limit(transform_git_refresh(
-            transform_git_background(git_old, remove=args.uninstall), remove=args.uninstall),
-            remove=args.uninstall))
+        git_new = git_old
+        for transform_git in (transform_git_background, transform_git_refresh,
+                              transform_git_offline_notifications, transform_git_repository_limit):
+            git_new = transform_git(git_new, remove=args.uninstall)
+        new.append(git_new)
         for browser_path, browser_old, browser_new in browser_pr.patch_files(args.app, remove=args.uninstall):
             paths.append(browser_path)
             old.append(browser_old)
