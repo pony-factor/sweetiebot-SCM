@@ -1,6 +1,7 @@
 'use strict';
 const assert = require('node:assert/strict');
-const { kefaniaChildEnvironment, missingAppRepositoryAccess, runKefania } = require('../../extension/codex/kefania/runner');
+const { kefaniaChildEnvironment, missingAppRepositoryAccess, runKefania,
+  createPublicationActions, DESCRIPTION_TRAILER } = require('../../extension/codex/kefania/runner');
 
 async function run() {
   const legacy = await kefaniaChildEnvironment('pony-factor/example', {
@@ -43,19 +44,25 @@ async function run() {
   assert.equal(child.SWEETIEBOT_LINDSEY_APP_PRIVATE_KEY, undefined);
   assert.equal(env.GH_TOKEN, 'personal-token', 'Never change the parent environment');
   const personal = await kefaniaChildEnvironment('pony-factor/example', {
-    botOnly: true, personalCli: true, env,
+    personalCli: true, env,
+    async personal(account, _run, source) {
+      assert.equal(account, 'JFWooten4');
+      assert.equal(source.GH_TOKEN, undefined, 'Ignore inherited tokens');
+      return { login: account, accessToken: 'verified-personal-token' };
+    },
     async roleToken() { throw Error('Personal mode must not request an App token'); }
   });
   assert.equal(personal.KEFANIA_GITHUB_AUTH, 'cli');
-  assert.equal(personal.GH_TOKEN, undefined, 'Use the local gh login, not an inherited token');
-  assert.equal(personal.GITHUB_TOKEN, undefined);
+  assert.equal(personal.GH_TOKEN, 'verified-personal-token');
+  assert.equal(personal.GITHUB_TOKEN, 'verified-personal-token');
   assert.equal(personal.KEFANIA_GITHUB_PRIVATE_KEY, undefined);
   assert.equal(personal.KEFANIA_GITHUB_APP_ID, undefined);
   assert.equal(env.GH_TOKEN, 'personal-token');
 
   const reviewer = await kefaniaChildEnvironment('upstream/project', {
     botOnly: true, reviewerCli: true, env,
-    async reviewer(_expected, _run, source) {
+    async reviewer(_expected, _run, source, defaultAccount) {
+      assert.equal(defaultAccount, 'starlight-pony');
       assert.equal(source.GH_TOKEN, undefined);
       assert.equal(source.SWEETIEBOT_KEFANIA_APP_PRIVATE_KEY, undefined);
       return { login: 'dedicated-reviewer', accessToken: 'verified-reviewer-token' };
@@ -76,61 +83,63 @@ async function run() {
   const denied = Error('GitHub App kefania request failed (HTTP 404).');
   denied.code = 'SWEETIEBOT_APP_REPOSITORY_ACCESS';
   assert.equal(missingAppRepositoryAccess(denied), true);
+  const unauthorized = Object.assign(Error('PR access denied'), { code: 'SWEETIEBOT_PR_ACCESS_DENIED' });
 
-  const modes = [];
-  const result = await runKefania('/tmp/repo', { contextOnly: true }, {
-    botOnly: true, async attempt(root, input, options) {
-      modes.push(options.personalCli ? 'cli' : 'app');
-      if (!options.personalCli) throw Error('Install codex-pony on this repository.');
-      return { newPullRequest: { allowed: true } };
-    }
-  });
-  assert.equal(result.newPullRequest.allowed, true);
-  assert.deepEqual(modes, ['app', 'cli']);
   for (const input of [
+    { repository: 'owner/project', contextOnly: true },
+    { repository: 'owner/project', preparedDraft: { title: 'Test' } },
     { repository: 'upstream/project', headRepository: 'owner/fork', contextOnly: true },
     { repository: 'upstream/project', headRepository: 'owner/fork', preparedDraft: { title: 'Test' } }
   ]) {
-    const upstreamModes = [];
-    await assert.rejects(runKefania('/tmp/repo', input, {
-      botOnly: true, async attempt(_root, actual, options) {
-        assert.equal(actual, input);
-        upstreamModes.push(options.reviewerCli ? 'reviewer' : options.personalCli ? 'human' : 'app');
-        if (!options.reviewerCli) throw Error('Install codex-pony on this repository.');
-        throw Error('Reviewer not authenticated');
-      }
-    }), /Reviewer not authenticated/);
-    assert.deepEqual(upstreamModes, ['app', 'reviewer'], 'Never retry an upstream PR as the human');
-  }
-  const upstreamSuccess = await runKefania('/tmp/repo', {
-    repository: 'upstream/project', headRepository: 'owner/fork', contextOnly: true
-  }, { botOnly: true, async attempt(_root, input, options) {
-    assert.equal(input.repository, 'upstream/project');
-    assert.equal(input.headRepository, 'owner/fork');
-    if (!options.reviewerCli) throw denied;
-    return { newPullRequest: { allowed: true } };
-  } });
-  assert.equal(upstreamSuccess.newPullRequest.allowed, true);
-  const localUpstreamModes = [];
-  const localUpstream = await runKefania('/tmp/repo', {
-    repository: 'upstream/project', headRepository: 'owner/fork'
-  }, { async attempt(_root, _input, options) {
-    localUpstreamModes.push(options);
-    if (!options.reviewerCli) throw denied;
-    return { url: 'https://github.com/upstream/project/pull/1' };
-  } });
-  assert.deepEqual(localUpstreamModes, [{ botOnly: true }, { botOnly: true, reviewerCli: true }]);
-  assert.equal(localUpstream.url, 'https://github.com/upstream/project/pull/1');
-  let unrelatedCalls = 0;
-  await assert.rejects(runKefania('/tmp/repo', { preparedDraft: { title: 'Test' } }, {
-    botOnly: true, async attempt() {
-      unrelatedCalls++;
-      throw Error('GitHub rate limit exceeded');
+    const order = [{ botOnly: true }, { reviewerCli: true }, { personalCli: true }];
+    for (const attempts of [1, 2, 3]) {
+      const modes = [];
+      const result = await runKefania('/tmp/repo', input, {
+        async attempt(_root, actual, options) {
+          assert.equal(actual, input);
+          modes.push(options);
+          if (modes.length < attempts) throw options.botOnly ? denied : unauthorized;
+          return { ok: true };
+        }
+      });
+      assert.equal(result.ok, true);
+      assert.deepEqual(modes, order.slice(0, attempts));
     }
-  }), /rate limit/);
-  assert.equal(unrelatedCalls, 1);
+  }
+  for (const firstAppFails of [false, true]) {
+    let calls = 0;
+    await assert.rejects(runKefania('/tmp/repo', { preparedDraft: { title: 'Test' } }, {
+      async attempt() {
+        if (++calls === 1 && firstAppFails) throw denied;
+        throw Error('GitHub request timed out');
+      }
+    }), /timed out/);
+    assert.equal(calls, firstAppFails ? 2 : 1, 'Do not retry an ambiguous write');
+  }
   await assert.rejects(kefaniaChildEnvironment('pony-factor/example', {
     botOnly: true, env, async roleToken() { throw Error('App not installed'); }
   }), /App not installed/, 'Other App failures must still fail closed');
+
+  let responseError;
+  const actions = createPublicationActions(({ request, upstreamRequest }) => {
+    assert.equal(request, upstreamRequest, 'A fork must use the same selected identity');
+    return {
+      context: () => request('repos/owner/project/pulls'),
+      create: body => request('repos/owner/project/pulls', { method: 'POST', body })
+    };
+  }, async (_endpoint, options) => {
+    if (responseError) throw responseError;
+    return options?.body;
+  });
+  assert.deepEqual(await actions.create({ title: 'Title', body: 'Body\n\n' + DESCRIPTION_TRAILER }), {
+    title: 'Title', body: 'Body\n\n' + DESCRIPTION_TRAILER
+  });
+  responseError = Object.assign(Error('Forbidden'), { status: 403 });
+  await assert.rejects(actions.context(), { status: 403 });
+  assert.equal(responseError.code, undefined, 'Never switch identities after a successful create');
+  const rejected = createPublicationActions(({ request }) => ({
+    create: body => request('repos/owner/project/pulls', { method: 'POST', body })
+  }), async () => { throw responseError; });
+  await assert.rejects(rejected.create({ body: 'Body' }), { code: 'SWEETIEBOT_PR_ACCESS_DENIED' });
 }
 run().catch(error => { console.error(error); process.exitCode = 1; });
