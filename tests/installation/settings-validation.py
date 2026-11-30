@@ -40,6 +40,39 @@ from tests.fixtures.configurator_support import form_values
 
 
 class SettingsValidationTests(unittest.TestCase):
+    def test_file_icon_color_defaults_to_theme_and_accepts_hex(self):
+        values = form_values()
+        self.assertEqual(configurator.parse_submission(values)["fileIconColor"], "")
+        values["fileIconColor"] = [" #1269ab "]
+        parsed = configurator.parse_submission(values)
+        self.assertEqual(parsed["fileIconColor"], "#1269ab")
+        page = configurator.render_form(parsed, [], "Ready", "test-token", "Save")
+        self.assertIn('name="fileIconColor" value="#1269ab"', page)
+        self.assertIn('id="fileIconColor-picker" type="color"', page)
+        self.assertIn('id="fileIconColor-reset" type="button">Use theme', page)
+        with self.assertRaisesRegex(ValueError, "hexadecimal"):
+            configurator.parse_submission(dict(values, fileIconColor=["red"]))
+
+    def test_custom_workbench_css_path_is_editable_and_can_be_cleared(self):
+        values = form_values()
+        values["customWorkbenchCssPath"] = ["~/Code/Custom Styles.css"]
+        parsed = configurator.parse_submission(values)
+        self.assertEqual(parsed["customWorkbenchCssPath"], "~/Code/Custom Styles.css")
+        page = configurator.render_form(parsed, [], "Ready", "test-token", "Save")
+        self.assertIn('name="customWorkbenchCssPath" value="~/Code/Custom Styles.css"', page)
+
+        values["customWorkbenchCssPath"] = [""]
+        self.assertEqual(configurator.parse_submission(values)["customWorkbenchCssPath"], "")
+        with patch.object(toolkit_settings, "read_git_string",
+                          side_effect=lambda key, default, preserve_empty=False:
+                          "" if key == "sweetiebot.custom-workbench-css-path" and preserve_empty else default), \
+                patch.object(toolkit_settings, "read_git_bool", side_effect=lambda key, default: default):
+            self.assertEqual(toolkit_settings.load_settings()["customWorkbenchCssPath"], "")
+
+        values["customWorkbenchCssPath"] = ["relative.css"]
+        with self.assertRaisesRegex(ValueError, "absolute path"):
+            configurator.parse_submission(values)
+
     def test_browser_toggles_default_off_and_save_on(self):
         values = form_values()
         self.assertFalse(install.DEFAULT_SETTINGS["cmdClickCloseOthers"])

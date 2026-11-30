@@ -11,7 +11,9 @@ for _sb_parent in _sb_path(__file__).resolve().parents:
         importaliases.install()
         break
 
+import base64
 import json
+import re
 import contextlib
 import io
 import subprocess
@@ -244,10 +246,34 @@ class WorkbenchRepairTests(WorkbenchFixture):
         self.assertIn("scmToolkitCreateControls(this,", js)
         self.assertIn('"commitButtonLabel":"Send"', js)
         self.assertIn(install.START, css)
+        self.assertNotIn(".show-file-icons .folder-icon::before", css)
         self.assertTrue((self.paths[0].parent / "sweetiebot/manifest.json").is_file())
         backups = list(self.root.glob("sweetiebot-scm-repair-*"))
         self.assertEqual(len(backups), 1)
         self.assertEqual([(backups[0] / path.name).read_text() for path in self.paths], self.original)
+
+    def test_file_icon_color_is_opt_in_and_removed_when_restoring_theme(self):
+        # Start with a workbench patched by the original PR.
+        js, css = install.transform(*self.original, settings=SETTINGS)
+        css = css.replace(install.END, ".show-file-icons .folder-icon::before {filter: invert(1)}" + install.END)
+        self.paths[0].write_text(js)
+        self.paths[1].write_text(css)
+
+        install.repair_workbench(self.app, SETTINGS)
+        self.assertNotIn(".show-file-icons .folder-icon::before", self.contents()[1])
+
+        selected = dict(SETTINGS, fileIconColor="#1269ab")
+        install.repair_workbench(self.app, selected)
+        js, css = self.contents()
+        self.assertNotIn('"fileIconColor"', js)
+        self.assertEqual(css.count(".show-file-icons .folder-icon::before"), 1)
+        self.assertIn(".show-file-icons .rootfolder-icon::before", css)
+        self.assertIn(".show-file-icons .md-ext-file-icon.file-icon::before", css)
+        encoded = re.search(r"data:image/svg\+xml;base64,([A-Za-z0-9+/=]+)#tint", css)[1]
+        self.assertIn(b'flood-color="#1269ab"', base64.b64decode(encoded))
+
+        install.repair_workbench(self.app, dict(selected, fileIconColor=""))
+        self.assertNotIn(".show-file-icons .folder-icon::before", self.contents()[1])
 
     def test_check_does_not_write_bundles_components_or_backups(self):
         with patch("sys.argv", ["install.py", "--app", str(self.app), "--workbench-only", "--check"]), \
@@ -291,6 +317,48 @@ class WorkbenchRepairTests(WorkbenchFixture):
         self.assertEqual(self.contents(), first)
         self.assertEqual(len(list(self.root.glob("sweetiebot-scm-repair-*"))), 1)
         self.assertEqual(first[0].count(install.START), 1)
+
+    def test_repair_restores_and_removes_local_workbench_css(self):
+        source = self.root / "Library/Application Support/Sweetiebot/workbench.css"
+        source.parent.mkdir(parents=True)
+        custom = ".tab { background-image: linear-gradient(to right, red, blue); }"
+        source.write_text(custom, encoding="utf-8")
+        with patch.object(Path, "home", return_value=self.root):
+            install.repair_workbench(self.app, SETTINGS, check=True)
+            self.assertEqual(self.contents(), self.original)
+            for _ in range(2):
+                for path, content in zip(self.paths, self.original):
+                    path.write_text(content)
+                install.repair_workbench(self.app, SETTINGS)
+                self.assertTrue(self.paths[1].read_text().endswith(
+                    install.CUSTOM_CSS_START + custom + install.CUSTOM_CSS_END
+                ))
+            install.repair_workbench(self.app, SETTINGS)
+            self.assertEqual(self.paths[1].read_text().count(custom), 1)
+            self.assertNotIn(custom, install.apply_custom_workbench_css(
+                self.paths[1].read_text(), remove=True
+            ))
+            source.unlink()
+            install.repair_workbench(self.app, SETTINGS)
+        self.assertNotIn(custom, self.paths[1].read_text())
+        self.assertIn(install.START, self.paths[1].read_text())
+
+    def test_workbench_repair_rereads_the_configured_css_file(self):
+        source = self.root / "custom styles.css"
+        settings = dict(SETTINGS, customWorkbenchCssPath=str(source))
+        source.write_text(".one { color: green; }", encoding="utf-8")
+        install.repair_workbench(self.app, settings)
+        self.assertIn(".one { color: green; }", self.paths[1].read_text())
+        self.assertNotIn(str(source), self.paths[0].read_text())
+
+        source.write_text(".two { color: blue; }", encoding="utf-8")
+        install.repair_workbench(self.app, settings)
+        css = self.paths[1].read_text()
+        self.assertNotIn(".one { color: green; }", css)
+        self.assertIn(".two { color: blue; }", css)
+
+        install.repair_workbench(self.app, dict(settings, customWorkbenchCssPath=""))
+        self.assertNotIn(install.CUSTOM_CSS_START, self.paths[1].read_text())
 
     def test_incompatible_modes_are_rejected_before_loading_settings(self):
         for flag in ("--uninstall", "--configure", "--codex-only", "--ui-only"):

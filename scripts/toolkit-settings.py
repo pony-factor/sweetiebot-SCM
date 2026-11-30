@@ -24,6 +24,7 @@ from message_bar import DEFAULT_MESSAGE_BAR_LAYOUT_JSON, MESSAGE_BAR_VISIBILITY_
 
 DEFAULT_PLACEHOLDER_PREFIX = "hoof_"
 PLACEHOLDER_PREFIX_PATTERN = r"[A-Za-z][A-Za-z0-9_-]{0,14}_"
+DEFAULT_WORKBENCH_CSS_PATH = "~/Library/Application Support/Sweetiebot/workbench.css"
 
 
 DEFAULT_SETTINGS = {
@@ -111,6 +112,8 @@ DEFAULT_SETTINGS = {
     "cloudRepositorySync": False,
     "cmdClickCloseOthers": False,
     "compactWindowButton": True,
+    "fileIconColor": "",
+    "customWorkbenchCssPath": DEFAULT_WORKBENCH_CSS_PATH,
     "newWorkspaceWindowButton": True,
     "windowHeading": "",
     "windowName": "",
@@ -282,6 +285,15 @@ def read_git_string(key, default, preserve_empty=False):
     return value if value or preserve_empty else default
 
 
+def resolve_workbench_css_path(value):
+    if not value:
+        return None
+    path = Path.home() / value[2:] if value.startswith("~/") else Path(value)
+    if not path.is_absolute() or path.suffix.lower() != ".css":
+        raise ValueError("Enter an absolute path or a path starting with ~/ to a .css file.")
+    return path
+
+
 def load_settings():
     settings = {}
     for name, default in DEFAULT_SETTINGS.items():
@@ -297,7 +309,7 @@ def load_settings():
             settings[name] = read_git_string(
                 git_key,
                 default,
-                preserve_empty=name == "branchNameDisabledPacks",
+                preserve_empty=name in {"branchNameDisabledPacks", "customWorkbenchCssPath"},
             )
     # Honor an existing right-hand preference until the user saves a dropdown choice.
     new_position = read_git_string(SETTING_KEYS["kefaniaCloseButtonPosition"], None)
@@ -431,6 +443,8 @@ SETTING_KEYS = {
     "cloudRepositorySync": "sweetiebot.cloud-repository-sync",
     "cmdClickCloseOthers": "sweetiebot.cmd-click-close-others",
     "compactWindowButton": "sweetiebot.compact-window-button",
+    "fileIconColor": "sweetiebot.file-icon-color",
+    "customWorkbenchCssPath": "sweetiebot.custom-workbench-css-path",
     "newWorkspaceWindowButton": "sweetiebot.new-workspace-window-button",
     "windowHeading": "sweetiebot.window-heading",
     "windowName": "sweetiebot.window-name",

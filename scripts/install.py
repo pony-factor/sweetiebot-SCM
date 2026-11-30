@@ -42,7 +42,7 @@ import codex_button_icon
 import github_pr
 import browser_pr
 from pathlib import Path
-from toolkit_settings import DEFAULT_SETTINGS, load_settings, persist_message_bar_layout, read_git_bool, read_git_string, migrate_legacy_git_settings
+from toolkit_settings import DEFAULT_SETTINGS, DEFAULT_WORKBENCH_CSS_PATH, load_settings, persist_message_bar_layout, read_git_bool, read_git_string, migrate_legacy_git_settings, resolve_workbench_css_path
 from branch_names import resolve_runtime_settings
 
 HERE = Path(__file__).resolve().parent
@@ -51,6 +51,8 @@ CODEX_ASSETS = HERE.parent / "assets/codex"
 TWILIGHT_STOP_PNG = HERE.parent / "assets/imgs/twi-stop.png"
 START = '\n/* scm-toolkit:start */\n'
 END = '\n/* scm-toolkit:end */\n'
+CUSTOM_CSS_START = '\n/* sweetiebot-custom-css:start */\n'
+CUSTOM_CSS_END = '\n/* sweetiebot-custom-css:end */\n'
 CODEX_START = '\n/* scm-toolkit-codex-countdown:start */\n'
 CODEX_END = '\n/* scm-toolkit-codex-countdown:end */\n'
 CODEX_HIDE_RESET_START = '\n/* scm-toolkit-codex-hide-reset-times:start */\n'
@@ -1622,6 +1624,8 @@ def transform(js, css, remove=False, settings=None):
 
     settings = load_settings() if settings is None else settings
     runtime_settings = resolve_runtime_settings(settings)
+    runtime_settings.pop("customWorkbenchCssPath", None)
+    runtime_settings.pop("fileIconColor", None)
     runtime_settings["codexCoauthorIconDataUrl"] = codex_button_icon.icon_data_url()
     changes = edits(js, settings=settings)
     for edit in changes:
@@ -1653,6 +1657,20 @@ def transform(js, css, remove=False, settings=None):
     )
     toolkit_css = (WORKBENCH_ASSETS / "picker.css").read_text()
     toolkit_css += "\n" + (WORKBENCH_ASSETS / "branch-strip.css").read_text()
+    file_icon_color = codex_colors.validate_color(settings.get("fileIconColor", ""))
+    if file_icon_color:
+        # Use the icon's alpha as a mask so the tint preserves the theme's artwork.
+        svg = (
+            '<svg xmlns="http://www.w3.org/2000/svg">'
+            '<filter id="tint" color-interpolation-filters="sRGB">'
+            f'<feFlood flood-color="{file_icon_color}"/>'
+            '<feComposite in2="SourceAlpha" operator="in"/>'
+            '</filter></svg>'
+        )
+        encoded = base64.b64encode(svg.encode("ascii")).decode("ascii")
+        toolkit_css += "\n" + (WORKBENCH_ASSETS / "file-icon-color.css").read_text().replace(
+            "__FILE_ICON_FILTER__", f'url("data:image/svg+xml;base64,{encoded}#tint")'
+        )
     if settings.get("hideSCMProgress", True):
         toolkit_css += "\n" + (WORKBENCH_ASSETS / "hide-progress.css").read_text()
     if not settings["filledButtons"]:
@@ -1796,6 +1814,34 @@ def write_pair(paths, new_contents, old_contents):
         raise
 
 
+def apply_custom_workbench_css(css, source_path=DEFAULT_WORKBENCH_CSS_PATH, *, remove=False):
+    if CUSTOM_CSS_START in css or CUSTOM_CSS_END in css:
+        if css.count(CUSTOM_CSS_START) != 1 or css.count(CUSTOM_CSS_END) != 1:
+            raise ValueError("Unexpected Sweetiebot custom CSS patch markers.")
+        before, block = css.split(CUSTOM_CSS_START, 1)
+        if CUSTOM_CSS_END not in block:
+            raise ValueError("Unexpected Sweetiebot custom CSS patch marker order.")
+        _, after = block.split(CUSTOM_CSS_END, 1)
+        css = before + after
+    if remove:
+        return css
+
+    source = resolve_workbench_css_path(source_path)
+    if source is None:
+        return css
+    try:
+        custom = source.read_text(encoding="utf-8-sig").strip()
+    except FileNotFoundError:
+        if source_path != DEFAULT_WORKBENCH_CSS_PATH:
+            print("Warning: The custom workbench CSS file set in Magic Settings was not found.")
+        return css
+    if not custom:
+        return css
+    if any(marker.strip() in custom for marker in (START, END, CUSTOM_CSS_START, CUSTOM_CSS_END)):
+        raise ValueError("The custom workbench CSS file contains a reserved patch marker.")
+    return css + CUSTOM_CSS_START + custom + CUSTOM_CSS_END
+
+
 def invalidate_extension_cache(app):
     """Discard only VS Code's manifest scan so the next reload sees new labels."""
     try:
@@ -1815,6 +1861,9 @@ def repair_workbench(app, settings, *, check=False):
     version, paths = application_paths(app)
     old = [path.read_text() for path in paths]
     new = list(transform(*old, settings=settings))
+    new[1] = apply_custom_workbench_css(
+        new[1], settings.get("customWorkbenchCssPath", DEFAULT_WORKBENCH_CSS_PATH)
+    )
     components_changed = sync_live_components(paths[0].parent, check=True)
     if check:
         print(f"Validated SCM workbench repair for VS Code {version}; no files changed.")
@@ -2168,6 +2217,11 @@ def main():
         if args.codex_only
         else list(transform(*old, remove=args.uninstall, settings=settings))
     )
+    if not args.codex_only:
+        new[1] = apply_custom_workbench_css(
+            new[1], settings.get("customWorkbenchCssPath", DEFAULT_WORKBENCH_CSS_PATH),
+            remove=args.uninstall,
+        )
     wrapper_path = ai_wrapper_path()
     wrapper_changed = (
         False

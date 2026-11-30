@@ -96,6 +96,10 @@ git config --global sweetiebot.ai-commit-model qwen2.5-coder:7b
 
 Use the live Settings page for the complete option list, defaults, and descriptions rather than relying on hardcoded examples in this README. Manual changes affecting the installed workbench may require another `python3 scripts/install.py` and a VS Code reload.
 
+### Folder and Markdown icon color
+
+Folder and Markdown icons inherit the active VS Code file icon theme by default. To apply a tint, open **Magic Settings → Window → Folder and Markdown icon color**, use the picker or enter a hex color, then select **Rebuild app** and reload VS Code. Choose **Use theme** to restore the theme colors on the next rebuild. The selected theme supplies the icon shapes.
+
 ## Source Control and committing
 
 Sweetiebot retains VS Code's native commit and Git actions while adding optional controls beside the commit message: a branch selector, branch creation and cleanup, a push checkbox, inline-completion toggle, configurable labels and button appearance, and a Codex co-author action.
