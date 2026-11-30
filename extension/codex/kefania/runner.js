@@ -2,12 +2,10 @@
 const { spawn } = require('node:child_process');
 const path = require('node:path');
 const { pathToFileURL } = require('node:url');
-const { reviewerIdentity, githubCliIdentity, cleanGhEnvironment } = require('../../github/reviewer-account');
+const { reviewerIdentity, gitCredentialIdentity, cleanGhEnvironment } = require('../../github/reviewer-account');
 const { resolveKefaniaFile } = require('./paths');
 const { createPonyPublishQueue } = require('../../commits/pony/queue');
 const { separateAppsEnabled, stripAppSecrets, getRoleInstallationToken } = require('../../github/app-identity');
-
-const PERSONAL_PR_ACCOUNT = 'JFWooten4';
 
 function missingAppRepositoryAccess(error) {
   return error?.code === 'SWEETIEBOT_APP_REPOSITORY_ACCESS' ||
@@ -24,7 +22,8 @@ function unavailableApp(error) {
 const ponyPublishQueue = createPonyPublishQueue();
 
 async function kefaniaChildEnvironment(repository, { botOnly = false, personalCli = false, reviewerCli = false,
-  env = process.env, roleToken = getRoleInstallationToken, reviewer = reviewerIdentity, personal = githubCliIdentity } = {}) {
+  repositoryPath, headRepository, env = process.env, roleToken = getRoleInstallationToken,
+  reviewer = reviewerIdentity, personal = gitCredentialIdentity } = {}) {
   const child = reviewerCli || personalCli ? cleanGhEnvironment(stripAppSecrets(env)) : stripAppSecrets(env);
   delete child.SWEETIEBOT_PR_PERSONAL_OPENER;
   child.PATH = [env.PATH, '/opt/homebrew/bin', '/usr/local/bin'].filter(Boolean).join(path.delimiter);
@@ -32,8 +31,8 @@ async function kefaniaChildEnvironment(repository, { botOnly = false, personalCl
     let identity;
     try {
       identity = reviewerCli
-        ? await reviewer(undefined, undefined, child, 'starlight-pony')
-        : await personal(PERSONAL_PR_ACCOUNT, undefined, child);
+        ? await reviewer(undefined, undefined, child)
+        : await personal(repositoryPath, headRepository || repository, child);
     } catch (error) {
       error.code = 'SWEETIEBOT_PR_ACCESS_DENIED';
       throw error;
@@ -45,9 +44,7 @@ async function kefaniaChildEnvironment(repository, { botOnly = false, personalCl
     child.GH_HOST = 'github.com';
     child.GH_TOKEN = identity.accessToken;
     child.GITHUB_TOKEN = identity.accessToken;
-    if (identity.login.toLowerCase() === PERSONAL_PR_ACCOUNT.toLowerCase()) {
-      child.SWEETIEBOT_PR_PERSONAL_OPENER = '1';
-    }
+    if (personalCli) child.SWEETIEBOT_PR_PERSONAL_OPENER = '1';
   } else if (separateAppsEnabled(env)) {
     const auth = await roleToken('kefania', repository, { env });
     // In Kefania's local-pr runner the cli transport accepts a GH_TOKEN
@@ -66,7 +63,8 @@ async function kefaniaChildEnvironment(repository, { botOnly = false, personalCl
 
 async function runKefaniaAttempt(repositoryPath, input, { botOnly = false, personalCli = false, reviewerCli = false } = {}) {
   const runner = await resolveKefaniaFile(repositoryPath, path.join('src', 'local-pr.js'));
-  const env = await kefaniaChildEnvironment(input?.repository, { botOnly, personalCli, reviewerCli });
+  const env = await kefaniaChildEnvironment(input?.repository, { botOnly, personalCli, reviewerCli,
+    repositoryPath, headRepository: input?.headRepository });
   return new Promise((resolve, reject) => {
     const child = spawn('node', [__filename, runner],
       { cwd: repositoryPath, env, stdio: ['pipe', 'pipe', 'pipe'] });

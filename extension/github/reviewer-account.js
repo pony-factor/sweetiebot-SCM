@@ -28,8 +28,7 @@ async function githubCliIdentity(account, run = runFile, source = process.env) {
   const authenticatedEnv = { ...env, GH_TOKEN: token, GH_HOST: 'github.com' };
   let login;
   try {
-    login = (await run('gh', ['api', 'user', '--hostname', 'github.com', '--jq', '.login'],
-      { ...options, env: authenticatedEnv })).stdout.trim();
+    login = await authenticatedLogin(run, { ...options, env: authenticatedEnv });
   } catch {
     throw new Error('Could not verify the GitHub CLI identity for ' + account + '.');
   }
@@ -39,16 +38,42 @@ async function githubCliIdentity(account, run = runFile, source = process.env) {
   return { login, accessToken: token, env: authenticatedEnv };
 }
 
-async function reviewerIdentity(expected, run = runFile, source = process.env, defaultAccount) {
+async function authenticatedLogin(run, options) {
+  const login = (await run('gh', ['api', 'user', '--hostname', 'github.com', '--jq', '.login'], options)).stdout.trim();
+  if (!LOGIN.test(login)) throw new Error('GitHub did not return a user login.');
+  return login;
+}
+
+function fillGitCredential(input, options) {
+  const result = runFile('git', ['-c', 'credential.interactive=never', 'credential', 'fill'], options);
+  result.child.stdin.on('error', () => {});
+  result.child.stdin.end(input);
+  return result;
+}
+
+async function gitCredentialIdentity(repositoryPath, repository, source = process.env,
+  { fill = fillGitCredential, run = runFile } = {}) {
+  if (!/^[\w.-]+\/[\w.-]+$/.test(repository || '')) throw new Error('Invalid GitHub repository for Git authentication.');
+  const env = { ...cleanGhEnvironment(source), GIT_TERMINAL_PROMPT: '0' };
+  const options = { cwd: repositoryPath, env, timeout: 15000, maxBuffer: 1024 * 1024 };
+  try {
+    const { stdout } = await fill('protocol=https\nhost=github.com\npath=' + repository + '.git\n\n', options);
+    const token = stdout.match(/^password=([^\s]+)\r?$/m)?.[1];
+    if (!token) throw new Error('Missing credential');
+    const login = await authenticatedLogin(run, { ...options, env: { ...env, GH_TOKEN: token } });
+    return { login, accessToken: token };
+  } catch {
+    throw new Error('Could not verify a personal GitHub account using this checkout’s Git credential helper.');
+  }
+}
+
+async function reviewerIdentity(expected, run = runFile, source = process.env) {
   const options = { env: cleanGhEnvironment(source), timeout: 15000, maxBuffer: 1024 * 1024 };
   let account;
   try {
     account = (await run('git', ['config', '--global', '--get', ACCOUNT_KEY], options)).stdout.trim();
   } catch {
-    if (!defaultAccount) {
-      throw new Error('Configure a dedicated GitHub AI reviewer with git config --global ' + ACCOUNT_KEY + ' USERNAME.');
-    }
-    account = defaultAccount;
+    throw new Error('Configure a dedicated GitHub AI reviewer with git config --global ' + ACCOUNT_KEY + ' USERNAME.');
   }
   if (!LOGIN.test(account)) throw new Error('The configured GitHub AI reviewer username is invalid.');
   if (expected && account.toLowerCase() !== expected.toLowerCase()) {
@@ -79,4 +104,4 @@ function reviewArguments(args) {
   return result;
 }
 
-module.exports = { cleanGhEnvironment, githubCliIdentity, reviewerIdentity, reviewArguments };
+module.exports = { cleanGhEnvironment, gitCredentialIdentity, reviewerIdentity, reviewArguments };

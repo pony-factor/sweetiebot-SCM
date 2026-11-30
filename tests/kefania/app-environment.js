@@ -2,6 +2,7 @@
 const assert = require('node:assert/strict');
 const { kefaniaChildEnvironment, missingAppRepositoryAccess, runKefania,
   createPublicationActions, DESCRIPTION_TRAILER } = require('../../extension/codex/kefania/runner');
+const { gitCredentialIdentity } = require('../../extension/github/reviewer-account');
 
 async function run() {
   const legacy = await kefaniaChildEnvironment('pony-factor/example', {
@@ -46,11 +47,12 @@ async function run() {
   assert.equal(child.SWEETIEBOT_LINDSEY_APP_PRIVATE_KEY, undefined);
   assert.equal(env.GH_TOKEN, 'personal-token', 'Never change the parent environment');
   const personal = await kefaniaChildEnvironment('pony-factor/example', {
-    personalCli: true, env,
-    async personal(account, _run, source) {
-      assert.equal(account, 'JFWooten4');
+    personalCli: true, repositoryPath: '/tmp/fork', headRepository: 'any-user/fork', env,
+    async personal(checkout, repository, source) {
+      assert.equal(checkout, '/tmp/fork');
+      assert.equal(repository, 'any-user/fork');
       assert.equal(source.GH_TOKEN, undefined, 'Ignore inherited tokens');
-      return { login: account, accessToken: 'verified-personal-token' };
+      return { login: 'any-user', accessToken: 'verified-personal-token' };
     },
     async roleToken() { throw Error('Personal mode must not request an App token'); }
   });
@@ -64,8 +66,7 @@ async function run() {
 
   const reviewer = await kefaniaChildEnvironment('upstream/project', {
     botOnly: true, reviewerCli: true, env,
-    async reviewer(_expected, _run, source, defaultAccount) {
-      assert.equal(defaultAccount, 'starlight-pony');
+    async reviewer(_expected, _run, source) {
       assert.equal(source.GH_TOKEN, undefined);
       assert.equal(source.SWEETIEBOT_KEFANIA_APP_PRIVATE_KEY, undefined);
       return { login: 'dedicated-reviewer', accessToken: 'verified-reviewer-token' };
@@ -81,6 +82,26 @@ async function run() {
   await assert.rejects(kefaniaChildEnvironment('upstream/project', {
     reviewerCli: true, env, async reviewer() { throw Error('Reviewer not authenticated'); }
   }), /not authenticated/);
+
+  const credential = await gitCredentialIdentity('/tmp/fork', 'any-user/fork', env, {
+    async fill(input, options) {
+      assert.equal(input, 'protocol=https\nhost=github.com\npath=any-user/fork.git\n\n');
+      assert.equal(options.cwd, '/tmp/fork');
+      assert.equal(options.env.GIT_TERMINAL_PROMPT, '0');
+      assert.equal(options.env.GH_TOKEN, undefined);
+      return { stdout: 'username=x-access-token\npassword=fake-git-token\n' };
+    },
+    async run(command, args, options) {
+      assert.equal(command, 'gh');
+      assert.deepEqual(args, ['api', 'user', '--hostname', 'github.com', '--jq', '.login']);
+      assert.equal(options.env.GH_TOKEN, 'fake-git-token');
+      return { stdout: 'any-user\n' };
+    }
+  });
+  assert.equal(credential.login, 'any-user');
+  await assert.rejects(gitCredentialIdentity('/tmp/fork', 'any-user/fork', env, {
+    async fill() { throw new Error('private helper details'); }
+  }), { message: 'Could not verify a personal GitHub account using this checkout’s Git credential helper.' });
 
   assert.equal(missingAppRepositoryAccess(Error('Install codex-pony on this repository.')), true);
   assert.equal(missingAppRepositoryAccess(Error('Invalid private key')), false);
