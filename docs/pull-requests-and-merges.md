@@ -2,8 +2,9 @@
 
 ## Creation and publication
 
-For a checkout that GitHub identifies as a fork, New PR prefers the verified parent repository and its default branch. The fork's published topic branch remains the PR head using Kefania's `headRepository` field. When the upstream Kefania App is missing or unverified, Sweetiebot warns at click time and attempts the upstream PR through the verified dedicated account configured in Magic Settings → AI GitHub Account, not the active human CLI account. If upstream access is denied, a separate explicit confirmation is required before targeting the fork's `main`. Canceling does not publish a PR. Stacked PRs retain their actual parent branch as base.
+Sweetiebot tries to publish a new PR as the Kefania GitHub App first. If access fails, it tries the dedicated account from Magic Settings → AI GitHub Account, then verifies the personal account supplied by the checkout’s Git credential helper for the GitHub repository. Sweetiebot appends the automated-description disclosure image when it publishes using that personal credential.
 
+For a fork, New PR prefers the verified parent repository and its default branch. The fork's published topic branch remains the PR head. If upstream access fails for all three identities, targeting the fork's `main` requires separate confirmation. Stacked PRs retain their actual parent branch as base.
 
 **New PR** starts a dedicated Sweetiebot PR workspace and ChatGPT drafting/research flow. The local **Kefania** runner supplies repository context, diff, actual head/base, and publication handoff. Opening a chat or creating a draft does **not** itself create a remote PR. `sweetiebot.autoPublishPullRequests` defaults to `true` in the manifest for **completed eligible drafts**; local settings and successful authorization control whether publishing actually happens. Optional independent pony-profile research is separate from PR description drafting; it includes a sourced **Important moments** section with timestamped links into verified full episodes when available. The existing confirmation window renders those Markdown links locally, and the research is not copied into the PR description.
 

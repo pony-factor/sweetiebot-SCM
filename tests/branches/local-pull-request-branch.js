@@ -43,6 +43,7 @@ try {
 
 const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'sweetiebot-local-pr-'));
 async function run() {
+  process.env.SWEETIEBOT_BOT_IDENTITY_MODE = 'legacy';
   const repositoryPath = path.join(directory, 'project');
   const runner = path.join(directory, 'kefania', 'src', 'local-pr.js');
   fs.mkdirSync(repositoryPath, { recursive: true });
@@ -119,7 +120,9 @@ async function run() {
   assert.equal(result.number, 3);
   assert.equal(openedUrl, result.url);
   assert.equal(spawnOptions.options.cwd, repositoryPath);
-  assert.equal(spawnOptions.argv[0], runner);
+  assert.equal(spawnOptions.argv[0], require.resolve('../../extension/codex/kefania/runner'));
+  assert.equal(spawnOptions.argv[1], runner);
+  assert.equal(spawnOptions.options.env.KEFANIA_GITHUB_AUTH, 'app');
   assert.equal(submittedInput.repository, 'owner/repo');
   assert.equal(submittedInput.head, 'draft', 'Local fallback publishes the selected branch');
   assert.equal(submittedInput.base, 'main');
