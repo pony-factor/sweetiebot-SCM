@@ -419,13 +419,21 @@ async function openedRoot(result) {
     await fs.writeFile(path.join(root, 'file.txt'), 'additional unstaged topic edits\n');
     const originalStatus = git('-C', root, 'status', '--porcelain');
     const originalIndex = git('-C', root, 'diff', '--cached');
-    const fallbackEditor = editor(root);
-    await assert.rejects(openIndependentWorkspace(fallbackEditor, options),
+    await assert.rejects(mainRoot(root, options),
       error => error.code === 'SWEETIEBOT_ORIGINAL_ON_TOPIC');
-    assert.equal(fallbackEditor.commands.calls.length, 0, 'Never create a substitute main window');
-    const oldMain = path.join(baseDirectory, 'repo', 'old-main', 'repo');
-    await fs.mkdir(path.dirname(oldMain), {recursive: true});
-    git('-C', root, 'worktree', 'add', oldMain, 'main');
+    const homeWithoutMain = editor(root);
+    const [firstMain, secondMain] = await Promise.all([
+      openIndependentWorkspace(editor(root), options),
+      openIndependentWorkspace(editor(root), options),
+      routeBranch(homeWithoutMain, { rootUri: { fsPath: root } }, { ...options, branch: 'main' })
+    ]);
+    const oldMain = await openedRoot(firstMain);
+    assert.equal(await openedRoot(secondMain), oldMain, 'Concurrent new windows share one main checkout');
+    assert.equal(await openedRoot({ target: homeWithoutMain.commands.calls.at(-1)[1].fsPath }), oldMain,
+      'Home also works when main was free');
+    assert.equal(git('-C', root, 'worktree', 'list', '--porcelain').split('\n')
+      .filter(line => line === 'branch refs/heads/main').length, 1);
+    assert.notEqual(oldMain, root);
     await fs.writeFile(path.join(oldMain, 'pending.txt'), 'keep pending main edits');
     const home = editor(root);
     home.workspace.workspaceFile = { scheme: 'file', fsPath: first.target };
@@ -459,6 +467,16 @@ async function openedRoot(result) {
     assert.equal(git('-C', root, 'diff', '--cached'), '');
     assert.equal(git('-C', newFromOriginal, 'status', '--porcelain'), originalStatus);
     assert.equal(git('-C', newFromOriginal, 'diff', '--cached'), originalIndex);
+    // Deleting from the source folder can detach it at the fetched upstream
+    // tip while the checked-out local main still points to an older commit.
+    git('-C', root, 'switch', '--detach', 'topic-only-files');
+    const privateHead = git('-C', root, 'rev-parse', 'HEAD');
+    const detachedHome = editor(root);
+    assert.equal(await routeBranch(detachedHome, { rootUri: { fsPath: root } },
+      { ...options, branch: 'main' }), true);
+    assert.equal(await openedRoot({ target: detachedHome.commands.calls.at(-1)[1].fsPath }), oldMain);
+    assert.equal(git('-C', root, 'rev-parse', 'HEAD'), privateHead);
+    assert.equal(git('-C', root, 'branch', '--show-current'), '');
     // Reclaim an old managed main without changing files, commits, or staging.
     git('-C', root, 'switch', '--detach', 'main');
     assert.equal(await originalRepository(oldMain, options), root);

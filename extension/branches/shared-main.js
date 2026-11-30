@@ -7,6 +7,7 @@ const { execFile } = require('node:child_process');
 const { promisify } = require('node:util');
 const { independentWorkspaceParent } = require('./workspace/trust');
 const { createWorkspaceDirectory, workspaceFileName } = require('./workspace/layout');
+const { workspaceLease, isAlive } = require('./workspace/prune');
 const { worktreeLocations } = require('./worktree-registry');
 const { resolvePythonExecutable } = require('../ui/python-runtime');
 const { prepareCodexHandoff } = require('../codex/workspace-handoff');
@@ -59,34 +60,88 @@ function checkedOutMain(listing) {
   return worktreeLocations(listing).get('main') || null;
 }
 
+async function registeredMain(original, run, io) {
+  const registered = checkedOutMain(await run(['-C', original, 'worktree', 'list', '--porcelain', '-z']));
+  if (!registered) return null;
+  const existing = await io.realpath(registered);
+  const commonDir = ['rev-parse', '--path-format=absolute', '--git-common-dir'];
+  const [originalGit, existingGit, branch] = await Promise.all([
+    run(['-C', original, ...commonDir]),
+    run(['-C', existing, ...commonDir]),
+    run(['-C', existing, 'branch', '--show-current'])
+  ]);
+  if (existingGit !== originalGit || branch !== 'main') {
+    throw new Error('The registered main checkout changed. Retry opening shared main.');
+  }
+  return existing;
+}
+
+async function openMainAlongsideTopic(original, baseDirectory, run, io) {
+  const common = await io.realpath(await run(['-C', original, 'rev-parse', '--path-format=absolute', '--git-common-dir']));
+  const lock = path.join(common, 'sweetiebot-main-checkout.lock');
+  const pause = require('node:timers/promises').setTimeout;
+  // Workbench windows can run in different extension hosts. Wait for the
+  // first checkout to finish populating its files before reusing it.
+  for (let attempt = 0; attempt < 120; attempt++) {
+    const lease = await workspaceLease(io, lock, isAlive);
+    if (lease) {
+      try { return await ensureLinkedMain(original, baseDirectory, run, io); }
+      finally {
+        await lease.close();
+        await io.rm(lock, { force: true });
+      }
+    }
+    await pause(250);
+  }
+  throw new Error('Shared main is still being prepared. Retry opening it.');
+}
+
+async function ensureLinkedMain(original, baseDirectory, run, io) {
+  const existing = await registeredMain(original, run, io);
+  if (existing) return existing;
+  const name = path.basename(original);
+  const directory = await createWorkspaceDirectory(baseDirectory, name, io, { branch: 'main' });
+  const destination = path.join(directory, name);
+  const manifest = path.join(directory, '.sweetiebot-workspace.json');
+  try {
+    await io.writeFile(manifest, JSON.stringify({
+      version: 1, kind: 'main-worktree', repositories: [name]
+    }, null, 2) + '\n');
+    await run(['-C', original, 'worktree', 'add', '--', destination, 'main']);
+    return await io.realpath(destination);
+  } catch (error) {
+    const winner = await registeredMain(original, run, io).catch(() => null);
+    // A failed Git checkout can leave files or a registration for recovery.
+    // Remove our reservation only when no checkout directory was created.
+    if (await io.lstat(destination).then(() => false, err => err.code === 'ENOENT')) {
+      await io.rm(manifest, { force: true }).catch(() => {});
+      await io.rmdir(directory).catch(() => {});
+    }
+    if (winner && winner !== await io.realpath(destination).catch(() => destination)) return winner;
+    throw error;
+  }
+}
+
 async function mainRoot(root, options = {}) {
   const run = options.run || git;
   const io = options.io || fs;
+  const baseDirectory = options.baseDirectory || independentWorkspaceParent();
   const original = await originalRepository(root, options);
   const branch = await run(['-C', original, 'branch', '--show-current']);
   if (branch === 'main') return original;
   if (branch) {
-    if (options.reuseCheckedOutMain) {
-      const registered = checkedOutMain(await run(['-C', original, 'worktree', 'list', '--porcelain', '-z']));
-      const existing = registered && await io.realpath(registered).catch(() => null);
-      if (existing && existing !== original) {
-        const commonDir = ['rev-parse', '--path-format=absolute', '--git-common-dir'];
-        const [originalGit, existingGit, existingBranch] = await Promise.all([
-          run(['-C', original, ...commonDir]),
-          run(['-C', existing, ...commonDir]).catch(() => null),
-          run(['-C', existing, 'branch', '--show-current']).catch(() => null)
-        ]);
-        if (existingGit === originalGit && existingBranch === 'main') return existing;
-      }
-    }
+    if (options.allowLinkedMain) return openMainAlongsideTopic(original, baseDirectory, run, io);
     const error = new Error('The original source folder is on ' + branch + '. Move that topic to its own worktree before opening shared main; its files and index were preserved.');
     error.code = 'SWEETIEBOT_ORIGINAL_ON_TOPIC';
     throw error;
   }
   // Do not abandon a detached original containing private commits.
-  await run(['-C', original, 'merge-base', '--is-ancestor', 'HEAD', 'refs/heads/main']);
+  try { await run(['-C', original, 'merge-base', '--is-ancestor', 'HEAD', 'refs/heads/main']); }
+  catch (error) {
+    if (!options.allowLinkedMain || (error.code ?? error.status) !== 1) throw error;
+    return openMainAlongsideTopic(original, baseDirectory, run, io);
+  }
   const existing = checkedOutMain(await run(['-C', original, 'worktree', 'list', '--porcelain', '-z']));
-  const baseDirectory = options.baseDirectory || independentWorkspaceParent();
   let released = false, receipt;
   if (existing && await io.realpath(existing) !== original) {
     if (!inside(baseDirectory, existing)) throw new Error('Main is checked out in another source folder; its checkout was preserved.');
@@ -183,7 +238,7 @@ async function openSharedMainWorkspace(vscode, options = {}) {
     if (folder.uri.scheme !== 'file') throw new Error('Shared main requires local Git folders.');
     const location = await fs.realpath(folder.uri.fsPath);
     const root = await fs.realpath(await run(['-C', location, 'rev-parse', '--show-toplevel']));
-    const main = await mainRoot(root, { ...options, reuseCheckedOutMain: true });
+    const main = await mainRoot(root, { ...options, allowLinkedMain: true });
     folders.push({ path: path.join(main, path.relative(root, location)), name: folder.name });
   }
   if (!folders.length) throw new Error('Open a local Git workspace first.');
@@ -405,7 +460,7 @@ async function routeBranch(vscode, repository, { branch, create = false, adoptEx
   let original = await originalRepository(root, options);
   const current = await run(['-C', root, 'branch', '--show-current']);
   if (branch === 'main') {
-    const main = await mainRoot(root, { ...options, reuseCheckedOutMain: true });
+    const main = await mainRoot(root, { ...options, allowLinkedMain: true });
     if (root === main && current === 'main') return true;
     await switchRepository(vscode, root, main, options);
     return true;
