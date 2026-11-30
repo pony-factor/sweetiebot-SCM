@@ -40,6 +40,7 @@ import codex_startup
 import codex_sticker
 import codex_button_icon
 import github_pr
+import github_bot_avatars
 import browser_pr
 from pathlib import Path
 from toolkit_settings import DEFAULT_SETTINGS, load_settings, persist_message_bar_layout, read_git_bool, read_git_string, migrate_legacy_git_settings
@@ -1815,6 +1816,10 @@ def repair_workbench(app, settings, *, check=False):
     version, paths = application_paths(app)
     old = [path.read_text() for path in paths]
     new = list(transform(*old, settings=settings))
+    for path, previous, updated in github_bot_avatars.patch_files(app):
+        paths.append(path)
+        old.append(previous)
+        new.append(updated)
     components_changed = sync_live_components(paths[0].parent, check=True)
     if check:
         print(f"Validated SCM workbench repair for VS Code {version}; no files changed.")
@@ -2207,6 +2212,10 @@ def main():
                               transform_git_offline_notifications, transform_git_repository_limit):
             git_new = transform_git(git_new, remove=args.uninstall)
         new.append(git_new)
+        for avatar_path, avatar_old, avatar_new in github_bot_avatars.patch_files(args.app, remove=args.uninstall):
+            paths.append(avatar_path)
+            old.append(avatar_old)
+            new.append(avatar_new)
         for browser_path, browser_old, browser_new in browser_pr.patch_files(args.app, remove=args.uninstall):
             paths.append(browser_path)
             old.append(browser_old)
