@@ -163,8 +163,8 @@ async function generatePreview(vscode, repository, { sync = false, lindsey, run 
     }
     const action = sync ? 'Apply and sync with Lindsey' : 'Apply proposed resolutions';
     const approval = await vscode.window.showInformationMessage(sync
-      ? decisions ? 'Review the Lindsey diffs and decision explanations. Apply and sync with Lindsey will create the file-level decision commits, then commit the remaining sync and publish as the configured Lindsey App identity.'
-        : 'Review the Lindsey diff editors. Apply and sync with Lindsey will stage these ' + files.length + ' resolved file(s), commit the synchronization and publish using the configured Lindsey App identity.'
+      ? decisions ? 'Review the Lindsey diffs and decision explanations. Apply and sync with Lindsey will create the file-level decision commits, commit the remaining sync, and push the branch to its publishing remote.'
+        : 'Review the Lindsey diff editors. Apply and sync with Lindsey will stage these ' + files.length + ' resolved file(s), commit the synchronization, and push the branch to its publishing remote.'
       : 'Review the Lindsey diff editors, then choose Apply proposed resolutions to write ' + files.length + ' working-tree file(s). Nothing will be staged, committed or pushed.', action);
     if (approval !== action) return undefined;
     const applied = await applyPreview(repository, temporary, manifest);

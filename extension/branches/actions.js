@@ -1448,7 +1448,7 @@ async function syncBranch(repository, { branch, defaultBranch, remote, strategy 
       const targetSha = await git(['rev-parse', target]);
       const approved = await reviewConflicts(repository, {
         branch, defaultBranch, remote, strategy, targetRef: target, head: headBefore, target: targetSha,
-        publishingRepository: publish?.repository, publishingRemote
+        publishingRepository: publish?.repository, publishingRemote, usesApp: publish?.usesApp
       });
       if (!approved) return false;
       conflictChoice = approved;
@@ -1548,6 +1548,7 @@ async function syncBranch(repository, { branch, defaultBranch, remote, strategy 
       }
     };
     const recordSync = async before => {
+      if (publish?.usesApp === false) return;
       const sha = await git(['rev-parse', 'HEAD']);
       const targetSha = await git(['rev-parse', target]);
       try {

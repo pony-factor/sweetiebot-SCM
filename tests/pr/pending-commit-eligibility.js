@@ -119,6 +119,33 @@ async function run() {
   }, 'author/fork')).number, 531, 'Cross-repository PR lookup uses the fork owner and branch');
   await assert.rejects(findOpenPullRequest(vscode, url, 'feature', async () => { throw Error('Read failed'); }),
     /Read failed/, 'Failed lookup cannot authorize duplicate creation');
+
+  const readApi = require('../../extension/github/read-api');
+  const originalRead = readApi.createLindseyReadFetch;
+  const originalFetch = globalThis.fetch;
+  let appFailure = 'SWEETIEBOT_APP_REPOSITORY_ACCESS';
+  let userReads = 0;
+  vscode.authentication = { getSession: async () => ({ scopes: ['repo'], accessToken: 'fixture-user' }) };
+  try {
+    readApi.createLindseyReadFetch = () => async () => {
+      const cause = Object.assign(Error('App authorization failed'), { code: appFailure });
+      throw Object.assign(Error('Lindsey read auth failed', { cause }), { code: 'SWEETIEBOT_LINDSEY_READ_AUTH' });
+    };
+    globalThis.fetch = async (endpoint, options) => {
+      userReads++;
+      assert.equal(options.method, 'GET');
+      assert.equal(options.headers.Authorization, 'Bearer fixture-user');
+      assert.equal(new URL(endpoint).searchParams.get('head'), 'pony-factor:feature');
+      return { ok: true, json: async () => [pr] };
+    };
+    assert.equal((await findOpenPullRequest(vscode, url, 'feature')).number, 531);
+    appFailure = 'SWEETIEBOT_APP_PERMISSIONS';
+    await assert.rejects(findOpenPullRequest(vscode, url, 'feature'), /Lindsey read auth failed/);
+    assert.equal(userReads, 1, 'Only missing repository access enables the fallback');
+  } finally {
+    readApi.createLindseyReadFetch = originalRead;
+    globalThis.fetch = originalFetch;
+  }
   console.log('Queued commit PR preflight checks passed.');
 }
 

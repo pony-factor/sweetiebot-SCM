@@ -143,6 +143,8 @@ Sweetiebot repository readers (including New PR's existing-PR lookup) use
 repository-scoped Lindsey installation tokens. They request only read
 permissions (contents, pull requests, issues, checks and statuses), cache
 credentials per repository, and fail closed on App authorization errors.
+If Lindsey has no installation for the repository, New PR's existing-PR
+lookup uses the connected VS Code GitHub account.
 The native GitHub Pull Requests extension's own reads are not rerouted.
 
 **Local merge and branch-sync handoffs do not require a Lindsey GitHub App.**
@@ -152,6 +154,10 @@ GH CLI credentials. This keeps exact-head, branch protection, check, and
 attribution safeguards intact without silently borrowing a user's token for
 bot-only reads. Inactive-window polling stays paused; primary and secondary
 rate limits still apply.
+
+**Sync to main** prefers the Lindsey installation for publication. When the
+repository has no Lindsey installation, sync retains Lindsey Pony commit
+attribution and pushes using the configured Git remote's normal credentials.
 
 The optional external Lindsey `bulk-merge.js`, discovered by
 Sweetiebot's `extension/lindsey-bulk-merge.js`, receives Lindsey's own

@@ -190,6 +190,16 @@ async function run() {
     assert.equal(launched, 1);
     assert.equal(git('status', '--porcelain'), '', 'The PR repair owns a separate integration and leaves the local checkout ready');
     choices = ['lindsey'];
+    const missingApp = { ...lindsey, usesApp: false };
+    const localReview = await reviewSyncConflicts(vscode, repository, missingApp, {
+      connect: async () => assert.fail('No installation for the Lindsey resolver'),
+      findPullRequest: () => assert.fail('PR repair requires the App'),
+      launchPullRequestRepair: async () => assert.fail('PR repair requires the App'),
+      prepareInChatGPT: async (_host, _repo, details) => details
+    });
+    assert.equal(localReview.browser, true);
+    assert.equal(await localReview.lindsey(root, 'preview'), missingApp);
+    choices = ['lindsey'];
     const prepare = () => {};
     assert.deepEqual(await reviewSyncConflicts(vscode, repository, lindsey, {
       connect: async (host, checkout, targetRepo) => {

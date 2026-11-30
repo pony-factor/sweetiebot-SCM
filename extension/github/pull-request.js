@@ -53,16 +53,27 @@ async function findOpenPullRequest(vscode, repositoryUrl, branch, request, headR
   const normalized = githubRepository(repositoryUrl);
   if (!normalized || !branch) throw new Error('Select a GitHub repository and head branch.');
   const repository = normalized.slice('https://github.com/'.length);
+  let userRequest;
   if (!request) {
     const session = await require('./session').githubSession(vscode);
+    const { githubUserAPI } = require('./user-api');
+    userRequest = githubUserAPI(session.accessToken);
     const fetchRead = headRepository ? undefined : require('./read-api').createLindseyReadFetch(repository);
-    request = require('./user-api').githubUserAPI(session.accessToken, fetchRead);
+    request = fetchRead ? githubUserAPI(session.accessToken, fetchRead) : userRequest;
   }
   // Do not filter by base or draft status: either can still have an open PR.
   const source = headRepository || repository;
   if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(source)) throw new Error('Invalid PR head repository.');
   const query = new URLSearchParams({ state: 'open', head: source.split('/')[0] + ':' + branch, per_page: '100' });
-  const pulls = await request('repos/' + repository + '/pulls?' + query);
+  const endpoint = 'repos/' + repository + '/pulls?' + query;
+  let pulls;
+  try {
+    pulls = await request(endpoint);
+  } catch (error) {
+    if (!userRequest || error.code !== 'SWEETIEBOT_LINDSEY_READ_AUTH'
+        || error.cause?.code !== 'SWEETIEBOT_APP_REPOSITORY_ACCESS') throw error;
+    pulls = await userRequest(endpoint);
+  }
   if (!Array.isArray(pulls)) throw new Error('GitHub returned an invalid pull-request list.');
   const pr = pulls.find(pr => pr.state === 'open' && pr.head?.ref === branch
     && pr.head?.repo?.full_name?.toLowerCase() === source.toLowerCase());

@@ -48,10 +48,12 @@ async function run() {
   // Exercise actual Git commits through the App writer, mocking only network
   // authorization/publication and the external conflict proposal service.
   for (const strategy of ['merge', 'squash']) {
-    for (const scenario of ['clean', 'conflict', 'browser', 'cancel', 'edited', 'index-changed']) {
+    for (const scenario of ['clean', 'no-installation', 'conflict', 'browser', 'cancel', 'edited', 'index-changed']) {
       const { root, git, repository, options } = setup();
       try {
-        if (scenario !== 'clean') {
+        const missingApp = scenario === 'no-installation';
+        const conflicts = scenario !== 'clean' && !missingApp;
+        if (conflicts) {
           git('switch', 'main');
           fs.writeFileSync(path.join(root, 'shared.txt'), 'main change\n');
           if (scenario === 'browser') fs.writeFileSync(path.join(root, 'keep.txt'), 'main variant\n');
@@ -67,14 +69,23 @@ async function run() {
         let pushed = 0, proposed = 0;
         const createPublisher = () => syncPublisher(root, 'origin', {
           enabled: () => true,
-          identity: async () => ({ name: 'lindsey-fixture[bot]', email: '123+lindsey-fixture[bot]@users.noreply.github.com' }),
-          transport: () => ({ gitToken: async () => 'fixture-token' }),
+          identity: async () => {
+            assert(!missingApp, 'Local attribution needs no App identity lookup');
+            return { name: 'lindsey-fixture[bot]', email: '123+lindsey-fixture[bot]@users.noreply.github.com' };
+          },
+          transport: () => ({ gitToken: async () => {
+            if (missingApp) throw Object.assign(Error('Installation missing'), { code: 'SWEETIEBOT_APP_REPOSITORY_ACCESS' });
+            return 'fixture-token';
+          } }),
           run: async (command, args, opts) => {
             if (args[0] === 'remote') return { stdout: 'https://github.com/owner/repo.git' };
             if (args.includes('push')) {
               pushed++;
               assert(args.includes(git('rev-parse', 'HEAD') + ':refs/heads/topic'));
-              assert.equal(opts.env.GH_TOKEN, 'fixture-token');
+              if (missingApp) {
+                assert.deepEqual(args, ['push', 'origin', git('rev-parse', 'HEAD') + ':refs/heads/topic']);
+                assert.equal(opts.env.GH_TOKEN, process.env.GH_TOKEN);
+              } else assert.equal(opts.env.GH_TOKEN, 'fixture-token');
               return { stdout: '' };
             }
             return exec(command, args, opts);
@@ -120,9 +131,9 @@ async function run() {
         } else {
           assert.equal(await result, scenario === 'cancel' ? false : 'topic');
         }
-        const success = ['clean', 'conflict', 'browser'].includes(scenario);
+        const success = ['clean', 'no-installation', 'conflict', 'browser'].includes(scenario);
         assert.equal(pushed, success ? 1 : 0);
-        assert.equal(proposed, scenario === 'clean' ? 0 : 1);
+        assert.equal(proposed, conflicts ? 1 : 0);
         assert.equal(git('rev-parse', 'main'), main, 'Synchronization never rewrites main');
         assert.equal(git('show', '-s', '--format=%an', before), 'Human Author', 'Existing authors remain intact');
         assert.equal(git('config', 'user.name'), 'Human Author', 'App identity does not change user config');
@@ -131,8 +142,10 @@ async function run() {
           if (scenario === 'cancel') assert.equal(repository.inputBox.value, 'Human draft');
           continue;
         }
-        assert.equal(git('show', '-s', '--format=%an%x00%ae%x00%cn%x00%ce'),
-          'lindsey-fixture[bot]\x00123+lindsey-fixture[bot]@users.noreply.github.com\x00lindsey-fixture[bot]\x00123+lindsey-fixture[bot]@users.noreply.github.com');
+        const name = missingApp ? 'Lindsey Pony' : 'lindsey-fixture[bot]';
+        const email = missingApp ? '346700433+sync@users.noreply.github.com' : '123+lindsey-fixture[bot]@users.noreply.github.com';
+        assert.equal(git('show', '-s', '--format=%an%x00%ae%x00%cn%x00%ce'), [name, email, name, email].join('\x00'));
+        if (missingApp) assert(!fs.existsSync(path.join(root, '.git', 'sweetiebot-sync-reports')));
         if (scenario === 'browser') {
           assert.equal(git('rev-parse', 'HEAD~2'), before);
           assert.equal(git('show', '-s', '--format=%s', 'HEAD'), '🔄 Sync branch to main');

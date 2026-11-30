@@ -135,19 +135,21 @@ async function reviewSyncConflicts(vscode, repository, details, {
     if (!choice || choice.id === 'cancel') return false;
     await unchanged();
     if (choice.id === 'lindsey') {
-      const selection = launchPullRequestRepair
+      const selection = launchPullRequestRepair && details.usesApp !== false
         ? await findPullRequest(details).catch(() => undefined) : undefined;
       if (selection) {
         await unchanged();
         await launchPullRequestRepair(repository.rootUri, selection, details);
         return false;
       }
+      const browserReview = () => ({ browser: true, lindsey: (checkout, output) =>
+        prepareInChatGPT(vscode, details.publishingRepository, details, checkout, output) });
+      if (details.usesApp === false) return browserReview();
       try {
         return { lindsey: await connect(vscode, root, details.publishingRepository) };
       } catch {
         await unchanged();
-        return { browser: true, lindsey: (checkout, output) =>
-          prepareInChatGPT(vscode, details.publishingRepository, details, checkout, output) };
+        return browserReview();
       }
     }
     if (choice.id === 'own') {
