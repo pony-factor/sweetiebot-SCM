@@ -30,7 +30,7 @@ assert.equal(helpers.scmToolkitActivityMinutes('Ordinary user text 6m'), null);
       click() { if (++clicks === 2) composer.value = ''; }};
     const window = {location: new URL('https://chatgpt.com/'), sessionStorage: {removeItem() {}}};
     const context = {window, URL, prompt: 'Owned prompt', fragmentLaunch: true,
-      composerIsolated: false, inserting: false, launch: window.location,
+      composerIsolated: false, inserting: false, launch: window.location, confirmPrompt: false, reportPrompt() {},
       initialSubmitted: false, Date: {now: () => now},
       setTimeout(fn) {queued = fn;}, clearTimeout() {},
       history: {replaceState() {}},
@@ -49,9 +49,31 @@ assert.equal(helpers.scmToolkitActivityMinutes('Ordinary user text 6m'), null);
       assert.equal(context.initialSubmitted, true, 'Confirm only after the draft clears');
     }
   }
+  const messages = [], reports = [];
+  let now = 100, clicks = 0, queued;
+  const composer = {value: 'Owned prompt', getClientRects: () => [1]};
+  const button = {getClientRects: () => [1], getAttribute: () => null,
+    click() { clicks++; composer.value = ''; }};
+  const launch = new URL('https://chatgpt.com/');
+  vm.runInNewContext(loop, {URL, window: {location: launch}, launch,
+    prompt: 'Owned prompt', fragmentLaunch: true, confirmPrompt: true,
+    composerIsolated: false,
+    initialSubmitted: false, reportPrompt: value => reports.push(value),
+    Date: {now: () => now}, setTimeout(fn) { queued = fn; }, clearTimeout() {},
+    history: {replaceState() {}}, sweetiebotEnsureMaximumThinking: () => true,
+    document: {addEventListener() {}, removeEventListener() {},
+      querySelectorAll: () => messages, querySelector: selector => selector === '#prompt-textarea' ? composer : button}});
+  messages.push({textContent: 'Unrelated draft'});
+  now += 5000;
+  queued();
+  assert.deepEqual(reports, [], 'Clearing the editor and showing unrelated text does not confirm the repair');
+  messages.push({textContent: 'Owned prompt'});
+  queued();
+  assert.deepEqual(reports, [true], 'Confirm once the exact submitted user turn appears');
+  assert.equal(clicks, 1, 'An automatic repair never repeats an unconfirmed click');
 }
 (async () => {
-  const bridge = await createMergeHandoff({ repository: 'owner/repo', pullRequests: [{number:1,title:'Test',head:'topic',base:'main',headSha:'a'.repeat(40),url:'https://github.com/owner/repo/pull/1'}] });
+  const bridge = await createMergeHandoff({ repository: 'owner/repo', pullRequests: [{number:1,title:'Test',head:'topic',base:'main',headSha:'a'.repeat(40),url:'https://github.com/owner/repo/pull/1'}] }, {confirmPrompt:true});
   try {
     const prompt = 'Complete selected review. 🪄\n'.repeat(1800);
     bridge.setPrompt(prompt);
@@ -77,6 +99,8 @@ assert.equal(helpers.scmToolkitActivityMinutes('Ordinary user text 6m'), null);
     const conversation = 'https://chatgpt.com/g/g-p-example/c/merge-chat';
     navigate({}, conversation, false, true);
     frame.url = conversation;
+    await transportHandler({senderFrame:frame},{action:'prompt-result',submitted:true});
+    assert.equal(await bridge.promptResult,true,'The correct workflow receives the browser confirmation');
     assert.equal(await collectorHandler({senderFrame:frame}), bridge.url,
       'A conversation reload recovers the original callback without a prompt');
     navigate({}, conversation, false, true);
@@ -103,6 +127,7 @@ assert.equal(helpers.scmToolkitActivityMinutes('Ordinary user text 6m'), null);
     const window = {location:new URL(address)};window.top=window;
     const errors=[];
     vm.runInNewContext(loader,{window,URL,URLSearchParams,TextEncoder,AbortSignal,
+      document:{addEventListener(){},removeEventListener(){}},
       require(name){
         assert.equal(name,'electron','Sandbox uses only its supported Electron API');
         return {ipcRenderer:{async invoke(channel){
@@ -110,7 +135,7 @@ assert.equal(helpers.scmToolkitActivityMinutes('Ordinary user text 6m'), null);
           return await (await fetch(bridge.url+'/prompt')).text();
         }}};
       },
-      console:{error:(...args)=>errors.push(args)},
+      console:{error:(...args)=>errors.push(args)}, scmToolkitIsolateWorkflowDraft() {},
       history:{state:{},replaceState(_state,_title,url){window.location=new URL(url);}},
       scmToolkitStartPullRequestWorkflow(url){received=new URLSearchParams(new URL(url).hash.slice(1)).get('q');}});
     const deadline=Date.now()+5000;

@@ -5,16 +5,17 @@
   let active = false;
   let mergeCallback;
   let mergeConversation;
+  let confirmMergePrompt = false;
   const conversationPath = url => /^\/(?:g\/g-p-[A-Za-z0-9-]+\/)?c\/[A-Za-z0-9-]+\/?$/.test(url.pathname)
     ? url.pathname.replace(/\/$/, '') : undefined;
   // A full document navigation destroys preload timers. Recover collection
   // only for this WebContents' already-bound merge conversation.
-  contents.ipc?.handle('sweetiebot:merge-collector', async event => {
+  contents.ipc?.handle('sweetiebot:merge-collector', async (event, includePromptStatus) => {
     const url = new URL(event.senderFrame.url);
     if (event.senderFrame !== contents.mainFrame || !mergeCallback || !mergeConversation
         || url.origin !== 'https://chatgpt.com' || conversationPath(url) !== mergeConversation)
       throw Error('Invalid merge collector sender.');
-    return mergeCallback;
+    return includePromptStatus === true ? { callback: mergeCallback, confirmPrompt: confirmMergePrompt } : mergeCallback;
   });
   // This handler belongs to one WebContents and is never exposed to page JS.
   contents.ipc?.handle('sweetiebot:merge-prompt', async event => {
@@ -49,6 +50,17 @@
         || new URL(event.senderFrame.url).origin !== 'https://chatgpt.com')
       throw Error('Invalid merge transport sender.');
     const callback = mergeCallback;
+    if (request?.action === 'prompt-result') {
+      if (typeof request.submitted !== 'boolean') throw Error('Invalid merge prompt confirmation.');
+      const response = await fetch(callback + '/prompt-result', {
+        method: 'POST', redirect: 'error', signal: AbortSignal.timeout(10000),
+        headers: { Origin: new URL(callback).origin, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ submitted: request.submitted })
+      });
+      if (!response.ok) throw Error('Local merge prompt confirmation failed.');
+      if (mergeCallback === callback) confirmMergePrompt = false;
+      return true;
+    }
     const [{ gzipSync, gunzipSync }, { createHash }] = await Promise.all([
       import('node:zlib'), import('node:crypto')
     ]);
@@ -106,6 +118,7 @@
         active = true;
         mergeCallback = undefined;
         mergeConversation = undefined;
+        confirmMergePrompt = payload.get('sweetiebot_confirm_prompt') === '1';
         try {
           const candidate = new URL(payload.get('return_to'));
           if (candidate.protocol === 'http:' && candidate.hostname === '127.0.0.1'
