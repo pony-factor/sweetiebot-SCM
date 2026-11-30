@@ -143,8 +143,7 @@ Sweetiebot repository readers (including New PR's existing-PR lookup) use
 repository-scoped Lindsey installation tokens. They request only read
 permissions (contents, pull requests, issues, checks and statuses), cache
 credentials per repository, and fail closed on App authorization errors.
-If Lindsey has no installation for the repository, New PR's existing-PR
-lookup uses the connected VS Code GitHub account.
+If Lindsey has no installation for the repository, New PR's existing-PR lookup uses the connected VS Code GitHub account.
 The native GitHub Pull Requests extension's own reads are not rerouted.
 
 **Local merge and branch-sync handoffs do not require a Lindsey GitHub App.**
