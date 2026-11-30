@@ -6,11 +6,13 @@ const { gitCredentialIdentity } = require('../../extension/github/reviewer-accou
 
 async function run() {
   const legacy = await kefaniaChildEnvironment('pony-factor/example', {
-    botOnly: true, env: { PATH: '/bin', GH_TOKEN: 'personal-token', SWEETIEBOT_PR_PERSONAL_OPENER: '1' }
+    botOnly: true, env: { PATH: '/bin', GH_TOKEN: 'personal-token',
+      SWEETIEBOT_PR_PERSONAL_OPENER: '1', SWEETIEBOT_PR_STARLIGHT_OPENER: '1' }
   });
   assert.equal(legacy.KEFANIA_GITHUB_AUTH, 'app');
   assert.equal(legacy.GH_TOKEN, 'personal-token');
   assert.equal(legacy.SWEETIEBOT_PR_PERSONAL_OPENER, undefined);
+  assert.equal(legacy.SWEETIEBOT_PR_STARLIGHT_OPENER, undefined);
 
   const directLegacy = await kefaniaChildEnvironment('pony-factor/example',
     { env: { PATH: '/bin' } });
@@ -77,8 +79,14 @@ async function run() {
   assert.equal(reviewer.GH_TOKEN, 'verified-reviewer-token');
   assert.equal(reviewer.GITHUB_TOKEN, 'verified-reviewer-token');
   assert.equal(reviewer.SWEETIEBOT_PR_PERSONAL_OPENER, undefined);
+  assert.equal(reviewer.SWEETIEBOT_PR_STARLIGHT_OPENER, undefined);
   assert.equal(reviewer.KEFANIA_GITHUB_PRIVATE_KEY, undefined);
   assert.equal(env.GH_TOKEN, 'personal-token');
+  const starlight = await kefaniaChildEnvironment('upstream/project', {
+    reviewerCli: true, env,
+    async reviewer() { return { login: 'starlight-pony', accessToken: 'verified-reviewer-token' }; }
+  });
+  assert.equal(starlight.SWEETIEBOT_PR_STARLIGHT_OPENER, '1');
   await assert.rejects(kefaniaChildEnvironment('upstream/project', {
     reviewerCli: true, env, async reviewer() { throw Error('Reviewer not authenticated'); }
   }), /not authenticated/);
@@ -165,6 +173,21 @@ async function run() {
   assert.deepEqual(await personalActions.create({ ...draft, body: 'Body\n\n<details>Source links</details>' }), {
     ...draft, body: 'Body\n\n<details>Source links</details>\n\n' + DESCRIPTION_TRAILER
   });
+  const source = 'Body\n\n<details>\n<summary>🔗 Source</summary>\n\n[Local](https://example.com/chat)';
+  const sourceDraft = { ...draft, body: source + '\n\n</details>' };
+  let authorLookups = 0;
+  const starlightActions = createPublicationActions(fakeActions, request, false, async () => {
+    authorLookups++;
+    return 'any-user';
+  });
+  const credited = { ...draft, body: source + '\n\ncc author @any-user\n\n</details>' };
+  assert.deepEqual(await starlightActions.create(sourceDraft), credited);
+  assert.deepEqual(await starlightActions.create(credited), credited);
+  assert.deepEqual(await starlightActions.create(draft), { ...draft, body: 'Body' });
+  assert.equal(authorLookups, 2, 'Only look up the author when the published body has a Source footer');
+  assert.deepEqual(await createPublicationActions(fakeActions, request, false, async () => 'starlight-pony')
+    .create(sourceDraft), sourceDraft);
+  assert.deepEqual(await actions.create(sourceDraft), sourceDraft);
   responseError = Object.assign(Error('Forbidden'), { status: 403 });
   await assert.rejects(actions.context(), { status: 403 });
   assert.equal(responseError.code, undefined, 'Never switch identities after a successful create');
