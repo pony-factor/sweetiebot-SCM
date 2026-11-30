@@ -41,11 +41,11 @@ const {openRepairRunner,arrangeRunnerPanes,updateResponsiveRunnerLayout,createRe
   assert.equal(groups[active].tabs[selected],dashboard,'The center report stays visible');
   const beforeResize=layouts.length;
   assert.equal(await updateResponsiveRunnerLayout(vscode,600),true,'A narrow report receives a wider center column');
-  assert.deepEqual(layouts.at(-1).groups.map(group=>group.size),[0.2,0.6,0.2]);
+  assert.deepEqual(layouts.at(-1).groups.map(group=>group.size),[200,600,200]);
   for(const width of [600,720,900,700])assert.equal(await updateResponsiveRunnerLayout(vscode,width),false);
   assert.equal(layouts.length,beforeResize+1,'Resizing does not oscillate or remount tabs');
   assert.equal(await updateResponsiveRunnerLayout(vscode,1000),true);
-  assert.equal(layouts.at(-1).groups[1].size,0.44);
+  assert.equal(layouts.at(-1).groups[1].size,440);
   assert.equal(draft.draft,'unsent text','Resizing preserves the existing draft');
   await Promise.all([openRepairRunner(vscode,url+'2',{repository:'o/r',number:492}),openRepairRunner(vscode,url+'3',{repository:'o/r',number:496})]);
   assert(groups[0].tabs.includes(batch));
@@ -56,7 +56,12 @@ const {openRepairRunner,arrangeRunnerPanes,updateResponsiveRunnerLayout,createRe
   await openRepairRunner(vscode,url+'4',{repository:'o/r',number:497});
   assert.equal(groups[0].tabs.length,2,'Additional chats share corner panes as tabs');
   assert.equal(groups[2].tabs.length,2,'Extra chats never cover the center report');
-  assert(layouts.every(layout=>layout.groups[0].groups.length===2&&layout.groups[2].groups.length===2));
+  for (const layout of layouts) {
+    for (const column of [layout.groups[0], layout.groups[2]]) {
+      assert.deepEqual(column.groups.map(group=>group.size),[500,500],
+        'Both stacked columns use equal heights above the workbench minimum size');
+    }
+  }
   groups.splice(0,groups.length,{viewColumn:1,tabs:[dashboard,draft]});active=0;selected=0;
   await openRepairRunner(vscode,url+'single',{repository:'o/r',number:500});
   assert.equal(groups.length,5,'A dashboard-only window retains the four-corner layout');
