@@ -33,7 +33,7 @@ function fixture({ url = 'https://chatgpt.com/?q=Draft%20PR&sweetiebot_pr=1', te
   }
   const window = { location: location(url), Storage, localStorage:new Storage() }; window.top = window;
   const history = { state: {}, replaceState(state, title, url) { window.location = location(url); } };
-  vm.runInNewContext(source, { window, history, URL, URLSearchParams, Buffer, Date: { now: () => now },
+  vm.runInNewContext(source, { window, history, URL, URLSearchParams, Buffer, TextEncoder, Date: { now: () => now },
     sweetiebotEnsureMaximumThinking: () => thinkingReady,
     require(name) {
       if (name === 'node:zlib') return { gzipSync, gunzipSync };
@@ -310,7 +310,7 @@ const artworkLaunch = 'https://chatgpt.com/#'+new URLSearchParams({sweetiebot_pr
 const artwork = "[![Artist's 🦄 + art](https://example.com/new.png?x=1&y=2)](https://example.com/art?name=a+b&v=2)";
 const artworkPayload = JSON.stringify({type:'sweetiebot-pony-artwork-v1',callback,profile:artwork});
 const artworkReturn = callback+'#profile='+encodeURIComponent(artwork).replace(/[!'()*]/g,c=>'%'+c.charCodeAt(0).toString(16).toUpperCase());
-f=fixture({url:artworkLaunch,text:'',assistantCodes:[artworkPayload],streaming:true});
+f=fixture({url:artworkLaunch,text:'',assistantCodes:[artworkPayload],streaming:true,backgroundStreaming:true});
 f.tick(2500);assert.equal(f.navigations.length,0,'Artwork fallback waits for completed research');
 f.setStreaming(false);f.tick();f.tick(2500);
 assert.deepEqual(f.navigations,[artworkReturn],'Generate a valid artwork callback locally without any model link');
@@ -320,9 +320,25 @@ f.tick(2500);assert.deepEqual(f.navigations,[artworkReturn],'Recover from an inv
 const noArt='No additional verified fan art found';
 f=fixture({url:artworkLaunch,text:'',conversationCodes:[JSON.stringify({type:'sweetiebot-pony-artwork-v1',callback,profile:noArt})]});
 f.tick(2500);assert.deepEqual(f.navigations,[callback+'#profile='+encodeURIComponent(noArt)],'A zero-result search completes normally');
+const emptyResult = callback+'#profile='+encodeURIComponent(noArt);
+for (const result of [
+  {assistantCodes:[JSON.stringify({type:'sweetiebot-pony-artwork-v1',callback,profile:noArt+'.'})]},
+  {resultLinks:[emptyResult+'.']}
+]) {
+  f=fixture({url:artworkLaunch,text:'',...result});
+  f.tick(2500);
+  assert.deepEqual(f.navigations,[emptyResult],'A trailing period in a zero-result response still returns automatically');
+}
+const secondArt = '[![Second artist](https://example.com/second.png)](https://example.com/other)';
+f=fixture({url:artworkLaunch,text:'',assistantCodes:[
+  JSON.stringify({type:'sweetiebot-pony-artwork-v1',callback,profile:artwork+'\n\n'+secondArt})
+]});
+f.tick(2500);
+assert.equal(new URLSearchParams(new URL(f.navigations[0]).hash.slice(1)).get('profile'),artwork+'\n'+secondArt);
 for(const payload of [
   JSON.stringify({type:'sweetiebot-pony-artwork-v1',callback:callback.replace(':1234',':4567'),profile:artwork}),
   JSON.stringify({type:'sweetiebot-pony-artwork-v1',callback,profile:'[![incomplete](https://example.com/a.png)'}),
+  JSON.stringify({type:'sweetiebot-pony-artwork-v1',callback,profile:'[![Big](https://example.com/'+'a'.repeat(61000)+')](https://example.com/post)'}),
   JSON.stringify({type:'sweetiebot-pony-artwork-v1',callback,profile:'[![Big](https://example.com/'+'a'.repeat(81000)+')](https://example.com/post)'})
 ]){
   f=fixture({url:artworkLaunch,text:'',assistantCodes:[payload]});f.tick(3000);
