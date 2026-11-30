@@ -24,8 +24,21 @@ function scmToolkitStartPullRequestWorkflow(launchAddress = window.location.href
           || mergeLaunch && /^\/lindsey-merge\/[0-9a-f-]{36}$/.test(candidate.pathname))) callback = candidate;
   } catch { /* Older manual drafting links do not collect results automatically. */ }
   const artworkLaunch = prLaunch && callback?.pathname.endsWith('/pony') && prompt?.includes('sweetiebot-pony-artwork-v1');
-  const validArtwork = value => typeof value === 'string' && (value.trim() === 'No additional verified fan art found' ||
-    (value.trim().length > 0 && value.trim().split(/\r?\n/).every(line => /^\[!\[[^\]\n]+\]\(https:\/\/[^\s)]+\)\]\(https:\/\/[^\s)]+\)$/.test(line.trim()))));
+  const artworkReturnUrl = value => {
+    if (typeof value !== 'string') return;
+    const empty = 'No additional verified fan art found';
+    const profile = value.trim();
+    const lines = profile.split(/\r?\n/).map(line => line.trim()).filter(Boolean);
+    const normalized = profile === empty + '.' ? empty : lines.join('\n');
+    if (normalized !== empty && (!lines.length || !lines.every(line =>
+      /^\[!\[[^\]\n]+\]\(https:\/\/[^\s)]+\)\]\(https:\/\/[^\s)]+\)$/.test(line)))) return;
+    if (new TextEncoder().encode(normalized).length > 60000) return;
+    try {
+      const url = callback.href + '#profile=' + encodeURIComponent(normalized)
+        .replace(/[!'()*]/g, c => '%' + c.charCodeAt(0).toString(16).toUpperCase());
+      if (url.length <= 80000) return url;
+    } catch { /* A malformed result cannot be encoded safely. */ }
+  };
   // Give this action's new tab a blank draft without deleting or replacing the
   // user's shared draft. ChatGPT reads storage in its page world, not preload.
   if (collectOnly && !callback) return;
@@ -200,7 +213,7 @@ function scmToolkitStartPullRequestWorkflow(launchAddress = window.location.href
             if (style?.display === 'none' || style?.visibility === 'hidden' || style?.visibility === 'collapse') return false;
           }
           return !button.hidden && !button.disabled && button.getAttribute?.('aria-disabled') !== 'true'
-            && (mergeLaunch || button.getClientRects().length > 0);
+            && (mergeLaunch || artworkLaunch || button.getClientRects().length > 0);
         });
       // The nonce-bearing callback validates ownership without depending on
       // ChatGPT's changing message-container markup.
@@ -216,7 +229,12 @@ function scmToolkitStartPullRequestWorkflow(launchAddress = window.location.href
         const expectedKeys = mergeLaunch ? ['result', 'result_gz', 'result_id'] : callback.pathname.endsWith('/pony') ? ['profile'] : ['title', 'body'];
         if ([...result.keys()].some(key => !expectedKeys.includes(key)) ||
             (mergeLaunch ? !expectedKeys.some(key => result.get(key)?.trim()) : !expectedKeys.every(key => result.get(key)?.trim()))) continue;
-        if (artworkLaunch && (result.getAll('profile').length !== 1 || !validArtwork(result.get('profile')))) continue;
+        if (artworkLaunch) {
+          if (!generating && result.getAll('profile').length === 1) {
+            latest = artworkReturnUrl(result.get('profile')) || latest;
+          }
+          continue;
+        }
         if (mergeLaunch) {
           const values = ['result', 'result_gz', 'result_id'].filter(key => result.get(key)?.trim());
           if (values.length !== 1) continue;
@@ -330,9 +348,8 @@ function scmToolkitStartPullRequestWorkflow(launchAddress = window.location.href
             const start = text.indexOf('{'), end = text.lastIndexOf('}');
             if (start < 0 || end < start) continue;
             const input = JSON.parse(text.slice(start, end + 1));
-            if (input?.type !== 'sweetiebot-pony-artwork-v1' || input.callback !== callback.href || !validArtwork(input.profile)) continue;
-            const url = callback.href + '#profile=' + encodeURIComponent(input.profile).replace(/[!'()*]/g, c => '%' + c.charCodeAt(0).toString(16).toUpperCase());
-            if (url.length <= 80000) latest = url;
+            if (input?.type !== 'sweetiebot-pony-artwork-v1' || input.callback !== callback.href) continue;
+            latest = artworkReturnUrl(input.profile) || latest;
           } catch { /* Incomplete or malformed assistant results are not collected. */ }
         }
       }

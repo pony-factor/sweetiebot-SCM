@@ -55,6 +55,9 @@ const { chatgptPullRequestUrl } = require('../../extension/codex/chatgpt-project
   assert.match(enrichment, /already-cached pony/);
   assert.match(enrichment, /Do not rewrite the biography/);
   assert.match(enrichment, /4–8 or more distinct/);
+  assert.match(enrichment, /Research in two passes/);
+  assert.match(enrichment, /try alternate indexes, tags, and artist names/);
+  assert.match(enrichment, /Complete the second pass before returning a small gallery or declaring no verified results/);
   assert.match(enrichment, /artwork behind the known links/);
   assert.match(enrichment, /show screencap and a traced or closely recreated vector of the same pose as one image/);
   assert(enrichment.includes('https://example.com/old-post'));
