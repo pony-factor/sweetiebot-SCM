@@ -74,7 +74,8 @@ async function run() {
       Uri: { file: value => value },
       commands: { executeCommand: async command => assert.equal(command, 'vscode.diff') },
       window: { showInformationMessage: async (message, action) => {
-        assert.match(message, /configured Lindsey App identity/);
+        assert.match(message, /push the branch to its publishing remote\./);
+        assert.doesNotMatch(message, /configured Lindsey App identity/, 'Approval must not promise App authentication');
         assert.equal(action, 'Apply and sync with Lindsey');
         return approve ? action : undefined;
       } }
