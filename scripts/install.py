@@ -51,6 +51,8 @@ CODEX_ASSETS = HERE.parent / "assets/codex"
 TWILIGHT_STOP_PNG = HERE.parent / "assets/imgs/twi-stop.png"
 START = '\n/* scm-toolkit:start */\n'
 END = '\n/* scm-toolkit:end */\n'
+CUSTOM_CSS_START = '\n/* sweetiebot-custom-css:start */\n'
+CUSTOM_CSS_END = '\n/* sweetiebot-custom-css:end */\n'
 CODEX_START = '\n/* scm-toolkit-codex-countdown:start */\n'
 CODEX_END = '\n/* scm-toolkit-codex-countdown:end */\n'
 CODEX_HIDE_RESET_START = '\n/* scm-toolkit-codex-hide-reset-times:start */\n'
@@ -1796,6 +1798,30 @@ def write_pair(paths, new_contents, old_contents):
         raise
 
 
+def apply_custom_workbench_css(css, *, remove=False):
+    if CUSTOM_CSS_START in css or CUSTOM_CSS_END in css:
+        if css.count(CUSTOM_CSS_START) != 1 or css.count(CUSTOM_CSS_END) != 1:
+            raise ValueError("Unexpected Sweetiebot custom CSS patch markers.")
+        before, block = css.split(CUSTOM_CSS_START, 1)
+        if CUSTOM_CSS_END not in block:
+            raise ValueError("Unexpected Sweetiebot custom CSS patch marker order.")
+        _, after = block.split(CUSTOM_CSS_END, 1)
+        css = before + after
+    if remove:
+        return css
+
+    source = Path.home() / "Library/Application Support/Sweetiebot/workbench.css"
+    try:
+        custom = source.read_text(encoding="utf-8-sig").strip()
+    except FileNotFoundError:
+        return css
+    if not custom:
+        return css
+    if any(marker.strip() in custom for marker in (START, END, CUSTOM_CSS_START, CUSTOM_CSS_END)):
+        raise ValueError("Sweetiebot workbench.css contains a reserved patch marker.")
+    return css + CUSTOM_CSS_START + custom + CUSTOM_CSS_END
+
+
 def invalidate_extension_cache(app):
     """Discard only VS Code's manifest scan so the next reload sees new labels."""
     try:
@@ -1815,6 +1841,7 @@ def repair_workbench(app, settings, *, check=False):
     version, paths = application_paths(app)
     old = [path.read_text() for path in paths]
     new = list(transform(*old, settings=settings))
+    new[1] = apply_custom_workbench_css(new[1])
     components_changed = sync_live_components(paths[0].parent, check=True)
     if check:
         print(f"Validated SCM workbench repair for VS Code {version}; no files changed.")
@@ -2168,6 +2195,8 @@ def main():
         if args.codex_only
         else list(transform(*old, remove=args.uninstall, settings=settings))
     )
+    if not args.codex_only:
+        new[1] = apply_custom_workbench_css(new[1], remove=args.uninstall)
     wrapper_path = ai_wrapper_path()
     wrapper_changed = (
         False

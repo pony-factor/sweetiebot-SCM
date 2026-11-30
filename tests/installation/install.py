@@ -292,6 +292,31 @@ class WorkbenchRepairTests(WorkbenchFixture):
         self.assertEqual(len(list(self.root.glob("sweetiebot-scm-repair-*"))), 1)
         self.assertEqual(first[0].count(install.START), 1)
 
+    def test_repair_restores_and_removes_local_workbench_css(self):
+        source = self.root / "Library/Application Support/Sweetiebot/workbench.css"
+        source.parent.mkdir(parents=True)
+        custom = ".tab { background-image: linear-gradient(to right, red, blue); }"
+        source.write_text(custom, encoding="utf-8")
+        with patch.object(Path, "home", return_value=self.root):
+            install.repair_workbench(self.app, SETTINGS, check=True)
+            self.assertEqual(self.contents(), self.original)
+            for _ in range(2):
+                for path, content in zip(self.paths, self.original):
+                    path.write_text(content)
+                install.repair_workbench(self.app, SETTINGS)
+                self.assertTrue(self.paths[1].read_text().endswith(
+                    install.CUSTOM_CSS_START + custom + install.CUSTOM_CSS_END
+                ))
+            install.repair_workbench(self.app, SETTINGS)
+            self.assertEqual(self.paths[1].read_text().count(custom), 1)
+            self.assertNotIn(custom, install.apply_custom_workbench_css(
+                self.paths[1].read_text(), remove=True
+            ))
+            source.unlink()
+            install.repair_workbench(self.app, SETTINGS)
+        self.assertNotIn(custom, self.paths[1].read_text())
+        self.assertIn(install.START, self.paths[1].read_text())
+
     def test_incompatible_modes_are_rejected_before_loading_settings(self):
         for flag in ("--uninstall", "--configure", "--codex-only", "--ui-only"):
             with self.subTest(flag=flag), \
