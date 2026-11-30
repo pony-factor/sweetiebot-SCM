@@ -1655,6 +1655,7 @@ def transform(js, css, remove=False, settings=None):
     )
     toolkit_css = (WORKBENCH_ASSETS / "picker.css").read_text()
     toolkit_css += "\n" + (WORKBENCH_ASSETS / "branch-strip.css").read_text()
+    toolkit_css += "\n" + (WORKBENCH_ASSETS / "green-file-icons.css").read_text()
     if settings.get("hideSCMProgress", True):
         toolkit_css += "\n" + (WORKBENCH_ASSETS / "hide-progress.css").read_text()
     if not settings["filledButtons"]:

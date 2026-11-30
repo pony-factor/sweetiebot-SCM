@@ -244,6 +244,7 @@ class WorkbenchRepairTests(WorkbenchFixture):
         self.assertIn("scmToolkitCreateControls(this,", js)
         self.assertIn('"commitButtonLabel":"Send"', js)
         self.assertIn(install.START, css)
+        self.assertIn((install.WORKBENCH_ASSETS / "green-file-icons.css").read_text(), css)
         self.assertTrue((self.paths[0].parent / "sweetiebot/manifest.json").is_file())
         backups = list(self.root.glob("sweetiebot-scm-repair-*"))
         self.assertEqual(len(backups), 1)

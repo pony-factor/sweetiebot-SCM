@@ -1,0 +1,7 @@
+/* Preserve the selected file icon theme's shapes, including VSCode Great Icons. */
+.show-file-icons .folder-icon::before,
+.show-file-icons .rootfolder-icon::before,
+.show-file-icons .markdown-lang-file-icon.file-icon::before,
+.show-file-icons .md-ext-file-icon.file-icon::before {
+    filter: brightness(0) saturate(100%) invert(48.22%) sepia(82.16%) saturate(337.99%) hue-rotate(73.28deg) brightness(99.98%);
+}
