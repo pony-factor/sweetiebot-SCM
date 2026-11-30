@@ -596,4 +596,4 @@ function registerWorkspaceCleanup(vscode, context) {
 
 module.exports = { pruneManagedWorkspaces, eligibleGroup, mergedEvidence, cleanClone,
   cleanWorktree, releaseClosedWorktree, hasSavedWorkspaceReference, registerWorkspaceCleanup,
-  MANIFEST, ACTIVATED, PROOFS, SESSION_PREFIX };
+  workspaceLease, isAlive, MANIFEST, ACTIVATED, PROOFS, SESSION_PREFIX };
