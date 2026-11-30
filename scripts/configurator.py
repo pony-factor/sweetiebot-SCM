@@ -35,7 +35,7 @@ from collections.abc import Callable
 from pathlib import Path
 from dataclasses import dataclass
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from toolkit_settings import PLACEHOLDER_PREFIX_PATTERN, load_settings, VSCODE_SETTINGS, migrate_legacy_git_settings
+from toolkit_settings import PLACEHOLDER_PREFIX_PATTERN, load_settings, VSCODE_SETTINGS, migrate_legacy_git_settings, resolve_workbench_css_path
 from commit_diagnostics_dashboard import (
     DIAGNOSTICS_PANEL, DIAGNOSTICS_SCRIPT, DIAGNOSTICS_STYLE, read_diagnostics,
 )
@@ -364,6 +364,7 @@ SETTINGS = (
     Setting("graphOpenWorkingFile", "sweetiebot.graph-open-working-file", "Open graph files from working tree", "Make Source Control Graph Open File target the checked-out working-tree file instead of the selected commit snapshot.", "Source control"),
     Setting("normalizeStagedWhitespace", "sweetiebot.normalize-staged-whitespace", "Normalize line endings and whitespace", "Remove trailing spaces on added lines and ensure exactly one final newline in eligible staged text files, preserving LF or CRLF. Applies to ordinary commits and Commit with Codex, including typed messages. Disable to preserve staged file formatting.", "Source control"),
     Setting("compactWindowButton", "sweetiebot.compact-window-button", "Show compact-window button", "Show the title-bar button that switches between compact and restored window sizes.", "Window"),
+    Setting("customWorkbenchCssPath", "sweetiebot.custom-workbench-css-path", "Custom workbench CSS file", "Path to a local .css file. Sweetiebot reads it again on every rebuild or repair. Leave blank to disable custom CSS.", "Window", "optional_text"),
     Setting("newWorkspaceWindowButton", "sweetiebot.new-workspace-window-button", "Show new-workspace-window button", "Show the title-bar button that opens the same repository folders in a new workspace window.", "Window"),
     Setting("windowHeading", "sweetiebot.window-heading", "Title-bar heading", "Leave blank to follow VS Code's window.title setting. Use VS Code title variables, e.g. ${rootName} (${activeRepositoryBranchName}). This changes the visible heading independently of the window name.", "Window", "optional_text"),
     Setting("windowName", "sweetiebot.window-name", "Window name", "Name shown in macOS and window switchers. Leave blank to follow VS Code's window.title setting. Use the same title variables as the heading; Pushing is added automatically while publication is pending.", "Window", "optional_text"),
@@ -652,6 +653,8 @@ def parse_submission(values: dict[str, list[str]]) -> dict[str, bool | str]:
         if setting.kind == "optional_text":
             if "\x00" in value or "\n" in value or "\r" in value:
                 raise ValueError(f"{setting.label} must fit on one line.")
+            if setting.name == "customWorkbenchCssPath":
+                resolve_workbench_css_path(value)
             parsed[setting.name] = value
             continue
         if not value:

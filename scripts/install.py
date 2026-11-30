@@ -42,7 +42,7 @@ import codex_button_icon
 import github_pr
 import browser_pr
 from pathlib import Path
-from toolkit_settings import DEFAULT_SETTINGS, load_settings, persist_message_bar_layout, read_git_bool, read_git_string, migrate_legacy_git_settings
+from toolkit_settings import DEFAULT_SETTINGS, DEFAULT_WORKBENCH_CSS_PATH, load_settings, persist_message_bar_layout, read_git_bool, read_git_string, migrate_legacy_git_settings, resolve_workbench_css_path
 from branch_names import resolve_runtime_settings
 
 HERE = Path(__file__).resolve().parent
@@ -1624,6 +1624,7 @@ def transform(js, css, remove=False, settings=None):
 
     settings = load_settings() if settings is None else settings
     runtime_settings = resolve_runtime_settings(settings)
+    runtime_settings.pop("customWorkbenchCssPath", None)
     runtime_settings["codexCoauthorIconDataUrl"] = codex_button_icon.icon_data_url()
     changes = edits(js, settings=settings)
     for edit in changes:
@@ -1799,7 +1800,7 @@ def write_pair(paths, new_contents, old_contents):
         raise
 
 
-def apply_custom_workbench_css(css, *, remove=False):
+def apply_custom_workbench_css(css, source_path=DEFAULT_WORKBENCH_CSS_PATH, *, remove=False):
     if CUSTOM_CSS_START in css or CUSTOM_CSS_END in css:
         if css.count(CUSTOM_CSS_START) != 1 or css.count(CUSTOM_CSS_END) != 1:
             raise ValueError("Unexpected Sweetiebot custom CSS patch markers.")
@@ -1811,15 +1812,19 @@ def apply_custom_workbench_css(css, *, remove=False):
     if remove:
         return css
 
-    source = Path.home() / "Library/Application Support/Sweetiebot/workbench.css"
+    source = resolve_workbench_css_path(source_path)
+    if source is None:
+        return css
     try:
         custom = source.read_text(encoding="utf-8-sig").strip()
     except FileNotFoundError:
+        if source_path != DEFAULT_WORKBENCH_CSS_PATH:
+            print("Warning: The custom workbench CSS file set in Magic Settings was not found.")
         return css
     if not custom:
         return css
     if any(marker.strip() in custom for marker in (START, END, CUSTOM_CSS_START, CUSTOM_CSS_END)):
-        raise ValueError("Sweetiebot workbench.css contains a reserved patch marker.")
+        raise ValueError("The custom workbench CSS file contains a reserved patch marker.")
     return css + CUSTOM_CSS_START + custom + CUSTOM_CSS_END
 
 
@@ -1842,7 +1847,9 @@ def repair_workbench(app, settings, *, check=False):
     version, paths = application_paths(app)
     old = [path.read_text() for path in paths]
     new = list(transform(*old, settings=settings))
-    new[1] = apply_custom_workbench_css(new[1])
+    new[1] = apply_custom_workbench_css(
+        new[1], settings.get("customWorkbenchCssPath", DEFAULT_WORKBENCH_CSS_PATH)
+    )
     components_changed = sync_live_components(paths[0].parent, check=True)
     if check:
         print(f"Validated SCM workbench repair for VS Code {version}; no files changed.")
@@ -2197,7 +2204,10 @@ def main():
         else list(transform(*old, remove=args.uninstall, settings=settings))
     )
     if not args.codex_only:
-        new[1] = apply_custom_workbench_css(new[1], remove=args.uninstall)
+        new[1] = apply_custom_workbench_css(
+            new[1], settings.get("customWorkbenchCssPath", DEFAULT_WORKBENCH_CSS_PATH),
+            remove=args.uninstall,
+        )
     wrapper_path = ai_wrapper_path()
     wrapper_changed = (
         False

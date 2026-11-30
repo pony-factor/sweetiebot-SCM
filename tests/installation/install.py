@@ -318,6 +318,23 @@ class WorkbenchRepairTests(WorkbenchFixture):
         self.assertNotIn(custom, self.paths[1].read_text())
         self.assertIn(install.START, self.paths[1].read_text())
 
+    def test_workbench_repair_rereads_the_configured_css_file(self):
+        source = self.root / "custom styles.css"
+        settings = dict(SETTINGS, customWorkbenchCssPath=str(source))
+        source.write_text(".one { color: green; }", encoding="utf-8")
+        install.repair_workbench(self.app, settings)
+        self.assertIn(".one { color: green; }", self.paths[1].read_text())
+        self.assertNotIn(str(source), self.paths[0].read_text())
+
+        source.write_text(".two { color: blue; }", encoding="utf-8")
+        install.repair_workbench(self.app, settings)
+        css = self.paths[1].read_text()
+        self.assertNotIn(".one { color: green; }", css)
+        self.assertIn(".two { color: blue; }", css)
+
+        install.repair_workbench(self.app, dict(settings, customWorkbenchCssPath=""))
+        self.assertNotIn(install.CUSTOM_CSS_START, self.paths[1].read_text())
+
     def test_incompatible_modes_are_rejected_before_loading_settings(self):
         for flag in ("--uninstall", "--configure", "--codex-only", "--ui-only"):
             with self.subTest(flag=flag), \

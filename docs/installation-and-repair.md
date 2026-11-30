@@ -48,7 +48,7 @@ This uses the existing customization settings and guarded workbench transforms, 
 
 ### Local workbench CSS
 
-Put your CSS rules in `~/Library/Application Support/Sweetiebot/workbench.css`, or symlink that file to a stylesheet you maintain. Sweetiebot appends these rules after its own styles when it installs or repairs the workbench, including automatic repair after a VS Code update. After editing the file, run the workbench repair and reload the window. Removing or emptying the file removes the rules on the next repair. Uninstall removes them from VS Code and keeps your source file.
+In **Magic Settings → Window → Custom workbench CSS file**, enter an absolute path or a path starting with `~/`, then use **Rebuild app**. Sweetiebot reads the current contents on each rebuild or repair and appends the rules after its built-in styles. Reload the VS Code window to see the result. The default path is `~/Library/Application Support/Sweetiebot/workbench.css`. Clear the setting to remove custom rules on the next rebuild or repair. Uninstall removes the applied rules and keeps your source file.
 
 ## Codex queue compatibility checks
 
