@@ -2,7 +2,7 @@
 
 ## Creation and publication
 
-Sweetiebot tries to publish a new PR as the Kefania GitHub App first. If access fails, it tries the dedicated account from Magic Settings → AI GitHub Account (Starlight by default), then the explicitly verified JFWooten4 GitHub CLI login. Sweetiebot adds the automated-description disclosure image at the end of the new PR body.
+Sweetiebot tries to publish a new PR as the Kefania GitHub App first. If access fails, it tries the dedicated account from Magic Settings → AI GitHub Account (Starlight by default), then the explicitly verified JFWooten4 GitHub CLI login. When the personal JFWooten4 account opens the PR, Sweetiebot adds the automated-description disclosure image at the end of the body.
 
 For a fork, New PR prefers the verified parent repository and its default branch. The fork's published topic branch remains the PR head. If upstream access fails for all three identities, targeting the fork's `main` requires separate confirmation. Stacked PRs retain their actual parent branch as base.
 

@@ -702,7 +702,7 @@ async function run() {
   assert.match(calls[0].args[0].url, /^http:\/\/127\.0\.0\.1:/);
   assert.match(openedPrompt, /Do not publish through any GitHub connector/);
   assert.match(openedPrompt, /primary sources/);
-  assert.match(openedPrompt, /Sweetiebot handles publication and adds the disclosure image locally/);
+  assert.match(openedPrompt, /Sweetiebot handles publication and any required disclosure image locally/);
   assert.equal(calls[2].args[0].openToSide, true, 'Pony research opens beside the PR draft');
   const firstConfirmation = calls[0].args[0].url;
   const savedProfile = 'Berry Punch — sourced profile with https://example.org/pony';

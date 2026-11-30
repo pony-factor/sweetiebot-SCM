@@ -5,10 +5,11 @@ const { kefaniaChildEnvironment, missingAppRepositoryAccess, runKefania,
 
 async function run() {
   const legacy = await kefaniaChildEnvironment('pony-factor/example', {
-    botOnly: true, env: { PATH: '/bin', GH_TOKEN: 'personal-token' }
+    botOnly: true, env: { PATH: '/bin', GH_TOKEN: 'personal-token', SWEETIEBOT_PR_PERSONAL_OPENER: '1' }
   });
   assert.equal(legacy.KEFANIA_GITHUB_AUTH, 'app');
   assert.equal(legacy.GH_TOKEN, 'personal-token');
+  assert.equal(legacy.SWEETIEBOT_PR_PERSONAL_OPENER, undefined);
 
   const directLegacy = await kefaniaChildEnvironment('pony-factor/example',
     { env: { PATH: '/bin' } });
@@ -37,6 +38,7 @@ async function run() {
   assert.equal(child.KEFANIA_GITHUB_AUTH, 'cli');
   assert.equal(child.GH_TOKEN, 'kefania-installation-token');
   assert.equal(child.GITHUB_TOKEN, 'kefania-installation-token');
+  assert.equal(child.SWEETIEBOT_PR_PERSONAL_OPENER, undefined);
   assert.equal(child.KEFANIA_GITHUB_PRIVATE_KEY, undefined);
   assert.equal(child.KEFANIA_GITHUB_APP_ID, undefined);
   assert.equal(child.KEFANIA_GITHUB_INSTALLATION_ID, undefined);
@@ -55,6 +57,7 @@ async function run() {
   assert.equal(personal.KEFANIA_GITHUB_AUTH, 'cli');
   assert.equal(personal.GH_TOKEN, 'verified-personal-token');
   assert.equal(personal.GITHUB_TOKEN, 'verified-personal-token');
+  assert.equal(personal.SWEETIEBOT_PR_PERSONAL_OPENER, '1');
   assert.equal(personal.KEFANIA_GITHUB_PRIVATE_KEY, undefined);
   assert.equal(personal.KEFANIA_GITHUB_APP_ID, undefined);
   assert.equal(env.GH_TOKEN, 'personal-token');
@@ -72,6 +75,7 @@ async function run() {
   assert.equal(reviewer.KEFANIA_GITHUB_AUTH, 'cli');
   assert.equal(reviewer.GH_TOKEN, 'verified-reviewer-token');
   assert.equal(reviewer.GITHUB_TOKEN, 'verified-reviewer-token');
+  assert.equal(reviewer.SWEETIEBOT_PR_PERSONAL_OPENER, undefined);
   assert.equal(reviewer.KEFANIA_GITHUB_PRIVATE_KEY, undefined);
   assert.equal(env.GH_TOKEN, 'personal-token');
   await assert.rejects(kefaniaChildEnvironment('upstream/project', {
@@ -121,18 +125,24 @@ async function run() {
   }), /App not installed/, 'Other App failures must still fail closed');
 
   let responseError;
-  const actions = createPublicationActions(({ request, upstreamRequest }) => {
+  const fakeActions = ({ request, upstreamRequest }) => {
     assert.equal(request, upstreamRequest, 'A fork must use the same selected identity');
     return {
       context: () => request('repos/owner/project/pulls'),
       create: body => request('repos/owner/project/pulls', { method: 'POST', body })
     };
-  }, async (_endpoint, options) => {
+  };
+  const request = async (_endpoint, options) => {
     if (responseError) throw responseError;
     return options?.body;
-  });
-  assert.deepEqual(await actions.create({ title: 'Title', body: 'Body\n\n' + DESCRIPTION_TRAILER }), {
-    title: 'Title', body: 'Body\n\n' + DESCRIPTION_TRAILER
+  };
+  const actions = createPublicationActions(fakeActions, request);
+  const draft = { title: 'Title', body: 'Body\n\n' + DESCRIPTION_TRAILER };
+  assert.deepEqual(await actions.create(draft), { title: 'Title', body: 'Body' });
+  const personalActions = createPublicationActions(fakeActions, request, true);
+  assert.deepEqual(await personalActions.create(draft), draft);
+  assert.deepEqual(await personalActions.create({ ...draft, body: 'Body\n\n<details>Source links</details>' }), {
+    ...draft, body: 'Body\n\n<details>Source links</details>\n\n' + DESCRIPTION_TRAILER
   });
   responseError = Object.assign(Error('Forbidden'), { status: 403 });
   await assert.rejects(actions.context(), { status: 403 });

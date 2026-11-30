@@ -7,6 +7,8 @@ const { resolveKefaniaFile } = require('./paths');
 const { createPonyPublishQueue } = require('../../commits/pony/queue');
 const { separateAppsEnabled, stripAppSecrets, getRoleInstallationToken } = require('../../github/app-identity');
 
+const PERSONAL_PR_ACCOUNT = 'JFWooten4';
+
 function missingAppRepositoryAccess(error) {
   return error?.code === 'SWEETIEBOT_APP_REPOSITORY_ACCESS' ||
     /\bInstall [a-z][a-z0-9-]* on this repository\b/i.test(String(error?.message || ''));
@@ -24,13 +26,14 @@ const ponyPublishQueue = createPonyPublishQueue();
 async function kefaniaChildEnvironment(repository, { botOnly = false, personalCli = false, reviewerCli = false,
   env = process.env, roleToken = getRoleInstallationToken, reviewer = reviewerIdentity, personal = githubCliIdentity } = {}) {
   const child = reviewerCli || personalCli ? cleanGhEnvironment(stripAppSecrets(env)) : stripAppSecrets(env);
+  delete child.SWEETIEBOT_PR_PERSONAL_OPENER;
   child.PATH = [env.PATH, '/opt/homebrew/bin', '/usr/local/bin'].filter(Boolean).join(path.delimiter);
   if (reviewerCli || personalCli) {
     let identity;
     try {
       identity = reviewerCli
         ? await reviewer(undefined, undefined, child, 'starlight-pony')
-        : await personal('JFWooten4', undefined, child);
+        : await personal(PERSONAL_PR_ACCOUNT, undefined, child);
     } catch (error) {
       error.code = 'SWEETIEBOT_PR_ACCESS_DENIED';
       throw error;
@@ -42,6 +45,9 @@ async function kefaniaChildEnvironment(repository, { botOnly = false, personalCl
     child.GH_HOST = 'github.com';
     child.GH_TOKEN = identity.accessToken;
     child.GITHUB_TOKEN = identity.accessToken;
+    if (identity.login.toLowerCase() === PERSONAL_PR_ACCOUNT.toLowerCase()) {
+      child.SWEETIEBOT_PR_PERSONAL_OPENER = '1';
+    }
   } else if (separateAppsEnabled(env)) {
     const auth = await roleToken('kefania', repository, { env });
     // In Kefania's local-pr runner the cli transport accepts a GH_TOKEN
@@ -183,7 +189,7 @@ async function openKefaniaArtwork(repositoryPath, pony) {
 
 const DESCRIPTION_TRAILER = '<p align="center"><a href="https://github.com/pony-factor"><img src="https://github.com/user-attachments/assets/2d5481b8-54dc-48c6-87e5-b67927d630bd" alt="Write PR descriptions automatically."></a></p>';
 
-function createPublicationActions(createActions, request) {
+function createPublicationActions(createActions, request, personalOpener = false) {
   let published = false;
   const api = async (endpoint, options) => {
     const create = options?.method === 'POST' && /^repos\/[^/]+\/[^/]+\/pulls$/.test(endpoint);
@@ -204,7 +210,7 @@ function createPublicationActions(createActions, request) {
   const actions = createActions({ request: api, upstreamRequest: api });
   return { ...actions, create: args => {
     const body = args.body.replaceAll(DESCRIPTION_TRAILER, '').trimEnd();
-    return actions.create({ ...args, body: body + '\n\n' + DESCRIPTION_TRAILER });
+    return actions.create({ ...args, body: personalOpener ? body + '\n\n' + DESCRIPTION_TRAILER : body });
   } };
 }
 
@@ -218,7 +224,8 @@ async function runLocalPRChild(runner) {
     input += chunk;
     if (input.length > 100000) throw new Error('Local PR request exceeds the size limit.');
   }
-  const result = await runLocalPullRequest(JSON.parse(input), { actions: createPublicationActions(createActions, githubRequest) });
+  const actions = createPublicationActions(createActions, githubRequest, process.env.SWEETIEBOT_PR_PERSONAL_OPENER === '1');
+  const result = await runLocalPullRequest(JSON.parse(input), { actions });
   console.log(JSON.stringify(result));
 }
 
