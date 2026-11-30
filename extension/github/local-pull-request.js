@@ -41,7 +41,7 @@ function registerLocalPullRequestCommand(vscode, context, dependencies = {}) {
       title: 'Creating new pull request with Kefania instructions', cancellable: false }, () =>
       run(repository.rootUri.fsPath, { repository: selected.repository,
         ...(selected.headRepository ? { headRepository: selected.headRepository } : {}),
-        head: options.branch, base: selected.base, source }, { botOnly: false }));
+        head: options.branch, base: selected.base, source }));
     if (result?.url) {
       // Opening the result supplies confirmation without a redundant toast
       // in the independent PR workspace.

@@ -39,7 +39,7 @@ async function resolveForkPullRequestTarget(vscode, repositoryUrl, base, request
 
 function upstreamAccessFailure(error) {
   return [401, 403, 404].includes(error?.status) ||
-    error?.code === 'SWEETIEBOT_APP_REPOSITORY_ACCESS' ||
+    ['SWEETIEBOT_APP_REPOSITORY_ACCESS', 'SWEETIEBOT_PR_ACCESS_DENIED'].includes(error?.code) ||
     /HTTP (?:401|403|404)|GitHub CLI is unavailable|sign in before starting Kefania|\b(?:access denied|not authorized|forbidden|repository access|cannot access|login required)\b|Install [\w-]+ on this repository/i
       .test(String(error?.message || ''));
 }
@@ -71,18 +71,18 @@ async function chooseForkPullRequestTarget(vscode, repositoryPath, target, branc
   if (priorDecision === 'upstream') return target;
   if (await checkApp(target.repository) !== true) {
     const choice = await vscode.window.showWarningMessage(
-      `This checkout is a fork of ${target.repository}. Kefania's GitHub App access to upstream is missing or unverified. Sweetiebot will try an upstream PR from ${target.headRepository} using your configured dedicated AI reviewer account (Magic Settings → AI GitHub Account), not silently open one against your fork.`,
+      `This checkout is a fork of ${target.repository}. Sweetiebot will try opening the upstream PR from ${target.headRepository} as Kefania, then your configured AI GitHub account, then the personal account provided by this checkout’s Git credentials.`,
       { modal: true }, 'Try upstream');
     if (choice !== 'Try upstream') return undefined;
   }
   if (!skipProbe) {
     try {
       await run(repositoryPath, { repository: target.repository, headRepository: target.headRepository,
-        head: branch, base: target.base, contextOnly: true }, { botOnly: true });
+        head: branch, base: target.base, contextOnly: true });
     } catch (error) {
       if (!upstreamAccessFailure(error)) throw error;
       const choice = await vscode.window.showWarningMessage(
-        `Kefania cannot access upstream ${target.repository} (${error.message}). Open the pull request against your fork ${target.headRepository}:main instead? This will NOT create a PR on upstream.`,
+        `Upstream access failed for ${target.repository} (${error.message}). Open the pull request against your fork ${target.headRepository}:main instead? This will NOT create a PR on upstream.`,
         { modal: true }, 'Open PR on fork main');
       if (choice !== 'Open PR on fork main') return undefined;
       return fallback;
