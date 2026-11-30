@@ -21,7 +21,7 @@ function registerLocalPullRequestCommand(vscode, context, dependencies = {}) {
     const remote = repository.state.remotes.find(item => item.name === options.remote);
     const url = githubRepository(remote?.pushUrl || remote?.fetchUrl);
     if (!url) throw new Error('The selected remote must identify a GitHub repository.');
-    const waitForCommits = await (dependencies.pendingPRCommits || pendingPRCommits)(vscode, context, repository.rootUri);
+    const waitForCommits = await (dependencies.pendingPRCommits || pendingPRCommits)(vscode, context, repository.rootUri, options.branch);
     if (waitForCommits) await waitForCommits();
     const resolveTarget = dependencies.resolveForkPullRequestTarget || resolveForkPullRequestTarget;
     const chooseTarget = dependencies.chooseForkPullRequestTarget || chooseForkPullRequestTarget;

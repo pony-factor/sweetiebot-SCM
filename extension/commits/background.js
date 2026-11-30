@@ -52,9 +52,10 @@ function normalizeStage(script, cwd) {
   });
 }
 
-function readStatus(script, cwd) {
+function readStatus(script, cwd, branch) {
   return new Promise(resolve => {
-    execFile(resolvePythonExecutable(), [script, '--status'], { cwd, timeout: 10000 },
+    const args = branch === undefined ? ['--status'] : ['--pr-status', branch];
+    execFile(resolvePythonExecutable(), [script, ...args], { cwd, timeout: 10000 },
       (error, stdout) => {
         try { resolve(error ? null : JSON.parse(stdout)); } catch { resolve(null); }
       });

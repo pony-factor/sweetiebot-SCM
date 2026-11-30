@@ -540,7 +540,7 @@ function registerPullRequestCommand(vscode, context, dependencies = {}) {
     // A queued commit can be locally captured while naming or pushing is still
     // underway. Open the PR workspace now; its drafting flow waits for the
     // durable queue to finish before checking published-branch eligibility.
-    const waitForCommits = await (dependencies.pendingPRCommits || pendingPRCommits)(vscode, context, repository.rootUri);
+    const waitForCommits = await (dependencies.pendingPRCommits || pendingPRCommits)(vscode, context, repository.rootUri, options.branch);
     if (waitForCommits) {
       const pullRequest = await findOpenPR(vscode, target.repositoryUrl, options.branch, undefined, target.headRepository);
       if (pullRequest) return { allowed: false, reason: 'open-pr', pullRequest };
@@ -657,7 +657,7 @@ function registerPullRequestCommand(vscode, context, dependencies = {}) {
       ? await resolveTarget(vscode, sourceRepositoryUrl, options.base)
       : { repository: sourceRepositoryUrl.slice('https://github.com/'.length),
         repositoryUrl: sourceRepositoryUrl, base: options.base };
-    const waitForCommits = await (dependencies.pendingPRCommits || pendingPRCommits)(vscode, context, root);
+    const waitForCommits = await (dependencies.pendingPRCommits || pendingPRCommits)(vscode, context, root, branch);
     if (!waitForCommits) await verifyPublished(repository.rootUri.fsPath, branch, options.remote);
     const selected = await chooseTarget(vscode, repository.rootUri.fsPath, target, branch, {
       run, priorDecision: options.forkTargetDecision, skipProbe: Boolean(waitForCommits)
