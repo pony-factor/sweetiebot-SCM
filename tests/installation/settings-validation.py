@@ -40,6 +40,19 @@ from tests.fixtures.configurator_support import form_values
 
 
 class SettingsValidationTests(unittest.TestCase):
+    def test_file_icon_color_defaults_to_theme_and_accepts_hex(self):
+        values = form_values()
+        self.assertEqual(configurator.parse_submission(values)["fileIconColor"], "")
+        values["fileIconColor"] = [" #1269ab "]
+        parsed = configurator.parse_submission(values)
+        self.assertEqual(parsed["fileIconColor"], "#1269ab")
+        page = configurator.render_form(parsed, [], "Ready", "test-token", "Save")
+        self.assertIn('name="fileIconColor" value="#1269ab"', page)
+        self.assertIn('id="fileIconColor-picker" type="color"', page)
+        self.assertIn('id="fileIconColor-reset" type="button">Use theme', page)
+        with self.assertRaisesRegex(ValueError, "hexadecimal"):
+            configurator.parse_submission(dict(values, fileIconColor=["red"]))
+
     def test_custom_workbench_css_path_is_editable_and_can_be_cleared(self):
         values = form_values()
         values["customWorkbenchCssPath"] = ["~/Code/Custom Styles.css"]

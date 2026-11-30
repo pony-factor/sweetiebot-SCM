@@ -96,9 +96,9 @@ git config --global sweetiebot.ai-commit-model qwen2.5-coder:7b
 
 Use the live Settings page for the complete option list, defaults, and descriptions rather than relying on hardcoded examples in this README. Manual changes affecting the installed workbench may require another `python3 scripts/install.py` and a VS Code reload.
 
-### Green folder and Markdown icons
+### Folder and Markdown icon color
 
-Sweetiebot recolors folder, root folder, and Markdown icons to approximately `#43AF49` while preserving the selected theme’s icon shapes. To use the reference artwork, select **VSCode Great Icons** under **Preferences: File Icon Theme**. [VSCode Great Icons on the Marketplace](https://marketplace.visualstudio.com/items?itemName=emmanuelbeziat.vscode-great-icons)
+Folder and Markdown icons inherit the active VS Code file icon theme by default. To apply a tint, open **Magic Settings → Window → Folder and Markdown icon color**, use the picker or enter a hex color, then select **Rebuild app** and reload VS Code. Choose **Use theme** to restore the theme colors on the next rebuild. The selected theme supplies the icon shapes.
 
 ## Source Control and committing
 

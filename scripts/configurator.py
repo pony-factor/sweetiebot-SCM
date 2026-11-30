@@ -364,6 +364,7 @@ SETTINGS = (
     Setting("graphOpenWorkingFile", "sweetiebot.graph-open-working-file", "Open graph files from working tree", "Make Source Control Graph Open File target the checked-out working-tree file instead of the selected commit snapshot.", "Source control"),
     Setting("normalizeStagedWhitespace", "sweetiebot.normalize-staged-whitespace", "Normalize line endings and whitespace", "Remove trailing spaces on added lines and ensure exactly one final newline in eligible staged text files, preserving LF or CRLF. Applies to ordinary commits and Commit with Codex, including typed messages. Disable to preserve staged file formatting.", "Source control"),
     Setting("compactWindowButton", "sweetiebot.compact-window-button", "Show compact-window button", "Show the title-bar button that switches between compact and restored window sizes.", "Window"),
+    Setting("fileIconColor", "sweetiebot.file-icon-color", "Folder and Markdown icon color", "Choose a tint for folder and Markdown icons. Leave blank to use the VS Code file icon theme. Rebuild the app to apply changes.", "Window", "color_picker"),
     Setting("customWorkbenchCssPath", "sweetiebot.custom-workbench-css-path", "Custom workbench CSS file", "Path to a local .css file. Sweetiebot reads it again on every rebuild or repair. Leave blank to disable custom CSS.", "Window", "optional_text"),
     Setting("newWorkspaceWindowButton", "sweetiebot.new-workspace-window-button", "Show new-workspace-window button", "Show the title-bar button that opens the same repository folders in a new workspace window.", "Window"),
     Setting("windowHeading", "sweetiebot.window-heading", "Title-bar heading", "Leave blank to follow VS Code's window.title setting. Use VS Code title variables, e.g. ${rootName} (${activeRepositoryBranchName}). This changes the visible heading independently of the window name.", "Window", "optional_text"),
@@ -583,7 +584,7 @@ def parse_submission(values: dict[str, list[str]]) -> dict[str, bool | str]:
             continue
 
         raw_value = values.get(setting.name, [""])[0]
-        if setting.kind == "color":
+        if setting.kind in {"color", "color_picker"}:
             parsed[setting.name] = validate_color(raw_value)
             continue
         if setting.kind == "textarea":
@@ -960,6 +961,16 @@ def _setting_control(setting: Setting, current: object) -> str:
             '<label class="setting field-row">'
             f'<span><strong>{label}</strong><small>{description}</small></span>'
             f'<select name="{name}">{options}</select></label>'
+        )
+    if setting.kind == "color_picker":
+        return (
+            '<div class="setting field-row">'
+            f'<span><label for="{name}"><strong>{label}</strong></label><small>{description}</small></span>'
+            '<div class="color-picker">'
+            f'<input id="{name}" type="text" name="{name}" value="{value}" placeholder="Use VS Code theme" '
+            'autocomplete="off" spellcheck="false">'
+            f'<input id="{name}-picker" type="color" aria-label="Pick {label.lower()}">'
+            f'<button id="{name}-reset" type="button">Use theme</button></div></div>'
         )
     attrs = ' type="text"'
     if setting.kind in {"number", "integer"}:
@@ -1418,6 +1429,7 @@ main{{width:min(1120px,calc(100% - 32px));margin:40px auto 96px}}header{{margin-
 .sticker-actions{{display:flex;flex-direction:column;align-items:flex-start;gap:8px;max-width:55%}}.sticker-actions input{{max-width:100%;font:inherit}}.sticker-actions output{{font-size:12px;color:var(--muted)}}.sticker-setting{{align-items:flex-start}}
 .setting{{display:flex;align-items:center;gap:20px;min-height:62px;padding:10px 0;border-top:1px solid var(--line)}}.setting:first-of-type{{border-top:0}}.setting>span:first-child{{flex:1;min-width:0}}strong,small{{display:block}}small{{margin-top:2px;color:var(--muted)}}.model-row{{gap:12px;overflow:visible}}.model-row button{{flex:none}}.model-picker{{position:relative;width:min(280px,38%);flex:none}}.model-row .model-picker input{{width:100%;padding-right:36px}}.model-picker-toggle{{position:absolute;top:1px;right:1px;bottom:1px;width:32px;padding:0;border:0;border-left:1px solid var(--line);border-radius:0 5px 5px 0;background:var(--bg);color:var(--muted)}}.model-picker-toggle:hover,.model-picker-toggle[aria-expanded="true"]{{background:color-mix(in srgb,var(--accent) 12%,var(--bg));color:var(--text)}}.model-options{{position:absolute;top:calc(100% + 4px);left:0;right:0;z-index:1000;max-height:220px;overflow:auto;padding:4px;border:1px solid var(--line);border-radius:7px;background:var(--panel);box-shadow:0 10px 30px #0008}}.model-options[hidden]{{display:none}}.model-option{{display:block;width:100%;padding:7px 9px;border:0;border-radius:5px;background:transparent;color:var(--text);text-align:left;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}}.model-option:hover,.model-option:focus,.model-option[aria-selected="true"]{{outline:0;background:color-mix(in srgb,var(--accent) 18%,var(--panel))}}.model-option-empty{{padding:8px;color:var(--muted);font-size:12px}}button:disabled{{opacity:.6;cursor:default}}
 .field-row input,.field-row select,.textarea-row textarea{{width:min(440px,52%);padding:8px 10px;border:1px solid var(--line);border-radius:6px;background:var(--bg);color:var(--text);font:inherit}}.signing-actions{{display:flex;flex-wrap:wrap;justify-content:flex-end;gap:8px;width:min(520px,56%)}}.signing-actions select{{flex:1 1 240px;min-width:0;padding:8px 10px;border:1px solid var(--line);border-radius:6px;background:var(--bg);color:var(--text);font:inherit}}.field-row input.compact-number{{width:76px;min-width:76px;flex:none;text-align:right;font-variant-numeric:tabular-nums}}.textarea-row textarea{{resize:vertical;font-family:ui-monospace,SFMono-Regular,Menlo,monospace}}
+.color-picker{{display:flex;flex-wrap:wrap;align-items:center;justify-content:flex-end;gap:8px;max-width:100%}}.field-row .color-picker input[type="text"]{{width:155px;max-width:100%}}.field-row .color-picker input[type="color"]{{width:40px;height:36px;padding:4px;cursor:pointer}}.color-picker button{{white-space:nowrap}}
 .toggle-row input{{position:absolute;opacity:0;pointer-events:none}}.toggle{{position:relative;width:42px;height:24px;flex:none;border-radius:99px;background:#484f58;transition:.15s}}.toggle:after{{content:"";position:absolute;top:3px;left:3px;width:18px;height:18px;border-radius:50%;background:white;transition:.15s}}input:checked+.toggle{{background:var(--accent)}}input:checked+.toggle:after{{transform:translateX(18px)}}input:focus-visible+.toggle,.field-row input:focus,.field-row select:focus,.textarea-row textarea:focus{{outline:2px solid var(--accent);outline-offset:2px}}
 .actions{{position:fixed;bottom:12px;left:16px;right:16px;z-index:1100;display:flex;justify-content:flex-end;align-items:center;gap:10px;pointer-events:none}}.actions>*{{pointer-events:auto}}.save-status{{position:relative;display:grid;place-items:center;flex:none;width:28px;height:28px;margin-right:auto;border:1px solid var(--line);border-radius:50%;background:var(--bg);color:#3fb950;font-size:0}}.save-status::before{{content:"✓";position:absolute;inset:0;display:grid;place-items:center;width:16px;height:16px;margin:auto;font-size:16px;line-height:1}}.save-status[data-state="pending"]{{color:var(--muted)}}.save-status[data-state="pending"]::before{{content:"•"}}.save-status[data-state="saving"]{{color:var(--accent)}}.save-status[data-state="saving"]::before{{content:"";width:16px;height:16px;border:2px solid var(--line);border-top-color:currentColor;border-radius:50%;transform-origin:center;animation:save-spin .8s linear infinite}}.save-status.error-state{{color:#ffb3ad}}.save-status.error-state::before{{content:"!";font-weight:700}}.save-status:hover::after,.save-status:focus-visible::after{{content:attr(title);position:absolute;bottom:calc(100% + 8px);left:0;width:max-content;max-width:min(360px,calc(100vw - 32px));padding:6px 9px;border:1px solid var(--line);border-radius:6px;background:var(--panel);color:var(--text);font-size:12px;overflow-wrap:anywhere}}.save-status:focus-visible{{outline:2px solid var(--accent);outline-offset:2px}}@keyframes save-spin{{to{{transform:rotate(360deg)}}}}@media(prefers-reduced-motion:reduce){{.save-status[data-state="saving"]::before{{animation:none}}}}button{{padding:9px 15px;border:1px solid var(--line);border-radius:7px;background:transparent;color:var(--text);font:inherit;cursor:pointer}}button.primary{{border-color:var(--accent);background:var(--accent);font-weight:600}}.error{{margin-bottom:16px;padding:12px;border:1px solid var(--danger);border-radius:8px;color:#ffb3ad}}
 .settings-layout{{display:grid;grid-template-columns:230px minmax(0,1fr);gap:18px;align-items:start}}
@@ -1457,6 +1469,28 @@ main{{width:min(1120px,calc(100% - 32px));margin:40px auto 96px}}header{{margin-
 {DIAGNOSTICS_SCRIPT}
 const settingsForm = document.querySelector('form');
 const saveStatus = document.getElementById('save-status');
+const fileIconHex = document.getElementById('fileIconColor');
+const fileIconPicker = document.getElementById('fileIconColor-picker');
+const fileIconReset = document.getElementById('fileIconColor-reset');
+function updateFileIconPicker() {{
+  let hex = fileIconHex.value.trim();
+  if (/^#[0-9a-f]{{3,4}}$/i.test(hex)) {{
+    hex = '#' + [...hex.slice(1)].map(digit => digit + digit).join('');
+  }}
+  fileIconPicker.value = /^#[0-9a-f]{{6}}([0-9a-f]{{2}})?$/i.test(hex) ? hex.slice(0, 7) : '#43af49';
+  fileIconReset.disabled = !fileIconHex.value;
+}}
+fileIconHex.addEventListener('input', updateFileIconPicker);
+fileIconPicker.addEventListener('change', () => {{
+  fileIconHex.value = fileIconPicker.value;
+  fileIconHex.dispatchEvent(new Event('input', {{bubbles: true}}));
+}});
+fileIconReset.addEventListener('click', () => {{
+  fileIconHex.value = '';
+  fileIconHex.dispatchEvent(new Event('input', {{bubbles: true}}));
+  fileIconHex.focus();
+}});
+updateFileIconPicker();
 function setSaveStatus(message, state) {{
   saveStatus.textContent = message;
   saveStatus.title = message;

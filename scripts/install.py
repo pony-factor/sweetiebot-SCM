@@ -1625,6 +1625,7 @@ def transform(js, css, remove=False, settings=None):
     settings = load_settings() if settings is None else settings
     runtime_settings = resolve_runtime_settings(settings)
     runtime_settings.pop("customWorkbenchCssPath", None)
+    runtime_settings.pop("fileIconColor", None)
     runtime_settings["codexCoauthorIconDataUrl"] = codex_button_icon.icon_data_url()
     changes = edits(js, settings=settings)
     for edit in changes:
@@ -1656,7 +1657,20 @@ def transform(js, css, remove=False, settings=None):
     )
     toolkit_css = (WORKBENCH_ASSETS / "picker.css").read_text()
     toolkit_css += "\n" + (WORKBENCH_ASSETS / "branch-strip.css").read_text()
-    toolkit_css += "\n" + (WORKBENCH_ASSETS / "green-file-icons.css").read_text()
+    file_icon_color = codex_colors.validate_color(settings.get("fileIconColor", ""))
+    if file_icon_color:
+        # Use the icon's alpha as a mask so the tint preserves the theme's artwork.
+        svg = (
+            '<svg xmlns="http://www.w3.org/2000/svg">'
+            '<filter id="tint" color-interpolation-filters="sRGB">'
+            f'<feFlood flood-color="{file_icon_color}"/>'
+            '<feComposite in2="SourceAlpha" operator="in"/>'
+            '</filter></svg>'
+        )
+        encoded = base64.b64encode(svg.encode("ascii")).decode("ascii")
+        toolkit_css += "\n" + (WORKBENCH_ASSETS / "file-icon-color.css").read_text().replace(
+            "__FILE_ICON_FILTER__", f'url("data:image/svg+xml;base64,{encoded}#tint")'
+        )
     if settings.get("hideSCMProgress", True):
         toolkit_css += "\n" + (WORKBENCH_ASSETS / "hide-progress.css").read_text()
     if not settings["filledButtons"]:

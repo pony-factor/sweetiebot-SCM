@@ -131,7 +131,7 @@ class RepairTests(unittest.TestCase):
 
     def test_bundled_repair_has_workbench_assets(self):
         sources = workspace_search.source_files()
-        for name in ('picker.js', 'picker.css', 'hide-progress.css', 'outlined-buttons.css', 'green-file-icons.css'):
+        for name in ('picker.js', 'picker.css', 'hide-progress.css', 'outlined-buttons.css', 'file-icon-color.css'):
             self.assertIn(Path('codex-customizations/assets/workbench') / name, sources)
         self.assertIn(Path('codex-customizations/scripts/repair.py'), sources)
         self.assertIn(Path('codex-customizations/scripts/update.py'), sources)

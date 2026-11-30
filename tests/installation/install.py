@@ -11,7 +11,9 @@ for _sb_parent in _sb_path(__file__).resolve().parents:
         importaliases.install()
         break
 
+import base64
 import json
+import re
 import contextlib
 import io
 import subprocess
@@ -244,11 +246,34 @@ class WorkbenchRepairTests(WorkbenchFixture):
         self.assertIn("scmToolkitCreateControls(this,", js)
         self.assertIn('"commitButtonLabel":"Send"', js)
         self.assertIn(install.START, css)
-        self.assertIn((install.WORKBENCH_ASSETS / "green-file-icons.css").read_text(), css)
+        self.assertNotIn(".show-file-icons .folder-icon::before", css)
         self.assertTrue((self.paths[0].parent / "sweetiebot/manifest.json").is_file())
         backups = list(self.root.glob("sweetiebot-scm-repair-*"))
         self.assertEqual(len(backups), 1)
         self.assertEqual([(backups[0] / path.name).read_text() for path in self.paths], self.original)
+
+    def test_file_icon_color_is_opt_in_and_removed_when_restoring_theme(self):
+        # Start with a workbench patched by the original PR.
+        js, css = install.transform(*self.original, settings=SETTINGS)
+        css = css.replace(install.END, ".show-file-icons .folder-icon::before {filter: invert(1)}" + install.END)
+        self.paths[0].write_text(js)
+        self.paths[1].write_text(css)
+
+        install.repair_workbench(self.app, SETTINGS)
+        self.assertNotIn(".show-file-icons .folder-icon::before", self.contents()[1])
+
+        selected = dict(SETTINGS, fileIconColor="#1269ab")
+        install.repair_workbench(self.app, selected)
+        js, css = self.contents()
+        self.assertNotIn('"fileIconColor"', js)
+        self.assertEqual(css.count(".show-file-icons .folder-icon::before"), 1)
+        self.assertIn(".show-file-icons .rootfolder-icon::before", css)
+        self.assertIn(".show-file-icons .md-ext-file-icon.file-icon::before", css)
+        encoded = re.search(r"data:image/svg\+xml;base64,([A-Za-z0-9+/=]+)#tint", css)[1]
+        self.assertIn(b'flood-color="#1269ab"', base64.b64decode(encoded))
+
+        install.repair_workbench(self.app, dict(selected, fileIconColor=""))
+        self.assertNotIn(".show-file-icons .folder-icon::before", self.contents()[1])
 
     def test_check_does_not_write_bundles_components_or_backups(self):
         with patch("sys.argv", ["install.py", "--app", str(self.app), "--workbench-only", "--check"]), \
