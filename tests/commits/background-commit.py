@@ -421,6 +421,17 @@ class BackgroundCommitRecoveryTests(BackgroundCommitFixture):
         worker.wait_for_background('/usr/bin/git', [])
         self.assertEqual(self.job(directory)['phase'], 'done')
 
+    def test_pr_status_only_reports_jobs_related_to_the_requested_branch(self):
+        directory = self.queue(push=True)
+        job = self.job(directory)
+        job.update(phase='blocked', error='The branch advanced; background commit was paused.')
+        worker.write_journal(directory / 'job.json', job)
+        current = job['branch'].removeprefix('refs/heads/')
+        self.git('branch', 'ready-for-pr')
+        self.assertEqual(worker.pr_commit_status('ready-for-pr'), {})
+        self.assertEqual(worker.pr_commit_status(current)['error'], job['error'])
+        self.assertEqual(self.job(directory)['phase'], 'blocked')
+
     def test_superseded_job_is_archived_without_touching_history_or_work(self):
         directory = self.superseded_blocked_job()
         old = self.job(directory)['sha']

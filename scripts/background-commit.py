@@ -1843,6 +1843,42 @@ def wait_for_background(real_git, global_args, branch_base=None, refs=('HEAD',))
         raise RuntimeError('Sweetiebot: Commit & Push is still running. Let it finish before modifying pending history or committing again.')
 
 
+def commit_status(job, directory):
+    status = {key: job[key] for key in ('id', 'phase', 'error', 'branch', 'conflictPaths', 'mergedBranch') if key in job}
+    status['hasLocalCommit'] = bool(job.get('sha'))
+    if job.get('phase') == 'blocked' and branch_recovery_candidate(job):
+        try:
+            with repository_lock(directory):
+                captured_chain(Path(directory) / MARKER, job['branch'],
+                               allow_extension=True, allow_finalized_advance=True)
+            status.update(phase='recovering', recoverable=True)
+        except RuntimeError:
+            pass
+    return status
+
+
+def pr_commit_status(branch):
+    ref = 'refs/heads/' + branch
+    git('check-ref-format', ref)
+    records = related_pending_jobs(core.REAL_GIT, [], [ref])
+    affected = {record['directory'] for record in records if record['kind'] == 'background'
+                and record['job'].get('phase') == 'blocked' and record['job'].get('sha')}
+    for directory in affected:
+        reconcile_published_jobs(directory)
+    if affected:
+        records = related_pending_jobs(core.REAL_GIT, [], [ref])
+    pending = {}
+    for record in records:
+        job = record['job']
+        status = commit_status(job, record['directory']) if record['kind'] == 'background' else {}
+        status.setdefault('id', 'pending')
+        if status.get('phase') == 'blocked':
+            return status
+        if not pending:
+            pending = status
+    return pending
+
+
 if __name__ == '__main__':
     try:
         if len(sys.argv) == 3 and sys.argv[1] == '--branch-base':
@@ -1880,20 +1916,8 @@ if __name__ == '__main__':
             reconcile_published_jobs(marker.parent)
             pending = read_journal(marker)
             job = read_journal(Path(pending['directory']) / 'job.json') if pending else None
-            status = {key: job[key] for key in ('id', 'phase', 'error', 'branch', 'conflictPaths', 'mergedBranch') if key in job} if job else {}
-            if job:
-                status['hasLocalCommit'] = bool(job.get('sha'))
-            recoverable = False
-            if job and job['phase'] == 'blocked' and branch_recovery_candidate(job):
-                try:
-                    with repository_lock(marker.parent):
-                        captured_chain(marker, job['branch'], allow_extension=True, allow_finalized_advance=True)
-                    recoverable = True
-                except RuntimeError:
-                    pass
-            if recoverable:
-                status['phase'] = 'recovering'
-                status['recoverable'] = True
+            status = commit_status(job, marker.parent) if job else {}
+            recoverable = status.get('recoverable', False)
             status['titleJobs'] = []
             warning = read_journal(marker.with_name(OLLAMA_WARNING))
             if warning and time.time() - warning.get('time', 0) < 60:
@@ -1917,6 +1941,8 @@ if __name__ == '__main__':
                              or (recoverable and item['id'] == job['id']))):
                     status['titleJobs'].append(item['id'])
             print(json.dumps(status))
+        elif len(sys.argv) == 3 and sys.argv[1] == '--pr-status':
+            print(json.dumps(pr_commit_status(sys.argv[2])))
         else:
             raise ValueError('Unknown background commit action.')
     except Exception as error:
