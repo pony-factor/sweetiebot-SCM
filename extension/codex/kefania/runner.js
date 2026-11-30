@@ -6,6 +6,8 @@ const { reviewerIdentity, gitCredentialIdentity, cleanGhEnvironment } = require(
 const { resolveKefaniaFile } = require('./paths');
 const { createPonyPublishQueue } = require('../../commits/pony/queue');
 const { separateAppsEnabled, stripAppSecrets, getRoleInstallationToken } = require('../../github/app-identity');
+const STARLIGHT_LOGIN = 'starlight-pony';
+const SOURCE_FOOTER = /((?:^|\n)<details>\s*<summary>(?:🔗 Source|Source details|Source links)<\/summary>(?:(?!<\/details>)[\s\S])*?)\s*<\/details>$/i;
 
 function missingAppRepositoryAccess(error) {
   return error?.code === 'SWEETIEBOT_APP_REPOSITORY_ACCESS' ||
@@ -26,6 +28,7 @@ async function kefaniaChildEnvironment(repository, { botOnly = false, personalCl
   reviewer = reviewerIdentity, personal = gitCredentialIdentity } = {}) {
   const child = reviewerCli || personalCli ? cleanGhEnvironment(stripAppSecrets(env)) : stripAppSecrets(env);
   delete child.SWEETIEBOT_PR_PERSONAL_OPENER;
+  delete child.SWEETIEBOT_PR_STARLIGHT_OPENER;
   child.PATH = [env.PATH, '/opt/homebrew/bin', '/usr/local/bin'].filter(Boolean).join(path.delimiter);
   if (reviewerCli || personalCli) {
     let identity;
@@ -45,6 +48,7 @@ async function kefaniaChildEnvironment(repository, { botOnly = false, personalCl
     child.GH_TOKEN = identity.accessToken;
     child.GITHUB_TOKEN = identity.accessToken;
     if (personalCli) child.SWEETIEBOT_PR_PERSONAL_OPENER = '1';
+    if (reviewerCli && identity.login?.toLowerCase() === STARLIGHT_LOGIN) child.SWEETIEBOT_PR_STARLIGHT_OPENER = '1';
   } else if (separateAppsEnabled(env)) {
     const auth = await roleToken('kefania', repository, { env });
     // In Kefania's local-pr runner the cli transport accepts a GH_TOKEN
@@ -187,10 +191,18 @@ async function openKefaniaArtwork(repositoryPath, pony) {
 
 const DESCRIPTION_TRAILER = '<p align="center"><a href="https://github.com/pony-factor"><img src="https://github.com/user-attachments/assets/2d5481b8-54dc-48c6-87e5-b67927d630bd" alt="Write PR descriptions automatically."></a></p>';
 
-function createPublicationActions(createActions, request, personalOpener = false) {
+function createPublicationActions(createActions, request, personalOpener = false, readAuthorLogin) {
   let published = false;
   const api = async (endpoint, options) => {
     const create = options?.method === 'POST' && /^repos\/[^/]+\/[^/]+\/pulls$/.test(endpoint);
+    if (create && readAuthorLogin && typeof options.body?.body === 'string' && SOURCE_FOOTER.test(options.body.body)) {
+      const login = await readAuthorLogin();
+      if (/^[a-z\d](?:[a-z\d-]{0,37}[a-z\d])?$/i.test(login || '') && login.toLowerCase() !== STARLIGHT_LOGIN) {
+        const body = options.body.body.replace(SOURCE_FOOTER, (_match, source) =>
+          source.replace(/\n\s*cc author @[\w-]+\s*$/i, '') + '\n\ncc author @' + login + '\n\n</details>');
+        options = { ...options, body: { ...options.body, body } };
+      }
+    }
     try {
       const result = await request(endpoint, options);
       if (create) published = true;
@@ -222,8 +234,14 @@ async function runLocalPRChild(runner) {
     input += chunk;
     if (input.length > 100000) throw new Error('Local PR request exceeds the size limit.');
   }
-  const actions = createPublicationActions(createActions, githubRequest, process.env.SWEETIEBOT_PR_PERSONAL_OPENER === '1');
-  const result = await runLocalPullRequest(JSON.parse(input), { actions });
+  const args = JSON.parse(input);
+  const readAuthorLogin = process.env.SWEETIEBOT_PR_STARLIGHT_OPENER === '1' ? async () => {
+    const identity = await gitCredentialIdentity(process.cwd(), args.headRepository || args.repository).catch(() => undefined);
+    return identity?.login;
+  } : undefined;
+  const actions = createPublicationActions(createActions, githubRequest,
+    process.env.SWEETIEBOT_PR_PERSONAL_OPENER === '1', readAuthorLogin);
+  const result = await runLocalPullRequest(args, { actions });
   console.log(JSON.stringify(result));
 }
 
