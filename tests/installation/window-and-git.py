@@ -469,13 +469,30 @@ const notifications = [];
         script = """
 const assert = require('node:assert/strict');
 const requests=[];
-const api={Uri:{file:x=>x}, workspace:{getConfiguration(){return {get(){return true}}}}, commands:{async executeCommand(id,root,options){requests.push(options);return {queued:true}}}};
+let durableCommits = true;
+const api = {
+    Uri: {file: path => path},
+    workspace: {getConfiguration(section) {
+        return {get(key, fallback) {
+            return section === 'sweetiebot' && key === 'durableBackgroundCommits'
+                ? durableCommits : fallback;
+        }};
+    }},
+    commands: {async executeCommand(id, root, options) {
+        requests.push(options);
+        return {queued:true};
+    }}
+};
 SOURCE
 (async()=>{for(const push of ['push','git.push']){
  const repo=new Repository();repo.root='/test';repo.inputBox={};repo.getInputTemplate=async()=>'';
  await repo.commit('Captured',{postCommitCommand:push});assert.equal(requests.at(-1).push,true);
 }const repo=new Repository();repo.root='/test';repo.inputBox={};repo.getInputTemplate=async()=>'';repo.indexGroup={resourceStates:[]};
 assert.equal(await repo.commit('special',{amend:true}),'native');assert.equal(requests.length,2);
+durableCommits = false;
+assert.equal(await repo.commit('Direct', {}), 'native');
+assert.equal(requests.length, 2);
+durableCommits = true;
 repo._operations = {isRunning: kind => kind === 'Commit'};
 assert.equal(await repo.commit('Duplicate',{}),undefined);
 assert.equal(requests.length,2,'An in-flight native commit must not enqueue a second one');

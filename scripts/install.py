@@ -1394,7 +1394,7 @@ def transform_git_background(source, remove=False):
     offset = source.index('{let ', match.start()) + 1
     injection = (BACKGROUND_GIT_START
         + 'if(this._operations?.isRunning("Commit"))return;'
-        + f'if({vscode}.workspace.getConfiguration("scmToolkit",{vscode}.Uri.file(this.root)).get("durableBackgroundCommits",false)&&!{options}.amend&&!{options}.empty&&!this.rebaseCommit)'
+        + f'if({vscode}.workspace.getConfiguration("sweetiebot",{vscode}.Uri.file(this.root)).get("durableBackgroundCommits",false)&&!{options}.amend&&!{options}.empty&&!this.rebaseCommit)'
         + '{let sweetiebotResult=await '
         + f'{vscode}.commands.executeCommand("sweetiebot.queueCommit",{vscode}.Uri.file(this.root),'
         + '{'
