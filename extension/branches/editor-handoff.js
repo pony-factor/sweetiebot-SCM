@@ -238,4 +238,4 @@ function registerEditorWorkspaceHandoff(vscode, context) {
 }
 
 module.exports = { saveRepositoryDocuments, assertSavedRepositoryDocuments, moveRepositoryEditors,
-  registerEditorWorkspaceHandoff, allowCheckoutEditor, duringEditorCheckoutSwitch };
+  registerEditorWorkspaceHandoff, allowCheckoutEditor, duringEditorCheckoutSwitch, relativeFile };
