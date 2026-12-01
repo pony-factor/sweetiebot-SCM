@@ -169,6 +169,7 @@ async function resolveDefaultBranch(repository, remote = 'origin') {
     cwd, timeout: 10000, env: { ...process.env, GIT_TERMINAL_PROMPT: '0' }
   })).stdout.trim();
   let name;
+  let remoteWithoutHead = false;
   try {
     name = (await readRepositoryGitSetting(git, 'sweetiebot.default-branch', ['--local'])).trim();
   } catch { /* No local override. */ }
@@ -187,6 +188,7 @@ async function resolveDefaultBranch(repository, remote = 'origin') {
     try {
       const refs = await git(['ls-remote', '--symref', remote, 'HEAD']);
       name = refs.match(/^ref:\s+refs\/heads\/([^\s]+)\s+HEAD$/m)?.[1];
+      remoteWithoutHead = !refs;
     } catch { /* Use the remote-tracking symbolic ref when offline. */ }
   }
   if (!name) {
@@ -201,6 +203,15 @@ async function resolveDefaultBranch(repository, remote = 'origin') {
       await git(['show-ref', '--verify', `refs/heads/${configured}`]);
       name = configured;
     } catch { /* Do not guess a nonexistent branch. */ }
+  }
+  if (!name && remoteWithoutHead) {
+    try {
+      // Both sides can lack branch refs before the first commit to a new remote.
+      const localBranches = await git(['for-each-ref', '--count=1', 'refs/heads']);
+      if (!localBranches && !(await git(['ls-remote', '--heads', remote]))) {
+        name = await git(['symbolic-ref', '--quiet', '--short', 'HEAD']);
+      }
+    } catch { /* An unknown remote or detached HEAD cannot establish a base. */ }
   }
   if (!name) {
     throw new Error(`Could not determine this repository's default branch. Check ${remote}/HEAD or set a repository-local sweetiebot.default-branch override.`);
