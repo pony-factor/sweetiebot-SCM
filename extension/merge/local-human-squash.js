@@ -126,18 +126,21 @@ async function humanSquashMerge(repository, number, {
   // server-generated GitHub squash to use the local key. An explicitly chosen
   // local-signer operation still cannot be replaced with a native merge.
   const signLocally = requireSignedCommit;
-  // A native squash uses the PR opener as Git author. For Kefania PRs,
-  // preserve the verified human credit in the commit's author trailers.
-  const kefaniaOpener = original.user?.type === 'Bot' &&
-    original.user.login?.toLowerCase() === 'kefania-pony[bot]';
+  // GitHub credits the PR opener on a native squash. Preserve the original
+  // human's credit in a trailer for PRs opened by our automation accounts.
+  const openerLogin = original.user?.login?.toLowerCase();
+  const originalAuthorIsOpener = original.user?.type === 'User' && openerLogin === verifiedAuthor.login.toLowerCase();
+  const creditOriginalAuthor = !originalAuthorIsOpener && (
+    (original.user?.type === 'Bot' && openerLogin === 'kefania-pony[bot]') ||
+    (original.user?.type === 'User' && openerLogin === 'starlight-pony')
+  );
   // Installation-scoped repository reads can omit administrative merge settings.
   // Only an explicit false disables this route; GitHub's merge endpoint still
   // enforces the repository setting, checks and branch protection.
   const nativeSquash = !directLocal && !signLocally && repositoryInfo.allow_squash_merge !== false &&
-    (kefaniaOpener || (original.user?.type === 'User' &&
-      original.user.login?.toLowerCase() === verifiedAuthor.login.toLowerCase()));
+    (originalAuthorIsOpener || creditOriginalAuthor);
   if (!['merge', 'sync'].includes(operation)) throw Error('Unknown local merge operation.');
-  const primaryAuthor = kefaniaOpener && nativeSquash && operation === 'merge' ? undefined : author;
+  const primaryAuthor = creditOriginalAuthor && nativeSquash && operation === 'merge' ? undefined : author;
   const prepared = require('./commit-proposal').validateCommitProposal(commitProposal,
     squashMessage(original.title, number, commits, { primaryAuthor }));
   progress('message-prepared', { title: prepared.title, description: prepared.message, proposed: prepared.proposed, adjusted: prepared.adjusted });
@@ -162,7 +165,7 @@ async function humanSquashMerge(repository, number, {
   }
   let additionalFiles = [];
   const finish = async (sha, expected, method = 'rebase') => {
-    const creditAsCoauthor = method === 'squash' && kefaniaOpener;
+    const creditAsCoauthor = method === 'squash' && creditOriginalAuthor;
     progress('waiting-checks', { sha, title: operationCommitTitle });
     const checks = await waitForMergeChecks(api, repository, sha, {
       ...checkOptions, expectChecks: initialChecks.hasChecks, collectEvidence: true,
