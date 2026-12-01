@@ -10,7 +10,7 @@ const { readKefaniaInstructions } = require('../../extension/github/pull-request
 
 async function run() {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'sweetiebot-kefania-paths-'));
-  const options = { home: path.join(root, 'home'), moduleDirectory: path.join(root, 'extension', 'extension') };
+  const options = { home: path.join(root, 'home'), moduleDirectory: path.join(root, 'extension', 'codex', 'kefania') };
   const file = path.join('src', 'local-pr.js');
   function git(directory, ...args) {
     return execFileSync('git', ['-C', directory, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
@@ -33,6 +33,15 @@ async function run() {
     const sibling = path.join(root, 'GitHub', 'PDF-magic', 'kefania');
     await checkout(sibling);
     assert.equal(await resolveKefaniaFile(repository, file, options), path.join(sibling, file), 'Preserve explicit sibling checkout precedence');
+
+    const hiddenSibling = path.join(path.dirname(repository), '.kefania');
+    await fs.symlink(shared, hiddenSibling, 'dir');
+    assert.equal(await resolveKefaniaFile(repository, file, options), path.join(hiddenSibling, file),
+      'Prefer the hidden sibling link over the legacy sibling checkout');
+    await fs.unlink(hiddenSibling);
+    await fs.symlink(path.join(root, 'missing'), hiddenSibling, 'dir');
+    assert.equal(await resolveKefaniaFile(repository, file, options), path.join(sibling, file),
+      'Ignore a broken hidden sibling link');
 
     const other = path.join(root, 'Documents', 'project');
     const homeShared = path.join(options.home, 'GitHub', 'pony-factor', 'kefania');

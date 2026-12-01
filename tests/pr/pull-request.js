@@ -91,7 +91,7 @@ async function run() {
 
   assert.equal(
     kefaniaRulesPath('/workspace/project'),
-    path.join('/workspace', 'kefania', 'PULL_REQUEST.md')
+    path.join('/workspace', '.kefania', 'PULL_REQUEST.md')
   );
 
   const ponyCatalog = JSON.parse(
