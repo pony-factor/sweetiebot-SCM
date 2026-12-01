@@ -51,29 +51,40 @@ class SettingsPreferencesTests(unittest.TestCase):
             for group, root in (("workspaceSearch", "sweetiebot.workspaceSearch"), ("vscodeSettings", "sweetiebot"))
             for key in toolkit_settings.VSCODE_SETTINGS[group]
         }
-        # Extension-native and repository-scoped settings do not belong
-        # to the global Git-backed configurator's managed controls.
+        # Session flags are generated internally; the repository allowance is
+        # independent of the global spellcheck checkbox.
         self.assertEqual(properties - exposed, {
-            "sweetiebot.caseOnlyRenameDetection",
             "sweetiebot.postCommitSpellcheck",
             "sweetiebot.startCompactPRSession",
             "sweetiebot.startExpandedMergeSession",
-            "sweetiebot.promptForIndependentWorkspaceTrust",
-            "sweetiebot.mergePostStatusUpdates",
-            "sweetiebot.mergeAutoFixCi",
-            "sweetiebot.mergeAutoFixConflicts",
-            "sweetiebot.mergeAutoFixCiMethod",
-            # The standby pool is configured directly through VS Code Settings.
-            "sweetiebot.prewarmBranchWorktrees",
-            "sweetiebot.preparedWorktreesPerRepository",
-            "sweetiebot.replenishPreparedWorktrees",
-            "sweetiebot.preparedWorktreeIdleMinutes",
         })
         self.assertFalse(exposed - properties)
         page = configurator.render_form(install.DEFAULT_SETTINGS, [], "Ready", "test-token", "Save")
         for name in controls:
             if name not in {"branchNameDisabledPacks", "kefaniaShowCloseButton"}:
                 self.assertIn(f'name="{name}"', page)
+
+    def test_magic_settings_filter_preserves_native_configuration(self):
+        native = "parseSetting(e,t){if(!this.matchesScope(t))return;return {key:e}}"
+        changes = install.magic_settings_only_edits(native)
+        self.assertEqual(len(changes), 1)
+        original, replacement = changes[0]
+        patched = native.replace(original, replacement, 1)
+        self.assertIn('if(e.startsWith("sweetiebot."))return;', patched)
+        self.assertEqual(patched.replace(replacement, original, 1), native)
+        self.assertEqual(install.magic_settings_only_edits("unrelated"), [])
+
+    def test_new_magic_settings_round_trip(self):
+        values = form_values()
+        values.pop("caseOnlyRenameDetection", None)
+        values["preparedWorktreesPerRepository"] = ["4"]
+        values["preparedWorktreeIdleMinutes"] = ["45"]
+        values["mergeAutoFixCiMethod"] = ["codex"]
+        payload = configurator.extension_settings_payload(configurator.parse_submission(values))
+        self.assertFalse(payload["vscodeSettings"]["caseOnlyRenameDetection"])
+        self.assertEqual(payload["vscodeSettings"]["preparedWorktreesPerRepository"], 4)
+        self.assertEqual(payload["vscodeSettings"]["preparedWorktreeIdleMinutes"], 45)
+        self.assertEqual(payload["vscodeSettings"]["mergeAutoFixCiMethod"], "codex")
 
     def test_ai_reviewer_has_independent_tab_and_validates_login(self):
         values = form_values()
