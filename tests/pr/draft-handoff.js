@@ -328,6 +328,32 @@ const {createDraftHandoff} = require('../../extension/codex/draft-handoff');
       assert.equal(updatedCI.ci.state, 'passed');
       assert.equal(updatedCI.mergeIssue, undefined, 'A fresh passing result clears the stale CI blocker');
     } finally { Date.now = realNow; }
+    const privateId = '77177177-2222-4333-8444-555555555556';
+    const privateUrl = handoff.origin + '/kefania-draft/' + privateId;
+    const privateState = async () => (await fetch(privateUrl + '/state')).json();
+    const privatePost = (suffix, input) => fetch(privateUrl + suffix, { method: 'POST',
+      headers: { Origin: handoff.origin, 'Content-Type': 'application/json' }, body: input });
+    let ciError = Object.assign(Error('Not Found'), { status: 404 });
+    handoff.register(privateId, {
+      onReadCI: async () => { throw ciError; },
+      onMerge: async () => { throw Object.assign(Error('GitHub App request failed (HTTP 404).'),
+        { code: 'SWEETIEBOT_APP_REPOSITORY_ACCESS' }); }
+    });
+    assert.equal((await privatePost('', body)).status, 200);
+    await privateState();
+    const inaccessible = await privateState();
+    assert.equal(inaccessible.result.url, 'https://github.com/owner/repo/pull/2');
+    assert.match(inaccessible.ci.message, /published PR.*VS Code GitHub account.*access this repository/);
+    const deniedMerge = await privatePost('/merge', '{}');
+    assert.equal(deniedMerge.status, 409);
+    assert.match((await deniedMerge.json()).error, /published.*Lindsey GitHub App does not have access.*Open the PR link in GitHub/);
+    assert.equal((await privateState()).mergeIssue.kind, 'access');
+    try {
+      Date.now = () => realNow() + 16000;
+      ciError = Object.assign(Error('Rate limited'), { status: 403, rateLimited: true });
+      await privateState();
+      assert.match((await privateState()).ci.message, /rate limited CI status/);
+    } finally { Date.now = realNow; }
     const failureId='88888888-2222-4333-8444-555555555555';
     handoff.register(failureId,{onMerge:async()=>{throw Object.assign(Error('Human authorship requires another method.'),{code:'SQUASH_AUTHOR_CHOICE_REQUIRED'});}});
     const failureUrl=handoff.origin+'/kefania-draft/'+failureId;
