@@ -358,12 +358,6 @@
           "scope": "application",
           "description": "Sync existing local main checkouts every 15 minutes when upstream main has commits in the past seven days, even after VS Code closes. Skips local changes and divergence."
         },
-        "sweetiebot.durableBackgroundCommits": {
-          "type": "boolean",
-          "default": false,
-          "scope": "application",
-          "description": "Commit staged changes locally at once with a placeholder, then apply the generated message and optionally push in the background, with restart recovery. Off uses the earlier direct commit workflow."
-        },
         "sweetiebot.prewarmBranchWorktrees": {
           "type": "boolean",
           "default": true,

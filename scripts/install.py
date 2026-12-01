@@ -1394,13 +1394,12 @@ def transform_git_background(source, remove=False):
     offset = source.index('{let ', match.start()) + 1
     injection = (BACKGROUND_GIT_START
         + 'if(this._operations?.isRunning("Commit"))return;'
-        + f'if(!{options}.amend&&!{options}.empty&&!this.rebaseCommit&&{vscode}.workspace.isTrusted&&{vscode}.extensions.getExtension("pony-factor.sweetiebot-scm"))'
+        + f'if(!{options}.amend&&!{options}.empty&&!this.rebaseCommit&&!this.mergeInProgress&&!this.cherryPickInProgress&&{vscode}.workspace.isTrusted&&{vscode}.extensions.getExtension("pony-factor.sweetiebot-scm"))'
         + '{let sweetiebotResult=await '
         + f'{vscode}.commands.executeCommand("sweetiebot.queueCommit",{vscode}.Uri.file(this.root),'
         + '{'
         + f'message:{message}??"",all:{options}.all,push:{options}.postCommitCommand===void 0?void 0:({options}.postCommitCommand==="push"||{options}.postCommitCommand==="git.push"),'
-        + f'sign:{options}.signCommit,signoff:{options}.signoff,noVerify:{options}.noVerify,'
-        + f'onlyIfPending:!{vscode}.workspace.getConfiguration("sweetiebot",{vscode}.Uri.file(this.root)).get("durableBackgroundCommits",false)'
+        + f'sign:{options}.signCommit,signoff:{options}.signoff,noVerify:{options}.noVerify'
         + '});if(sweetiebotResult?.queued||sweetiebotResult?.cancelled){'
         + 'if(sweetiebotResult.queued)this.inputBox.value=await this.getInputTemplate();return}}'
         + BACKGROUND_GIT_END)

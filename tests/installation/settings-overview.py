@@ -242,7 +242,7 @@ class SettingsOverviewTests(unittest.TestCase):
         self.assertEqual(page.count('name="commitInstructions"'), 1)
         self.assertNotIn('name="commitInstructions"', source)
         self.assertNotIn('name="aiCommit"', commits)
-        self.assertIn('name="durableBackgroundCommits"', commits)
+        self.assertNotIn('name="durableBackgroundCommits"', commits)
         self.assertIn('name="placeholderPrefix"', commits)
         self.assertIn('id="signing-key"', source)
         self.assertRegex(source, r'name="singleRepositoryPerWindow"[^>]*\bchecked\b')
@@ -342,12 +342,13 @@ class SettingsOverviewTests(unittest.TestCase):
         self.assertNotIn("aiCommitAsync", {setting.name for setting in configurator.SETTINGS})
         values = form_values()
         values["aiCommitAsync"] = ["true"]  # Old saved forms cannot reactivate it.
+        values["durableBackgroundCommits"] = ["false"]
         parsed = configurator.parse_submission(values)
         self.assertNotIn("aiCommitAsync", parsed)
-        self.assertFalse(parsed["durableBackgroundCommits"])
+        self.assertNotIn("durableBackgroundCommits", parsed)
         page = configurator.render_form(parsed, [], "Ready", "test-token", "Save")
         self.assertNotIn("Legacy provisional commit finalization", page)
-        self.assertIn("Durable background Commit and Push", page)
+        self.assertNotIn("Durable background Commit and Push", page)
 
     def test_placeholder_prefix_is_user_configurable_and_validated(self):
         self.assertEqual(toolkit_settings.DEFAULT_SETTINGS["placeholderPrefix"], "hoof_")

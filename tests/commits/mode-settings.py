@@ -18,10 +18,9 @@ import ai_commit
 from toolkit_settings import DEFAULT_SETTINGS, SETTING_KEYS
 
 class CommitModeSettingTests(unittest.TestCase):
-    def test_durable_mode_is_opt_in(self):
-        self.assertFalse(DEFAULT_SETTINGS["durableBackgroundCommits"])
-        self.assertEqual(SETTING_KEYS["durableBackgroundCommits"],
-                         "sweetiebot.durable-background-commits")
+    def test_legacy_mode_is_not_configurable(self):
+        self.assertNotIn("durableBackgroundCommits", DEFAULT_SETTINGS)
+        self.assertNotIn("durableBackgroundCommits", SETTING_KEYS)
     def test_custom_instructions_still_apply(self):
         self.assertTrue(DEFAULT_SETTINGS["aiEmojiPriorityRules"])
         self.assertTrue(DEFAULT_SETTINGS["aiCommit"])

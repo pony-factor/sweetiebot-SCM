@@ -19,7 +19,6 @@ async function run() {
       }
     },
     workspace:{getConfiguration:section=>({get:key=>{
-      if(section==='sweetiebot'&&key==='durableBackgroundCommits')return true;
       if(section==='git'&&key==='postCommitCommand')return 'none';
       return undefined;
     }})}

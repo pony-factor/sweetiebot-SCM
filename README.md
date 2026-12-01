@@ -78,7 +78,7 @@ To connect your GitHub account to Kefania or access its advanced setup, open **S
 | **Message bar** | Branch selector, message-bar layout, commit and co-author hotkeys, labels, publish and push controls |
 | **Source control** | Button style, sync counts and arrows, branch cleanup, auto-pull, working-file opening, whitespace normalization |
 | **Branch names** | Enable/disable built-in name packs, custom names, imported JSON packs |
-| **Commits** | Durable background Commit and Push, provisional commit prefix and local commit workflow controls |
+| **Commits** | Temporary commit title prefix and local commit workflow controls |
 | **AI** | Commit-instruction customization, AI commit titles, backend and model selection, generation budgets, descriptions and emoji priorities |
 | **Spellchecker** | Draft-title corrections, Markdown spellcheck, spelling model, protected vocabulary, line breaks |
 | **Search** | Workspace Search appearance, modes, Ollama models, limits, exclusions |
@@ -119,7 +119,7 @@ The Git wrapper is installed as `~/.local/bin/scm-toolkit-git`. If setting `git.
 
 Commit instructions are read from `~/.config/sweetiebot/commit-instructions.md`; the shared starter lives at `assets/commit-instructions.md`. They guide the title style without changing what was actually staged. The model can generate descriptions on the default branch; detailed descriptions on other branches are a separate opt-in setting.
 
-**Durable background Commit and Push is opt-in and off by default.** Direct mode commits normally. In durable mode, Sweetiebot saves the staged tree as a local temporary-title commit, finalizes the title in order, and pushes only after finalization. A macOS login agent can recover unfinished work while VS Code is closed if the Mac is awake and the user remains logged in. Do not amend, reset, or push a branch with unresolved placeholder jobs; use the recorded recovery information. The former legacy provisional mode is retired; its saved `sweetiebot.ai-commit-async` setting no longer affects new commits. Recovery safeguards remain for unfinished legacy jobs.
+**Commit and Commit & Push save locally before title generation.** Sweetiebot uses a temporary title for blank messages, finalizes titles in order, and pushes only after finalization when requested. A macOS login agent can recover unfinished work while VS Code is closed if the Mac is awake and the user remains logged in. Use the recorded recovery information before modifying a branch with unresolved placeholder jobs. Recovery safeguards also cover unfinished legacy jobs.
 
 Git hooks, GPG signing, staged/unstaged selection, and remote branch rules still apply. A preflight checks GitHub size limits for automatically generated commits. An oversized individual file requires explicit action; GitHub's diff-view limits are warnings rather than evidence that a commit is safe to split. **Normalize staged whitespace** controls eligible added-line trailing whitespace and final newlines independently of title generation.
 

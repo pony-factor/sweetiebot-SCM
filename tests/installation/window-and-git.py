@@ -461,7 +461,7 @@ const notifications = [];
         import subprocess
         original = 'class Repository{async commit(e,t=Object.create(null)){let r=[...this.indexGroup.resourceStates.map(o=>o.resourceUri.fsPath)];let x=api.workspace.getConfiguration("git",api.Uri.file(this.root));return "native"}}'
         installed = install.transform_git_background(original)
-        self.assertIn('durableBackgroundCommits', installed)
+        self.assertNotIn('durableBackgroundCommits', installed)
         self.assertIn('all:t.all', installed)
         self.assertNotIn('!t.all', installed)
         self.assertEqual(install.transform_git_background(installed), installed)
@@ -469,21 +469,14 @@ const notifications = [];
         script = """
 const assert = require('node:assert/strict');
 const requests=[];
-let durableCommits = true;
-let pending = false;
 let hasCompanion = true;
 const api = {
     Uri: {file: path => path},
     extensions: {getExtension: id => hasCompanion && id === 'pony-factor.sweetiebot-scm'},
-    workspace: {isTrusted: true, getConfiguration(section) {
-        return {get(key, fallback) {
-            return section === 'sweetiebot' && key === 'durableBackgroundCommits'
-                ? durableCommits : fallback;
-        }};
-    }},
+    workspace: {isTrusted: true, getConfiguration() {}},
     commands: {async executeCommand(id, root, options) {
         requests.push(options);
-        return {queued: !options.onlyIfPending || pending};
+        return {queued: true};
     }}
 };
 SOURCE
@@ -492,11 +485,7 @@ SOURCE
  await repo.commit('Captured',{postCommitCommand:push});assert.equal(requests.at(-1).push,true);
 }const repo=new Repository();repo.root='/test';repo.inputBox={};repo.getInputTemplate=async()=>'';repo.indexGroup={resourceStates:[]};
 assert.equal(await repo.commit('special',{amend:true}),'native');assert.equal(requests.length,2);
-assert.equal(requests[0].onlyIfPending, false);
-durableCommits = false;
-assert.equal(await repo.commit('Direct', {}), 'native');
-assert.equal(requests.at(-1).onlyIfPending, true);
-pending = true;
+assert.equal(requests[0].onlyIfPending, undefined);
 assert.equal(await repo.commit('Local', {postCommitCommand: null}), undefined);
 assert.equal(requests.at(-1).message, 'Local');
 assert.equal(requests.at(-1).push, false);
@@ -504,12 +493,18 @@ assert.equal(await repo.commit('', {postCommitCommand: 'git.push'}), undefined);
 assert.equal(requests.at(-1).message, '');
 assert.equal(requests.at(-1).push, true);
 assert.equal(await repo.commit('Empty', {empty: true}), 'native');
+repo.mergeInProgress = true;
+assert.equal(await repo.commit('Merge', {}), 'native');
+repo.mergeInProgress = false;
+repo.cherryPickInProgress = true;
+assert.equal(await repo.commit('Cherry-pick', {}), 'native');
+repo.cherryPickInProgress = false;
 hasCompanion = false;
 assert.equal(await repo.commit('Without companion', {}), 'native');
 hasCompanion = true;
 repo._operations = {isRunning: kind => kind === 'Commit'};
 assert.equal(await repo.commit('Duplicate',{}),undefined);
-assert.equal(requests.length,5,'Special modes and duplicate clicks must not enqueue');
+assert.equal(requests.length,4,'Special modes and duplicate clicks must not enqueue');
 })().catch(e=>{console.error(e);process.exitCode=1});
 """.replace('SOURCE', installed)
         subprocess.run(['node', '-e', script], check=True, capture_output=True)
