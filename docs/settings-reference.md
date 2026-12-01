@@ -1,6 +1,6 @@
 # Settings reference
 
-Open **Source Control → gear at the right of the commit message** for **Sweetiebot Settings / Magic Settings**. Changes auto-save. `python3 scripts/configure.py` can open the configurator from a checkout. Git-backed preferences are under `sweetiebot.*` in `~/.gitconfig`; installation, repair, and saving settings migrate legacy `scm-toolkit.*` keys automatically (existing canonical values win). VS Code settings use `sweetiebot.*`, sometimes with resource-level overrides. The [manifest](../extension/package.json), [configurator](../scripts/configurator.py), and [settings store](../scripts/toolkit-settings.py) define current options.
+Open **Source Control → gear at the right of the commit message** for **Sweetiebot Settings / Magic Settings**. Changes auto-save. `python3 scripts/configure.py` can open the configurator from a checkout. Git-backed preferences are under `sweetiebot.*` in `~/.gitconfig`; installation, repair, and saving settings migrate legacy `scm-toolkit.*` keys automatically (existing canonical values win). Sweetiebot's controls live in Magic Settings rather than the native VS Code Settings editor. The underlying `sweetiebot.*` settings remain registered for runtime defaults, existing saved values, and resource-level JSON overrides. Generated session flags remain internal. The [manifest](../extension/package.json), [configurator](../scripts/configurator.py), and [settings store](../scripts/toolkit-settings.py) define current options.
 
 | Section | What it changes |
 | --- | --- |

@@ -807,6 +807,23 @@ def checkout_editor_edits(js, command):
     ]
 
 
+def magic_settings_only_edits(js):
+    """Hide Sweetiebot from the native settings presentation, not its registry."""
+    ident = r"[A-Za-z_$][\w$]*"
+    pattern = re.compile(
+        r"\bparseSetting\((?P<key>" + ident + r"),(?P<prop>" + ident
+        + r")\)\{(?=if\(!this\.matchesScope\((?P=prop)\)\))"
+    )
+    matches = list(pattern.finditer(js))
+    if len(matches) != 1:
+        if "matchesScope(" in js:
+            print("Warning: native Settings presentation anchor unavailable; preserving registered settings.", flush=True)
+        return []
+    match = matches[0]
+    original = match.group(0)
+    return [(original, original + f'if({match["key"]}.startsWith("sweetiebot."))return;')]
+
+
 def edits(js=None, settings=None):
     command, notification, configuration, mcp, observe, dimension = "fe", "Le", "Xe", "Me", "pe", "xi"
     ident = r"[A-Za-z_$][\w$]*"
@@ -898,6 +915,7 @@ def edits(js=None, settings=None):
         changes.extend(compact_window_edits(js, command, configuration))
         changes.extend(workspace_trust_edits(js))
         changes.extend(pr_workspace_explorer_edits(js))
+        changes.extend(magic_settings_only_edits(js))
 
     if js is not None and settings and settings.get("browserChatgptHome"):
         changes.extend(browser_chatgpt_home_edits(js, settings.get("browserHomeUrl", "https://chatgpt.com/")))

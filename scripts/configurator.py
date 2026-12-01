@@ -338,6 +338,12 @@ SETTINGS = (
     Setting("autoPublishToggle", "sweetiebot.auto-publish-toggle", "Auto-publish toggle", "Show the cloud control that publishes newly selected local branches to the configured remote.", "Message bar"),
     Setting("autoPublishNewBranches", "sweetiebot.auto-publish-new-branches", "Automatically publish new branches", "Publish newly selected local branches to the configured remote. Saved as your VS Code user preference; the cloud control reflects this setting.", "Source control"),
     Setting("automaticBranchCleanup", "sweetiebot.automatic-branch-cleanup", "Automatically clean merged branches", "Check for merged branches on startup and every ten minutes, and remove eligible local branches.", "Source control"),
+    Setting("caseOnlyRenameDetection", "sweetiebot.case-only-rename-detection", "Case-only filename renames", "Detect capitalization-only renames by default. Repository overrides remain supported.", "Source control"),
+    Setting("prewarmBranchWorktrees", "sweetiebot.prewarm-branch-worktrees", "Prepare branch worktrees", "Prepare clean detached worktrees for faster new-branch handoffs.", "Source control"),
+    Setting("preparedWorktreesPerRepository", "sweetiebot.prepared-worktrees-per-repository", "Prepared worktrees per repository", "Maximum clean standby worktrees per shared Git database.", "Source control", "integer", minimum=1, maximum=6),
+    Setting("replenishPreparedWorktrees", "sweetiebot.replenish-prepared-worktrees", "Replenish prepared worktrees", "Refill and refresh standby worktrees while the repository is open.", "Source control"),
+    Setting("preparedWorktreeIdleMinutes", "sweetiebot.prepared-worktree-idle-minutes", "Prepared worktree idle minutes", "Idle time before clean, unused standby worktrees are eligible for reclamation.", "Source control", "integer", minimum=5, maximum=1440),
+    Setting("promptForIndependentWorkspaceTrust", "sweetiebot.prompt-for-independent-workspace-trust", "Prompt for workspace trust", "Offer the native trust dialog for the Sweetiebot Workspaces parent directory.", "Source control"),
     Setting("automaticWorkspaceCleanup", "sweetiebot.automatic-workspace-cleanup", "Automatically clean merged workspaces", "Remove only inactive Sweetiebot-managed independent workspaces whose pull requests are verified merged into main; preserve dirty files, unmerged branches, and unpublished commits.", "Source control"),
     Setting("hideSCMProgress", "sweetiebot.hide-scm-progress", "Hide Source Control progress bar", "Hide the progress animation during Git operations and background refreshes.", "Source control"),
     Setting("singleRepositoryPerWindow", "sweetiebot.single-repository-per-window", "One Git checkout per window", "Keep Source Control and Codex on the window’s primary checkout, and warn before blocking files from another linked worktree.", "Source control"),
@@ -435,6 +441,10 @@ SETTINGS = (
     Setting("mergeAutoRefresh", "sweetiebot.merge-auto-refresh", "Refresh active merge dashboard", "Refresh GitHub status only while the merge dashboard is visible and its window is focused. Local merge work continues in the background.", "GitHub"),
     Setting("mergeRefreshIntervalSeconds", "sweetiebot.merge-refresh-interval-seconds", "Merge refresh interval (seconds)", "Delay between GitHub status updates in an active merge dashboard. Choose 30–3600 seconds.", "GitHub", "integer", minimum=30, maximum=3600),
     Setting("githubRateLimitCooldownSeconds", "sweetiebot.github-rate-limit-cooldown-seconds", "GitHub rate-limit fallback (seconds)", "Pause when GitHub does not supply a reset time. Choose 60–3600 seconds. Server reset times always take precedence.", "GitHub", "integer", minimum=60, maximum=3600),
+    Setting("mergePostStatusUpdates", "sweetiebot.merge-post-status-updates", "Post merge status updates", "Opt in to concise GitHub status comments after verified conflict resolution or repairs.", "Lindsey"),
+    Setting("mergeAutoFixCi", "sweetiebot.merge-auto-fix-ci", "Automatically repair failing checks", "Open one repair task per verified failing PR head. Never bypasses merge checks.", "Lindsey"),
+    Setting("mergeAutoFixConflicts", "sweetiebot.merge-auto-fix-conflicts", "Automatically repair merge conflicts", "Open one repair task per confirmed conflict after the runner defers it.", "Lindsey"),
+    Setting("mergeAutoFixCiMethod", "sweetiebot.merge-auto-fix-ci-method", "Automatic repair runner", "Choose GPT web or the isolated Codex branch workspace for repairs.", "Lindsey", "select", ("web", "codex")),
     Setting("mergePostSummaries", "sweetiebot.merge-post-summaries", "Post AI merge summaries to GitHub", "Opt in to a concise summary on each selected PR after its merge is verified. Local explanations always remain available. Off by default.", "Lindsey"),
     Setting("mergeShowPrCommits", "sweetiebot.merge-show-pr-commits", "Show PR commits in bulk merge", "Display the selected PR’s commit-history graph in Lindsey’s bulk-merge details. Hide it to give the diff the full width without changing merge behavior. On by default.", "Lindsey"),
     Setting("mergeTimelineTimestampMode", "sweetiebot.merge-timeline-timestamp-mode", "Activity timeline timestamps", "Choose hidden, relative elapsed time, or local clock time in Lindsey’s activity timeline.", "Lindsey", "select", ("hidden", "relative", "clock")),
@@ -2060,7 +2070,7 @@ def extension_settings_payload(settings: dict[str, bool | str]) -> dict[str, obj
         payload["workspaceSearch"][key] = int(settings[VSCODE_SETTINGS["workspaceSearch"][key]])
     payload["workspaceSearch"]["maxFileSizeMB"] = float(settings["workspaceSearchMaxFileSizeMB"])
     payload["vscodeSettings"]["pullRequestRefreshIntervalSeconds"] = int(settings["pullRequestRefreshIntervalSeconds"])
-    for key in ("mergeSidebarWidthPercent", "mergeTimelineHeightPercent", "mergeRefreshIntervalSeconds", "githubRateLimitCooldownSeconds"):
+    for key in ("mergeSidebarWidthPercent", "mergeTimelineHeightPercent", "mergeRefreshIntervalSeconds", "githubRateLimitCooldownSeconds", "preparedWorktreesPerRepository", "preparedWorktreeIdleMinutes"):
         payload["vscodeSettings"][key] = int(settings[key])
     return payload
 
