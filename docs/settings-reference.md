@@ -29,7 +29,6 @@ Magic Settings organizes its existing pages under **Source Control & Commits**, 
 | Setting | Default | Meaning |
 | --- | --- | --- |
 | `sweetiebot.autoCommitWithCodex` | `false` | Optional 30-second local co-authored commits, **never auto-push** |
-| `sweetiebot.durableBackgroundCommits` | `false` | Temporary title, ordered finalization, guarded push |
 | `sweetiebot.placeholder-prefix` | `hoof_` | Custom prefix for temporary background commit titles; configure in the Source control settings panel. |
 | `sweetiebot.graph-prefer-open-commit` | `false` | Switch the built-in Source Control Graph's inline action from Open Changes to Open Commit, displaying native commit metadata; right-click Open Changes remains available |
 | `sweetiebot.cloudRepositorySync` | `false` | 15-minute clean-main sync |
@@ -59,7 +58,7 @@ Magic Settings organizes its existing pages under **Source Control & Commits**, 
 
 For fork checkouts where local `main` tracks `origin/main`, automatic pull fetches `upstream/main` when an `upstream` remote exists, then performs a safe fast-forward only. It leaves `origin` as the push and publishing destination and never force-pushes, rewrites divergent history, or changes branch tracking. Use Magic Settings → Initialization → **Default-branch auto-pull remote** to choose `origin` instead, or another named remote. Non-default branches continue using their configured tracking branches. The manual Sync action still syncs and publishes against the tracked branch.
 
-The retired `sweetiebot.ai-commit-async` Git setting is ignored. Use `sweetiebot.durableBackgroundCommits` for background finalization, including commit-only actions; it does not require automatic pushing. Pending legacy commits retain recovery protection.
+Commit and Commit & Push both use background finalization. The former background mode settings are retired. Pending legacy commits retain recovery protection.
 
 The repo-level `sweetiebot.postCommitSpellcheck` **does not turn the global spellcheck feature on**. To exclude one project from post-commit Markdown changes only, add to that project's `.vscode/settings.json`:
 

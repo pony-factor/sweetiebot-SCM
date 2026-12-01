@@ -798,8 +798,8 @@ function scmToolkitGuardCommit(repository, commands, configuration, notification
                 && !String(message ?? '').trim()
                 && !options?.amend;
             let progress;
-            const asynchronous = configuration.getValue('sweetiebot.durableBackgroundCommits') === true
-                && !options?.amend && !options?.empty
+            const useQueue = !options?.amend && !options?.empty
+                && !repository.rebaseCommit && !repository.mergeInProgress && !repository.cherryPickInProgress
                 && (String(message ?? '').trim() || settings.aiCommit === true);
             const showProgress = () => {
                 try {
@@ -810,13 +810,12 @@ function scmToolkitGuardCommit(repository, commands, configuration, notification
                     // Notification API failures must never block Git.
                 }
             };
-            if (generating && !asynchronous) showProgress();
             const finishProgress = () => {
                 try { progress?.close?.(); } catch { /* Ignore disposed notice. */ }
                 progress = null;
             };
-            // Direct commits inspect here before Git may generate a title. In
-            // durable mode, the queue first completes any automatic staging,
+            // Direct commits inspect here before Git may generate a title.
+            // The queue first completes any automatic staging,
             // then inspects that final selection exactly once before enqueue.
             // A pre-staging inspection would miss newly staged/Commit All files.
             const checkCommitLimits = async approvedTree => {
@@ -832,11 +831,6 @@ function scmToolkitGuardCommit(repository, commands, configuration, notification
                     return true;
                 }
             };
-            if (!asynchronous && !(await checkCommitLimits())) {
-                finishProgress(false);
-                return;
-            }
-
             const requestedPostCommitCommand = options?.postCommitCommand;
             const configuredPostCommitCommand = configuration.getValue('git.postCommitCommand');
             const localOnly = Array.isArray(repository.remotes) && repository.remotes.length === 0;
@@ -844,34 +838,19 @@ function scmToolkitGuardCommit(repository, commands, configuration, notification
                 (requestedPostCommitCommand === 'push' || requestedPostCommitCommand === 'git.push')
                 || (requestedPostCommitCommand === undefined && configuredPostCommitCommand === 'push')
             );
-            if (asynchronous) {
-                let queued;
-                try {
-                    queued = await commands.executeCommand('sweetiebot.queueCommit', repository.rootUri, {
-                        message: String(message ?? ''), push: shouldReleasePush, all: options?.all,
-                        sign: options?.signCommit, signoff: options?.signoff
-                    });
-                } catch (error) {
-                    finishProgress(false);
-                    throw error;
-                }
-                if (queued?.queued || queued?.cancelled) {
-                    // Cancellation is terminal: never fall through to native
-                    // Git and bypass a rejected size/merged-branch preflight.
-                    finishProgress(false);
-                    return;
-                }
-                // A declined special mode reuses the queue's approval only
-                // for the same staged tree. If it changed, the shared inspector
-                // reruns before direct Git can generate a title.
-                if (!(await checkCommitLimits(
-                    queued?.preflightApproved ? queued.stagedTree : undefined
-                ))) {
-                    finishProgress(false);
-                    return;
-                }
+            const queued = useQueue
+                ? await commands.executeCommand('sweetiebot.queueCommit', repository.rootUri, {
+                    message: String(message ?? ''), push: shouldReleasePush, all: options?.all,
+                    sign: options?.signCommit, signoff: options?.signoff, noVerify: options?.noVerify
+                })
+                : undefined;
+            // Cancellation is terminal. A declined job can reuse approval for the same staged tree.
+            if (queued?.queued || queued?.cancelled) return;
+            if (generating) showProgress();
+            if (!(await checkCommitLimits(queued?.preflightApproved ? queued.stagedTree : undefined))) {
+                finishProgress(false);
+                return;
             }
-            if (generating && asynchronous) showProgress();
             const selectedBranch = repository.HEAD?.name;
             let commitLease = false;
             let gateToken = null;

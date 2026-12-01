@@ -608,6 +608,9 @@ def enqueue(request, start=True):
     with (meta / (MARKER + '.lock')).open('a+b') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         branch, parent = state()
+        expected_branch = request.get('expectedBranch')
+        if expected_branch is not None and branch != 'refs/heads/' + expected_branch:
+            raise RuntimeError('The branch changed before background commit enqueue.')
         retire_failed_uncommitted_job(meta, branch, parent)
         dependencies = related_pending_jobs(core.REAL_GIT, [])
         # A branch explicitly forked under the background finalizer may queue
