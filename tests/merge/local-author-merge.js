@@ -137,7 +137,11 @@ async function fixture({protectedBase=false,rules=[],failed=false,pending=false,
       if(localSigningEnabled && args.includes('config') && args.at(-1)==='commit.gpgsign')return 'true';
       if(!missingSigningKey && args.includes('config') && args.at(-1)==='user.name')return signer.name;
       if(!missingSigningKey && args.includes('config') && args.at(-1)==='user.email')return signer.email;
-      if(args[0]==='clone')args[3]=remote;
+      if(args[0]==='clone') {
+        assert(!(failed && !directLocal && !conflict),
+          'A conflict-free native squash must report failed checks before cloning');
+        args[3]=remote;
+      }
       if(args.includes('push')){
         pushes.push(args);
         assert(!args.some(arg=>arg.startsWith('--force')||arg==='-f'||arg.startsWith('+')),

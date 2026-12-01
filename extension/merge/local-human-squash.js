@@ -269,8 +269,9 @@ async function humanSquashMerge(repository, number, {
       }
     }
   }
-  // GitHub can squash a clean PR without a preliminary sync.
-  if (operation === 'merge' && !needsResolution && original.mergeable === true && nativeSquash && initialChecks.state !== 'failed') {
+  // GitHub can squash a conflict-free PR without a preliminary sync. Let
+  // finish report failed checks on this head before attempting a merge.
+  if (operation === 'merge' && !needsResolution && original.mergeable === true && nativeSquash) {
     return finish(originalSha, preparedMessage, 'squash');
   }
   if (!directLocal && operation === 'merge' && alreadyPrepared && !needsResolution && !signLocally && !appActor) {
