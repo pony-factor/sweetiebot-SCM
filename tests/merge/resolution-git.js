@@ -56,7 +56,8 @@ const run = promisify(execFile);
     const pushes = [];
     const branch = name => git('--git-dir=' + remote, 'rev-parse', 'refs/heads/' + name);
     const author = { name: 'John Wooten', email: 'human@example.test' };
-    const api = async (endpoint, method) => {
+    const botLogin = 'codex-pony[bot]';
+    const api = async (endpoint, method, fields = []) => {
       if (endpoint === 'repos/owner/repo') return { allow_rebase_merge: true, default_branch: 'main' };
       if (endpoint.includes('/check-runs?')) return { check_runs: [] };
       if (endpoint.includes('/check-suites?')) return { check_suites: [
@@ -81,23 +82,27 @@ const run = promisify(execFile);
       ];
       if (endpoint.endsWith('/pulls/12/merge') && method === 'PUT') {
         const head = await branch('feature');
-        assert.notEqual(head, headSha);
-        assert.equal(await git('--git-dir=' + remote, 'rev-parse', head + '^'), baseSha);
-        await git('--git-dir=' + remote, 'update-ref', 'refs/heads/main', head, baseSha);
+        assert(fields.includes('sha=' + head));
+        assert(fields.includes('merge_method=squash'));
+        const field = key => fields.find(value => value.startsWith(key + '=')).slice(key.length + 1);
+        const sha = await git('--git-dir=' + remote, '-c', 'user.name=' + botLogin,
+          '-c', 'user.email=bot@example.test', 'commit-tree', head + '^{tree}', '-p', baseSha,
+          '-m', field('commit_title') + '\n\n' + field('commit_message'));
+        await git('--git-dir=' + remote, 'update-ref', 'refs/heads/main', sha, baseSha);
         merged = true;
-        return { merged: true, sha: head };
+        return { merged: true, sha };
       }
       if (endpoint.includes('/commits/')) {
         const sha = endpoint.split('/').at(-1);
         const [name,email,cn,ce,...body] = (await git('--git-dir='+remote,'show','-s','--format=%an%x00%ae%x00%cn%x00%ce%x00%B',sha)).split('\0');
-        return {commit:{author:{name,email},committer:{name:cn,email:ce},message:body.join('\0')},
+        return {author:{login:name===botLogin?botLogin:'human'},commit:{author:{name,email},committer:{name:cn,email:ce},message:body.join('\0')},
           parents:(await git('--git-dir='+remote,'show','-s','--format=%P',sha)).split(' ').map(sha=>({sha}))};
       }
       if (endpoint.endsWith('/pulls/12') && method === 'PATCH') { closed=true; return {}; }
 
       if (endpoint.endsWith('/pulls/12')) return {
         state: merged || closed ? 'closed' : 'open', merged, merged_at: merged ? '2026-10-21' : null,
-        title: '🐛 Resolve feature', mergeable: !resolving || pushed, user: { type: 'Bot', login: 'codex-pony[bot]' },
+        title: '🐛 Resolve feature', mergeable: !resolving || pushed, user: { type: 'Bot', login: botLogin },
         head: { ref: 'feature', sha: pushed && stalePushReads > 0 && --stalePushReads >= 0
           ? headSha : await branch('feature'), repo: { full_name: 'owner/repo' } },
         base: { ref: 'main', sha: merged ? baseSha : await branch('main'), repo: { full_name: 'owner/repo' } },
@@ -258,11 +263,13 @@ const run = promisify(execFile);
     assert.equal(await branch('feature'),incremental.sha,'Squash publication preserves the parent PR history');
     assert.equal(await branch('child'),childSha,'Squash publication preserves dependent branches');
     assert(!pushes.some(args=>args.some(arg=>arg.startsWith('--force'))),'No action force-pushes any branch');
-    assert.equal(result.merged,false,'Unsupported bot attribution remains blocked');
-    assert.equal(result.status,'blocked');
-    assert.equal(await branch('main'),baseSha,'Blocked local merges never publish a substitute commit');
+    assert.equal(result.merged,true,'GitHub confirms the bot-opened PR as merged');
+    assert.equal(await branch('main'),result.sha);
+    assert.equal(await git('--git-dir=' + remote, 'show', '-s', '--format=%P', result.sha),baseSha);
+    const message = await git('--git-dir=' + remote, 'show', '-s', '--format=%B', result.sha);
+    assert.equal(message.split('\n').filter(line=>line===`Co-authored-by: ${author.name} <${author.email}>`).length,1);
     assert.equal(closed,false,'A closed PR is not a substitute for a genuine merge');
-    console.log('Append-only resolution preserves parent and child history; unsupported squash attribution remains blocked.');
+    console.log('Append-only resolution and native squash preserve parent and child history and retain human credit.');
   } finally { await fs.rm(root, { recursive: true, force: true }); }
  }
  for (const checkState of ['success', 'pending', 'failure']) await successiveMerges(checkState);

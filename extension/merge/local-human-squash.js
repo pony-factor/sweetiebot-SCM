@@ -127,18 +127,16 @@ async function humanSquashMerge(repository, number, {
   // local-signer operation still cannot be replaced with a native merge.
   const signLocally = requireSignedCommit;
   // GitHub credits the PR opener on a native squash. Preserve the original
-  // human's credit in a trailer for PRs opened by our automation accounts.
-  const openerLogin = original.user?.login?.toLowerCase();
+  // human's credit in a trailer whenever a different account opened the PR.
+  const openerLogin = typeof original.user?.login === 'string' ? original.user.login.toLowerCase() : '';
+  const knownOpener = Boolean(openerLogin) && ['User', 'Bot'].includes(original.user?.type);
   const originalAuthorIsOpener = original.user?.type === 'User' && openerLogin === verifiedAuthor.login.toLowerCase();
-  const creditOriginalAuthor = !originalAuthorIsOpener && (
-    (original.user?.type === 'Bot' && openerLogin === 'kefania-pony[bot]') ||
-    (original.user?.type === 'User' && openerLogin === 'starlight-pony')
-  );
+  const creditOriginalAuthor = knownOpener && !originalAuthorIsOpener;
   // Installation-scoped repository reads can omit administrative merge settings.
   // Only an explicit false disables this route; GitHub's merge endpoint still
   // enforces the repository setting, checks and branch protection.
   const nativeSquash = !directLocal && !signLocally && repositoryInfo.allow_squash_merge !== false &&
-    (originalAuthorIsOpener || creditOriginalAuthor);
+    knownOpener;
   if (!['merge', 'sync'].includes(operation)) throw Error('Unknown local merge operation.');
   const primaryAuthor = creditOriginalAuthor && nativeSquash && operation === 'merge' ? undefined : author;
   const prepared = require('./commit-proposal').validateCommitProposal(commitProposal,
