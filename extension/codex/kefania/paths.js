@@ -53,7 +53,7 @@ function kefaniaCandidates(repositoryPath, { home = homedir(), moduleDirectory =
   ];
   // The PR service may be checked out as kefania-PR. Keep the existing
   // kefania locations first, including for disposable trial repositories.
-  return [...new Set([...candidates, ...candidates.map(directory => directory + '-PR')])];
+  return [...new Set([path.join(parent, '.kefania'), ...candidates, ...candidates.map(directory => directory + '-PR')])];
 }
 
 async function resolveKefaniaFile(repositoryPath, relativePath, options = {}) {

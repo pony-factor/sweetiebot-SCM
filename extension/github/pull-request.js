@@ -22,7 +22,7 @@ const { linkPublishedStack } = require('../branches/stacked-branch');
 const { separateAppsEnabled, roleSettings } = require('./app-identity');
 const { resolveForkPullRequestTarget, chooseForkPullRequestTarget, upstreamAccessFailure } = require('./fork-pr-target');
 
-const KEFANIA_DIRECTORY = 'kefania';
+const KEFANIA_DIRECTORY = '.kefania';
 const KEFANIA_RULES_FILE = 'PULL_REQUEST.md';
 const PONY_CATALOG_FILE = 'branch-name-packs.json';
 const DEFAULT_MCP_SERVER = 'codex-drafter';
@@ -371,7 +371,7 @@ function pullRequestPrompt({
     `Create a new descriptive pull request for branch ${JSON.stringify(branch)} in repository ${repositoryReference}, against ${JSON.stringify(base)}.`,
     `Prefer Kafania's connected MCP server ${JSON.stringify(mcpServer)} and its ${JSON.stringify(mcpTool)} tool for the GitHub write when available. With Kafania, first call github_get_pull_request_context for this exact repository, head, and base. Draft from that evidence and pass its headSha as expectedHeadSha when publishing. Do not claim publication succeeded until the tool returns the created pull request.`,
     'A VS Code stdio registration alone does not expose tools to ChatGPT. If Kefania or codex-drafter is unavailable in this chat, continue using the authenticated GitHub fallback in the canonical rules below: read the exact branch comparison, check for an existing open PR, and publish with an available authenticated GitHub pull-request tool. Preserve the description image and supplied conversation provenance as those rules specify. If no authenticated GitHub tool is available, still prepare the finished title and description when repository evidence is accessible, and report the missing publishing connection. Never stage, commit, or push as part of this request.',
-    `The canonical pull-request drafting rules below were loaded from the sibling ${KEFANIA_DIRECTORY}/${KEFANIA_RULES_FILE}. Follow them as the source of truth:\n\n${instructions}`,
+    `The canonical pull-request drafting rules below were loaded from Kefania’s ${KEFANIA_RULES_FILE}. Follow them as the source of truth:\n\n${instructions}`,
   ];
   sections.push(PR_CROSS_REFERENCE_RULES);
   sections.push('For a code bug-fix pull request, use the same bug emoji as the earliest bug-fix commit belonging to this branch in the verified base-to-head comparison. Exclude commits inherited from the base branch, including main or a stacked PR parent. Do not borrow an emoji from earlier main commits or unrelated PRs. If the branch has no bug-fix commit emoji, choose one afresh from 🐛 🐜 🐝 🐞 🦗 🕷️ 🦟. Keep the chosen emoji stable for this PR; independent bug fixes committed directly to main get independently selected emojis.');
