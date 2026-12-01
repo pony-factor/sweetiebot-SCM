@@ -71,6 +71,30 @@ async function openedRoot(result) {
     await assert.rejects(routeBranch(unsaved, { rootUri: { fsPath: root } },
       { ...options, branch: 'unsaved-refused', create: true }), /Save the repository/);
     assert(!git('-C', root, 'branch', '--list', 'unsaved-refused'), 'A refused save must not create a branch');
+    // Other windows must settle overlapping buffers before the source can
+    // be cleaned. A late edit must also stop cleanup after the copy.
+    const peerMarker = path.join(root, '.git',
+      'sweetiebot-dirty-editors-' + process.ppid + '-00000000-0000-0000-0000-000000000001');
+    await fs.writeFile(peerMarker, JSON.stringify(['file.txt']));
+    await assert.rejects(routeBranch(editor(root), { rootUri: { fsPath: root } },
+      { ...options, branch: 'peer-unsaved', create: true }), /Another VS Code window has unsaved edits/);
+    assert.equal(git('-C', root, 'branch', '--list', 'peer-unsaved'), '');
+    assert.equal(git('-C', root, 'status', '--porcelain'), initialStatus);
+    await fs.writeFile(peerMarker, JSON.stringify(['unrelated.txt']));
+    await assert.rejects(routeBranch(editor(root), { rootUri: { fsPath: root } }, {
+      ...options, branch: 'peer-edited-during-transfer', create: true,
+      run: async args => {
+        const result = git(...args);
+        if (args.includes('worktree') && args.includes('add'))
+          await fs.writeFile(peerMarker, JSON.stringify(['untracked.txt']));
+        return result;
+      }
+    }), /Another VS Code window has unsaved edits.*A recovery copy is saved/);
+    assert.equal(git('-C', root, 'status', '--porcelain'), initialStatus);
+    assert.equal(git('-C', root, 'diff', '--cached', '--binary'), initialIndex);
+    assert.equal(await fs.readFile(path.join(root, 'untracked.txt'), 'utf8'), 'untracked addition\n');
+    await fs.writeFile(peerMarker, JSON.stringify(['unrelated.txt']));
+
     const topicEditor = editor(root);
     const sourceTab = { input: { uri: { scheme: 'file', fsPath: path.join(root, 'file.txt') } }, isActive: true };
     let closedSourceTab = false;
@@ -116,6 +140,8 @@ async function openedRoot(result) {
     assert.deepEqual(await fs.readFile(path.join(topic, 'new.pdf')), document);
     assert.deepEqual(execFileSync('git', ['-C', topic, 'show', ':staged.pdf']), document);
     assert.equal(git('-C', root, 'status', '--porcelain'), '', 'Verified transfer cleans main');
+    await fs.unlink(peerMarker);
+    await fs.access(path.join(root, '.git', 'sweetiebot-worktree-transfer'));
     const recovery = path.join(path.dirname(topic), '.sweetiebot-handoff-backup');
     assert.equal((await fs.readFile(path.join(recovery, 'index.patch'), 'utf8')).trim(), initialIndex);
     assert.equal(await fs.readFile(path.join(recovery, 'files/untracked.txt'), 'utf8'), 'untracked addition\n');
