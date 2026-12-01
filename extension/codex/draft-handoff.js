@@ -8,7 +8,24 @@ const DRAFT_IDLE_MS = 60 * 60 * 1000;
 const DRAFT_MAX_AGE_MS = 12 * DRAFT_IDLE_MS;
 const CI_REFRESH_MS = 15000;
 
-function mergeFailure(error) {
+function gitHubReadDenied(error) {
+  return !error?.rateLimited && [401, 403, 404].includes(error?.status);
+}
+
+function mergeAccessIssue(error, stage) {
+  if (error?.code === 'SWEETIEBOT_APP_REPOSITORY_ACCESS') {
+    return 'The Lindsey GitHub App does not have access to this repository. Check that its installation includes this repository.';
+  }
+  if (error?.code === 'SWEETIEBOT_APP_PERMISSIONS') return error.message;
+  if (stage === 'reading-pr' && gitHubReadDenied(error)) {
+    return 'Kefania could not read the pull request with the current GitHub credentials. Check repository access for the account or GitHub App used to merge.';
+  }
+}
+
+function mergeFailure(error, stage) {
+  const access = mergeAccessIssue(error, stage);
+  if (access) return { kind: 'access', message: 'The pull request was published. ' + access +
+    ' Open the PR link in GitHub to review or manage it with an account that has access.' };
   const message = String(error?.message || 'Merge failed. Check GitHub.');
   const kind = error?.code === 'SQUASH_AUTHOR_CHOICE_REQUIRED' ? 'method'
     : error?.code === 'SWEETIEBOT_CI_PENDING' ? 'ci-pending'
@@ -41,7 +58,8 @@ function refreshCI(state, now) {
     if (state.mergeIssue !== issue) return;
     state.ci = { state: 'unavailable', message: error?.rateLimited
       ? 'GitHub rate limited CI status updates. Retrying when the limit resets.'
-      : 'Could not load CI status from GitHub. Retrying…' };
+      : gitHubReadDenied(error) ? 'Could not load checks for the published PR. Check that your VS Code GitHub account can access this repository, or open the PR link in GitHub.'
+        : 'Could not load CI status from GitHub. Retrying…' };
   }).finally(() => {
     state.nextCIRefresh = Math.max(retryAt, state.mergeIssue === issue || !state.mergeIssue ? Date.now() + CI_REFRESH_MS : 0);
     state.readingCI = false;
@@ -130,7 +148,7 @@ async function createDraftHandoff(publish) {
         return json(200, result);
       } catch (error) {
         if (error.code === 'SQUASH_AUTHOR_CHOICE_REQUIRED') state.mergeChoice = error.code;
-        state.mergeIssue = mergeFailure(error);
+        state.mergeIssue = mergeFailure(error, state.mergeProgress.stage);
         state.errors.merge = state.mergeIssue.message;
         return fail(409, state.errors.merge);
       } finally { state.merging = false; state.mergeProgress = undefined; }
