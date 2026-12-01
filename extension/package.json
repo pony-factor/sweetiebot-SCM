@@ -41,6 +41,7 @@
     "onCommand:sweetiebot.commitWithCodex",
     "onCommand:sweetiebot.autoCommitForBranch",
     "onCommand:sweetiebot.prepareCodexCommit",
+    "onCommand:sweetiebot.queueCommit",
     "onCommand:sweetiebot.commitWithMessage",
     "onCommand:sweetiebot.generateCodexCommitMessage",
     "onCommand:sweetiebot.suggestCommitTitleWithChatGPT",

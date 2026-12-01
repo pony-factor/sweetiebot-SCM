@@ -244,19 +244,23 @@ function registerBackgroundCommit(vscode, context) {
   context.subscriptions.push(vscode.commands.registerCommand('sweetiebot.queueCommit', async (uri, options = {}) => {
     const root = vscode.Uri.from(uri?.rootUri ?? uri);
     if (root.scheme !== 'file') throw new Error('Background commits need a local repository.');
-    if (options.onlyIfPending) {
-      const status = await readStatus(script, root.fsPath);
-      if (!status) throw new Error('Could not check the background commit queue.');
-      if (!status.id) return { queued: false };
-    }
     const extension = vscode.extensions.getExtension('vscode.git');
     if (!extension) throw new Error('The Git extension is unavailable.');
     const git = await extension.activate();
     const repository = git.getAPI(1).getRepository(root);
     if (!repository) throw new Error('The selected repository is unavailable.');
+    let expectedBranch = options.expectedBranch;
+    if (options.onlyIfPending) {
+      const branch = repository.state.HEAD?.name;
+      if (!branch) return { queued: false };
+      const status = await readStatus(script, root.fsPath, branch);
+      if (!status) throw new Error('Could not check the background commit queue.');
+      if (!status.id) return { queued: false };
+      expectedBranch ??= branch;
+    }
     // Commit preflight uses local state; the worker guards remote publication.
     await repository.status();
-    if (options.expectedBranch && repository.state.HEAD?.name !== options.expectedBranch) {
+    if (expectedBranch && repository.state.HEAD?.name !== expectedBranch) {
       throw new Error('The branch changed before automatic commit preparation.');
     }
     if (repository.state.mergeChanges.length) throw new Error('Resolve conflicts before queuing a commit.');
@@ -300,9 +304,9 @@ function registerBackgroundCommit(vscode, context) {
         }
         continue;
       }
-      if (options.expectedBranch) {
+      if (expectedBranch) {
         await repository.status();
-        if (repository.state.HEAD?.name !== options.expectedBranch) {
+        if (repository.state.HEAD?.name !== expectedBranch) {
           throw new Error('The branch changed before automatic commit enqueue.');
         }
       }
@@ -314,6 +318,7 @@ function registerBackgroundCommit(vscode, context) {
           signoff: options.signoff ?? configuration.get('alwaysSignOff') === true,
           noVerify: options.noVerify === true, expectedTree: limits.stagedTree,
           normalizedTree, validatedSnapshot: limits.validatedSnapshot,
+          ...(expectedBranch ? {expectedBranch} : {}),
           ...(options.paths ? {paths: options.paths} : {}), description: options.description ?? '',
           skipSpellcheck: options.skipSpellcheck === true,
           remote: vscode.workspace.getConfiguration('sweetiebot', root).get('remote', 'origin')
