@@ -71,6 +71,16 @@ assert.deepEqual(Array.from(matches.branches, item => item.name),
 assert.equal(matches.featuredCount, 1, 'Count only matching featured branches');
 assert.deepEqual(Array.from(filter(branches, 3, '+').branches, item => item.name),
     ['feature/a+b'], 'Treat search text as literal substring');
+const qualifiedBranches = [
+    ...branches, { name: 'agent/refresh-operations-list-style', local: false, origin: true }
+];
+for (const query of ['agent/refresh-operations-list-style',
+    '  john-stellar:agent/refresh-operations-list-style  ']) {
+    assert.deepEqual(Array.from(filter(qualifiedBranches, 3, query).branches),
+        [qualifiedBranches.at(-1)], 'Search by branch name with or without a GitHub owner prefix');
+}
+assert.equal(filter(branches, 3, 'john-stellar:').branches.length, 0);
+assert.equal(filter(branches, 3, 'https://github.com/john-stellar/feature/Blue').branches.length, 0);
 assert.equal(filter(branches, 3, 'missing').branches.length, 0);
 assert.equal(filter(branches, 3, 'missing').featuredCount, 0);
 const all = filter(branches, 3, '');
