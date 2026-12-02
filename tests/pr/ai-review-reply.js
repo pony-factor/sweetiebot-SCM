@@ -91,6 +91,7 @@ async function run() {
   assert.equal(cleaned.GH_HOST, undefined);
   assert.equal(cleaned.GH_DEBUG, undefined);
   assert.equal(inherited.GH_TOKEN, 'human');
+  assert.equal(cleaned.PATH, process.platform === 'darwin' ? '/bin:/opt/homebrew/bin:/usr/local/bin' : '/bin');
   const authCalls = [];
   const auth = async (command, args, options) => {
     authCalls.push({ command, args, env: options.env });
@@ -118,6 +119,10 @@ async function run() {
     if (args[1][0] === 'auth') throw Error('missing');
     return fakeAuth(...args);
   }, inherited), /not authenticated/);
+  await assert.rejects(() => reviewerIdentity(undefined, async (...args) => {
+    if (args[1][0] === 'auth') throw Object.assign(new Error('missing executable'), { code: 'ENOENT' });
+    return fakeAuth(...args);
+  }, inherited), /GitHub CLI \(gh\) could not be found/);
   assert.deepEqual(reviewArguments(['review', '12', '--repo', 'owner/repo', '--body', 'AI review']),
     ['pr', 'review', '12', '--repo', 'owner/repo', '--comment', '--body', 'AI review']);
   assert.throws(() => reviewArguments(['review', '12', '--repo', 'owner/repo', '--approve', 'yes']), /Invalid/);
