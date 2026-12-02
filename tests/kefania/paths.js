@@ -33,6 +33,14 @@ async function run() {
     const sibling = path.join(root, 'GitHub', 'PDF-magic', 'kefania');
     await checkout(sibling);
     assert.equal(await resolveKefaniaFile(repository, file, options), path.join(sibling, file), 'Preserve explicit sibling checkout precedence');
+    const runnerOptions = { ...options, dependencies: ['zod'] };
+    await assert.rejects(resolveKefaniaFile(repository, file, runnerOptions), /Run npm ci --ignore-scripts/);
+    for (const directory of [shared, sibling]) {
+      const dependency = path.join(directory, 'node_modules', 'zod');
+      await fs.mkdir(dependency, { recursive: true });
+      await fs.writeFile(path.join(dependency, 'package.json'), '{}');
+      assert.equal(await resolveKefaniaFile(repository, file, runnerOptions), path.join(directory, file));
+    }
 
     const hiddenSibling = path.join(path.dirname(repository), '.kefania');
     await fs.symlink(shared, hiddenSibling, 'dir');
