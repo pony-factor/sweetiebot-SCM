@@ -14,7 +14,7 @@ function syncConfirmation(vscode, column, files, decisions) {
   const notes = decisions?.map(({ path, title, description }) => [path, title, description].join('\n\n')).join('\n\n---\n\n');
   const changes = files.map((file, index) => {
     const decision = decisions?.find(item => item.path === file.path);
-    return `<li><button class="file" data-index="${index}" type="button">${escapeHtml(file.path)}</button>${file.deleted
+    return `<li class="merge-result-card"><button class="file" data-index="${index}" type="button">${escapeHtml(file.path)}</button>${file.deleted
       ? ' <span class="muted">Delete file</span>' : ''}${decision
       ? `<strong>${escapeHtml(decision.title)}</strong><p>${escapeHtml(decision.description)}</p>` : ''}</li>`;
   }).join('');
@@ -24,26 +24,34 @@ function syncConfirmation(vscode, column, files, decisions) {
 <title>Confirm branch sync</title>
 <style>
 ${readFileSync(join(__dirname, 'header.css'), 'utf8')}
-body{margin:0;padding:0;font:var(--vscode-font-size) var(--vscode-font-family);overflow-wrap:anywhere}
+*{box-sizing:border-box}
+body{margin:0;padding:0;background:var(--vscode-editor-background);color:var(--vscode-editor-foreground);font:var(--vscode-font-size,14px)/1.55 var(--vscode-font-family,system-ui,sans-serif);overflow-wrap:anywhere}
 .merge-header .dashboard-brand h1{min-width:0;white-space:normal}
-main{padding:0 12px}ul{list-style:none;padding:0}li{padding:10px 0;border-top:1px solid var(--merge-border)}
-strong{display:block;margin-top:6px}p{line-height:1.45;white-space:pre-wrap}.muted{color:var(--vscode-descriptionForeground)}
-.actions{display:flex;flex-wrap:wrap;gap:6px}
-button{border:0;cursor:pointer;font:inherit}
-.actions button{max-width:100%;border-radius:8px;padding:6px 10px;color:var(--vscode-button-secondaryForeground);background:var(--vscode-button-secondaryBackground)}
-.actions button:hover{background:var(--vscode-button-secondaryHoverBackground)}
-button:focus-visible{outline:1px solid var(--vscode-focusBorder);outline-offset:2px}
-#apply{color:var(--vscode-button-foreground);background:var(--vscode-button-background)}#apply:hover{background:var(--vscode-button-hoverBackground)}
-.file{padding:0;text-align:left;color:var(--vscode-textLink-foreground);background:none}.file:hover{background:none;text-decoration:underline}
+.muted{color:var(--merge-muted)}
+.guidance{margin:0 0 16px}
+.actions{display:flex;flex-wrap:wrap;gap:8px}
+.actions button,.file{max-width:100%;overflow-wrap:anywhere}
+#apply{font-weight:700}
+ul{display:grid;gap:10px;list-style:none;margin:16px 0 0;padding:0}
+strong{display:block;margin-top:6px}li p{margin:8px 0 0;white-space:pre-wrap}
+.file{padding:0;border:0;text-align:left;color:var(--vscode-textLink-foreground);background:none;font:inherit;cursor:pointer}
+.file:hover{text-decoration:underline}
+.file:focus-visible{outline:2px solid var(--vscode-focusBorder,currentColor);outline-offset:2px}
+@media(max-width:320px){
+  .merge-content{padding-inline:8px}
+  .merge-card,.merge-result-card{padding:10px}
+}
 </style>
 <header class="merge-header">
   <div class="dashboard-brand"><span class="owner-logo handoff-mark" aria-hidden="true">⇄</span><h1>Lindsey · Confirm branch sync</h1></div>
 </header>
-<main>
-<p class="muted">Review the proposed changes. Applying commits the resolutions and pushes the branch to its publishing remote.</p>
-<div class="actions"><button id="apply" type="button">Apply and sync with Lindsey</button>
-<button id="cancel" type="button">Cancel</button>${notes ? '<button id="download" type="button">Download patch notes</button>' : ''}</div>
-<ul aria-label="Proposed file changes">${changes}</ul>
+<main class="merge-content">
+  <div class="merge-card">
+    <p class="guidance muted">Review the proposed changes. Applying commits the resolutions and pushes the branch to its publishing remote.</p>
+    <div class="actions"><button class="merge-button" id="apply" type="button">Apply and sync with Lindsey</button>
+    <button class="merge-button" id="cancel" type="button">Cancel</button>${notes ? '<button class="merge-button" id="download" type="button">Download patch notes</button>' : ''}</div>
+    <ul aria-label="Proposed file changes">${changes}</ul>
+  </div>
 </main>
 <script nonce="${nonce}">
 const vscode = acquireVsCodeApi();
