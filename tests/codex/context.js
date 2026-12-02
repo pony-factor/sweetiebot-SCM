@@ -94,6 +94,23 @@ async function run() {
   assert.equal(responses.at(-1).focused, false);
   assert.equal(stage, beforeHandoff, 'Branch identity and focus never invoke Copy or Share, even without flags');
 
+  const paragraph = { create: (_attrs, text) => ({ eq: other => other.text === text, text }) };
+  const editorDocument = { childCount: 2, content: { size: 15 } };
+  const view = { editable: true, state: {
+    doc: editorDocument, schema: { nodes: { paragraph }, text: value => value },
+    tr: { insert: (position, lines) => ({ position, lines }) }
+  }, dispatch(transaction) {
+    assert.equal(transaction.position, 15, 'Append after the existing draft and its rich nodes');
+    assert.deepEqual(Array.from(transaction.lines, line => line.text), ['Fix the concern.', null, '> Review text']);
+    this.state.doc = { lastChild: transaction.lines.at(-1) };
+  } };
+  const editor = { pmViewDesc: { view }, getClientRects: () => [1], closest: () => null, focus() {} };
+  context.document.querySelectorAll = selector => selector.includes('ProseMirror') ? [editor] : [];
+  await receive({ data: { type: 'scm-toolkit-composer-prompt-request', id: 'review-prompt',
+    composerPrompt: 'Fix the concern.\n\n> Review text' } });
+  assert.equal(responses.at(-1).inserted, true);
+  assert.equal(stage, beforeHandoff, 'Drafting must not click a control');
+
   // Editor hydration is retryable, but user activity or a chat change cancels it.
   const focusListeners = new Map(), focusTimers = [];
   let changedFocus, visibleThread = conversationId;

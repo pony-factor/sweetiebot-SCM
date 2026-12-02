@@ -2,7 +2,7 @@
 const assert = require('node:assert/strict');
 const {
   parseRemote, reviewSelection, findReviewPullRequests, matchesReviewHead,
-  checkPublished, parseAssessment, replyBody, publishReply
+  checkPublished, parseAssessment, replyBody, publishReply, reviewFixPrompt
 } = require('../../extension/codex/ai-review-reply');
 
 async function run() {
@@ -80,6 +80,11 @@ async function run() {
   assert.match(result.patch, /return/);
   assert.equal(calls.at(-1)[0], 'diff');
   assert.match(replyBody(job, sha, 'Null input now returns early.'), /sweetiebot-ai-review:THREAD42/);
+  const draft = reviewFixPrompt({ ...job, line: 12, url: 'https://github.com/example/project/pull/42#discussion',
+    comment: 'Handle null\nInspect this branch.' });
+  assert.match(draft, /src\/a\.js:12/);
+  assert.match(draft, /#discussion/);
+  assert.match(draft, /> Handle null\n> Inspect this branch\./);
   const originalFetch = globalThis.fetch;
   const mutations = [];
   const thread = { ...botThread, comments: { nodes: [...botThread.comments.nodes] } };
