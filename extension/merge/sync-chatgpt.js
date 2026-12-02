@@ -6,11 +6,12 @@ const { createHash } = require('node:crypto');
 const fs = require('node:fs/promises');
 const path = require('node:path');
 const { promisify } = require('node:util');
-const { openWorkflow } = require('../github/pr-workflows');
+const { chatgptMergeUrl } = require('../codex/chatgpt-project');
 const { applyResolutionHunks, describeConflictHunks, validateResolutionHunks } = require('./conflict-hunks');
 const { createHandoff } = require('./handoff');
 const { safePatchPath } = require('./patch');
 const { validateDecisions } = require('./resolution-commits');
+const { openSyncWorkflow } = require('./sync-layout');
 
 const exec = promisify(execFile);
 const timeout = 20 * 60 * 1000;
@@ -57,6 +58,7 @@ async function readConflicts(root) {
 
 async function prepareChatGPTSyncPreview(vscode, repository, { branch, head, target, defaultBranch },
   root, output) {
+  const project = vscode.workspace.getConfiguration('sweetiebot').get('chatgptProjectUrl', '');
   const files = await readConflicts(root);
   const validate = input => {
     const result = input?.results?.[0];
@@ -126,11 +128,11 @@ async function prepareChatGPTSyncPreview(vscode, repository, { branch, head, tar
         JSON.stringify({ branch, incomingBranch: defaultBranch,
           files: [...files].map(([name, { hunks }]) => ({ path: name, hunks })) })
       ].join('\n\n'));
-      const url = new URL('https://chatgpt.com/');
+      const url = new URL(chatgptMergeUrl('', project));
       url.hash = new URLSearchParams({
         sweetiebot_merge: '1', sweetiebot_sync_preview: '1', return_to: bridge.url
       }).toString();
-      await openWorkflow(vscode, url.href, { openToSide: true });
+      await openSyncWorkflow(vscode, url.href);
       return await result;
     } finally {
       clearTimeout(timer);

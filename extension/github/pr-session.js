@@ -68,7 +68,7 @@ async function launchSyncPullRequestRepair(vscode, context, root, selection, syn
       const state = handoff.state();
       throw Error(state.rateLimit?.message || state.deferred[0]?.reason || 'Lindsey could not prepare the PR repair.');
     }
-    await require('./pr-workflows').openWorkflow(vscode, handoff.url);
+    await require('../merge/sync-layout').openSyncWorkflow(vscode, handoff.url);
     context.subscriptions?.push(handoff);
     return true;
   } catch (error) { handoff.dispose(); throw error; }
