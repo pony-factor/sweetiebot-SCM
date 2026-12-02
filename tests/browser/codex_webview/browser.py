@@ -704,32 +704,64 @@ def run():
         # the first row, with both alignment groups below its retained draft.
         layout_page = browser.new_page()
         layout_page.set_content('''<html data-codex-window-type="extension"><head><style>
-            .ComposerLayoutFooter_fixture {width:560px;gap:4px}
-            .AdaptiveFooterInput_fixture {width:100%;padding:0 12px;margin-inline:-8px}
+            .ComposerLayoutFooter_fixture {width:560px;gap:4px;align-items:center}
+            ._StackedFooterInput_fixture {padding:0 12px;margin-inline:-8px}
+            .native-contents {display:contents}
+            .fit-control {display:flex;align-items:center;min-width:28px;position:relative}
+            .fit-control button {position:absolute;inset-block-start:0;inset-inline-end:0}
+            .fit-control [aria-hidden] {width:137px;max-width:100%;height:28px;visibility:hidden}
             textarea {box-sizing:border-box;width:100%;height:40px}
             button {width:28px;height:28px}
             </style></head><body><div data-composer-body>
             <div class="ComposerLayoutFooter_fixture">
+            <div class="_FooterInput_fixture _StackedFooterInput_fixture">
+              <div data-composer-input><textarea placeholder="Ask Codex">Retained draft</textarea></div>
+            </div>
+            <div>
+            <div class="native-contents">
             <button data-composer-navigation-target="attachments">+</button>
             <button data-composer-navigation-target="permissions">A</button>
             <button data-composer-navigation-target="run-location">U</button>
-            <button id="scm-toolkit-codex-clipboard-submit">C</button>
-            <button class="bg-composer-primary" aria-label="Send">S</button>
-            <div class="AdaptiveFooterInput_fixture"><textarea>Retained draft</textarea></div>
+            </div>
+            <div class="native-contents">
+              <div class="native-contents">
+                <div class="fit-control">
+                  <span class="@container/composer-control">
+                    <button data-composer-navigation-target="reasoning">M</button>
+                  </span>
+                  <span aria-hidden="true">Full model label</span>
+                </div>
+              </div>
+              <div>
+                <div><button id="scm-toolkit-codex-clipboard-submit">C</button></div>
+                <div><button class="bg-composer-primary" aria-label="Send">S</button></div>
+              </div>
+            </div>
+            </div>
             </div></div></body></html>''')
         layout_page.add_script_tag(content=(ASSETS / 'composer/layout.js').read_text().replace(
             '__SCM_TOOLKIT_COMPOSER_LAYOUT__',
-            '{left:["attachments","access","input","location"],right:["clipboard","send"],hidden:[]}'))
+            '{left:["attachments","access","input","location","model"],right:["clipboard","send"],hidden:[]}'))
         layout_page.wait_for_function('document.querySelector(".scm-toolkit-custom-layout-controlled")')
-        for width in (560, 240):
+        for width in (560, 454, 240):
             layout_page.eval_on_selector('.ComposerLayoutFooter_fixture', '(el,w)=>el.style.width=w+"px"', width)
             assert layout_page.evaluate('''() => {
+                const footer=document.querySelector('.ComposerLayoutFooter_fixture').getBoundingClientRect();
                 const input=document.querySelector('textarea').getBoundingClientRect();
-                return [...document.querySelectorAll('button')].every(button=>button.getBoundingClientRect().top>=input.bottom);
+                const buttons=[...document.querySelectorAll('button')].map(button=>button.getBoundingClientRect());
+                return Math.abs(input.left-footer.left-12)<1 && Math.abs(footer.right-input.right-12)<1
+                    && buttons.every(button=>button.top>=input.bottom && button.top===buttons[0].top)
+                    && buttons.every((button,i)=>i===0 || button.left>=buttons[i-1].right)
+                    && Math.abs(footer.right-buttons.at(-1).right)<1;
             }'''), width
             assert layout_page.eval_on_selector('.ComposerLayoutFooter_fixture', 'el=>el.scrollWidth<=el.clientWidth'), width
             assert layout_page.locator('textarea').input_value() == 'Retained draft'
-            assert layout_page.locator('button').count() == 5
+            assert layout_page.locator('button').count() == 6
+        editor = layout_page.locator('textarea')
+        editor.fill('')
+        assert editor.evaluate('el => el.matches(":placeholder-shown") && document.activeElement === el')
+        editor.press_sequentially('New chat draft')
+        assert editor.input_value() == 'New chat draft'
         layout_page.close()
         # Native action groups share one wrapper across left/right controls.
         # Saved alignment must work without reparenting those React nodes.
