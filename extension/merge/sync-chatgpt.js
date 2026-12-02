@@ -133,7 +133,7 @@ async function prepareChatGPTSyncPreview(vscode, repository, { branch, head, tar
     });
     return { candidates, decisions };
   };
-  let bridge, approve;
+  let bridge, closeBrowser;
   try {
     const proposal = await vscode.window.withProgress({
       location: vscode.ProgressLocation.Notification, title: 'Waiting for ChatGPT conflict proposals', cancellable: true
@@ -144,13 +144,6 @@ async function prepareChatGPTSyncPreview(vscode, repository, { branch, head, tar
       void result.catch(() => {});
       bridge = await createHandoff(undefined, {
         validate, syncPreview: true,
-        approveSyncPreview() {
-          if (!approve) return false;
-          const accept = approve;
-          approve = undefined;
-          accept();
-          return true;
-        },
         execute(input) {
           receive(validate(input));
           return { syncPreview: true };
@@ -180,7 +173,7 @@ async function prepareChatGPTSyncPreview(vscode, repository, { branch, head, tar
         url.hash = new URLSearchParams({
           sweetiebot_merge: '1', sweetiebot_sync_preview: '1', return_to: bridge.url
         }).toString();
-        await openSyncWorkflow(vscode, url.href);
+        closeBrowser = await openSyncWorkflow(vscode, url.href);
         return await result;
       } finally {
         clearTimeout(timer);
@@ -197,10 +190,7 @@ async function prepareChatGPTSyncPreview(vscode, repository, { branch, head, tar
     }
     if (setReceipt) {
       const handoff = bridge;
-      setReceipt({
-        onApprove(callback) { approve = callback; },
-        dispose() { approve = undefined; handoff.dispose(); }
-      });
+      setReceipt({ closeBrowser, dispose: () => handoff.dispose() });
       bridge = undefined; // The local review now owns the browser receipt.
     }
     return { version: 1, branch, head, files: candidates, decisions: proposal.decisions };
