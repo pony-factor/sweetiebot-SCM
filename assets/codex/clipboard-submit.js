@@ -15,6 +15,8 @@
     const NATIVE_CLIPBOARD_MODULE = null /* scm-toolkit-native-clipboard */;
 
     async function readClipboard(load = path => import(path), module = NATIVE_CLIPBOARD_MODULE) {
+        const readHostClipboard = globalThis.scmToolkitReadCodexClipboard;
+        if (typeof readHostClipboard === 'function') return readHostClipboard();
         if (module) {
             try {
                 const { appServices } = await load(module);

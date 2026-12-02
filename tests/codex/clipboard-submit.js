@@ -4,6 +4,7 @@ const path = require('node:path');
 const vm = require('node:vm');
 
 const hooks = {};
+const globals = { __SCM_TOOLKIT_CLIPBOARD_TEST__: hooks };
 const document = { body: {}, querySelectorAll: () => [] };
 let clipboardText = '';
 let timeoutTicks = 0;
@@ -12,7 +13,7 @@ const navigator = { clipboard: { readText: async () => clipboardText } };
 vm.runInNewContext(fs.readFileSync(
     path.join(__dirname, '../../assets/codex/clipboard-submit.js'), 'utf8'
 ), {
-    globalThis: { __SCM_TOOLKIT_CLIPBOARD_TEST__: hooks },
+    globalThis: globals,
     document,
     navigator,
     Event: class { constructor(type) { this.type = type; } },
@@ -118,6 +119,10 @@ console.log('Codex clipboard button action-selection checks passed.');
 async function runClipboardChecks() {
     const browserRead = navigator.clipboard.readText;
     navigator.clipboard.readText = async () => { throw new Error('NotAllowedError'); };
+    globals.scmToolkitReadCodexClipboard = async () => 'clipboard on first click';
+    assert.equal(await hooks.readClipboard(), 'clipboard on first click',
+        'the host reads the clipboard even when the webview cannot access it');
+    delete globals.scmToolkitReadCodexClipboard;
     assert.equal(await hooks.readClipboard(async module => {
         assert.equal(module, './index.extension-fixture.js');
         return { appServices: { clipboard: { readText: async () => 'native clipboard' } } };

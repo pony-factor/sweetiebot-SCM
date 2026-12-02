@@ -9,6 +9,29 @@ function scmToolkitRegisterCodexSnapshot(api) {
     let checkoutRequestId = 0;
     let shareGeneration = 0;
     let captureGeneration = 0;
+    let clipboardRequestId = 0;
+    let pendingClipboard;
+
+    globalThis.scmToolkitReadCodexClipboard = () => new Promise((resolve, reject) => {
+        if (pendingClipboard) {
+            reject(new Error('A clipboard read is already pending.'));
+            return;
+        }
+        const requestId = ++clipboardRequestId;
+        const finish = (text, error) => {
+            clearTimeout(timeout);
+            pendingClipboard = undefined;
+            if (error) reject(error);
+            else resolve(text);
+        };
+        const timeout = setTimeout(() => finish(undefined, new Error('Clipboard read timed out.')), 1500);
+        pendingClipboard = { requestId, finish };
+        try {
+            api.postMessage({ type: 'scm-toolkit-read-clipboard', requestId });
+        } catch (error) {
+            finish(undefined, error);
+        }
+    });
 
     const conversationId = (allowHidden = false) => {
         const locations = [
@@ -59,6 +82,13 @@ function scmToolkitRegisterCodexSnapshot(api) {
 
     window.addEventListener('message', async event => {
         const request = event.data;
+        if (request?.type === 'scm-toolkit-clipboard-result') {
+            if (pendingClipboard && pendingClipboard.requestId === request.requestId) {
+                const error = typeof request.text === 'string' ? undefined : new Error('Clipboard read failed.');
+                pendingClipboard.finish(request.text, error);
+            }
+            return;
+        }
         if (request?.type === 'scm-toolkit-cancel-capture') {
             ++captureGeneration;
             ++shareGeneration;
