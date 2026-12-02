@@ -43,16 +43,21 @@ document.addEventListener('click', event => {
   return { panel, notes };
 }
 
-async function confirmSync(vscode, column, files, decisions, showDiff) {
+async function confirmSync(vscode, column, files, decisions, showDiff, receipt) {
   const { panel, notes } = syncConfirmation(vscode, column, files, decisions);
-  let messages, disposal, saving = false, closed = false;
+  let messages, disposal, finish, saving = false, closed = false;
   try {
     const approval = new Promise(resolve => {
-      disposal = panel.onDidDispose(() => { closed = true; resolve(false); });
+      finish = accepted => {
+        closed = true;
+        receipt?.onApprove(undefined);
+        resolve(accepted);
+      };
+      disposal = panel.onDidDispose(() => finish(false));
       messages = panel.webview.onDidReceiveMessage(async message => {
         if (closed) return;
         if (message?.action === 'apply' || message?.action === 'cancel') {
-          resolve(message.action === 'apply');
+          finish(message.action === 'apply');
         } else if (message?.action === 'diff' && Number.isInteger(message.index) && files[message.index]) {
           try { await showDiff(files[message.index]); }
           catch (error) {
@@ -76,11 +81,13 @@ async function confirmSync(vscode, column, files, decisions, showDiff) {
       });
     });
     await showDiff(files[0]);
+    if (!closed) receipt?.onApprove(() => finish(true));
     return await approval;
   } finally {
     messages?.dispose();
     disposal?.dispose();
     closed = true;
+    receipt?.onApprove(undefined);
     panel.dispose();
   }
 }

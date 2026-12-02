@@ -142,8 +142,8 @@ async function reviewSyncConflicts(vscode, repository, details, {
         await launchPullRequestRepair(repository.rootUri, selection, details);
         return false;
       }
-      const browserReview = () => ({ browser: true, lindsey: (checkout, output) =>
-        prepareInChatGPT(vscode, details.publishingRepository, details, checkout, output) });
+      const browserReview = () => ({ browser: true, lindsey: (checkout, output, setReceipt) =>
+        prepareInChatGPT(vscode, details.publishingRepository, details, checkout, output, setReceipt) });
       if (details.usesApp === false) return browserReview();
       try {
         return { lindsey: await connect(vscode, root, details.publishingRepository) };

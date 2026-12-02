@@ -106,8 +106,9 @@ async function run() {
             webview: {
               onDidReceiveMessage(receive) {
                 setImmediate(async () => {
-                  await onReview?.(this.html, receive);
-                  await receive({ action: approve ? 'apply' : 'cancel' });
+                  if (!await onReview?.(this.html, receive)) {
+                    await receive({ action: approve ? 'apply' : 'cancel' });
+                  }
                 });
                 return subscription;
               }
@@ -194,8 +195,8 @@ async function run() {
       } }
     };
     approve = false;
-    const webPreview = () => generatePreview(webUI, mockRepo, { sync: true, lindsey: (checkout, output) =>
-      prepareChatGPTSyncPreview(webUI, repository, details, checkout, output) });
+    const webPreview = () => generatePreview(webUI, mockRepo, { sync: true, lindsey: (checkout, output, setReceipt) =>
+      prepareChatGPTSyncPreview(webUI, repository, details, checkout, output, setReceipt) });
     onReview = async (html, receive) => {
       assert.match(html, /Keep both changes/);
       assert.match(html, /Download patch notes/);
@@ -225,6 +226,7 @@ async function run() {
       });
     }
     const reviewed = [];
+    let approvalUrl;
     webUI.commands.executeCommand = async (command, value, candidatePath) => {
       if (command === 'vscode.setEditorLayout') return assert.deepEqual(value, layout);
       if (command === 'workbench.action.focusLastEditorGroup') return;
@@ -235,6 +237,7 @@ async function run() {
       }
       assert.equal(command, 'workbench.action.browser.open');
       const callback = new URLSearchParams(new URL(value.url).hash.slice(1)).get('return_to');
+      approvalUrl = callback + '/approve-sync';
       const { prompt } = await (await fetch(callback + '/prompt')).json();
       const evidence = JSON.parse(prompt.slice(prompt.lastIndexOf('\n\n') + 2));
       assert.deepEqual(evidence.files.map(file => file.path).sort(), [...names].sort());
@@ -258,6 +261,14 @@ async function run() {
     approve = true;
     onReview = async (_html, receive) => {
       for (let index = 1; index < names.length; index++) await receive({ action: 'diff', index });
+      const approveReceipt = origin => fetch(approvalUrl, {
+        method: 'POST', headers: { Origin: origin, 'Content-Type': 'application/json' }, body: '{}'
+      });
+      assert.equal((await approveReceipt('https://chatgpt.com')).status, 403);
+      const response = await approveReceipt(new URL(approvalUrl).origin);
+      assert.equal(response.status, 202);
+      assert.deepEqual(await response.json(), { approved: true });
+      return true; // The receipt approved the review without a second click in VS Code.
     };
     const multiple = await webPreview();
     assert.deepEqual(reviewed.sort(), [...names].sort());

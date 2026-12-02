@@ -126,10 +126,11 @@ async function generatePreview(vscode, repository, { sync = false, lindsey, run 
   const root = repository.rootUri?.fsPath;
   if (!root) throw new Error('No local Git repository selected.');
   const temporary = await fs.mkdtemp(path.join(os.tmpdir(), 'sweetiebot-lindsey-'));
+  let receipt;
   try {
     let manifest;
     if (lindsey) {
-      manifest = await lindsey(root, temporary);
+      manifest = await lindsey(root, temporary, value => { receipt = value; });
     } else try {
       const script = findScript(root, vscode.workspace?.workspaceFolders || []);
       const { stdout } = await run(process.execPath,
@@ -158,7 +159,7 @@ async function generatePreview(vscode, repository, { sync = false, lindsey, run 
     if (sync) {
       const { left, right } = await prepareSyncLayout(vscode);
       if (!await confirmSync(vscode, right, files, decisions,
-        file => showDiff(file, { viewColumn: left, preserveFocus: true, preview: true }))) return undefined;
+        file => showDiff(file, { viewColumn: left, preserveFocus: true, preview: true }), receipt)) return undefined;
     } else {
       for (const file of files) await showDiff(file);
       const action = 'Apply proposed resolutions';
@@ -173,6 +174,7 @@ async function generatePreview(vscode, repository, { sync = false, lindsey, run 
       'Applied Lindsey proposals to ' + applied + ' file(s). Review, stage and commit the results yourself.');
     return undefined;
   } finally {
+    receipt?.dispose();
     await fs.rm(temporary, { recursive: true, force: true });
   }
 }
