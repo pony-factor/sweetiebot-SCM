@@ -2,7 +2,7 @@
 const assert = require('node:assert/strict');
 const {
   parseRemote, reviewSelection, findReviewPullRequests, matchesReviewHead,
-  checkPublished, parseAssessment, replyBody
+  checkPublished, parseAssessment, replyBody, publishReply
 } = require('../../extension/codex/ai-review-reply');
 
 async function run() {
@@ -46,11 +46,16 @@ async function run() {
   assert.equal(matchesReviewHead(current, 'fix/review', 'other/project'), false);
   assert.equal(matchesReviewHead(current, 'other-branch', 'contributor/project'), false);
   assert.equal(matchesReviewHead({ ...current, state: 'CLOSED' }, 'fix/review', 'contributor/project'), false);
-  assert.equal(reviewSelection([
-    { id: 'a', isResolved: false, viewerCanReply: true, viewerCanResolve: true, path: 'src/a.js', comments: { nodes: [{ body: 'fix' }] } },
-    { id: 'b', isResolved: true, viewerCanReply: true, viewerCanResolve: true, path: 'src/a.js', comments: { nodes: [{ body: 'done' }] } },
-    { id: 'c', isResolved: false, viewerCanReply: true, viewerCanResolve: false, path: 'src/a.js', comments: { nodes: [{ body: 'forbidden' }] } }
-  ]).length, 1);
+  const botThread = {
+    id: 'THREAD42', isResolved: false, viewerCanReply: true, viewerCanResolve: false,
+    path: 'src/a.js', comments: { nodes: [{ body: 'Handle null', author: { login: 'example-app', __typename: 'Bot' } }] }
+  };
+  assert.deepEqual(reviewSelection([
+    { ...botThread, id: 'a', viewerCanResolve: true },
+    { ...botThread, id: 'b', isResolved: true },
+    botThread,
+    { ...botThread, id: 'd', viewerCanReply: false }
+  ]).map(thread => thread.id), ['a', 'THREAD42']);
   assert.deepEqual(parseAssessment('{"resolved":true,"explanation":"Null input now returns early."}'),
     { resolved: true, explanation: 'Null input now returns early.' });
   assert.throws(() => parseAssessment('{"resolved":"yes","explanation":"Maybe"}'));
@@ -75,6 +80,38 @@ async function run() {
   assert.match(result.patch, /return/);
   assert.equal(calls.at(-1)[0], 'diff');
   assert.match(replyBody(job, sha, 'Null input now returns early.'), /sweetiebot-ai-review:THREAD42/);
+  const originalFetch = globalThis.fetch;
+  const mutations = [];
+  const thread = { ...botThread, comments: { nodes: [...botThread.comments.nodes] } };
+  globalThis.fetch = async (_url, options) => {
+    const { query, variables } = JSON.parse(options.body);
+    if (query.includes('addPullRequestReviewThreadReply')) {
+      mutations.push('reply');
+      thread.comments.nodes.push({ body: variables.body });
+      return Response.json({ data: { addPullRequestReviewThreadReply: { comment: { id: 'reply' } } } });
+    }
+    if (query.includes('resolveReviewThread')) {
+      mutations.push('resolve');
+      return Response.json({ data: { resolveReviewThread: { thread: { id: thread.id, isResolved: true } } } });
+    }
+    assert.match(query, /reviewThreads/);
+    const pullRequest = {
+      ...current, headRefOid: sha,
+      reviewThreads: { pageInfo: { hasNextPage: false }, nodes: [thread] }
+    };
+    return Response.json({ data: { repository: { pullRequest } } });
+  };
+  try {
+    const reviewJob = { ...job, headRepository: 'contributor/project' };
+    assert.equal(await publishReply('test', reviewJob, sha, 'Handled null.'), false);
+    assert.equal(await publishReply('test', reviewJob, sha, 'Handled null.'), false);
+    assert.deepEqual(mutations, ['reply']);
+    thread.viewerCanResolve = true;
+    assert.equal(await publishReply('test', reviewJob, sha, 'Handled null.'), true);
+    assert.deepEqual(mutations, ['reply', 'resolve']);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
   const notPushed = await checkPublished(job, async (root, ...args) =>
     args[0] === 'ls-remote' ? before + '\trefs/heads/fix/review' : fake(root, ...args));
   assert.equal(notPushed, null, 'do not respond before push');
