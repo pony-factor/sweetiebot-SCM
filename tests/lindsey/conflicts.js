@@ -278,6 +278,67 @@ async function run() {
       assert.equal(fs.readFileSync(path.join(root, name), 'utf8'), untouched + 'combined implementation\n');
       assert(git('ls-files', '-u', '--', name), 'Review must not stage ' + name);
     }
+    const survivor = 'edited without a final newline';
+    const modified = execFileSync('git', ['hash-object', '-w', '--stdin'], {
+      cwd: root, input: survivor, encoding: 'utf8'
+    }).trim();
+    const deleteConflicts = [
+      { name: 'delete.txt', missingSide: 'theirs', stage: 2, choice: 'theirs' },
+      { name: 'keep.txt', missingSide: 'ours', stage: 3, choice: 'theirs' },
+      { name: 'empty.txt', missingSide: 'theirs', stage: 2, choice: 'custom', resolved: '' }
+    ];
+    for (const { name, stage } of deleteConflicts) {
+      fs.writeFileSync(path.join(root, name), survivor);
+      execFileSync('git', ['update-index', '--index-info'], { cwd: root,
+        input: `100644 ${blob} 1\t${name}\n100644 ${modified} ${stage}\t${name}\n` });
+    }
+    for (const name of names) fs.writeFileSync(path.join(root, name), untouched + diff3);
+    webUI.commands.executeCommand = async (command, value, candidatePath, title) => {
+      if (['vscode.setEditorLayout', 'workbench.action.focusLastEditorGroup'].includes(command)) return;
+      if (command === 'vscode.diff') {
+        assert.equal(path.basename(value), 'delete.txt');
+        assert.equal(fs.readFileSync(candidatePath, 'utf8'), '');
+        assert.match(title, /proposes deleting/);
+        return;
+      }
+      assert.equal(command, 'workbench.action.browser.open');
+      const callback = new URLSearchParams(new URL(value.url).hash.slice(1)).get('return_to');
+      const { prompt } = await (await fetch(callback + '/prompt')).json();
+      const { files } = JSON.parse(prompt.slice(prompt.lastIndexOf('\n\n') + 2));
+      const resolutionHunks = files.map(({ path: name, hunks, missingSide }) => {
+        const conflict = deleteConflicts.find(item => item.name === name);
+        if (!conflict) return { path: name, hunks: [{ index: 0, choice: 'custom', resolved: 'combined\n' }] };
+        assert.equal(missingSide, conflict.missingSide);
+        assert.equal(hunks[0][missingSide], null);
+        assert.equal(hunks[0][missingSide === 'ours' ? 'theirs' : 'ours'], survivor);
+        assert.equal(hunks[0].base, 'base\n');
+        return { path: name, hunks: [{ index: 0, choice: conflict.choice, resolved: conflict.resolved,
+          reason: 'The replacement documentation determines whether the edited path survives.' }] };
+      });
+      const post = () => fetch(callback, {
+        method: 'POST', headers: { Origin: new URL(callback).origin, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ version: 1, repository, results: [{
+          headSha: base, baseSha: details.target, resolutionHunks,
+          decisions: files.map(file => ({ path: file.path, title: '🛠️ Reconcile the document changes',
+            description: 'Retain the documentation where it belongs and remove superseded paths.' }))
+        }] })
+      });
+      resolutionHunks.find(file => file.path === 'delete.txt').hunks[0].choice = 'both-theirs-first';
+      assert.equal((await post()).status, 400);
+      resolutionHunks.find(file => file.path === 'delete.txt').hunks[0].choice = 'theirs';
+      assert.deepEqual(await (await post()).json(), { syncPreview: true });
+    };
+    onReview = html => { assert.match(html, /Delete file/); };
+    approve = false;
+    assert.equal(await webPreview(), undefined);
+    assert.equal(fs.readFileSync(path.join(root, 'delete.txt'), 'utf8'), survivor);
+    approve = true;
+    const deletion = await webPreview();
+    assert.deepEqual(deletion.files.find(file => file.path === 'delete.txt'), { path: 'delete.txt', deleted: true });
+    assert(!fs.existsSync(path.join(root, 'delete.txt')));
+    assert.equal(fs.readFileSync(path.join(root, 'keep.txt'), 'utf8'), survivor);
+    assert.equal(fs.readFileSync(path.join(root, 'empty.txt'), 'utf8'), '');
+    for (const { name } of deleteConflicts) assert(git('ls-files', '-u', '--', name));
     const failedPreview = stderr => generatePreview(syncUI, mockRepo, {
       ...previewOptions, run: async () => { throw Object.assign(new Error('Command failed'), { stderr }); }
     });

@@ -138,7 +138,7 @@ async function createHandoff(selection, { execute = executeResolution, validate 
   return { url: receiver?.url || 'http://127.0.0.1:' + server.address().port + route,
     promptResult,
     setPrompt(value) {
-      if (typeof value !== 'string' || !value.trim() || Buffer.byteLength(JSON.stringify({ prompt: value })) > 100000) {
+      if (typeof value !== 'string' || !value.trim() || Buffer.byteLength(JSON.stringify({ prompt: value })) > 512 * 1024) {
         throw Error('The merge prompt exceeds the local transport budget.');
       }
       prompt = value;

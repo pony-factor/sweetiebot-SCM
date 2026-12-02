@@ -1508,6 +1508,14 @@ async function syncBranch(repository, { branch, defaultBranch, remote, strategy 
         }
         for (const file of proposal.files) {
           const filename = path.join(root, file.path);
+          if (file.deleted === true) {
+            const present = await lstat(filename).then(() => true, error => {
+              if (error.code === 'ENOENT') return false;
+              throw error;
+            });
+            if (present) throw Error('A file approved for deletion reappeared after review. No sync commit was created.');
+            continue;
+          }
           if (!(await lstat(filename)).isFile()) throw Error('A Lindsey proposal changed file type after review.');
           const bytes = await readFile(filename);
           if (createHash('sha256').update(bytes).digest('hex') !== file.sha256) {

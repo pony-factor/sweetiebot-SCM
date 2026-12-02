@@ -7,7 +7,7 @@ const fs = require('node:fs/promises');
 const path = require('node:path');
 const { promisify } = require('node:util');
 const { chatgptMergeUrl } = require('../codex/chatgpt-project');
-const { applyResolutionHunks, describeConflictHunks, validateResolutionHunks } = require('./conflict-hunks');
+const { applyResolutionHunks, describeConflictHunks, validateResolutionHunks, UNRESOLVED } = require('./conflict-hunks');
 const { createHandoff } = require('./handoff');
 const { safePatchPath } = require('./patch');
 const { validateDecisions } = require('./resolution-commits');
@@ -17,6 +17,13 @@ const exec = promisify(execFile);
 const timeout = 20 * 60 * 1000;
 const maxFileBytes = 256 * 1024;
 
+function conflictText(bytes) {
+  if (bytes.length > maxFileBytes || !isUtf8(bytes) || bytes.includes(0)) {
+    throw Error('ChatGPT conflict review requires UTF-8 files up to 256 KiB.');
+  }
+  return bytes.toString('utf8');
+}
+
 async function readConflicts(root) {
   const { stdout } = await exec('git', ['ls-files', '-u', '-z'], {
     cwd: root, encoding: 'buffer', timeout: 15000, maxBuffer: 1024 * 1024
@@ -24,34 +31,50 @@ async function readConflicts(root) {
   if (!isUtf8(stdout)) throw Error('ChatGPT conflict review requires UTF-8 file paths.');
   const stages = new Map();
   for (const record of stdout.toString('utf8').split('\0').filter(Boolean)) {
-    const entry = /^100(?:644|755) [a-f0-9]{40,64} ([123])\t(.+)$/.exec(record);
-    if (!entry || !safePatchPath(entry[2])) throw Error('ChatGPT conflict review requires safe regular text files.');
-    const [, stage, name] = entry;
-    if (!stages.has(name)) stages.set(name, new Set());
-    stages.get(name).add(stage);
+    const entry = /^100(?:644|755) ([a-f0-9]{40}(?:[a-f0-9]{24})?) ([123])\t(.+)$/.exec(record);
+    if (!entry || !safePatchPath(entry[3])) throw Error('ChatGPT conflict review requires safe regular text files.');
+    const [, oid, stage, name] = entry;
+    if (!stages.has(name)) stages.set(name, new Map());
+    stages.get(name).set(stage, oid);
   }
-  if (!stages.size || [...stages.values()].some(set => !set.has('2') || !set.has('3'))) {
-    throw Error('ChatGPT conflict review requires conflicted files with content on both sides of the merge.');
-  }
+  if (!stages.size) throw Error('ChatGPT conflict review requires unresolved files.');
   // Match the shared resolution-hunk and decision validators.
   if (stages.size > 512) throw Error('ChatGPT conflict review exceeds the 512-file resolution protocol limit.');
   const realRoot = await fs.realpath(root);
   const files = new Map();
-  for (const name of stages.keys()) {
+  for (const [name, entries] of stages) {
+    const missingSide = !entries.has('2') ? 'ours' : !entries.has('3') ? 'theirs' : undefined;
+    if (missingSide && (!entries.has('1') || entries.size !== 2)) {
+      throw Error('ChatGPT conflict review requires content conflicts or modify/delete conflicts.');
+    }
     const filename = path.join(realRoot, name);
     const stat = await fs.lstat(filename);
     if (!stat.isFile() || stat.size > maxFileBytes || await fs.realpath(filename) !== filename) {
       throw Error('ChatGPT conflict review requires regular text files up to 256 KiB.');
     }
     const bytes = await fs.readFile(filename);
-    if (bytes.length > maxFileBytes || !isUtf8(bytes) || bytes.includes(0)) {
-      throw Error('ChatGPT conflict review requires UTF-8 files up to 256 KiB.');
+    const text = conflictText(bytes);
+    const originalSha = createHash('sha256').update(bytes).digest('hex');
+    if (missingSide) {
+      const readStage = async stage => conflictText((await exec('git', ['cat-file', 'blob', entries.get(stage)], {
+        cwd: root, encoding: 'buffer', timeout: 15000, maxBuffer: maxFileBytes + 1
+      }).catch(error => {
+        if (error.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER') {
+          throw Error('ChatGPT conflict review requires UTF-8 files up to 256 KiB.');
+        }
+        throw error;
+      })).stdout);
+      const [base, survivor] = await Promise.all([readStage('1'), readStage(missingSide === 'ours' ? '3' : '2')]);
+      files.set(name, { text, originalSha, missingSide, hunks: [{
+        index: 0, base, ours: missingSide === 'ours' ? null : survivor,
+        theirs: missingSide === 'theirs' ? null : survivor
+      }] });
+      continue;
     }
-    const text = bytes.toString('utf8');
     const hunks = describeConflictHunks(text);
     // Verify that the recognized blocks account for all conflict markers before sharing them.
     applyResolutionHunks(text, hunks.map(({ index }) => ({ index, choice: 'ours' })));
-    files.set(name, { text, hunks, originalSha: createHash('sha256').update(bytes).digest('hex') });
+    files.set(name, { text, hunks, originalSha });
   }
   return files;
 }
@@ -89,9 +112,24 @@ async function prepareChatGPTSyncPreview(vscode, repository, { branch, head, tar
           }
         }
       }
-      const contents = applyResolutionHunks(snapshot.text, file.hunks);
+      let contents, deleted = false;
+      if (snapshot.missingSide) {
+        const [hunk] = file.hunks;
+        if (file.hunks.length !== 1 || !['ours', 'theirs', 'custom'].includes(hunk.choice)) {
+          throw Error('A modify/delete conflict needs one whole-file choice: ours, theirs, or custom.');
+        }
+        const original = snapshot.hunks[0];
+        if (['ours', 'theirs'].some(side => hunk[side] !== undefined && hunk[side] !== original[side])) {
+          throw Error('Conflict hunk does not match the verified Git merge.');
+        }
+        deleted = hunk.choice === snapshot.missingSide;
+        contents = deleted ? '' : hunk.choice === 'custom' ? hunk.resolved : original[hunk.choice];
+        if (UNRESOLVED.test(contents)) throw Error('Compact resolution cannot introduce conflict markers.');
+      } else {
+        contents = applyResolutionHunks(snapshot.text, file.hunks);
+      }
       if (Buffer.byteLength(contents) > maxFileBytes) throw Error('A ChatGPT proposal exceeds 256 KiB.');
-      return { path: file.path, contents };
+      return { path: file.path, contents, deleted };
     });
     return { candidates, decisions };
   };
@@ -133,9 +171,10 @@ async function prepareChatGPTSyncPreview(vscode, repository, { branch, head, tar
                 description: 'Explain what each side intended and why the chosen resolution preserves that behavior.' }] }]
           }),
           'Return every file and hunk in index order. Use custom with complete replacement text when integrating overlapping changes. Use both-ours-first or both-theirs-first only when both snippets can be kept verbatim without duplication or changing execution order incorrectly. Use ours or theirs only when that side alone implements the intended behavior. If both sides differ from base and the result exactly picks one side, include a reason on that hunk naming the other change and explaining where it is already preserved or why it should be superseded. Include a final newline when appropriate. Do not include conflict markers.',
+          'For a modify/delete conflict, missingSide names the side that deleted the file, and its content is null. Review the full base and surviving file as one hunk. Choose the missing side to delete the path, the surviving side to keep its exact bytes, or custom to keep a file with replacement text. Explain the disposition of the edits and the deletion in the per-file decision.',
           'Give one decision per conflicted file. Write a specific emoji-led commit title and explain the changes from each side, the resulting behavior, and any tradeoff, including any reason for keeping one side. Do not claim that checks ran. Assign the same emoji-led groupTitle to related files so each cohesive repair category becomes one local commit before any remaining substantive upstream sync; unchanged groups and empty sync markers produce no commit. Set groupDescription on the first decision of each group. Write one cohesive Git commit body in plain prose and keep per-file headings and rationale in the individual decisions.',
           JSON.stringify({ branch, incomingBranch: defaultBranch,
-            files: [...files].map(([name, { hunks }]) => ({ path: name, hunks })) })
+            files: [...files].map(([name, { hunks, missingSide }]) => ({ path: name, hunks, missingSide })) })
         ].join('\n\n'));
         const url = new URL(chatgptMergeUrl('', project));
         url.hash = new URLSearchParams({
@@ -150,10 +189,11 @@ async function prepareChatGPTSyncPreview(vscode, repository, { branch, head, tar
     });
     if (!proposal) return undefined;
     const candidates = [];
-    for (const { path: name, contents } of proposal.candidates) {
+    for (const { path: name, contents, deleted } of proposal.candidates) {
       const candidate = 'candidate-' + candidates.length + '.txt';
       await fs.writeFile(path.join(output, candidate), contents, { flag: 'wx', mode: 0o600 });
-      candidates.push({ path: name, candidate, originalSha: files.get(name).originalSha });
+      candidates.push({ path: name, candidate, originalSha: files.get(name).originalSha,
+        ...(deleted ? { deleted: true } : {}) });
     }
     if (setReceipt) {
       const handoff = bridge;

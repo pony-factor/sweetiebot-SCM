@@ -76,6 +76,7 @@ async function inspectPreview(repository, temporary, manifest) {
   for (const entry of manifest.files) {
     if (!safeRelative(entry?.path) || seen.has(entry.path)
         || !safeRelative(entry?.candidate) || entry.candidate.includes('/')
+        || (entry.deleted !== undefined && typeof entry.deleted !== 'boolean')
         || !/^[a-f0-9]{64}$/i.test(entry.originalSha || '')) {
       throw new Error('Lindsey returned an invalid or duplicate conflict file.');
     }
@@ -84,10 +85,11 @@ async function inspectPreview(repository, temporary, manifest) {
     const candidate = inside(temporary, entry.candidate);
     const stat = await fs.lstat(target);
     const proposalStat = await fs.lstat(candidate);
-    if (!stat.isFile() || !proposalStat.isFile() || proposalStat.size > 256 * 1024) {
+    if (!stat.isFile() || !proposalStat.isFile() || proposalStat.size > 256 * 1024 ||
+        (entry.deleted && proposalStat.size !== 0)) {
       throw new Error('Conflict resolution only supports regular text files up to 256 KiB.');
     }
-    if (!(await git(root, ['ls-files', '-u', '--', entry.path]))) {
+    if (!(await git(root, ['--literal-pathspecs', 'ls-files', '-u', '--', entry.path]))) {
       throw new Error(entry.path + ' is no longer an unresolved conflict.');
     }
     const original = await fs.readFile(target);
@@ -98,7 +100,7 @@ async function inspectPreview(repository, temporary, manifest) {
     if (proposed.includes(0) || proposed.toString('utf8').includes('\uFFFD')) {
       throw new Error('Lindsey returned invalid text for ' + entry.path);
     }
-    files.push({ path: entry.path, target, candidate, original, proposed });
+    files.push({ path: entry.path, target, candidate, original, proposed, mode: stat.mode, deleted: entry.deleted });
   }
   return files;
 }
@@ -111,11 +113,15 @@ async function applyPreview(repository, temporary, manifest) {
       if (sha256(await fs.readFile(file.target)) !== sha256(file.original)) {
         throw new Error(file.path + ' was edited during approval. No further proposals were applied.');
       }
-      await fs.writeFile(file.target, file.proposed);
+      if (file.deleted) await fs.unlink(file.target);
+      else await fs.writeFile(file.target, file.proposed);
       applied.push(file);
     }
   } catch (error) {
-    for (const file of applied.reverse()) await fs.writeFile(file.target, file.original);
+    for (const file of applied.reverse()) {
+      if (file.deleted) await fs.writeFile(file.target, file.original, { flag: 'wx', mode: file.mode & 0o777 });
+      else await fs.writeFile(file.target, file.original);
+    }
     throw error;
   }
   await repository.status();
@@ -155,7 +161,8 @@ async function generatePreview(vscode, repository, { sync = false, lindsey, run 
       throw Error('Each proposed conflict resolution needs its own decision.');
     }
     const showDiff = (file, options) => vscode.commands.executeCommand('vscode.diff',
-      vscode.Uri.file(file.target), vscode.Uri.file(file.candidate), 'Lindsey proposal: ' + file.path, options);
+      vscode.Uri.file(file.target), vscode.Uri.file(file.candidate),
+      (file.deleted ? 'Lindsey proposes deleting: ' : 'Lindsey proposal: ') + file.path, options);
     if (sync) {
       const { left, right } = await prepareSyncLayout(vscode);
       if (!await confirmSync(vscode, right, files, decisions,
@@ -168,7 +175,8 @@ async function generatePreview(vscode, repository, { sync = false, lindsey, run 
       if (approval !== action) return undefined;
     }
     const applied = await applyPreview(repository, temporary, manifest);
-    if (sync) return { files: files.map(file => ({ path: file.path, sha256: sha256(file.proposed) })),
+    if (sync) return { files: files.map(file => file.deleted
+      ? { path: file.path, deleted: true } : { path: file.path, sha256: sha256(file.proposed) }),
       ...(decisions ? { decisions } : {}) };
     void vscode.window.showInformationMessage(
       'Applied Lindsey proposals to ' + applied + ' file(s). Review, stage and commit the results yourself.');

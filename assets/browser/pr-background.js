@@ -32,7 +32,7 @@
         const {value, done} = await reader.read();
         if (done) break;
         size += value.byteLength;
-        if (size > 100000) throw Error('Merge prompt exceeds transport limit.');
+        if (size > 512 * 1024) throw Error('Merge prompt exceeds transport limit.');
         chunks.push(value);
       }
     } finally { await reader.cancel(); }
