@@ -51,7 +51,7 @@ function scmToolkitStartPullRequestWorkflow(launchAddress = window.location.href
   const existingConversation = /^\/(?:g\/g-p-[A-Za-z0-9-]+\/)?c\/[A-Za-z0-9-]+\/?$/.test(launch.pathname);
   if (launch.origin !== 'https://chatgpt.com' || !(launch.pathname === '/' || /^\/g\/g-p-[A-Za-z0-9-]+\/project\/?$/.test(launch.pathname) || collectOnly && existingConversation)
       || prLaunch === mergeLaunch || (!prompt && !collectOnly) || collectOnly && prompt) return;
-  if (prompt && (prompt.length > 100000 || (launchAddress === window.location.href && encodeURIComponent(prompt).length > 70000))) return;
+  if (prompt && (prompt.length > 512 * 1024 || (launchAddress === window.location.href && encodeURIComponent(prompt).length > 70000))) return;
 
   let callback;
   try {
@@ -659,7 +659,7 @@ async function scmToolkitConfirmRecoveredPrompt(ipc, pathname) {
   ipc.invoke('sweetiebot:merge-prompt')
     .then(raw => {
       if (editedWhileLoading) throw Error('The repair composer was edited before its prompt arrived.');
-      if (new TextEncoder().encode(raw).length > 100000) throw Error('Merge prompt exceeds transport limit.');
+      if (new TextEncoder().encode(raw).length > 512 * 1024) throw Error('Merge prompt exceeds transport limit.');
       const { prompt } = JSON.parse(raw);
       if (typeof prompt !== 'string' || !prompt.trim()) throw Error('Empty merge prompt.');
       args.set('q', prompt);

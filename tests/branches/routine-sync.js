@@ -22,6 +22,7 @@ function setup() {
   git('config', 'user.name', 'Human Author');
   git('config', 'user.email', 'human@example.invalid');
   fs.writeFileSync(path.join(root, 'shared.txt'), 'common\n');
+  fs.writeFileSync(path.join(root, 'old.txt'), 'older documentation\n');
   git('add', '.'); git('commit', '-m', 'Initial');
   git('branch', 'topic');
   fs.writeFileSync(path.join(root, 'main.txt'), 'existing main work\n');
@@ -56,12 +57,18 @@ async function run() {
         if (conflicts) {
           git('switch', 'main');
           fs.writeFileSync(path.join(root, 'shared.txt'), 'main change\n');
-          if (scenario === 'browser') fs.writeFileSync(path.join(root, 'keep.txt'), 'main variant\n');
+          if (scenario === 'browser') {
+            fs.writeFileSync(path.join(root, 'keep.txt'), 'main variant\n');
+            fs.unlinkSync(path.join(root, 'old.txt'));
+          }
           git('add', '.'); git('commit', '-m', 'Conflicting main edit');
           git('update-ref', 'refs/remotes/origin/main', git('rev-parse', 'main'));
           git('switch', 'topic');
           fs.writeFileSync(path.join(root, 'shared.txt'), 'topic change\n');
-          if (scenario === 'browser') fs.writeFileSync(path.join(root, 'keep.txt'), 'topic variant\n');
+          if (scenario === 'browser') {
+            fs.writeFileSync(path.join(root, 'keep.txt'), 'topic variant\n');
+            fs.appendFileSync(path.join(root, 'old.txt'), 'topic edit\n');
+          }
           git('add', '.'); git('commit', '-m', 'Conflicting topic edit');
         }
         const before = git('rev-parse', 'HEAD');
@@ -118,11 +125,15 @@ async function run() {
             const kept = 'topic variant\n';
             fs.writeFileSync(path.join(root, 'keep.txt'), kept);
             files.push({ path: 'keep.txt', sha256: createHash('sha256').update(kept).digest('hex') });
+            fs.unlinkSync(path.join(root, 'old.txt'));
+            files.push({ path: 'old.txt', deleted: true });
             return { files, decisions: [
               { path: 'shared.txt', title: '🛠️ Preserve both edits to the shared file',
                 description: 'Keep the independent main and topic lines.' },
               { path: 'keep.txt', title: '🛠️ Keep the topic variant',
-                description: 'The branch already contains the selected behavior.' }
+                description: 'The branch already contains the selected behavior.' },
+              { path: 'old.txt', title: '🛠️ Remove obsolete documentation',
+                description: 'The approved resolution removes the obsolete path.' }
             ] };
           }
         });
@@ -147,11 +158,12 @@ async function run() {
         assert.equal(git('show', '-s', '--format=%an%x00%ae%x00%cn%x00%ce'), [name, email, name, email].join('\x00'));
         if (missingApp) assert(!fs.existsSync(path.join(root, '.git', 'sweetiebot-sync-reports')));
         if (scenario === 'browser') {
-          assert.equal(git('rev-parse', 'HEAD~2'), before);
+          assert.equal(git('rev-parse', 'HEAD~3'), before);
           assert.equal(git('show', '-s', '--format=%s', 'HEAD'), '🔄 Sync branch to main');
-          assert.equal(git('show', '-s', '--format=%B', 'HEAD^'),
+          assert.equal(git('show', '-s', '--format=%B', 'HEAD~2'),
             '🛠️ Preserve both edits to the shared file\n\nKeep the independent main and topic lines.');
-          assert.equal(git('diff', '--name-only', 'HEAD~2', 'HEAD^'), 'shared.txt');
+          assert.equal(git('diff', '--name-only', 'HEAD~3', 'HEAD~2'), 'shared.txt');
+          assert.equal(git('diff', '--name-status', 'HEAD~2', 'HEAD^'), 'D\told.txt');
           assert.equal(git('diff', '--name-only', 'HEAD^', 'HEAD'), 'main.txt');
           assert.equal(git('show', '-s', '--format=%an', 'HEAD^'), 'lindsey-fixture[bot]');
         } else assert.equal(git('rev-parse', 'HEAD^'), before);

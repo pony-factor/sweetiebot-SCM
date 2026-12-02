@@ -75,7 +75,7 @@ assert.equal(helpers.scmToolkitActivityMinutes('Ordinary user text 6m'), null);
 (async () => {
   const bridge = await createMergeHandoff({ repository: 'owner/repo', pullRequests: [{number:1,title:'Test',head:'topic',base:'main',headSha:'a'.repeat(40),url:'https://github.com/owner/repo/pull/1'}] }, {confirmPrompt:true});
   try {
-    const prompt = 'Complete selected review. 🪄\n'.repeat(1800);
+    const prompt = 'Complete selected review. 🪄\n'.repeat(11000);
     bridge.setPrompt(prompt);
     const address = 'https://chatgpt.com/#' + new URLSearchParams({sweetiebot_merge:'1',return_to:bridge.url});
     assert(address.length < 250);
@@ -121,7 +121,7 @@ assert.equal(helpers.scmToolkitActivityMinutes('Ordinary user text 6m'), null);
 
     assert.equal((await fetch(bridge.url + '/prompt',{headers:{Origin:'https://evil.invalid'}})).status,403);
     assert.equal((await (await fetch(bridge.url+'/status')).json()).phase,'ready','Reading a prompt never executes a merge');
-    assert.throws(()=>bridge.setPrompt('x'.repeat(100001)),/transport budget/);
+    assert.throws(()=>bridge.setPrompt('x'.repeat(512 * 1024)),/transport budget/);
     const loader = fs.readFileSync(path.join(root,'assets/browser/pull-request-submit.js'),'utf8').split('// Keep prompt bodies out of navigation URLs and browser-generated metadata.')[1];
     let received;
     const window = {location:new URL(address)};window.top=window;
@@ -161,5 +161,5 @@ assert.equal(helpers.scmToolkitActivityMinutes('Ordinary user text 6m'), null);
     assert.equal(resumedArgs.has('q'),false,'Recovery never resubmits the merge prompt');
     assert.equal(restoredWindow.location.href,conversation,'Recovery keeps transport out of the visible URL');
   } finally {bridge.dispose();}
-  console.log('Short prompt transport, authorization boundaries, reset parsing and active cannon regressions passed.');
+  console.log('Large prompt transport, authorization boundaries, reset parsing and active cannon regressions passed.');
 })().catch(error=>{console.error(error);process.exitCode=1;});

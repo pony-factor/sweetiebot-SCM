@@ -12,7 +12,8 @@ function syncConfirmation(vscode, column, files, decisions) {
   const notes = decisions?.map(({ path, title, description }) => [path, title, description].join('\n\n')).join('\n\n---\n\n');
   const changes = files.map((file, index) => {
     const decision = decisions?.find(item => item.path === file.path);
-    return `<li><button class="file" data-index="${index}" type="button">${escapeHtml(file.path)}</button>${decision
+    return `<li><button class="file" data-index="${index}" type="button">${escapeHtml(file.path)}</button>${file.deleted
+      ? ' <span class="muted">Delete file</span>' : ''}${decision
       ? `<strong>${escapeHtml(decision.title)}</strong><p>${escapeHtml(decision.description)}</p>` : ''}</li>`;
   }).join('');
   panel.webview.html = `<!doctype html>

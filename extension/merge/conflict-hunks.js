@@ -86,4 +86,4 @@ function applyResolutionHunks(text, hunks) {
   return output;
 }
 
-module.exports = { validateResolutionHunks, describeConflictHunks, applyResolutionHunks };
+module.exports = { validateResolutionHunks, describeConflictHunks, applyResolutionHunks, UNRESOLVED };
