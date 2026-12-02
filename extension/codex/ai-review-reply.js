@@ -80,7 +80,7 @@ async function reviewThreads(token, repo, number) {
 
 function reviewSelection(threads) {
   return threads.filter(t => !t.isResolved && t.viewerCanReply &&
-    t.viewerCanResolve && t.comments?.nodes?.length && t.path);
+    t.comments?.nodes?.length && t.path);
 }
 
 // A fork's PR normally lives in its parent, while its head remains in the fork.
@@ -213,12 +213,12 @@ async function publishReply(token, job, sha, explanation) {
     });
   }
   // A failed resolution is retryable. The marker prevents duplicate replies.
-  if (!thread.isResolved) {
-    if (!thread.viewerCanResolve) throw new Error('Reply posted, but GitHub does not permit resolving this thread.');
-    await graphql(token, `mutation($id:ID!) {
-      resolveReviewThread(input:{threadId:$id}) { thread { id isResolved } }
-    }`, { id: job.threadId });
-  }
+  if (thread.isResolved) return true;
+  if (!thread.viewerCanResolve) return false;
+  await graphql(token, `mutation($id:ID!) {
+    resolveReviewThread(input:{threadId:$id}) { thread { id isResolved } }
+  }`, { id: job.threadId });
+  return true;
 }
 
 function registerAiReviewReply(vscode, context) {
@@ -252,12 +252,14 @@ function registerAiReviewReply(vscode, context) {
         job.explanation = assessment.explanation;
         await persist();
       }
-      await publishReply(session.accessToken, job, commit.sha, job.explanation);
+      const resolved = await publishReply(session.accessToken, job, commit.sha, job.explanation);
       pending = pending.filter(item => item !== job);
       await persist();
       seenErrors.delete(job.threadId);
-      void vscode.window.showInformationMessage('AI review replied to and resolved: #' + job.number +
-        ' (' + commit.sha.slice(0, 12) + ').');
+      const confirmation = 'AI review reply posted on #' + job.number + ' (' + commit.sha.slice(0, 12) + ').';
+      void vscode.window.showInformationMessage(confirmation + (resolved
+        ? ' Thread resolved.'
+        : ' GitHub requires someone with resolution permission to close the thread.'));
     } catch (error) {
       notify(job, error);
     } finally { inFlight.delete(job.threadId); }
@@ -314,13 +316,14 @@ function registerAiReviewReply(vscode, context) {
         throw new Error('The selected PR no longer points to the checked-out branch.');
       }
       const available = reviewSelection(threads);
-      if (!available.length) throw new Error('No unresolved inline review threads can be replied to and resolved.');
+      if (!available.length) throw new Error('No unresolved inline review threads are available to reply to.');
       const selected = await vscode.window.showQuickPick(available.map(thread => {
         const first = thread.comments.nodes[0];
         return {
           label: (first.author?.login || 'Reviewer') + ': ' +
             first.body.replace(/\s+/g, ' ').slice(0, 95),
-          description: thread.path + (thread.line ? ':' + thread.line : ''),
+          description: thread.path + (thread.line ? ':' + thread.line : '') +
+            (thread.viewerCanResolve ? '' : ' · Reply only'),
           detail: first.url || '',
           thread
         };
@@ -343,5 +346,5 @@ function registerAiReviewReply(vscode, context) {
 
 module.exports = {
   parseRemote, reviewSelection, findReviewPullRequests, matchesReviewHead, checkPublished, parseAssessment,
-  replyBody, registerAiReviewReply
+  replyBody, publishReply, registerAiReviewReply
 };

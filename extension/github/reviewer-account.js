@@ -1,6 +1,7 @@
 'use strict';
 
 const { execFile } = require('node:child_process');
+const { delimiter } = require('node:path');
 const { promisify } = require('node:util');
 const runFile = promisify(execFile);
 const ACCOUNT_KEY = 'sweetiebot.ai-review-account';
@@ -10,6 +11,10 @@ function cleanGhEnvironment(source = process.env) {
   const env = { ...source };
   for (const key of ['GH_TOKEN', 'GITHUB_TOKEN', 'GH_ENTERPRISE_TOKEN',
     'GITHUB_ENTERPRISE_TOKEN', 'GH_HOST', 'GH_DEBUG', 'DEBUG']) delete env[key];
+  if (process.platform === 'darwin') {
+    const systemPath = env.PATH || '/usr/bin:/bin:/usr/sbin:/sbin';
+    env.PATH = [systemPath, '/opt/homebrew/bin', '/usr/local/bin'].join(delimiter);
+  }
   env.GH_PROMPT_DISABLED = '1';
   return env;
 }
@@ -21,7 +26,8 @@ async function githubCliIdentity(account, run = runFile, source = process.env) {
   let token;
   try {
     token = (await run('gh', ['auth', 'token', '--hostname', 'github.com', '--user', account], options)).stdout.trim();
-  } catch {
+  } catch (error) {
+    if (error?.code === 'ENOENT') throw new Error('GitHub CLI (gh) could not be found.');
     throw new Error(account + ' is not authenticated in GitHub CLI. Run gh auth login for that account.');
   }
   if (!token || /\s/.test(token)) throw new Error('GitHub CLI returned no usable credential for ' + account + '.');
