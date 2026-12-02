@@ -63,14 +63,13 @@ document.addEventListener('click', event => {
   return { panel, notes };
 }
 
-async function confirmSync(vscode, column, files, decisions, showDiff, receipt) {
+async function confirmSync(vscode, column, files, decisions, showDiff, closeBrowser) {
   const { panel, notes } = syncConfirmation(vscode, column, files, decisions);
   let messages, disposal, finish, saving = false, closed = false;
   try {
     const approval = new Promise(resolve => {
       finish = accepted => {
         closed = true;
-        receipt?.onApprove(undefined);
         resolve(accepted);
       };
       disposal = panel.onDidDispose(() => finish(false));
@@ -101,13 +100,15 @@ async function confirmSync(vscode, column, files, decisions, showDiff, receipt) 
       });
     });
     await showDiff(files[0]);
-    if (!closed) receipt?.onApprove(() => finish(true));
+    if (closeBrowser) {
+      // Keep the confirmation usable if VS Code has already closed the browser.
+      await closeBrowser().catch(() => {});
+    }
     return await approval;
   } finally {
     messages?.dispose();
     disposal?.dispose();
     closed = true;
-    receipt?.onApprove(undefined);
     panel.dispose();
   }
 }

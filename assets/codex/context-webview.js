@@ -1,4 +1,4 @@
-// Snapshots are read-only; explicit checkout handoffs can restore composer focus.
+// Snapshots are read-only. Explicit composer requests can restore focus or append a draft.
 function scmToolkitRegisterCodexSnapshot(api) {
     const uuid = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i;
     const composerFocus = typeof scmToolkitComposerFocus === 'function' ? scmToolkitComposerFocus() : null;
@@ -130,6 +130,30 @@ function scmToolkitRegisterCodexSnapshot(api) {
         }
         // Checkout requests cannot fall through into transcript export.
         if (typeof request?.id !== 'string') return;
+        if (request.type === 'scm-toolkit-composer-prompt-request') {
+            let inserted = false;
+            try {
+                const editors = [...document.querySelectorAll('[data-composer-body] .ProseMirror[contenteditable="true"], .ProseMirror[contenteditable="true"]')]
+                    .filter(editor => editor.getClientRects().length && !editor.closest('.scm-toolkit-queue-editor'));
+                const editor = editors.length === 1 ? editors[0] : undefined;
+                const view = editor?.__scmToolkitComposer?.view ?? editor?.pmViewDesc?.view;
+                const prompt = request.composerPrompt;
+                if (view?.editable && !view.isDestroyed && typeof prompt === 'string' && prompt.trim() && prompt.length <= 12000) {
+                    const { doc, schema, tr } = view.state;
+                    const paragraph = schema.nodes.paragraph;
+                    const lines = prompt.split(/\r\n|\r|\n/).map(line => paragraph.create(null, line ? schema.text(line) : null));
+                    const empty = doc.childCount === 1 && doc.firstChild.type === paragraph && !doc.firstChild.childCount;
+                    view.dispatch(empty ? tr.replaceWith(0, doc.content.size, lines) : tr.insert(doc.content.size, lines));
+                    inserted = view.state.doc.lastChild?.eq(lines.at(-1)) === true;
+                    if (inserted) editor.focus({ preventScroll: true });
+                }
+            } catch {
+                // A changed or unavailable composer must leave the review linked for a retry.
+            } finally {
+                api.postMessage({ type: 'scm-toolkit-context-response', id: request.id, inserted });
+            }
+            return;
+        }
         if (request.type === 'scm-toolkit-composer-focus-request' || request.type === 'scm-toolkit-context-request' && request.composerFocus) {
             const focused = await composerFocus?.restore(request.composerFocus?.state, conversationId, request.composerFocus?.threadId ?? undefined);
             api.postMessage({ type: 'scm-toolkit-context-response', id: request.id,

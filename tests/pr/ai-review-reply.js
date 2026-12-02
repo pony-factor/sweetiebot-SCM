@@ -2,7 +2,7 @@
 const assert = require('node:assert/strict');
 const {
   parseRemote, reviewSelection, findReviewPullRequests, matchesReviewHead,
-  checkPublished, parseAssessment, assessWithOllama, replyBody, publishReply
+  checkPublished, parseAssessment, assessWithOllama, replyBody, publishReply, reviewFixPrompt
 } = require('../../extension/codex/ai-review-reply');
 
 async function run() {
@@ -80,56 +80,105 @@ async function run() {
   assert.match(result.patch, /return/);
   assert.equal(calls.at(-1)[0], 'diff');
   assert.match(replyBody(job, sha, 'Null input now returns early.'), /sweetiebot-ai-review:THREAD42/);
+  const draft = reviewFixPrompt({ ...job, line: 12, url: 'https://github.com/example/project/pull/42#discussion',
+    comment: 'Handle null\nInspect this branch.' });
+  assert.match(draft, /src\/a\.js:12/);
+  assert.match(draft, /#discussion/);
+  assert.match(draft, /> Handle null\n> Inspect this branch\./);
   const originalFetch = globalThis.fetch;
-  const selectedModels = [];
-  globalThis.fetch = async (url, options) => {
-    assert.equal(String(url), "http://127.0.0.1:11434/api/generate");
-    selectedModels.push(JSON.parse(options.body).model);
-    return Response.json({ response: JSON.stringify({ resolved: true, explanation: "Handled null." }) });
-  };
-  try {
-    for (const model of ["custom:review", ""]) {
-      const vscode = { workspace: { getConfiguration(section) {
-        return { get(key, fallback) {
-          if (section === "sweetiebot.workspaceSearch" && key === "chatModel") return "custom:search";
-          if (section === "sweetiebot" && key === "aiReviewModel") return model;
-          return fallback;
-        } };
-      } } };
-      assert.equal((await assessWithOllama(vscode, job, result.patch)).resolved, true);
+  const attemptedModels = [];
+  const reviewConfig = model => ({ workspace: { getConfiguration: section => ({
+    get: (key, fallback) => {
+      if (section === 'sweetiebot' && key === 'aiReviewModel') return model;
+      if (section === 'sweetiebot.workspaceSearch' && key === 'chatModel') return 'custom:search';
+      return fallback;
     }
-    assert.deepEqual(selectedModels, ["custom:review", "qwen2.5-coder:7b"]);
+  }) } });
+  try {
+    globalThis.fetch = async (_url, options) => {
+      const { model } = JSON.parse(options.body);
+      attemptedModels.push(model);
+      if (model === 'slow-model') throw new DOMException('Simulated timeout', 'TimeoutError');
+      return Response.json({ response: '{"resolved":true,"explanation":"Handled null."}' });
+    };
+    assert.deepEqual(await assessWithOllama(reviewConfig('slow-model'), job, result.patch),
+      { resolved: true, explanation: 'Handled null.' });
+    assert.deepEqual(attemptedModels, ['slow-model', 'qwen2.5-coder:7b']);
+    attemptedModels.length = 0;
+    for (const model of ['custom:review', '']) {
+      assert.equal((await assessWithOllama(reviewConfig(model), job, result.patch)).resolved, true);
+    }
+    assert.deepEqual(attemptedModels, ['custom:review', 'qwen2.5-coder:7b']);
+    attemptedModels.length = 0;
+    globalThis.fetch = async (url, options) => {
+      assert.equal(String(url), 'http://127.0.0.1:11434/api/generate');
+      const { model } = JSON.parse(options.body);
+      attemptedModels.push(model);
+      if (model === 'missing-model') return new Response(null, { status: 404 });
+      return Response.json({ response: '{"resolved":true,"explanation":"Handled null."}' });
+    };
+    assert.equal((await assessWithOllama(reviewConfig('missing-model'), job, result.patch)).resolved, true);
+    assert.deepEqual(attemptedModels, ['missing-model', 'qwen2.5-coder:7b']);
+    globalThis.fetch = async () => { throw new DOMException('Simulated timeout', 'TimeoutError'); };
+    await assert.rejects(() => assessWithOllama(reviewConfig(''), job, result.patch),
+      /timed out after 90 seconds with qwen2\.5-coder:7b/);
   } finally {
     globalThis.fetch = originalFetch;
   }
   const mutations = [];
   const thread = { ...botThread, comments: { nodes: [...botThread.comments.nodes] } };
+  const reviewer = { login: 'reviewer', accessToken: 'reviewer-token' };
+  const human = { login: 'human', accessToken: 'human-token' };
+  let humanCanResolve = false;
+  let confirmReply = true;
+  let sawPersonalLookup = false;
   globalThis.fetch = async (_url, options) => {
     const { query, variables } = JSON.parse(options.body);
+    const authorization = options.headers.Authorization;
     if (query.includes('addPullRequestReviewThreadReply')) {
+      assert.equal(authorization, 'Bearer reviewer-token');
+      if (!confirmReply) return Response.json({ data: { addPullRequestReviewThreadReply: null } });
       mutations.push('reply');
-      thread.comments.nodes.push({ body: variables.body });
+      thread.comments.nodes.push({ body: variables.body, author: { login: reviewer.login } });
       return Response.json({ data: { addPullRequestReviewThreadReply: { comment: { id: 'reply' } } } });
     }
     if (query.includes('resolveReviewThread')) {
-      mutations.push('resolve');
+      assert.equal(variables.id, thread.id);
+      mutations.push('resolve:' + authorization);
       return Response.json({ data: { resolveReviewThread: { thread: { id: thread.id, isResolved: true } } } });
     }
     assert.match(query, /reviewThreads/);
     const pullRequest = {
       ...current, headRefOid: sha,
-      reviewThreads: { pageInfo: { hasNextPage: false }, nodes: [thread] }
+      reviewThreads: { pageInfo: { hasNextPage: false }, nodes: [{
+        ...thread, viewerCanResolve: authorization === 'Bearer human-token' ? humanCanResolve : thread.viewerCanResolve
+      }] }
     };
     return Response.json({ data: { repository: { pullRequest } } });
   };
   try {
     const reviewJob = { ...job, headRepository: 'contributor/project' };
-    assert.equal(await publishReply('test', reviewJob, sha, 'Handled null.'), false);
-    assert.equal(await publishReply('test', reviewJob, sha, 'Handled null.'), false);
+    const personal = async (root, repo) => {
+      sawPersonalLookup = true;
+      assert.equal(root, job.root);
+      assert.equal(repo, 'contributor/project');
+      assert.deepEqual(mutations, ['reply']);
+      return human;
+    };
+    confirmReply = false;
+    await assert.rejects(() => publishReply(reviewer, reviewJob, sha, 'Handled null.', personal), /did not confirm the inline reply/);
+    assert.equal(sawPersonalLookup, false);
+    confirmReply = true;
+    assert.deepEqual(await publishReply(reviewer, reviewJob, sha, 'Handled null.', personal), { resolved: false });
     assert.deepEqual(mutations, ['reply']);
+    humanCanResolve = true;
+    assert.deepEqual(await publishReply(reviewer, reviewJob, sha, 'Handled null.', personal), { resolved: true, resolvedBy: 'human' });
+    assert.deepEqual(mutations, ['reply', 'resolve:Bearer human-token']);
     thread.viewerCanResolve = true;
-    assert.equal(await publishReply('test', reviewJob, sha, 'Handled null.'), true);
-    assert.deepEqual(mutations, ['reply', 'resolve']);
+    sawPersonalLookup = false;
+    assert.deepEqual(await publishReply(reviewer, reviewJob, sha, 'Handled null.', personal), { resolved: true, resolvedBy: 'reviewer' });
+    assert.equal(sawPersonalLookup, false);
+    assert.deepEqual(mutations, ['reply', 'resolve:Bearer human-token', 'resolve:Bearer reviewer-token']);
   } finally {
     globalThis.fetch = originalFetch;
   }

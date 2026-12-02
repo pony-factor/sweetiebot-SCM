@@ -20,7 +20,6 @@ async function page({raw, compressedRaw, stagedId, state, result, syncPreview = 
     fetch:async (path,options)=> {
       if(options?.method==='POST') {
         posts.push(options.body);
-        if (path.endsWith('/approve-sync')) return {ok:true,status:202,json:async()=>({approved:true})};
         if (statusFailsDuringPost) {poll();await new Promise(resolve=>setImmediate(resolve));}
         return {ok:true,status:200,json:async()=>result};
       }
@@ -30,13 +29,6 @@ async function page({raw, compressedRaw, stagedId, state, result, syncPreview = 
     }
   };
   await vm.runInNewContext(syncPreview ? script.replace('__SYNC_PREVIEW__','true') : script,sandbox);
-  if (syncPreview) {
-    assert.equal(posts.length,0,'Opening a sync receipt does not approve the review');
-    const apply = results.children[0];
-    assert.equal(apply.textContent,'Apply sync');
-    await apply.onclick();
-    await apply.onclick();
-  }
   return {status:status.textContent,summary:summary.textContent,cards:results.children,navigations,posts};
 }
 (async()=>{
@@ -47,8 +39,10 @@ async function page({raw, compressedRaw, stagedId, state, result, syncPreview = 
   assert.equal(fresh.cards[0].children[0].children[0].textContent,'#1');
   assert.equal(fresh.cards[0].children[0].children[1].className,'flag merged');
   const pendingSync = await page({syncPreview:true,state:{phase:'finished',result:{syncPreview:true}}});
-  assert.equal(pendingSync.summary,'Sync approved');
-  assert.deepEqual(pendingSync.posts,['{}'],'An explicit click approves exactly once');
+  assert.equal(pendingSync.summary,'Proposal received');
+  assert.match(pendingSync.status,/Confirm branch sync in VS Code/);
+  assert.deepEqual(pendingSync.cards,[],'The browser receipt exposes no second approval button');
+  assert.deepEqual(pendingSync.posts,[]);
   const blocked = await page({state:{phase:'finished',result:{results:[{number:544,status:'blocked',
     reason:'Selected PR changed',url:'javascript:alert(1)'}],batch:{merged:[],deferred:[544]}}}});
   assert.equal(blocked.summary,'0 merged · 1 need attention');
