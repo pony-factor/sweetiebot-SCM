@@ -157,7 +157,7 @@ async function assessWithOllama(vscode, job, patch) {
       endpoint.protocol !== 'http:' || endpoint.username || endpoint.password) {
     throw new Error('Review assessment requires a loopback-only Ollama server.');
   }
-  const model = config.get('chatModel', '').trim() || 'qwen2.5-coder:7b';
+  const model = vscode.workspace.getConfiguration('sweetiebot').get('aiReviewModel', '').trim() || 'qwen2.5-coder:7b';
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), 90000);
   try {
@@ -345,6 +345,6 @@ function registerAiReviewReply(vscode, context) {
 }
 
 module.exports = {
-  parseRemote, reviewSelection, findReviewPullRequests, matchesReviewHead, checkPublished, parseAssessment,
+  parseRemote, reviewSelection, findReviewPullRequests, matchesReviewHead, checkPublished, parseAssessment, assessWithOllama,
   replyBody, publishReply, registerAiReviewReply
 };

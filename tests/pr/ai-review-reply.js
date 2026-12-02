@@ -2,7 +2,7 @@
 const assert = require('node:assert/strict');
 const {
   parseRemote, reviewSelection, findReviewPullRequests, matchesReviewHead,
-  checkPublished, parseAssessment, replyBody, publishReply
+  checkPublished, parseAssessment, assessWithOllama, replyBody, publishReply
 } = require('../../extension/codex/ai-review-reply');
 
 async function run() {
@@ -81,6 +81,27 @@ async function run() {
   assert.equal(calls.at(-1)[0], 'diff');
   assert.match(replyBody(job, sha, 'Null input now returns early.'), /sweetiebot-ai-review:THREAD42/);
   const originalFetch = globalThis.fetch;
+  const selectedModels = [];
+  globalThis.fetch = async (url, options) => {
+    assert.equal(String(url), "http://127.0.0.1:11434/api/generate");
+    selectedModels.push(JSON.parse(options.body).model);
+    return Response.json({ response: JSON.stringify({ resolved: true, explanation: "Handled null." }) });
+  };
+  try {
+    for (const model of ["custom:review", ""]) {
+      const vscode = { workspace: { getConfiguration(section) {
+        return { get(key, fallback) {
+          if (section === "sweetiebot.workspaceSearch" && key === "chatModel") return "custom:search";
+          if (section === "sweetiebot" && key === "aiReviewModel") return model;
+          return fallback;
+        } };
+      } } };
+      assert.equal((await assessWithOllama(vscode, job, result.patch)).resolved, true);
+    }
+    assert.deepEqual(selectedModels, ["custom:review", "qwen2.5-coder:7b"]);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
   const mutations = [];
   const thread = { ...botThread, comments: { nodes: [...botThread.comments.nodes] } };
   globalThis.fetch = async (_url, options) => {
