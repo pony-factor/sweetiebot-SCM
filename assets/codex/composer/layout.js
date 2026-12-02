@@ -21,6 +21,8 @@
     ".scm-toolkit-custom-layout-controlled .scm-toolkit-layout-aligned{margin-inline-start:0!important;}",
     // Let native measured labels use the remaining space after the fixed-width buttons.
     '.scm-toolkit-custom-layout-controlled .scm-toolkit-layout-aligned:has(> [class~="@container/composer-control"]){flex:1 1 0px!important;max-inline-size:max-content;}',
+    // The model trigger is positioned inside a wider box that measures its full label.
+    '.scm-toolkit-custom-layout-controlled .scm-toolkit-model-left > [class~="@container/composer-control"] > :has(> button:is([data-composer-navigation-target="model"], [data-composer-navigation-target="reasoning"])){justify-content:flex-start;}',
     ".scm-toolkit-custom-layout-controlled .scm-toolkit-layout-right-start{margin-inline-start:auto!important;}"
   ].join("\n");
   document.head.append(style);
@@ -114,6 +116,7 @@
       if (target.style.order !== order) target.style.order = order;
       if (footer.contains(target)) {
         target.classList.toggle("scm-toolkit-layout-aligned", true);
+        if (id === "model") target.classList.toggle("scm-toolkit-model-left", index < left.length);
         target.classList.toggle("scm-toolkit-layout-right-start", id === firstRight);
       }
     });

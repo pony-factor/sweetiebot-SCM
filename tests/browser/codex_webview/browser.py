@@ -708,7 +708,7 @@ def run():
             ._StackedFooterInput_fixture {padding:0 12px;margin-inline:-8px}
             .native-contents {display:contents}
             .fit-control {display:flex;align-items:center;min-width:28px;position:relative}
-            .fit-control button {position:absolute;inset-block-start:0;inset-inline-end:0}
+            .native-model-trigger {position:absolute;inset:0;display:flex;justify-content:flex-end}
             .fit-control [aria-hidden] {width:137px;max-width:100%;height:28px;visibility:hidden}
             textarea {box-sizing:border-box;width:100%;height:40px}
             button {width:28px;height:28px}
@@ -727,7 +727,9 @@ def run():
               <div class="native-contents">
                 <div class="fit-control">
                   <span class="@container/composer-control">
-                    <button data-composer-navigation-target="reasoning">M</button>
+                    <span class="native-model-trigger">
+                      <button data-composer-navigation-target="reasoning">M</button>
+                    </span>
                   </span>
                   <span aria-hidden="true">Full model label</span>
                 </div>
@@ -752,6 +754,7 @@ def run():
                 return Math.abs(input.left-footer.left-12)<1 && Math.abs(footer.right-input.right-12)<1
                     && buttons.every(button=>button.top>=input.bottom && button.top===buttons[0].top)
                     && buttons.every((button,i)=>i===0 || button.left>=buttons[i-1].right)
+                    && Math.abs(buttons[3].left-buttons[2].right-4)<1
                     && Math.abs(footer.right-buttons.at(-1).right)<1;
             }'''), width
             assert layout_page.eval_on_selector('.ComposerLayoutFooter_fixture', 'el=>el.scrollWidth<=el.clientWidth'), width
