@@ -227,6 +227,20 @@ async function run() {
     }
     const reviewed = [];
     let approvalUrl;
+    const existingTab = {};
+    const workflowTab = {};
+    const group = { tabs: [existingTab] };
+    let closeCalls = 0;
+    webUI.window.tabGroups = {
+      all: [group],
+      async close(tab, preserveFocus) {
+        assert.equal(tab, workflowTab);
+        assert.equal(preserveFocus, true);
+        assert.equal(reviewed.length, 1, 'The first diff opens before the browser tab closes');
+        closeCalls++;
+        group.tabs = [existingTab];
+      }
+    };
     webUI.commands.executeCommand = async (command, value, candidatePath) => {
       if (command === 'vscode.setEditorLayout') return assert.deepEqual(value, layout);
       if (command === 'workbench.action.focusLastEditorGroup') return;
@@ -236,6 +250,7 @@ async function run() {
         return;
       }
       assert.equal(command, 'workbench.action.browser.open');
+      group.tabs.push(workflowTab);
       const callback = new URLSearchParams(new URL(value.url).hash.slice(1)).get('return_to');
       approvalUrl = callback + '/approve-sync';
       const { prompt } = await (await fetch(callback + '/prompt')).json();
@@ -264,13 +279,15 @@ async function run() {
       const approveReceipt = origin => fetch(approvalUrl, {
         method: 'POST', headers: { Origin: origin, 'Content-Type': 'application/json' }, body: '{}'
       });
-      assert.equal((await approveReceipt('https://chatgpt.com')).status, 403);
+      assert.equal((await approveReceipt('https://chatgpt.com')).status, 404);
       const response = await approveReceipt(new URL(approvalUrl).origin);
-      assert.equal(response.status, 202);
-      assert.deepEqual(await response.json(), { approved: true });
-      return true; // The receipt approved the review without a second click in VS Code.
+      assert.equal(response.status, 404, 'The browser cannot approve a sync');
+      await receive({ action: 'apply' });
+      return true;
     };
     const multiple = await webPreview();
+    assert.equal(closeCalls, 1);
+    assert.deepEqual(group.tabs, [existingTab]);
     assert.deepEqual(reviewed.sort(), [...names].sort());
     assert.deepEqual(multiple.files.map(file => file.path).sort(), [...names].sort());
     assert.equal(multiple.decisions.length, names.length);
@@ -278,6 +295,7 @@ async function run() {
       assert.equal(fs.readFileSync(path.join(root, name), 'utf8'), untouched + 'combined implementation\n');
       assert(git('ls-files', '-u', '--', name), 'Review must not stage ' + name);
     }
+    webUI.window.tabGroups = syncUI.window.tabGroups;
     const survivor = 'edited without a final newline';
     const modified = execFileSync('git', ['hash-object', '-w', '--stdin'], {
       cwd: root, input: survivor, encoding: 'utf8'

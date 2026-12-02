@@ -13,8 +13,7 @@ async function createMergeHandoff(rawSelection, options) {
 }
 
 async function createHandoff(selection, { execute = executeResolution, validate = validateResolution,
-  onResult = () => {}, ttlMs = 6 * 3600000, persistent = false, syncPreview = false, confirmPrompt = false,
-  approveSyncPreview } = {}) {
+  onResult = () => {}, ttlMs = 6 * 3600000, persistent = false, syncPreview = false, confirmPrompt = false } = {}) {
   const route = '/lindsey-merge/' + randomUUID();
   const page = readFileSync(path.join(__dirname, 'handoff.html'), 'utf8')
     .replace('__MERGE_HEADER_CSS__', readFileSync(path.join(__dirname, 'header.css'), 'utf8'))
@@ -41,7 +40,7 @@ async function createHandoff(selection, { execute = executeResolution, validate 
     response.setHeader('Referrer-Policy', 'no-referrer');
     response.setHeader('Content-Security-Policy', "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'");
     const json = (code, value) => { response.writeHead(code, { 'Content-Type': 'application/json' }); response.end(JSON.stringify(value)); };
-    if (request.headers.host !== new URL(origin).host || ![route, route + '/status', route + '/prompt', route + '/prompt-result', route + '/stage', route + '/approve-sync'].includes(request.url)) return json(404, { error: 'Unknown merge handoff.' });
+    if (request.headers.host !== new URL(origin).host || ![route, route + '/status', route + '/prompt', route + '/prompt-result', route + '/stage'].includes(request.url)) return json(404, { error: 'Unknown merge handoff.' });
     if (request.url === route + '/prompt') {
       if (request.method !== 'GET') return json(405, { error: 'Read-only merge prompt.' });
       if (request.headers.origin && request.headers.origin !== origin) return json(403, { error: 'Use the workflow transport.' });
@@ -58,12 +57,6 @@ async function createHandoff(selection, { execute = executeResolution, validate 
     }
     if (request.method !== 'POST' || request.headers.origin !== origin ||
         request.headers['content-type'] !== 'application/json') return json(403, { error: 'Use the authorized local Lindsey handoff.' });
-    if (request.url === route + '/approve-sync') {
-      if (!outcome?.syncPreview || !approveSyncPreview?.()) {
-        return json(409, { error: 'There is no active sync review ready to apply.' });
-      }
-      return json(202, { approved: true });
-    }
     if (request.url === route + '/prompt-result') {
       if (!promptResult) return json(404, { error: 'This workflow does not request a prompt confirmation.' });
       try {

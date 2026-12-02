@@ -144,28 +144,7 @@ h2{margin:5px 0 8px;font-size:21px;line-height:1.35;letter-spacing:-.02em}
     if (result.syncPreview === true) {
       stop();
       summary.textContent = 'Proposal received';
-      status.textContent = 'Review the proposed changes in the diff editor. Apply sync commits the resolution and pushes the branch.';
-      const apply = document.createElement('button');
-      apply.type = 'button';
-      apply.className = 'merge-button';
-      apply.textContent = 'Apply sync';
-      apply.onclick = async () => {
-        if (apply.disabled) return;
-        apply.disabled = true;
-        try {
-          const response = await fetch(location.pathname + '/approve-sync', {
-            method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}'
-          });
-          const approval = await response.json();
-          if (!response.ok || approval.approved !== true) throw Error(approval.error || 'Sync approval was unavailable.');
-          summary.textContent = 'Sync approved';
-          status.textContent = 'Sweetiebot is applying the reviewed resolution in VS Code.';
-        } catch (error) {
-          status.textContent = 'Could not apply the sync: ' + error.message;
-          apply.disabled = false;
-        }
-      };
-      results.replaceChildren(apply);
+      status.textContent = 'Review and apply the proposed changes in Confirm branch sync in VS Code.';
       return;
     }
     if (!Array.isArray(result.results)) throw Error('Invalid local execution response.');
