@@ -4,7 +4,7 @@ const fs = require('node:fs');
 const vm = require('node:vm');
 const {gzipSync} = require('node:zlib');
 const script = fs.readFileSync(require.resolve('../../extension/merge/handoff.html'),'utf8').match(/<script>([\s\S]*?)<\/script>/)[1];
-async function page({raw, compressedRaw, stagedId, state, result, statusFailsDuringPost = false}) {
+async function page({raw, compressedRaw, stagedId, state, result, syncPreview = false, statusFailsDuringPost = false}) {
   const element = tag => ({ tag, children: [], textContent: '', className: '',
     append(...nodes) { this.children.push(...nodes); },
     replaceChildren(...nodes) { this.children = nodes; },
@@ -13,12 +13,14 @@ async function page({raw, compressedRaw, stagedId, state, result, statusFailsDur
   const navigations = [], posts = [];
   let poll;
   const sandbox = {URL,URLSearchParams,JSON,Error,Blob,DecompressionStream,TextDecoder,Uint8Array,atob,
-    document:{getElementById:id=>({status,results,summary})[id],createElement:element},
+    document:{title:'',getElementById:id=>({status,results,summary,'report-title':element('h2')})[id],
+      querySelector:()=>element('span'),createElement:element},
     location:{hash:stagedId!==undefined?'#result_id='+stagedId:compressedRaw!==undefined?'#result_gz='+compressedRaw:raw===undefined?'':'#result='+encodeURIComponent(raw),pathname:'/lindsey-merge/nonce',assign:url=>navigations.push(url)},
     history:{replaceState(){}},setInterval:callback=>{poll=callback;return 1;},clearInterval(){},
     fetch:async (path,options)=> {
       if(options?.method==='POST') {
         posts.push(options.body);
+        if (path.endsWith('/approve-sync')) return {ok:true,status:202,json:async()=>({approved:true})};
         if (statusFailsDuringPost) {poll();await new Promise(resolve=>setImmediate(resolve));}
         return {ok:true,status:200,json:async()=>result};
       }
@@ -27,7 +29,14 @@ async function page({raw, compressedRaw, stagedId, state, result, statusFailsDur
       return {ok:true,json:async()=>state};
     }
   };
-  await vm.runInNewContext(script,sandbox);
+  await vm.runInNewContext(syncPreview ? script.replace('__SYNC_PREVIEW__','true') : script,sandbox);
+  if (syncPreview) {
+    assert.equal(posts.length,0,'Opening a sync receipt does not approve the review');
+    const apply = results.children[0];
+    assert.equal(apply.textContent,'Apply sync');
+    await apply.onclick();
+    await apply.onclick();
+  }
   return {status:status.textContent,summary:summary.textContent,cards:results.children,navigations,posts};
 }
 (async()=>{
@@ -37,6 +46,9 @@ async function page({raw, compressedRaw, stagedId, state, result, statusFailsDur
   assert.equal(fresh.summary,'1 PR processed');
   assert.equal(fresh.cards[0].children[0].children[0].textContent,'#1');
   assert.equal(fresh.cards[0].children[0].children[1].className,'flag merged');
+  const pendingSync = await page({syncPreview:true,state:{phase:'finished',result:{syncPreview:true}}});
+  assert.equal(pendingSync.summary,'Sync approved');
+  assert.deepEqual(pendingSync.posts,['{}'],'An explicit click approves exactly once');
   const blocked = await page({state:{phase:'finished',result:{results:[{number:544,status:'blocked',
     reason:'Selected PR changed',url:'javascript:alert(1)'}],batch:{merged:[],deferred:[544]}}}});
   assert.equal(blocked.summary,'0 merged · 1 need attention');

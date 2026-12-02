@@ -10,6 +10,8 @@ const { promisify } = require('node:util');
 const { pathToFileURL } = require('node:url');
 const { connectLindseyResolver } = require('./lindsey-resolver-auth');
 const { validateDecisions } = require('./resolution-commits');
+const { confirmSync } = require('./sync-confirmation');
+const { prepareSyncLayout } = require('./sync-layout');
 
 const exec = promisify(execFile);
 const sha256 = data => createHash('sha256').update(data).digest('hex');
@@ -124,10 +126,11 @@ async function generatePreview(vscode, repository, { sync = false, lindsey, run 
   const root = repository.rootUri?.fsPath;
   if (!root) throw new Error('No local Git repository selected.');
   const temporary = await fs.mkdtemp(path.join(os.tmpdir(), 'sweetiebot-lindsey-'));
+  let receipt;
   try {
     let manifest;
     if (lindsey) {
-      manifest = await lindsey(root, temporary);
+      manifest = await lindsey(root, temporary, value => { receipt = value; });
     } else try {
       const script = findScript(root, vscode.workspace?.workspaceFolders || []);
       const { stdout } = await run(process.execPath,
@@ -148,25 +151,22 @@ async function generatePreview(vscode, repository, { sync = false, lindsey, run 
     if (manifest === undefined) return undefined;
     const files = await inspectPreview(repository, temporary, manifest);
     const decisions = sync && manifest.decisions !== undefined ? validateDecisions(manifest.decisions) : undefined;
-    if (decisions) {
-      if (decisions.length !== files.length || decisions.some(decision => !files.some(file => file.path === decision.path))) {
-        throw Error('Each proposed conflict resolution needs its own decision.');
-      }
-      const document = await vscode.workspace.openTextDocument({ language: 'plaintext',
-        content: decisions.map(({ path, title, description }) => [path, title, description].join('\n\n')).join('\n\n---\n\n') });
-      await vscode.window.showTextDocument(document, { preview: false });
+    if (decisions && (decisions.length !== files.length || decisions.some(decision => !files.some(file => file.path === decision.path)))) {
+      throw Error('Each proposed conflict resolution needs its own decision.');
     }
-    for (const file of files) {
-      await vscode.commands.executeCommand('vscode.diff',
-        vscode.Uri.file(file.target), vscode.Uri.file(file.candidate),
-        'Lindsey proposal: ' + file.path);
+    const showDiff = (file, options) => vscode.commands.executeCommand('vscode.diff',
+      vscode.Uri.file(file.target), vscode.Uri.file(file.candidate), 'Lindsey proposal: ' + file.path, options);
+    if (sync) {
+      const { left, right } = await prepareSyncLayout(vscode);
+      if (!await confirmSync(vscode, right, files, decisions,
+        file => showDiff(file, { viewColumn: left, preserveFocus: true, preview: true }), receipt)) return undefined;
+    } else {
+      for (const file of files) await showDiff(file);
+      const action = 'Apply proposed resolutions';
+      const approval = await vscode.window.showInformationMessage(
+        'Review the Lindsey diff editors, then choose Apply proposed resolutions to write ' + files.length + ' working-tree file(s). Nothing will be staged, committed or pushed.', action);
+      if (approval !== action) return undefined;
     }
-    const action = sync ? 'Apply and sync with Lindsey' : 'Apply proposed resolutions';
-    const approval = await vscode.window.showInformationMessage(sync
-      ? decisions ? 'Review the Lindsey diffs and decision explanations. Apply and sync with Lindsey will create the file-level decision commits, commit the remaining sync, and push the branch to its publishing remote.'
-        : 'Review the Lindsey diff editors. Apply and sync with Lindsey will stage these ' + files.length + ' resolved file(s), commit the synchronization, and push the branch to its publishing remote.'
-      : 'Review the Lindsey diff editors, then choose Apply proposed resolutions to write ' + files.length + ' working-tree file(s). Nothing will be staged, committed or pushed.', action);
-    if (approval !== action) return undefined;
     const applied = await applyPreview(repository, temporary, manifest);
     if (sync) return { files: files.map(file => ({ path: file.path, sha256: sha256(file.proposed) })),
       ...(decisions ? { decisions } : {}) };
@@ -174,6 +174,7 @@ async function generatePreview(vscode, repository, { sync = false, lindsey, run 
       'Applied Lindsey proposals to ' + applied + ' file(s). Review, stage and commit the results yourself.');
     return undefined;
   } finally {
+    receipt?.dispose();
     await fs.rm(temporary, { recursive: true, force: true });
   }
 }

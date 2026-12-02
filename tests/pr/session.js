@@ -158,8 +158,9 @@ const { openCodexBranch, launchBlockerAction, blockerOptions, manualBlockerActio
     const syncCalls = [];
     const syncContext = { ...context, subscriptions: [] };
     const project = 'https://chatgpt.com/g/g-p-fixture/project';
-    const syncHost = { ...source, ProgressLocation: { Notification: 15 },
+    const syncHost = { ...source, ViewColumn: { One: 1, Two: 2 }, ProgressLocation: { Notification: 15 },
       window: {
+        tabGroups: { all: [] },
         withProgress: (_options, task) => task({ report() {} }),
         async showTextDocument() { assert.fail('Sync must not open a second review'); },
         async showInformationMessage() { assert.fail('Sync must not ask for another approval'); }
@@ -193,8 +194,12 @@ const { openCodexBranch, launchBlockerAction, blockerOptions, manualBlockerActio
       assert.equal(await launchSyncPullRequestRepair(syncHost, syncContext, root,
         { repository: syncRepository, pullRequests: [syncPR] }, { publishingRemote: 'origin' }), true);
       assert.deepEqual(await fs.readdir(sessions), beforeSync, 'Sync repair creates no workspace');
-      assert.deepEqual(syncCalls.map(([command]) => command), ['workbench.action.browser.open']);
-      const [, { url: syncUrl, openToSide }] = syncCalls[0];
+      assert.deepEqual(syncCalls.slice(0, 2), [
+        ['vscode.setEditorLayout', { orientation: 0, groups: [{ size: 800 }, { size: 200 }] }],
+        ['workbench.action.focusLastEditorGroup']
+      ]);
+      const [open, { url: syncUrl, openToSide }] = syncCalls[2];
+      assert.equal(open, 'workbench.action.browser.open');
       assert.equal(openToSide, false);
       const destination = new URL(syncUrl);
       assert.equal(destination.origin + destination.pathname, project);

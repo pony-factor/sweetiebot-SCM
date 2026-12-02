@@ -69,16 +69,53 @@ async function run() {
     await assert.rejects(inspectPreview(mockRepo, tmp,
       { ...manifest, files: [{ ...manifest.files[0], path: '../../bad' }] }), /invalid/);
     fs.writeFileSync(path.join(root, 'file.txt'), original);
-    let approve = false;
+    let approve = false, onReview, savedNotes, openedNotes;
+    const layout = { orientation: 0, groups: [{ size: 800 }, { size: 200 }] };
     const syncUI = {
-      Uri: { file: value => value },
-      commands: { executeCommand: async command => assert.equal(command, 'vscode.diff') },
-      window: { showInformationMessage: async (message, action) => {
-        assert.match(message, /push the branch to its publishing remote\./);
-        assert.doesNotMatch(message, /configured Lindsey App identity/, 'Approval must not promise App authentication');
-        assert.equal(action, 'Apply and sync with Lindsey');
-        return approve ? action : undefined;
-      } }
+      ViewColumn: { One: 1, Two: 2 },
+      Uri: { file: value => value, joinPath: path.join },
+      workspace: {
+        getConfiguration: () => ({ get: key => {
+          assert.equal(key, 'chatgptProjectUrl');
+          return 'https://chatgpt.com/g/g-p-fixture/project';
+        } }),
+        async openTextDocument() { assert.fail('Opening an untitled editor'); },
+        fs: { async writeFile(uri, bytes) {
+          assert.equal(uri, '/tmp/lindsey-notes.txt');
+          savedNotes = bytes.toString();
+        } }
+      },
+      commands: { executeCommand: async (command, ...args) => {
+        if (command === 'vscode.setEditorLayout') assert.deepEqual(args[0], layout);
+        else {
+          assert.equal(command, 'vscode.diff');
+          assert.equal(args[3].viewColumn, 1);
+        }
+      } },
+      window: {
+        tabGroups: { all: [] },
+        async showSaveDialog() { return '/tmp/lindsey-notes.txt'; },
+        async showTextDocument(uri, options) { openedNotes = [uri, options.viewColumn]; },
+        createWebviewPanel(_type, title, column) {
+          assert.equal(title, 'Confirm branch sync');
+          assert.equal(column, 2);
+          const subscription = { dispose() {} };
+          return {
+            dispose() {},
+            onDidDispose() { return subscription; },
+            webview: {
+              onDidReceiveMessage(receive) {
+                setImmediate(async () => {
+                  if (!await onReview?.(this.html, receive)) {
+                    await receive({ action: approve ? 'apply' : 'cancel' });
+                  }
+                });
+                return subscription;
+              }
+            }
+          };
+        }
+      }
     };
     const previewOptions = { sync: true, findScript: () => '/fixture/resolve-conflicts.js',
       run: async (_, args, options) => {
@@ -114,11 +151,7 @@ async function run() {
     let cancel;
     const webUI = {
       ...syncUI, ProgressLocation: { Notification: 15 },
-      workspace: { async openTextDocument(document) {
-        assert.match(document.content, /Keep both changes/);
-        return document;
-      } },
-      window: { ...syncUI.window, async showTextDocument() {}, withProgress: async (options, task) => {
+      window: { ...syncUI.window, withProgress: async (options, task) => {
         assert.equal(options.cancellable, true);
         return task({}, { onCancellationRequested(callback) {
           cancel = callback;
@@ -126,13 +159,16 @@ async function run() {
         } });
       } },
       commands: { async executeCommand(command, value, candidatePath) {
+      if (command === 'vscode.setEditorLayout') return assert.deepEqual(value, layout);
+      if (command === 'workbench.action.focusLastEditorGroup') return;
         if (command === 'vscode.diff') {
           assert.equal(fs.readFileSync(candidatePath, 'utf8'), untouched + 'combined implementation\n');
           return;
         }
         assert.equal(command, 'workbench.action.browser.open');
         const launch = new URL(value.url);
-        assert.equal(launch.origin, 'https://chatgpt.com');
+        assert.equal(launch.origin + launch.pathname, 'https://chatgpt.com/g/g-p-fixture/project');
+        assert.equal(value.openToSide, false);
         assert(!value.url.includes('file.txt'), 'Conflict text stays out of the navigation URL');
         const callback = new URLSearchParams(launch.hash.slice(1)).get('return_to');
         const { prompt } = await (await fetch(callback + '/prompt')).json();
@@ -159,11 +195,22 @@ async function run() {
       } }
     };
     approve = false;
-    const webPreview = () => generatePreview(webUI, mockRepo, { sync: true, lindsey: (checkout, output) =>
-      prepareChatGPTSyncPreview(webUI, repository, details, checkout, output) });
+    const webPreview = () => generatePreview(webUI, mockRepo, { sync: true, lindsey: (checkout, output, setReceipt) =>
+      prepareChatGPTSyncPreview(webUI, repository, details, checkout, output, setReceipt) });
+    onReview = async (html, receive) => {
+      assert.match(html, /Keep both changes/);
+      assert.match(html, /Download patch notes/);
+      assert.equal(savedNotes, undefined);
+      assert.equal(openedNotes, undefined);
+      await receive({ action: 'download' });
+      assert.match(savedNotes, /Keep both changes/);
+      assert.deepEqual(openedNotes, ['/tmp/lindsey-notes.txt', 2]);
+    };
     assert.equal(await webPreview(), undefined);
+    onReview = undefined;
     assert.deepEqual(fs.readFileSync(path.join(root, 'file.txt')), Buffer.concat([Buffer.from(untouched), diff3]));
     webUI.commands.executeCommand = async command => {
+      if (['vscode.setEditorLayout', 'workbench.action.focusLastEditorGroup'].includes(command)) return;
       assert.equal(command, 'workbench.action.browser.open');
       cancel();
     };
@@ -179,7 +226,10 @@ async function run() {
       });
     }
     const reviewed = [];
+    let approvalUrl;
     webUI.commands.executeCommand = async (command, value, candidatePath) => {
+      if (command === 'vscode.setEditorLayout') return assert.deepEqual(value, layout);
+      if (command === 'workbench.action.focusLastEditorGroup') return;
       if (command === 'vscode.diff') {
         reviewed.push(path.basename(value));
         assert.equal(fs.readFileSync(candidatePath, 'utf8'), untouched + 'combined implementation\n');
@@ -187,6 +237,7 @@ async function run() {
       }
       assert.equal(command, 'workbench.action.browser.open');
       const callback = new URLSearchParams(new URL(value.url).hash.slice(1)).get('return_to');
+      approvalUrl = callback + '/approve-sync';
       const { prompt } = await (await fetch(callback + '/prompt')).json();
       const evidence = JSON.parse(prompt.slice(prompt.lastIndexOf('\n\n') + 2));
       assert.deepEqual(evidence.files.map(file => file.path).sort(), [...names].sort());
@@ -208,6 +259,17 @@ async function run() {
       assert.deepEqual(await (await post(proposal)).json(), { syncPreview: true });
     };
     approve = true;
+    onReview = async (_html, receive) => {
+      for (let index = 1; index < names.length; index++) await receive({ action: 'diff', index });
+      const approveReceipt = origin => fetch(approvalUrl, {
+        method: 'POST', headers: { Origin: origin, 'Content-Type': 'application/json' }, body: '{}'
+      });
+      assert.equal((await approveReceipt('https://chatgpt.com')).status, 403);
+      const response = await approveReceipt(new URL(approvalUrl).origin);
+      assert.equal(response.status, 202);
+      assert.deepEqual(await response.json(), { approved: true });
+      return true; // The receipt approved the review without a second click in VS Code.
+    };
     const multiple = await webPreview();
     assert.deepEqual(reviewed.sort(), [...names].sort());
     assert.deepEqual(multiple.files.map(file => file.path).sort(), [...names].sort());
