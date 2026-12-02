@@ -10,6 +10,8 @@ Once the final one-commit change is visible on the remote branch, Sweetiebot ver
 
 **Safeguards:** It does not post while a commit title is pending finalization, before the push lands, if the PR/branch changes, if multiple commits intervened, if the reviewed file was untouched, if the diff is too large, or when Ollama cannot substantiate the resolution. It does not rewrite existing GitHub comments. Failed reply/resolution operations can be retried through the same button, without intentionally duplicating the inline reply. One selection may be pending per checkout/branch. The configured dedicated AI reviewer always authors the inline reply.
 
+If the configured Ollama model times out or is unavailable on the local server, Sweetiebot tries `qwen2.5-coder:7b` on that server. If the assessment still fails, the linked review can be retried from **Respond to AI Review**.
+
 ## AI GitHub account
 
 In **Magic Settings → AI GitHub Account**, enter the machine user's GitHub username and click **Set up account**. Sweetiebot starts GitHub CLI sign-in, opens GitHub's device authorization page, and verifies the username after you approve access. Save the settings to use that account. **Test connection** verifies an existing login. With GitHub CLI already authenticated, you can also set the same preference in Git:

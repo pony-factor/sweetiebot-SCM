@@ -2,7 +2,7 @@
 const assert = require('node:assert/strict');
 const {
   parseRemote, reviewSelection, findReviewPullRequests, matchesReviewHead,
-  checkPublished, parseAssessment, replyBody, publishReply, reviewFixPrompt
+  checkPublished, parseAssessment, assessWithOllama, replyBody, publishReply, reviewFixPrompt
 } = require('../../extension/codex/ai-review-reply');
 
 async function run() {
@@ -86,6 +86,26 @@ async function run() {
   assert.match(draft, /#discussion/);
   assert.match(draft, /> Handle null\n> Inspect this branch\./);
   const originalFetch = globalThis.fetch;
+  const attemptedModels = [];
+  const reviewConfig = model => ({ workspace: { getConfiguration: () => ({
+    get: (key, fallback) => key === 'chatModel' ? model : fallback
+  }) } });
+  try {
+    globalThis.fetch = async (_url, options) => {
+      const { model } = JSON.parse(options.body);
+      attemptedModels.push(model);
+      if (model === 'slow-model') throw new DOMException('Simulated timeout', 'TimeoutError');
+      return Response.json({ response: '{"resolved":true,"explanation":"Handled null."}' });
+    };
+    assert.deepEqual(await assessWithOllama(reviewConfig('slow-model'), job, result.patch),
+      { resolved: true, explanation: 'Handled null.' });
+    assert.deepEqual(attemptedModels, ['slow-model', 'qwen2.5-coder:7b']);
+    globalThis.fetch = async () => { throw new DOMException('Simulated timeout', 'TimeoutError'); };
+    await assert.rejects(() => assessWithOllama(reviewConfig(''), job, result.patch),
+      /timed out after 90 seconds with qwen2\.5-coder:7b/);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
   const mutations = [];
   const thread = { ...botThread, comments: { nodes: [...botThread.comments.nodes] } };
   const reviewer = { login: 'reviewer', accessToken: 'reviewer-token' };
