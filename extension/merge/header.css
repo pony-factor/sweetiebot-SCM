@@ -1,4 +1,4 @@
-/* Shared by the bulk dashboard and nonce-scoped local merge handoff. */
+/* Shared by the Lindsey dashboard, handoff, and sync confirmation. */
 :root {
   --merge-surface:var(--vscode-editorWidget-background,var(--vscode-sideBar-background,#171a22));
   --merge-border:var(--vscode-panel-border,var(--vscode-widget-border,#444));
@@ -17,6 +17,10 @@
 .merge-header .owner-logo{
   display:block;flex:0 0 32px;width:32px;height:32px;object-fit:contain;
   margin:0;border-radius:9px;border:1px solid var(--merge-border);background:var(--merge-surface)
+}
+.merge-header .owner-logo.handoff-mark{
+  display:grid;place-items:center;box-sizing:border-box;
+  color:var(--merge-complete-color,#ac11ff);font-size:19px;font-weight:700
 }
 @media(max-width:900px){.merge-header{padding:12px 14px}}
 @media(max-width:650px){.merge-header .dashboard-brand h1{font-size:15px}}
