@@ -378,6 +378,31 @@ async function run() {
   assert(registered.has('sweetiebot.readCodexDeeplink'));
 
   provider.initializeWebview(webview, 'sidebar', () => {});
+  let receiveClipboardReply;
+  const clipboardView = vm.createContext({
+    window: { addEventListener(type, listener) { if (type === 'message') receiveClipboardReply = listener; } },
+    setTimeout, clearTimeout
+  });
+  load('context-webview.js', clipboardView);
+  const clipboardWebview = { postMessage: data => receiveClipboardReply({ data }) };
+  let clipboardRequest;
+  clipboardView.scmToolkitRegisterCodexSnapshot({
+    postMessage(message) {
+      clipboardRequest = message;
+      provider.handleMessage(clipboardWebview, message);
+    }
+  });
+  const firstRead = clipboardView.scmToolkitReadCodexClipboard();
+  await receiveClipboardReply({ data: {
+    type: 'scm-toolkit-clipboard-result', requestId: clipboardRequest.requestId - 1, text: 'stale reply'
+  } });
+  assert.equal(await firstRead, clipboard, 'Match the host reply without requiring webview focus');
+  const readClipboard = hostVscode.env.clipboard.readText;
+  hostVscode.env.clipboard.readText = async () => { throw new Error('clipboard unavailable'); };
+  await assert.rejects(clipboardView.scmToolkitReadCodexClipboard(), /Clipboard read failed/);
+  hostVscode.env.clipboard.readText = readClipboard;
+  assert.equal(await clipboardView.scmToolkitReadCodexClipboard(), clipboard, 'A failed read releases the request');
+
   provider.handleMessage(webview, {type: 'scm-toolkit-checkout-visibility-request',
     threadId: conversationId, requestId: 3});
   await new Promise(resolve => setImmediate(resolve));

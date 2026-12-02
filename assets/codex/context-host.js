@@ -175,6 +175,15 @@ function scmToolkitRegisterCodexSnapshotProvider(provider, vscode) {
         .trim();
 
     provider.handleMessage = function(webview, message) {
+        if (message?.type === 'scm-toolkit-read-clipboard') {
+            if (!Number.isSafeInteger(message.requestId)) return;
+            const reply = text => webview.postMessage({
+                type: 'scm-toolkit-clipboard-result', requestId: message.requestId, text
+            });
+            void Promise.resolve().then(() => vscode.env.clipboard.readText())
+                .then(text => reply(text), () => reply()).catch(() => {});
+            return;
+        }
         if (message?.type === 'scm-toolkit-read-resume-setting') {
             void sendResumeSetting(webview);
             return;
