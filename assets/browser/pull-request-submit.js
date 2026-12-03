@@ -507,7 +507,8 @@ function scmToolkitStartPullRequestWorkflow(launchAddress = window.location.href
   document.addEventListener('click', onClick, true);
   const attempt = () => {
     if (stopped) return;
-    if (mergeLaunch && sendAttemptedAt !== null) {
+    // All launch types require a new matching user turn, not just a click.
+    if (sendAttemptedAt !== null) {
       if (userMessages().slice(previousUserMessages).some(node =>
         samePreparedText(normalize(node.innerText ?? node.textContent)))) {
         initialSubmitted = true;
@@ -516,7 +517,12 @@ function scmToolkitStartPullRequestWorkflow(launchAddress = window.location.href
     }
     if (Date.now() >= deadline) return stop();
     if (window.location.pathname !== launch.pathname) {
-      if (mergeLaunch && sendAttemptedAt !== null) return checkAgain();
+      if (sendAttemptedAt !== null) {
+        // Navigation may replace the composer before the user turn arrives.
+        // Never send again after leaving the original launch page.
+        awaitingUserTurn = true;
+        return checkAgain();
+      }
       return stop();
     }
     const primaryComposer = document.querySelector('#prompt-textarea');
@@ -524,24 +530,20 @@ function scmToolkitStartPullRequestWorkflow(launchAddress = window.location.href
       : document.querySelector('[contenteditable="true"][role="textbox"].ProseMirror');
     const composer = candidate?.getClientRects().length ? candidate : undefined;
     const text = normalize(composer?.value ?? composer?.innerText ?? composer?.textContent);
-    if (mergeLaunch) {
-      if (composer !== readyComposer || document.readyState === 'loading') {
-        readyComposer = composer;
-        composerReadyAt = Date.now();
-        readyButton = undefined;
-        if (sendAttemptedAt === null) inserted = false;
-      }
-      // The editor can mount before ChatGPT attaches its input handlers.
-      if (!composer || Date.now() - composerReadyAt < settleMs) return checkAgain();
+    // Observe draft consumption even while replacement controls are settling.
+    if (sendAttemptedAt !== null && composer && !text) awaitingUserTurn = true;
+    if (awaitingUserTurn) return checkAgain();
+
+    if (composer !== readyComposer || document.readyState === 'loading') {
+      readyComposer = composer;
+      composerReadyAt = Date.now();
+      readyButton = undefined;
+      if (sendAttemptedAt === null) inserted = false;
     }
+    // The editor can mount before ChatGPT attaches its input handlers.
+    if (!composer || Date.now() - composerReadyAt < settleMs) return checkAgain();
+
     if (sendAttemptedAt !== null) {
-      if (composer && !text) {
-        if (!mergeLaunch) { initialSubmitted = true; return stop(); }
-        // A cleared editor can precede the user turn or conversation navigation.
-        // Keep observing, but never send again after the editor has consumed it.
-        awaitingUserTurn = true;
-      }
-      if (awaitingUserTurn) return checkAgain();
       if (!samePreparedText(text)) return stop();
       if (Date.now() - sendAttemptedAt < 2000) return checkAgain();
     }
@@ -590,11 +592,11 @@ function scmToolkitStartPullRequestWorkflow(launchAddress = window.location.href
         readyButton = undefined;
         return checkAgain();
       }
-      if (mergeLaunch && readyButton !== button) {
+      if (readyButton !== button) {
         readyButton = button;
         buttonReadyAt = Date.now();
       }
-      if (mergeLaunch && Date.now() - buttonReadyAt < settleMs) return checkAgain();
+      if (Date.now() - buttonReadyAt < settleMs) return checkAgain();
       // Remove the launch payload before sending so a reload cannot send it again.
       const clean = new URL(window.location.href);
       clean.searchParams.delete('q');
@@ -603,7 +605,7 @@ function scmToolkitStartPullRequestWorkflow(launchAddress = window.location.href
       clean.searchParams.delete('sweetiebot_launch');
       if (fragmentLaunch) clean.hash = '';
       history.replaceState(history.state, '', clean.href);
-      if (mergeLaunch && sendAttemptedAt === null) previousUserMessages = userMessages().length;
+      if (sendAttemptedAt === null) previousUserMessages = userMessages().length;
       sendAttemptedAt = Date.now();
       readyButton = undefined;
       button.click();

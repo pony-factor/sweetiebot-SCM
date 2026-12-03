@@ -85,42 +85,48 @@ function fixture({ url = 'https://chatgpt.com/?q=Draft%20PR&sweetiebot_pr=1', te
     sidebarClicks: () => sidebarClicks, setAssistantText(value){currentAssistantText = value;}, revealSidebar: () => { sidebar = true; },
     tick(ms = 250) { now += ms; const pending = [...timers.values()]; timers.clear(); pending.forEach(callback => callback()); } };
 }
+// Both URL-fragment and legacy query launches use the same readiness gates.
+function settleExisting(f) { f.tick(750); f.tick(750); }
 let f = fixture({ disabled: true });
 assert.equal(f.clicks(), 0);
-f.button.disabled = false; f.tick(); assert.equal(f.clicks(), 1);
+f.button.disabled = false; settleExisting(f); assert.equal(f.clicks(), 1);
 assert.equal(f.window.location.search, ''); f.tick(); assert.equal(f.clicks(), 1);
 f = fixture();
+settleExisting(f);
 f.tick(250);
-assert.equal(f.clicks(), 1, 'A send at timestamp zero must not repeat while awaiting confirmation');
+assert.equal(f.clicks(), 1, 'A Send click must not repeat while awaiting confirmation');
 f.composer.innerText = '';
 f.tick(250);
-assert.equal(f.clicks(), 1, 'Clearing the draft confirms submission without replay');
+f.composer.innerText = 'Draft PR';
+f.tick(3000); f.tick(750);
+assert.equal(f.clicks(), 1, 'Clearing the draft prohibits replay even if it later reappears');
 f = fixture({ thinkingReady: false });
-f.tick(); assert.equal(f.clicks(), 0, 'Never send before maximum thinking is confirmed');
-f.setThinkingReady(true); f.tick(); assert.equal(f.clicks(), 1);
-f = fixture({ text: '' }); f.tick(); assert.equal(f.clicks(), 0);
-f.composer.innerText = 'Draft\nPR'; f.tick(); assert.equal(f.clicks(), 1);
-f = fixture({ text: 'Different draft' }); f.tick(); assert.equal(f.clicks(), 0);
+f.tick(750); assert.equal(f.clicks(), 0, 'Never send before maximum thinking is confirmed');
+f.setThinkingReady(true); f.tick(); f.tick(750); assert.equal(f.clicks(), 1);
+f = fixture({ text: '' }); f.tick(750); assert.equal(f.clicks(), 0);
+f.composer.innerText = 'Draft\nPR'; f.tick(); f.tick(750); assert.equal(f.clicks(), 1);
+f = fixture({ text: 'Different draft' }); settleExisting(f); assert.equal(f.clicks(), 0);
 f = fixture({ disabled: true }); f.listeners.get('input').forEach(callback => callback({ type: 'input', isTrusted: true }));
-f.button.disabled = false; f.tick(); assert.equal(f.clicks(), 0);
-f = fixture({ disabled: true }); f.tick(180000); f.button.disabled = false; f.tick(); assert.equal(f.clicks(), 0);
-for (const label of ['Stop', 'Start Voice']) { f = fixture({ label }); f.tick(); assert.equal(f.clicks(), 0); }
+f.button.disabled = false; settleExisting(f); assert.equal(f.clicks(), 0);
+f = fixture({ disabled: true }); f.tick(180000); f.button.disabled = false; settleExisting(f); assert.equal(f.clicks(), 0);
+for (const label of ['Stop', 'Start Voice']) { f = fixture({ label }); settleExisting(f); assert.equal(f.clicks(), 0); }
 f = fixture({ url: 'https://chatgpt.com/g/g-p-test123/project?q=Draft%20PR&sweetiebot_pr=1' });
-assert.equal(f.clicks(), 1);
+settleExisting(f); assert.equal(f.clicks(), 1);
 f = fixture({ url: 'https://chatgpt.com/g/g-p-test123/project?q=Draft%20PR&sweetiebot_pr=1', projectComposer: true, label: 'Send' });
-assert.equal(f.clicks(), 1);
+settleExisting(f); assert.equal(f.clicks(), 1);
 f = fixture({ projectComposer: true, text: 'Edited project draft', label: 'Send' });
-f.tick(); assert.equal(f.clicks(), 0);
+settleExisting(f); assert.equal(f.clicks(), 0);
 f = fixture({ disabled: true }); f.window.location.pathname = '/c/new';
-f.button.disabled = false; f.tick(); assert.equal(f.clicks(), 0);
+f.button.disabled = false; settleExisting(f); assert.equal(f.clicks(), 0);
 for (const url of ['https://chatgpt.com/?q=Draft%20PR', 'https://example.com/?q=Draft%20PR&sweetiebot_pr=1', 'https://chatgpt.com/c/123?q=Draft%20PR&sweetiebot_pr=1']) {
-  f = fixture({ url }); f.tick(); assert.equal(f.clicks(), 0);
+  f = fixture({ url }); settleExisting(f); assert.equal(f.clicks(), 0);
 }
 f = fixture({ sidebar: true });
 assert.equal(f.sidebarClicks(), 1);
-assert.equal(f.clicks(), 1);
+settleExisting(f); assert.equal(f.clicks(), 1);
 f.revealSidebar(); f.tick(); assert.equal(f.sidebarClicks(), 1); // User can reopen it.
 f = fixture(); // Sidebar can hydrate after sending and SPA navigation.
+settleExisting(f);
 f.window.location.pathname = '/c/new'; f.revealSidebar(); f.tick();
 assert.equal(f.sidebarClicks(), 1); assert.equal(f.clicks(), 1);
 f = fixture({ url: 'https://chatgpt.com/?q=Draft%20PR', sidebar: true });
@@ -134,20 +140,24 @@ console.log('Browser PR Send-button and sidebar checks passed.');
 
 const fragmentUrl = 'https://chatgpt.com/g/g-p-test123/project#sweetiebot_pr=1&q=' + encodeURIComponent('Draft PR');
 f = fixture({ url: fragmentUrl, text: '', disabled: true });
-assert.equal(f.composer.innerText, 'Draft PR');
+assert.equal(f.composer.innerText, '');
 assert.equal(f.window.location.hash, '', 'Clear the payload before ChatGPT hydrates');
+f.tick(749); assert.equal(f.composer.innerText, '');
+f.tick(1); assert.equal(f.composer.innerText, 'Draft PR');
 assert.equal(f.clicks(), 0);
 f.button.disabled = false; f.tick();
-assert.equal(f.clicks(), 1);
+f.tick(749); assert.equal(f.clicks(), 0);
+f.tick(1); assert.equal(f.clicks(), 1);
 assert.equal(f.window.location.hash, '');
-f.tick(); assert.equal(f.clicks(), 1);
+f.acknowledgeSend(); f.tick(2500); assert.equal(f.clicks(), 1);
 f = fixture({ url: fragmentUrl, text: '', formatInserted: text => text.replace('Draft PR', 'DraftPR') });
-f.tick();assert.equal(f.clicks(),1,'Own inserted text tolerates composer whitespace formatting');
+f.tick(750); f.tick(); f.tick(750);
+assert.equal(f.clicks(),1,'Own inserted text tolerates composer whitespace formatting');
 f = fixture({ url: fragmentUrl, text: 'Keep my draft' });
-f.tick(); assert.equal(f.composer.innerText, 'Keep my draft'); assert.equal(f.clicks(), 0);
+settleExisting(f); assert.equal(f.composer.innerText, 'Keep my draft'); assert.equal(f.clicks(), 0);
 f = fixture({ url: fragmentUrl, text: '', disabled: true });
 f.listeners.get('input').forEach(callback => callback({ type: 'input', isTrusted: true }));
-f.button.disabled = false; f.tick(); assert.equal(f.clicks(), 0);
+f.button.disabled = false; settleExisting(f); assert.equal(f.clicks(), 0);
 const largePrompt = 'Evidence 🫧 & backrefs\n'.repeat(6000);
 f = fixture({ url: 'https://chatgpt.com/#sweetiebot_pr=1&q=' + encodeURIComponent(largePrompt), text: '' });
 assert.equal(f.composer.innerText, '');
@@ -179,6 +189,21 @@ f = fixture({ url: 'https://chatgpt.com/?sweetiebot_merge=1&q=Not%20fragment', t
 f.tick(); assert.equal(f.clicks(), 0, 'Do not auto-send unmarked query-only merge requests');
 f = fixture({ url: 'https://chatgpt.com/#sweetiebot_pr=1&sweetiebot_merge=1&q=Ambiguous', text: 'Ambiguous' });
 f.tick(); assert.equal(f.clicks(), 0, 'Reject ambiguous launch markers');
+for (const flag of ['sweetiebot_pr=1', 'sweetiebot_merge=1', 'sweetiebot_merge=1&sweetiebot_sync_preview=1']) {
+  const url = 'https://chatgpt.com/#' + flag + '&q=Shared%20sender';
+  f = fixture({ url, text: '', thinkingReady: false });
+  f.tick(749); assert.equal(f.composer.innerText, '', flag);
+  f.tick(1); assert.equal(f.composer.innerText, 'Shared sender', flag);
+  f.tick(750); assert.equal(f.clicks(), 0, flag);
+  f.setThinkingReady(true); f.tick();
+  f.tick(749); assert.equal(f.clicks(), 0, flag);
+  f.tick(1); assert.equal(f.clicks(), 1, flag);
+  f.tick(1999); assert.equal(f.clicks(), 1, flag);
+  f.tick(1); f.tick(749); assert.equal(f.clicks(), 1, flag);
+  f.tick(1); assert.equal(f.clicks(), 2, flag);
+  f.acknowledgeSend(); f.tick(3000);
+  assert.equal(f.clicks(), 2, 'Acknowledged send does not replay: ' + flag);
+}
 console.log('Fragment and merge handoff checks passed.');
 
 const mergeCallback = 'http://127.0.0.1:1234/lindsey-merge/11111111-2222-4333-8444-555555555555';
@@ -298,7 +323,7 @@ const callback = 'http://127.0.0.1:1234/kefania-draft/11111111-2222-4333-8444-55
 const returnUrl = callback+'#profile=Verified%20Bushel%20profile';
 const collectLaunch = fragmentUrl+'&return_to='+encodeURIComponent(callback);
 f = fixture({url:collectLaunch,text:'Restored unrelated draft'});
-f.tick(); f.tick();
+f.tick(750); f.tick(); f.tick(); f.tick(750);
 assert.equal(f.clicks(),1,'Fresh isolated workflow replaces a draft restored before isolation');
 assert.equal(f.persisted.get('oai/apps/conversationDrafts'),'Keep the unrelated user draft');
 f = fixture({url:collectLaunch,text:'Draft PR',resultLinks:[returnUrl],streaming:true});
@@ -316,8 +341,8 @@ assert.equal(f.persisted.get(storageKey),'Keep the unrelated user draft');
 delete f.window.localStorage[storageKey];
 assert.equal(f.window.localStorage.getItem(storageKey),null);
 }
-assert.equal(f.clicks(),1);
-f.tick(2500); assert.equal(f.navigations.length,0,'Never collect a streaming partial result');
+settleExisting(f); assert.equal(f.clicks(),1);
+f.acknowledgeSend(); f.tick(2500); assert.equal(f.navigations.length,0,'Never collect a streaming partial result');
 f.setStreaming(false);f.tick(2500);assert.deepEqual(f.navigations,[returnUrl]);
 const revisedUrl = callback+'#profile=Revised%20verified%20profile';
 f = fixture({url:collectLaunch,text:'',resultLinks:[returnUrl,revisedUrl]});
