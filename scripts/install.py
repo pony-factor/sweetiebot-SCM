@@ -1935,12 +1935,31 @@ def repair_core(app, settings, *, check=False):
         print("Sweetiebot core repair complete.", flush=True)
 
 
+def registered_codex_extension(extensions):
+    try:
+        installed = json.loads((extensions / "extensions.json").read_text())
+    except (FileNotFoundError, json.JSONDecodeError):
+        return None
+    for entry in installed:
+        if entry.get("identifier", {}).get("id", "").lower() != "openai.chatgpt":
+            continue
+        location = entry.get("relativeLocation", "")
+        if location.startswith("openai.chatgpt-") and Path(location).name == location:
+            candidate = extensions / location
+            if (candidate / "package.json").is_file():
+                return candidate
+    return None
+
+
 def plan_codex_patches(args, settings):
     """Plan optional Codex edits without changing the independent app plan."""
     paths, old, new = [], [], []
+    # VS Code can retain an older build whose directory sorts above the active
+    # build when the numeric build number gains a digit.
+    extension_path = args.codex_extension or registered_codex_extension(Path.home() / ".vscode/extensions")
 
     label_patch = codex_label.patch_file(
-        args.codex_extension,
+        extension_path,
         label=settings["codexWindowLabel"],
         remove=args.uninstall,
     )
@@ -1950,7 +1969,7 @@ def plan_codex_patches(args, settings):
         old.append(label_old)
         new.append(label_new)
 
-    color_path = codex_colors.stylesheet_path(args.codex_extension)
+    color_path = codex_colors.stylesheet_path(extension_path)
     if color_path is not None:
         color_old = color_path.read_text()
         color_new = codex_colors.transform(color_old, settings, remove=args.uninstall)
@@ -1972,7 +1991,7 @@ def plan_codex_patches(args, settings):
         raise ValueError("The installed Codex composer stylesheet could not be identified.")
 
     for path, context_old, context_new in codex_context.patch_files(
-        args.codex_extension, enabled=not args.uninstall
+        extension_path, enabled=not args.uninstall
     ):
         paths.append(path)
         old.append(context_old)
@@ -1982,7 +2001,7 @@ def plan_codex_patches(args, settings):
     # Compose with the context patch rather than overwriting its webview edits.
     try:
         draft_patches = codex_drafts.patch_files(
-            args.codex_extension, enabled=not args.uninstall
+            extension_path, enabled=not args.uninstall
         )
     except ValueError as error:
         if args.codex_only or not str(error).startswith('Unsupported Codex '):
@@ -2001,7 +2020,7 @@ def plan_codex_patches(args, settings):
             old.append(draft_old)
             new.append(draft_new)
 
-    startup_patch = codex_startup.patch_file(args.codex_extension, remove=args.uninstall)
+    startup_patch = codex_startup.patch_file(extension_path, remove=args.uninstall)
     if startup_patch is not None:
         startup_path, startup_old, startup_new = startup_patch
         if startup_path in paths:
@@ -2012,10 +2031,10 @@ def plan_codex_patches(args, settings):
             old.append(startup_old)
             new.append(startup_new)
 
-    codex_paths = codex_bundle_paths(args.codex_extension)
+    codex_paths = codex_bundle_paths(extension_path)
     try:
         awake_patch = codex_keep_awake.patch_file(
-            args.codex_extension, enabled=settings.get("codexKeepAwake", True), remove=args.uninstall
+            extension_path, enabled=settings.get("codexKeepAwake", True), remove=args.uninstall
         )
     except ValueError as error:
         if args.codex_only or not str(error).startswith('Unsupported Codex build:'):
@@ -2037,7 +2056,7 @@ def plan_codex_patches(args, settings):
     hide_reset_times = settings.get("codexHideUsageResetTimes", False)
     reset_time_pie = settings.get("codexResetTimePieIndicator", False) and not hide_reset_times
     for usage_path, usage_old, usage_new in codex_usage.patch_files(
-        args.codex_extension,
+        extension_path,
         enabled=(settings["codexUsageResetCountdown"] or usage_pie or reset_time_pie or hide_reset_times or not settings.get("codexCloudTasks", False)) and not args.uninstall,
         hide_reset_times=hide_reset_times,
         pie_indicator=usage_pie,
@@ -2056,7 +2075,7 @@ def plan_codex_patches(args, settings):
     interrupt_send = settings.get("codexInterruptOnSendClick", True) and not args.uninstall
     composer_layout = settings.get("codexComposerLayout") if not args.uninstall else None
     for composer_path, composer_old, composer_new in codex_composer.patch_files(
-        args.codex_extension, inline=inline_location, paste_button=clipboard_submit, wing_button=send_wing, interrupt_send=interrupt_send, composer_layout=composer_layout
+        extension_path, inline=inline_location, paste_button=clipboard_submit, wing_button=send_wing, interrupt_send=interrupt_send, composer_layout=composer_layout
     ):
         if composer_path in paths:
             index = paths.index(composer_path)
@@ -2077,7 +2096,7 @@ def plan_codex_patches(args, settings):
 
     try:
         queue_edit_patches = codex_queued_edit.patch_files(
-            args.codex_extension, enabled=settings.get("codexInlineQueuedEditing", True) and not args.uninstall)
+            extension_path, enabled=settings.get("codexInlineQueuedEditing", True) and not args.uninstall)
     except ValueError as error:
         if not str(error).startswith('Unsupported Codex '):
             raise
