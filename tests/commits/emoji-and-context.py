@@ -161,10 +161,10 @@ Describe the staged change.
             self.assertNotIn("Change totals", prompt)
             self.assertNotIn("M\tapp.py", prompt)
 
-    def select(self, matches):
+    def select(self, matches, fallback_responses=()):
         responses = [{"response": json.dumps({"result": "MATCH" if matches[str(index)] else "NO_MATCH"})}
                      for index in range(3)]
-        with patch.object(ai_commit, "ollama_json", side_effect=responses), \
+        with patch.object(ai_commit, "ollama_json", side_effect=responses + list(fallback_responses)), \
                 patch.object(ai_commit, "current_branch", return_value="main"), \
                 patch.object(ai_commit, "configured_default_branch", return_value="main"):
             return ai_commit.select_priority_emoji("local", self.rules, "", "+wire handler", "", "")
@@ -173,8 +173,10 @@ Describe the staged change.
         self.assertIn(self.select({"0": True, "1": True, "2": True}), ["🐛", "🐞"])
         self.assertEqual(self.select({"0": False, "1": True, "2": True}), "🔩")
 
-    def test_fallback_only_when_every_condition_is_false(self):
-        self.assertEqual(self.select({"0": False, "1": False, "2": False}), "📦")
+    def test_fallback_selects_best_permitted_emoji_only_after_specific_rules_miss(self):
+        matches = {"0": False, "1": False, "2": False}
+        responses = [{"response": '{"emoji":"🎉"}'}, {"response": '{"emoji":"➕"}'}]
+        self.assertEqual(self.select(matches, responses), "➕")
 
     def test_main_bug_emoji_is_chosen_afresh_for_each_commit(self):
         with patch.object(ai_commit, "ollama_json", return_value={"response": '{"result":"MATCH"}'}), \
