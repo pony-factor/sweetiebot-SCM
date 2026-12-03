@@ -399,6 +399,7 @@
         "installation/diagnostics.py",
         "installation/extension-cache.js",
         "installation/github-apps.py",
+        "installation/bot-avatars.py",
         "installation/install.py",
         "installation/window-and-git.py",
         "installation/controls.py",
