@@ -7,6 +7,8 @@
   const layout = __SCM_TOOLKIT_COMPOSER_LAYOUT__;
   const hidden = new Set((layout.hidden || []).filter(id => id !== "input"));
   const accessSelector = 'button[data-composer-navigation-target="permissions"]';
+  const modelSelector = 'button:is([data-composer-navigation-target="model"], [data-composer-navigation-target="reasoning"])';
+  const measuredControl = '[class~="@container/composer-control"]';
   const footerSelector = '[data-composer-footer-responsive], [class*="ComposerLayoutFooter_"]';
   const conceal = "position:absolute!important;width:1px!important;height:1px!important;overflow:hidden!important;clip-path:inset(50%)!important;opacity:0!important;pointer-events:none!important;";
   const style = document.createElement("style");
@@ -19,10 +21,14 @@
     // Codex can mount access buttons outside the footer or in multiple composer variants.
     hidden.has("access") ? `:root[data-codex-window-type="extension"] ${accessSelector}{${conceal}}` : "",
     ".scm-toolkit-custom-layout-controlled .scm-toolkit-layout-aligned{margin-inline-start:0!important;}",
+    // A thread's trailing group can take the entire footer width even when
+    // the model picker is the only control in it.
+    ".scm-toolkit-custom-layout-controlled .scm-toolkit-layout-model:not(button){inline-size:max-content!important;max-inline-size:100%;}",
+    ".scm-toolkit-custom-layout-controlled .scm-toolkit-model-left{justify-content:flex-start;}",
     // Let native measured labels use the remaining space after the fixed-width buttons.
-    '.scm-toolkit-custom-layout-controlled .scm-toolkit-layout-aligned:has(> [class~="@container/composer-control"]){flex:1 1 0px!important;max-inline-size:max-content;}',
+    `.scm-toolkit-custom-layout-controlled .scm-toolkit-layout-aligned:has(> ${measuredControl}){flex:1 1 0px!important;max-inline-size:max-content;}`,
     // The model trigger is positioned inside a wider box that measures its full label.
-    '.scm-toolkit-custom-layout-controlled .scm-toolkit-model-left > [class~="@container/composer-control"] > :has(> button:is([data-composer-navigation-target="model"], [data-composer-navigation-target="reasoning"])){justify-content:flex-start;}',
+    `.scm-toolkit-custom-layout-controlled .scm-toolkit-model-left > ${measuredControl} > :has(> ${modelSelector}){justify-content:flex-start;}`,
     ".scm-toolkit-custom-layout-controlled .scm-toolkit-layout-right-start{margin-inline-start:auto!important;}"
   ].join("\n");
   document.head.append(style);
@@ -56,7 +62,7 @@
     return {
       footer,
       controls: {
-        model: footer.querySelector('button:is([data-composer-navigation-target="model"], [data-composer-navigation-target="reasoning"])'),
+        model: footer.querySelector(modelSelector),
         attachments: find(b => b.getAttribute("data-composer-navigation-target") === "attachments"
           || /^(add (context|files?|attachment)|attach files?)/i.test(label(b))),
         access: footer.querySelector(accessSelector) || find(b => b.matches(accessSelector)),
@@ -74,6 +80,7 @@
     if (!node) return null;
     if (node.scmToolkitLayoutSlot?.parentElement === footer) return node.scmToolkitLayoutSlot;
     if (!footer.contains(node)) return node;
+    const modelBox = node.matches(modelSelector) ? node.closest(measuredControl)?.parentElement : null;
     let control = node;
     // Order the outermost single-button wrapper that generates a flex item.
     // Native display:contents wrappers have no box for order or auto margins.
@@ -81,6 +88,7 @@
       parent = parent.parentElement) {
       if (parent.querySelectorAll("button").length > 1) break;
       if (getComputedStyle(parent).display !== "contents") control = parent;
+      if (parent === modelBox) break;
     }
     for (let parent = control.parentElement; parent !== footer;
       parent = parent.parentElement) {
@@ -116,7 +124,10 @@
       if (target.style.order !== order) target.style.order = order;
       if (footer.contains(target)) {
         target.classList.toggle("scm-toolkit-layout-aligned", true);
-        if (id === "model") target.classList.toggle("scm-toolkit-model-left", index < left.length);
+        if (id === "model") {
+          target.classList.add("scm-toolkit-layout-model");
+          target.classList.toggle("scm-toolkit-model-left", index < left.length);
+        }
         target.classList.toggle("scm-toolkit-layout-right-start", id === firstRight);
       }
     });
