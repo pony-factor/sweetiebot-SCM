@@ -228,6 +228,27 @@ function registerBackgroundCommit(vscode, context) {
     void vscode.commands.executeCommand('setContext', 'sweetiebot.pushPending', false);
   } });
   void scan().catch(() => {});
+  context.subscriptions.push(vscode.commands.registerCommand('sweetiebot.undoPendingCommit', async (uri, sha) => {
+    const root = vscode.Uri.from(uri);
+    if (root.scheme !== 'file' || !/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(sha ?? '')) return false;
+    const { undone } = await new Promise((resolve, reject) => {
+      execFile(resolvePythonExecutable(), [script, '--undo-pending', sha],
+        { cwd: root.fsPath, timeout: 30000 }, (error, stdout, stderr) => {
+          if (error) return reject(new Error(stderr.trim() || error.message));
+          try { resolve(JSON.parse(stdout)); } catch (parseError) { reject(parseError); }
+        });
+    });
+    if (undone) {
+      const revision = (generationRevision.get(root.fsPath) || 0) + 1;
+      generationRevision.set(root.fsPath, revision);
+      const status = await readStatus(script, root.fsPath);
+      if (status && generationRevision.get(root.fsPath) === revision) {
+        await setPushPending(root.fsPath, status.pushPending === true);
+        if (!status.titleJobs?.length) closeGeneration(root.fsPath);
+      }
+    }
+    return undone;
+  }));
   context.subscriptions.push(vscode.commands.registerCommand('sweetiebot.queuePush', async (uri, options = {}) => {
     const root = vscode.Uri.from(uri?.rootUri ?? uri);
     if (root.scheme !== 'file') return { queued: false };

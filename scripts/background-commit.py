@@ -146,9 +146,18 @@ def recover_finalization(meta):
                              check=False, env=env)
                 if result.returncode:
                     raise RuntimeError('Local edits changed during branch sync; publication was paused.')
-        commands.append(f"update {move['branch']} {move['after']} {actual}")
+        if move['after']:
+            commands.append(f"update {move['branch']} {move['after']} {actual}")
+        elif actual:
+            commands.append(f"delete {move['branch']} {actual}")
+        else:
+            commands.append(f"verify {move['branch']}")
     commands += ['prepare', 'commit']
-    git('update-ref', '-m', 'sweetiebot: finalize queued commit messages', '--stdin',
+    undo = transaction.get('undo')
+    if undo:
+        commands.insert(-2, 'update ORIG_HEAD ' + transaction['before'])
+    reason = 'sweetiebot: undo pending commit' if undo else 'sweetiebot: finalize queued commit messages'
+    git('update-ref', '-m', reason, '--stdin',
         input='\n'.join(commands) + '\n')
     for update in transaction['updates']:
         journal = Path(update['directory']) / 'job.json'
@@ -160,7 +169,49 @@ def recover_finalization(meta):
             git('update-ref', 'refs/sweetiebot/jobs/' + job['id'], job['tree'])
     if 'forks' in transaction:
         write_journal(Path(meta) / FORKS, transaction['forks'])
+    if undo:
+        marker = Path(meta) / MARKER
+        save_queue(marker, [entry for entry in queue_entries(marker) if entry['id'] != undo['id']])
+        git('update-ref', '-d', 'refs/sweetiebot/jobs/' + undo['id'], undo['tree'])
     file.unlink()
+
+
+def undo_pending_commit(expected_sha):
+    """Undo the selected provisional tip without touching the index or files."""
+    meta = Path(git('rev-parse', '--absolute-git-dir'))
+    marker = meta / MARKER
+    if not marker.exists() and not (meta / TRANSACTION).exists():
+        return False
+    with repository_lock(meta):
+        recover_finalization(meta)
+        branch = git('symbolic-ref', '--quiet', 'HEAD', check=False).stdout.strip()
+        if not branch:
+            return False
+        tip = branch_tip(branch)
+        entries = [(entry, read_journal(Path(entry['directory']) / 'job.json'))
+                   for entry in queue_entries(marker)]
+        selected = next(((entry, job) for entry, job in reversed(entries)
+                         if job and job.get('branch') == branch and job.get('sha') == tip), None)
+        if selected is None or not selected[1].get('provisional'):
+            return False
+        entry, job = selected
+        if tip != expected_sha:
+            raise RuntimeError('The last commit changed. Review it before trying Undo Last Commit again.')
+        if (job['phase'] not in ('committed', 'generating', 'ready', 'finalizing')
+                or git('show', '-s', '--format=%P', tip) != job['parent']):
+            raise RuntimeError('This pending commit cannot be undone while it is being finalized.')
+        if any((meta / name).exists() for name in
+               ('MERGE_HEAD', 'CHERRY_PICK_HEAD', 'REVERT_HEAD', 'rebase-merge', 'rebase-apply')):
+            raise RuntimeError('Finish the current Git operation before undoing the pending commit.')
+        refs = git('for-each-ref', '--format=%(refname)', '--contains', tip, 'refs/heads', 'refs/remotes')
+        if refs.splitlines() != [branch]:
+            raise RuntimeError('Another branch contains this pending commit. Finish its title before undoing it.')
+        write_journal(meta / TRANSACTION, dict(
+            branch=branch, before=tip, after=job['parent'], undo=dict(id=job['id'], tree=job['tree']),
+            updates=[dict(directory=entry['directory'],
+                          values=dict(phase='cancelled', provisional=False, push=False, context=''))]))
+        recover_finalization(meta)
+        return True
 
 
 def fork_branch(source, name, expected_head, destination=None, expected_tip=None):
@@ -803,7 +854,8 @@ def finalize_message(directory, job):
     meta = Path(job['gitdir'])
     with repository_lock(meta):
         recover_finalization(meta)
-        current = read_journal(directory / 'job.json')
+        journal = directory / 'job.json'
+        current = read_journal(journal)
         if not current.get('provisional'):
             job.update(current)
             return
@@ -812,6 +864,9 @@ def finalize_message(directory, job):
         position = next(i for i, item in enumerate(jobs) if item['id'] == job['id'])
         if any(item.get('provisional') for item in jobs[:position]):
             raise RuntimeError('An earlier queued commit message must finish first.')
+        if current['phase'] != 'finalizing':
+            current['phase'] = 'finalizing'
+            write_journal(journal, current)
         before = branch_tip(current['branch'])
         extension = linear_branch_extension(jobs[-1]['sha'], before)
         if remote_contains_commit(current, current['sha']):
@@ -1341,13 +1396,17 @@ def work(directory, commit_only=False):
                 return
             with repository_lock(job['gitdir']):
                 recover_finalization(job['gitdir'])
-                _, pending = captured_chain(marker, job['branch'], allow_extension=True, allow_finalized_advance=True)
                 job = read_journal(file)
+                if job['phase'] == 'cancelled':
+                    return
+                captured_chain(marker, job['branch'], allow_extension=True, allow_finalized_advance=True)
             if job.get('provisional'):
                 if not job.get('replacement_sha') and job['phase'] not in ('ready', 'finalizing'):
                     with repository_lock(job['gitdir']):
                         recover_finalization(job['gitdir'])
                         job = read_journal(file)
+                        if job['phase'] == 'cancelled':
+                            return
                         job['phase'] = 'generating'
                         write_journal(file, job)
                     stat, diff, files = captured_diff(job)
@@ -1369,6 +1428,8 @@ def work(directory, commit_only=False):
                         # Earlier titles can reparent this commit while Ollama
                         # works. Save only the generated message onto fresh state.
                         job = read_journal(file)
+                        if job['phase'] == 'cancelled':
+                            return
                         suffix = git('show', '-s', '--format=%B', job['sha']).partition('\n')[2].strip()
                         job['message'] = title + ('\n\n' + description if description else '')
                         if suffix:
@@ -1377,8 +1438,10 @@ def work(directory, commit_only=False):
                         write_journal(file, job)
             with repository_lock(job['gitdir']):
                 recover_finalization(job['gitdir'])
-                _, pending = captured_chain(marker, job['branch'], allow_extension=True, allow_finalized_advance=True)
                 job = read_journal(file)
+                if job['phase'] == 'cancelled':
+                    return
+                _, pending = captured_chain(marker, job['branch'], allow_extension=True, allow_finalized_advance=True)
                 position = next(i for i, item in enumerate(pending) if item['id'] == job['id'])
                 if any(item.get('provisional') for item in pending[:position]):
                     return
@@ -1391,12 +1454,12 @@ def work(directory, commit_only=False):
                             and git('merge-base', '--is-ancestor', ancestor['sha'], job['sha'], check=False).returncode == 0):
                         return
             if job.get('provisional'):
-                job['phase'] = 'finalizing'
-                write_journal(file, job)
                 finalize_message(directory, job)
             with repository_lock(job['gitdir']):
-                captured_chain(marker, job['branch'], allow_extension=True, allow_finalized_advance=True)
                 job = read_journal(file)
+                if job['phase'] == 'cancelled':
+                    return
+                captured_chain(marker, job['branch'], allow_extension=True, allow_finalized_advance=True)
                 pushed = job['push']
                 if pushed:
                     job['phase'] = 'pushing'
@@ -1471,6 +1534,8 @@ def work(directory, commit_only=False):
                 return
             with nullcontext() if commit_only else repository_lock(job['gitdir']):
                 current = read_journal(file)
+                if current['phase'] == 'cancelled':
+                    return
                 current.update(phase='blocked', error=str(exc), context='')
                 current.pop('conflictPaths', None)
                 if isinstance(exc, SyncConflicts):
@@ -1534,16 +1599,23 @@ def control(action):
                 # push. Give it a local fallback message before cancelling push.
                 _, _, files = captured_diff(job)
                 title, description = core.fallback_message(files, False)
-                job['message'] = title + ('\n\n' + description if description else '')
-                suffix = git('show', '-s', '--format=%B', job['sha']).partition('\n')[2].strip()
-                if suffix:
-                    job['message'] += '\n\n' + suffix
-                job['phase'] = 'finalizing'
-                write_journal(directory / 'job.json', job)
+                with repository_lock(job['gitdir']):
+                    recover_finalization(job['gitdir'])
+                    job = read_journal(directory / 'job.json')
+                    if job['phase'] == 'cancelled':
+                        return
+                    if job.get('provisional'):
+                        job['message'] = title + ('\n\n' + description if description else '')
+                        suffix = git('show', '-s', '--format=%B', job['sha']).partition('\n')[2].strip()
+                        if suffix:
+                            job['message'] += '\n\n' + suffix
+                        job['phase'] = 'finalizing'
+                        write_journal(directory / 'job.json', job)
                 finalize_message(directory, job)
-            job.update(phase='cancelled', context='')
-            write_journal(directory / 'job.json', job)
             with repository_lock(job['gitdir']):
+                job = read_journal(directory / 'job.json')
+                job.update(phase='cancelled', context='')
+                write_journal(directory / 'job.json', job)
                 save_queue(marker, queue_entries(marker))
             git('update-ref', '-d', 'refs/sweetiebot/jobs/' + job['id'], job['tree'], check=False)
         elif job['phase'] == 'blocked':
@@ -1888,6 +1960,8 @@ if __name__ == '__main__':
             print(completed_branch_base(core.REAL_GIT, [], sys.argv[2]))
         elif len(sys.argv) == 5 and sys.argv[1] == '--fork-branch':
             print(fork_branch(*sys.argv[2:]))
+        elif len(sys.argv) == 3 and sys.argv[1] == '--undo-pending':
+            print(json.dumps({'undone': undo_pending_commit(sys.argv[2])}))
         elif len(sys.argv) == 6 and sys.argv[1] == '--fork-verified':
             print(fork_branch(*sys.argv[2:5], expected_tip=sys.argv[5]))
         elif len(sys.argv) == 6 and sys.argv[1] == '--fork-worktree':

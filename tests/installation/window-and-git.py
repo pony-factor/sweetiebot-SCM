@@ -457,6 +457,18 @@ const notifications = [];
         self.assertEqual(install.transform_git_background(installed), installed)
         self.assertEqual(install.transform_git_background(installed, remove=True), original)
 
+    def test_native_undo_handoff_is_reversible(self):
+        original = (
+            'class Repository{async commit(e,t=Object.create(null)){let r=[...this.indexGroup.resourceStates.map(o=>o.resourceUri.fsPath)];'
+            'let x=api.workspace.getConfiguration("git",api.Uri.file(this.root));}'
+            'async undoCommit(e){let r=await e.getCommit("HEAD");await e.reset("HEAD~");e.inputBox.value=r.message}}'
+        )
+        installed = install.transform_git_background(original)
+        self.assertIn('api.commands.executeCommand("sweetiebot.undoPendingCommit",api.Uri.file(e.root),r.hash)', installed)
+        self.assertIn('await e.status();return;', installed)
+        self.assertEqual(install.transform_git_background(installed), installed)
+        self.assertEqual(install.transform_git_background(installed, remove=True), original)
+
     def test_native_commit_handoff_captures_both_push_command_names(self):
         import subprocess
         original = 'class Repository{async commit(e,t=Object.create(null)){let r=[...this.indexGroup.resourceStates.map(o=>o.resourceUri.fsPath)];let x=api.workspace.getConfiguration("git",api.Uri.file(this.root));return "native"}}'

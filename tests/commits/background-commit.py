@@ -38,6 +38,46 @@ from tests.fixtures.background_commit_support import BackgroundCommitFixture
 
 
 class BackgroundCommitRecoveryTests(BackgroundCommitFixture):
+    def test_undo_during_title_generation_releases_only_the_latest_commit(self):
+        first = self.queue(push=False)
+        self.git('push', '-q', 'origin', 'main')
+        (self.repo / 'story.txt').write_text('second change\n')
+        self.git('add', 'story.txt')
+        second = self.queue(message='', push=True)
+        original_tip = self.job(second)['sha']
+        (self.repo / 'story.txt').write_text('later unstaged edit\n')
+        (self.repo / 'extra.txt').write_text('later staged edit\n')
+        self.git('add', 'extra.txt')
+        index_tree = self.git('write-tree')
+
+        def generate(*args, **kwargs):
+            self.assertEqual(self.job(second)['phase'], 'generating')
+            self.assertTrue(worker.undo_pending_commit(original_tip))
+            return '🧪 Discard this title', ''
+
+        with patch.object(worker.core, 'generate_message', side_effect=generate):
+            worker.work(second)
+
+        self.assertEqual(self.git('rev-parse', 'HEAD'), self.job(first)['sha'])
+        self.assertEqual(self.git('rev-parse', 'ORIG_HEAD'), original_tip)
+        self.assertEqual(self.git('write-tree'), index_tree)
+        self.assertEqual((self.repo / 'story.txt').read_text(), 'later unstaged edit\n')
+        self.assertEqual(self.job(second)['phase'], 'cancelled')
+        self.assertFalse(self.job(second)['push'])
+        entries = worker.queue_entries(self.repo / '.git' / worker.MARKER)
+        self.assertEqual([entry['id'] for entry in entries], [first.name])
+        self.assertEqual(self.git('ls-remote', 'origin', 'refs/heads/main').split()[0],
+                         self.job(first)['sha'])
+
+    def test_undo_initial_pending_commit_keeps_the_staged_tree(self):
+        directory = self.queue(message='')
+        tip = self.job(directory)['sha']
+        tree = self.git('write-tree')
+        self.assertTrue(worker.undo_pending_commit(tip))
+        self.assertEqual(worker.state(), ('refs/heads/main', ''))
+        self.assertEqual(self.git('write-tree'), tree)
+        self.assertEqual(self.job(directory)['phase'], 'cancelled')
+
     def test_commit_and_push_without_remotes_commits_locally(self):
         self.git('remote', 'remove', 'origin')
         directory = self.queue(push=True)

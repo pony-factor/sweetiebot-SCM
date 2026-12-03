@@ -1389,7 +1389,8 @@ def transform_git_refresh(source, remove=False):
 
 def transform_git_background(source, remove=False):
     for start, end in ((BACKGROUND_GIT_START, BACKGROUND_GIT_END),
-                       ('/* sweetiebot-background-push:start */', '/* sweetiebot-background-push:end */')):
+                       ('/* sweetiebot-background-push:start */', '/* sweetiebot-background-push:end */'),
+                       ('/* sweetiebot-background-undo:start */', '/* sweetiebot-background-undo:end */')):
         if source.count(start) != source.count(end) or source.count(start) > 1:
             raise ValueError('Incomplete background Git patch.')
         if start in source:
@@ -1433,6 +1434,16 @@ def transform_git_background(source, remove=False):
             + '});if(sweetiebotPush?.queued)return;}'
             + '/* sweetiebot-background-push:end */')
         source = source[:push.end()] + handoff + source[push.end():]
+    undo = re.search(rf'async undoCommit\(({ident})\)\{{.{{0,500}}?let ({ident})=await \1\.getCommit\("HEAD"\);', source)
+    if undo:
+        repository, commit = undo.groups()
+        handoff = ('/* sweetiebot-background-undo:start */'
+                   + f'if({commit}.parents.length<=1&&{vscode}.extensions.getExtension("pony-factor.sweetiebot-scm")'
+                   + f'&&await {vscode}.commands.executeCommand("sweetiebot.undoPendingCommit",'
+                   + f'{vscode}.Uri.file({repository}.root),{commit}.hash))'
+                   + f'{{await {repository}.status();return;}}'
+                   + '/* sweetiebot-background-undo:end */')
+        source = source[:undo.end()] + handoff + source[undo.end():]
     return source
 
 
