@@ -482,7 +482,12 @@ function scmToolkitStartPullRequestWorkflow(launchAddress = window.location.href
   let inserted = false;
   let sendAttemptedAt = null;
   let previousUserMessages;
+  let readyComposer, composerReadyAt;
+  let readyButton, buttonReadyAt;
+  let awaitingUserTurn = false;
+  const settleMs = 750;
   const userMessages = () => [...document.querySelectorAll('[data-message-author-role="user"]')];
+  const checkAgain = () => { timer = setTimeout(attempt, 250); };
   const stop = () => {
     stopped = true;
     reportPrompt(initialSubmitted);
@@ -502,32 +507,43 @@ function scmToolkitStartPullRequestWorkflow(launchAddress = window.location.href
   document.addEventListener('click', onClick, true);
   const attempt = () => {
     if (stopped) return;
-    if (confirmPrompt && sendAttemptedAt !== null) {
-      // The matching user turn must appear after Send. A cleared editor can
-      // also mean hydration, navigation, or an application-side cancellation.
+    if (mergeLaunch && sendAttemptedAt !== null) {
       if (userMessages().slice(previousUserMessages).some(node =>
-        normalize(node.innerText ?? node.textContent) === expected)) {
+        samePreparedText(normalize(node.innerText ?? node.textContent)))) {
         initialSubmitted = true;
         return stop();
       }
-      if (Date.now() >= deadline) return stop();
-      timer = setTimeout(attempt, 250);
-      return;
     }
-    if (Date.now() >= deadline || window.location.pathname !== launch.pathname) return stop();
+    if (Date.now() >= deadline) return stop();
+    if (window.location.pathname !== launch.pathname) {
+      if (mergeLaunch && sendAttemptedAt !== null) return checkAgain();
+      return stop();
+    }
     const primaryComposer = document.querySelector('#prompt-textarea');
-    const composer = primaryComposer?.getClientRects().length ? primaryComposer
+    const candidate = primaryComposer?.getClientRects().length ? primaryComposer
       : document.querySelector('[contenteditable="true"][role="textbox"].ProseMirror');
+    const composer = candidate?.getClientRects().length ? candidate : undefined;
     const text = normalize(composer?.value ?? composer?.innerText ?? composer?.textContent);
-    if (sendAttemptedAt !== null) {
-      // A click alone does not establish submission. Wait for the owned draft
-      // to clear before retiring its launch; never retry changed user text.
-      if (composer && !text) { initialSubmitted = true; return stop(); }
-      if (!samePreparedText(text)) return stop();
-      if (Date.now() - sendAttemptedAt < 2000) {
-        timer = setTimeout(attempt, 250);
-        return;
+    if (mergeLaunch) {
+      if (composer !== readyComposer || document.readyState === 'loading') {
+        readyComposer = composer;
+        composerReadyAt = Date.now();
+        readyButton = undefined;
+        if (sendAttemptedAt === null) inserted = false;
       }
+      // The editor can mount before ChatGPT attaches its input handlers.
+      if (!composer || Date.now() - composerReadyAt < settleMs) return checkAgain();
+    }
+    if (sendAttemptedAt !== null) {
+      if (composer && !text) {
+        if (!mergeLaunch) { initialSubmitted = true; return stop(); }
+        // A cleared editor can precede the user turn or conversation navigation.
+        // Keep observing, but never send again after the editor has consumed it.
+        awaitingUserTurn = true;
+      }
+      if (awaitingUserTurn) return checkAgain();
+      if (!samePreparedText(text)) return stop();
+      if (Date.now() - sendAttemptedAt < 2000) return checkAgain();
     }
     if (composerIsolated && composer && text && !samePreparedText(text) && !inserted && composer.getClientRects().length) {
       // Hydration can read its saved draft before preload isolation runs.
@@ -542,8 +558,7 @@ function scmToolkitStartPullRequestWorkflow(launchAddress = window.location.href
         document.execCommand('delete', false, null);
       }
       inserting = false;
-      timer = setTimeout(attempt, 250);
-      return;
+      return checkAgain();
     }
     if (fragmentLaunch && composer && !text && !inserted && composer.getClientRects().length) {
       composer.focus();
@@ -558,8 +573,7 @@ function scmToolkitStartPullRequestWorkflow(launchAddress = window.location.href
         inserted = document.execCommand('insertText', false, prompt);
       }
       inserting = false;
-      timer = setTimeout(attempt, 250);
-      return;
+      return checkAgain();
     }
     const sendSelector='button#composer-submit-button, button[data-testid="send-button"], button[aria-label="Send prompt"], button[aria-label="Send"]';
     let button = document.querySelector(sendSelector);
@@ -573,9 +587,14 @@ function scmToolkitStartPullRequestWorkflow(launchAddress = window.location.href
       // Do not race Send against model/effort selection or silently submit at
       // Instant when a selector has not hydrated or could not be confirmed.
       if (!globalThis.sweetiebotEnsureMaximumThinking?.()) {
-        timer = setTimeout(attempt, 250);
-        return;
+        readyButton = undefined;
+        return checkAgain();
       }
+      if (mergeLaunch && readyButton !== button) {
+        readyButton = button;
+        buttonReadyAt = Date.now();
+      }
+      if (mergeLaunch && Date.now() - buttonReadyAt < settleMs) return checkAgain();
       // Remove the launch payload before sending so a reload cannot send it again.
       const clean = new URL(window.location.href);
       clean.searchParams.delete('q');
@@ -584,13 +603,14 @@ function scmToolkitStartPullRequestWorkflow(launchAddress = window.location.href
       clean.searchParams.delete('sweetiebot_launch');
       if (fragmentLaunch) clean.hash = '';
       history.replaceState(history.state, '', clean.href);
-      if (confirmPrompt) previousUserMessages = userMessages().length;
+      if (mergeLaunch && sendAttemptedAt === null) previousUserMessages = userMessages().length;
       sendAttemptedAt = Date.now();
+      readyButton = undefined;
       button.click();
-      timer = setTimeout(attempt, 250);
-      return;
+      return checkAgain();
     }
-    timer = setTimeout(attempt, 250);
+    readyButton = undefined;
+    checkAgain();
   };
   attempt();
 }

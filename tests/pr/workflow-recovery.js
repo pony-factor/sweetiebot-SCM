@@ -30,7 +30,7 @@ assert.equal(helpers.scmToolkitActivityMinutes('Ordinary user text 6m'), null);
       click() { if (++clicks === 2) composer.value = ''; }};
     const window = {location: new URL('https://chatgpt.com/'), sessionStorage: {removeItem() {}}};
     const context = {window, URL, prompt: 'Owned prompt', fragmentLaunch: true,
-      composerIsolated: false, inserting: false, launch: window.location, confirmPrompt: false, reportPrompt() {},
+      composerIsolated: false, inserting: false, launch: window.location, mergeLaunch: false, reportPrompt() {},
       initialSubmitted: false, Date: {now: () => now},
       setTimeout(fn) {queued = fn;}, clearTimeout() {},
       history: {replaceState() {}},
@@ -49,28 +49,50 @@ assert.equal(helpers.scmToolkitActivityMinutes('Ordinary user text 6m'), null);
       assert.equal(context.initialSubmitted, true, 'Confirm only after the draft clears');
     }
   }
-  const messages = [], reports = [];
+  const messages = [{textContent: 'Owned prompt'}], reports = [];
   let now = 100, clicks = 0, queued;
   const composer = {value: 'Owned prompt', getClientRects: () => [1]};
-  const button = {getClientRects: () => [1], getAttribute: () => null,
-    click() { clicks++; composer.value = ''; }};
+  let visibleComposer = composer, modelReady = false;
+  const send = () => ({getClientRects: () => [1], getAttribute: () => null,
+    click() { if (++clicks === 2) composer.value = ''; }});
+  let button = send();
   const launch = new URL('https://chatgpt.com/');
+  const document = {readyState: 'loading', addEventListener() {}, removeEventListener() {},
+    querySelectorAll: () => messages, querySelector: selector => selector === '#prompt-textarea' ? visibleComposer
+      : selector.startsWith('[contenteditable') ? undefined : button};
   vm.runInNewContext(loop, {URL, window: {location: launch}, launch,
-    prompt: 'Owned prompt', fragmentLaunch: true, confirmPrompt: true,
-    composerIsolated: false,
+    prompt: 'Owned prompt', fragmentLaunch: true, mergeLaunch: true, composerIsolated: false,
     initialSubmitted: false, reportPrompt: value => reports.push(value),
     Date: {now: () => now}, setTimeout(fn) { queued = fn; }, clearTimeout() {},
-    history: {replaceState() {}}, sweetiebotEnsureMaximumThinking: () => true,
-    document: {addEventListener() {}, removeEventListener() {},
-      querySelectorAll: () => messages, querySelector: selector => selector === '#prompt-textarea' ? composer : button}});
+    history: {replaceState() {}}, sweetiebotEnsureMaximumThinking: () => modelReady, document});
+  const tick = (ms = 250) => { now += ms; queued(); };
+  tick(2000);
+  assert.equal(clicks, 0, 'Wait for the document to load');
+  document.readyState = 'interactive';
+  tick(1000);
+  assert.equal(clicks, 0, 'Wait for model confirmation');
+  modelReady = true;
+  tick();
+  button = send();
+  tick();
+  assert.equal(clicks, 0, 'Wait for the replacement Send button to settle');
+  tick(750);
+  assert.equal(clicks, 1);
+  visibleComposer = undefined;
+  tick();
+  visibleComposer = composer;
+  tick();
+  tick(2000);
+  assert.equal(clicks, 1, 'Wait for the same draft and the Send button to settle before retrying');
+  tick(750);
+  assert.equal(clicks, 2, 'Retry the ignored click after the original draft reappears');
   messages.push({textContent: 'Unrelated draft'});
-  now += 5000;
-  queued();
-  assert.deepEqual(reports, [], 'Clearing the editor and showing unrelated text does not confirm the repair');
+  tick(5000);
+  assert.deepEqual(reports, [], 'A cleared editor and unrelated messages do not confirm Send');
+  assert.equal(clicks, 2, 'Do not retry once the composer clears');
   messages.push({textContent: 'Owned prompt'});
-  queued();
-  assert.deepEqual(reports, [true], 'Confirm once the exact submitted user turn appears');
-  assert.equal(clicks, 1, 'An automatic repair never repeats an unconfirmed click');
+  tick();
+  assert.deepEqual(reports, [true], 'Confirm once a new matching user turn appears');
 }
 (async () => {
   const bridge = await createMergeHandoff({ repository: 'owner/repo', pullRequests: [{number:1,title:'Test',head:'topic',base:'main',headSha:'a'.repeat(40),url:'https://github.com/owner/repo/pull/1'}] }, {confirmPrompt:true});
