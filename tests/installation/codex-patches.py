@@ -42,6 +42,31 @@ from tests.fixtures.installer_support import (
 )
 
 
+class RegisteredCodexExtensionTests(unittest.TestCase):
+    def test_patch_planner_uses_registered_build_over_stale_directory(self):
+        with tempfile.TemporaryDirectory() as home:
+            extensions = Path(home) / ".vscode/extensions"
+            stale = extensions / "openai.chatgpt-26.1123.92249-darwin-arm64"
+            active = extensions / "openai.chatgpt-26.1123.101703-darwin-arm64"
+            for candidate in (stale, active):
+                candidate.mkdir(parents=True)
+                (candidate / "package.json").write_text("{}")
+            (extensions / "extensions.json").write_text(json.dumps([{
+                "identifier": {"id": "openai.chatgpt"}, "relativeLocation": active.name,
+            }]))
+            args = types.SimpleNamespace(codex_extension=None, uninstall=False)
+            settings = {"codexWindowLabel": "Codex"}
+            with patch.object(Path, "home", return_value=Path(home)), \
+                 patch.object(install.codex_label, "patch_file", side_effect=ValueError("stop")) as label:
+                with self.assertRaisesRegex(ValueError, "stop"):
+                    install.plan_codex_patches(args, settings)
+                self.assertEqual(label.call_args.args[0], active)
+                args.codex_extension = stale
+                with self.assertRaisesRegex(ValueError, "stop"):
+                    install.plan_codex_patches(args, settings)
+                self.assertEqual(label.call_args.args[0], stale)
+
+
 class CodexCountdownTests(unittest.TestCase):
     def modern_fixture(self):
         return (
