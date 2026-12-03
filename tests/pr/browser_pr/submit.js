@@ -10,6 +10,7 @@ function fixture({ url = 'https://chatgpt.com/?q=Draft%20PR&sweetiebot_pr=1', te
   let clicks = 0, sidebarClicks = 0, now = 0, timerId = 0;
   let currentAssistantText = assistantText;
   const timers = new Map();
+  const userMessages = [];
   const listeners = new Map();
   const composer = { innerText: text, getClientRects: () => [1], focus() {} };
   const sidebarButton = { disabled: false, getAttribute: key => key === 'aria-label' ? 'Hide sidebar' : null,
@@ -56,11 +57,12 @@ function fixture({ url = 'https://chatgpt.com/?q=Draft%20PR&sweetiebot_pr=1', te
       assert.equal(name,'electron');return {ipcRenderer:{async invoke(channel){assert.equal(channel,'sweetiebot:merge-collector'); if(!recoveredCallback) throw Error('No active merge'); return recoveredCallback;}},contextBridge:{executeInMainWorld({func}){vm.runInNewContext('('+func.toString()+')()', {window});}}};
     },
     clearTimeout: id => timers.delete(id), setTimeout: callback => { timers.set(++timerId, callback); return timerId; },
-    document: { createElement() { return { style: {}, setAttribute() {}, remove() { this.removed = true; } }; }, execCommand(command, ui, value) { if (command === 'selectAll') return true; if (command === 'delete') composer.innerText = ''; else { assert.equal(command, 'insertText'); composer.innerText = formatInserted(value); } listeners.get('input')?.forEach(callback => callback({ type: 'input', isTrusted: true })); return true; }, querySelector: selector => selector === '#prompt-textarea' ? (projectComposer ? null : composer) :
+    document: { readyState: 'complete', createElement() { return { style: {}, setAttribute() {}, remove() { this.removed = true; } }; }, execCommand(command, ui, value) { if (command === 'selectAll') return true; if (command === 'delete') composer.innerText = ''; else { assert.equal(command, 'insertText'); composer.innerText = formatInserted(value); } listeners.get('input')?.forEach(callback => callback({ type: 'input', isTrusted: true })); return true; }, querySelector: selector => selector === '#prompt-textarea' ? (projectComposer ? null : composer) :
       selector === '[contenteditable="true"][role="textbox"].ProseMirror' ? composer :
       selector.includes('Hide sidebar') ? (sidebar ? sidebarButton : null) :
       selector.includes('Stop streaming') ? (streaming ? button : null) : button,
       querySelectorAll: selector => {
+        if (selector === '[data-message-author-role="user"]') return userMessages;
         if (selector.includes('Stop streaming')) return streaming ? [{ ...button, getClientRects: () => backgroundStreaming ? [] : [1] }] : hiddenStopAncestor ? [{closest:()=>({hidden:true}),getClientRects:()=>[]}] : hiddenStop ? [{getClientRects:()=>[]}] : [];
         const message = values => ({ textContent: currentAssistantText || values.join(' '), querySelectorAll(selector) {
           assert.equal(selector, 'pre code, pre, [data-testid="code-block"]');
@@ -79,6 +81,7 @@ function fixture({ url = 'https://chatgpt.com/?q=Draft%20PR&sweetiebot_pr=1', te
       },
       removeEventListener: (name, callback) => listeners.get(name)?.delete(callback) } });
   return { composer, button, window, listeners, navigations, stagedRequests, persisted, setStreaming(value){streaming=value;}, setStreamError(value){streamError=value;}, retryButton, retries:()=>retries, retryNotices, setThinkingReady(value){thinkingReady=value;}, clicks: () => clicks,
+    acknowledgeSend() { userMessages.push({ textContent: composer.innerText }); composer.innerText = ''; },
     sidebarClicks: () => sidebarClicks, setAssistantText(value){currentAssistantText = value;}, revealSidebar: () => { sidebar = true; },
     tick(ms = 250) { now += ms; const pending = [...timers.values()]; timers.clear(); pending.forEach(callback => callback()); } };
 }
@@ -152,17 +155,23 @@ f.tick(); assert.equal(f.clicks(), 0, 'Reject an oversized encoded launch');
 // Batch merge URLs use the same guarded readiness-based send as PR drafting.
 const mergeUrl = 'https://chatgpt.com/g/g-p-test123/project#sweetiebot_merge=1&q=' + encodeURIComponent('Merge #41 & #42');
 f = fixture({ url: mergeUrl, text: '', disabled: true });
-assert.equal(f.composer.innerText, 'Merge #41 & #42');
+assert.equal(f.composer.innerText, '', 'Wait for the composer to settle before inserting');
 assert.equal(f.window.location.hash, '', 'Remove the merge payload before hydration');
+f.tick(749); assert.equal(f.composer.innerText, '');
+f.tick(1); assert.equal(f.composer.innerText, 'Merge #41 & #42');
 assert.equal(f.clicks(), 0);
 f.button.disabled = false; f.tick();
-assert.equal(f.clicks(), 1, 'Send as soon as the button is ready');
-f.tick(); assert.equal(f.clicks(), 1, 'Send the merge prompt only once');
+f.tick(749); assert.equal(f.clicks(), 0, 'Wait for the enabled Send button to settle');
+f.tick(1); assert.equal(f.clicks(), 1);
+f.acknowledgeSend(); f.tick(2500);
+assert.equal(f.clicks(), 1, 'Send the acknowledged merge prompt only once');
 f = fixture({ url: mergeUrl, text: 'Keep my draft', disabled: true });
-f.tick(); f.tick();
+f.tick(750); f.tick();
 assert.equal(f.composer.innerText, 'Merge #41 & #42', 'Isolate a restored draft in this workflow tab');
 assert.equal(f.persisted.get('oai/apps/conversationDrafts'), 'Keep the unrelated user draft');
-f.button.disabled = false; f.tick(); assert.equal(f.clicks(), 1);
+f.button.disabled = false; f.tick(); f.tick(750);
+assert.equal(f.clicks(), 1);
+f.acknowledgeSend(); f.tick();
 f = fixture({ url: 'https://chatgpt.com/#sweetiebot_merge=1&q=User%20edited', text: '' });
 f.listeners.get('input').forEach(callback => callback({ type: 'input', isTrusted: true }));
 f.tick(); assert.equal(f.clicks(), 0, 'Respect user editing');
@@ -245,11 +254,19 @@ f = fixture({ url: fragmentUrl + '&return_to=' + encodeURIComponent(mergeCallbac
 f.tick(3000);
 assert.equal(f.navigations.length, 0, 'A PR drafting launch cannot invoke Lindsey merge callback');
 
+// Advance the empty merge composer and its Send button through both readiness
+// windows, then simulate the matching user turn that acknowledges submission.
+function sendMerge(f) {
+  f.tick(750); f.tick(); f.tick(750);
+  assert.equal(f.clicks(), 1, 'The prepared merge prompt was sent');
+  f.acknowledgeSend();
+}
+
 // A nonce-bound merge answer missing its button receives one link-only follow-up,
 // then and only then a last-resort JSON request; neither step repeats Git.
 f=fixture({url:mergeUrl+'&return_to='+encodeURIComponent(mergeCallback),
   text:'',assistantText:'I prepared the conflict resolution but omitted the link.'});
-f.tick(250);f.composer.innerText='';f.tick(500);
+sendMerge(f);f.tick(500);
 f.tick(500); // Allow the collector to observe the response after Send is confirmed.
 f.tick(6500);
 assert.match(f.composer.innerText,/did not contain a complete usable Apply/,'Missing link requests the encoded result');
@@ -264,16 +281,16 @@ assert.equal(f.clicks(),3,'At most one link retry and one JSON fallback request'
 f.tick(30000);assert.equal(f.clicks(),3,'No unbounded follow-up loop');
 f=fixture({url:mergeUrl+'&sweetiebot_sync_preview=1&return_to='+encodeURIComponent(mergeCallback),
   text:'',assistantText:'I am preparing the JSON proposal.'});
-f.tick(250);f.composer.innerText='';f.tick(500);f.tick(500);f.tick(6500);
+sendMerge(f);f.tick(500);f.tick(500);f.tick(6500);
 assert.equal(f.composer.innerText,'','Sync previews leave no merge-link retry in the composer');
 assert.equal(f.clicks(),1);
 f=fixture({url:mergeUrl+'&return_to='+encodeURIComponent(mergeCallback),text:'',
   assistantText:'Incomplete result without link',streaming:true});
-f.tick(10000);
+sendMerge(f);f.tick(10000);
 assert.equal(f.clicks(),1,'Never ask for a missing link while the assistant is streaming');
 f=fixture({url:mergeUrl+'&return_to='+encodeURIComponent(mergeCallback),text:'',
   assistantText:'Incomplete result without link'});
-f.tick(250);f.composer.innerText='';
+sendMerge(f);
 f.listeners.get('input').forEach(fn=>fn({type:'input',isTrusted:true}));
 f.tick(10000);
 assert.equal(f.clicks(),1,'User intervention cancels automatic follow-up');
@@ -360,7 +377,7 @@ console.log('Independent result collection checks passed.');
 // A recognized stream error in this workflow retries the response, never Send.
 const retryLaunch = mergeUrl + '&return_to=' + encodeURIComponent(mergeCallback);
 f = fixture({ url: retryLaunch, text: '', streamError: true });
-f.tick(2500);
+sendMerge(f); f.tick(2500);
 assert.equal(f.retries(), 1);
 assert.equal(f.clicks(), 1, 'Recovery never resubmits the original prompt');
 f.tick(15000);
@@ -402,7 +419,7 @@ console.log('Bounded workflow response-stream recovery checks passed.');
   const shortLink = mergeCallback+'#result_id='+id;
   f = fixture({url:mergeUrl+'&return_to='+encodeURIComponent(mergeCallback),text:'',
     resultLinks:[shortLink],assistantCodes:['SWEETIEBOT_HANDOFF_GZIP_V1:'+data]});
-  f.tick(); // Initial Send finishes before monitoring its answer.
+  sendMerge(f); // Initial Send is acknowledged before monitoring its answer.
   f.tick(2500);
   assert.equal(f.stagedRequests.length,1,'Oversized handoff is staged only once');
   assert.equal(f.stagedRequests[0].options.path,new URL(mergeCallback).pathname+'/stage',
