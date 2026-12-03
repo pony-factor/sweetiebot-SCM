@@ -409,16 +409,22 @@ async function finishSpellcheckPreview(vscode, sessionId, action, message, runAc
   } finally { session.acting = false; }
 }
 
-function closeSpellcheckPopup(sessionId, draftMessage) {
+async function closeSpellcheckPopup(sessionId, draftMessage) {
   const session = previewSessions.get(sessionId);
-  const inputBox = session?.repository?.inputBox;
-  // Dismissing the review leaves corrections unstaged; keep the reviewed
-  // message ready for a normal commit, without overwriting another draft.
-  if (typeof draftMessage === 'string' && draftMessage.trim()
-      && typeof inputBox?.value === 'string' && !inputBox.value.trim()) {
-    inputBox.value = draftMessage;
-  }
   previewSessions.delete(sessionId);
+  const inputBox = session?.repository?.inputBox;
+  if (typeof draftMessage !== 'string' || draftMessage.includes('\0') || !session?.patch.trim()
+      || typeof inputBox?.value !== 'string' || inputBox.value.trim()) return;
+
+  const current = await session.readDiff(session.root, [
+    'diff', '--no-ext-diff', '--no-color', '--unified=3', '--', ...session.paths
+  ]);
+  if (current !== session.patch) return;
+  if (session.branch && await session.readGit(session.root, ['symbolic-ref', '--quiet', 'HEAD']) !== session.branch) return;
+
+  const message = draftMessage.trim() || '🤖 ' + session.title;
+  const trailer = message.split(/\r?\n/).includes(session.trailer) ? '' : session.trailer;
+  if (!inputBox.value.trim()) inputBox.value = [message, trailer].filter(Boolean).join('\n\n');
 }
 
 async function showNotice(vscode, repository, notice, readDiff = gitDiff, readConfig = git) {
