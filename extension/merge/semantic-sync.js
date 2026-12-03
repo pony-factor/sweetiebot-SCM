@@ -82,6 +82,53 @@ function keyed(value) {
   return map.size === value.length ? map : undefined;
 }
 
+// Only source-keyed JSON arrays have a stable, unambiguous row identity.
+// Supply every differing row, not hundreds of duplicate unchanged records.
+function keyedMigrationEvidence(base, topic, incoming, merged = incoming) {
+  if (![topic, incoming, merged].every(Array.isArray) ||
+      (base !== null && !Array.isArray(base))) return undefined;
+  const [t, i, m] = [topic, incoming, merged].map(keyed);
+  const b = base === null ? null : keyed(base);
+  if (!t || !i || !m || (base !== null && !b)) return undefined;
+  const rows = [];
+  for (const source of new Set([...(b?.keys() || []), ...t.keys(), ...i.keys(), ...m.keys()])) {
+    const ours = t.get(source) ?? null;
+    const theirs = i.get(source) ?? null;
+    const current = m.get(source) ?? null;
+    const before = b?.get(source) ?? null;
+    if (equal(ours, theirs) && equal(theirs, current) && (!b || equal(before, ours))) continue;
+    rows.push({ source, ours, theirs,
+      ...(b ? { base: before } : {}), ...(!equal(current, theirs) ? { merged: current } : {}) });
+  }
+  return { counts: { topic: t.size, incoming: i.size, merged: m.size,
+    ...(b ? { ancestor: b.size } : {}) }, rows };
+}
+
+function applyKeyedJsonEdits(text, edits) {
+  const value = JSON.parse(text);
+  const map = Array.isArray(value) && keyed(value);
+  if (!map || !Array.isArray(edits) || edits.length > 4096) throw Error('Invalid source-keyed JSON edits.');
+  const seen = new Set();
+  for (const edit of edits) {
+    if (!edit || typeof edit.source !== 'string' || seen.has(edit.source) ||
+        !['upsert', 'remove'].includes(edit.operation)) throw Error('Invalid or duplicate semantic row edit.');
+    seen.add(edit.source);
+    if (edit.operation === 'upsert') {
+      if (!edit.row || Array.isArray(edit.row) || edit.row.source !== edit.source) {
+        throw Error('A replacement row must retain its declared source identity.');
+      }
+      map.set(edit.source, edit.row);
+    } else {
+      if (edit.row !== undefined || !map.delete(edit.source)) throw Error('A removed row must exist in the merged data.');
+    }
+  }
+  if (!edits.length) return text;
+  const indent = /^\[\r?\n([ \t]+)\{/.exec(text)?.[1] || '';
+  const newline = text.includes('\r\n') ? '\r\n' : '\n';
+  return JSON.stringify([...map.values()], null, indent).replace(/\n/g, newline) +
+    (/\r?\n$/.test(text) ? newline : '');
+}
+
 function compatibleChanges(base, topic, incoming, final) {
   const maps = [base, topic, incoming, final].map(keyed);
   if (maps.some(map => !map) || [base, topic, incoming, final].some(value =>
@@ -127,4 +174,4 @@ function migrationSummary(migrations) {
 }
 
 module.exports = { discoverReferenceMigrations, migrationPaths, migrationReviewPaths,
-  verifyReferenceMigrations, migrationSummary, compatibleChanges };
+  verifyReferenceMigrations, migrationSummary, compatibleChanges, keyedMigrationEvidence, applyKeyedJsonEdits };

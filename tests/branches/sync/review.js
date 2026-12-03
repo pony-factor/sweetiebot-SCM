@@ -4,7 +4,8 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { execFileSync } = require('node:child_process');
-const { discoverReferenceMigrations, verifyReferenceMigrations, compatibleChanges } = require('../../../extension/merge/semantic-sync');
+const { discoverReferenceMigrations, verifyReferenceMigrations, compatibleChanges,
+  keyedMigrationEvidence, applyKeyedJsonEdits } = require('../../../extension/merge/semantic-sync');
 const {
   githubRepository, findSyncPullRequest, reviewSyncConflicts, reportBody, collectSyncEvidence,
   queueSyncReport, publishSyncReports
@@ -87,6 +88,16 @@ async function run() {
     git('add', 'config/redirects.json');
     await verifyReferenceMigrations(git, migrations, semanticHead, semanticIncoming, git('write-tree'));
     assert.deepEqual(compatibleChanges(beforeRows, topicRows, incomingRows, topicRows), ['/unrelated']);
+    const compact = keyedMigrationEvidence(null, topicRows, incomingRows);
+    assert.deepEqual(compact.rows.map(row => row.source), ['/header', '/unrelated']);
+    const edited = applyKeyedJsonEdits(JSON.stringify(incomingRows, null, 2) + '\n',
+      [{ operation: 'upsert', source: '/header', row: topicRows[0] }]);
+    assert.deepEqual(JSON.parse(edited), [...topicRows, incomingRows[1]]);
+    assert.throws(() => applyKeyedJsonEdits(edited,
+      [{ operation: 'upsert', source: '/header', row: { source: '/different' } }]), /identity/);
+    assert.throws(() => applyKeyedJsonEdits(edited,
+      [{ operation: 'remove', source: '/missing' }]), /must exist/);
+    assert.equal(keyedMigrationEvidence(null, [topicRows[0], topicRows[0]], incomingRows), undefined);
     git('merge', '--abort');
 
     // Independently added configs have no common JSON baseline.
