@@ -1,6 +1,8 @@
 'use strict';
 
 const { execFile } = require('node:child_process');
+const { existsSync } = require('node:fs');
+const path = require('node:path');
 const { promisify } = require('node:util');
 const { loadBranchNameHistory, chooseBranchName, saveBranchNameHistory } = require('./name-selection');
 const { routeBranch } = require('./shared-main');
@@ -26,16 +28,25 @@ async function createStackedBranch(vscode, repository, options, dependencies = {
   if (repository.state.HEAD?.name !== parent) {
     throw new Error('The selected parent branch changed before stack creation.');
   }
-  if (repository.state.mergeChanges?.length || repository.state.indexChanges?.length
-      || repository.state.workingTreeChanges?.length
-      || output(await run('git', ['status', '--porcelain', '--untracked-files=all']))) {
-    throw new Error('Commit or preserve pending changes and finish Git operations before creating a stacked branch.');
-  }
+  const gitDirectory = output(await run('git', ['rev-parse', '--absolute-git-dir']));
+  const assertNoOperation = () => {
+    if (repository.state.mergeChanges?.length ||
+        ['MERGE_HEAD', 'CHERRY_PICK_HEAD', 'REVERT_HEAD', 'rebase-merge', 'rebase-apply', 'sequencer', 'BISECT_START']
+          .some(marker => existsSync(path.join(gitDirectory, marker)))) {
+      throw new Error('Finish the current Git operation before creating a stacked branch.');
+    }
+  };
+  assertNoOperation();
   const startingSha = output(await run('git', ['rev-parse', '--verify', 'HEAD']));
+  let version;
   try {
-    await run('gh', ['stack', '--help']);
+    version = output(await run('gh', ['stack', '--version']));
   } catch {
     throw new Error('Install GitHub CLI and its gh-stack extension: gh extension install github/gh-stack');
+  }
+  // Older versions store stack membership in the source worktree only.
+  if (/\b0\.[01]\.\d+\b/.test(version)) {
+    throw new Error('Stacked branch worktrees require gh-stack 0.2.0 or later. Run gh extension upgrade stack.');
   }
   const refs = await repository.getRefs({ pattern: ['refs/heads', `refs/remotes/${remote}`] });
   const used = new Set(refs.flatMap(ref => [
@@ -59,6 +70,7 @@ async function createStackedBranch(vscode, repository, options, dependencies = {
     if (!/(?:not|no) (?:\w+ )*stack|stack (?:not found|does not exist)/i.test(errorText(error))) throw error;
     tracked = false;
   }
+  assertNoOperation();
   if (!tracked) await run('gh', ['stack', 'init', '--base', defaultBranch, parent]);
 
   // gh stack add checks that parent is the current top layer. It creates
@@ -76,7 +88,9 @@ async function createStackedBranch(vscode, repository, options, dependencies = {
   await repository.status();
 
   const openBranch = dependencies.openBranch || routeBranch;
-  const routed = await openBranch(vscode, repository, { branch, adoptExisting: true });
+  const routed = await openBranch(vscode, repository, {
+    branch, create: true, adoptExisting: true, expectedHead: `refs/heads/${parent}`, expectedTip: startingSha
+  });
   if (!routed) await repository.checkout(branch);
   return branch;
 }
