@@ -10,6 +10,7 @@ const { chatgptMergeUrl } = require('../codex/chatgpt-project');
 const { applyResolutionHunks, describeConflictHunks, validateResolutionHunks, UNRESOLVED } = require('./conflict-hunks');
 const { createHandoff } = require('./handoff');
 const { safePatchPath } = require('./patch');
+const { migrationReviewPaths } = require('./semantic-sync');
 const { validateDecisions } = require('./resolution-commits');
 const { openSyncWorkflow } = require('./sync-layout');
 
@@ -24,7 +25,7 @@ function conflictText(bytes) {
   return bytes.toString('utf8');
 }
 
-async function readConflicts(root) {
+async function readConflicts(root, { head, target, migrations = [] }) {
   const { stdout } = await exec('git', ['ls-files', '-u', '-z'], {
     cwd: root, encoding: 'buffer', timeout: 15000, maxBuffer: 1024 * 1024
   });
@@ -37,7 +38,7 @@ async function readConflicts(root) {
     if (!stages.has(name)) stages.set(name, new Map());
     stages.get(name).set(stage, oid);
   }
-  if (!stages.size) throw Error('ChatGPT conflict review requires unresolved files.');
+  if (!stages.size && !migrations.length) throw Error('ChatGPT conflict review requires unresolved files.');
   // Match the shared resolution-hunk and decision validators.
   if (stages.size > 512) throw Error('ChatGPT conflict review exceeds the 512-file resolution protocol limit.');
   const realRoot = await fs.realpath(root);
@@ -76,13 +77,42 @@ async function readConflicts(root) {
     applyResolutionHunks(text, hunks.map(({ index }) => ({ index, choice: 'ours' })));
     files.set(name, { text, hunks, originalSha });
   }
+  const git = async (...args) => (await exec('git', args, {
+    cwd: root, encoding: 'utf8', timeout: 15000, maxBuffer: 2 * 1024 * 1024
+  })).stdout.trim();
+  const related = await migrationReviewPaths(git, migrations);
+  const readRevision = async (revision, name) => {
+    const entry = await git('--literal-pathspecs', 'ls-tree', '-z', revision, '--', name);
+    if (!entry) return null;
+    const match = /^100(?:644|755) blob ([a-f0-9]{40,64})\t([^\0]+)\0?$/.exec(entry);
+    if (!match || match[2] !== name) throw Error('Semantic review requires regular text files.');
+    return conflictText((await exec('git', ['cat-file', 'blob', match[1]], {
+      cwd: root, encoding: 'buffer', timeout: 15000, maxBuffer: maxFileBytes + 1
+    })).stdout);
+  };
+  for (const name of related) {
+    if (files.has(name)) continue;
+    const filename = path.join(realRoot, name);
+    const stat = await fs.lstat(filename);
+    if (!stat.isFile() || stat.size > maxFileBytes || await fs.realpath(filename) !== filename) {
+      throw Error('Semantic review requires regular text files up to 256 KiB.');
+    }
+    const bytes = await fs.readFile(filename);
+    const text = conflictText(bytes);
+    const [base, ours, theirs] = await Promise.all([
+      readRevision(migrations[0].ancestor, name), readRevision(head, name), readRevision(target, name)
+    ]);
+    files.set(name, { text, wholeFile: true, originalSha: createHash('sha256').update(bytes).digest('hex'),
+      hunks: [{ index: 0, base, ours, theirs, merged: text }] });
+  }
+  if (!files.size || files.size > 512) throw Error('Semantic review exceeds the resolution protocol limits.');
   return files;
 }
 
-async function prepareChatGPTSyncPreview(vscode, repository, { branch, head, target, defaultBranch },
+async function prepareChatGPTSyncPreview(vscode, repository, { branch, head, target, defaultBranch, migrations = [] },
   root, output, setReceipt) {
   const project = vscode.workspace.getConfiguration('sweetiebot').get('chatgptProjectUrl', '');
-  const files = await readConflicts(root);
+  const files = await readConflicts(root, { head, target, migrations });
   const validate = input => {
     const result = input?.results?.[0];
     if (input?.version !== 1 || input.repository !== repository || !Array.isArray(input.results) ||
@@ -113,7 +143,20 @@ async function prepareChatGPTSyncPreview(vscode, repository, { branch, head, tar
         }
       }
       let contents, deleted = false;
-      if (snapshot.missingSide) {
+      if (snapshot.wholeFile) {
+        const [hunk] = file.hunks;
+        if (file.hunks.length !== 1 || hunk.index !== 0 || !['ours', 'theirs', 'custom'].includes(hunk.choice)) {
+          throw Error('A semantic supporting file requires one whole-file choice.');
+        }
+        const original = snapshot.hunks[0];
+        if (['ours', 'theirs'].some(side => hunk[side] !== undefined && hunk[side] !== original[side])) {
+          throw Error('Semantic proposal does not match the verified revisions.');
+        }
+        const value = hunk.choice === 'custom' ? hunk.resolved : original[hunk.choice];
+        deleted = value === null;
+        contents = deleted ? '' : value;
+        if (UNRESOLVED.test(contents)) throw Error('Semantic resolution cannot introduce conflict markers.');
+      } else if (snapshot.missingSide) {
         const [hunk] = file.hunks;
         if (file.hunks.length !== 1 || !['ours', 'theirs', 'custom'].includes(hunk.choice)) {
           throw Error('A modify/delete conflict needs one whole-file choice: ours, theirs, or custom.');
@@ -167,9 +210,10 @@ async function prepareChatGPTSyncPreview(vscode, repository, { branch, head, tar
           }),
           'Return every file and hunk in index order. For choice "custom", put the complete replacement text in the "resolved" field. Omit "resolved" for all other choices. Use both-ours-first or both-theirs-first only when both snippets can be kept verbatim without duplication or changing execution order incorrectly. Use ours or theirs only when that side alone implements the intended behavior. If both sides differ from base and the result exactly picks one side, include a reason on that hunk naming the other change and explaining where it is already preserved or why it should be superseded. Include a final newline when appropriate. Do not include conflict markers.',
           'For a modify/delete conflict, missingSide names the side that deleted the file, and its content is null. Review the full base and surviving file as one hunk. Choose the missing side to delete the path, the surviving side to keep its exact bytes, or custom to keep a file with replacement text. Explain the disposition of the edits and the deletion in the per-file decision.',
-          'Give one decision per conflicted file. Write a specific emoji-led commit title and explain the changes from each side, the resulting behavior, and any tradeoff, including any reason for keeping one side. Do not claim that checks ran. Assign the same emoji-led groupTitle to related files so each cohesive repair category becomes one local commit before any remaining substantive upstream sync; unchanged groups and empty sync markers produce no commit. Set groupDescription on the first decision of each group. Write one cohesive Git commit body in plain prose and keep per-file headings and rationale in the individual decisions.',
+          'Configuration migrations in the evidence are semantic conflicts even when Git merged cleanly. Carry topic edits into the incoming active target while preserving unrelated incoming changes and the active reference. Review the superseded source for redundancy; delete it only if no remaining consumer needs it. When no common JSON ancestor exists, inspect both histories rather than assuming every difference is a topic edit. A wholeFile entry supplies complete base, ours, theirs and merged text: choose ours or theirs for an exact version (null deletes), or custom for complete replacement text. Give a decision for every supporting file, even if unchanged.',
+          'Give one decision per conflicted or supporting file. Write a specific emoji-led commit title and explain the changes from each side, the resulting behavior, and any tradeoff, including any reason for keeping one side. Do not claim that checks ran. Assign the same emoji-led groupTitle to related files so each cohesive repair category becomes one local commit before any remaining substantive upstream sync; unchanged groups and empty sync markers produce no commit. Set groupDescription on the first decision of each group. Write one cohesive Git commit body in plain prose and keep per-file headings and rationale in the individual decisions.',
           JSON.stringify({ branch, incomingBranch: defaultBranch,
-            files: [...files].map(([name, { hunks, missingSide }]) => ({ path: name, hunks, missingSide })) })
+            migrations, files: [...files].map(([name, { hunks, missingSide, wholeFile }]) => ({ path: name, hunks, missingSide, wholeFile })) })
         ].join('\n\n'));
         const url = new URL(chatgptMergeUrl('', project));
         url.hash = new URLSearchParams({

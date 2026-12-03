@@ -4,6 +4,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { execFileSync } = require('node:child_process');
+const { discoverReferenceMigrations, verifyReferenceMigrations, compatibleChanges } = require('../../../extension/merge/semantic-sync');
 const {
   githubRepository, findSyncPullRequest, reviewSyncConflicts, reportBody, collectSyncEvidence,
   queueSyncReport, publishSyncReports
@@ -55,6 +56,55 @@ async function run() {
     assert.equal(git('rev-parse', 'HEAD'), evidenceHead);
     assert.equal(git('status', '--porcelain'), '');
     assert.equal((await collectSyncEvidence(root, { headSha: '0'.repeat(40), baseSha: incoming })).status, 'unavailable');
+    // A clean textual integration must not hide a redirected dependency.
+    git('switch', '-c', 'semantic-base', ancestor);
+    const write = (name, value) => fs.writeFileSync(path.join(root, name), JSON.stringify(value) + '\n');
+    const beforeRows = [{ source: '/header', destination: '/old#header' }];
+    write('docs.json', { redirects: { $ref: 'redirects.json' } });
+    write('redirects.json', beforeRows);
+    git('add', '.'); git('commit', '-m', 'Old configuration');
+    const semanticBase = git('rev-parse', 'HEAD');
+    git('switch', '-c', 'semantic-topic');
+    const topicRows = [{ source: '/header', destination: '/new/headers' }];
+    write('redirects.json', topicRows);
+    git('commit', '-am', 'Topic updates historical destination');
+    const semanticHead = git('rev-parse', 'HEAD');
+    git('switch', '-c', 'semantic-incoming', semanticBase);
+    fs.mkdirSync(path.join(root, 'config'));
+    write('docs.json', { redirects: { $ref: 'config/redirects.json' } });
+    const incomingRows = [...beforeRows, { source: '/unrelated', destination: '/new' }];
+    write('config/redirects.json', incomingRows);
+    git('add', '.'); git('commit', '-m', 'Incoming config migration');
+    const semanticIncoming = git('rev-parse', 'HEAD');
+    const migrations = await discoverReferenceMigrations(git, semanticHead, semanticIncoming);
+    assert.equal(migrations.length, 1);
+    assert.equal(migrations[0].source, 'redirects.json');
+    assert.equal(migrations[0].destination, 'config/redirects.json');
+    const autoTree = git('merge-tree', '--write-tree', semanticHead, semanticIncoming);
+    await assert.rejects(verifyReferenceMigrations(git, migrations, semanticHead, semanticIncoming, autoTree), /lost compatible changes/);
+    git('merge', '--no-commit', '--no-ff', semanticHead);
+    write('config/redirects.json', [...topicRows, incomingRows[1]]);
+    git('add', 'config/redirects.json');
+    await verifyReferenceMigrations(git, migrations, semanticHead, semanticIncoming, git('write-tree'));
+    assert.deepEqual(compatibleChanges(beforeRows, topicRows, incomingRows, topicRows), ['/unrelated']);
+    git('merge', '--abort');
+
+    // Independently added configs have no common JSON baseline.
+    git('switch', '-c', 'semantic-new-topic', ancestor);
+    write('docs.json', { redirects: { $ref: 'redirects.json' } });
+    write('redirects.json', topicRows);
+    git('add', '.'); git('commit', '-m', 'New topic configuration');
+    const newHead = git('rev-parse', 'HEAD');
+    git('switch', '-c', 'semantic-new-incoming', ancestor);
+    fs.mkdirSync(path.join(root, 'config'));
+    write('docs.json', { redirects: { $ref: 'config/redirects.json' } });
+    write('config/redirects.json', incomingRows);
+    git('add', '.'); git('commit', '-m', 'New incoming configuration');
+    const newIncoming = git('rev-parse', 'HEAD');
+    const noBaseline = await discoverReferenceMigrations(git, newHead, newIncoming);
+    assert.equal(noBaseline.length, 1);
+    assert.equal(noBaseline[0].comparableAncestor, false);
+    assert.deepEqual(await discoverReferenceMigrations(git, newIncoming, newIncoming), []);
     git('switch', 'topic');
     git('update-ref', 'refs/remotes/origin/main', target);
     git('merge', '--no-ff', '--no-edit', 'main');

@@ -61,7 +61,7 @@ function inside(root, relative) {
   return resolved;
 }
 
-async function inspectPreview(repository, temporary, manifest) {
+async function inspectPreview(repository, temporary, manifest, semanticPaths = []) {
   const root = repository.rootUri?.fsPath;
   if (!root || manifest?.version !== 1 || !Array.isArray(manifest.files)
       || !manifest.files.length || manifest.files.length > 512
@@ -90,7 +90,14 @@ async function inspectPreview(repository, temporary, manifest) {
       throw new Error('Conflict resolution only supports regular text files up to 256 KiB.');
     }
     if (!(await git(root, ['--literal-pathspecs', 'ls-files', '-u', '--', entry.path]))) {
-      throw new Error(entry.path + ' is no longer an unresolved conflict.');
+      const staged = semanticPaths.includes(entry.path) &&
+        await git(root, ['--literal-pathspecs', 'ls-files', '--stage', '-z', '--', entry.path]);
+      if (!staged || !/^100(?:644|755) [a-f0-9]{40,64} 0\t[^\0]+\0?$/.test(staged)) {
+        throw new Error(entry.path + ' is not an unresolved conflict or approved semantic supporting file.');
+      }
+    }
+    if (await fs.realpath(target) !== path.join(await fs.realpath(root), entry.path)) {
+      throw Error('Proposal target must not traverse symlinks.');
     }
     const original = await fs.readFile(target);
     if (sha256(original) !== entry.originalSha) {
@@ -105,8 +112,8 @@ async function inspectPreview(repository, temporary, manifest) {
   return files;
 }
 
-async function applyPreview(repository, temporary, manifest) {
-  const files = await inspectPreview(repository, temporary, manifest);
+async function applyPreview(repository, temporary, manifest, semanticPaths = []) {
+  const files = await inspectPreview(repository, temporary, manifest, semanticPaths);
   const applied = [];
   try {
     for (const file of files) {
@@ -128,7 +135,7 @@ async function applyPreview(repository, temporary, manifest) {
   return files.length;
 }
 
-async function generatePreview(vscode, repository, { sync = false, lindsey, run = exec, findScript = lindseyScript } = {}) {
+async function generatePreview(vscode, repository, { sync = false, lindsey, run = exec, findScript = lindseyScript, semanticPaths = [] } = {}) {
   const root = repository.rootUri?.fsPath;
   if (!root) throw new Error('No local Git repository selected.');
   const temporary = await fs.mkdtemp(path.join(os.tmpdir(), 'sweetiebot-lindsey-'));
@@ -155,7 +162,7 @@ async function generatePreview(vscode, repository, { sync = false, lindsey, run 
         : 'Lindsey could not prepare conflict proposals. Check the local resolution service and retry. No resolutions were applied.');
     }
     if (manifest === undefined) return undefined;
-    const files = await inspectPreview(repository, temporary, manifest);
+    const files = await inspectPreview(repository, temporary, manifest, semanticPaths);
     const decisions = sync && manifest.decisions !== undefined ? validateDecisions(manifest.decisions) : undefined;
     if (decisions && (decisions.length !== files.length || decisions.some(decision => !files.some(file => file.path === decision.path)))) {
       throw Error('Each proposed conflict resolution needs its own decision.');
@@ -174,7 +181,7 @@ async function generatePreview(vscode, repository, { sync = false, lindsey, run 
         'Review the Lindsey diff editors, then choose Apply proposed resolutions to write ' + files.length + ' working-tree file(s). Nothing will be staged, committed or pushed.', action);
       if (approval !== action) return undefined;
     }
-    const applied = await applyPreview(repository, temporary, manifest);
+    const applied = await applyPreview(repository, temporary, manifest, semanticPaths);
     if (sync) return { files: files.map(file => file.deleted
       ? { path: file.path, deleted: true } : { path: file.path, sha256: sha256(file.proposed) }),
       ...(decisions ? { decisions } : {}) };
