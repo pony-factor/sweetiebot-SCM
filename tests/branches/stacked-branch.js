@@ -1,6 +1,7 @@
 'use strict';
 
 const assert = require('node:assert/strict');
+const path = require('node:path');
 const { createStackedBranch, linkPublishedStack } = require('../../extension/branches/stacked-branch');
 
 function fixture(tracked = false, version = '0.3.0') {
@@ -14,7 +15,8 @@ function fixture(tracked = false, version = '0.3.0') {
     async getRefs() { return [{ name: 'parent' }, { name: 'origin/main' }, { name: 'origin/used' }]; },
     async checkout(branch) { calls.push(['checkout', branch]); current = branch; this.state.HEAD.name = branch; }
   };
-  const execute = async (program, args) => {
+  const execute = async (executable, args) => {
+    const program = path.basename(executable);
     calls.push([program, ...args]);
     if (program === 'git' && args[1] === '--absolute-git-dir') return { stdout: '/fictional/repository/.git' };
     if (program === 'git' && args[0] === 'rev-parse') return { stdout: sha };

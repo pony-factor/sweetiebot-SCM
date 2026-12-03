@@ -6,6 +6,7 @@ const path = require('node:path');
 const { promisify } = require('node:util');
 const { loadBranchNameHistory, chooseBranchName, saveBranchNameHistory } = require('./name-selection');
 const { routeBranch } = require('./shared-main');
+const { ghExecutable } = require('./strip');
 
 const executeFile = promisify(execFile);
 const environment = { ...process.env, GIT_TERMINAL_PROMPT: '0', GH_PROMPT_DISABLED: '1' };
@@ -23,6 +24,7 @@ async function createStackedBranch(vscode, repository, options, dependencies = {
   if (!names.length) throw new Error('No pony branch names are configured.');
   const execute = dependencies.execute || executeFile;
   const run = (program, args) => execute(program, args, { cwd: root, timeout: 120000, env: environment });
+  const gh = ghExecutable();
 
   await repository.status();
   if (repository.state.HEAD?.name !== parent) {
@@ -40,8 +42,9 @@ async function createStackedBranch(vscode, repository, options, dependencies = {
   const startingSha = output(await run('git', ['rev-parse', '--verify', 'HEAD']));
   let version;
   try {
-    version = output(await run('gh', ['stack', '--version']));
-  } catch {
+    version = output(await run(gh, ['stack', '--version']));
+  } catch (error) {
+    if (error.code !== 'ENOENT' && !/unknown command ["']stack["']/i.test(errorText(error))) throw error;
     throw new Error('Install GitHub CLI and its gh-stack extension: gh extension install github/gh-stack');
   }
   // Older versions store stack membership in the source worktree only.
@@ -65,18 +68,18 @@ async function createStackedBranch(vscode, repository, options, dependencies = {
 
   let tracked = true;
   try {
-    await run('gh', ['stack', 'view', '--json']);
+    await run(gh, ['stack', 'view', '--json']);
   } catch (error) {
     if (!/(?:not|no) (?:\w+ )*stack|stack (?:not found|does not exist)/i.test(errorText(error))) throw error;
     tracked = false;
   }
   assertNoOperation();
-  if (!tracked) await run('gh', ['stack', 'init', '--base', defaultBranch, parent]);
+  if (!tracked) await run(gh, ['stack', 'init', '--base', defaultBranch, parent]);
 
   // gh stack add checks that parent is the current top layer. It creates
   // a branch from HEAD and registers it without pushing or publishing any PR.
   try {
-    await run('gh', ['stack', 'add', branch]);
+    await run(gh, ['stack', 'add', branch]);
   } finally {
     if (output(await run('git', ['branch', '--show-current'])) === branch) {
       await run('git', ['switch', parent]);
@@ -102,7 +105,8 @@ async function linkPublishedStack(root, repositoryUrl, branch, parent, published
   if (!root || typeof publishedUrl !== 'string' || !publishedUrl.startsWith(prefix)
       || !/^\d+$/.test(publishedUrl.slice(prefix.length))) return false;
   const execute = dependencies.execute || executeFile;
-  const run = args => execute('gh', args, { cwd: root, timeout: 120000, env: environment });
+  const gh = ghExecutable();
+  const run = args => execute(gh, args, { cwd: root, timeout: 120000, env: environment });
   const parentPR = JSON.parse(output(await run(['pr', 'view', parent, '--json', 'number,headRefName,state'])));
   const childPR = JSON.parse(output(await run(['pr', 'view', branch, '--json', 'number,headRefName,state'])));
   if (parentPR.headRefName !== parent || childPR.headRefName !== branch
