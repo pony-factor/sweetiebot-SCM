@@ -207,6 +207,21 @@ class SettingsValidationTests(unittest.TestCase):
         self.assertEqual(parsed["branchCustomNames"], "my-oc,rainy-friend")
         self.assertIn('"id":"friends"', parsed["branchNameImports"])
 
+    def test_ai_review_model_is_independent_and_round_trips(self):
+        values = form_values()
+        values["aiReviewModel"] = ["custom:review"]
+        values["workspaceSearchChatModel"] = ["custom:search"]
+        parsed = configurator.parse_submission(values)
+        payload = configurator.extension_settings_payload(parsed)
+        self.assertEqual(payload["vscodeSettings"]["aiReviewModel"], "custom:review")
+        self.assertEqual(payload["workspaceSearch"]["chatModel"], "custom:search")
+        current = dict(toolkit_settings.DEFAULT_SETTINGS)
+        configurator.apply_vscode_settings(current, payload)
+        self.assertEqual(current["aiReviewModel"], "custom:review")
+        page = configurator.render_form(current, [], "Ready", "test-token", "Save")
+        self.assertIn('data-model-picker="aiReviewModel"', page)
+        self.assertIn('name="aiReviewModel" value="custom:review"', page)
+
     def test_ask_ollama_requires_chat_model_when_enabled(self):
         values = form_values()
         values["workspaceSearchAskOllama"] = ["true"]

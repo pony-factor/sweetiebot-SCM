@@ -161,6 +161,7 @@ async function ensureSettingsServer(context, openBrowserWhenReady = false, welco
       kefaniaUseThemeColors: scm.get('kefaniaUseThemeColors', true),
       chatgptReviewProjectUrl: scm.get('chatgptReviewProjectUrl', ""),
       spellcheckDateFormat: scm.get('spellcheckDateFormat', "preserve"),
+      aiReviewModel: scm.get('aiReviewModel', 'qwen2.5-coder:7b'),
       durableBackgroundCommits: scm.get('durableBackgroundCommits', false),
       compactWindowButton: scm.get('compactWindowButton', true),
       newWorkspaceWindowButton: scm.get('newWorkspaceWindowButton', true),

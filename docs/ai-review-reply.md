@@ -6,11 +6,15 @@ For a fork checkout, the button searches both the configured remote repository a
 
 Selecting a thread appends a fix prompt to the active Codex composer for you to review and send. If the composer is unavailable, open a Codex chat and choose **Draft fix prompt in Codex** from the pending review menu, or copy the prompt from the notification.
 
-Once the final one-commit change is visible on the remote branch, Sweetiebot verifies the PR head and that the commit actually modifies the reviewed file. It then asks the local Ollama chat model (or `qwen2.5-coder:7b` by default) to compare **the selected review text with the published diff**. A positive, bounded explanation becomes a reply *in the original inline review thread*, with a link to the exact commit. After GitHub confirms the reply, Sweetiebot resolves the thread as the dedicated reviewer if permitted. Otherwise it verifies the checkout's GitHub account through its Git credential helper and uses that account only to resolve the thread. If neither account has permission, the reply stays posted and the thread stays open.
+Once the final one-commit change is visible on the remote branch, Sweetiebot verifies the PR head and that the commit actually modifies the reviewed file. It then asks the dedicated local Ollama review-reply model (`qwen2.5-coder:7b` by default) to compare **the selected review text with the published diff**. A positive, bounded explanation becomes a reply *in the original inline review thread*, with a link to the exact commit. After GitHub confirms the reply, Sweetiebot resolves the thread as the dedicated reviewer if permitted. Otherwise it verifies the checkout's GitHub account through its Git credential helper and uses that account only to resolve the thread. If neither account has permission, the reply stays posted and the thread stays open.
 
 **Safeguards:** It does not post while a commit title is pending finalization, before the push lands, if the PR/branch changes, if multiple commits intervened, if the reviewed file was untouched, if the diff is too large, or when Ollama cannot substantiate the resolution. It does not rewrite existing GitHub comments. Failed reply/resolution operations can be retried through the same button, without intentionally duplicating the inline reply. One selection may be pending per checkout/branch. The configured dedicated AI reviewer always authors the inline reply.
 
 If the configured Ollama model times out or is unavailable on the local server, Sweetiebot tries `qwen2.5-coder:7b` on that server. If the assessment still fails, the linked review can be retried from **Respond to AI Review**.
+
+## AI review reply model
+
+In **Magic Settings → GitHub & Pull Requests → AI GitHub Account**, choose **AI review reply model** from the Ollama model picker, or enter a model tag and download it before use. The preference is `sweetiebot.aiReviewModel` (Git configuration: `sweetiebot.ai-review-model`). It does not read or change the workspace-search chat model. Existing search-model selections are not migrated; select the desired review model explicitly if you previously relied on the shared setting. The default remains `qwen2.5-coder:7b`.
 
 ## AI GitHub account
 

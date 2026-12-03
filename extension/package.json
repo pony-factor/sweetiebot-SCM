@@ -551,6 +551,12 @@
           "default": false,
           "description": "Show the Ask Ollama action. Requires an explicit chat model."
         },
+        "sweetiebot.aiReviewModel": {
+          "type": "string",
+          "default": "qwen2.5-coder:7b",
+          "scope": "application",
+          "description": "Local Ollama model for automatic replies to inline PR code reviews, independent of workspace search."
+        },
         "sweetiebot.workspaceSearch.chatModel": {
           "type": "string",
           "default": "",

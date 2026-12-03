@@ -87,8 +87,12 @@ async function run() {
   assert.match(draft, /> Handle null\n> Inspect this branch\./);
   const originalFetch = globalThis.fetch;
   const attemptedModels = [];
-  const reviewConfig = model => ({ workspace: { getConfiguration: () => ({
-    get: (key, fallback) => key === 'chatModel' ? model : fallback
+  const reviewConfig = model => ({ workspace: { getConfiguration: section => ({
+    get: (key, fallback) => {
+      if (section === 'sweetiebot' && key === 'aiReviewModel') return model;
+      if (section === 'sweetiebot.workspaceSearch' && key === 'chatModel') return 'custom:search';
+      return fallback;
+    }
   }) } });
   try {
     globalThis.fetch = async (_url, options) => {
@@ -100,6 +104,21 @@ async function run() {
     assert.deepEqual(await assessWithOllama(reviewConfig('slow-model'), job, result.patch),
       { resolved: true, explanation: 'Handled null.' });
     assert.deepEqual(attemptedModels, ['slow-model', 'qwen2.5-coder:7b']);
+    attemptedModels.length = 0;
+    for (const model of ['custom:review', '']) {
+      assert.equal((await assessWithOllama(reviewConfig(model), job, result.patch)).resolved, true);
+    }
+    assert.deepEqual(attemptedModels, ['custom:review', 'qwen2.5-coder:7b']);
+    attemptedModels.length = 0;
+    globalThis.fetch = async (url, options) => {
+      assert.equal(String(url), 'http://127.0.0.1:11434/api/generate');
+      const { model } = JSON.parse(options.body);
+      attemptedModels.push(model);
+      if (model === 'missing-model') return new Response(null, { status: 404 });
+      return Response.json({ response: '{"resolved":true,"explanation":"Handled null."}' });
+    };
+    assert.equal((await assessWithOllama(reviewConfig('missing-model'), job, result.patch)).resolved, true);
+    assert.deepEqual(attemptedModels, ['missing-model', 'qwen2.5-coder:7b']);
     globalThis.fetch = async () => { throw new DOMException('Simulated timeout', 'TimeoutError'); };
     await assert.rejects(() => assessWithOllama(reviewConfig(''), job, result.patch),
       /timed out after 90 seconds with qwen2\.5-coder:7b/);
