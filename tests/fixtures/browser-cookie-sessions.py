@@ -49,9 +49,12 @@ def main():
                     [sys.argv[1], str(Path(__file__).with_suffix('.cjs')), str(config), phase],
                     cwd=ROOT, env=env, timeout=45,
                 )
-                expected = -signal.SIGKILL if phase == 'seed-abrupt' else 0
-                if run.returncode != expected:
-                    raise RuntimeError(f'{name} {phase} exited with {run.returncode}, expected {expected}')
+                if phase == 'seed-abrupt':
+                    # The npm Electron launcher translates a child's signal into status 1.
+                    if run.returncode not in (-signal.SIGKILL, 1) or not (root / 'abrupt-ready').is_file():
+                        raise RuntimeError(f'{name} did not reach forced termination ({run.returncode})')
+                else:
+                    run.check_returncode()
 
 
 if __name__ == '__main__':

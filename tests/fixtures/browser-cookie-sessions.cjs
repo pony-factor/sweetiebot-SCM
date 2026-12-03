@@ -98,7 +98,7 @@ app.whenReady().then(async () => {
     };
     await visit(repository, '/seed-abrupt', 'authenticated');
     await flushed;
-    console.log('Real Electron flushed sign-in cookies before the quit handler ran.');
+    fs.writeFileSync(path.join(root, 'abrupt-ready'), '');
     process.kill(process.pid, 'SIGKILL');
     return;
   }
