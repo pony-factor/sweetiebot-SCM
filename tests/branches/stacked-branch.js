@@ -1,9 +1,10 @@
 'use strict';
 
 const assert = require('node:assert/strict');
+const path = require('node:path');
 const { createStackedBranch, linkPublishedStack } = require('../../extension/branches/stacked-branch');
 
-function fixture(tracked = false) {
+function fixture(tracked = false, version = '0.3.0') {
   const calls = [];
   let current = 'parent';
   let sha = '0123456789';
@@ -14,12 +15,14 @@ function fixture(tracked = false) {
     async getRefs() { return [{ name: 'parent' }, { name: 'origin/main' }, { name: 'origin/used' }]; },
     async checkout(branch) { calls.push(['checkout', branch]); current = branch; this.state.HEAD.name = branch; }
   };
-  const execute = async (program, args) => {
+  const execute = async (executable, args) => {
+    const program = path.basename(executable);
     calls.push([program, ...args]);
-    if (program === 'git' && args[0] === 'status') return { stdout: '' };
+    if (program === 'git' && args[1] === '--absolute-git-dir') return { stdout: '/fictional/repository/.git' };
     if (program === 'git' && args[0] === 'rev-parse') return { stdout: sha };
     if (program === 'git' && args[0] === 'branch') return { stdout: current };
     if (program === 'git' && args[0] === 'switch') current = args[1];
+    if (program === 'gh' && args[1] === '--version') return { stdout: `gh stack version ${version}` };
     if (program === 'gh' && args[1] === 'view' && !tracked) {
       throw Object.assign(new Error('not in a stack'), { stderr: 'not in a stack' });
     }
@@ -32,7 +35,7 @@ function fixture(tracked = false) {
     saveHistory: async () => {},
     randomInt: () => 0,
     openBranch: async (_vscode, _repository, options) => {
-      calls.push(['route', options.branch, options.adoptExisting]);
+      calls.push(['route', options]);
       return true;
     }
   };
@@ -51,15 +54,30 @@ async function run() {
     assert(calls.some(c => c[0] === 'git' && c[1] === 'switch' && c[2] === 'parent'));
     assert(calls.some(c => c[0] === 'git' && c[1] === 'config' &&
       c.includes('branch.luna.sweetiebot-stack-parent') && c.includes('parent')));
-    assert(calls.some(c => c[0] === 'route' && c[1] === 'luna' && c[2] === true));
+    assert.deepEqual(calls.find(c => c[0] === 'route'), ['route', {
+      branch: 'luna', create: true, adoptExisting: true, expectedHead: 'refs/heads/parent', expectedTip: '0123456789'
+    }]);
   }
 
   const dirty = fixture(true);
   dirty.repository.state.indexChanges = [{}];
-  await assert.rejects(createStackedBranch({}, dirty.repository,
-    { parent: 'parent', defaultBranch: 'main', names: ['luna'] }, dirty.dependencies),
-  /Commit or preserve pending changes/);
-  assert(!dirty.calls.some(c => c[0] === 'gh'));
+  dirty.repository.state.workingTreeChanges = [{}];
+  assert.equal(await createStackedBranch({}, dirty.repository,
+    { parent: 'parent', defaultBranch: 'main', names: ['luna'] }, dirty.dependencies), 'luna');
+  assert(dirty.calls.find(c => c[0] === 'route')[1].create);
+
+  const conflicted = fixture(true);
+  conflicted.repository.state.mergeChanges = [{}];
+  await assert.rejects(createStackedBranch({}, conflicted.repository,
+    { parent: 'parent', defaultBranch: 'main', names: ['luna'] }, conflicted.dependencies),
+  /Finish the current Git operation/);
+  assert(!conflicted.calls.some(c => c[0] === 'gh'));
+
+  const outdated = fixture(false, '0.1.0');
+  await assert.rejects(createStackedBranch({}, outdated.repository,
+    { parent: 'parent', defaultBranch: 'main', names: ['luna'] }, outdated.dependencies),
+  /gh extension upgrade stack/);
+  assert.deepEqual(outdated.calls.filter(c => c[0] === 'gh'), [['gh', 'stack', '--version']]);
 
   const changed = fixture(true);
   changed.repository.state.HEAD.name = 'wrong';

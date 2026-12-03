@@ -245,4 +245,4 @@ async function checkoutBranchStrip(repository, { branch, remote = 'origin', onOc
 }
 
 module.exports = { groupBranchRefs, parseGitHubRemote, pullRequestCacheKey,
-  cachedPullRequestLookup, listBranchStrip, checkoutBranchStrip, pullRequestNames, omitMergedBranches };
+  cachedPullRequestLookup, listBranchStrip, checkoutBranchStrip, pullRequestNames, omitMergedBranches, ghExecutable };
