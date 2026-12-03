@@ -5,25 +5,24 @@
   if (globalThis.scmToolkitCodexComposerLayout) return;
   globalThis.scmToolkitCodexComposerLayout = true;
   const layout = __SCM_TOOLKIT_COMPOSER_LAYOUT__;
-  const names = {
-    input: "Message input", model: "Model / thinking", attachments: "Attachments",
-    access: "Access permissions", location: "Computer / location / usage",
-    clipboard: "Clipboard Send / Queue", send: "Send / Stop"
-  };
   const hidden = new Set((layout.hidden || []).filter(id => id !== "input"));
   const accessSelector = 'button[data-composer-navigation-target="permissions"]';
   const footerSelector = '[data-composer-footer-responsive], [class*="ComposerLayoutFooter_"]';
   const conceal = "position:absolute!important;width:1px!important;height:1px!important;overflow:hidden!important;clip-path:inset(50%)!important;opacity:0!important;pointer-events:none!important;";
   const style = document.createElement("style");
   style.textContent = [
-    ".scm-toolkit-custom-layout-controlled{display:flex!important;flex-wrap:wrap;justify-content:flex-start!important;box-sizing:border-box;min-width:0;max-width:100%;}",
+    ".scm-toolkit-custom-layout-controlled{display:flex!important;flex-wrap:wrap;align-items:center;justify-content:flex-start!important;box-sizing:border-box;min-width:0;max-width:100%;}",
     ".scm-toolkit-custom-layout-controlled .scm-toolkit-layout-group{display:contents!important;}",
     ".scm-toolkit-custom-layout-controlled>*,.scm-toolkit-custom-layout-controlled .scm-toolkit-layout-group>*{flex:0 0 auto!important;margin-inline-start:0!important;}",
-    ".scm-toolkit-custom-layout-controlled [class*=AdaptiveFooterInput_]{box-sizing:border-box!important;min-width:0!important;max-width:100%!important;flex:1 1 100%!important;margin-inline:0!important;}",
+    ".scm-toolkit-custom-layout-controlled > .scm-toolkit-layout-input{box-sizing:border-box!important;min-width:0!important;max-width:100%!important;flex:1 1 100%!important;margin-inline:0!important;order:-1!important;}",
     `.scm-toolkit-layout-concealed{${conceal}}`,
     // Codex can mount access buttons outside the footer or in multiple composer variants.
     hidden.has("access") ? `:root[data-codex-window-type="extension"] ${accessSelector}{${conceal}}` : "",
     ".scm-toolkit-custom-layout-controlled .scm-toolkit-layout-aligned{margin-inline-start:0!important;}",
+    // Let native measured labels use the remaining space after the fixed-width buttons.
+    '.scm-toolkit-custom-layout-controlled .scm-toolkit-layout-aligned:has(> [class~="@container/composer-control"]){flex:1 1 0px!important;max-inline-size:max-content;}',
+    // The model trigger is positioned inside a wider box that measures its full label.
+    '.scm-toolkit-custom-layout-controlled .scm-toolkit-model-left > [class~="@container/composer-control"] > :has(> button:is([data-composer-navigation-target="model"], [data-composer-navigation-target="reasoning"])){justify-content:flex-start;}',
     ".scm-toolkit-custom-layout-controlled .scm-toolkit-layout-right-start{margin-inline-start:auto!important;}"
   ].join("\n");
   document.head.append(style);
@@ -48,12 +47,15 @@
     }
     const buttons = [...composer.querySelectorAll("button")];
     const find = predicate => buttons.find(predicate);
-    const input = footer.querySelector('[class*="AdaptiveFooterInput_"]')
-      || composer.querySelector('[class*="AdaptiveFooterInput_"]');
+    const input = footer.querySelector(
+      ':scope > :is([data-composer-input], [class*="AdaptiveFooterInput_"], :has([data-composer-input]))'
+    );
+    if (input && !input.classList.contains("scm-toolkit-layout-input")) {
+      input.classList.add("scm-toolkit-layout-input");
+    }
     return {
       footer,
       controls: {
-        input,
         model: footer.querySelector('button:is([data-composer-navigation-target="model"], [data-composer-navigation-target="reasoning"])'),
         attachments: find(b => b.getAttribute("data-composer-navigation-target") === "attachments"
           || /^(add (context|files?|attachment)|attach files?)/i.test(label(b))),
@@ -71,24 +73,21 @@
   function slot(node, footer) {
     if (!node) return null;
     if (node.scmToolkitLayoutSlot?.parentElement === footer) return node.scmToolkitLayoutSlot;
-    let candidate = node;
-    while (candidate.parentElement && candidate.parentElement !== footer
-      && footer.contains(candidate.parentElement)) candidate = candidate.parentElement;
-    // Native action groups can contain both alignment groups. Expose their
-    // slots to the footer while retaining each control's own wrapper.
-    if (candidate !== node && candidate.querySelectorAll("button").length > 1) {
-      let control = node;
-      while (control.parentElement !== footer && control.parentElement.querySelectorAll("button").length === 1) {
-        control = control.parentElement;
-      }
-      for (let parent = control.parentElement; parent && parent !== footer;
-        parent = parent.parentElement) {
-        if (!parent.classList.contains("scm-toolkit-layout-group"))
-          parent.classList.add("scm-toolkit-layout-group");
-      }
-      return control;
+    if (!footer.contains(node)) return node;
+    let control = node;
+    // Order the outermost single-button wrapper that generates a flex item.
+    // Native display:contents wrappers have no box for order or auto margins.
+    for (let parent = node.parentElement; parent !== footer;
+      parent = parent.parentElement) {
+      if (parent.querySelectorAll("button").length > 1) break;
+      if (getComputedStyle(parent).display !== "contents") control = parent;
     }
-    return candidate;
+    for (let parent = control.parentElement; parent !== footer;
+      parent = parent.parentElement) {
+      if (!parent.classList.contains("scm-toolkit-layout-group"))
+        parent.classList.add("scm-toolkit-layout-group");
+    }
+    return control;
   }
 
   function scan() {
@@ -99,8 +98,9 @@
     const left = layout.left || (layout.visible || []).filter(id => id !== "send");
     const right = layout.right || (layout.visible || []).filter(id => id === "send");
     const ordered = [...left, ...right];
+    const targets = Object.fromEntries(Object.entries(controls).map(([id, node]) => [id, slot(node, footer)]));
     const firstRight = right.find(id => {
-      const target = slot(controls[id], footer);
+      const target = targets[id];
       return target && footer.contains(target) && !hidden.has(id);
     });
     if (!footer.classList.contains("scm-toolkit-custom-layout-controlled"))
@@ -109,23 +109,20 @@
     // Keep React's native nodes in place and use footer flex order for the
     // left/right rail. A single auto margin starts the right-aligned group.
     ordered.forEach((id, index) => {
-      const node = controls[id];
-      if (!node) return;
-      const target = slot(node, footer);
+      const target = targets[id];
       if (!target || reserved.has(target)) return;
       reserved.add(target);
-      const order = id === "input" ? "-1" : String(index);
+      const order = String(index);
       if (target.style.order !== order) target.style.order = order;
-      if (id === "input" && target.style.flexBasis !== "100%") target.style.flexBasis = "100%";
       if (footer.contains(target)) {
         target.classList.toggle("scm-toolkit-layout-aligned", true);
+        if (id === "model") target.classList.toggle("scm-toolkit-model-left", index < left.length);
         target.classList.toggle("scm-toolkit-layout-right-start", id === firstRight);
       }
     });
-    for (const id of Object.keys(names)) {
+    for (const [id, target] of Object.entries(targets)) {
+      if (!target) continue;
       const node = controls[id];
-      if (!node) continue;
-      const target = slot(node, footer);
       const shouldHide = hidden.has(id);
       if (target.classList.contains("scm-toolkit-layout-concealed") !== shouldHide) {
         target.classList.toggle("scm-toolkit-layout-concealed", shouldHide);

@@ -40,8 +40,23 @@ async function check(defaultName) {
   assert.equal(await resolveDefaultBranch({ rootUri: { fsPath: work } }), 'canonical-custom',
     'Canonical local overrides win when both names exist');
 }
+
+async function checkEmptyRemote() {
+  const remote = path.join(root, 'empty.git');
+  const work = path.join(root, 'empty');
+  git(root, 'init', '--bare', '--initial-branch=main', remote);
+  git(root, 'clone', remote, work);
+  const repository = () => ({ rootUri: { fsPath: work } });
+  assert.equal(await resolveDefaultBranch(repository()), 'main',
+    'Use the unborn checkout branch when the configured remote has no branches');
+  git(work, 'remote', 'set-url', 'origin', path.join(root, 'unreachable.git'));
+  await assert.rejects(resolveDefaultBranch(repository()), /Could not determine/,
+    'An unreachable remote does not establish that it is empty');
+}
+
 (async () => {
   try {
+    await checkEmptyRemote();
     for (const branch of ['main', 'master', 'notes']) {
       const work = path.join(root, 'local-' + branch);
       git(root, 'init', '--initial-branch=' + branch, work);

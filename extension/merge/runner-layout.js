@@ -107,12 +107,14 @@ async function moveTab(vscode,tab,column) {
   await vscode.commands.executeCommand('moveActiveEditor',{to:'position',by:'group',value:column});
 }
 function runnerLayout(compact) {
-  const center=compact?0.6:0.44;
-  const side=(1-center)/2;
+  // VS Code applies pixel minimums before scaling the grid to the window.
+  // Start with realistic dimensions so the two rows keep equal heights.
+  const center=compact?600:440;
+  const side=(1000-center)/2;
   return {orientation:0,groups:[
-    {size:side,groups:[{size:0.5},{size:0.5}]},
+    {size:side,groups:[{size:500},{size:500}]},
     {size:center},
-    {size:side,groups:[{size:0.5},{size:0.5}]}
+    {size:side,groups:[{size:500},{size:500}]}
   ]};
 }
 // Keep the report in the center and preserve all four corner groups. Width

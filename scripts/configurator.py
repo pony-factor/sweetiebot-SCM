@@ -35,7 +35,7 @@ from collections.abc import Callable
 from pathlib import Path
 from dataclasses import dataclass
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from toolkit_settings import PLACEHOLDER_PREFIX_PATTERN, load_settings, VSCODE_SETTINGS, migrate_legacy_git_settings
+from toolkit_settings import PLACEHOLDER_PREFIX_PATTERN, load_settings, VSCODE_SETTINGS, migrate_legacy_git_settings, resolve_workbench_css_path
 from commit_diagnostics_dashboard import (
     DIAGNOSTICS_PANEL, DIAGNOSTICS_SCRIPT, DIAGNOSTICS_STYLE, read_diagnostics,
 )
@@ -338,6 +338,12 @@ SETTINGS = (
     Setting("autoPublishToggle", "sweetiebot.auto-publish-toggle", "Auto-publish toggle", "Show the cloud control that publishes newly selected local branches to the configured remote.", "Message bar"),
     Setting("autoPublishNewBranches", "sweetiebot.auto-publish-new-branches", "Automatically publish new branches", "Publish newly selected local branches to the configured remote. Saved as your VS Code user preference; the cloud control reflects this setting.", "Source control"),
     Setting("automaticBranchCleanup", "sweetiebot.automatic-branch-cleanup", "Automatically clean merged branches", "Check for merged branches on startup and every ten minutes, and remove eligible local branches.", "Source control"),
+    Setting("caseOnlyRenameDetection", "sweetiebot.case-only-rename-detection", "Case-only filename renames", "Detect capitalization-only renames by default. Repository overrides remain supported.", "Source control"),
+    Setting("prewarmBranchWorktrees", "sweetiebot.prewarm-branch-worktrees", "Prepare branch worktrees", "Prepare clean detached worktrees for faster new-branch handoffs.", "Source control"),
+    Setting("preparedWorktreesPerRepository", "sweetiebot.prepared-worktrees-per-repository", "Prepared worktrees per repository", "Maximum clean standby worktrees per shared Git database.", "Source control", "integer", minimum=1, maximum=6),
+    Setting("replenishPreparedWorktrees", "sweetiebot.replenish-prepared-worktrees", "Replenish prepared worktrees", "Refill and refresh standby worktrees while the repository is open.", "Source control"),
+    Setting("preparedWorktreeIdleMinutes", "sweetiebot.prepared-worktree-idle-minutes", "Prepared worktree idle minutes", "Idle time before clean, unused standby worktrees are eligible for reclamation.", "Source control", "integer", minimum=5, maximum=1440),
+    Setting("promptForIndependentWorkspaceTrust", "sweetiebot.prompt-for-independent-workspace-trust", "Prompt for workspace trust", "Offer the native trust dialog for the Sweetiebot Workspaces parent directory.", "Source control"),
     Setting("automaticWorkspaceCleanup", "sweetiebot.automatic-workspace-cleanup", "Automatically clean merged workspaces", "Remove only inactive Sweetiebot-managed independent workspaces whose pull requests are verified merged into main; preserve dirty files, unmerged branches, and unpublished commits.", "Source control"),
     Setting("hideSCMProgress", "sweetiebot.hide-scm-progress", "Hide Source Control progress bar", "Hide the progress animation during Git operations and background refreshes.", "Source control"),
     Setting("singleRepositoryPerWindow", "sweetiebot.single-repository-per-window", "One Git checkout per window", "Keep Source Control and Codex on the window’s primary checkout, and warn before blocking files from another linked worktree.", "Source control"),
@@ -364,6 +370,8 @@ SETTINGS = (
     Setting("graphOpenWorkingFile", "sweetiebot.graph-open-working-file", "Open graph files from working tree", "Make Source Control Graph Open File target the checked-out working-tree file instead of the selected commit snapshot.", "Source control"),
     Setting("normalizeStagedWhitespace", "sweetiebot.normalize-staged-whitespace", "Normalize line endings and whitespace", "Remove trailing spaces on added lines and ensure exactly one final newline in eligible staged text files, preserving LF or CRLF. Applies to ordinary commits and Commit with Codex, including typed messages. Disable to preserve staged file formatting.", "Source control"),
     Setting("compactWindowButton", "sweetiebot.compact-window-button", "Show compact-window button", "Show the title-bar button that switches between compact and restored window sizes.", "Window"),
+    Setting("fileIconColor", "sweetiebot.file-icon-color", "Folder and Markdown icon color", "Choose a tint for folder and Markdown icons. Leave blank to use the VS Code file icon theme. Rebuild the app to apply changes.", "Window", "color_picker"),
+    Setting("customWorkbenchCssPath", "sweetiebot.custom-workbench-css-path", "Custom workbench CSS file", "Path to a local .css file. Sweetiebot reads it again on every rebuild or repair. Leave blank to disable custom CSS.", "Window", "optional_text"),
     Setting("newWorkspaceWindowButton", "sweetiebot.new-workspace-window-button", "Show new-workspace-window button", "Show the title-bar button that opens the same repository folders in a new workspace window.", "Window"),
     Setting("windowHeading", "sweetiebot.window-heading", "Title-bar heading", "Leave blank to follow VS Code's window.title setting. Use VS Code title variables, e.g. ${rootName} (${activeRepositoryBranchName}). This changes the visible heading independently of the window name.", "Window", "optional_text"),
     Setting("windowName", "sweetiebot.window-name", "Window name", "Name shown in macOS and window switchers. Leave blank to follow VS Code's window.title setting. Use the same title variables as the heading; Pushing is added automatically while publication is pending.", "Window", "optional_text"),
@@ -412,7 +420,6 @@ SETTINGS = (
     Setting("aiCoremlModel", "sweetiebot.ai-coreml-model", "Core ML model", "Registered CoreML-LLM model ID. Default qwen3.5-2b; run sweetiebot-ane --prepare MODEL to download and compile it before use.", "AI", "text"),
     Setting("aiCoremlLowMemoryModel", "sweetiebot.ai-coreml-low-memory-model", "Core ML low-memory model", "Registered smaller CoreML-LLM model ID, used when available RAM falls below your threshold.", "AI", "text"),
     Setting("aiCoremlCommand", "sweetiebot.ai-coreml-command", "Core ML bridge executable", "Absolute path to your locally built sweetiebot-ane bridge. Install instructions in native/coreml-llm-bridge/README.md.", "AI", "text"),
-    Setting("durableBackgroundCommits", "sweetiebot.durable-background-commits", "Durable background Commit and Push", "Commit staged changes locally at once with a placeholder, then apply the generated message and optionally push in the background. Includes offline retries and restart recovery. Off by default.", "Commits"),
     Setting("placeholderPrefix", "sweetiebot.placeholder-prefix", "Provisional commit prefix", "Customize the temporary title prefix used while background commit titles are generated. Include the trailing underscore; use 2–16 ASCII letters, digits, hyphens, or underscores, starting with a letter. Default: hoof_. Existing jobs retain the prefix they started with.", "Commits", "placeholder_prefix"),
     Setting("aiDetailedCommitStyle", "sweetiebot.ai-detailed-commit-style", "Detailed AI commit descriptions on all branches", "Opt in to generated explanatory commit bodies on topic branches as well as main. Your configured instructions, emoji priorities, and co-author settings apply in both fast and durable modes.", "AI"),
     Setting("aiTitleExplanations", "sweetiebot.ai-title-explanations", "Explain AI commit title choices", "Optional: ask the same Ollama generation request for a short explanation of the title wording. Diagnostics shows a collapsible Why this title? note. Explanations are stored locally in diagnostics logs and JSON exports, never in the Git commit. Off by default for speed and privacy.", "AI"),
@@ -433,11 +440,16 @@ SETTINGS = (
     Setting("mergeAutoRefresh", "sweetiebot.merge-auto-refresh", "Refresh active merge dashboard", "Refresh GitHub status only while the merge dashboard is visible and its window is focused. Local merge work continues in the background.", "GitHub"),
     Setting("mergeRefreshIntervalSeconds", "sweetiebot.merge-refresh-interval-seconds", "Merge refresh interval (seconds)", "Delay between GitHub status updates in an active merge dashboard. Choose 30–3600 seconds.", "GitHub", "integer", minimum=30, maximum=3600),
     Setting("githubRateLimitCooldownSeconds", "sweetiebot.github-rate-limit-cooldown-seconds", "GitHub rate-limit fallback (seconds)", "Pause when GitHub does not supply a reset time. Choose 60–3600 seconds. Server reset times always take precedence.", "GitHub", "integer", minimum=60, maximum=3600),
+    Setting("mergePostStatusUpdates", "sweetiebot.merge-post-status-updates", "Post merge status updates", "Opt in to concise GitHub status comments after verified conflict resolution or repairs.", "Lindsey"),
+    Setting("mergeAutoFixCi", "sweetiebot.merge-auto-fix-ci", "Automatically repair failing checks", "Open one repair task per verified failing PR head. Never bypasses merge checks.", "Lindsey"),
+    Setting("mergeAutoFixConflicts", "sweetiebot.merge-auto-fix-conflicts", "Automatically repair merge conflicts", "Open one repair task per confirmed conflict after the runner defers it.", "Lindsey"),
+    Setting("mergeAutoFixCiMethod", "sweetiebot.merge-auto-fix-ci-method", "Automatic repair runner", "Choose GPT web or the isolated Codex branch workspace for repairs.", "Lindsey", "select", ("web", "codex")),
     Setting("mergePostSummaries", "sweetiebot.merge-post-summaries", "Post AI merge summaries to GitHub", "Opt in to a concise summary on each selected PR after its merge is verified. Local explanations always remain available. Off by default.", "Lindsey"),
     Setting("mergeShowPrCommits", "sweetiebot.merge-show-pr-commits", "Show PR commits in bulk merge", "Display the selected PR’s commit-history graph in Lindsey’s bulk-merge details. Hide it to give the diff the full width without changing merge behavior. On by default.", "Lindsey"),
     Setting("mergeTimelineTimestampMode", "sweetiebot.merge-timeline-timestamp-mode", "Activity timeline timestamps", "Choose hidden, relative elapsed time, or local clock time in Lindsey’s activity timeline.", "Lindsey", "select", ("hidden", "relative", "clock")),
     Setting("mergeSidebarWidthPercent", "sweetiebot.merge-sidebar-width-percent", "PR list width (%)", "Starting share of the dashboard for the PR list. Drag the vertical divider to adjust it while reviewing.", "Lindsey", "integer", minimum=15, maximum=75),
     Setting("mergeTimelineHeightPercent", "sweetiebot.merge-timeline-height-percent", "Activity timeline height (%)", "Starting share of the left pane below its heading. Drag the timeline’s top divider to adjust it while reviewing.", "Lindsey", "integer", minimum=15, maximum=80),
+    Setting("aiReviewModel", "sweetiebot.ai-review-model", "AI review reply model", "Local Ollama model that evaluates the published commit and writes replies to inline PR reviews. Independent of workspace search and commit generation. Download this model before using review replies.", "AI GitHub Account", "model"),
     Setting("aiReviewAccount", "sweetiebot.ai-review-account", "Dedicated GitHub account", "GitHub username for AI review replies and upstream PRs when Kefania lacks App access. Leave blank to disable this identity.", "AI GitHub Account", "optional_text"),
     Setting("kefaniaAutoShareCodexChat", "sweetiebot.kefania-auto-share-codex-chat", "Publicly share Codex chat when launching Kefania", "OFF by default. Clicking Kefania publishes a public snapshot of the currently open Codex chat, including your prompts and AI replies. Anyone with the link may read it, and the link goes into the PR Source details. Sweetiebot cannot unpublish or revoke a shared chat; treat sharing as permanent. Even when sharing is off, captured chat text is still sent to Kefania in your ChatGPT account as context for drafting the PR.", "Kefania"),
     Setting("kefaniaUseThemeColors", "sweetiebot.kefania-use-theme-colors", "Use VS Code theme colors", "Use the current theme for Kefania buttons, close icons, image controls, and page colors.", "Kefania"),
@@ -582,7 +594,7 @@ def parse_submission(values: dict[str, list[str]]) -> dict[str, bool | str]:
             continue
 
         raw_value = values.get(setting.name, [""])[0]
-        if setting.kind == "color":
+        if setting.kind in {"color", "color_picker"}:
             parsed[setting.name] = validate_color(raw_value)
             continue
         if setting.kind == "textarea":
@@ -652,6 +664,8 @@ def parse_submission(values: dict[str, list[str]]) -> dict[str, bool | str]:
         if setting.kind == "optional_text":
             if "\x00" in value or "\n" in value or "\r" in value:
                 raise ValueError(f"{setting.label} must fit on one line.")
+            if setting.name == "customWorkbenchCssPath":
+                resolve_workbench_css_path(value)
             parsed[setting.name] = value
             continue
         if not value:
@@ -957,6 +971,16 @@ def _setting_control(setting: Setting, current: object) -> str:
             '<label class="setting field-row">'
             f'<span><strong>{label}</strong><small>{description}</small></span>'
             f'<select name="{name}">{options}</select></label>'
+        )
+    if setting.kind == "color_picker":
+        return (
+            '<div class="setting field-row">'
+            f'<span><label for="{name}"><strong>{label}</strong></label><small>{description}</small></span>'
+            '<div class="color-picker">'
+            f'<input id="{name}" type="text" name="{name}" value="{value}" placeholder="Use VS Code theme" '
+            'autocomplete="off" spellcheck="false">'
+            f'<input id="{name}-picker" type="color" aria-label="Pick {label.lower()}">'
+            f'<button id="{name}-reset" type="button">Use theme</button></div></div>'
         )
     attrs = ' type="text"'
     if setting.kind in {"number", "integer"}:
@@ -1415,6 +1439,7 @@ main{{width:min(1120px,calc(100% - 32px));margin:40px auto 96px}}header{{margin-
 .sticker-actions{{display:flex;flex-direction:column;align-items:flex-start;gap:8px;max-width:55%}}.sticker-actions input{{max-width:100%;font:inherit}}.sticker-actions output{{font-size:12px;color:var(--muted)}}.sticker-setting{{align-items:flex-start}}
 .setting{{display:flex;align-items:center;gap:20px;min-height:62px;padding:10px 0;border-top:1px solid var(--line)}}.setting:first-of-type{{border-top:0}}.setting>span:first-child{{flex:1;min-width:0}}strong,small{{display:block}}small{{margin-top:2px;color:var(--muted)}}.model-row{{gap:12px;overflow:visible}}.model-row button{{flex:none}}.model-picker{{position:relative;width:min(280px,38%);flex:none}}.model-row .model-picker input{{width:100%;padding-right:36px}}.model-picker-toggle{{position:absolute;top:1px;right:1px;bottom:1px;width:32px;padding:0;border:0;border-left:1px solid var(--line);border-radius:0 5px 5px 0;background:var(--bg);color:var(--muted)}}.model-picker-toggle:hover,.model-picker-toggle[aria-expanded="true"]{{background:color-mix(in srgb,var(--accent) 12%,var(--bg));color:var(--text)}}.model-options{{position:absolute;top:calc(100% + 4px);left:0;right:0;z-index:1000;max-height:220px;overflow:auto;padding:4px;border:1px solid var(--line);border-radius:7px;background:var(--panel);box-shadow:0 10px 30px #0008}}.model-options[hidden]{{display:none}}.model-option{{display:block;width:100%;padding:7px 9px;border:0;border-radius:5px;background:transparent;color:var(--text);text-align:left;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}}.model-option:hover,.model-option:focus,.model-option[aria-selected="true"]{{outline:0;background:color-mix(in srgb,var(--accent) 18%,var(--panel))}}.model-option-empty{{padding:8px;color:var(--muted);font-size:12px}}button:disabled{{opacity:.6;cursor:default}}
 .field-row input,.field-row select,.textarea-row textarea{{width:min(440px,52%);padding:8px 10px;border:1px solid var(--line);border-radius:6px;background:var(--bg);color:var(--text);font:inherit}}.signing-actions{{display:flex;flex-wrap:wrap;justify-content:flex-end;gap:8px;width:min(520px,56%)}}.signing-actions select{{flex:1 1 240px;min-width:0;padding:8px 10px;border:1px solid var(--line);border-radius:6px;background:var(--bg);color:var(--text);font:inherit}}.field-row input.compact-number{{width:76px;min-width:76px;flex:none;text-align:right;font-variant-numeric:tabular-nums}}.textarea-row textarea{{resize:vertical;font-family:ui-monospace,SFMono-Regular,Menlo,monospace}}
+.color-picker{{display:flex;flex-wrap:wrap;align-items:center;justify-content:flex-end;gap:8px;max-width:100%}}.field-row .color-picker input[type="text"]{{width:155px;max-width:100%}}.field-row .color-picker input[type="color"]{{width:40px;height:36px;padding:4px;cursor:pointer}}.color-picker button{{white-space:nowrap}}
 .toggle-row input{{position:absolute;opacity:0;pointer-events:none}}.toggle{{position:relative;width:42px;height:24px;flex:none;border-radius:99px;background:#484f58;transition:.15s}}.toggle:after{{content:"";position:absolute;top:3px;left:3px;width:18px;height:18px;border-radius:50%;background:white;transition:.15s}}input:checked+.toggle{{background:var(--accent)}}input:checked+.toggle:after{{transform:translateX(18px)}}input:focus-visible+.toggle,.field-row input:focus,.field-row select:focus,.textarea-row textarea:focus{{outline:2px solid var(--accent);outline-offset:2px}}
 .actions{{position:fixed;bottom:12px;left:16px;right:16px;z-index:1100;display:flex;justify-content:flex-end;align-items:center;gap:10px;pointer-events:none}}.actions>*{{pointer-events:auto}}.save-status{{position:relative;display:grid;place-items:center;flex:none;width:28px;height:28px;margin-right:auto;border:1px solid var(--line);border-radius:50%;background:var(--bg);color:#3fb950;font-size:0}}.save-status::before{{content:"✓";position:absolute;inset:0;display:grid;place-items:center;width:16px;height:16px;margin:auto;font-size:16px;line-height:1}}.save-status[data-state="pending"]{{color:var(--muted)}}.save-status[data-state="pending"]::before{{content:"•"}}.save-status[data-state="saving"]{{color:var(--accent)}}.save-status[data-state="saving"]::before{{content:"";width:16px;height:16px;border:2px solid var(--line);border-top-color:currentColor;border-radius:50%;transform-origin:center;animation:save-spin .8s linear infinite}}.save-status.error-state{{color:#ffb3ad}}.save-status.error-state::before{{content:"!";font-weight:700}}.save-status:hover::after,.save-status:focus-visible::after{{content:attr(title);position:absolute;bottom:calc(100% + 8px);left:0;width:max-content;max-width:min(360px,calc(100vw - 32px));padding:6px 9px;border:1px solid var(--line);border-radius:6px;background:var(--panel);color:var(--text);font-size:12px;overflow-wrap:anywhere}}.save-status:focus-visible{{outline:2px solid var(--accent);outline-offset:2px}}@keyframes save-spin{{to{{transform:rotate(360deg)}}}}@media(prefers-reduced-motion:reduce){{.save-status[data-state="saving"]::before{{animation:none}}}}button{{padding:9px 15px;border:1px solid var(--line);border-radius:7px;background:transparent;color:var(--text);font:inherit;cursor:pointer}}button.primary{{border-color:var(--accent);background:var(--accent);font-weight:600}}.error{{margin-bottom:16px;padding:12px;border:1px solid var(--danger);border-radius:8px;color:#ffb3ad}}
 .settings-layout{{display:grid;grid-template-columns:230px minmax(0,1fr);gap:18px;align-items:start}}
@@ -1454,6 +1479,28 @@ main{{width:min(1120px,calc(100% - 32px));margin:40px auto 96px}}header{{margin-
 {DIAGNOSTICS_SCRIPT}
 const settingsForm = document.querySelector('form');
 const saveStatus = document.getElementById('save-status');
+const fileIconHex = document.getElementById('fileIconColor');
+const fileIconPicker = document.getElementById('fileIconColor-picker');
+const fileIconReset = document.getElementById('fileIconColor-reset');
+function updateFileIconPicker() {{
+  let hex = fileIconHex.value.trim();
+  if (/^#[0-9a-f]{{3,4}}$/i.test(hex)) {{
+    hex = '#' + [...hex.slice(1)].map(digit => digit + digit).join('');
+  }}
+  fileIconPicker.value = /^#[0-9a-f]{{6}}([0-9a-f]{{2}})?$/i.test(hex) ? hex.slice(0, 7) : '#43af49';
+  fileIconReset.disabled = !fileIconHex.value;
+}}
+fileIconHex.addEventListener('input', updateFileIconPicker);
+fileIconPicker.addEventListener('change', () => {{
+  fileIconHex.value = fileIconPicker.value;
+  fileIconHex.dispatchEvent(new Event('input', {{bubbles: true}}));
+}});
+fileIconReset.addEventListener('click', () => {{
+  fileIconHex.value = '';
+  fileIconHex.dispatchEvent(new Event('input', {{bubbles: true}}));
+  fileIconHex.focus();
+}});
+updateFileIconPicker();
 function setSaveStatus(message, state) {{
   saveStatus.textContent = message;
   saveStatus.title = message;
@@ -2023,7 +2070,7 @@ def extension_settings_payload(settings: dict[str, bool | str]) -> dict[str, obj
         payload["workspaceSearch"][key] = int(settings[VSCODE_SETTINGS["workspaceSearch"][key]])
     payload["workspaceSearch"]["maxFileSizeMB"] = float(settings["workspaceSearchMaxFileSizeMB"])
     payload["vscodeSettings"]["pullRequestRefreshIntervalSeconds"] = int(settings["pullRequestRefreshIntervalSeconds"])
-    for key in ("mergeSidebarWidthPercent", "mergeTimelineHeightPercent", "mergeRefreshIntervalSeconds", "githubRateLimitCooldownSeconds"):
+    for key in ("mergeSidebarWidthPercent", "mergeTimelineHeightPercent", "mergeRefreshIntervalSeconds", "githubRateLimitCooldownSeconds", "preparedWorktreesPerRepository", "preparedWorktreeIdleMinutes"):
         payload["vscodeSettings"][key] = int(settings[key])
     return payload
 

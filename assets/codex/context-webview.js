@@ -1,4 +1,4 @@
-// Snapshots are read-only; explicit checkout handoffs can restore composer focus.
+// Snapshots are read-only. Explicit composer requests can restore focus or append a draft.
 function scmToolkitRegisterCodexSnapshot(api) {
     const uuid = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i;
     const composerFocus = typeof scmToolkitComposerFocus === 'function' ? scmToolkitComposerFocus() : null;
@@ -9,6 +9,29 @@ function scmToolkitRegisterCodexSnapshot(api) {
     let checkoutRequestId = 0;
     let shareGeneration = 0;
     let captureGeneration = 0;
+    let clipboardRequestId = 0;
+    let pendingClipboard;
+
+    globalThis.scmToolkitReadCodexClipboard = () => new Promise((resolve, reject) => {
+        if (pendingClipboard) {
+            reject(new Error('A clipboard read is already pending.'));
+            return;
+        }
+        const requestId = ++clipboardRequestId;
+        const finish = (text, error) => {
+            clearTimeout(timeout);
+            pendingClipboard = undefined;
+            if (error) reject(error);
+            else resolve(text);
+        };
+        const timeout = setTimeout(() => finish(undefined, new Error('Clipboard read timed out.')), 1500);
+        pendingClipboard = { requestId, finish };
+        try {
+            api.postMessage({ type: 'scm-toolkit-read-clipboard', requestId });
+        } catch (error) {
+            finish(undefined, error);
+        }
+    });
 
     const conversationId = (allowHidden = false) => {
         const locations = [
@@ -59,6 +82,13 @@ function scmToolkitRegisterCodexSnapshot(api) {
 
     window.addEventListener('message', async event => {
         const request = event.data;
+        if (request?.type === 'scm-toolkit-clipboard-result') {
+            if (pendingClipboard && pendingClipboard.requestId === request.requestId) {
+                const error = typeof request.text === 'string' ? undefined : new Error('Clipboard read failed.');
+                pendingClipboard.finish(request.text, error);
+            }
+            return;
+        }
         if (request?.type === 'scm-toolkit-cancel-capture') {
             ++captureGeneration;
             ++shareGeneration;
@@ -100,6 +130,30 @@ function scmToolkitRegisterCodexSnapshot(api) {
         }
         // Checkout requests cannot fall through into transcript export.
         if (typeof request?.id !== 'string') return;
+        if (request.type === 'scm-toolkit-composer-prompt-request') {
+            let inserted = false;
+            try {
+                const editors = [...document.querySelectorAll('[data-composer-body] .ProseMirror[contenteditable="true"], .ProseMirror[contenteditable="true"]')]
+                    .filter(editor => editor.getClientRects().length && !editor.closest('.scm-toolkit-queue-editor'));
+                const editor = editors.length === 1 ? editors[0] : undefined;
+                const view = editor?.__scmToolkitComposer?.view ?? editor?.pmViewDesc?.view;
+                const prompt = request.composerPrompt;
+                if (view?.editable && !view.isDestroyed && typeof prompt === 'string' && prompt.trim() && prompt.length <= 12000) {
+                    const { doc, schema, tr } = view.state;
+                    const paragraph = schema.nodes.paragraph;
+                    const lines = prompt.split(/\r\n|\r|\n/).map(line => paragraph.create(null, line ? schema.text(line) : null));
+                    const empty = doc.childCount === 1 && doc.firstChild.type === paragraph && !doc.firstChild.childCount;
+                    view.dispatch(empty ? tr.replaceWith(0, doc.content.size, lines) : tr.insert(doc.content.size, lines));
+                    inserted = view.state.doc.lastChild?.eq(lines.at(-1)) === true;
+                    if (inserted) editor.focus({ preventScroll: true });
+                }
+            } catch {
+                // A changed or unavailable composer must leave the review linked for a retry.
+            } finally {
+                api.postMessage({ type: 'scm-toolkit-context-response', id: request.id, inserted });
+            }
+            return;
+        }
         if (request.type === 'scm-toolkit-composer-focus-request' || request.type === 'scm-toolkit-context-request' && request.composerFocus) {
             const focused = await composerFocus?.restore(request.composerFocus?.state, conversationId, request.composerFocus?.threadId ?? undefined);
             api.postMessage({ type: 'scm-toolkit-context-response', id: request.id,

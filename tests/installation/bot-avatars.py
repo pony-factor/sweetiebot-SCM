@@ -1,12 +1,26 @@
 """Regression tests for the native GitHub avatar provider patch."""
 
+import sys as _sb_sys
+from pathlib import Path as _sb_path
+for _sb_parent in _sb_path(__file__).resolve().parents:
+    _sb_scripts = (_sb_parent if (_sb_parent / 'importaliases.py').is_file()
+                   else _sb_parent / 'scripts')
+    if (_sb_scripts / 'importaliases.py').is_file():
+        if str(_sb_scripts) not in _sb_sys.path:
+            _sb_sys.path.insert(0, str(_sb_scripts))
+        import importaliases
+        importaliases.install()
+        break
+
 import json
 from pathlib import Path
 import subprocess
 import tempfile
 import unittest
+from unittest.mock import patch
 
 import github_bot_avatars as avatars
+import install
 
 
 FIXTURE = """
@@ -46,6 +60,26 @@ class GitHubBotAvatarTests(unittest.TestCase):
             self.assertEqual((target, old), (path, FIXTURE))
             path.write_text(new)
             self.assertEqual(avatars.patch_files(app, remove=True), [(path, new, FIXTURE)])
+
+    def test_core_repair_keeps_avatar_patch_independent(self):
+        with tempfile.TemporaryDirectory() as directory:
+            app = Path(directory)
+            root = app / "Contents/Resources/app/extensions/github"
+            root.mkdir(parents=True)
+            (root / "package.json").write_text(json.dumps({"main": "./extension.js"}))
+            path = root / "extension.js"
+            path.write_text(FIXTURE)
+            browser = app / "browser.js"
+            browser.write_text("unchanged")
+            with patch.object(install, "repair_workbench") as workbench, \
+                    patch.object(install.browser_pr, "patch_files",
+                                 return_value=[(browser, "unchanged", "unchanged")]):
+                install.repair_core(app, {}, check=True)
+                self.assertEqual(path.read_text(), FIXTURE)
+                workbench.side_effect = ValueError("unsupported workbench")
+                with self.assertRaisesRegex(ValueError, "unsupported workbench"):
+                    install.repair_core(app, {})
+                self.assertEqual(path.read_text(), avatars.transform(FIXTURE))
 
     def test_real_javascript_provider(self):
         check = r"""

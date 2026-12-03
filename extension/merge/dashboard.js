@@ -6,7 +6,7 @@ const { randomBytes } = require('node:crypto');
 const { parseReportOptions, stripReportOptions, blockerOptions, manualBlockerActions, dashboardActionPlan, launchBlockerAction } = require('./blocker-actions');
 const { createReactionChoices } = require('./reaction-choices');
 const { createMergeDashboardPersistence } = require('./dashboard-persistence');
-const { deferredCiRepairCandidate, deferredConflictRepairCandidate } = require('./auto-ci-repair');
+const { deferredCiRepairCandidate, deferredConflictRepairCandidate, runnerCapacityFailure } = require('./auto-ci-repair');
 
 const REPORT_MARKER = '<!-- sweetiebot-merge-report -->';
 const REVIEW_MARKER = '<!-- sweetiebot-merge-review -->';
@@ -194,12 +194,13 @@ function normalizeFiles(files) {
   }));
 }
 
-async function githubGet(fetchImpl, token, repository, endpoint) {
+async function githubGet(fetchImpl, token, repository, endpoint, { method = 'GET' } = {}) {
   const url = 'https://api.github.com/repos/' + repository + endpoint;
-  const request = 'GitHub request failed: GET /repos/' + repository + endpoint;
+  const request = 'GitHub request failed: ' + method + ' /repos/' + repository + endpoint;
   let response;
   try {
     response = await fetchImpl(url, {
+      ...(method === 'GET' ? {} : { method }),
       headers: {
         Accept: 'application/vnd.github+json',
         Authorization: 'Bearer ' + token,
@@ -225,6 +226,7 @@ async function githubGet(fetchImpl, token, repository, endpoint) {
     throw Error(request + '. ' + (code ? reasons[code] + ' (' + code + ')' :
       'No HTTP response was received. Check your network or proxy, then use Refresh GitHub status.'), { cause: failure });
   }
+  if (method === 'POST' && response.status === 201) return;
   if (!response.ok) {
     const hints = { 401: 'GitHub authentication was rejected. Sign in again.',
       403: 'GitHub denied access. Check repository permissions.',
@@ -358,6 +360,7 @@ function startMergeDashboard(vscode, rawSelection, token, { fetchImpl = globalTh
   const observedReviewActivity = new Map();
   const reportedDeferrals = new Set();
   const autoRepairAttempts = new Set();
+  const capacityRetries = new Map();
   let latestBatchState = null;
   const reactionChoices = createReactionChoices({ repository: selection.repository, token, fetchImpl,
     storageDirectory: context?.globalStorageUri?.fsPath,
@@ -649,7 +652,27 @@ function startMergeDashboard(vscode, rawSelection, token, { fetchImpl = globalTh
             (pr.sawConflict && pr.conflictCleared && pr.mergeable === true && !pr.review) ||
             (SHA.test(pr.currentHead || '') &&
               pr.currentHead !== (batchHeads.get(pr.number) || pr.originalHead)));
-          await onRefresh(candidates.map(pr => pr.number));
+          const recovered = new Map();
+          for (const pr of prs) {
+            const retry = capacityRetries.get(pr.number);
+            if (!retry || retry.head !== pr.currentHead || pr.review || !batchHeads.has(pr.number)) continue;
+            if (!deferredCiRepairCandidate(latestBatchState, pr)) {
+              capacityRetries.delete(pr.number);
+              continue;
+            }
+            const attempts = await Promise.all(retry.runIds.map(id =>
+              githubGet(readFetch, token, selection.repository, '/actions/runs/' + id)));
+            if (attempts.some(run => run.run_attempt < 2 || run.status !== 'completed')) continue;
+            const checks = await require('./checks').readMergeChecks(endpoint =>
+              githubGet(readFetch, token, selection.repository, endpoint.slice(('repos/' + selection.repository).length)),
+            selection.repository, pr.currentHead, { expectChecks: true });
+            if (checks.state === 'passed') recovered.set(pr.number, pr.currentHead);
+            if (checks.state === 'failed') {
+              capacityRetries.delete(pr.number);
+              autoRepairAttempts.delete(retry.key);
+            }
+          }
+          await onRefresh(candidates.map(pr => pr.number), recovered);
         } catch (failure) {
           error = 'Could not refresh the merge queue: ' + failure.message;
           if (failure.rateLimited) rateLimitedUntil = failure.retryAt || Date.now() + 60000;
@@ -707,10 +730,26 @@ function startMergeDashboard(vscode, rawSelection, token, { fetchImpl = globalTh
           return githubGet(readFetch, token, selection.repository, endpoint.slice(prefix.length));
         };
         const checks = ci ? await require('./checks').readMergeChecks(
-          checkApi, selection.repository, candidate.headSha) : null;
+          checkApi, selection.repository, candidate.headSha, { collectFailedRuns: true }) : null;
         if (ci && checks.state !== 'failed') {
           addEvent(pr, 'updated', 'Automatic CI repair skipped · current checks are ' + checks.state);
           return;
+        }
+        if (ci) {
+          const capacity = await runnerCapacityFailure(checkApi, selection.repository, candidate.headSha, checks.failedRuns);
+          if (capacity) {
+            if (disposed || vscode.workspace?.getConfiguration('sweetiebot')?.get(preference, true) !== true) return;
+            for (const id of capacity.runIds) {
+              await githubGet(fetchImpl, token, selection.repository, '/actions/runs/' + id + '/rerun-failed-jobs', { method: 'POST' });
+            }
+            if (capacity.runIds.length)
+              capacityRetries.set(pr.number, { head: candidate.headSha, runIds: capacity.runIds, key });
+            openedSuccessfully = true;
+            addEvent(pr, 'action', capacity.runIds.length
+              ? 'Retried CI jobs after GitHub could not assign a hosted runner'
+              : 'GitHub hosted runner capacity failure · automatic retry already used');
+            return;
+          }
         }
         if (conflict && (fresh.mergeable !== false || fresh.mergeable_state !== 'dirty')) {
           addEvent(pr, 'updated', 'Automatic conflict repair skipped · conflicts are no longer confirmed');
@@ -736,10 +775,11 @@ function startMergeDashboard(vscode, rawSelection, token, { fetchImpl = globalTh
         openedSuccessfully = opened !== false;
         addEvent(pr, opened === false ? 'updated' : 'action',
           opened === false ? 'Automatic ' + kind + ' repair was not opened'
-            : 'Automatic ' + kind + ' repair opened with ' + (method === 'codex' ? 'Codex' : 'ChatGPT') +
+            : 'Automatic ' + kind + (method === 'codex' ? ' repair opened with Codex' : ' repair prompt sent to ChatGPT') +
               ' · merge remains blocked until checks pass',
           ci ? checks.names.join(', ').slice(0, 1000) : 'Resolve compatible intentions from the PR and current base.');
       })().catch(failure => {
+        if (failure.code === 'SWEETIEBOT_REPAIR_PROMPT_UNCONFIRMED') openedSuccessfully = true;
         if (!disposed) addEvent(pr, 'error', 'Automatic ' + kind + ' repair could not start',
           String(failure.message || failure).slice(0, 1000));
       }).finally(() => {

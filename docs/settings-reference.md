@@ -1,6 +1,6 @@
 # Settings reference
 
-Open **Source Control → gear at the right of the commit message** for **Sweetiebot Settings / Magic Settings**. Changes auto-save. `python3 scripts/configure.py` can open the configurator from a checkout. Git-backed preferences are under `sweetiebot.*` in `~/.gitconfig`; installation, repair, and saving settings migrate legacy `scm-toolkit.*` keys automatically (existing canonical values win). VS Code settings use `sweetiebot.*`, sometimes with resource-level overrides. The [manifest](../extension/package.json), [configurator](../scripts/configurator.py), and [settings store](../scripts/toolkit-settings.py) define current options.
+Open **Source Control → gear at the right of the commit message** for **Sweetiebot Settings / Magic Settings**. Changes auto-save. `python3 scripts/configure.py` can open the configurator from a checkout. Git-backed preferences are under `sweetiebot.*` in `~/.gitconfig`; installation, repair, and saving settings migrate legacy `scm-toolkit.*` keys automatically (existing canonical values win). Sweetiebot's controls live in Magic Settings rather than the native VS Code Settings editor. The underlying `sweetiebot.*` settings remain registered for runtime defaults, existing saved values, and resource-level JSON overrides. Generated session flags remain internal. The [manifest](../extension/package.json), [configurator](../scripts/configurator.py), and [settings store](../scripts/toolkit-settings.py) define current options.
 
 | Section | What it changes |
 | --- | --- |
@@ -29,7 +29,6 @@ Magic Settings organizes its existing pages under **Source Control & Commits**, 
 | Setting | Default | Meaning |
 | --- | --- | --- |
 | `sweetiebot.autoCommitWithCodex` | `false` | Optional 30-second local co-authored commits, **never auto-push** |
-| `sweetiebot.durableBackgroundCommits` | `false` | Temporary title, ordered finalization, guarded push |
 | `sweetiebot.placeholder-prefix` | `hoof_` | Custom prefix for temporary background commit titles; configure in the Source control settings panel. |
 | `sweetiebot.graph-prefer-open-commit` | `false` | Switch the built-in Source Control Graph's inline action from Open Changes to Open Commit, displaying native commit metadata; right-click Open Changes remains available |
 | `sweetiebot.cloudRepositorySync` | `false` | 15-minute clean-main sync |
@@ -43,6 +42,7 @@ Magic Settings organizes its existing pages under **Source Control & Commits**, 
 | `sweetiebot.kefaniaAutoShareCodexChat` | `false` | Opt in to making a public snapshot of the active Codex chat when clicking Kefania |
 | `sweetiebot.postCommitSpellcheck` | `true` | Permit a globally enabled post-commit spellcheck in this repo |
 | `sweetiebot.spellcheckDateFormat` | `preserve` | Date style used in manual ChatGPT Spellcheck Only reviews; configurable in Magic Settings → Spellchecker |
+| `sweetiebot.aiReviewModel` | `qwen2.5-coder:7b` | Dedicated Ollama model for inline PR review replies; choose in AI GitHub Account |
 | `sweetiebot.workspaceSearch.mode` | `hybrid` | Blend text and semantic ranking |
 | `sweetiebot.workspaceSearch.embeddingModel` | `qwen3-embedding:0.6b` | Local embedding model name |
 | `sweetiebot.workspaceSearch.autoReindex` | `true` | Reindex approximately every 2 minutes |
@@ -59,7 +59,7 @@ Magic Settings organizes its existing pages under **Source Control & Commits**, 
 
 For fork checkouts where local `main` tracks `origin/main`, automatic pull fetches `upstream/main` when an `upstream` remote exists, then performs a safe fast-forward only. It leaves `origin` as the push and publishing destination and never force-pushes, rewrites divergent history, or changes branch tracking. Use Magic Settings → Initialization → **Default-branch auto-pull remote** to choose `origin` instead, or another named remote. Non-default branches continue using their configured tracking branches. The manual Sync action still syncs and publishes against the tracked branch.
 
-The retired `sweetiebot.ai-commit-async` Git setting is ignored. Use `sweetiebot.durableBackgroundCommits` for background finalization, including commit-only actions; it does not require automatic pushing. Pending legacy commits retain recovery protection.
+Commit and Commit & Push both use background finalization. The former background mode settings are retired. Pending legacy commits retain recovery protection.
 
 The repo-level `sweetiebot.postCommitSpellcheck` **does not turn the global spellcheck feature on**. To exclude one project from post-commit Markdown changes only, add to that project's `.vscode/settings.json`:
 

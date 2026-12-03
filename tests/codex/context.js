@@ -94,6 +94,23 @@ async function run() {
   assert.equal(responses.at(-1).focused, false);
   assert.equal(stage, beforeHandoff, 'Branch identity and focus never invoke Copy or Share, even without flags');
 
+  const paragraph = { create: (_attrs, text) => ({ eq: other => other.text === text, text }) };
+  const editorDocument = { childCount: 2, content: { size: 15 } };
+  const view = { editable: true, state: {
+    doc: editorDocument, schema: { nodes: { paragraph }, text: value => value },
+    tr: { insert: (position, lines) => ({ position, lines }) }
+  }, dispatch(transaction) {
+    assert.equal(transaction.position, 15, 'Append after the existing draft and its rich nodes');
+    assert.deepEqual(Array.from(transaction.lines, line => line.text), ['Fix the concern.', null, '> Review text']);
+    this.state.doc = { lastChild: transaction.lines.at(-1) };
+  } };
+  const editor = { pmViewDesc: { view }, getClientRects: () => [1], closest: () => null, focus() {} };
+  context.document.querySelectorAll = selector => selector.includes('ProseMirror') ? [editor] : [];
+  await receive({ data: { type: 'scm-toolkit-composer-prompt-request', id: 'review-prompt',
+    composerPrompt: 'Fix the concern.\n\n> Review text' } });
+  assert.equal(responses.at(-1).inserted, true);
+  assert.equal(stage, beforeHandoff, 'Drafting must not click a control');
+
   // Editor hydration is retryable, but user activity or a chat change cancels it.
   const focusListeners = new Map(), focusTimers = [];
   let changedFocus, visibleThread = conversationId;
@@ -378,6 +395,31 @@ async function run() {
   assert(registered.has('sweetiebot.readCodexDeeplink'));
 
   provider.initializeWebview(webview, 'sidebar', () => {});
+  let receiveClipboardReply;
+  const clipboardView = vm.createContext({
+    window: { addEventListener(type, listener) { if (type === 'message') receiveClipboardReply = listener; } },
+    setTimeout, clearTimeout
+  });
+  load('context-webview.js', clipboardView);
+  const clipboardWebview = { postMessage: data => receiveClipboardReply({ data }) };
+  let clipboardRequest;
+  clipboardView.scmToolkitRegisterCodexSnapshot({
+    postMessage(message) {
+      clipboardRequest = message;
+      provider.handleMessage(clipboardWebview, message);
+    }
+  });
+  const firstRead = clipboardView.scmToolkitReadCodexClipboard();
+  await receiveClipboardReply({ data: {
+    type: 'scm-toolkit-clipboard-result', requestId: clipboardRequest.requestId - 1, text: 'stale reply'
+  } });
+  assert.equal(await firstRead, clipboard, 'Match the host reply without requiring webview focus');
+  const readClipboard = hostVscode.env.clipboard.readText;
+  hostVscode.env.clipboard.readText = async () => { throw new Error('clipboard unavailable'); };
+  await assert.rejects(clipboardView.scmToolkitReadCodexClipboard(), /Clipboard read failed/);
+  hostVscode.env.clipboard.readText = readClipboard;
+  assert.equal(await clipboardView.scmToolkitReadCodexClipboard(), clipboard, 'A failed read releases the request');
+
   provider.handleMessage(webview, {type: 'scm-toolkit-checkout-visibility-request',
     threadId: conversationId, requestId: 3});
   await new Promise(resolve => setImmediate(resolve));

@@ -40,6 +40,39 @@ from tests.fixtures.configurator_support import form_values
 
 
 class SettingsValidationTests(unittest.TestCase):
+    def test_file_icon_color_defaults_to_theme_and_accepts_hex(self):
+        values = form_values()
+        self.assertEqual(configurator.parse_submission(values)["fileIconColor"], "")
+        values["fileIconColor"] = [" #1269ab "]
+        parsed = configurator.parse_submission(values)
+        self.assertEqual(parsed["fileIconColor"], "#1269ab")
+        page = configurator.render_form(parsed, [], "Ready", "test-token", "Save")
+        self.assertIn('name="fileIconColor" value="#1269ab"', page)
+        self.assertIn('id="fileIconColor-picker" type="color"', page)
+        self.assertIn('id="fileIconColor-reset" type="button">Use theme', page)
+        with self.assertRaisesRegex(ValueError, "hexadecimal"):
+            configurator.parse_submission(dict(values, fileIconColor=["red"]))
+
+    def test_custom_workbench_css_path_is_editable_and_can_be_cleared(self):
+        values = form_values()
+        values["customWorkbenchCssPath"] = ["~/Code/Custom Styles.css"]
+        parsed = configurator.parse_submission(values)
+        self.assertEqual(parsed["customWorkbenchCssPath"], "~/Code/Custom Styles.css")
+        page = configurator.render_form(parsed, [], "Ready", "test-token", "Save")
+        self.assertIn('name="customWorkbenchCssPath" value="~/Code/Custom Styles.css"', page)
+
+        values["customWorkbenchCssPath"] = [""]
+        self.assertEqual(configurator.parse_submission(values)["customWorkbenchCssPath"], "")
+        with patch.object(toolkit_settings, "read_git_string",
+                          side_effect=lambda key, default, preserve_empty=False:
+                          "" if key == "sweetiebot.custom-workbench-css-path" and preserve_empty else default), \
+                patch.object(toolkit_settings, "read_git_bool", side_effect=lambda key, default: default):
+            self.assertEqual(toolkit_settings.load_settings()["customWorkbenchCssPath"], "")
+
+        values["customWorkbenchCssPath"] = ["relative.css"]
+        with self.assertRaisesRegex(ValueError, "absolute path"):
+            configurator.parse_submission(values)
+
     def test_browser_toggles_default_off_and_save_on(self):
         values = form_values()
         self.assertFalse(install.DEFAULT_SETTINGS["cmdClickCloseOthers"])
@@ -173,6 +206,21 @@ class SettingsValidationTests(unittest.TestCase):
         self.assertEqual(parsed["branchNameDisabledPacks"], "g4-creatures")
         self.assertEqual(parsed["branchCustomNames"], "my-oc,rainy-friend")
         self.assertIn('"id":"friends"', parsed["branchNameImports"])
+
+    def test_ai_review_model_is_independent_and_round_trips(self):
+        values = form_values()
+        values["aiReviewModel"] = ["custom:review"]
+        values["workspaceSearchChatModel"] = ["custom:search"]
+        parsed = configurator.parse_submission(values)
+        payload = configurator.extension_settings_payload(parsed)
+        self.assertEqual(payload["vscodeSettings"]["aiReviewModel"], "custom:review")
+        self.assertEqual(payload["workspaceSearch"]["chatModel"], "custom:search")
+        current = dict(toolkit_settings.DEFAULT_SETTINGS)
+        configurator.apply_vscode_settings(current, payload)
+        self.assertEqual(current["aiReviewModel"], "custom:review")
+        page = configurator.render_form(current, [], "Ready", "test-token", "Save")
+        self.assertIn('data-model-picker="aiReviewModel"', page)
+        self.assertIn('name="aiReviewModel" value="custom:review"', page)
 
     def test_ask_ollama_requires_chat_model_when_enabled(self):
         values = form_values()

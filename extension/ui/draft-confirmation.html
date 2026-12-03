@@ -501,7 +501,7 @@ const mergeIssue=state.mergeResult||state.merging?null:state.mergeIssue;
 const ci=state.mergeResult?null:state.merging?state.mergeProgress?.ci:state.ci;
 renderCIStatus(ci);
 const issueHeadings={
-  conflict:'Merge conflicts need resolution',method:'Choose how to merge',
+  access:'GitHub access required',conflict:'Merge conflicts need resolution',method:'Choose how to merge',
   'ci-pending':'Waiting for CI checks','ci-failed':'CI checks failed'
 };
 const issueHeading=issueHeadings[mergeIssue?.kind];
@@ -509,7 +509,7 @@ el('merge-issue').hidden=!mergeIssue;
 el('merge-issue').setAttribute('data-kind',mergeIssue?.kind||'');
 el('merge-issue-title').textContent=issueHeading||'Merge blocked — attention required';
 el('merge-error').textContent=mergeIssue?.message||state.errors.merge||'';
-el('merge-help').hidden=!mergeIssue||['method','ci-pending'].includes(mergeIssue.kind)||state.mergeHelpAvailable===false;
+el('merge-help').hidden=!mergeIssue||['access','method','ci-pending'].includes(mergeIssue.kind)||state.mergeHelpAvailable===false;
 el('merge-help').disabled=Boolean(state.mergeHelpOpening);
 el('merge-help').textContent=state.mergeHelpOpening?'Opening Lindsey…':'Review resolution options in Lindsey ↗';
 el('merge-help-status').textContent=state.errors?.mergeHelp||(state.mergeHelpOpened?'Lindsey’s PR-specific resolution view is open. This pull request has not been merged.':'');
@@ -528,7 +528,7 @@ el('title').textContent=publicationError?(state.errors.publish?'Publication fail
 el('draft-status').textContent=publicationError||'';
 el('draft-status').hidden=!publicationError;
 el('pony-section').hidden=!state.pony;
-const subtitle=state.result?(state.mergeResult?(state.mergeResult.merged?'Pull request merged. Review the details':(state.mergeResult.reason||'Squash published. GitHub has not confirmed the PR as merged. Do not publish again')):mergeIssue&&mergeIssue.kind!=='ci-pending'?'Pull request published, but not merged. Review the problem and choose a recovery action':'Pull request published. Review the details'):'Review the pull request draft';
+const subtitle=state.result?(state.mergeResult?(state.mergeResult.merged?'Pull request merged. Review the details':(state.mergeResult.reason||'Squash published. GitHub has not confirmed the PR as merged. Do not publish again')):mergeIssue?.kind==='access'?'Pull request published. Open the PR on GitHub':mergeIssue&&mergeIssue.kind!=='ci-pending'?'Pull request published, but not merged. Review the problem and choose a recovery action':'Pull request published. Review the details'):'Review the pull request draft';
 document.querySelector('.subtitle').textContent=subtitle+(state.pony?' and supporting character research':'')+'.';
 if(state.pony)el('pony-title').textContent=state.pony.name||String(state.pony.slug).split('-').map(part=>part.charAt(0).toUpperCase()+part.slice(1)).join(' ');
 const packLabel=state.pony?.packLabel||state.pony?.packId||'';

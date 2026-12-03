@@ -1,7 +1,7 @@
 """Recovery and push barriers for retired legacy provisional commits.
 
-New commits use direct or durable background mode. Existing legacy journal jobs
-must still finalize or block ref moves and publication safely after an upgrade.
+Existing legacy journal jobs must still finalize or block ref moves and
+publication safely after an upgrade.
 """
 from __future__ import annotations
 

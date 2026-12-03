@@ -95,6 +95,12 @@ class WorkspaceSearchInstallerTests(unittest.TestCase):
         self.assertEqual(properties["sweetiebot.workspaceSearch.resultLimit"]["default"], 35)
         self.assertEqual(properties["sweetiebot.workspaceSearch.maxFileSizeMB"]["default"], 2.5)
 
+    def test_review_model_selection_reaches_installed_manifest(self):
+        settings = dict(DEFAULTS, aiReviewModel="custom:review", workspaceSearchChatModel="custom:search")
+        properties = workspace_search.render_package(settings)["contributes"]["configuration"]["properties"]
+        self.assertEqual(properties["sweetiebot.aiReviewModel"]["default"], "custom:review")
+        self.assertEqual(properties["sweetiebot.workspaceSearch.chatModel"]["default"], "custom:search")
+
     def test_embedding_selection_reaches_installed_manifest(self):
         package = workspace_search.render_package(dict(DEFAULTS, workspaceSearchEmbeddingModel="custom:embed"))
         self.assertEqual(package["contributes"]["configuration"]["properties"]["sweetiebot.workspaceSearch.embeddingModel"]["default"], "custom:embed")

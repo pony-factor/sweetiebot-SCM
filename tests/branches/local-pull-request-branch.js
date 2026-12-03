@@ -50,6 +50,9 @@ async function run() {
   fs.mkdirSync(path.dirname(runner), { recursive: true });
   fs.writeFileSync(runner, '// mocked Kefania runner\n');
   const kefania = path.join(directory, 'kefania');
+  const dependency = path.join(kefania, 'node_modules', 'zod');
+  fs.mkdirSync(dependency, { recursive: true });
+  fs.writeFileSync(path.join(dependency, 'package.json'), '{}');
   execFileSync('git', ['-C', kefania, 'init'], { stdio: 'ignore' });
   execFileSync('git', ['-C', kefania, 'remote', 'add', 'origin',
     'https://github.com/pony-factor/kefania-PR.git'], { stdio: 'ignore' });

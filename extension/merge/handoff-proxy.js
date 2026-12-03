@@ -40,7 +40,7 @@ function runReceiver() {
   const routes=new Map();
   const server=http.createServer({maxHeaderSize:16384},(request,response)=>{
     const origin='http://127.0.0.1:'+server.address().port;
-    const entry=[...routes.values()].find(item=>[item.route,item.route+'/status',item.route+'/prompt',item.route+'/stage'].includes(request.url));
+    const entry=[...routes.values()].find(item=>[item.route,item.route+'/status',item.route+'/prompt',item.route+'/prompt-result',item.route+'/stage'].includes(request.url));
     const json=(status,data)=>{response.writeHead(status,{'Content-Type':'application/json','Cache-Control':'no-store'});response.end(JSON.stringify(data));};
     if(request.headers.host!==new URL(origin).host || !entry)return json(404,{error:'Unknown merge handoff.'});
     if(request.method==='POST'&&(request.headers.origin!==origin||request.headers['content-type']!=='application/json'))

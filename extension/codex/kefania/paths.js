@@ -53,12 +53,14 @@ function kefaniaCandidates(repositoryPath, { home = homedir(), moduleDirectory =
   ];
   // The PR service may be checked out as kefania-PR. Keep the existing
   // kefania locations first, including for disposable trial repositories.
-  return [...new Set([...candidates, ...candidates.map(directory => directory + '-PR')])];
+  return [...new Set([path.join(parent, '.kefania'), ...candidates, ...candidates.map(directory => directory + '-PR')])];
 }
 
 async function resolveKefaniaFile(repositoryPath, relativePath, options = {}) {
   const candidates = kefaniaCandidates(repositoryPath, options);
   const seen = new Set();
+  const accessFile = options.accessFile || access;
+  let missingDependencies;
   async function resolveCandidate(directory) {
     if (seen.has(directory)) return null;
     seen.add(directory);
@@ -67,12 +69,21 @@ async function resolveKefaniaFile(repositoryPath, relativePath, options = {}) {
     if (!await isKefaniaCheckout(directory, options.git || git)) return null;
     const file = path.join(directory, relativePath);
     try {
-      await (options.accessFile || access)(file);
-      return file;
+      await accessFile(file);
     } catch (error) {
       if (!['ENOENT', 'ENOTDIR'].includes(error.code)) throw error;
       return null;
     }
+    try {
+      for (const dependency of options.dependencies || []) {
+        await accessFile(path.join(directory, 'node_modules', dependency, 'package.json'));
+      }
+    } catch (error) {
+      if (!['ENOENT', 'ENOTDIR'].includes(error.code)) throw error;
+      missingDependencies ??= directory;
+      return null;
+    }
+    return file;
   }
   for (const directory of candidates) {
     const file = await resolveCandidate(directory);
@@ -88,6 +99,9 @@ async function resolveKefaniaFile(repositoryPath, relativePath, options = {}) {
       const file = await resolveCandidate(directory);
       if (file) return file;
     }
+  }
+  if (missingDependencies) {
+    throw new Error(`Kefania's npm dependencies are missing. Run npm ci --ignore-scripts in "${missingDependencies}" and retry.`);
   }
   throw new Error('Kefania was not found. Keep a checkout of pony-factor/kefania-PR (or pony-factor/kefania) beside this repository or under ~/GitHub, with its Git origin and npm dependencies installed. The directory name can be anything.');
 }

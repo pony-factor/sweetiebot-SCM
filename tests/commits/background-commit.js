@@ -27,7 +27,7 @@ async function run() {
   let statusCalls = 0;
   const repository = {
     rootUri: root,
-    state: { indexChanges: [], mergeChanges: [] },
+    state: { HEAD: { name: 'topic' }, indexChanges: [], mergeChanges: [] },
     async status() { statusCalls++; },
   };
   const sandbox = vm.createContext({
@@ -57,7 +57,15 @@ async function run() {
           events.push('normalize');
           callback(null, JSON.stringify({ stagedTree: validatedTree }));
         } else {
-          assert(args.includes('--status'));
+          if (args.includes('--pr-status')) {
+            assert.equal(args.at(-1), repository.state.HEAD.name);
+            if (status.branch && status.branch !== 'refs/heads/' + args.at(-1)) {
+              callback(null, '{}');
+              return;
+            }
+          } else {
+            assert(args.includes('--status'));
+          }
           callback(null, JSON.stringify(status));
         }
       }, spawn(_exe, args) {
@@ -180,6 +188,10 @@ async function run() {
   const notQueued = await commit(root, { message: 'Manual', onlyIfPending: true });
   assert.equal(notQueued.queued, false);
   assert.deepEqual(events, [], 'checking an empty queue never stages or commits');
+  status = { id: 'another-branch', branch: 'refs/heads/other', phase: 'generating' };
+  assert.equal((await commit(root, { message: 'Direct', onlyIfPending: true })).queued, false);
+  assert.deepEqual(events, [], 'another branch’s queue leaves the direct commit path available');
+  status = {};
 
   // Once final staged content is known, rejection must stop *before* enqueue,
   // snapshotting or background Ollama title generation.
@@ -245,6 +257,7 @@ async function run() {
   const manualMessage = '🧪 Manual subject\n\nCo-authored-by: Codex <noreply@openai.com>';
   await commit(root, { message: manualMessage, onlyIfPending: true });
   assert.equal(jobs.at(-1).message, manualMessage);
+  assert.equal(jobs.at(-1).expectedBranch, 'topic');
   status = {};
   repository.state.mergeChanges = ['conflict'];
   const beforeConflict = jobs.length;

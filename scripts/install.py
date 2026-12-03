@@ -43,7 +43,7 @@ import github_pr
 import github_bot_avatars
 import browser_pr
 from pathlib import Path
-from toolkit_settings import DEFAULT_SETTINGS, load_settings, persist_message_bar_layout, read_git_bool, read_git_string, migrate_legacy_git_settings
+from toolkit_settings import DEFAULT_SETTINGS, DEFAULT_WORKBENCH_CSS_PATH, load_settings, persist_message_bar_layout, read_git_bool, read_git_string, migrate_legacy_git_settings, resolve_workbench_css_path
 from branch_names import resolve_runtime_settings
 
 HERE = Path(__file__).resolve().parent
@@ -52,6 +52,8 @@ CODEX_ASSETS = HERE.parent / "assets/codex"
 TWILIGHT_STOP_PNG = HERE.parent / "assets/imgs/twi-stop.png"
 START = '\n/* scm-toolkit:start */\n'
 END = '\n/* scm-toolkit:end */\n'
+CUSTOM_CSS_START = '\n/* sweetiebot-custom-css:start */\n'
+CUSTOM_CSS_END = '\n/* sweetiebot-custom-css:end */\n'
 CODEX_START = '\n/* scm-toolkit-codex-countdown:start */\n'
 CODEX_END = '\n/* scm-toolkit-codex-countdown:end */\n'
 CODEX_HIDE_RESET_START = '\n/* scm-toolkit-codex-hide-reset-times:start */\n'
@@ -806,6 +808,23 @@ def checkout_editor_edits(js, command):
     ]
 
 
+def magic_settings_only_edits(js):
+    """Hide Sweetiebot from the native settings presentation, not its registry."""
+    ident = r"[A-Za-z_$][\w$]*"
+    pattern = re.compile(
+        r"\bparseSetting\((?P<key>" + ident + r"),(?P<prop>" + ident
+        + r")\)\{(?=if\(!this\.matchesScope\((?P=prop)\)\))"
+    )
+    matches = list(pattern.finditer(js))
+    if len(matches) != 1:
+        if "matchesScope(" in js:
+            print("Warning: native Settings presentation anchor unavailable; preserving registered settings.", flush=True)
+        return []
+    match = matches[0]
+    original = match.group(0)
+    return [(original, original + f'if({match["key"]}.startsWith("sweetiebot."))return;')]
+
+
 def edits(js=None, settings=None):
     command, notification, configuration, mcp, observe, dimension = "fe", "Le", "Xe", "Me", "pe", "xi"
     ident = r"[A-Za-z_$][\w$]*"
@@ -897,6 +916,7 @@ def edits(js=None, settings=None):
         changes.extend(compact_window_edits(js, command, configuration))
         changes.extend(workspace_trust_edits(js))
         changes.extend(pr_workspace_explorer_edits(js))
+        changes.extend(magic_settings_only_edits(js))
 
     if js is not None and settings and settings.get("browserChatgptHome"):
         changes.extend(browser_chatgpt_home_edits(js, settings.get("browserHomeUrl", "https://chatgpt.com/")))
@@ -1370,7 +1390,8 @@ def transform_git_refresh(source, remove=False):
 
 def transform_git_background(source, remove=False):
     for start, end in ((BACKGROUND_GIT_START, BACKGROUND_GIT_END),
-                       ('/* sweetiebot-background-push:start */', '/* sweetiebot-background-push:end */')):
+                       ('/* sweetiebot-background-push:start */', '/* sweetiebot-background-push:end */'),
+                       ('/* sweetiebot-background-undo:start */', '/* sweetiebot-background-undo:end */')):
         if source.count(start) != source.count(end) or source.count(start) > 1:
             raise ValueError('Incomplete background Git patch.')
         if start in source:
@@ -1393,7 +1414,7 @@ def transform_git_background(source, remove=False):
     offset = source.index('{let ', match.start()) + 1
     injection = (BACKGROUND_GIT_START
         + 'if(this._operations?.isRunning("Commit"))return;'
-        + f'if({vscode}.workspace.getConfiguration("scmToolkit",{vscode}.Uri.file(this.root)).get("durableBackgroundCommits",false)&&!{options}.amend&&!{options}.empty&&!this.rebaseCommit)'
+        + f'if(!{options}.amend&&!{options}.empty&&!this.rebaseCommit&&!this.mergeInProgress&&!this.cherryPickInProgress&&{vscode}.workspace.isTrusted&&{vscode}.extensions.getExtension("pony-factor.sweetiebot-scm"))'
         + '{let sweetiebotResult=await '
         + f'{vscode}.commands.executeCommand("sweetiebot.queueCommit",{vscode}.Uri.file(this.root),'
         + '{'
@@ -1414,6 +1435,16 @@ def transform_git_background(source, remove=False):
             + '});if(sweetiebotPush?.queued)return;}'
             + '/* sweetiebot-background-push:end */')
         source = source[:push.end()] + handoff + source[push.end():]
+    undo = re.search(rf'async undoCommit\(({ident})\)\{{.{{0,500}}?let ({ident})=await \1\.getCommit\("HEAD"\);', source)
+    if undo:
+        repository, commit = undo.groups()
+        handoff = ('/* sweetiebot-background-undo:start */'
+                   + f'if({commit}.parents.length<=1&&{vscode}.extensions.getExtension("pony-factor.sweetiebot-scm")'
+                   + f'&&await {vscode}.commands.executeCommand("sweetiebot.undoPendingCommit",'
+                   + f'{vscode}.Uri.file({repository}.root),{commit}.hash))'
+                   + f'{{await {repository}.status();return;}}'
+                   + '/* sweetiebot-background-undo:end */')
+        source = source[:undo.end()] + handoff + source[undo.end():]
     return source
 
 
@@ -1623,6 +1654,8 @@ def transform(js, css, remove=False, settings=None):
 
     settings = load_settings() if settings is None else settings
     runtime_settings = resolve_runtime_settings(settings)
+    runtime_settings.pop("customWorkbenchCssPath", None)
+    runtime_settings.pop("fileIconColor", None)
     runtime_settings["codexCoauthorIconDataUrl"] = codex_button_icon.icon_data_url()
     changes = edits(js, settings=settings)
     for edit in changes:
@@ -1654,6 +1687,20 @@ def transform(js, css, remove=False, settings=None):
     )
     toolkit_css = (WORKBENCH_ASSETS / "picker.css").read_text()
     toolkit_css += "\n" + (WORKBENCH_ASSETS / "branch-strip.css").read_text()
+    file_icon_color = codex_colors.validate_color(settings.get("fileIconColor", ""))
+    if file_icon_color:
+        # Use the icon's alpha as a mask so the tint preserves the theme's artwork.
+        svg = (
+            '<svg xmlns="http://www.w3.org/2000/svg">'
+            '<filter id="tint" color-interpolation-filters="sRGB">'
+            f'<feFlood flood-color="{file_icon_color}"/>'
+            '<feComposite in2="SourceAlpha" operator="in"/>'
+            '</filter></svg>'
+        )
+        encoded = base64.b64encode(svg.encode("ascii")).decode("ascii")
+        toolkit_css += "\n" + (WORKBENCH_ASSETS / "file-icon-color.css").read_text().replace(
+            "__FILE_ICON_FILTER__", f'url("data:image/svg+xml;base64,{encoded}#tint")'
+        )
     if settings.get("hideSCMProgress", True):
         toolkit_css += "\n" + (WORKBENCH_ASSETS / "hide-progress.css").read_text()
     if not settings["filledButtons"]:
@@ -1797,6 +1844,34 @@ def write_pair(paths, new_contents, old_contents):
         raise
 
 
+def apply_custom_workbench_css(css, source_path=DEFAULT_WORKBENCH_CSS_PATH, *, remove=False):
+    if CUSTOM_CSS_START in css or CUSTOM_CSS_END in css:
+        if css.count(CUSTOM_CSS_START) != 1 or css.count(CUSTOM_CSS_END) != 1:
+            raise ValueError("Unexpected Sweetiebot custom CSS patch markers.")
+        before, block = css.split(CUSTOM_CSS_START, 1)
+        if CUSTOM_CSS_END not in block:
+            raise ValueError("Unexpected Sweetiebot custom CSS patch marker order.")
+        _, after = block.split(CUSTOM_CSS_END, 1)
+        css = before + after
+    if remove:
+        return css
+
+    source = resolve_workbench_css_path(source_path)
+    if source is None:
+        return css
+    try:
+        custom = source.read_text(encoding="utf-8-sig").strip()
+    except FileNotFoundError:
+        if source_path != DEFAULT_WORKBENCH_CSS_PATH:
+            print("Warning: The custom workbench CSS file set in Magic Settings was not found.")
+        return css
+    if not custom:
+        return css
+    if any(marker.strip() in custom for marker in (START, END, CUSTOM_CSS_START, CUSTOM_CSS_END)):
+        raise ValueError("The custom workbench CSS file contains a reserved patch marker.")
+    return css + CUSTOM_CSS_START + custom + CUSTOM_CSS_END
+
+
 def invalidate_extension_cache(app):
     """Discard only VS Code's manifest scan so the next reload sees new labels."""
     try:
@@ -1816,10 +1891,9 @@ def repair_workbench(app, settings, *, check=False):
     version, paths = application_paths(app)
     old = [path.read_text() for path in paths]
     new = list(transform(*old, settings=settings))
-    for path, previous, updated in github_bot_avatars.patch_files(app):
-        paths.append(path)
-        old.append(previous)
-        new.append(updated)
+    new[1] = apply_custom_workbench_css(
+        new[1], settings.get("customWorkbenchCssPath", DEFAULT_WORKBENCH_CSS_PATH)
+    )
     components_changed = sync_live_components(paths[0].parent, check=True)
     if check:
         print(f"Validated SCM workbench repair for VS Code {version}; no files changed.")
@@ -1865,6 +1939,22 @@ def repair_core(app, settings, *, check=False):
         if any(path.name == 'mainImpl.js' and previous != updated
                for path, previous, updated in patches):
             print("Browser session changes require a full VS Code quit and restart after installation; Reload Window is not sufficient.", flush=True)
+    # Avatar compatibility must not prevent independent workbench or browser recovery.
+    try:
+        avatar_patches = github_bot_avatars.patch_files(app)
+    except (ValueError, OSError) as error:
+        print(f"Warning: GitHub history avatar repair skipped: {error}", flush=True)
+    else:
+        if avatar_patches:
+            paths, old, new = map(list, zip(*avatar_patches))
+            if not check and old != new:
+                if old != [path.read_text() for path in paths]:
+                    raise RuntimeError("VS Code changed during validation; retry the command.")
+                backup = Path(tempfile.mkdtemp(prefix="sweetiebot-avatar-repair-"))
+                for path in paths:
+                    shutil.copy2(path, backup / path.name)
+                write_pair(paths, new, old)
+                print(f"Previous GitHub history avatar files saved to {backup}")
     if workbench_error is not None:
         # Preserve the failure status rather than claiming the entire repair
         # succeeded; the independent browser patch above is still usable.
@@ -1873,12 +1963,31 @@ def repair_core(app, settings, *, check=False):
         print("Sweetiebot core repair complete.", flush=True)
 
 
+def registered_codex_extension(extensions):
+    try:
+        installed = json.loads((extensions / "extensions.json").read_text())
+    except (FileNotFoundError, json.JSONDecodeError):
+        return None
+    for entry in installed:
+        if entry.get("identifier", {}).get("id", "").lower() != "openai.chatgpt":
+            continue
+        location = entry.get("relativeLocation", "")
+        if location.startswith("openai.chatgpt-") and Path(location).name == location:
+            candidate = extensions / location
+            if (candidate / "package.json").is_file():
+                return candidate
+    return None
+
+
 def plan_codex_patches(args, settings):
     """Plan optional Codex edits without changing the independent app plan."""
     paths, old, new = [], [], []
+    # VS Code can retain an older build whose directory sorts above the active
+    # build when the numeric build number gains a digit.
+    extension_path = args.codex_extension or registered_codex_extension(Path.home() / ".vscode/extensions")
 
     label_patch = codex_label.patch_file(
-        args.codex_extension,
+        extension_path,
         label=settings["codexWindowLabel"],
         remove=args.uninstall,
     )
@@ -1888,7 +1997,7 @@ def plan_codex_patches(args, settings):
         old.append(label_old)
         new.append(label_new)
 
-    color_path = codex_colors.stylesheet_path(args.codex_extension)
+    color_path = codex_colors.stylesheet_path(extension_path)
     if color_path is not None:
         color_old = color_path.read_text()
         color_new = codex_colors.transform(color_old, settings, remove=args.uninstall)
@@ -1910,7 +2019,7 @@ def plan_codex_patches(args, settings):
         raise ValueError("The installed Codex composer stylesheet could not be identified.")
 
     for path, context_old, context_new in codex_context.patch_files(
-        args.codex_extension, enabled=not args.uninstall
+        extension_path, enabled=not args.uninstall
     ):
         paths.append(path)
         old.append(context_old)
@@ -1920,7 +2029,7 @@ def plan_codex_patches(args, settings):
     # Compose with the context patch rather than overwriting its webview edits.
     try:
         draft_patches = codex_drafts.patch_files(
-            args.codex_extension, enabled=not args.uninstall
+            extension_path, enabled=not args.uninstall
         )
     except ValueError as error:
         if args.codex_only or not str(error).startswith('Unsupported Codex '):
@@ -1939,7 +2048,7 @@ def plan_codex_patches(args, settings):
             old.append(draft_old)
             new.append(draft_new)
 
-    startup_patch = codex_startup.patch_file(args.codex_extension, remove=args.uninstall)
+    startup_patch = codex_startup.patch_file(extension_path, remove=args.uninstall)
     if startup_patch is not None:
         startup_path, startup_old, startup_new = startup_patch
         if startup_path in paths:
@@ -1950,10 +2059,10 @@ def plan_codex_patches(args, settings):
             old.append(startup_old)
             new.append(startup_new)
 
-    codex_paths = codex_bundle_paths(args.codex_extension)
+    codex_paths = codex_bundle_paths(extension_path)
     try:
         awake_patch = codex_keep_awake.patch_file(
-            args.codex_extension, enabled=settings.get("codexKeepAwake", True), remove=args.uninstall
+            extension_path, enabled=settings.get("codexKeepAwake", True), remove=args.uninstall
         )
     except ValueError as error:
         if args.codex_only or not str(error).startswith('Unsupported Codex build:'):
@@ -1975,7 +2084,7 @@ def plan_codex_patches(args, settings):
     hide_reset_times = settings.get("codexHideUsageResetTimes", False)
     reset_time_pie = settings.get("codexResetTimePieIndicator", False) and not hide_reset_times
     for usage_path, usage_old, usage_new in codex_usage.patch_files(
-        args.codex_extension,
+        extension_path,
         enabled=(settings["codexUsageResetCountdown"] or usage_pie or reset_time_pie or hide_reset_times or not settings.get("codexCloudTasks", False)) and not args.uninstall,
         hide_reset_times=hide_reset_times,
         pie_indicator=usage_pie,
@@ -1994,7 +2103,7 @@ def plan_codex_patches(args, settings):
     interrupt_send = settings.get("codexInterruptOnSendClick", True) and not args.uninstall
     composer_layout = settings.get("codexComposerLayout") if not args.uninstall else None
     for composer_path, composer_old, composer_new in codex_composer.patch_files(
-        args.codex_extension, inline=inline_location, paste_button=clipboard_submit, wing_button=send_wing, interrupt_send=interrupt_send, composer_layout=composer_layout
+        extension_path, inline=inline_location, paste_button=clipboard_submit, wing_button=send_wing, interrupt_send=interrupt_send, composer_layout=composer_layout
     ):
         if composer_path in paths:
             index = paths.index(composer_path)
@@ -2015,7 +2124,7 @@ def plan_codex_patches(args, settings):
 
     try:
         queue_edit_patches = codex_queued_edit.patch_files(
-            args.codex_extension, enabled=settings.get("codexInlineQueuedEditing", True) and not args.uninstall)
+            extension_path, enabled=settings.get("codexInlineQueuedEditing", True) and not args.uninstall)
     except ValueError as error:
         if not str(error).startswith('Unsupported Codex '):
             raise
@@ -2173,6 +2282,11 @@ def main():
         if args.codex_only
         else list(transform(*old, remove=args.uninstall, settings=settings))
     )
+    if not args.codex_only:
+        new[1] = apply_custom_workbench_css(
+            new[1], settings.get("customWorkbenchCssPath", DEFAULT_WORKBENCH_CSS_PATH),
+            remove=args.uninstall,
+        )
     wrapper_path = ai_wrapper_path()
     wrapper_changed = (
         False

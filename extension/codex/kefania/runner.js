@@ -66,7 +66,9 @@ async function kefaniaChildEnvironment(repository, { botOnly = false, personalCl
 }
 
 async function runKefaniaAttempt(repositoryPath, input, { botOnly = false, personalCli = false, reviewerCli = false } = {}) {
-  const runner = await resolveKefaniaFile(repositoryPath, path.join('src', 'local-pr.js'));
+  const runner = await resolveKefaniaFile(repositoryPath, path.join('src', 'local-pr.js'), {
+    dependencies: ['zod']
+  });
   const env = await kefaniaChildEnvironment(input?.repository, { botOnly, personalCli, reviewerCli,
     repositoryPath, headRepository: input?.headRepository });
   return new Promise((resolve, reject) => {

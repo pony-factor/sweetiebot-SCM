@@ -434,7 +434,12 @@ console.log('Confirmation Markdown, lightbox, image fallback, and close action c
   await context.refresh();
   assert.equal(getElementById('pony-section').hidden,true,'Switching back to PR-only removes the pony column');
   assert.equal(getElementById('subtitle').textContent,'Pull request published. Review the details.');
-  layoutState={...layoutState,ci:{state:'pending',message:'CI checks are still running or queued — Compile bridge.'}};
+  layoutState={...layoutState,mergeIssue:{kind:'access',message:'The Lindsey GitHub App does not have access.'},mergeHelpAvailable:true};
+  await context.refresh();
+  assert.equal(getElementById('merge-issue-title').textContent,'GitHub access required');
+  assert.equal(getElementById('pr-number').href,layoutState.result.url);
+  assert.equal(getElementById('merge-help').hidden,true);
+  layoutState={...layoutState,mergeIssue:undefined,ci:{state:'pending',message:'CI checks are still running or queued — Compile bridge.'}};
   await context.refresh();
   assert.equal(getElementById('ci-status').hidden,false,'CI is visible before a merge attempt');
   assert.match(getElementById('ci-status').textContent,/running or queued.*Compile bridge/);
