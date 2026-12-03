@@ -25,28 +25,35 @@ assert.equal(helpers.scmToolkitActivityMinutes('Ordinary user text 6m'), null);
     submit.indexOf('\n}\nscmToolkitStartPullRequestWorkflow();'));
   for (const edited of [false, true]) {
     let now = 100, clicks = 0, queued;
+    const messages = [];
     const composer = {value: 'Owned prompt', getClientRects: () => [1]};
     const button = {getClientRects: () => [1], getAttribute: () => null,
       click() { if (++clicks === 2) composer.value = ''; }};
     const window = {location: new URL('https://chatgpt.com/'), sessionStorage: {removeItem() {}}};
     const context = {window, URL, prompt: 'Owned prompt', fragmentLaunch: true,
-      composerIsolated: false, inserting: false, launch: window.location, mergeLaunch: false, reportPrompt() {},
+      composerIsolated: false, inserting: false, launch: window.location, reportPrompt() {},
       initialSubmitted: false, Date: {now: () => now},
       setTimeout(fn) {queued = fn;}, clearTimeout() {},
       history: {replaceState() {}},
-      document: {addEventListener() {}, removeEventListener() {},
-        querySelector: selector => selector === '#prompt-textarea' ? composer : button}};
+      document: {readyState: 'complete', addEventListener() {}, removeEventListener() {},
+        querySelectorAll: () => messages, querySelector: selector => selector === '#prompt-textarea' ? composer : button}};
     context.sweetiebotEnsureMaximumThinking = () => true;
     vm.runInNewContext(loop, context);
+    now += 750; queued();
+    now += 750; queued();
     assert.equal(clicks, 1);
     assert.equal(context.initialSubmitted, false, 'A click is not submission confirmation');
     if (edited) composer.value = 'User changed this draft';
     now += 2100; queued();
     if (edited) assert.equal(clicks, 1, 'Never resend user-edited text');
     else {
+      now += 750; queued();
       assert.equal(clicks, 2, 'Retry an ignored Send for the exact owned prompt');
       queued();
-      assert.equal(context.initialSubmitted, true, 'Confirm only after the draft clears');
+      assert.equal(context.initialSubmitted, false, 'Draft clearance alone does not confirm submission');
+      messages.push({textContent: 'Owned prompt'});
+      queued();
+      assert.equal(context.initialSubmitted, true, 'Confirm only a matching user turn');
     }
   }
   const messages = [{textContent: 'Owned prompt'}], reports = [];
@@ -61,7 +68,7 @@ assert.equal(helpers.scmToolkitActivityMinutes('Ordinary user text 6m'), null);
     querySelectorAll: () => messages, querySelector: selector => selector === '#prompt-textarea' ? visibleComposer
       : selector.startsWith('[contenteditable') ? undefined : button};
   vm.runInNewContext(loop, {URL, window: {location: launch}, launch,
-    prompt: 'Owned prompt', fragmentLaunch: true, mergeLaunch: true, composerIsolated: false,
+    prompt: 'Owned prompt', fragmentLaunch: true, composerIsolated: false,
     initialSubmitted: false, reportPrompt: value => reports.push(value),
     Date: {now: () => now}, setTimeout(fn) { queued = fn; }, clearTimeout() {},
     history: {replaceState() {}}, sweetiebotEnsureMaximumThinking: () => modelReady, document});
