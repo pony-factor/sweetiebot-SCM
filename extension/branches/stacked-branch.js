@@ -24,6 +24,7 @@ async function createStackedBranch(vscode, repository, options, dependencies = {
   }
   if (!names.length) throw new Error('No pony branch names are configured.');
   const execute = dependencies.execute || executeFile;
+  const maintain = dependencies.maintainCheckout || withCheckoutMaintenance;
   const run = (program, args) => execute(program, args, { cwd: root, timeout: 120000, env: environment });
   const gh = ghExecutable();
 
@@ -88,8 +89,7 @@ async function createStackedBranch(vscode, repository, options, dependencies = {
       }
     }
   };
-  if (dependencies.execute) await register();
-  else await withCheckoutMaintenance(root, register, { vscode });
+  await maintain(root, register, { vscode });
   await run('git', ['config', '--local', '--replace-all',
     `branch.${branch}.sweetiebot-stack-parent`, parent]);
   await (dependencies.saveHistory || saveBranchNameHistory)(history.file, selected);
@@ -99,10 +99,7 @@ async function createStackedBranch(vscode, repository, options, dependencies = {
   const routed = await openBranch(vscode, repository, {
     branch, create: true, adoptExisting: true, expectedHead: `refs/heads/${parent}`, expectedTip: startingSha
   });
-  if (!routed) {
-    if (dependencies.execute) await repository.checkout(branch);
-    else await withCheckoutMaintenance(root, () => repository.checkout(branch), { vscode });
-  }
+  if (!routed) await maintain(root, () => repository.checkout(branch), { vscode });
   return branch;
 }
 

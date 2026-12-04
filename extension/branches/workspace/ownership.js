@@ -159,8 +159,10 @@ async function waitForWindowActivation(vscode, location, workspaceFile) {
 }
 
 async function withCheckoutMaintenance(location, work, { vscode, throwOnBusy = Boolean(vscode) } = {}) {
-  const checkouts = await checkoutList(Array.isArray(location) ? location : [location]);
-  if (!checkouts.length) return false;
+  const locations = Array.isArray(location) ? location : [location];
+  const roots = await Promise.all(locations.map(root => fs.realpath(root)));
+  const checkouts = await checkoutList(roots);
+  if (!checkouts.length || roots.some(root => !checkouts.some(checkout => checkout.root === root))) return false;
   const owner = randomUUID();
   try {
     await transact({ action: 'maintenance', owner, checkouts,

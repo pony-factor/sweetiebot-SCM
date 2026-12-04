@@ -31,6 +31,7 @@ function fixture(tracked = false, version = '0.3.0') {
   };
   const dependencies = {
     execute,
+    maintainCheckout: async (root, work) => { assert.equal(root, repository.rootUri.fsPath); return work(); },
     loadHistory: async () => ({ file: null, selected: [] }),
     saveHistory: async () => {},
     randomInt: () => 0,
