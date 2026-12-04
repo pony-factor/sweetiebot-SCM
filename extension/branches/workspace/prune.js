@@ -255,8 +255,8 @@ async function cleanClone(group, name, io, run) {
 
 // A linked worktree shares its Git objects with the original repository. Never
 // recursively remove the checkout: Git must detach it from the shared database.
-async function cleanWorktree(group, name, io, run, dryRun, options) {
-  return withCheckoutMaintenance(path.join(group, name),
+async function cleanWorktree(group, name, io, run, dryRun, { maintain = withCheckoutMaintenance, ...options } = {}) {
+  return maintain(path.join(group, name),
     () => cleanUnownedWorktree(group, name, io, run, dryRun, options));
 }
 
@@ -491,7 +491,7 @@ async function pruneManagedWorkspaces({
             candidate !== group && !pruned.includes(candidate)),
           path.join(group, names[0]))) continue;
           if (!await cleanWorktree(group, names[0], io, run, dryRun,
-            { baseDirectory, alive })) continue;
+            { baseDirectory, alive, maintain })) continue;
         } else continue;
         pruned.push(group);
         log((dryRun ? 'Would prune ' : 'Pruned ') + group);

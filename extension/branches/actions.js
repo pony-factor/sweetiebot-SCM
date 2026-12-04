@@ -905,12 +905,12 @@ async function createBranch(repository, { defaultBranch, remote, names, isolateB
   if (isolated) {
     // The shared main checkout stays on main even while its title jobs finish.
   } else if (forkScript) {
-    await promisify(execFile)(resolvePythonExecutable(), [
+    await mutateCheckout(() => promisify(execFile)(resolvePythonExecutable(), [
       forkScript, '--fork-branch', `refs/heads/${defaultBranch}`, branch, `refs/heads/${original}`
-    ], { cwd: repository.rootUri.fsPath, timeout: 120000 });
+    ], { cwd: repository.rootUri.fsPath, timeout: 120000 }));
     await repository.status();
   } else {
-    await repository.createBranch(branch, true, start);
+    await mutateCheckout(() => repository.createBranch(branch, true, start));
   }
   try {
     await saveBranchNameHistory(history.file, selected);
