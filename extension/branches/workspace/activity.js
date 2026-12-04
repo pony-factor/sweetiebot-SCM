@@ -8,6 +8,7 @@ const { spawn } = require('node:child_process');
 const { promisify } = require('node:util');
 const { independentWorkspaceParent } = require('./trust');
 const { isWorkspaceDirectory, workspaceFileName } = require('./layout');
+const { assertWindowOwnership } = require('./ownership');
 const { MANIFEST, ACTIVATED, SESSION_PREFIX } = require('./prune');
 
 const exec = promisify(execFile);
@@ -93,6 +94,7 @@ async function registerManagedWindowActivity(vscode, context, {
     let finishRefresh;
     refreshFinished = new Promise(resolve => { finishRefresh = resolve; });
     try {
+      await assertWindowOwnership(vscode);
       const paths = groups ?? await findGroups(vscode, { io });
       const wanted = new Set(paths);
       // Publish the actual checked-out folders and workspace identity alongside

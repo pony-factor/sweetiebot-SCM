@@ -247,7 +247,8 @@ async function openExperimentWorkspace(vscode, {
     return { directory, destination, target: workspace, branch, directionSent };
   } catch (error) {
     if (!opened) {
-      if (directory) await io.rm(directory, { recursive: true, force: true }).catch(() => {});
+      if (directory && error.code !== 'SWEETIEBOT_WORKTREE_OWNED')
+        await io.rm(directory, { recursive: true, force: true }).catch(() => {});
     }
     throw error;
   }

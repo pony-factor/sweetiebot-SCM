@@ -150,7 +150,9 @@ async function openIndependentClone(vscode, {
     return { directory, target };
   } catch (error) {
     // Delete only our newly created directory, not a user's worktree.
-    try { await io.rm(directory, { recursive: true, force: true }); }
+    try {
+      if (error.code !== 'SWEETIEBOT_WORKTREE_OWNED') await io.rm(directory, { recursive: true, force: true });
+    }
     catch { /* Preserve the original error. */ }
     throw error;
   }

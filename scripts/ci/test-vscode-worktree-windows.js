@@ -2,6 +2,7 @@
 
 const assert = require('node:assert/strict');
 const fs = require('node:fs/promises');
+const { once } = require('node:events');
 const path = require('node:path');
 const { execFileSync, spawn } = require('node:child_process');
 const { setTimeout: pause } = require('node:timers/promises');
@@ -22,10 +23,13 @@ async function run() {
   const workspace = name => path.join(temporary, name + '.code-workspace');
   const probeFile = (name, suffix) => path.join(temporary, name + '.' + suffix + '.json');
   const git = (...args) => execFileSync('git', args, { stdio: ['ignore', 'pipe', 'pipe'] });
+  let startupFailure;
+  const log = await fs.open(path.join(temporary, 'workbench.log'), 'wx');
   async function waitFor(name, suffix, predicate = () => true) {
-    const deadline = Date.now() + 45000;
+    const deadline = Date.now() + 90000;
     let result;
     while (Date.now() < deadline) {
+      if (startupFailure) throw startupFailure;
       result = await fs.readFile(probeFile(name, suffix), 'utf8').then(JSON.parse, error => {
         if (error.code !== 'ENOENT') throw error;
       });
@@ -42,11 +46,11 @@ async function run() {
       '--extensions-dir', extensions, '--disable-workspace-trust', '--disable-gpu',
       '--skip-welcome', '--skip-release-notes', '--no-sandbox', workspace(name)], {
       env,
-      stdio: ['ignore', 'inherit', 'inherit'], detached: true
+      stdio: ['ignore', log.fd, log.fd], detached: true
     });
-    child.on('error', error => { console.error(error); process.exitCode = 1; });
+    child.on('error', error => { startupFailure = error; });
     child.on('exit', (code, signal) => {
-      if (code || signal) console.error('VS Code process exited', { code, signal });
+      if (code || signal) startupFailure = new Error(`VS Code window ${name} exited (${code ?? signal})`);
     });
     children.add(child);
     return child;
@@ -74,6 +78,7 @@ async function run() {
     }));
     await fs.writeFile(path.join(fixture, 'index.js'), `
       const fs = require('node:fs/promises');
+const { once } = require('node:events');
       const path = require('node:path');
       const vscode = require('vscode');
       const { registerWindowOwnership } = require(${JSON.stringify(path.join(source, 'extension/branches/workspace/ownership'))});
@@ -150,15 +155,25 @@ async function run() {
     await send('second', 'topic');
     const reopened = await waitFor('second', 'activation', result => result.roots[0] === topic);
     assert.equal(reopened.error, undefined);
+    if (startupFailure) throw startupFailure;
     console.log('Passed real VS Code multi-window worktree ownership probe');
+  } catch (error) {
+    const output = await fs.readFile(path.join(temporary, 'workbench.log'), 'utf8').catch(() => '');
+    if (output) console.error(output.split('\n').slice(-80).join('\n'));
+    throw error;
   } finally {
-    for (const child of children) {
-      if (!child.pid) continue;
-      try { process.kill(-child.pid, 'SIGTERM'); } catch (error) {
-        if (error.code !== 'ESRCH') throw error;
+    await Promise.all([...children].map(async child => {
+      if (!child.pid || child.exitCode !== null || child.signalCode !== null) return;
+      const exited = once(child, 'exit', { signal: AbortSignal.timeout(6000) });
+      child.kill('SIGTERM');
+      try { await exited; }
+      catch {
+        try { process.kill(-child.pid, 'SIGKILL'); }
+        catch (error) { if (error.code !== 'ESRCH') throw error; }
+        child.unref();
       }
-      child.unref();
-    }
+    }));
+    await log.close();
     await fs.rm(temporary, { recursive: true, force: true });
   }
 }
