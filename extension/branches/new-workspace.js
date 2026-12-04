@@ -1,6 +1,7 @@
 'use strict';
 
 const path = require('node:path');
+const { withWindowOpening } = require('./workspace/ownership');
 const fs = require('node:fs/promises');
 const { execFile } = require('node:child_process');
 const { promisify } = require('node:util');
@@ -142,9 +143,10 @@ async function openIndependentClone(vscode, {
       repositories: [...destinations.values()].map(destination => path.basename(destination)),
       workspaceFileContents
     }, null, 2) + '\n', { mode: 0o600 });
-    await vscode.commands.executeCommand(
-      'vscode.openFolder', vscode.Uri.file(target), { forceNewWindow: true }
-    );
+    await withWindowOpening(vscode, targets.map(folder => folder.path), targets.length > 1 ? target : undefined,
+      dispatch => dispatch(() => vscode.commands.executeCommand(
+        'vscode.openFolder', vscode.Uri.file(target), { forceNewWindow: true }
+      )), { newWindow: true });
     return { directory, target };
   } catch (error) {
     // Delete only our newly created directory, not a user's worktree.

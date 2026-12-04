@@ -71,8 +71,8 @@ function createWindowOwner({ file } = {}) {
         target: await workspaceIdentity(workspaceFile, locations) }, file);
       active = checkouts.length > 0;
     },
-    async release() {
-      if (active) await transact({ action: 'release', owner }, file);
+    async release({ restarting = false } = {}) {
+      if (active) await transact({ action: restarting ? 'restart' : 'release', owner }, file);
       active = false;
     }
   };
@@ -99,14 +99,15 @@ async function registerWindowOwnership(vscode, context) {
   const timer = setInterval(() => void refresh().catch(error =>
     console.warn('Sweetiebot worktree ownership:', error.message)), 30000);
   timer.unref();
-  const dispose = async () => {
+  let stopping;
+  const dispose = () => stopping ??= (async () => {
     stopped = true;
     clearInterval(timer);
     listener?.dispose();
     await pending.catch(() => {});
     windows.delete(vscode);
-    await window.release();
-  };
+    await window.release({ restarting: true });
+  })();
   context.subscriptions.push({ dispose() { void dispose().catch(console.warn); } });
   return dispose;
 }

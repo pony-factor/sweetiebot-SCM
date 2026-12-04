@@ -2,6 +2,7 @@
 
 const fs = require('node:fs/promises');
 const path = require('node:path');
+const { withWindowOpening } = require('../workspace/ownership');
 const { constants } = require('node:fs');
 const { execFile } = require('node:child_process');
 const { promisify } = require('node:util');
@@ -222,7 +223,9 @@ async function openExperimentWorkspace(vscode, {
       version: 1, kind: 'experiment', source: root, repository: destination,
       branch, sourceBranch: snapshot.branch || null, head: snapshot.head
     }, null, 2) + '\n', { mode: 0o600, flag: 'wx' });
-    await vscode.commands.executeCommand('vscode.openFolder', vscode.Uri.file(workspace), { forceNewWindow: true });
+    await withWindowOpening(vscode, [folder], workspace, dispatch =>
+      dispatch(() => vscode.commands.executeCommand('vscode.openFolder', vscode.Uri.file(workspace), { forceNewWindow: true })),
+    { newWindow: true });
     opened = true;
     let directionSent = false;
     if (noticeThread) {

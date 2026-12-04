@@ -31,6 +31,10 @@ def process_identity(pid):
 
 def transact(db, request):
     action, owner = request["action"], request["owner"]
+    if action == "restart":
+        db.execute("UPDATE claims SET kind = 'pending', expires = ? "
+                   "WHERE owner = ? AND kind = 'active'", (time.time() + 30, owner))
+        return None
     if action == "dispatch":
         cursor = db.execute("UPDATE claims SET kind = 'pending', expires = ? "
                             "WHERE owner = ? AND token = ? AND kind = 'preparing'",
@@ -51,6 +55,7 @@ def transact(db, request):
     if identity is None:
         raise RuntimeError("The requesting extension host exited.")
 
+    identities = {request["pid"]: identity}
     for checkout in request["checkouts"]:
         root, git_dir = checkout["root"], checkout["directory"]
         stat = os.stat(git_dir)
@@ -65,12 +70,15 @@ def transact(db, request):
                           (git_dir,)).fetchall()
         for peer, pid, birth, kind, target, token in rows:
             if kind != "pending":
-                current = process_identity(pid)
+                if pid not in identities:
+                    identities[pid] = process_identity(pid)
+                current = identities[pid]
                 if current is None or (current != "unknown" and birth != "unknown" and current != birth):
                     db.execute("DELETE FROM claims WHERE directory = ? AND owner = ? AND token = ?",
                                (git_dir, peer, token))
                     continue
-                if peer == owner and kind == "active" and action != "maintenance":
+                if peer == owner and (kind == "active" and action != "maintenance"
+                                      or kind == "preparing" and action == "activate"):
                     continue
             elif action == "activate" and target == request["target"]:
                 # Redeem only the reservation scoped to the exact destination
