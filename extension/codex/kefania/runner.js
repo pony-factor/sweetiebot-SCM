@@ -97,10 +97,17 @@ async function runKefania(repositoryPath, input, { attempt = runKefaniaAttempt }
   } catch (error) {
     if (!unavailableApp(error)) throw error;
   }
-  try {
-    return await attempt(repositoryPath, input, { reviewerCli: true });
-  } catch (error) {
-    if (error?.code !== 'SWEETIEBOT_PR_ACCESS_DENIED') throw error;
+  const upstreamPublication = !input?.contextOnly && input?.headRepository &&
+    input.headRepository.toLowerCase() !== input.repository?.toLowerCase();
+  const reviewerAttempts = upstreamPublication ? 2 : 1;
+  for (let attemptNumber = 1; attemptNumber <= reviewerAttempts; attemptNumber++) {
+    try {
+      // Each attempt verifies the configured account again. Only a definite
+      // access failure can trigger another attempt or a change of identity.
+      return await attempt(repositoryPath, input, { reviewerCli: true });
+    } catch (error) {
+      if (error?.code !== 'SWEETIEBOT_PR_ACCESS_DENIED') throw error;
+    }
   }
   return attempt(repositoryPath, input, { personalCli: true });
 }

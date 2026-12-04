@@ -2,7 +2,7 @@
 
 ## Creation and publication
 
-Sweetiebot tries to publish a new PR as the Kefania GitHub App first. If access fails, it tries the dedicated account from Magic Settings → AI GitHub Account, then verifies the personal account supplied by the checkout’s Git credential helper for the GitHub repository. Sweetiebot appends the automated-description disclosure image when it publishes using that personal credential.
+Sweetiebot tries to publish a new PR as the Kefania GitHub App first. If access fails, it tries the dedicated account from Magic Settings → AI GitHub Account. For upstream PRs, Sweetiebot retries that account once after an access failure. If access still fails, Sweetiebot verifies the personal account supplied by the checkout’s Git credential helper. Sweetiebot appends the automated-description disclosure image when it publishes using that personal credential.
 
 When Lindsey has no installation for the repository, New PR checks for duplicates through the connected GitHub session and continues with Kefania's publication workflow.
 For a fork, New PR prefers the verified parent repository and its default branch. The fork's published topic branch remains the PR head. If upstream access fails for all three identities, targeting the fork's `main` requires separate confirmation. Stacked PRs retain their actual parent branch as base.
