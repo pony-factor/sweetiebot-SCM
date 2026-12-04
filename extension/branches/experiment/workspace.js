@@ -89,7 +89,7 @@ async function findExperimentWorkspace(vscode, root, { io = fs, baseDirectory = 
   return { directory, repository, head: snapshot.head };
 }
 
-async function trashExperimentWorkspace(vscode, trial, { git = runGit } = {}) {
+async function trashExperimentWorkspace(vscode, trial, { git = runGit, ludicrousMode = false } = {}) {
   const ensureSaved = () => {
     if (vscode.window.tabGroups?.all.some(group => group.tabs.some(tab => tab.isDirty))) {
       throw new Error('Save or discard unsaved editor changes before moving the trial to Trash.');
@@ -100,14 +100,14 @@ async function trashExperimentWorkspace(vscode, trial, { git = runGit } = {}) {
     git(['-C', trial.repository, 'rev-parse', 'HEAD']),
     git(['-C', trial.repository, 'status', '--porcelain', '--untracked-files=normal'])
   ]);
-  if (head.trim() !== trial.head || status.trim()) {
+  if (ludicrousMode !== true && (head.trim() !== trial.head || status.trim())) {
     const choice = await vscode.window.showWarningMessage('Move this trial workspace to Trash?', {
       modal: true,
       detail: 'This trial has local changes or a different commit from its starting point. You can recover the checkout from Trash.'
     }, 'Move to Trash');
     if (choice !== 'Move to Trash') return false;
-    ensureSaved();
   }
+  ensureSaved();
   await vscode.workspace.fs.delete(vscode.Uri.file(trial.directory), { recursive: true, useTrash: true });
   await vscode.commands.executeCommand('workbench.action.closeWindow');
   return { trialTrashed: true };

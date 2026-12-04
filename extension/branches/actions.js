@@ -1717,7 +1717,8 @@ function registerBranchCommands(vscode, context) {
           if (trial) {
             return await queueRepositoryOperation(repository, async () => {
               await requireFinalizedCommit(repository);
-              return trashExperimentWorkspace(vscode, trial);
+              const { readLudicrousMode } = require('../github/pull-request');
+              return trashExperimentWorkspace(vscode, trial, { ludicrousMode: await readLudicrousMode() });
             });
           }
         }

@@ -169,8 +169,12 @@ function editor(root) {
     trialEditor.window.showWarningMessage = async () => 'Move to Trash';
     await assert.rejects(trashExperimentWorkspace(trialEditor, trial), /Trash unavailable/);
     assert.deepEqual(trialEditor.calls, [], 'A failed Trash move leaves the window open');
+    trialEditor.window.showWarningMessage = async () => { throw new Error('Unexpected confirmation'); };
+    await assert.rejects(trashExperimentWorkspace(trialEditor, trial, { ludicrousMode: true }), /Trash unavailable/);
+    assert.deepEqual(trialEditor.calls, [], 'A failed Trash move in Ludicrous mode leaves the window open');
     trialEditor.window.tabGroups = { all: [{ tabs: [{ isDirty: true }] }] };
     await assert.rejects(trashExperimentWorkspace(trialEditor, trial), /unsaved editor changes/);
+    await assert.rejects(trashExperimentWorkspace(trialEditor, trial, { ludicrousMode: true }), /unsaved editor changes/);
     trialEditor.window.tabGroups.all = [];
     trialEditor.workspace.fs.delete = async (uri, options) => {
       assert.equal(uri.fsPath, second.directory);
@@ -178,7 +182,7 @@ function editor(root) {
       await fs.rename(uri.fsPath, path.join(tmp, 'Trash'));
       trialEditor.calls.push('trashed');
     };
-    assert.deepEqual(await trashExperimentWorkspace(trialEditor, trial), { trialTrashed: true });
+    assert.deepEqual(await trashExperimentWorkspace(trialEditor, trial, { ludicrousMode: true }), { trialTrashed: true });
     assert.deepEqual(trialEditor.calls, ['trashed', 'workbench.action.closeWindow']);
     assert.equal(git('-C', original, 'status', '--short'), before.status);
 
