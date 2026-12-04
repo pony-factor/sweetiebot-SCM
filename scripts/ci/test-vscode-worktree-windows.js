@@ -38,11 +38,14 @@ async function run() {
     }
     assert.fail('Timed out waiting for ' + name + '.' + suffix + ': ' + JSON.stringify(result));
   }
+  const cli = path.resolve(path.dirname(executable),
+    process.platform === 'darwin' ? '../Resources/app/bin/code' : 'bin/code');
   function open(name) {
     const env = { ...process.env, HOME: temporary, SWEETIEBOT_WINDOW_PROBE: temporary };
     delete env.ELECTRON_RUN_AS_NODE;
     delete env.VSCODE_IPC_HOOK_CLI;
-    const child = spawn(executable, ['--new-window', '--user-data-dir', profile,
+    const command = children.size ? cli : executable;
+    const child = spawn(command, ['--new-window', '--user-data-dir', profile,
       '--extensions-dir', extensions, '--disable-workspace-trust', '--disable-gpu',
       '--skip-welcome', '--skip-release-notes', '--no-sandbox', workspace(name)], {
       env,
@@ -71,6 +74,10 @@ async function run() {
     git('-C', main, '-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit', '-m', 'initial');
     git('-C', main, 'worktree', 'add', '-b', 'topic', topic);
     await fs.symlink(topic, alias);
+    await fs.mkdir(path.join(profile, 'User'), { recursive: true });
+    await fs.writeFile(path.join(profile, 'User', 'settings.json'), JSON.stringify({
+      'update.mode': 'none', 'telemetry.telemetryLevel': 'off', 'extensions.autoCheckUpdates': false
+    }));
     await fs.mkdir(fixture, { recursive: true });
     await fs.writeFile(path.join(fixture, 'package.json'), JSON.stringify({
       name: 'window-probe', publisher: 'sweetiebot', version: '1.0.0', main: 'index.js',

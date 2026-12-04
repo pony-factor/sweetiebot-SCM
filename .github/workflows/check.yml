@@ -238,8 +238,12 @@ jobs:
             if [[ "$(uname -m)" == arm64 ]]; then platform=darwin-arm64; fi
             curl -fLsS --retry 3 --max-time 180 "https://update.code.visualstudio.com/$VSCODE_VERSION/$platform/stable" -o "$destination/code.zip"
             ditto -x -k "$destination/code.zip" "$destination"
-            test -x "$destination/Visual Studio Code.app/Contents/MacOS/Code"
-            echo "executable=$destination/Visual Studio Code.app/Contents/MacOS/Code" >> "$GITHUB_OUTPUT"
+            executable="$destination/Visual Studio Code.app/Contents/MacOS/Code"
+            if [[ ! -x "$executable" ]]; then
+              executable="$destination/Visual Studio Code.app/Contents/MacOS/Electron"
+            fi
+            test -x "$executable"
+            echo "executable=$executable" >> "$GITHUB_OUTPUT"
           fi
       - name: Verify real VS Code windows and extension-host restarts
         shell: bash
