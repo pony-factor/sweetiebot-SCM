@@ -659,6 +659,12 @@
     background: var(--vscode-button-background);
 }
 
+/* Modern UI removes the top-level input inset. Only the editor's 1px
+   border separates the branch picker from the tree content edge. */
+.modern-ui.monaco-workbench .scm-view:not(.scm-history-view) .monaco-list-row[aria-level="1"] .monaco-tl-contents > .button-container.scm-toolkit-single-action-settings {
+    margin-left: 1px;
+}
+
 .scm-view:not(.scm-history-view) .button-container.scm-toolkit-single-action-settings > .monaco-button {
     flex: 1 1 auto;
     width: auto;

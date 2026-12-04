@@ -266,6 +266,36 @@ const css = name => fs.readFileSync(path.join(__dirname, '../../assets/workbench
     assert.equal(await page.locator('#actions').evaluate(node => getComputedStyle(node).borderTopColor), 'rgb(180, 90, 220)');
     await page.mouse.up();
 
+    await page.addStyleTag({content: `
+      .scm-view .scm-input { display: flex; padding-left: 11px; }
+      .scm-view .scm-editor { display: flex; width: 100%; border: 1px solid transparent; }
+      .modern-ui.monaco-workbench .scm-view .monaco-list-row[aria-level="1"] .monaco-tl-contents > :is(.scm-input, .button-container) {
+        padding-left: 0;
+        padding-right: var(--vscode-spacing-size80);
+      }
+    `});
+    await page.evaluate(() => {
+      document.body.classList.add('modern-ui', 'monaco-workbench');
+      document.body.style.setProperty('--vscode-spacing-size80', '8px');
+      const action = document.getElementById('actions');
+      action.outerHTML = `
+        <div class="monaco-list-row" aria-level="1"><div class="monaco-tl-contents">
+          <div class="scm-input"><div class="scm-editor">
+            <button class="scm-toolkit-branch">flower</button>
+          </div></div>
+        </div></div>
+        <div class="monaco-list-row" aria-level="1"><div class="monaco-tl-contents">
+          ${action.outerHTML}
+        </div></div>
+      `;
+    });
+    for (const width of [320, 900]) {
+      await page.locator('.scm-view').evaluate((node, width) => { node.style.width = width + 'px'; }, width);
+      const branch = await page.locator('.scm-toolkit-branch').boundingBox();
+      const action = await page.locator('#actions').boundingBox();
+      assert.equal(action.x, branch.x, 'Modern UI Sync starts directly below the branch picker');
+    }
+
     await setup(true);
     for (let i = 0; i < 20; i++) {
       await press();
