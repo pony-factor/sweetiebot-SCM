@@ -180,8 +180,13 @@ jobs:
         run: python3 scripts/ci/ci-test-runner.py run "${{ matrix.group }}"
 
   worktree-window-handoff:
-    name: Worktree window handoff (ubuntu-latest)
-    runs-on: ubuntu-latest
+    name: Worktree window handoff (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -209,6 +214,44 @@ jobs:
         run: |
           node tests/branches/shared-main.js
           node --test tests/branches/prepared-worktrees.js
+
+      - name: Test ownership across independent extension hosts
+        run: node tests/branches/worktree-ownership.js
+      - name: Require the ownership regression to detect a disabled guard
+        run: python3 scripts/ci/check-worktree-ownership-mutation.py
+      - name: Install official VS Code for the window probe
+        id: vscode
+        shell: bash
+        env:
+          VSCODE_VERSION: '1.106.3'
+        run: |
+          set -euo pipefail
+          destination="$RUNNER_TEMP/worktree-vscode"
+          mkdir -p "$destination"
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            curl -fLsS --retry 3 --max-time 180 "https://update.code.visualstudio.com/$VSCODE_VERSION/linux-x64/stable" -o "$destination/code.tar.gz"
+            tar -xzf "$destination/code.tar.gz" -C "$destination"
+            test -x "$destination/VSCode-linux-x64/code"
+            echo "executable=$destination/VSCode-linux-x64/code" >> "$GITHUB_OUTPUT"
+          else
+            platform=darwin
+            if [[ "$(uname -m)" == arm64 ]]; then platform=darwin-arm64; fi
+            curl -fLsS --retry 3 --max-time 180 "https://update.code.visualstudio.com/$VSCODE_VERSION/$platform/stable" -o "$destination/code.zip"
+            ditto -x -k "$destination/code.zip" "$destination"
+            test -x "$destination/Visual Studio Code.app/Contents/MacOS/Code"
+            echo "executable=$destination/Visual Studio Code.app/Contents/MacOS/Code" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Verify real VS Code windows and extension-host restarts
+        shell: bash
+        env:
+          VSCODE_EXECUTABLE: ${{ steps.vscode.outputs.executable }}
+        run: |
+          set -euo pipefail
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            xvfb-run -a node scripts/ci/test-vscode-worktree-windows.js "$VSCODE_EXECUTABLE"
+          else
+            node scripts/ci/test-vscode-worktree-windows.js "$VSCODE_EXECUTABLE"
+          fi
 
   worktree-shutdown-safety:
     name: Closed worktree safety (ubuntu-latest)
