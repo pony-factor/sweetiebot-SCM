@@ -71,7 +71,7 @@ async function chooseForkPullRequestTarget(vscode, repositoryPath, target, branc
   if (priorDecision === 'upstream') return target;
   if (await checkApp(target.repository) !== true) {
     const choice = await vscode.window.showWarningMessage(
-      `This checkout is a fork of ${target.repository}. Sweetiebot will try opening the upstream PR from ${target.headRepository} as Kefania, then your configured AI GitHub account, then the personal account provided by this checkout’s Git credentials.`,
+      `This checkout is a fork of ${target.repository}. Sweetiebot will try opening the upstream PR from ${target.headRepository} as Kefania, then your configured AI GitHub account. If that account fails an access check, Sweetiebot retries it once before trying the personal account from this checkout’s Git credentials.`,
       { modal: true }, 'Try upstream');
     if (choice !== 'Try upstream') return undefined;
   }

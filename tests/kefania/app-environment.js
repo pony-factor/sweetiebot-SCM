@@ -118,14 +118,18 @@ async function run() {
   assert.equal(missingAppRepositoryAccess(denied), true);
   const unauthorized = Object.assign(Error('PR access denied'), { code: 'SWEETIEBOT_PR_ACCESS_DENIED' });
 
-  for (const input of [
-    { repository: 'owner/project', contextOnly: true },
-    { repository: 'owner/project', preparedDraft: { title: 'Test' } },
-    { repository: 'upstream/project', headRepository: 'owner/fork', contextOnly: true },
-    { repository: 'upstream/project', headRepository: 'owner/fork', preparedDraft: { title: 'Test' } }
+  const upstream = { repository: 'upstream/project', headRepository: 'owner/fork' };
+  for (const [input, retryReviewer] of [
+    [{ repository: 'owner/project', contextOnly: true }, false],
+    [{ repository: 'owner/project', headRepository: 'Owner/Project', preparedDraft: { title: 'Test' } }, false],
+    [{ ...upstream, contextOnly: true }, false],
+    [{ ...upstream, preparedDraft: { title: 'Test' } }, true],
+    [upstream, true]
   ]) {
-    const order = [{ botOnly: true }, { reviewerCli: true }, { personalCli: true }];
-    for (const attempts of [1, 2, 3]) {
+    const order = [{ botOnly: true }, { reviewerCli: true }];
+    if (retryReviewer) order.push({ reviewerCli: true });
+    order.push({ personalCli: true });
+    for (let attempts = 1; attempts <= order.length; attempts++) {
       const modes = [];
       const result = await runKefania('/tmp/repo', input, {
         async attempt(_root, actual, options) {
@@ -139,15 +143,16 @@ async function run() {
       assert.deepEqual(modes, order.slice(0, attempts));
     }
   }
-  for (const firstAppFails of [false, true]) {
+  for (const accessFailures of [[], [denied], [denied, unauthorized]]) {
     let calls = 0;
-    await assert.rejects(runKefania('/tmp/repo', { preparedDraft: { title: 'Test' } }, {
+    await assert.rejects(runKefania('/tmp/repo', { ...upstream, preparedDraft: { title: 'Test' } }, {
       async attempt() {
-        if (++calls === 1 && firstAppFails) throw denied;
+        const failure = accessFailures[calls++];
+        if (failure) throw failure;
         throw Error('GitHub request timed out');
       }
     }), /timed out/);
-    assert.equal(calls, firstAppFails ? 2 : 1, 'Do not retry an ambiguous write');
+    assert.equal(calls, accessFailures.length + 1, 'Do not retry an ambiguous write');
   }
   await assert.rejects(kefaniaChildEnvironment('pony-factor/example', {
     botOnly: true, env, async roleToken() { throw Error('App not installed'); }
