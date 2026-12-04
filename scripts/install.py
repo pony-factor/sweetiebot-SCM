@@ -748,14 +748,17 @@ def pr_workspace_explorer_edits(js):
     if marker not in js:
         return []  # Synthetic fixtures and older builds without this feature.
     ident = r"[A-Za-z_$][\w$]*"
-    # VS Code 1.142 inlines WorkbenchState.FOLDER as 2.
+    # VS Code 1.142 inlines WorkbenchState.FOLDER as 2. VS Code 1.149
+    # delegates the native decision to showsSingleFolder.
     pattern = re.compile(
-        rf"(?P<state>this\.contextService\.getWorkbenchState\(\)!==(?:{ident}\.FOLDER|2))"
+        rf"(?P<state>this\.contextService\.getWorkbenchState\(\)!==(?:{ident}\.FOLDER|2)"
+        rf"|!this\.showsSingleFolder\((?P<native_roots>{ident})\))"
         rf"\|\|(?P<roots>{ident})\[0\]\.error"
     )
     matches = [
         match for match in pattern.finditer(js)
-        if 0 <= js.find(marker, match.end()) - match.end() < 16000
+        if match["native_roots"] in (None, match["roots"])
+        and 0 <= js.find(marker, match.end()) - match.end() < 16000
     ]
     if len(matches) != 1:
         raise ValueError(
@@ -848,6 +851,24 @@ def edits(js=None, settings=None):
             r"t=new (" + ident + r")\(this\.element\.clientWidth-e,o\);if\(t\.width<0\)"
         )
 
+    controls_mount = "this.disposables.add(this.toolbar)}static{this.ValidationTimeouts="
+    if js is not None and controls_mount not in js:
+        # VS Code 1.149 observes widget size after registering the toolbar.
+        mounts = re.findall(
+            rf'this\.disposables\.add\(this\.toolbar\);let [^{{}}]{{0,300}}'
+            rf'"SCMInputWidget",\(\)=>\{{[^{{}}]{{1,200}}\}}[^{{}}]{{0,100}}'
+            rf'this\.disposables\.add\({ident}\.observe\(this\.element\)\)'
+            r'\}static\{this\.ValidationTimeouts=',
+            js,
+        )
+        if len(mounts) == 1:
+            controls_mount = mounts[0]
+    controls_init = (
+        f";this.scmToolkitControls=i.invokeFunction(accessor=>scmToolkitCreateControls(this,{observe},"
+        f"accessor.get({command}),accessor.get({notification}),"
+        f"accessor.get({configuration}),accessor.get({mcp}),scmToolkitSettings))"
+    )
+
     changes = [
         (
             "dispose(){this.disposables?.dispose()}setButton(o){if(this.clear(),!!o){",
@@ -864,12 +885,8 @@ def edits(js=None, settings=None):
             "run:async()=>{await scmToolkitRunActionButton(this,t,i.indexOf(n))}",
         ),
         (
-            "this.disposables.add(this.toolbar)}static{this.ValidationTimeouts=",
-            "this.disposables.add(this.toolbar);this.scmToolkitControls="
-            f"i.invokeFunction(accessor=>scmToolkitCreateControls(this,{observe},"
-            f"accessor.get({command}),accessor.get({notification}),"
-            f"accessor.get({configuration}),accessor.get({mcp}),scmToolkitSettings))}}"
-            "static{this.ValidationTimeouts=",
+            controls_mount,
+            controls_mount.replace("}static{", controls_init + "}static{", 1),
         ),
         (
             "this.inputEditor.setModel(void 0),this.model=void 0;return}"

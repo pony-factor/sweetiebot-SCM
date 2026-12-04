@@ -230,6 +230,29 @@ class WorkbenchFixture(unittest.TestCase):
 
 
 class WorkbenchRepairTests(WorkbenchFixture):
+    def test_mounts_scm_controls_after_native_resize_observer(self):
+        legacy_mount = "this.disposables.add(this.toolbar)}static{this.ValidationTimeouts="
+        observer = ('this.disposables.add(this.toolbar);let observer=this.disposables.add('
+                    'new Observer("SCMInputWidget",()=>{this.layout()},window));'
+                    'this.disposables.add(observer.observe(this.element))')
+        js, css = self.original
+        js = js.replace(legacy_mount, observer + "}static{this.ValidationTimeouts=")
+        patched_js, patched_css = install.transform(js, css, settings=SETTINGS)
+        self.assertIn(observer + ";this.scmToolkitControls=i.invokeFunction(", patched_js)
+        self.assertEqual(install.transform(patched_js, patched_css, remove=True), (js, css))
+
+    def test_explorer_tree_input_supports_native_single_folder_helper(self):
+        legacy_condition = "this.contextService.getWorkbenchState()!==WorkbenchState.FOLDER"
+        for native_condition in (legacy_condition, "!this.showsSingleFolder(roots)"):
+            with self.subTest(native_condition=native_condition):
+                js = pr_explorer_fixture().replace(legacy_condition, native_condition)
+                input_edit, _ = install.pr_workspace_explorer_edits(js)
+                self.assertEqual(input_edit, (
+                    f"{native_condition}||roots[0].error",
+                    f"({native_condition}&&!scmToolkitIsSingleRoot("
+                    "this.contextService.getWorkspace(),roots))||roots[0].error",
+                ))
+
     def test_cli_repairs_scm_without_touching_optional_extensions(self):
         with patch("sys.argv", ["install.py", "--app", str(self.app), "--workbench-only", "--repair"]), \
                 patch.object(install, "load_settings", return_value=SETTINGS), \
