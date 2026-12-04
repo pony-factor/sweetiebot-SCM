@@ -26,6 +26,7 @@
     "onCommand:sweetiebot.resolveDefaultBranch",
     "onCommand:sweetiebot.openPullRequestChat",
     "onCommand:sweetiebot.pullRequestEligibility",
+    "onCommand:sweetiebot.warnAboutDuplicatePullRequest",
     "onCommand:sweetiebot.createLocalPullRequest",
     "onCommand:sweetiebot.setCodexSharedConversationUrl",
     "onCommand:sweetiebot.openPullRequestBatchChat",

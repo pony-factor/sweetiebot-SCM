@@ -1691,10 +1691,13 @@ function scmToolkitCreateControls(widget, observe, commands, notifications, conf
     pullRequestButton.className = 'scm-toolkit-pull-request codicon codicon-git-pull-request';
     pullRequestButton.hidden = true;
 
+    const pullRequestCheck = doc.createElement('span');
+    pullRequestCheck.className = 'scm-toolkit-pr-check codicon codicon-check';
+    pullRequestCheck.setAttribute('aria-hidden', 'true');
     const pullRequestTooltip = doc.createElement('span');
     pullRequestTooltip.className = 'scm-toolkit-tooltip';
     pullRequestTooltip.setAttribute('aria-hidden', 'true');
-    pullRequestButton.append(pullRequestTooltip);
+    pullRequestButton.append(pullRequestCheck, pullRequestTooltip);
 
     const ponyBranchButton = doc.createElement('button');
     ponyBranchButton.type = 'button';
@@ -1764,6 +1767,7 @@ function scmToolkitCreateControls(widget, observe, commands, notifications, conf
     let pullRequestEligibility;
     let pullRequestEligibilityRetry;
     let pullRequestEligibilityRequest = 0;
+    let recheckPullRequestEligibility = false;
     let repositoryResolveToken = 0;
     let defaultBranchRetry;
     let pending = false;
@@ -2141,13 +2145,25 @@ function scmToolkitCreateControls(widget, observe, commands, notifications, conf
         if (unavailable) {
             clearTimeout(pullRequestEligibilityRetry);
             pullRequestEligibilityRetry = undefined;
+            if (pullRequestEligibilityKey !== undefined) pullRequestEligibilityRequest += 1;
+            pullRequestEligibilityKey = undefined;
+            pullRequestEligibility = undefined;
         }
-        if (!unavailable && key !== pullRequestEligibilityKey) {
+        if (!unavailable && (key !== pullRequestEligibilityKey || recheckPullRequestEligibility)) {
             clearTimeout(pullRequestEligibilityRetry);
             pullRequestEligibilityRetry = undefined;
             const request = ++pullRequestEligibilityRequest;
+            if (key !== pullRequestEligibilityKey) pullRequestEligibility = undefined;
             pullRequestEligibilityKey = key;
-            pullRequestEligibility = undefined;
+            recheckPullRequestEligibility = false;
+            const retryAfter = delay => {
+                pullRequestEligibilityRetry = setTimeout(() => {
+                    pullRequestEligibilityRetry = undefined;
+                    if (pullRequestEligibilityKey !== key || pullRequestEligibilityRequest !== request) return;
+                    recheckPullRequestEligibility = true;
+                    refreshPullRequest();
+                }, delay);
+            };
             void commands.executeCommand('sweetiebot.pullRequestEligibility', currentRepositoryUri, {
                 branch,
                 base: currentDefaultBranch,
@@ -2155,6 +2171,7 @@ function scmToolkitCreateControls(widget, observe, commands, notifications, conf
             }).then(result => {
                 if (pullRequestEligibilityKey !== key || pullRequestEligibilityRequest !== request) return;
                 pullRequestEligibility = result;
+                if (result?.reason === 'drafting') retryAfter(15000);
                 refreshPullRequest();
             }).catch(error => {
                 if (pullRequestEligibilityKey !== key || pullRequestEligibilityRequest !== request) return;
@@ -2167,20 +2184,18 @@ function scmToolkitCreateControls(widget, observe, commands, notifications, conf
                 // can make that failure worse. Keep manual Retry available.
                 const retryDelay = /GitHub App request failed \(HTTP 422\)/.test(pullRequestEligibility.message)
                     ? 60000 : 15000;
-                pullRequestEligibilityRetry = setTimeout(() => {
-                    pullRequestEligibilityRetry = undefined;
-                    if (pullRequestEligibilityKey !== key || pullRequestEligibilityRequest !== request) return;
-                    pullRequestEligibilityKey = undefined;
-                    refreshPullRequest();
-                }, retryDelay);
+                retryAfter(retryDelay);
                 refreshPullRequest();
             });
         }
 
         pullRequestButton.hidden = !settings.mcpPullRequest;
+        const reason = pullRequestEligibility?.reason;
+        const duplicate = reason === 'open-pr' || reason === 'drafting' || reason === 'same-starting-base';
         pullRequestButton.disabled = pending || deletingBranch || creatingPullRequest
             || creatingPonyBranch || unavailable || !pullRequestEligibility
-            || (pullRequestEligibility.allowed !== true && pullRequestEligibility.reason !== 'unavailable');
+            || (pullRequestEligibility.allowed !== true && reason !== 'unavailable' && !duplicate);
+        pullRequestButton.classList.toggle('scm-toolkit-pr-already-started', !unavailable && duplicate);
         pullRequestButton.classList.toggle('scm-toolkit-pr-needs-attention',
             scmToolkitHighlightPrWarnings(configuration, settings) && pullRequestEligibility?.reason === 'unavailable');
         const previous = pullRequestEligibility?.pullRequest;
@@ -2190,8 +2205,10 @@ function scmToolkitCreateControls(widget, observe, commands, notifications, conf
                 ? 'Checking existing PRs and starting base…'
                 : pullRequestEligibility.reason === 'pending-commits'
                     ? 'Open the PR window now; drafting starts after commit naming and push finish'
-                    : pullRequestEligibility.reason === 'open-pr'
-                        ? `PR #${previous?.number ?? '?'} is already open; new commits appear there automatically`
+                    : reason === 'drafting'
+                        ? 'A PR is already being drafted for this branch'
+                    : reason === 'open-pr'
+                        ? `${previous?.isDraft ? 'Draft PR' : 'PR'} #${previous?.number ?? '?'} is already open for this branch`
                     : pullRequestEligibility.reason === 'same-starting-base'
                         ? `PR #${previous?.number ?? '?'} already used this starting base; branch must start from a different commit`
                         : pullRequestEligibility.reason === 'no-commits'
@@ -2207,6 +2224,12 @@ function scmToolkitCreateControls(widget, observe, commands, notifications, conf
     widget.disposables.add(configuration.onDidChangeConfiguration(event => {
         if (event.affectsConfiguration('sweetiebot.prWarningHighlights')) refreshPullRequest();
     }));
+    const refreshPullRequestOnFocus = () => {
+        if (!pullRequestEligibility || pullRequestEligibility.reason === 'unavailable') return;
+        recheckPullRequestEligibility = true;
+        refreshPullRequest();
+    };
+    doc.defaultView.addEventListener('focus', refreshPullRequestOnFocus);
 
     const createPullRequest = async event => {
         event.stopPropagation();
@@ -2225,7 +2248,13 @@ function scmToolkitCreateControls(widget, observe, commands, notifications, conf
         ) return;
 
         if (pullRequestEligibility?.allowed !== true) {
-            if (pullRequestEligibility?.reason === 'unavailable') {
+            const reason = pullRequestEligibility?.reason;
+            if (reason === 'open-pr' || reason === 'drafting' || reason === 'same-starting-base') {
+                try {
+                    await commands.executeCommand('sweetiebot.warnAboutDuplicatePullRequest', branch, pullRequestEligibility);
+                    refreshPullRequestOnFocus();
+                } catch (error) { notifications.error(error); }
+            } else if (reason === 'unavailable') {
                 try {
                     const retry = await commands.executeCommand('sweetiebot.explainPullRequestSetup', pullRequestEligibility.message);
                     if (retry) {
@@ -2251,7 +2280,15 @@ function scmToolkitCreateControls(widget, observe, commands, notifications, conf
                 source,
             };
             try {
-                await commands.executeCommand('sweetiebot.openPullRequestChat', repository, options);
+                const result = await commands.executeCommand('sweetiebot.openPullRequestChat', repository, options);
+                if (currentRepositoryUri === repository && currentBranch === branch) {
+                    if (result?.launched || result?.drafting) {
+                        pullRequestEligibility = { allowed: false, reason: 'drafting' };
+                    } else if (result?.existing) {
+                        pullRequestEligibility = { allowed: false, reason: 'open-pr', pullRequest: result };
+                    }
+                    recheckPullRequestEligibility = true;
+                }
             } catch (error) {
                 // Only fall back before any browser chat can have been launched.
                 if (!error?.browserUnavailable && error?.name !== 'SweetiebotBrowserUnavailable') throw error;
@@ -2641,6 +2678,7 @@ function scmToolkitCreateControls(widget, observe, commands, notifications, conf
             repositoryResolveToken += 1;
             clearTimeout(pullRequestEligibilityRetry);
             pullRequestEligibilityRequest += 1;
+            doc.defaultView.removeEventListener('focus', refreshPullRequestOnFocus);
             homeButton.removeEventListener('click', returnHome);
             branchButton.removeEventListener('click', toggleBranchPicker);
             branchButton.removeEventListener('contextmenu', showBranchContextMenu);
@@ -2753,6 +2791,7 @@ function scmToolkitCreateControls(widget, observe, commands, notifications, conf
             pullRequestEligibilityRequest += 1;
             pullRequestEligibilityKey = undefined;
             pullRequestEligibility = undefined;
+            recheckPullRequestEligibility = false;
             const resolutionToken = ++repositoryResolveToken;
             currentInput = undefined;
             homeButton.hidden = true;

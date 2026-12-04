@@ -437,6 +437,23 @@
     color: var(--vscode-editorWarning-foreground, #cca700);
 }
 
+.scm-toolkit-pull-request > .scm-toolkit-pr-check {
+    display: none;
+    position: absolute;
+    top: 1px;
+    right: 1px;
+    padding: 1px;
+    border-radius: 50%;
+    background: var(--vscode-input-background);
+    color: var(--vscode-gitDecoration-addedResourceForeground, var(--vscode-icon-foreground));
+    font-size: 10px;
+    pointer-events: none;
+}
+
+.scm-toolkit-pull-request.scm-toolkit-pr-already-started > .scm-toolkit-pr-check {
+    display: block;
+}
+
 .scm-toolkit-pull-request:hover > .scm-toolkit-tooltip,
 .scm-toolkit-pull-request:focus-visible > .scm-toolkit-tooltip {
     opacity: 1;
