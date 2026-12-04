@@ -564,6 +564,15 @@ console.log('Confirmation Markdown, lightbox, image fallback, and close action c
   assert.equal(getElementById('draft-status').textContent,layoutState.errors.publish,'Show the specific error');
   assert.equal(getElementById('draft-status').hidden,false);
   assert.equal(getElementById('pr-number').hidden,true,'An unsuccessful publication has no PR badge');
+  layoutState={...layoutState,errors:{},draftStopped:'No published commits ahead of main.'};
+  await context.refresh();
+  assert.equal(getElementById('title').textContent,'No draft needed');
+  assert.equal(getElementById('draft-status').textContent,layoutState.draftStopped);
+  assert.equal(getElementById('publish').hidden,true);
+  layoutState={...layoutState,draftStopped:undefined,result:{number:439},mergeResult:{merged:true,alreadyMerged:true}};
+  await context.refresh();
+  assert.equal(getElementById('title').textContent,'Already merged');
+  assert.equal(getElementById('merge-buttons').hidden,true);
   console.log('Kefania title, number badge and publication status checks passed.');
 
   let merges=0, prompts=0;

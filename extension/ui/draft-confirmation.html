@@ -479,7 +479,7 @@ async function refresh(){try{const response=await fetch(root+'/state');const sta
 applyAppearance(state.appearance);
 if(state.draft){if(lastBody!==state.draft.body){lastBody=state.draft.body;renderMarkdown(el('body'),state.draft.body)}if(!state.result)el('draft-status').textContent='Draft ready for review.';el('draft-status').classList.add('ready')}else el('draft-status').textContent=state.errors.draft||'Drafting the pull request…';
 el('publish').disabled=!state.draft||state.attempted||state.publishing;
-el('publish').hidden=state.autoPublish||!!state.result;
+el('publish').hidden=state.autoPublish||!!state.result||!!state.draftStopped;
 const closeVisible=state.showKefaniaCloseButton!==false;
 const closePosition=['left','middle','right'].includes(state.kefaniaCloseButtonPosition)?state.kefaniaCloseButtonPosition:'left';
 el('close-confirmation').hidden=!closeVisible;
@@ -518,18 +518,26 @@ el('merge-history').disabled=Boolean(state.merging);
 el('merge-local-signed').hidden=!canOfferSignedSquash(state);
 el('merge-local-signed').disabled=Boolean(state.merging);
 el('publication').textContent='';
-const heading=state.draft?.title||state.result?.title||(state.result?'PR #'+state.result.number:'Ready when you are');
+const heading=state.draft?.title||state.result?.title||(state.result?'PR #'+state.result.number:state.draftStopped?'Pull request preparation ended':'Ready when you are');
 document.querySelector('h1').textContent=heading;
 document.title=heading+' · Kefania · '+confirmationToken;
 el('pr-number').hidden=!state.result?.number;
 if(state.result){el('pr-number').textContent='#'+state.result.number;el('pr-number').href=safeLink(state.result.url)||'#';el('pr-number').title='Open pull request #'+state.result.number;}
-const publicationError=state.errors.publish||(!state.draft?state.errors.draft:'');
-el('title').textContent=publicationError?(state.errors.publish?'Publication failed':'Draft failed'):state.mergeResult?(state.mergeResult.merged?'Successfully merged':'Squash published — PR unconfirmed'):mergeIssue?.kind==='method'?'Merge method required':mergeIssue?(issueHeading||'Merge blocked'):state.result?'Successfully published':state.publishing?'Publishing…':state.draft?'Ready to publish':'Preparing your draft';
-el('draft-status').textContent=publicationError||'';
-el('draft-status').hidden=!publicationError;
+const publicationError=!state.result&&!state.draftStopped&&(state.errors.publish||(!state.draft?state.errors.draft:''));
+el('title').textContent=state.mergeResult
+  ? (state.mergeResult.alreadyMerged?'Already merged':state.mergeResult.merged?'Successfully merged':'Squash published — PR unconfirmed')
+  : mergeIssue?.kind==='method'?'Merge method required'
+  : mergeIssue?(issueHeading||'Merge blocked')
+  : state.result?'Successfully published'
+  : state.draftStopped?'No draft needed'
+  : publicationError?(state.errors.publish?'Publication failed':'Draft failed')
+  : state.publishing?'Publishing…':state.draft?'Ready to publish':'Preparing your draft';
+el('draft-status').textContent=publicationError||state.draftStopped||'';
+el('draft-status').hidden=!publicationError&&!state.draftStopped;
 el('pony-section').hidden=!state.pony;
 const subtitle=state.result?(state.mergeResult?(state.mergeResult.merged?'Pull request merged. Review the details':(state.mergeResult.reason||'Squash published. GitHub has not confirmed the PR as merged. Do not publish again')):mergeIssue?.kind==='access'?'Pull request published. Open the PR on GitHub':mergeIssue&&mergeIssue.kind!=='ci-pending'?'Pull request published, but not merged. Review the problem and choose a recovery action':'Pull request published. Review the details'):'Review the pull request draft';
-document.querySelector('.subtitle').textContent=subtitle+(state.pony?' and supporting character research':'')+'.';
+document.querySelector('.subtitle').textContent=state.draftStopped?(state.pony?'Review the character research.':'Pull request preparation ended.'):
+  subtitle+(state.pony?' and supporting character research':'')+'.';
 if(state.pony)el('pony-title').textContent=state.pony.name||String(state.pony.slug).split('-').map(part=>part.charAt(0).toUpperCase()+part.slice(1)).join(' ');
 const packLabel=state.pony?.packLabel||state.pony?.packId||'';
 el('pony-status').textContent=state.errors?.ponyCache?'Cache save failed: '+state.errors.ponyCache:state.ponyCachePending?'Saving pony profile to cache…':state.artworkRefreshPending?'Looking for more fan art…':state.profile?(state.errors?.pony?'Fan art refresh unavailable · '+packLabel:packLabel):state.errors.pony||'Researching the pony…';
