@@ -604,7 +604,7 @@ async function routeBranch(vscode, repository, { branch, create = false, adoptEx
       await vscode.commands.executeCommand('sweetiebot.codex.resumeWorkspaceHandoff',
         { ...handoff, destination: transferred ? destination : root }).catch(() => {});
     }
-    if (!added && !recovery && !error.preservePrepared) await fs.rm(directory, { recursive: true, force: true }).catch(() => {});
+    if (!added && !recovery && !error.preservePrepared) await fs.rmdir(directory).catch(() => {});
     // Once added, retain the checkout and any edits even if opening fails.
     if (transferred) error.message += ' Transferred edits remain in ' + destination + '; the source checkout was cleaned.';
     if (recovery) error.message += ' A recovery copy is saved in ' + recovery + '.';

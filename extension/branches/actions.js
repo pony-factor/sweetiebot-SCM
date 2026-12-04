@@ -5,7 +5,7 @@ const { readRepositoryGitSetting } = require('../ui/git-settings');
 const { execFile } = require('node:child_process');
 const { randomUUID, createHash } = require('node:crypto');
 const { existsSync } = require('node:fs');
-const { mkdtemp, rm, readFile, writeFile, rename, lstat } = require('node:fs/promises');
+const { mkdtemp, rm, rmdir, readFile, writeFile, rename, lstat } = require('node:fs/promises');
 const os = require('node:os');
 const path = require('node:path');
 const { promisify } = require('node:util');
@@ -757,8 +757,10 @@ async function syncDefaultBranchInBackground(repository, defaultBranch, remote) 
       }
     }
   } finally {
-    if (added) await git(root, ['worktree', 'remove', '--force', worktree]);
-    if (temporary) await rm(temporary, { recursive: true, force: true });
+    if (added) await withCheckoutMaintenance(worktree,
+      () => git(root, ['worktree', 'remove', '--', worktree]))
+      .catch(error => console.warn('Sweetiebot retained the temporary base checkout:', error.message));
+    if (temporary) await rmdir(temporary).catch(() => {});
   }
 }
 

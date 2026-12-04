@@ -120,9 +120,11 @@ async function suite() {
       assert.equal(await releaseClosedWorktree(group, { idleMs: 0 }), false, 'preparing handoff excludes pruning');
       throw new Error('Window refused');
     }), /Window refused/);
-    await withWindowOpening(fakeWindow, [topic], saved, dispatch => dispatch(async () => {
+    await withWindowOpening(fakeWindow, [topic, supplemental], saved, dispatch => dispatch(async () => {
       assert.equal(await contender('activate', [topic], alternate), 'owned', 'dispatch holds admission until activation');
-      assert.equal(await contender('activate', [alias], saved), 'acquired', 'the receiving host redeems atomically');
+      assert.equal(await contender('activate', [topic], saved), 'owned', 'a partial workspace cannot redeem a multi-root handoff');
+      assert.equal(await contender('activate', [alias, supplemental], saved), 'acquired',
+        'the receiving host redeems the whole workspace atomically');
     }));
     await contender('close');
 
