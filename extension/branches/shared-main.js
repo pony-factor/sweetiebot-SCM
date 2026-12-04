@@ -488,8 +488,7 @@ async function routeBranch(vscode, repository, { branch, create = false, adoptEx
     const common = await Promise.all([root, original].map(directory =>
       run(['-C', directory, 'rev-parse', '--path-format=absolute', '--git-common-dir'])));
     // Legacy independent clones have their own refs and pending title jobs.
-    // Keep their existing branch flow instead of routing into another Git DB.
-    if (common[0] !== common[1]) return false;
+    if (common[0] !== common[1]) original = root;
   }
   await run(['-C', original, 'check-ref-format', '--branch', branch]);
   // Reopening an existing topic must use its existing files, including edits.
@@ -501,6 +500,11 @@ async function routeBranch(vscode, repository, { branch, create = false, adoptEx
   if (registeredDestination && adoptExisting) throw new Error('The new stacked branch already has a worktree.');
   if (registeredDestination && !create) {
     return routeExistingBranchWorktree(vscode, repository, registeredDestination, { ...options, branch });
+  }
+  let tracking;
+  if (!create && !await run(['-C', original, 'show-ref', '--verify', '--hash', 'refs/heads/' + branch]).catch(() => '')) {
+    tracking = 'refs/remotes/' + (options.remote || 'origin') + '/' + branch;
+    if (!await run(['-C', original, 'show-ref', '--verify', '--hash', tracking]).catch(() => '')) return false;
   }
   const baseDirectory = options.baseDirectory || independentWorkspaceParent();
   const directory = await createWorkspaceDirectory(baseDirectory, path.basename(original), fs, { branch });
@@ -532,7 +536,8 @@ async function routeBranch(vscode, repository, { branch, create = false, adoptEx
     phase = performance.now();
     const args = ['-C', original, 'worktree', 'add'];
     if (create && !adoptExisting) args.push('-b', branch);
-    args.push('--', destination, create && !adoptExisting ? (start || 'main') : branch);
+    if (tracking) args.push('--track', '-b', branch);
+    args.push('--', destination, tracking || (create && !adoptExisting ? (start || 'main') : branch));
     if (create && forkScript) {
       if (expectedHead && await run(['-C', root, 'symbolic-ref', 'HEAD']) !== expectedHead) {
         throw new Error('The active branch changed while preparing the new branch.');

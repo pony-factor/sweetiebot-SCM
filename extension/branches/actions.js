@@ -22,6 +22,7 @@ const { recoveryPlan } = require('../commits/recovery/finalized');
 const { mergedBranchAction, mergedBranchStatus, warnMergedBranch } = require('./merged-branch');
 const { routeBranch, routeExistingBranchWorktree, recordDeletedBranchReturn } = require('./shared-main');
 const { createStackedBranch } = require('./stacked-branch');
+const { assertWindowOwnership, withCheckoutMaintenance } = require('./workspace/ownership');
 const { worktreeLocations } = require('./worktree-registry');
 const prepared = require('./prepared-worktrees');
 const { isPullRequestReviewBranch } = require('./publish-policy');
@@ -761,7 +762,7 @@ async function syncDefaultBranchInBackground(repository, defaultBranch, remote) 
   }
 }
 
-async function createBranch(repository, { defaultBranch, remote, names, isolateBranch, continueFromBranch, onOfflineMain, usePreparedBase = false }, secureRandomInt) {
+async function createBranch(repository, { defaultBranch, remote, names, isolateBranch, continueFromBranch, onOfflineMain, usePreparedBase = false, mutateCheckout = work => work() }, secureRandomInt) {
   if (!names?.length) throw new Error('No pony branch names are configured.');
   await repository.status();
   if (repository.state.mergeChanges?.length) {
@@ -833,7 +834,7 @@ async function createBranch(repository, { defaultBranch, remote, names, isolateB
     const history = await loadBranchNameHistory(repository);
     const { branch, selected } = chooseBranchName([...new Set(names)].filter(name => !used.has(name)),
       history.selected, secureRandomInt);
-    await mergedBranchAction(repository, '--new-branch', branch, remote);
+    await mutateCheckout(() => mergedBranchAction(repository, '--new-branch', branch, remote));
     await saveBranchNameHistory(history.file, selected);
     await repository.status();
     return branch;
@@ -1679,6 +1680,7 @@ function registerBranchCommands(vscode, context) {
     }
   }));
   const resolveRepository = async uri => {
+    await assertWindowOwnership(vscode);
     const extension = vscode.extensions.getExtension('vscode.git');
     if (!extension) throw new Error('The VS Code Git extension is unavailable.');
     const git = await extension.activate();
@@ -1730,6 +1732,7 @@ function registerBranchCommands(vscode, context) {
         if (command === 'sweetiebot.createBranch' && repository.rootUri?.fsPath)
           await require('./commit-drafts').preserveCommitDraft(vscode, repository.rootUri.fsPath, undefined, commitDraftValue);
         const attempt = async () => {
+          await assertWindowOwnership(vscode);
           const remote = options?.remote || 'origin';
           const defaultBranch = needsDefaultBranch.has(command)
             && !(command === 'sweetiebot.createBranch' && options.continueFromBranch)
@@ -1784,18 +1787,18 @@ function registerBranchCommands(vscode, context) {
               return result;
             }
           }
-          const result = await action(repository, {
+          const actionOptions = {
             ...options, defaultBranch,
             ...(command === 'sweetiebot.createBranch' ? {
               usePreparedBase: vscode.workspace?.isTrusted === true && prepared.config(vscode).enabled,
+              mutateCheckout: work => withCheckoutMaintenance(repository.rootUri.fsPath, work, { vscode }),
               onOfflineMain: ({ branch, defaultBranch: base }) => {
                 void vscode.window?.showWarningMessage?.(
                   `Created "${branch}" from local ${base}. GitHub was unreachable during branch preparation; the remote may have newer commits. Sync ${base} when connectivity returns.`
                 );
               },
-              ...(defaultBranch === 'main' ? {
-                isolateBranch: (branch, start, fork) => routeBranch(vscode, repository, { branch, start, create: true, ...fork, commitDraftValue })
-              } : {})
+              isolateBranch: (branch, start, fork) =>
+                routeBranch(vscode, repository, { branch, start, create: true, ...fork, commitDraftValue })
             } : {}),
             ...(command === 'sweetiebot.syncBranch' && vscode.window ? {
               reviewConflicts: (repo, details) => reviewSyncConflicts(vscode, repo, details, {
@@ -1817,7 +1820,11 @@ function registerBranchCommands(vscode, context) {
                 branch: options?.branch, defaultBranch, remote, detachedTip
               })
             } : {})
-          });
+          };
+          const runAction = () => action(repository, actionOptions);
+          const result = command === 'sweetiebot.returnHome' && repository.rootUri?.fsPath
+            ? await withCheckoutMaintenance(repository.rootUri.fsPath, runAction, { vscode })
+            : await runAction();
           if (command === 'sweetiebot.deleteBranch' && result && defaultBranch === 'main') {
             await recordDeletedBranchReturn(repository, options.branch, defaultBranch);
             await routeBranch(vscode, repository, { branch: defaultBranch });
@@ -1870,6 +1877,7 @@ function registerBranchCommands(vscode, context) {
           if (options.existingOnly) return false;
           return checkoutBranchStrip(repository, {
             ...options,
+            checkoutInPlace: work => withCheckoutMaintenance(repository.rootUri.fsPath, work, { vscode }),
             onOccupiedWorktree: destination =>
               routeExistingBranchWorktree(vscode, repository, destination, options)
           });

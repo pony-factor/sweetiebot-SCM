@@ -5,6 +5,7 @@ const { existsSync } = require('node:fs');
 const path = require('node:path');
 const { promisify } = require('node:util');
 const { loadBranchNameHistory, chooseBranchName, saveBranchNameHistory } = require('./name-selection');
+const { withCheckoutMaintenance } = require('./workspace/ownership');
 const { routeBranch } = require('./shared-main');
 const { ghExecutable } = require('./strip');
 
@@ -78,13 +79,17 @@ async function createStackedBranch(vscode, repository, options, dependencies = {
 
   // gh stack add checks that parent is the current top layer. It creates
   // a branch from HEAD and registers it without pushing or publishing any PR.
-  try {
-    await run(gh, ['stack', 'add', branch]);
-  } finally {
-    if (output(await run('git', ['branch', '--show-current'])) === branch) {
-      await run('git', ['switch', parent]);
+  const register = async () => {
+    try {
+      await run(gh, ['stack', 'add', branch]);
+    } finally {
+      if (output(await run('git', ['branch', '--show-current'])) === branch) {
+        await run('git', ['switch', parent]);
+      }
     }
-  }
+  };
+  if (dependencies.execute) await register();
+  else await withCheckoutMaintenance(root, register, { vscode });
   await run('git', ['config', '--local', '--replace-all',
     `branch.${branch}.sweetiebot-stack-parent`, parent]);
   await (dependencies.saveHistory || saveBranchNameHistory)(history.file, selected);
@@ -94,7 +99,10 @@ async function createStackedBranch(vscode, repository, options, dependencies = {
   const routed = await openBranch(vscode, repository, {
     branch, create: true, adoptExisting: true, expectedHead: `refs/heads/${parent}`, expectedTip: startingSha
   });
-  if (!routed) await repository.checkout(branch);
+  if (!routed) {
+    if (dependencies.execute) await repository.checkout(branch);
+    else await withCheckoutMaintenance(root, () => repository.checkout(branch), { vscode });
+  }
   return branch;
 }
 
