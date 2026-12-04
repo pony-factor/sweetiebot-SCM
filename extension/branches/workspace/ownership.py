@@ -32,6 +32,11 @@ def process_identity(pid):
 def transact(db, request):
     action, owner = request["action"], request["owner"]
     if action == "restart":
+        # An accepted workspace switch already reserves the new roots. Only
+        # retain the old roots when there was no outgoing switch.
+        db.execute("DELETE FROM claims WHERE owner = ? AND kind = 'active' AND EXISTS "
+                   "(SELECT 1 FROM claims WHERE owner = ? AND kind = 'pending' AND token != '')",
+                   (owner, owner))
         db.execute("UPDATE claims SET kind = 'pending', expires = ? "
                    "WHERE owner = ? AND kind = 'active'", (time.time() + 30, owner))
         return None
@@ -56,6 +61,7 @@ def transact(db, request):
         raise RuntimeError("The requesting extension host exited.")
 
     identities = {request["pid"]: identity}
+    handoff_owners = set()
     for checkout in request["checkouts"]:
         root, git_dir = checkout["root"], checkout["directory"]
         stat = os.stat(git_dir)
@@ -68,6 +74,9 @@ def transact(db, request):
 
         rows = db.execute("SELECT owner, pid, birth, kind, target, token FROM claims WHERE directory = ?",
                           (git_dir,)).fetchall()
+        incoming = {peer for peer, _, _, kind, target, token in rows if
+                    action == "activate" and kind == "pending" and target == request["target"] and token}
+        handoff_owners.update(incoming)
         for peer, pid, birth, kind, target, token in rows:
             if kind != "pending":
                 if pid not in identities:
@@ -76,6 +85,8 @@ def transact(db, request):
                 if current is None or (current != "unknown" and birth != "unknown" and current != birth):
                     db.execute("DELETE FROM claims WHERE directory = ? AND owner = ? AND token = ?",
                                (git_dir, peer, token))
+                    continue
+                if kind == "active" and peer in incoming:
                     continue
                 if peer == owner and (kind == "active" and action != "maintenance"
                                       or kind == "preparing" and action == "activate"):
@@ -95,7 +106,8 @@ def transact(db, request):
                        now + request.get("lifetime", 120)))
 
     if action == "activate":
-        db.execute("DELETE FROM claims WHERE owner = ? AND kind = 'active'", (owner,))
+        db.executemany("DELETE FROM claims WHERE owner = ? AND kind = 'active'",
+                       [(peer,) for peer in handoff_owners | {owner}])
         for git_dir, *_ in claims:
             db.execute("DELETE FROM claims WHERE directory = ? AND kind = 'pending' AND target = ?",
                        (git_dir, request["target"]))
