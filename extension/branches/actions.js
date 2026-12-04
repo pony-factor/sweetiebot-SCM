@@ -1791,7 +1791,8 @@ function registerBranchCommands(vscode, context) {
             ...options, defaultBranch,
             ...(command === 'sweetiebot.createBranch' ? {
               usePreparedBase: vscode.workspace?.isTrusted === true && prepared.config(vscode).enabled,
-              mutateCheckout: work => withCheckoutMaintenance(repository.rootUri.fsPath, work, { vscode }),
+              mutateCheckout: work => repository.rootUri?.fsPath
+                ? withCheckoutMaintenance(repository.rootUri.fsPath, work, { vscode }) : work(),
               onOfflineMain: ({ branch, defaultBranch: base }) => {
                 void vscode.window?.showWarningMessage?.(
                   `Created "${branch}" from local ${base}. GitHub was unreachable during branch preparation; the remote may have newer commits. Sync ${base} when connectivity returns.`

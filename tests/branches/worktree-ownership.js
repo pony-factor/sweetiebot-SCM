@@ -65,7 +65,7 @@ async function suite() {
     assert.deepEqual(await Promise.all([first('ready'), second('ready')]), ['ready', 'ready']);
     const contenders = await Promise.all([
       first('activate', [topic, alias], saved),
-      second('activate', [alias + '/subdirectory/..', supplemental], alternate)
+      second('activate', [supplemental, alias + '/subdirectory/..'], alternate)
     ]);
     assert.deepEqual(contenders.toSorted(), ['acquired', 'owned'], 'exactly one simultaneous topic owner');
     const [winner, loser] = contenders[0] === 'acquired' ? [first, second] : [second, first];
@@ -75,6 +75,9 @@ async function suite() {
       await other.activate([supplemental]);
       await other.release();
     }
+    assert.equal(await loser('activate', [main]), 'acquired');
+    assert.equal(await loser('activate', [main, alias], alternate), 'owned', 'a failed multi-root change preserves prior claims');
+    assert.equal(await withCheckoutMaintenance(main, async () => assert.fail('shared main is still active')), false);
     const stale = new Date(Date.now() - 3600000);
     const marker = path.join(group, '.sweetiebot-activated');
     await fs.writeFile(marker, '');

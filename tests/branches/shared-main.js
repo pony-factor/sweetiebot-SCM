@@ -209,6 +209,12 @@ async function openedRoot(result) {
     assert.equal((await fs.readFile(path.join(path.dirname(failedDestination),
       '.sweetiebot-handoff-backup/index.patch'), 'utf8')).trim(), failedIndex);
     const rejected = editor(root);
+    rejected.extensions = { getExtension: () => ({ async activate() {} }) };
+    rejected.commands.getCommands = async () => ['sweetiebot.codex.prepareWorkspaceHandoff'];
+    rejected.commands.executeCommand = async function (id, ...args) {
+      this.calls.push([id, ...args]);
+      if (id === 'sweetiebot.codex.prepareWorkspaceHandoff') return { threadId: 'fixture', relative: '', wasActive: true };
+    };
     rejected.workspace.workspaceFile = { scheme: 'file', fsPath: first.target };
     rejected.workspace.updateWorkspaceFolders = () => false;
     const buffer = 'saved buffer with separate staging\n';
