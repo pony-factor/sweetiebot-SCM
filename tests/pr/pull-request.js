@@ -398,6 +398,8 @@ async function run() {
   let nativeShareCalls = 0;
   let ludicrousMode = false;
   let commitWait;
+  let onComparison;
+  let publishedHead = 'a'.repeat(40);
   let contextReads = 0;
   let contextFailure;
   let aheadBy = 1;
@@ -460,6 +462,7 @@ async function run() {
           : [];
       },
       async executeCommand(id, ...args) {
+        if (id === 'sweetiebot.kefaniaThemeColors') return null;
         if (id === 'sweetiebot.readCodexConversation' || id === 'sweetiebot.readCodexMarkdown') return codexSnapshot;
         if (id === 'sweetiebot.readCodexIdentity') return { threadId: codexSnapshot?.source?.uuid };
         if (id === 'sweetiebot.readCodexDeeplink') return { source: codexSnapshot?.source };
@@ -479,8 +482,15 @@ async function run() {
     resolveForkPullRequestTarget: async (_vscode, repositoryUrl, base) => ({
       repository: repositoryUrl.slice('https://github.com/'.length), repositoryUrl, base
     }),
-    verifyPublishedBranch: async () => {},
-    pendingPRCommits: async () => commitWait,
+    verifyPublishedBranch: async () => publishedHead,
+    pendingPRCommits: async () => {
+      if (!commitWait) return;
+      const wait = commitWait;
+      return async () => {
+        if (commitWait === wait) commitWait = undefined;
+        await wait();
+      };
+    },
     readLudicrousMode: async () => ludicrousMode,
     async launchPRSession(_vscode, _context, root, options) {
       if (!launchInSeparateWorkspace) return false;
@@ -492,7 +502,8 @@ async function run() {
       if (input.contextOnly) {
         contextReads++;
         if (contextFailure) throw contextFailure;
-        return { aheadBy, headSha: 'a'.repeat(40), files: [],
+        const headSha = onComparison?.() || publishedHead;
+        return { aheadBy, headSha, files: [],
           newPullRequest: existingPullRequest
             ? { allowed: false, reason: 'open-pr', pullRequest: existingPullRequest }
             : repeatedStartingBase
@@ -966,11 +977,16 @@ async function run() {
   assert.equal(typeof releaseCommits, 'function');
   assert.equal(contextReads, beforeWaitReads, 'Do not capture provisional commit evidence');
   assert.equal(calls.length, 2, 'Confirmation and independent pony research open before commit naming finishes');
+  const waitingUrl = calls[0].args[0].url + '/state';
+  const waitingState = await (await fetch(waitingUrl)).json();
+  assert.equal(waitingState.waitingForCommits, true);
+  assert.equal(waitingState.draftStopped, undefined);
   const waitingPrompt = new URLSearchParams(new URL(calls[1].args[0].url).hash.slice(1)).get('q');
   assert(waitingPrompt.includes('test-pack'));
   releaseCommits();
   await waitingPR;
   assert.equal(contextReads, beforeWaitReads + 1, 'Read fresh published evidence after commit naming and push');
+  assert.equal((await (await fetch(waitingUrl)).json()).waitingForCommits, false);
   assert.equal(calls.length, 3, 'Launch PR drafting once the commit is ready');
   const readyPrompt = new URLSearchParams(new URL(calls[2].args[0].url).hash.slice(1)).get('q');
   assert(readyPrompt.includes('headSha'));
@@ -982,6 +998,37 @@ async function run() {
   assert.equal(calls.length, 2, 'Keep confirmation and independent pony research on a paused commit');
   const pausedState = await (await fetch(calls[0].args[0].url + '/state')).json();
   assert.equal(pausedState.errors.draft, 'Commit naming paused');
+  assert.equal(pausedState.waitingForCommits, false);
+  calls.length = 0;
+  aheadBy = 0;
+  onComparison = () => {
+    // Enqueue while GitHub is comparing the previous published head.
+    onComparison = undefined;
+    commitWait = async () => { aheadBy = 1; };
+  };
+  const beforeEnqueueRace = contextReads;
+  await callback(uri, { branch: 'draft', base: 'main', remote: 'origin', source: chatSource });
+  assert.equal(contextReads, beforeEnqueueRace + 2, 'Discard the empty comparison and reread after the new push');
+  assert.equal(calls.length, 3, 'Launch drafting from the new comparison without stopping the window');
+  const racedState = await (await fetch(calls[0].args[0].url + '/state')).json();
+  assert.equal(racedState.draftStopped, undefined);
+  assert.equal(racedState.waitingForCommits, false);
+  calls.length = 0;
+  aheadBy = 0;
+  const previousHead = publishedHead;
+  onComparison = () => {
+    publishedHead = 'b'.repeat(40);
+    onComparison = () => {
+      aheadBy = 1;
+      onComparison = undefined;
+    };
+    return previousHead;
+  };
+  const beforeStaleComparison = contextReads;
+  await callback(uri, { branch: 'draft', base: 'main', remote: 'origin', source: chatSource });
+  assert.equal(contextReads, beforeStaleComparison + 2, 'Retry an empty comparison for the pre-push head');
+  assert.equal(calls.length, 3, 'A stale empty comparison cannot stop PR drafting');
+  publishedHead = previousHead;
   calls.length = 0;
   commitWait = async () => {};
   aheadBy = 0;
