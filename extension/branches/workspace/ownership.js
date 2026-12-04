@@ -23,7 +23,7 @@ async function checkoutAt(location) {
     ({ stdout: output } = await exec('git', ['-C', location, 'rev-parse',
       '--show-toplevel', '--absolute-git-dir'], { timeout: 10000, env }));
   } catch (error) {
-    if (error.code === 128 && /not a git repository/.test(error.stderr)) return null;
+    if (error.code === 128 && /not a git repository|must be run in a work tree/.test(error.stderr)) return null;
     throw error;
   }
   const [root, directory] = await Promise.all(output.replace(/\n$/, '').split('\n').map(file => fs.realpath(file)));

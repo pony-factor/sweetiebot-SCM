@@ -66,6 +66,14 @@ async function openedRoot(result) {
       { ...options, branch: 'unoccupied-pr', existingOnly: true }), false);
     assert.equal(nativeFallback.commands.calls.length, 0, 'Do not switch windows for an unoccupied PR');
     assert(!git('-C', root, 'branch', '--list', 'unoccupied-pr'), 'Do not create a fallback branch');
+    git('-C', root, 'update-ref', 'refs/remotes/origin/remote-only', 'HEAD');
+    const remoteWindow = editor(root);
+    assert.equal(await routeBranch(remoteWindow, { rootUri: { fsPath: root } },
+      { ...options, branch: 'remote-only' }), true);
+    const remoteCheckout = await openedRoot({ target: remoteWindow.commands.calls.at(-1)[1].fsPath });
+    assert.notEqual(remoteCheckout, root, 'Tracking a remote branch must leave shared main checked out');
+    assert.equal(git('-C', remoteCheckout, 'rev-parse', '--abbrev-ref', '@{upstream}'), 'origin/remote-only');
+    assert.equal(git('-C', root, 'status', '--porcelain'), initialStatus);
     const unsaved = editor(root);
     unsaved.workspace.textDocuments = [{ uri: { scheme: 'file', fsPath: path.join(root, 'file.txt') },
       isDirty: true, async save() { return false; } }];
