@@ -552,7 +552,12 @@ el('merge').onclick=async()=>{
   if(state.ludicrousMode!==true&&!confirm('Squash and merge PR #'+state.result.number+' into '+(state.result.base||'its base branch')+'? This cannot be undone.'))return;
   showMergeStarting();el('merge').disabled=true;el('merge-error').textContent='';
   try{const response=await fetch(root+'/merge',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'});
-    const result=await response.json();if(!response.ok)throw new Error(result.error||'Merge failed.');const updated=await refresh();
+    const result=await response.json();if(!response.ok)throw new Error(result.error||'Merge failed.');
+    if(result.merged===true&&result.alreadyMerged===true){
+      await el('close-confirmation').onclick();
+      return;
+    }
+    const updated=await refresh();
     // A merge must not dispose the research chat or hide a result that has
     // not yet reached Kefania's durable pony cache publication queue.
     if(result.merged===true&&state.closeAfterMerge===true&&!keepOpenForPony(state)&&updated&&!keepOpenForPony(updated))await el('close-confirmation').onclick();
