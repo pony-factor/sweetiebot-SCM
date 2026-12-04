@@ -31,6 +31,9 @@ def process_identity(pid):
 
 def transact(db, request):
     action, owner = request["action"], request["owner"]
+    if action == "acknowledged":
+        return bool(db.execute("SELECT 1 FROM claims WHERE directory = ? AND kind = 'active' AND target = ?",
+                               (request["directory"], request["target"])).fetchone())
     if action == "restart":
         # An accepted workspace switch already reserves the new roots. Only
         # retain the old roots when there was no outgoing switch.

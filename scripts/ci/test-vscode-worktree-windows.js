@@ -2,7 +2,6 @@
 
 const assert = require('node:assert/strict');
 const fs = require('node:fs/promises');
-const os = require('node:os');
 const path = require('node:path');
 const { execFileSync, spawn } = require('node:child_process');
 const { setTimeout: pause } = require('node:timers/promises');
@@ -13,7 +12,7 @@ const children = new Set();
 
 async function run() {
   assert(executable && path.isAbsolute(executable), 'Pass the absolute path to the VS Code executable');
-  const temporary = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'sweetiebot-vscode-windows-')));
+  const temporary = await fs.realpath(await fs.mkdtemp('/tmp/sb-vscode-'));
   const profile = path.join(temporary, 'profile');
   const extensions = path.join(temporary, 'extensions');
   const fixture = path.join(extensions, 'sweetiebot.window-probe-1.0.0');

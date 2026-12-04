@@ -8,7 +8,7 @@ const { promisify } = require('node:util');
 const { independentWorkspaceParent } = require('./workspace/trust');
 const { createWorkspaceDirectory, workspaceFileName } = require('./workspace/layout');
 const { workspaceLease, isAlive } = require('./workspace/prune');
-const { assertWindowOwnership, withWindowOpening, withCheckoutMaintenance } = require('./workspace/ownership');
+const { assertWindowOwnership, withWindowOpening, waitForWindowActivation, withCheckoutMaintenance } = require('./workspace/ownership');
 const { worktreeLocations } = require('./worktree-registry');
 const { resolvePythonExecutable } = require('../ui/python-runtime');
 const { prepareCodexHandoff } = require('../codex/workspace-handoff');
@@ -187,10 +187,10 @@ async function openFolders(vscode, folders, { forceNewWindow = false,
   const directory = reuse ? path.dirname(workspace.fsPath)
     : await createWorkspaceDirectory(baseDirectory, path.basename(folders[0].path), io, { branch });
   const target = reuse ? workspace.fsPath : path.join(directory, workspaceFileName(directory));
-  let handoff, editors;
+  let handoff, editors, editorTransition;
   try {
     return await withWindowOpening(vscode, folders.map(folder => folder.path), target, async dispatch => {
-      ({ handoff, editors } = await prepare());
+      ({ handoff, editors, editorTransition } = await prepare());
       if (!reuse) {
         const contents = JSON.stringify({ folders }, null, 2) + '\n';
         await io.writeFile(target, contents);
@@ -218,9 +218,12 @@ async function openFolders(vscode, folders, { forceNewWindow = false,
         await dispatch(() => vscode.commands.executeCommand('vscode.openFolder', vscode.Uri.file(target),
           forceNewWindow ? { forceNewWindow: true } : { forceReuseWindow: true }));
       }
+      await editorTransition?.commit?.().catch(error =>
+        console.warn('Sweetiebot could not close the original editors:', error.message));
       return { directory, target, folders };
     }, { newWindow: forceNewWindow });
   } catch (error) {
+    await editorTransition?.cancel?.().catch(() => {});
     if (handoff) await vscode.commands.executeCommand('sweetiebot.codexHandoff.clear', target).catch(() => {});
     if (!reuse) {
       if (editors?.length) await vscode.commands.executeCommand('sweetiebot.editorHandoff.save', target).catch(() => {});
@@ -260,8 +263,9 @@ async function replaceRepository(vscode, root, destination, options) {
   return duringEditorCheckoutSwitch(vscode, async () => {
     return openFolders(vscode, folders, { ...options, async prepare() {
       const handoff = await options.prepare?.();
-      const editors = await moveRepositoryEditors(vscode, root, destination);
-      return { handoff, editors };
+      const editorTransition = {};
+      const editors = await moveRepositoryEditors(vscode, root, destination, { transition: editorTransition });
+      return { handoff, editors, editorTransition };
     } });
   });
 }
@@ -565,7 +569,7 @@ async function routeBranch(vscode, repository, { branch, create = false, adoptEx
       throw new Error('The stacked branch changed before pending edits could be transferred.');
     }
     phase = performance.now();
-    await replaceRepository(vscode, root, destination, {
+    const openedWorkspace = await replaceRepository(vscode, root, destination, {
       ...options, branch, forceNewWindow: false,
       async prepare() {
         handoff = await prepareCodexHandoff(vscode, root);
@@ -579,7 +583,7 @@ async function routeBranch(vscode, repository, { branch, create = false, adoptEx
     opened = true;
     // Keep the source files and index until VS Code accepts the handoff.
     // If the source host restarts before cleanup, both copies survive.
-    if (pendingFiles) {
+    if (pendingFiles && await waitForWindowActivation(vscode, destination, openedWorkspace.target)) {
       await removeTransferredFiles(root, destination, directory, pendingFiles, run, assertEditorsSaved);
       transferred = true;
       if (gitDirectory) await notifyTransferredWorktree(gitDirectory, paths)

@@ -4,6 +4,7 @@ const fs = require('node:fs/promises');
 const path = require('node:path');
 const { execFile } = require('node:child_process');
 const { randomUUID } = require('node:crypto');
+const { setTimeout: pause } = require('node:timers/promises');
 const { promisify } = require('node:util');
 const { independentWorkspaceParent } = require('./trust');
 const { resolvePythonExecutable } = require('../../ui/python-runtime');
@@ -37,11 +38,12 @@ async function transact(request, file = database()) {
   child.child.stdin.end(JSON.stringify({ pid: process.pid, ...request }));
   const { stdout } = await child;
   const conflict = JSON.parse(stdout);
-  if (conflict) {
+  if (typeof conflict === 'string') {
     throw Object.assign(new Error('Another VS Code window or worktree operation owns ' + conflict +
       '. Close that window or let the operation finish before opening this checkout.'),
     { code: 'SWEETIEBOT_WORKTREE_OWNED' });
   }
+  return conflict;
 }
 
 async function workspaceIdentity(file, locations) {
@@ -139,6 +141,18 @@ async function withWindowOpening(vscode, locations, workspaceFile, open, { newWi
   }
 }
 
+async function waitForWindowActivation(vscode, location, workspaceFile) {
+  if (!windows.has(vscode)) return true;
+  const { directory } = await checkoutAt(location);
+  const target = await workspaceIdentity(workspaceFile, [location]);
+  const deadline = Date.now() + 8000;
+  do {
+    if (await transact({ action: 'acknowledged', directory, target })) return true;
+    await pause(200);
+  } while (Date.now() < deadline);
+  return false;
+}
+
 async function withCheckoutMaintenance(location, work, { vscode } = {}) {
   const checkouts = await checkoutList(Array.isArray(location) ? location : [location]);
   if (!checkouts.length) return false;
@@ -155,4 +169,4 @@ async function withCheckoutMaintenance(location, work, { vscode } = {}) {
 }
 
 module.exports = { createWindowOwner, registerWindowOwnership, assertWindowOwnership,
-  withWindowOpening, withCheckoutMaintenance };
+  withWindowOpening, waitForWindowActivation, withCheckoutMaintenance };
