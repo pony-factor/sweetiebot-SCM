@@ -15,9 +15,13 @@ const database = () => path.join(path.dirname(independentWorkspaceParent()), 'wo
 
 async function checkoutAt(location) {
   let output;
+  const env = { ...process.env, LC_ALL: 'C' };
+  // Identify the checkout represented by the folder, even when VS Code was
+  // launched from a shell with Git plumbing overrides.
+  for (const key of ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_COMMON_DIR', 'GIT_INDEX_FILE']) delete env[key];
   try {
     ({ stdout: output } = await exec('git', ['-C', location, 'rev-parse',
-      '--show-toplevel', '--absolute-git-dir'], { timeout: 10000, env: { ...process.env, LC_ALL: 'C' } }));
+      '--show-toplevel', '--absolute-git-dir'], { timeout: 10000, env }));
   } catch (error) {
     if (error.code === 128 && /not a git repository/.test(error.stderr)) return null;
     throw error;
