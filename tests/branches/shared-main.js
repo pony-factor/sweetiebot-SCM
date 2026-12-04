@@ -208,6 +208,21 @@ async function openedRoot(result) {
     assert.equal(await fs.readFile(path.join(root, 'file.txt'), 'utf8'), 'preserve on failed transfer\n');
     assert.equal((await fs.readFile(path.join(path.dirname(failedDestination),
       '.sweetiebot-handoff-backup/index.patch'), 'utf8')).trim(), failedIndex);
+    const rejected = editor(root);
+    rejected.workspace.workspaceFile = { scheme: 'file', fsPath: first.target };
+    rejected.workspace.updateWorkspaceFolders = () => false;
+    const buffer = 'saved buffer with separate staging\n';
+    const originalTab = { input: { uri: { scheme: 'file', fsPath: path.join(root, 'file.txt') } } };
+    rejected.window = { tabGroups: { all: [{ viewColumn: 1, tabs: [originalTab] }],
+      async close(tabs) { assert(!tabs.includes(originalTab), 'A refused window handoff keeps the source tab'); return true; } } };
+    rejected.workspace.textDocuments = [{ uri: originalTab.input.uri, isDirty: true,
+      async save() { await fs.writeFile(this.uri.fsPath, buffer); this.isDirty = false; return true; } }];
+    await assert.rejects(routeBranch(rejected, { rootUri: { fsPath: root } },
+      { ...options, branch: 'window-refused', create: true, start: 'main' }), /could not update/);
+    assert.equal(git('-C', root, 'diff', '--cached'), failedIndex, 'A refused handoff keeps the original index');
+    assert.equal(await fs.readFile(path.join(root, 'file.txt'), 'utf8'), buffer);
+    assert(rejected.commands.calls.some(call => call[0] === 'sweetiebot.codex.resumeWorkspaceHandoff' &&
+      call[1].destination === root), 'A refused handoff resumes the same chat in its source');
     git('-C', root, 'restore', '--source=HEAD', '--staged', '--worktree', 'file.txt');
 
     await fs.writeFile(path.join(root, 'draft.txt'), 'untracked task work\n');

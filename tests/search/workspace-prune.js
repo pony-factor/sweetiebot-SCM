@@ -391,15 +391,15 @@ function fixture({
       throw Error('Unexpected main Git command: ' + args.join(' '));
     };
     assert.deepEqual(await pruneManagedWorkspaces({
-      baseDirectory: base, run: mainRun, alive: () => false
+      baseDirectory: base, run: mainRun, maintain: fixtureMaintenance, alive: () => false
     }), [], 'Unpublished main commits protect the worktree');
     detached = true;
     assert.deepEqual(await pruneManagedWorkspaces({
-      baseDirectory: base, run: mainRun, alive: () => false
+      baseDirectory: base, run: mainRun, maintain: fixtureMaintenance, alive: () => false
     }), [], 'A detached checkout with unpublished commits is preserved');
     published = true;
     assert.deepEqual(await pruneManagedWorkspaces({
-      baseDirectory: base, run: mainRun, alive: () => false
+      baseDirectory: base, run: mainRun, maintain: fixtureMaintenance, alive: () => false
     }), [mainGroup], 'A closed detached worktree contained in origin/main is removed');
     assert(mainOperations.some(args => args[1] === 'worktree' && args[2] === 'remove'));
     assert(!mainOperations.some(args => args[1] === 'update-ref'));

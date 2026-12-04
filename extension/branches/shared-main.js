@@ -131,6 +131,7 @@ async function mainRoot(root, options = {}) {
   const io = options.io || fs;
   const baseDirectory = options.baseDirectory || independentWorkspaceParent();
   const original = await originalRepository(root, options);
+  const maintenance = { vscode: options.vscode, throwOnBusy: false };
   const branch = await run(['-C', original, 'branch', '--show-current']);
   if (branch === 'main') return original;
   if (branch) {
@@ -169,13 +170,16 @@ async function mainRoot(root, options = {}) {
         await io.rm(receipt, {force: true}).catch(() => {});
         throw error;
       }
-    });
-    return moved ? original : await registeredMain(original, run, io);
+    }, maintenance);
+    if (moved) return original;
+    const stillShared = await registeredMain(original, run, io);
+    if (stillShared) return stillShared;
+    throw new Error('Main moved while opening the checkout. Retry opening shared main.');
   }
   if (!await withCheckoutMaintenance(original, async () => {
     await run(['-C', original, 'switch', 'main']);
     return true;
-  })) throw new Error('The original checkout is in use. Close its window before returning it to main.');
+  }, maintenance)) throw new Error('The original checkout is in use. Close its window before returning it to main.');
   return original;
 }
 
@@ -241,7 +245,7 @@ async function openSharedMainWorkspace(vscode, options = {}) {
     if (folder.uri.scheme !== 'file') throw new Error('Shared main requires local Git folders.');
     const location = await fs.realpath(folder.uri.fsPath);
     const root = await fs.realpath(await run(['-C', location, 'rev-parse', '--show-toplevel']));
-    const main = await mainRoot(root, { ...options, allowLinkedMain: true });
+    const main = await mainRoot(root, { ...options, allowLinkedMain: true, vscode });
     folders.push({ path: path.join(main, path.relative(root, location)), name: folder.name });
   }
   if (!folders.length) throw new Error('Open a local Git workspace first.');
@@ -474,7 +478,7 @@ async function routeBranch(vscode, repository, { branch, create = false, adoptEx
   let original = await originalRepository(root, options);
   const current = await run(['-C', root, 'branch', '--show-current']);
   if (branch === 'main') {
-    const main = await mainRoot(root, { ...options, allowLinkedMain: true });
+    const main = await mainRoot(root, { ...options, allowLinkedMain: true, vscode });
     if (root === main && current === 'main') return true;
     await switchRepository(vscode, root, main, options);
     return true;
@@ -624,7 +628,7 @@ async function reconnectManagedMain(vscode, options = {}) {
         receipt.destination !== await originalRepository(root, options)) return false;
   }
   let main;
-  try { main = await mainRoot(root, options); }
+  try { main = await mainRoot(root, { ...options, vscode }); }
   catch (error) {
     if (error.code === 'SWEETIEBOT_ORIGINAL_ON_TOPIC') return false;
     throw error;

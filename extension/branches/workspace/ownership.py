@@ -9,6 +9,9 @@ import time
 
 
 def process_identity(pid):
+    # Python's Windows os.kill(pid, 0) can terminate the process.
+    if sys.platform == "win32":
+        return "unknown"
     try:
         result = subprocess.run(
             ["ps", "-o", "lstart=", "-p", str(pid)],

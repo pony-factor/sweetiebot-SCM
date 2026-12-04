@@ -153,7 +153,7 @@ async function waitForWindowActivation(vscode, location, workspaceFile) {
   return false;
 }
 
-async function withCheckoutMaintenance(location, work, { vscode } = {}) {
+async function withCheckoutMaintenance(location, work, { vscode, throwOnBusy = Boolean(vscode) } = {}) {
   const checkouts = await checkoutList(Array.isArray(location) ? location : [location]);
   if (!checkouts.length) return false;
   const owner = randomUUID();
@@ -161,7 +161,7 @@ async function withCheckoutMaintenance(location, work, { vscode } = {}) {
     await transact({ action: 'maintenance', owner, checkouts,
       allowOwner: windows.get(vscode)?.owner });
   } catch (error) {
-    if (error.code === 'SWEETIEBOT_WORKTREE_OWNED' && !vscode) return false;
+    if (error.code === 'SWEETIEBOT_WORKTREE_OWNED' && !throwOnBusy) return false;
     throw error;
   }
   try { return await work(); }
