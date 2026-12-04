@@ -840,7 +840,7 @@ function scmToolkitGuardCommit(repository, commands, configuration, notification
             );
             const queued = useQueue
                 ? await commands.executeCommand('sweetiebot.queueCommit', repository.rootUri, {
-                    message: String(message ?? ''), push: shouldReleasePush, all: options?.all,
+                    message: String(message ?? ''), push: shouldReleasePush, followPushCheckbox: true, all: options?.all,
                     sign: options?.signCommit, signoff: options?.signoff, noVerify: options?.noVerify
                 })
                 : undefined;
