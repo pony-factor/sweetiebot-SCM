@@ -8,7 +8,7 @@ const { promisify } = require('node:util');
 const { independentWorkspaceParent } = require('./workspace/trust');
 const { createWorkspaceDirectory, workspaceFileName } = require('./workspace/layout');
 const { workspaceLease, isAlive } = require('./workspace/prune');
-const { assertWindowOwnership, withWindowOpening } = require('./workspace/ownership');
+const { assertWindowOwnership, withWindowOpening, withCheckoutMaintenance } = require('./workspace/ownership');
 const { worktreeLocations } = require('./worktree-registry');
 const { resolvePythonExecutable } = require('../ui/python-runtime');
 const { prepareCodexHandoff } = require('../codex/workspace-handoff');
@@ -146,35 +146,36 @@ async function mainRoot(root, options = {}) {
     return openMainAlongsideTopic(original, baseDirectory, run, io);
   }
   const existing = checkedOutMain(await run(['-C', original, 'worktree', 'list', '--porcelain', '-z']));
-  let released = false, receipt;
   if (existing && await io.realpath(existing) !== original) {
     if (!inside(baseDirectory, existing)) throw new Error('Main is checked out in another source folder; its checkout was preserved.');
-    if (await run(['-C', existing, 'status', '--porcelain']))
-      throw new Error('The managed main checkout has pending edits. Preserve them before reconnecting main to the original source folder.');
-    const head = await run(['-C', existing, 'rev-parse', 'HEAD']);
-    const directory = await run(['-C', existing, 'rev-parse', '--absolute-git-dir']);
-    receipt = path.join(directory, MAIN_RETURN);
-    // Revalidate immediately before releasing branch ownership. No ref or
-    // commit is rewritten, and the retired checkout keeps its files.
-    if (await run(['-C', existing, 'branch', '--show-current']) !== 'main' ||
-        await run(['-C', existing, 'status', '--porcelain']))
-      throw new Error('Main changed while preparing its return; retry the operation.');
-    await run(['-C', existing, 'switch', '--detach']);
-    released = true;
-    try {
-      const headStamp = (await io.stat(path.join(directory, 'HEAD'))).mtimeMs;
-      await io.writeFile(receipt, JSON.stringify({version: 1, root: await io.realpath(existing),
-        destination: original, head, headStamp}) + '\n', {mode: 0o600});
-      await run(['-C', original, 'switch', 'main']);
-    } catch (error) {
-      // A refused checkout (including overlapping original edits) must leave
-      // the old main owner available. Never force a checkout or stage edits.
-      await run(['-C', existing, 'switch', 'main']).catch(() => {});
-      await io.rm(receipt, {force: true}).catch(() => {});
-      throw error;
-    }
+    const moved = await withCheckoutMaintenance([existing, original], async () => {
+      if (await run(['-C', existing, 'status', '--porcelain']))
+        throw new Error('The managed main checkout has pending edits. Preserve them before reconnecting main to the original source folder.');
+      const head = await run(['-C', existing, 'rev-parse', 'HEAD']);
+      const directory = await run(['-C', existing, 'rev-parse', '--absolute-git-dir']);
+      const receipt = path.join(directory, MAIN_RETURN);
+      if (await run(['-C', existing, 'branch', '--show-current']) !== 'main' ||
+          await run(['-C', existing, 'status', '--porcelain']))
+        throw new Error('Main changed while preparing its return; retry the operation.');
+      await run(['-C', existing, 'switch', '--detach']);
+      try {
+        const headStamp = (await io.stat(path.join(directory, 'HEAD'))).mtimeMs;
+        await io.writeFile(receipt, JSON.stringify({version: 1, root: await io.realpath(existing),
+          destination: original, head, headStamp}) + '\n', {mode: 0o600});
+        await run(['-C', original, 'switch', 'main']);
+        return true;
+      } catch (error) {
+        await run(['-C', existing, 'switch', 'main']).catch(() => {});
+        await io.rm(receipt, {force: true}).catch(() => {});
+        throw error;
+      }
+    });
+    return moved ? original : await registeredMain(original, run, io);
   }
-  if (!released) await run(['-C', original, 'switch', 'main']);
+  if (!await withCheckoutMaintenance(original, async () => {
+    await run(['-C', original, 'switch', 'main']);
+    return true;
+  })) throw new Error('The original checkout is in use. Close its window before returning it to main.');
   return original;
 }
 
@@ -188,7 +189,7 @@ async function openFolders(vscode, folders, { forceNewWindow = false,
   const target = reuse ? workspace.fsPath : path.join(directory, workspaceFileName(directory));
   let handoff, editors;
   try {
-    return await withWindowOpening(vscode, folders.map(folder => folder.path), target, async () => {
+    return await withWindowOpening(vscode, folders.map(folder => folder.path), target, async dispatch => {
       ({ handoff, editors } = await prepare());
       if (!reuse) {
         const contents = JSON.stringify({ folders }, null, 2) + '\n';
@@ -209,13 +210,13 @@ async function openFolders(vscode, folders, { forceNewWindow = false,
         while (first < current.length && first < folders.length && same(current[first], folders[first])) first++;
         while (last < current.length - first && last < folders.length - first &&
             same(current[current.length - last - 1], folders[folders.length - last - 1])) last++;
-        const accepted = vscode.workspace.updateWorkspaceFolders(first,
+        const accepted = await dispatch(() => vscode.workspace.updateWorkspaceFolders(first,
           current.length - first - last,
-          ...folders.slice(first, folders.length - last).map(folder => ({ uri: vscode.Uri.file(folder.path), name: folder.name })));
+          ...folders.slice(first, folders.length - last).map(folder => ({ uri: vscode.Uri.file(folder.path), name: folder.name }))));
         if (!accepted) throw new Error('VS Code could not update this workspace’s folders.');
       } else {
-        await vscode.commands.executeCommand('vscode.openFolder', vscode.Uri.file(target),
-          forceNewWindow ? { forceNewWindow: true } : { forceReuseWindow: true });
+        await dispatch(() => vscode.commands.executeCommand('vscode.openFolder', vscode.Uri.file(target),
+          forceNewWindow ? { forceNewWindow: true } : { forceReuseWindow: true }));
       }
       return { directory, target, folders };
     }, { newWindow: forceNewWindow });
@@ -230,6 +231,7 @@ async function openFolders(vscode, folders, { forceNewWindow = false,
 }
 
 async function openSharedMainWorkspace(vscode, options = {}) {
+  await assertWindowOwnership(vscode);
   const run = options.run || git;
   const folders = [];
   for (const folder of vscode.workspace.workspaceFolders || []) {

@@ -16,12 +16,12 @@ async function checkoutAt(location) {
   let output;
   try {
     ({ stdout: output } = await exec('git', ['-C', location, 'rev-parse',
-      '--show-toplevel', '--absolute-git-dir'], { timeout: 10000 }));
+      '--show-toplevel', '--absolute-git-dir'], { timeout: 10000, env: { ...process.env, LC_ALL: 'C' } }));
   } catch (error) {
     if (error.code === 128 && /not a git repository/.test(error.stderr)) return null;
     throw error;
   }
-  const [root, directory] = await Promise.all(output.trimEnd().split('\n').map(file => fs.realpath(file)));
+  const [root, directory] = await Promise.all(output.replace(/\n$/, '').split('\n').map(file => fs.realpath(file)));
   const { dev, ino } = await fs.stat(directory);
   return { root, directory, identity: [dev, ino] };
 }
@@ -119,13 +119,16 @@ async function withWindowOpening(vscode, locations, workspaceFile, open, { newWi
   const window = windows.get(vscode);
   const owner = newWindow ? randomUUID() : window?.owner || randomUUID();
   const checkouts = await checkoutList(locations);
-  if (!checkouts.length) return open();
+  if (!checkouts.length) return open(callback => callback());
   const token = randomUUID();
   await transact({ action: 'reserve', owner, token, checkouts,
     target: await workspaceIdentity(workspaceFile, locations) });
   let accepted = false;
   try {
-    const result = await open();
+    const result = await open(async callback => {
+      await transact({ action: 'dispatch', owner, token });
+      return callback();
+    });
     accepted = true;
     return result;
   } finally {
@@ -136,11 +139,11 @@ async function withWindowOpening(vscode, locations, workspaceFile, open, { newWi
 }
 
 async function withCheckoutMaintenance(location, work, { vscode } = {}) {
-  const checkout = await checkoutAt(location);
-  if (!checkout) return false;
+  const checkouts = await checkoutList(Array.isArray(location) ? location : [location]);
+  if (!checkouts.length) return false;
   const owner = randomUUID();
   try {
-    await transact({ action: 'maintenance', owner, checkouts: [checkout],
+    await transact({ action: 'maintenance', owner, checkouts,
       allowOwner: windows.get(vscode)?.owner });
   } catch (error) {
     if (error.code === 'SWEETIEBOT_WORKTREE_OWNED' && !vscode) return false;

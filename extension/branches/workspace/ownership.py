@@ -31,20 +31,25 @@ def process_identity(pid):
 
 def transact(db, request):
     action, owner = request["action"], request["owner"]
+    if action == "dispatch":
+        cursor = db.execute("UPDATE claims SET kind = 'pending', expires = ? "
+                            "WHERE owner = ? AND token = ? AND kind = 'preparing'",
+                            (time.time() + 120, owner, request["token"]))
+        if not cursor.rowcount:
+            raise RuntimeError("The worktree opening reservation was lost.")
+        return None
     if action in ("release", "cancel"):
-        db.execute("DELETE FROM claims WHERE owner = ? AND (? = 'release' AND kind != 'pending' "
-                   "OR ? = 'cancel' AND kind = 'pending' AND token = ?)",
+        db.execute("DELETE FROM claims WHERE owner = ? AND (? = 'release' AND kind IN ('active', 'maintenance') "
+                   "OR ? = 'cancel' AND kind IN ('preparing', 'pending') AND token = ?)",
                    (owner, action, action, request.get("token")))
         return None
 
     now = time.time()
     db.execute("DELETE FROM claims WHERE kind = 'pending' AND expires <= ?", (now,))
     claims = []
-    identity = None
-    if action != "reserve":
-        identity = process_identity(request["pid"])
-        if identity is None:
-            raise RuntimeError("The requesting extension host exited.")
+    identity = process_identity(request["pid"])
+    if identity is None:
+        raise RuntimeError("The requesting extension host exited.")
 
     for checkout in request["checkouts"]:
         root, git_dir = checkout["root"], checkout["directory"]
@@ -77,7 +82,7 @@ def transact(db, request):
             if not shared or action == "maintenance" or kind == "maintenance":
                 return root
         claims.append((git_dir, owner, request["pid"], identity,
-                       {"activate": "active", "reserve": "pending", "maintenance": "maintenance"}[action],
+                       {"activate": "active", "reserve": "preparing", "maintenance": "maintenance"}[action],
                        request.get("target"), request.get("token", ""),
                        now + request.get("lifetime", 120)))
 
