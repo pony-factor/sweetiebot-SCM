@@ -982,6 +982,16 @@ async function run() {
   assert.equal(calls.length, 2, 'Keep confirmation and independent pony research on a paused commit');
   const pausedState = await (await fetch(calls[0].args[0].url + '/state')).json();
   assert.equal(pausedState.errors.draft, 'Commit naming paused');
+  calls.length = 0;
+  commitWait = async () => {};
+  aheadBy = 0;
+  const skippedAfterWait = await callback(uri, { branch: 'draft', base: 'main', remote: 'origin', source: chatSource });
+  assert.equal(skippedAfterWait.reason, 'no-commits');
+  assert.equal(calls.length, 2, 'No drafting chat opens after an empty published comparison');
+  const stoppedState = await (await fetch(calls[0].args[0].url + '/state')).json();
+  assert.match(stoppedState.draftStopped, /No published commits on draft ahead of main/);
+  assert.equal(stoppedState.errors.draft, undefined);
+  aheadBy = 1;
   commitWait = undefined;
 
   const packageJson = require('../../extension/package.json');

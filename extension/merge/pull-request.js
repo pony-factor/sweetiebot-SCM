@@ -124,6 +124,9 @@ async function squashMergePullRequest({ repository, head, base, result }, reques
       pr.head?.ref !== head || pr.base?.ref !== base) {
     throw new Error('Pull-request repository, head, or base changed; review it on GitHub before merging.');
   }
+  if (pr.state === 'closed' && pr.merged === true && SHA.test(pr.merge_commit_sha || '')) {
+    return { merged: true, alreadyMerged: true, sha: pr.merge_commit_sha, url: result.url, number: result.number, base };
+  }
   if (pr.state !== 'open' || pr.merged_at) throw new Error('Pull request is no longer open.');
   if (pr.draft) throw new Error('Mark this pull request ready for review on GitHub before merging.');
   if (!SHA.test(pr.head.sha)) throw new Error('Cannot verify the pull-request head SHA.');
