@@ -1417,17 +1417,21 @@ def transform_git_background(source, remove=False):
     if remove:
         return source
     ident = r'[A-Za-z_$][\w$]*'
-    pattern = re.compile(rf'async commit\(({ident}),({ident})=Object.create\(null\)\)\{{let ({ident})=\[\.\.\.this.indexGroup.resourceStates.map\(')
+    pattern = re.compile(
+        rf'async commit\(({ident}),({ident})=Object.create\(null\)\)\{{'
+        rf'(?=let {ident}=\[\.\.\.this\.(indexGroup\.resourceStates|indexChanges)\.map\()'
+    )
     matches = list(pattern.finditer(source))
     if len(matches) != 1:
         raise ValueError('Unsupported native Git staged commit lifecycle.')
     match = matches[0]
-    message, options = match[1], match[2]
+    message, options, staged_resources = match.groups()
     api = re.search(rf'({ident})\.workspace.getConfiguration\("git",\1\.Uri.file\(this.root\)\)', source[match.end():match.end()+1800])
     if not api:
         raise ValueError('Unsupported native Git configuration API.')
     vscode = api[1]
-    offset = source.index('{let ', match.start()) + 1
+    draft = 'this.inputBoxValue' if staged_resources == 'indexChanges' else 'this.inputBox.value'
+    offset = match.end()
     injection = (BACKGROUND_GIT_START
         + 'if(this._operations?.isRunning("Commit"))return;'
         + f'if(!{options}.amend&&!{options}.empty&&!this.rebaseCommit&&!this.mergeInProgress&&!this.cherryPickInProgress&&{vscode}.workspace.isTrusted&&{vscode}.extensions.getExtension("pony-factor.sweetiebot-scm"))'
@@ -1437,7 +1441,8 @@ def transform_git_background(source, remove=False):
         + f'message:{message}??"",all:{options}.all,push:{options}.postCommitCommand===void 0?void 0:({options}.postCommitCommand==="push"||{options}.postCommitCommand==="git.push"),'
         + f'sign:{options}.signCommit,signoff:{options}.signoff,noVerify:{options}.noVerify'
         + '});if(sweetiebotResult?.queued||sweetiebotResult?.cancelled){'
-        + 'if(sweetiebotResult.queued)this.inputBox.value=await this.getInputTemplate();return}}'
+        + f'if(sweetiebotResult.queued){draft}=await this.getInputTemplate();'
+        + 'return}}'
         + BACKGROUND_GIT_END)
     source = source[:offset] + injection + source[offset:]
     push = re.search(rf'async _push\(({ident}),({ident}),({ident})=!1,({ident})=!1,({ident}),({ident})=!1\)\{{', source)
