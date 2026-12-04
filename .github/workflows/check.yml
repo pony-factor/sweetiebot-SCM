@@ -206,7 +206,7 @@ jobs:
           node --check tests/branches/shared-main.js
           node --check extension/branches/prepared-worktrees.js
           node --check tests/branches/prepared-worktrees.js
-      - name: Test live-window focus, refusal, and stale session handling
+      - name: Test window activity discovery and stale markers
         run: node tests/branches/window.js
       - name: Test Git's occupied-branch checkout guard
         run: node tests/branches/strip/core.js
@@ -390,7 +390,7 @@ jobs:
           node --check tests/branches/shared-main.js
           node --check extension/branches/prepared-worktrees.js
           node --check tests/branches/prepared-worktrees.js
-      - name: Test live-window focus, refusal, and stale session handling
+      - name: Test window activity discovery and stale markers
         if: ${{ !cancelled() }}
         run: node tests/branches/window.js
       - name: Test Git's occupied-branch checkout guard
