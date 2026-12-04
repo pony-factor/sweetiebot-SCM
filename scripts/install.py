@@ -748,14 +748,17 @@ def pr_workspace_explorer_edits(js):
     if marker not in js:
         return []  # Synthetic fixtures and older builds without this feature.
     ident = r"[A-Za-z_$][\w$]*"
-    # VS Code 1.142 inlines WorkbenchState.FOLDER as 2.
+    # VS Code 1.142 inlines WorkbenchState.FOLDER as 2. VS Code 1.149
+    # delegates the native decision to showsSingleFolder.
     pattern = re.compile(
-        rf"(?P<state>this\.contextService\.getWorkbenchState\(\)!==(?:{ident}\.FOLDER|2))"
+        rf"(?P<state>this\.contextService\.getWorkbenchState\(\)!==(?:{ident}\.FOLDER|2)"
+        rf"|!this\.showsSingleFolder\((?P<native_roots>{ident})\))"
         rf"\|\|(?P<roots>{ident})\[0\]\.error"
     )
     matches = [
         match for match in pattern.finditer(js)
-        if 0 <= js.find(marker, match.end()) - match.end() < 16000
+        if match["native_roots"] in (None, match["roots"])
+        and 0 <= js.find(marker, match.end()) - match.end() < 16000
     ]
     if len(matches) != 1:
         raise ValueError(
@@ -848,6 +851,24 @@ def edits(js=None, settings=None):
             r"t=new (" + ident + r")\(this\.element\.clientWidth-e,o\);if\(t\.width<0\)"
         )
 
+    controls_mount = "this.disposables.add(this.toolbar)}static{this.ValidationTimeouts="
+    if js is not None and controls_mount not in js:
+        # VS Code 1.149 observes widget size after registering the toolbar.
+        mounts = re.findall(
+            rf'this\.disposables\.add\(this\.toolbar\);let [^{{}}]{{0,300}}'
+            rf'"SCMInputWidget",\(\)=>\{{[^{{}}]{{1,200}}\}}[^{{}}]{{0,100}}'
+            rf'this\.disposables\.add\({ident}\.observe\(this\.element\)\)'
+            r'\}static\{this\.ValidationTimeouts=',
+            js,
+        )
+        if len(mounts) == 1:
+            controls_mount = mounts[0]
+    controls_init = (
+        f";this.scmToolkitControls=i.invokeFunction(accessor=>scmToolkitCreateControls(this,{observe},"
+        f"accessor.get({command}),accessor.get({notification}),"
+        f"accessor.get({configuration}),accessor.get({mcp}),scmToolkitSettings))"
+    )
+
     changes = [
         (
             "dispose(){this.disposables?.dispose()}setButton(o){if(this.clear(),!!o){",
@@ -864,12 +885,8 @@ def edits(js=None, settings=None):
             "run:async()=>{await scmToolkitRunActionButton(this,t,i.indexOf(n))}",
         ),
         (
-            "this.disposables.add(this.toolbar)}static{this.ValidationTimeouts=",
-            "this.disposables.add(this.toolbar);this.scmToolkitControls="
-            f"i.invokeFunction(accessor=>scmToolkitCreateControls(this,{observe},"
-            f"accessor.get({command}),accessor.get({notification}),"
-            f"accessor.get({configuration}),accessor.get({mcp}),scmToolkitSettings))}}"
-            "static{this.ValidationTimeouts=",
+            controls_mount,
+            controls_mount.replace("}static{", controls_init + "}static{", 1),
         ),
         (
             "this.inputEditor.setModel(void 0),this.model=void 0;return}"
@@ -1885,15 +1902,21 @@ def invalidate_extension_cache(app):
         print(f'Could not reset the VS Code extension manifest cache ({type(error).__name__}); another reload may be needed.')
 
 
-def repair_workbench(app, settings, *, check=False):
-    """Restore SCM independently of optional extension patch compatibility."""
+def plan_workbench(app, settings, *, remove=False):
     version, paths = application_paths(app)
     old = [path.read_text() for path in paths]
-    new = list(transform(*old, settings=settings))
+    new = list(transform(*old, remove=remove, settings=settings))
     new[1] = apply_custom_workbench_css(
-        new[1], settings.get("customWorkbenchCssPath", DEFAULT_WORKBENCH_CSS_PATH)
+        new[1], settings.get("customWorkbenchCssPath", DEFAULT_WORKBENCH_CSS_PATH),
+        remove=remove,
     )
-    components_changed = sync_live_components(paths[0].parent, check=True)
+    components_changed = sync_live_components(paths[0].parent, remove=remove, check=True)
+    return version, paths, old, new, components_changed
+
+
+def repair_workbench(app, settings, *, check=False):
+    """Restore SCM independently of optional extension patch compatibility."""
+    version, paths, old, new, components_changed = plan_workbench(app, settings)
     if check:
         print(f"Validated SCM workbench repair for VS Code {version}; no files changed.")
         return
@@ -1910,17 +1933,8 @@ def repair_workbench(app, settings, *, check=False):
     print(f"Restored SCM workbench for VS Code {version}. Reload the intended window to apply the change.")
 
 
-def repair_core(app, settings, *, check=False):
-    """Recover update-sensitive UI and profile routing without optional extensions."""
-    workbench_error = None
-    try:
-        repair_workbench(app, settings, check=check)
-    except (ValueError, OSError) as error:
-        # App updates replace profile routing too. An unrelated workbench
-        # anchor must not leave saved browser sign-ins in an inaccessible store.
-        workbench_error = error
-        print(f"Warning: workbench repair skipped: {error}; continuing browser repair.", flush=True)
-    # Browser compatibility must not prevent the already validated SCM repair.
+def repair_browser(app, *, check=False):
+    """Restore the shared profile independently of workbench compatibility."""
     try:
         patches = browser_pr.patch_files(app)
     except (ValueError, OSError) as error:
@@ -1938,6 +1952,17 @@ def repair_core(app, settings, *, check=False):
         if any(path.name == 'mainImpl.js' and previous != updated
                for path, previous, updated in patches):
             print("Browser session changes require a full VS Code quit and restart after installation; Reload Window is not sufficient.", flush=True)
+
+
+def repair_core(app, settings, *, check=False):
+    """Recover update-sensitive UI and profile routing without optional extensions."""
+    workbench_error = None
+    try:
+        repair_workbench(app, settings, check=check)
+    except (ValueError, OSError) as error:
+        workbench_error = error
+        print(f"Warning: workbench repair skipped: {error}; continuing browser repair.", flush=True)
+    repair_browser(app, check=check)
     if workbench_error is not None:
         # Preserve the failure status rather than claiming the entire repair
         # succeeded; the independent browser patch above is still usable.
@@ -2253,23 +2278,27 @@ def main():
             print("Installation cancelled; no toolkit settings were changed.")
             return
         settings = load_settings()
-    version, workbench_paths = application_paths(args.app)
-    legacy_changed = not args.codex_only and workspace_search.remove_legacy_extensions(check=True)
-    paths = [] if args.codex_only else workbench_paths
-    components_changed = (not args.codex_only
-                          and sync_live_components(workbench_paths[0].parent,
-                                                   remove=args.uninstall, check=True))
-    old = [path.read_text() for path in paths]
-    new = (
-        []
-        if args.codex_only
-        else list(transform(*old, remove=args.uninstall, settings=settings))
-    )
-    if not args.codex_only:
-        new[1] = apply_custom_workbench_css(
-            new[1], settings.get("customWorkbenchCssPath", DEFAULT_WORKBENCH_CSS_PATH),
-            remove=args.uninstall,
+    try:
+        install_toolkit(args, settings)
+    except (ValueError, OSError) as error:
+        if not args.uninstall and not args.codex_only:
+            print(f"Warning: toolkit installation stopped. {error}", flush=True)
+            print("Continuing browser repair.", flush=True)
+            repair_browser(args.app, check=args.check)
+        raise
+
+
+def install_toolkit(args, settings):
+    if args.codex_only:
+        version, _ = application_paths(args.app)
+        paths, old, new = [], [], []
+        components_changed = False
+    else:
+        version, paths, old, new, components_changed = plan_workbench(
+            args.app, settings, remove=args.uninstall,
         )
+        workbench_paths = list(paths)
+    legacy_changed = not args.codex_only and workspace_search.remove_legacy_extensions(check=True)
     wrapper_path = ai_wrapper_path()
     wrapper_changed = (
         False
