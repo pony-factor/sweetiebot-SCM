@@ -963,7 +963,10 @@ function registerPullRequestCommand(vscode, context, dependencies = {}) {
           await waitForCommits();
           const result = await loadEvidence();
           if (result) {
-            localHandoff.reportError(draftId, 'draft', 'PR preparation stopped: ' + (result.reason || 'an existing PR was opened'));
+            const message = result.existing ? `Opened existing PR #${result.number}.`
+              : result.reason === 'no-commits' ? `No published commits on ${branch} ahead of ${options.base} when Kefania checked.`
+              : 'This branch already used its starting base for a pull request.';
+            localHandoff.stopDraft(draftId, message);
             return result;
           }
           prepareDraft();
