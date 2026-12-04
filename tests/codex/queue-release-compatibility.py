@@ -17,8 +17,18 @@ spec.loader.exec_module(probe)
 from tests.codex.queued_edit import INLINE_STORE, ROWS
 
 
+CLIPBOARD = (
+    'function connect(f,R,register,queue,options){'
+    'const setup=(()=>()=>f.setSubmitShortcutOverride(null));'
+    'const deps=[f];(0,R.useLayoutEffect)(setup,deps);'
+    'register(`composer.queue`,queue,options);}'
+    'class Editor{constructor(){this.dictation=new Dictation(x,()=>this.isInputActive)}}'
+    'const placeholder={id:`composer.placeholder.localFollowUp.locally`};'
+)
+
+
 class QueueReleaseCompatibilityTests(unittest.TestCase):
-    def fixture(self, directory, store=INLINE_STORE, rows=ROWS):
+    def fixture(self, directory, store=INLINE_STORE, rows=ROWS, clipboard=CLIPBOARD):
         extension = Path(directory) / 'extensions/openai.chatgpt-1.2.3'
         assets = extension / 'webview/assets'
         assets.mkdir(parents=True)
@@ -26,6 +36,7 @@ class QueueReleaseCompatibilityTests(unittest.TestCase):
             'publisher': 'OpenAI', 'name': 'chatgpt', 'version': '1.2.3'}))
         (assets / 'native-store.js').write_text(store)
         (assets / 'native-rows.js').write_text(rows)
+        (assets / 'native-clipboard.js').write_text(clipboard)
         return extension
 
     def run_probe(self, directory):
@@ -44,7 +55,7 @@ class QueueReleaseCompatibilityTests(unittest.TestCase):
             self.assertEqual(report['status'], 'passed')
             self.assertEqual(report['version'], '1.2.3')
             self.assertEqual(report['channel'], 'pre-release')
-            self.assertEqual({entry['adapter'] for entry in report['assets']}, {'store', 'rows'})
+            self.assertEqual({entry['adapter'] for entry in report['assets']}, {'store', 'rows', 'clipboard'})
             self.assertTrue(all(len(entry['sha256']) == 64 for entry in report['assets']))
             self.assertTrue(all(path.read_bytes() == data for path, data in before.items()))
 
@@ -65,6 +76,22 @@ class QueueReleaseCompatibilityTests(unittest.TestCase):
             self.assertEqual(result, 1)
             self.assertIn('invalid JavaScript', report['error'])
             self.assertNotIn('private diagnostic fixture', json.dumps(report))
+
+    def test_missing_or_ambiguous_clipboard_queue_registration_fails(self):
+        for clipboard in (CLIPBOARD.replace('composer.queue', 'composer.changed'),
+                          CLIPBOARD + CLIPBOARD.replace('connect(', 'connectOther(')):
+            with self.subTest(clipboard=clipboard), TemporaryDirectory() as directory:
+                self.fixture(directory, clipboard=clipboard)
+                result, report = self.run_probe(directory)
+                self.assertEqual(result, 1)
+                self.assertIn('exactly one native clipboard Queue registration', report['error'])
+
+    def test_missing_clipboard_editor_bridge_fails(self):
+        with TemporaryDirectory() as directory:
+            self.fixture(directory, clipboard=CLIPBOARD.replace('this.dictation=new', 'this.other=new'))
+            result, report = self.run_probe(directory)
+            self.assertEqual(result, 1)
+            self.assertIn('editor bridge', report['error'])
 
     def test_missing_or_multiple_installs_never_silently_skip_checks(self):
         with TemporaryDirectory() as directory:
