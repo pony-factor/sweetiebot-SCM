@@ -107,6 +107,18 @@ const { once } = require('node:events');
               return;
             }
             const repository = { rootUri: vscode.workspace.workspaceFolders[0].uri };
+            if (action === 'refuse-with-edits') {
+              const document = await vscode.workspace.openTextDocument(path.join(repository.rootUri.fsPath, 'notes.txt'));
+              const editor = await vscode.window.showTextDocument(document);
+              if (!await editor.edit(edit => edit.insert(new vscode.Position(0, 0), 'unsaved buffer')))
+                throw new Error('Could not edit the fixture buffer');
+              let error;
+              try { await routeBranch(vscode, repository, { branch: 'topic' }); }
+              catch (failure) { error = failure.code || failure.message; }
+              await publish('response', { action, error, dirty: document.isDirty, text: document.getText() });
+              await vscode.commands.executeCommand('workbench.action.files.revert');
+              return;
+            }
             await routeBranch(vscode, repository, { branch: action, baseDirectory: path.join(folder, 'managed') });
             await publish('response', { action });
           } catch (error) { await publish('response', { action, error: error.code || error.message }); }
@@ -135,8 +147,15 @@ const { once } = require('node:events');
     const owner = await waitFor('first', 'activation', result => result.roots[0] === topic);
     assert.equal(owner.error, undefined);
     assert.notEqual(owner.pid, second.pid);
-    assert.equal((await request('second', 'topic')).error, 'SWEETIEBOT_WORKTREE_OWNED');
-    assert.deepEqual((await waitFor('second', 'response')).roots, [main]);
+    await fs.writeFile(path.join(main, 'notes.txt'), 'staged content\n');
+    git('-C', main, 'add', 'notes.txt');
+    const refusal = await request('second', 'refuse-with-edits');
+    assert.equal(refusal.error, 'SWEETIEBOT_WORKTREE_OWNED');
+    assert.deepEqual(refusal.roots, [main]);
+    assert.equal(refusal.dirty, true);
+    assert.equal(refusal.text, 'unsaved bufferstaged content\n');
+    assert.equal(await fs.readFile(path.join(main, 'notes.txt'), 'utf8'), 'staged content\n');
+    assert.equal(git('-C', main, 'show', ':notes.txt').toString(), 'staged content\n');
     open('alias');
     const duplicate = await waitFor('alias', 'activation');
     assert.equal(duplicate.error, 'SWEETIEBOT_WORKTREE_OWNED');

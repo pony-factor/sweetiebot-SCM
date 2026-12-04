@@ -120,6 +120,7 @@ async function assertWindowOwnership(vscode) {
 
 async function withWindowOpening(vscode, locations, workspaceFile, open, { newWindow = false } = {}) {
   const window = windows.get(vscode);
+  await window?.refresh();
   const owner = newWindow ? randomUUID() : window?.owner || randomUUID();
   const checkouts = await checkoutList(locations);
   if (!checkouts.length) return open(callback => callback());

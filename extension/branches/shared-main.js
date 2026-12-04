@@ -253,19 +253,22 @@ async function openSharedMainWorkspace(vscode, options = {}) {
 }
 
 async function replaceRepository(vscode, root, destination, options) {
-  await require('./commit-drafts').preserveCommitDraft(vscode, root, destination, options.commitDraftValue);
   const run = options.run || git;
+  let replaced = false;
   const folders = await Promise.all((vscode.workspace.workspaceFolders || []).map(async folder => {
     const folderRoot = folder.uri.scheme === 'file'
       ? await run(['-C', folder.uri.fsPath, 'rev-parse', '--show-toplevel']).catch(() => '') : '';
     const [location, canonicalRoot] = folderRoot ? await Promise.all([
       fs.realpath(folder.uri.fsPath), fs.realpath(folderRoot)
     ]) : [folder.uri.fsPath, ''];
-    return { path: canonicalRoot === root
-      ? path.join(destination, path.relative(root, location)) : folder.uri.fsPath, name: folder.name };
+    if (canonicalRoot !== root) return { path: folder.uri.fsPath, name: folder.name };
+    replaced = true;
+    return { path: path.join(destination, path.relative(root, location)), name: folder.name };
   }));
+  if (!replaced) throw new Error('Open the selected repository as a workspace folder before switching worktrees.');
   return duringEditorCheckoutSwitch(vscode, async () => {
     return openFolders(vscode, folders, { ...options, async prepare() {
+      await require('./commit-drafts').preserveCommitDraft(vscode, root, destination, options.commitDraftValue);
       const handoff = await options.prepare?.();
       const editorTransition = {};
       const editors = await moveRepositoryEditors(vscode, root, destination, { transition: editorTransition });
