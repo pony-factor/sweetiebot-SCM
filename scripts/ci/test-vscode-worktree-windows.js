@@ -36,10 +36,13 @@ async function run() {
     assert.fail('Timed out waiting for ' + name + '.' + suffix + ': ' + JSON.stringify(result));
   }
   function open(name) {
+    const env = { ...process.env, HOME: temporary, SWEETIEBOT_WINDOW_PROBE: temporary };
+    delete env.ELECTRON_RUN_AS_NODE;
+    delete env.VSCODE_IPC_HOOK_CLI;
     const child = spawn(executable, ['--new-window', '--user-data-dir', profile,
       '--extensions-dir', extensions, '--disable-workspace-trust', '--disable-gpu',
       '--skip-welcome', '--skip-release-notes', '--no-sandbox', workspace(name)], {
-      env: { ...process.env, HOME: temporary, SWEETIEBOT_WINDOW_PROBE: temporary },
+      env,
       stdio: ['ignore', 'inherit', 'inherit'], detached: true
     });
     child.on('error', error => { console.error(error); process.exitCode = 1; });
