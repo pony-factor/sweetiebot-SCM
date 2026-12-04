@@ -479,7 +479,7 @@ async function refresh(){try{const response=await fetch(root+'/state');const sta
 applyAppearance(state.appearance);
 if(state.draft){if(lastBody!==state.draft.body){lastBody=state.draft.body;renderMarkdown(el('body'),state.draft.body)}if(!state.result)el('draft-status').textContent='Draft ready for review.';el('draft-status').classList.add('ready')}else el('draft-status').textContent=state.errors.draft||'Drafting the pull request…';
 el('publish').disabled=!state.draft||state.attempted||state.publishing;
-el('publish').hidden=state.autoPublish||!!state.result||!!state.draftStopped;
+el('publish').hidden=state.autoPublish||!!state.result||!!state.draftStopped||state.waitingForCommits===true;
 const closeVisible=state.showKefaniaCloseButton!==false;
 const closePosition=['left','middle','right'].includes(state.kefaniaCloseButtonPosition)?state.kefaniaCloseButtonPosition:'left';
 el('close-confirmation').hidden=!closeVisible;
@@ -529,6 +529,7 @@ el('title').textContent=state.mergeResult
   : mergeIssue?.kind==='method'?'Merge method required'
   : mergeIssue?(issueHeading||'Merge blocked')
   : state.result?'Successfully published'
+  : state.waitingForCommits?'Waiting for queued commits'
   : state.draftStopped?'No draft needed'
   : publicationError?(state.errors.publish?'Publication failed':'Draft failed')
   : state.publishing?'Publishing…':state.draft?'Ready to publish':'Preparing your draft';
@@ -536,7 +537,8 @@ el('draft-status').textContent=publicationError||state.draftStopped||'';
 el('draft-status').hidden=!publicationError&&!state.draftStopped;
 el('pony-section').hidden=!state.pony;
 const subtitle=state.result?(state.mergeResult?(state.mergeResult.merged?'Pull request merged. Review the details':(state.mergeResult.reason||'Squash published. GitHub has not confirmed the PR as merged. Do not publish again')):mergeIssue?.kind==='access'?'Pull request published. Open the PR on GitHub':mergeIssue&&mergeIssue.kind!=='ci-pending'?'Pull request published, but not merged. Review the problem and choose a recovery action':'Pull request published. Review the details'):'Review the pull request draft';
-document.querySelector('.subtitle').textContent=state.draftStopped?(state.pony?'Review the character research.':'Pull request preparation ended.'):
+document.querySelector('.subtitle').textContent=state.waitingForCommits?'Drafting starts after commit processing and push finish.':
+  state.draftStopped?(state.pony?'Review the character research.':'Pull request preparation ended.'):
   subtitle+(state.pony?' and supporting character research':'')+'.';
 if(state.pony)el('pony-title').textContent=state.pony.name||String(state.pony.slug).split('-').map(part=>part.charAt(0).toUpperCase()+part.slice(1)).join(' ');
 const packLabel=state.pony?.packLabel||state.pony?.packId||'';

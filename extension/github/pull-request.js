@@ -467,9 +467,12 @@ async function stackedPullRequestBase(root, branch, fallback, run = promisify(ex
 async function verifyPublishedBranch(root, branch, remote, run = promisify(execFile)) {
   const { stdout } = await run('git', ['ls-remote', '--heads', remote, `refs/heads/${branch}`],
     { cwd: root, timeout: 20000 });
-  if (!stdout.split('\n').some(line => line.split(/\s+/)[1] === `refs/heads/${branch}`)) {
+  const head = stdout.split('\n').map(line => line.split(/\s+/))
+    .find(([, ref]) => ref === `refs/heads/${branch}`);
+  if (!head) {
     throw new Error(`Branch ${branch} is not published on ${remote}. If it was merged, create a new branch; otherwise publish it before requesting a PR.`);
   }
+  return head[0];
 }
 
 function registerPullRequestCommand(vscode, context, dependencies = {}) {
@@ -716,7 +719,8 @@ function registerPullRequestCommand(vscode, context, dependencies = {}) {
         return { ...existing, existing: true, repositoryUrl: existing.url.replace(/\/pull\/\d+$/, '') };
       }
     }
-    const waitForCommits = await (dependencies.pendingPRCommits || pendingPRCommits)(vscode, context, root, branch);
+    const checkCommitQueue = () => (dependencies.pendingPRCommits || pendingPRCommits)(vscode, context, root, branch);
+    let waitForCommits = await checkCommitQueue();
     if (!waitForCommits) await verifyPublished(repository.rootUri.fsPath, branch, options.remote);
     const selected = await chooseTarget(vscode, repository.rootUri.fsPath, target, branch, {
       run, priorDecision: options.forkTargetDecision, skipProbe: Boolean(waitForCommits)
@@ -789,12 +793,30 @@ function registerPullRequestCommand(vscode, context, dependencies = {}) {
     const input = { repository: selected.repository, ...(selected.headRepository ? { headRepository: selected.headRepository } : {}),
       head: branch, base: options.base, source };
     let evidence, evidenceError;
-    const loadEvidence = async () => {
-      try {
+    const comparePublished = async () => {
+      for (let attempt = 0; attempt < 3; attempt++) {
         await verifyPublished(repository.rootUri.fsPath, branch, options.remote);
-        evidence = await run(repository.rootUri.fsPath, { ...input, contextOnly: true });
+        const comparison = await run(repository.rootUri.fsPath, { ...input, contextOnly: true });
+        // Recheck the published ref before accepting an empty comparison. A
+        // push can both start and finish during the GitHub request.
+        const publishedHead = comparison?.aheadBy === 0
+          ? await verifyPublished(repository.rootUri.fsPath, branch, options.remote) : undefined;
+        waitForCommits = await checkCommitQueue();
+        if (waitForCommits) return;
+        // A GitHub comparison can still describe the old head just after a push.
+        if (!comparison?.headSha || !publishedHead || comparison.headSha === publishedHead) return comparison;
+      }
+      throw new Error(`GitHub's comparison for ${branch} has not caught up with the published branch. Retry preparing the pull request.`);
+    };
+    const loadEvidence = async () => {
+      evidence = undefined;
+      evidenceError = undefined;
+      try {
+        evidence = await comparePublished();
       }
       catch (error) {
+        waitForCommits = await checkCommitQueue();
+        if (waitForCommits) return;
         // A queued commit may finish after the original click-time probe.
         // Still require a fresh, explicit choice before changing the base.
         if (target.fork && !selected.fallbackToFork && upstreamAccessFailure(error)) {
@@ -808,7 +830,7 @@ function registerPullRequestCommand(vscode, context, dependencies = {}) {
             options.base = 'main';
             repositoryUrl = sourceRepositoryUrl;
             try {
-              evidence = await run(repository.rootUri.fsPath, { ...input, contextOnly: true });
+              evidence = await comparePublished();
             } catch (fallbackError) { evidenceError = fallbackError; }
           } else evidenceError = new Error('Upstream access failed and fork/main was not approved.');
         } else evidenceError = error;
@@ -906,6 +928,7 @@ function registerPullRequestCommand(vscode, context, dependencies = {}) {
     const timers = new Map();
     context.subscriptions.push({ dispose() { for (const timer of timers.values()) clearTimeout(timer); } });
     localHandoff.register(draftId, { pony, profile: cachedProfile, artwork, artworkRefreshPending: Boolean(cachedProfile),
+      waitingForCommits: Boolean(waitForCommits),
       onArtwork: artworkCache?.save,
       ludicrousMode,
       appearance: async () => {
@@ -1029,8 +1052,13 @@ function registerPullRequestCommand(vscode, context, dependencies = {}) {
       }
       if (waitForCommits) {
         try {
-          await waitForCommits();
-          const result = await loadEvidence();
+          let result;
+          while (waitForCommits) {
+            await waitForCommits();
+            waitForCommits = await checkCommitQueue();
+            if (!waitForCommits) result = await loadEvidence();
+          }
+          localHandoff.setWaitingForCommits(draftId, false);
           if (result) {
             const message = result.existing ? `Opened existing PR #${result.number}.`
               : result.reason === 'no-commits' ? `No published commits on ${branch} ahead of ${options.base} when Kefania checked.`
@@ -1050,6 +1078,7 @@ function registerPullRequestCommand(vscode, context, dependencies = {}) {
             timers.set('draft', timer);
           }
         } catch (error) {
+          localHandoff.setWaitingForCommits(draftId, false);
           localHandoff.reportError(draftId, 'draft', error.message);
           await drafting.dispose();
         }
