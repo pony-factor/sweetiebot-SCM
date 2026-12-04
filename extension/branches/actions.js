@@ -719,23 +719,13 @@ async function syncDefaultBranchInBackground(repository, defaultBranch, remote) 
   const existing = occupied?.split('\0').find(line => line.startsWith('worktree '))?.slice(9);
   const temporary = existing ? null : await mkdtemp(path.join(os.tmpdir(), 'sweetiebot-branch-'));
   const worktree = existing || path.join(temporary, 'worktree');
-  let added = false;
   const checkMain = async () => {
     if (await git(worktree, ['branch', '--show-current']) !== defaultBranch) {
       throw new Error(`The ${defaultBranch} worktree changed branches while preparing the new branch.`);
     }
     return await git(worktree, ['status', '--porcelain', '--untracked-files=all']) === '';
   };
-  try {
-    await checkBranch();
-    // A shared main window already reserves this branch. Reuse that checkout
-    // only while clean; pending edits must never be merged or carried away.
-    if (existing) {
-      if (!await checkMain()) return await git(root, ['rev-parse', `refs/heads/${defaultBranch}`]);
-    } else {
-      await git(root, ['worktree', 'add', '--quiet', worktree, defaultBranch]);
-      added = true;
-    }
+  const synchronize = async () => {
     for (let attempt = 0; ; attempt++) {
       await retryFetch(() => git(worktree, ['fetch', remote, `+refs/heads/${upstream.slice(prefix.length)}:${upstream}`]));
       await checkBranch();
@@ -743,6 +733,9 @@ async function syncDefaultBranchInBackground(repository, defaultBranch, remote) 
       try {
         await git(worktree, ['merge', existing ? '--ff-only' : '--no-edit', upstream]);
       } catch (error) {
+        // This private checkout started clean and remains under our claim.
+        // Abort only the merge we started so Git can remove it without force.
+        if (!existing) await git(worktree, ['merge', '--abort']).catch(() => {});
         throw new Error(`Could not sync ${defaultBranch} in the background. ${errorText(error).includes('CONFLICT') ? 'Its local and remote changes conflict; sync and resolve them before creating a new branch.' : error.stderr?.trim() || error.message} Your current branch was preserved.`, { cause: error });
       }
       const tip = await git(worktree, ['rev-parse', 'HEAD']);
@@ -756,10 +749,27 @@ async function syncDefaultBranchInBackground(repository, defaultBranch, remote) 
         if (attempt >= 2 || !/non-fast-forward|fetch first/i.test(errorText(error))) throw error;
       }
     }
+  };
+  try {
+    await checkBranch();
+    if (existing) {
+      // Shared main can be updated only while clean and by fast-forward.
+      if (!await checkMain()) return await git(root, ['rev-parse', `refs/heads/${defaultBranch}`]);
+      if (defaultBranch === 'main') return await synchronize();
+      return await withCheckoutMaintenance(worktree, synchronize) ||
+        await git(root, ['rev-parse', `refs/heads/${defaultBranch}`]);
+    }
+    await git(root, ['worktree', 'add', '--quiet', worktree, defaultBranch]);
+    const tip = await withCheckoutMaintenance(worktree, async () => {
+      try { return await synchronize(); }
+      finally {
+        await git(root, ['worktree', 'remove', '--', worktree])
+          .catch(error => console.warn('Sweetiebot retained the temporary base checkout:', error.message));
+      }
+    });
+    if (!tip) throw new Error('Another window opened the temporary base checkout. Its files were preserved.');
+    return tip;
   } finally {
-    if (added) await withCheckoutMaintenance(worktree,
-      () => git(root, ['worktree', 'remove', '--', worktree]))
-      .catch(error => console.warn('Sweetiebot retained the temporary base checkout:', error.message));
     if (temporary) await rmdir(temporary).catch(() => {});
   }
 }
