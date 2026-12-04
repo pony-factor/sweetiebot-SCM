@@ -261,6 +261,10 @@ async function createDraftHandoff(publish) {
   // Draft writes expire, but the close control lives until this host is disposed.
   return {
     origin: `http://127.0.0.1:${server.address().port}`,
+    isActive(id) {
+      const state = drafts.get(id);
+      return Boolean(state && (state.publishing || (!state.attempted && state.expires > Date.now())));
+    },
     register(id, {pony, profile, artwork = [], artworkRefreshPending = false, onArtwork, onResult, onClose, onMerge, onReadCI, decorateDraft, onMergePreservingCommits, onMergeLocalSigned, onMergeHelp, autoPublish = false, closeAfterMerge = false, ludicrousMode = false, showKefaniaCloseButton = true, kefaniaCloseButtonPosition, kefaniaCloseButtonLeft = true, appearance} = {}) { const registeredAt = Date.now(); drafts.set(id, {pony, profile, artwork, artworkRefreshPending: Boolean(profile && artworkRefreshPending), artworkRefreshRequested: Boolean(profile && artworkRefreshPending), artworkAttempts: new Set(), onArtwork, onResult, onClose, onMerge, onReadCI, decorateDraft, onMergePreservingCommits, onMergeLocalSigned, onMergeHelp, autoPublish, closeAfterMerge, ludicrousMode, showKefaniaCloseButton, kefaniaCloseButtonPosition: kefaniaCloseButtonPosition ?? (kefaniaCloseButtonLeft === false ? 'right' : 'left'), appearance, errors: {}, registeredAt, expires: registeredAt + DRAFT_IDLE_MS}); },
     reportError(id, kind, error) { const state = drafts.get(id); if (state) { state.errors[kind] = String(error); if (kind === 'pony') state.artworkRefreshPending = false; } },
     dispose() { drafts.clear(); server.close(); }

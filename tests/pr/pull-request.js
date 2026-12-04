@@ -370,6 +370,8 @@ async function run() {
 
   let callback;
   let eligibilityCallback;
+  let duplicateCallback;
+  let activeDraft = false;
   let setupCallback;
   let shareCallback;
   let sharedInput;
@@ -444,6 +446,7 @@ async function run() {
       registerCommand(id, handler) {
         if (id === 'sweetiebot.openPullRequestChat') callback = handler;
         else if (id === 'sweetiebot.pullRequestEligibility') eligibilityCallback = handler;
+        else if (id === 'sweetiebot.warnAboutDuplicatePullRequest') duplicateCallback = handler;
         else if (id === 'sweetiebot.explainPullRequestSetup') setupCallback = handler;
          else if (id === 'sweetiebot.setCodexSharedConversationUrl') shareCallback = handler;
         else assert.fail('Unexpected command: ' + id);
@@ -471,6 +474,8 @@ async function run() {
   } };
   registerPullRequestCommand(vscode, context, {
     findOpenPullRequest: async () => existingPullRequest,
+    hasActivePRDraft: async () => activeDraft,
+    trackPRDraft: async () => ({ id: 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee', handoff() {}, dispose() {} }),
     resolveForkPullRequestTarget: async (_vscode, repositoryUrl, base) => ({
       repository: repositoryUrl.slice('https://github.com/'.length), repositoryUrl, base
     }),
@@ -774,6 +779,15 @@ async function run() {
   assert.equal(await setupCallback('GitHub request failed (HTTP 503).'), true);
   assert.deepEqual(warning.slice(1), ['Retry'], 'Other failures must not claim the app needs installation');
 
+  activeDraft = true;
+  const draftOptions = { branch: 'draft', base: 'main', remote: 'origin', explicitNewPullRequest: true };
+  assert.equal((await eligibilityCallback(uri, draftOptions)).reason, 'drafting');
+  calls.length = 0;
+  assert.deepEqual(await callback(uri, draftOptions), { drafting: true });
+  assert.match(warning[0], /already being drafted/);
+  assert.deepEqual(calls, [], 'An active draft must block any duplicate launch');
+  activeDraft = false;
+
   // Repeated clicks must reuse an open PR for the head even if its base differs.
   existingPullRequest = { number: 42, url: 'https://github.com/owner/repo/pull/42', head: 'draft', base: 'release' };
   launchInSeparateWorkspace = true;
@@ -787,6 +801,19 @@ async function run() {
   assert.match(informationMessages.at(-1), /already exists/);
   assert.equal(sessionLaunches.length, launchesBeforeExisting,
     'An existing PR must block the independent workspace before any drafting starts');
+  existingPullRequest.isDraft = true;
+  const draftEligibility = await eligibilityCallback(uri, draftOptions);
+  assert.equal(draftEligibility.reason, 'open-pr');
+  assert.equal(draftEligibility.pullRequest.isDraft, true);
+  calls.length = 0;
+  warningChoice = 'Open Pull Request';
+  await duplicateCallback('draft', draftEligibility);
+  assert.match(warning[0], /Draft PR #42 already exists/);
+  assert.deepEqual(calls.map(call => call.id), ['vscode.open']);
+  calls.length = 0;
+  warningChoice = undefined;
+  assert.equal((await callback(uri, draftOptions)).existing, true);
+  assert.deepEqual(calls, [], 'A second New PR click warns without opening anything when dismissed');
   launchInSeparateWorkspace = false;
   browserAvailable = false;
   calls.length = 0;
@@ -1029,6 +1056,7 @@ async function run() {
     deletingBranch: false,
     creatingPullRequest: false,
     creatingPonyBranch: false,
+    recheckPullRequestEligibility: false,
     pullRequestEligibility: { allowed: true, reason: 'new-starting-base' },
     scmToolkitChatgptConversationSource() { return pickerSource; },
     recorded,
@@ -1038,6 +1066,7 @@ async function run() {
     mcpService: {},
     async scmToolkitCheckPullRequestMcp() {},
     refreshBranchControls() {},
+    refreshPullRequestOnFocus() {},
     notifications: { error(error) { throw error; } },
     commands: { async executeCommand(id, root, options) {
       assert.equal(id, 'sweetiebot.openPullRequestChat');
@@ -1055,11 +1084,23 @@ async function run() {
   await Promise.resolve();
   assert.equal(sandbox.creatingPullRequest, false);
   assert.equal(sandbox.recorded.length, 0);
-  sandbox.pullRequestEligibility = { allowed: false, reason: 'same-starting-base' };
+  sandbox.pullRequestEligibility = { allowed: false, reason: 'no-commits' };
   const beforeDisabledClick = sandbox.recorded.length;
   await click({ stopPropagation() {} });
   assert.equal(sandbox.recorded.length, beforeDisabledClick, 'Disabled New PR must not invoke the drafter');
   const launchCommand = sandbox.commands.executeCommand;
+  for (const reason of ['drafting', 'open-pr', 'same-starting-base']) {
+    sandbox.pullRequestEligibility = { allowed: false, reason };
+    let warnings = 0;
+    sandbox.commands.executeCommand = async (id, branch, eligibility) => {
+      assert.equal(id, 'sweetiebot.warnAboutDuplicatePullRequest');
+      assert.equal(branch, 'draft');
+      assert.equal(eligibility.reason, reason);
+      warnings++;
+    };
+    await click({ stopPropagation() {} });
+    assert.equal(warnings, 1);
+  }
   let accessWarnings = 0, refreshedAccess = 0;
   sandbox.pullRequestEligibility = { allowed: false, reason: 'unavailable', message: 'Install codex-pony on this repository before creating a bot PR.' };
   sandbox.pullRequestEligibilityKey = 'cached-failure';

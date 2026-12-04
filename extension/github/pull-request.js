@@ -14,7 +14,7 @@ const { openKefaniaMergeHelp } = require('../codex/kefania/merge-help');
 const { squashMergePullRequest, readPullRequestCI } = require('../merge/pull-request');
 const { displayName } = require('../codex/pony-profile');
 const { prRules, ponyPrompt, ponyArtworkPrompt, boundedLaunch, openWorkflow } = require('./pr-workflows');
-const { launchPRSession, closePRSession } = require('./pr-session');
+const { launchPRSession, closePRSession, hasActivePRDraft, trackPRDraft } = require('./pr-session');
 const { pendingPRCommits } = require('./pr-commit-wait');
 const { chatgptPullRequestUrl, resolveChatgptActionProject } = require('../codex/chatgpt-project');
 const { kefaniaClosePosition } = require('../codex/kefania/close-position');
@@ -81,7 +81,7 @@ async function findOpenPullRequest(vscode, repositoryUrl, branch, request, headR
   if (!Number.isSafeInteger(pr.number) || pr.number < 1 || pr.html_url !== normalized + '/pull/' + pr.number) {
     throw new Error('GitHub returned an invalid existing pull-request reference.');
   }
-  return { number: pr.number, url: pr.html_url, head: branch, base: pr.base?.ref };
+  return { number: pr.number, url: pr.html_url, head: branch, base: pr.base?.ref, isDraft: pr.draft === true };
 }
 
 function kefaniaRulesPath(repositoryPath) {
@@ -477,6 +477,8 @@ function registerPullRequestCommand(vscode, context, dependencies = {}) {
   const readPony = dependencies.readPony || readSweetiebotPony;
   const run = dependencies.runKefania || runKefania;
   const findOpenPR = dependencies.findOpenPullRequest || findOpenPullRequest;
+  const hasDraft = dependencies.hasActivePRDraft || hasActivePRDraft;
+  const trackDraft = dependencies.trackPRDraft || trackPRDraft;
   const verifyPublished = dependencies.verifyPublishedBranch || verifyPublishedBranch;
   const resolveTarget = dependencies.resolveForkPullRequestTarget || resolveForkPullRequestTarget;
   const chooseTarget = dependencies.chooseForkPullRequestTarget || chooseForkPullRequestTarget;
@@ -486,6 +488,14 @@ function registerPullRequestCommand(vscode, context, dependencies = {}) {
   let handoff;
   const pendingDrafts = new Map();
   context.subscriptions.push({ dispose() { pendingDrafts.clear(); } });
+
+  const findBranchPR = async (target, sourceRepositoryUrl, branch) => {
+    const existing = await findOpenPR(vscode, target.repositoryUrl, branch, undefined, target.headRepository)
+      .catch(error => {
+        if (!target.fork || !upstreamAccessFailure(error)) throw error;
+      });
+    return existing || (target.fork ? findOpenPR(vscode, sourceRepositoryUrl, branch) : undefined);
+  };
 
   context.subscriptions.push(vscode.commands.registerCommand('sweetiebot.setCodexSharedConversationUrl', async () => {
     const conversation = await readCodexConversation(vscode);
@@ -527,6 +537,26 @@ function registerPullRequestCommand(vscode, context, dependencies = {}) {
     return choice === 'Retry';
   }));
 
+  const warnAboutDuplicate = async (branch, { reason, pullRequest } = {}) => {
+    if (reason === 'drafting') {
+      await vscode.window.showWarningMessage(`A pull request for ${branch} is already being drafted in Kefania.`);
+      return;
+    }
+    if (reason !== 'open-pr' && reason !== 'same-starting-base') return;
+    const number = pullRequest?.number;
+    const label = Number.isSafeInteger(number) && number > 0 ? ` #${number}` : '';
+    const url = typeof pullRequest?.url === 'string' &&
+      /^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/[1-9]\d*$/.test(pullRequest.url) ? pullRequest.url : undefined;
+    const message = reason === 'same-starting-base'
+      ? `PR${label} already used this starting base for ${branch}. A new PR requires a different starting base.`
+      : `${pullRequest?.isDraft ? 'Draft PR' : 'PR'}${label} already exists for ${branch}.`;
+    const choice = await vscode.window.showWarningMessage(message, ...(url ? ['Open Pull Request'] : []));
+    if (choice === 'Open Pull Request' && url) {
+      await vscode.commands.executeCommand('vscode.open', vscode.Uri.parse(url));
+    }
+  };
+  context.subscriptions.push(vscode.commands.registerCommand('sweetiebot.warnAboutDuplicatePullRequest', warnAboutDuplicate));
+
   // This is a read-only preflight for the New PR button. The backend compares
   // the current fork point with the original starting base of prior PRs.
   context.subscriptions.push(vscode.commands.registerCommand('sweetiebot.pullRequestEligibility', async (uri, options) => {
@@ -545,16 +575,19 @@ function registerPullRequestCommand(vscode, context, dependencies = {}) {
     const remote = repository.state.remotes.find(candidate => candidate.name === options.remote);
     const repositoryUrl = githubRepository(remote?.pushUrl || remote?.fetchUrl);
     if (!repositoryUrl) throw new Error('The selected remote must identify a GitHub repository.');
+    if (await hasDraft(repository.rootUri.fsPath, repositoryUrl, options.branch)) {
+      return { allowed: false, reason: 'drafting' };
+    }
     const target = options.base === selectedBase
       ? await resolveTarget(vscode, repositoryUrl, options.base)
       : { repository: repositoryUrl.slice('https://github.com/'.length), repositoryUrl, base: options.base };
+    const existing = await findBranchPR(target, repositoryUrl, options.branch);
+    if (existing) return { allowed: false, reason: 'open-pr', pullRequest: existing };
     // A queued commit can be locally captured while naming or pushing is still
     // underway. Open the PR workspace now; its drafting flow waits for the
     // durable queue to finish before checking published-branch eligibility.
     const waitForCommits = await (dependencies.pendingPRCommits || pendingPRCommits)(vscode, context, repository.rootUri, options.branch);
     if (waitForCommits) {
-      const pullRequest = await findOpenPR(vscode, target.repositoryUrl, options.branch, undefined, target.headRepository);
-      if (pullRequest) return { allowed: false, reason: 'open-pr', pullRequest };
       return { allowed: true, reason: 'pending-commits' };
     }
     await verifyPublished(repository.rootUri.fsPath, options.branch, options.remote);
@@ -624,6 +657,8 @@ function registerPullRequestCommand(vscode, context, dependencies = {}) {
           } catch (error) {
             void vscode.window.showErrorMessage(error.message);
             throw error;
+          } finally {
+            await pending.drafting?.dispose();
           }
           return;
         }
@@ -664,10 +699,23 @@ function registerPullRequestCommand(vscode, context, dependencies = {}) {
     const remote = repository.state.remotes.find(candidate => candidate.name === options.remote);
     const sourceRepositoryUrl = githubRepository(remote?.pushUrl || remote?.fetchUrl);
     if (!sourceRepositoryUrl) throw new Error('The selected remote must identify a GitHub repository.');
+    if (await hasDraft(repository.rootUri.fsPath, sourceRepositoryUrl, branch, options.draftMarker)) {
+      await warnAboutDuplicate(branch, { reason: 'drafting' });
+      return { drafting: true };
+    }
     const target = options.base === selectedBase
       ? await resolveTarget(vscode, sourceRepositoryUrl, options.base)
       : { repository: sourceRepositoryUrl.slice('https://github.com/'.length),
         repositoryUrl: sourceRepositoryUrl, base: options.base };
+    // Cached SCM eligibility can predate a new PR. Check before any fork
+    // selection prompts or conversation sharing.
+    if (options.explicitNewPullRequest === true && target.fork) {
+      const existing = await findBranchPR(target, sourceRepositoryUrl, branch);
+      if (existing) {
+        await warnAboutDuplicate(branch, { reason: 'open-pr', pullRequest: existing });
+        return { ...existing, existing: true, repositoryUrl: existing.url.replace(/\/pull\/\d+$/, '') };
+      }
+    }
     const waitForCommits = await (dependencies.pendingPRCommits || pendingPRCommits)(vscode, context, root, branch);
     if (!waitForCommits) await verifyPublished(repository.rootUri.fsPath, branch, options.remote);
     const selected = await chooseTarget(vscode, repository.rootUri.fsPath, target, branch, {
@@ -681,8 +729,12 @@ function registerPullRequestCommand(vscode, context, dependencies = {}) {
     // workspace. The picker's cached eligibility can predate PR publication.
     const existing = await findOpenPR(vscode, repositoryUrl, branch, undefined, selected.headRepository);
     if (existing) {
-      await vscode.window.showInformationMessage(`PR #${existing.number} already exists for ${branch}; opening it instead.`);
-      await vscode.commands.executeCommand('vscode.open', vscode.Uri.parse(existing.url));
+      if (options.explicitNewPullRequest === true) {
+        await warnAboutDuplicate(branch, { reason: 'open-pr', pullRequest: existing });
+      } else {
+        await vscode.window.showInformationMessage(`PR #${existing.number} already exists for ${branch}; opening it instead.`);
+        await vscode.commands.executeCommand('vscode.open', vscode.Uri.parse(existing.url));
+      }
       return { ...existing, existing: true, repositoryUrl };
     }
 
@@ -720,8 +772,18 @@ function registerPullRequestCommand(vscode, context, dependencies = {}) {
 
     if (!repositoryUrl) throw new Error('The selected remote must identify a GitHub repository.');
     const launchSession = dependencies.launchPRSession || launchPRSession;
-    if (await launchSession(vscode, context, root, { ...options, source, conversationContext, conversationModel })) {
-      return { launched: true, repositoryUrl, source };
+    if (!options.draftMarker) {
+      const marker = await trackDraft(repository.rootUri.fsPath, sourceRepositoryUrl, options);
+      let launched = false;
+      try {
+        launched = await launchSession(vscode, context, root, {
+          ...options, source, conversationContext, conversationModel, draftMarker: marker.id
+        });
+        if (launched) return { launched: true, repositoryUrl, source };
+      } finally {
+        if (launched) marker.handoff();
+        else await marker.dispose();
+      }
     }
     const instructions = await readInstructions(repository.rootUri.fsPath);
     const input = { repository: selected.repository, ...(selected.headRepository ? { headRepository: selected.headRepository } : {}),
@@ -828,6 +890,9 @@ function registerPullRequestCommand(vscode, context, dependencies = {}) {
     if (!handoff) throw new Error('The local PR draft handoff is unavailable.');
     const localHandoff = await handoff();
     context.subscriptions.push(localHandoff);
+    const drafting = await trackDraft(repository.rootUri.fsPath, sourceRepositoryUrl, options, () => localHandoff.isActive(draftId)
+      && (!closeConfirmation?.tab || vscode.window.tabGroups.all.some(group => group.tabs.includes(closeConfirmation.tab))));
+    context.subscriptions.push(drafting);
     const confirmationUrl = `${localHandoff.origin}/kefania-draft/${draftId}`;
     const draftCallback = confirmationUrl + '/draft';
     const profileCallback = confirmationUrl + '/pony';
@@ -882,6 +947,7 @@ function registerPullRequestCommand(vscode, context, dependencies = {}) {
       onMergeHelp: result => openKefaniaMergeHelp(vscode, context, repository.rootUri,
         input.repository, { ...result, head: branch, base: options.base }),
       onClose: async () => {
+      await drafting.dispose();
       if (await closePRSession(vscode, context)) return;
       if (!closeConfirmation) throw new Error('The Kefania confirmation window is not available.');
       await closeConfirmation();
@@ -942,7 +1008,7 @@ function registerPullRequestCommand(vscode, context, dependencies = {}) {
       : ponyPrompt(pony, instructions, profileCallback),
       prompt => chatgptPullRequestUrl(prompt, projectUrl, profileCallback)));
     for (const [id, draft] of pendingDrafts) if (draft.expires < Date.now()) pendingDrafts.delete(id);
-    if (evidence) pendingDrafts.set(draftId, { repository, input: { ...input, expectedHeadSha: evidence.headSha }, expires: Date.now() + 3600000 });
+    if (evidence) pendingDrafts.set(draftId, { repository, drafting, input: { ...input, expectedHeadSha: evidence.headSha }, expires: Date.now() + 3600000 });
     try {
       closeConfirmation = await openWorkflow(vscode, confirmationUrl);
       for (const [kind, workflow] of workflows) {
@@ -956,7 +1022,10 @@ function registerPullRequestCommand(vscode, context, dependencies = {}) {
           timer.unref?.();
           timers.set(kind, timer);
         }
-        catch (error) { localHandoff.reportError(draftId, kind, error.message); }
+        catch (error) {
+          localHandoff.reportError(draftId, kind, error.message);
+          if (kind === 'draft') await drafting.dispose();
+        }
       }
       if (waitForCommits) {
         try {
@@ -964,10 +1033,11 @@ function registerPullRequestCommand(vscode, context, dependencies = {}) {
           const result = await loadEvidence();
           if (result) {
             localHandoff.reportError(draftId, 'draft', 'PR preparation stopped: ' + (result.reason || 'an existing PR was opened'));
+            await drafting.dispose();
             return result;
           }
           prepareDraft();
-          if (evidence) pendingDrafts.set(draftId, { repository, input: { ...input, expectedHeadSha: evidence.headSha }, expires: Date.now() + 3600000 });
+          if (evidence) pendingDrafts.set(draftId, { repository, drafting, input: { ...input, expectedHeadSha: evidence.headSha }, expires: Date.now() + 3600000 });
           const workflow = workflows.find(([kind]) => kind === 'draft')?.[1];
           if (workflow) {
             closers.set('draft', await openWorkflow(vscode, workflow.url, { openToSide: closers.has('pony') }));
@@ -976,9 +1046,17 @@ function registerPullRequestCommand(vscode, context, dependencies = {}) {
             timer.unref?.();
             timers.set('draft', timer);
           }
-        } catch (error) { localHandoff.reportError(draftId, 'draft', error.message); }
+        } catch (error) {
+          localHandoff.reportError(draftId, 'draft', error.message);
+          await drafting.dispose();
+        }
       }
-    } catch (error) { pendingDrafts.delete(draftId); throw error; }
+      if (!closers.has('draft')) await drafting.dispose();
+    } catch (error) {
+      pendingDrafts.delete(draftId);
+      await drafting.dispose();
+      throw error;
+    }
     return { source, conversationContext, conversationModel, repositoryUrl, pony };
   }));
 }

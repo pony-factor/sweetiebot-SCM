@@ -32,8 +32,9 @@ function harness(executeCommand) {
     currentRepositoryUri: { toString: () => 'file:///workspace/repository' },
     pullRequestEligibilityKey: undefined, pullRequestEligibility: undefined,
     pullRequestEligibilityRetry: undefined, pullRequestEligibilityRequest: 0,
+    recheckPullRequestEligibility: false,
     pending: false, deletingBranch: false, creatingPullRequest: false, creatingPonyBranch: false,
-    pullRequestButton: { setAttribute() {}, classList: { toggle() {} } }, pullRequestTooltip: {},
+    pullRequestButton: { setAttribute() {}, classList: { toggle(name, enabled) { this[name] = enabled; } } }, pullRequestTooltip: {},
     commands: { executeCommand },
     setTimeout(callback, delay) { assert([15000, 60000].includes(delay)); timers.set(++nextTimer, { callback, delay }); return nextTimer; },
     clearTimeout(id) { timers.delete(id); },
@@ -110,6 +111,23 @@ async function run() {
   await tick();
   assert.equal(publicationReads, 2, 'A push rechecks the remote even when HEAD is unchanged');
   assert.equal(publication.context.pullRequestButton.disabled, false);
+  let eligibility = { allowed: false, reason: 'drafting' };
+  const draft = harness(async () => eligibility);
+  draft.context.refresh();
+  await tick();
+  const button = draft.context.pullRequestButton;
+  assert.equal(button.disabled, false, 'The warning must remain clickable while drafting');
+  assert.equal(button.classList['scm-toolkit-pr-already-started'], true);
+  eligibility = { allowed: false, reason: 'open-pr', pullRequest: { number: 7, isDraft: true } };
+  const draftRetry = [...draft.timers.values()][0].callback;
+  draft.timers.clear();
+  draftRetry();
+  await tick();
+  assert.match(draft.context.pullRequestTooltip.textContent, /Draft PR #7/);
+  assert.equal(button.classList['scm-toolkit-pr-already-started'], true);
+  draft.context.currentBranch = 'main';
+  draft.context.refresh();
+  assert.equal(button.classList['scm-toolkit-pr-already-started'], false, 'The badge must follow the selected branch');
   console.log('PR eligibility recovery checks passed.');
 }
 run().catch(error => { console.error(error); process.exitCode = 1; });
