@@ -67,7 +67,17 @@ def transact(db, request):
         raise RuntimeError("The requesting extension host exited.")
 
     identities = {request["pid"]: identity}
-    handoff_owners = set()
+    incoming = set()
+    if action == "activate":
+        requested = {checkout["directory"] for checkout in request["checkouts"]}
+        by_token = {}
+        for directory, peer, token in db.execute(
+            "SELECT directory, owner, token FROM claims WHERE kind = 'pending' AND target = ? AND token != ''",
+            (request["target"],),
+        ):
+            by_token.setdefault((peer, token), set()).add(directory)
+        incoming = {claim for claim, directories in by_token.items() if directories <= requested}
+    handoff_owners = {peer for peer, _ in incoming}
     for checkout in request["checkouts"]:
         root, git_dir = checkout["root"], checkout["directory"]
         stat = os.stat(git_dir)
@@ -80,9 +90,6 @@ def transact(db, request):
 
         rows = db.execute("SELECT owner, pid, birth, kind, target, token FROM claims WHERE directory = ?",
                           (git_dir,)).fetchall()
-        incoming = {peer for peer, _, _, kind, target, token in rows if
-                    action == "activate" and kind == "pending" and target == request["target"] and token}
-        handoff_owners.update(incoming)
         for peer, pid, birth, kind, target, token in rows:
             if kind != "pending":
                 if pid not in identities:
@@ -92,15 +99,14 @@ def transact(db, request):
                     db.execute("DELETE FROM claims WHERE directory = ? AND owner = ? AND token = ?",
                                (git_dir, peer, token))
                     continue
-                if kind == "active" and peer in incoming:
+                if kind == "active" and peer in handoff_owners:
                     continue
                 if peer == owner and (kind == "active" and action != "maintenance"
                                       or kind == "preparing" and action == "activate"):
                     continue
             elif action == "activate" and target == request["target"]:
-                # Redeem only the reservation scoped to the exact destination
-                # workspace. Competing redeemers still serialize here.
-                continue
+                if not token or (peer, token) in incoming or peer == owner:
+                    continue
 
             if action == "maintenance" and kind == "active" and peer == request.get("allowOwner"):
                 continue
@@ -115,8 +121,9 @@ def transact(db, request):
         db.executemany("DELETE FROM claims WHERE owner = ? AND kind = 'active'",
                        [(peer,) for peer in handoff_owners | {owner}])
         for git_dir, *_ in claims:
-            db.execute("DELETE FROM claims WHERE directory = ? AND kind = 'pending' AND target = ?",
-                       (git_dir, request["target"]))
+            db.execute("DELETE FROM claims WHERE directory = ? AND kind = 'pending' "
+                       "AND target = ? AND token = ''", (git_dir, request["target"]))
+        db.executemany("DELETE FROM claims WHERE owner = ? AND token = ? AND kind = 'pending'", incoming)
     db.executemany("INSERT INTO claims VALUES (?, ?, ?, ?, ?, ?, ?, ?)", claims)
     return None
 
