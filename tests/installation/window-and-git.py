@@ -521,5 +521,39 @@ assert.equal(requests.length,4,'Special modes and duplicate clicks must not enqu
 """.replace('SOURCE', installed)
         subprocess.run(['node', '-e', script], check=True, capture_output=True)
 
+    def test_native_commit_handoff_uses_detached_repository_draft(self):
+        import subprocess
+        original = (
+            'class Repository{async commit(e,t=Object.create(null)){'
+            'let r=[...this.indexChanges.map(o=>o.resourceUri.fsPath)];'
+            'let x=api.workspace.getConfiguration("git",api.Uri.file(this.root));return "native"}}'
+        )
+        installed = install.transform_git_background(original)
+        self.assertEqual(install.transform_git_background(installed), installed)
+        self.assertEqual(install.transform_git_background(installed, remove=True), original)
+        script = """
+const assert = require('node:assert/strict');
+const api = {
+    Uri: {file: path => path},
+    extensions: {getExtension: () => true},
+    workspace: {isTrusted: true, getConfiguration() {}},
+    commands: {async executeCommand(id, root, options) {
+        assert.equal(id, 'sweetiebot.queueCommit');
+        assert.equal(options.message, '');
+        return {queued: true};
+    }}
+};
+SOURCE
+(async () => {
+    const repo = new Repository();
+    repo.root = '/test';
+    repo.inputBoxValue = 'draft';
+    repo.getInputTemplate = async () => 'template';
+    assert.equal(await repo.commit('', {}), undefined);
+    assert.equal(repo.inputBoxValue, 'template');
+})().catch(error => { console.error(error); process.exitCode = 1; });
+""".replace('SOURCE', installed)
+        subprocess.run(['node', '-e', script], check=True, capture_output=True)
+
 if __name__ == "__main__":
     unittest.main()
