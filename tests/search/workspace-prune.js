@@ -116,7 +116,7 @@ function fixture({
   return {
     deleted, invocations,
     scan: () => pruneManagedWorkspaces({
-      baseDirectory: BASE, io, run, now: 7200000, alive: pid => pid === 999, log() {}
+      baseDirectory: BASE, io, run, maintain: (_roots, work) => work(), now: 7200000, alive: pid => pid === 999, log() {}
     })
   };
 }

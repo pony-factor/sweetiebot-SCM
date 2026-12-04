@@ -4,6 +4,7 @@ const fs = require('node:fs/promises');
 const path = require('node:path');
 const os = require('node:os');
 const { execFileSync } = require('node:child_process');
+const { createWindowOwner } = require('../../extension/branches/workspace/ownership');
 const { openIndependentWorkspace } = require('../../extension/branches/new-workspace');
 const { maintain } = require('../../extension/branches/prepared-worktrees');
 const { routeBranch, mainRoot, originalRepository, reconnectManagedMain, recordDeletedBranchReturn, reconnectDeletedBranch } = require('../../extension/branches/shared-main');
@@ -155,12 +156,12 @@ async function openedRoot(result) {
     await routeBranch(reopening, { rootUri: { fsPath: root } }, { ...options, branch: 'topic', existingOnly: true });
     assert.equal(await openedRoot({ target: reopening.commands.calls.at(-1)[1].fsPath }), topic);
 
-    // End-to-end integration using the real session publisher rather than a
-    // handcrafted marker: an occupied branch still opens in the initiating
-    // window instead of focusing another window and closing this one.
+    // A busy topic may not move the initiating window or its conversation.
     const ownerWindow = editor(topic);
     ownerWindow.workspace.workspaceFile = { scheme: 'file', fsPath: topicWorkspace };
     const activityContext = { subscriptions: [] };
+    const activeOwner = createWindowOwner();
+    await activeOwner.activate([topic], topicWorkspace);
     await registerManagedWindowActivity(ownerWindow, activityContext, {
       groups: [path.dirname(topic)], uuid: 'ci-live-window', pid: process.pid
     });
@@ -171,17 +172,14 @@ async function openedRoot(result) {
       assert.deepEqual(published.roots, [topic]);
       assert.equal(published.workspaceFile, topicWorkspace);
       const switchingWindow = editor(root);
-      assert.equal(await routeBranch(switchingWindow, { rootUri: { fsPath: root } },
-        { ...options, sourcePid: process.pid + 1, branch: 'topic' }), true);
-      const opened = switchingWindow.commands.calls.find(call => call[0] === 'vscode.openFolder');
-      assert.equal(await openedRoot({ target: opened[1].fsPath }), topic);
-      assert.notEqual(opened[1].fsPath, topicWorkspace, 'Retain separate workspace identities');
-      assert.deepEqual(opened[2], { forceReuseWindow: true });
-      assert(!switchingWindow.commands.calls.some(call => call[0] === 'workbench.action.closeWindow'),
-        'A live owner must not close the initiating window');
+      await assert.rejects(routeBranch(switchingWindow, { rootUri: { fsPath: root } },
+        { ...options, branch: 'topic' }), { code: 'SWEETIEBOT_WORKTREE_OWNED' });
+      assert.deepEqual(switchingWindow.commands.calls, [],
+        'Refuse before opening a window, moving editors, or interrupting Codex');
       assert.equal(git('-C', root, 'branch', '--show-current'), 'main');
       assert.equal(git('-C', topic, 'branch', '--show-current'), 'topic');
     } finally {
+      await activeOwner.release();
       await stopManagedWindowActivity();
     }
     assert.equal(await fs.stat(path.join(path.dirname(topic),
@@ -252,13 +250,18 @@ async function openedRoot(result) {
         'Save the same-chat handoff before an extension-host restart');
       return true;
     };
-    // Even with a live topic owner, the saved workspace repoints in place.
-    const topicSession = path.join(path.dirname(topic), '.sweetiebot-session-2345-test.json');
-    await fs.writeFile(topicSession,
-      JSON.stringify({ pid: process.pid + 1, roots: [topic], workspaceFile: topicWorkspace }));
+    const topicOwner = createWindowOwner();
+    await topicOwner.activate([topic], topicWorkspace);
+    try {
+      await assert.rejects(routeBranch(moving, { rootUri: { fsPath: root } }, { ...options, branch: 'topic' }),
+        { code: 'SWEETIEBOT_WORKTREE_OWNED' });
+      assert.equal(folderUpdate, undefined);
+      assert.deepEqual(moving.commands.calls, [], 'The existing chat and saved workspace are untouched');
+    } finally {
+      await topicOwner.release();
+    }
     await routeBranch(moving, { rootUri: { fsPath: root } }, { ...options, branch: 'topic' });
-    assert.deepEqual(folderUpdate, [0, 1, { uri: { fsPath: topic }, name: 'Repo' }],
-      'Reuse this saved workspace even while another VS Code window owns the target');
+    assert.deepEqual(folderUpdate, [0, 1, { uri: { fsPath: topic }, name: 'Repo' }]);
     // A later root can switch without removing the first root or restarting
     // the host solely because unrelated roots were included in the splice.
     const multi = editor(root);
@@ -291,13 +294,11 @@ async function openedRoot(result) {
     assert.equal(folderUpdate, undefined);
 
     // When the owner is gone, keep this window and its Codex handoff.
-    const expired = new Date(Date.now() - 200000);
-    await fs.utimes(topicSession, expired, expired);
     moving.commands.calls.length = 0;
     await routeBranch(moving, { rootUri: { fsPath: root } }, { ...options, branch: 'topic' });
     assert.deepEqual(folderUpdate, [0, 1, { uri: { fsPath: topic }, name: 'Repo' }]);
     assert(!moving.commands.calls.some(call => call[0] === 'vscode.openFolder'),
-      'A stale owner must not prevent reopening an existing worktree');
+      'A released owner permits reopening the existing worktree');
     assert(!moving.commands.calls.some(call => call[0] === 'workbench.action.closeWindow'),
       'Keep the initiating window when no live topic window exists');
     const saved = moving.commands.calls.find(call => call[0] === 'sweetiebot.codexHandoff.save')[1];
@@ -352,8 +353,7 @@ async function openedRoot(result) {
     assert.equal(git('-C', fromTopic, 'branch', '--show-current'), 'from-topic');
     assert.equal(git('-C', fromTopic, 'rev-parse', 'HEAD'), git('-C', root, 'rev-parse', 'main'));
     assert.equal(git('-C', moved, 'branch', '--show-current'), 'moving-task');
-    // A topic window must route to another occupied topic worktree, not fall
-    // through to git checkout (which rejects branches held by a worktree).
+    // An unowned linked checkout is reopened without checking out its ref again.
     const topicSwitcher = editor(topic);
     assert.equal(await routeBranch(topicSwitcher, { rootUri: { fsPath: topic } },
       { ...options, branch: 'moving-task' }), true);

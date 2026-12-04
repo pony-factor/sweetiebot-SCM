@@ -414,7 +414,8 @@ async function hasSavedWorkspaceReference(io, groups, worktree) {
 
 async function pruneManagedWorkspaces({
   baseDirectory = independentWorkspaceParent(), io = fs, run = command,
-  now = Date.now(), alive = isAlive, dryRun = false, log = () => {}, groups
+  now = Date.now(), alive = isAlive, dryRun = false, log = () => {}, groups,
+  maintain = withCheckoutMaintenance
 } = {}) {
   if (!await isPlainDirectory(io, baseDirectory)) return [];
   // Multiple VS Code windows run this extension. An exclusive file lease
@@ -458,7 +459,7 @@ async function pruneManagedWorkspaces({
         if (!names) continue;
         const kind = kinds.get(group);
         if (kind === 'independent-clone') {
-          const removed = await withCheckoutMaintenance(names.map(name => path.join(group, name)), async () => {
+          const removed = await maintain(names.map(name => path.join(group, name)), async () => {
             let safe = true;
             for (const name of names) if (!await cleanClone(group, name, io, run)) {
               safe = false; break;
