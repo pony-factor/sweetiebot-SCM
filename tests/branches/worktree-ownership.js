@@ -6,7 +6,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { execFileSync, fork } = require('node:child_process');
 const { once } = require('node:events');
-const { createWindowOwner, withWindowOpening, withCheckoutMaintenance } =
+const { createWindowOwner, registerWindowOwnership, withWindowOpening, waitForWindowActivation, withCheckoutMaintenance } =
   require('../../extension/branches/workspace/ownership');
 const { releaseClosedWorktree } = require('../../extension/branches/workspace/prune');
 const { independentWorkspaceParent } = require('../../extension/branches/workspace/trust');
@@ -114,7 +114,8 @@ async function suite() {
     await retrying('close');
 
     const contender = host();
-    const fakeWindow = {};
+    const fakeWindow = { workspace: { workspaceFolders: [] } };
+    const stop = await registerWindowOwnership(fakeWindow, { subscriptions: [] });
     await assert.rejects(withWindowOpening(fakeWindow, [topic], saved, async () => {
       assert.equal(await contender('activate', [alias], alternate), 'owned', 'claim precedes any handoff mutation');
       assert.equal(await releaseClosedWorktree(group, { idleMs: 0 }), false, 'preparing handoff excludes pruning');
@@ -126,6 +127,9 @@ async function suite() {
       assert.equal(await contender('activate', [alias, supplemental], saved), 'acquired',
         'the receiving host redeems the whole workspace atomically');
     }));
+    assert.equal(await waitForWindowActivation(fakeWindow, topic, saved), true,
+      'accepted handoff reports activation before source cleanup');
+    await stop();
     await contender('close');
 
     // Hold the pruner after taking its exclusive claim but before Git removes

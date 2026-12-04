@@ -33,10 +33,11 @@ def process_identity(pid):
 
 
 def transact(db, request):
-    action, owner = request["action"], request["owner"]
+    action = request["action"]
     if action == "acknowledged":
         return bool(db.execute("SELECT 1 FROM claims WHERE directory = ? AND kind = 'active' AND target = ?",
                                (request["directory"], request["target"])).fetchone())
+    owner = request["owner"]
     if action == "restart":
         # An accepted workspace switch already reserves the new roots. Only
         # retain the old roots when there was no outgoing switch.
@@ -114,8 +115,7 @@ def transact(db, request):
                 return root
         claims.append((git_dir, owner, request["pid"], identity,
                        {"activate": "active", "reserve": "preparing", "maintenance": "maintenance"}[action],
-                       request.get("target"), request.get("token", ""),
-                       now + request.get("lifetime", 120)))
+                       request.get("target"), request.get("token", ""), 0))
 
     if action == "activate":
         db.executemany("DELETE FROM claims WHERE owner = ? AND kind = 'active'",
