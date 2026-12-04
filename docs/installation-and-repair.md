@@ -35,7 +35,7 @@ Automatic repair first restores the installed SCM controls, Explorer layout, and
 
 For the same local recovery without a remote update or changes to companion extensions and Git tools, run `python3 scripts/install.py --core-only`. Add `--check` to validate without writing. The SCM repair can proceed even when the browser lifecycle is unsupported; the output identifies that skipped repair. Keep the original app files in the printed backup directories until verification is complete.
 
-The full installer and automatic repair plan Codex customizations independently. If Codex compatibility validation fails, its pending edits are discarded and its installed files are preserved; compatible SCM and Integrated Browser repairs still proceed. The output identifies the skipped Codex customizations. Explicit Codex-only operations and uninstall continue to stop on compatibility failures. Browser session-sharing changes require fully quitting and reopening VS Code; Reload Window does not restart the main process that owns browser profiles.
+The full installer and automatic repair plan Codex customizations independently. If Codex compatibility validation fails, its installed files are preserved and compatible SCM and Integrated Browser repairs still proceed. Explicit Codex-only operations and uninstall continue to stop on compatibility failures. If a workbench or native Git compatibility error stops the full installer, it still restores a compatible shared browser profile and reports the error. Browser session-sharing changes require fully quitting and reopening VS Code because Reload Window keeps the browser process running.
 
 To restore only the SCM workbench without checking optional extension patches:
 
