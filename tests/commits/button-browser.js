@@ -268,7 +268,7 @@ const css = name => fs.readFileSync(path.join(__dirname, '../../assets/workbench
 
     await page.addStyleTag({content: `
       .scm-view .scm-input { display: flex; padding-left: 11px; }
-      .scm-view .scm-editor { display: flex; width: 100%; border: 1px solid transparent; }
+      .scm-view .scm-editor { display: flex; box-sizing: border-box; width: 100%; border: 1px solid transparent; }
       .modern-ui.monaco-workbench .scm-view .monaco-list-row[aria-level="1"] .monaco-tl-contents > :is(.scm-input, .button-container) {
         padding-left: 0;
         padding-right: var(--vscode-spacing-size80);
@@ -292,8 +292,12 @@ const css = name => fs.readFileSync(path.join(__dirname, '../../assets/workbench
     for (const width of [320, 900]) {
       await page.locator('.scm-view').evaluate((node, width) => { node.style.width = width + 'px'; }, width);
       const branch = await page.locator('.scm-toolkit-branch').boundingBox();
+      const editor = await page.locator('.scm-editor').boundingBox();
       const action = await page.locator('#actions').boundingBox();
+      const settings = await page.locator('#actions > .scm-toolkit-settings').boundingBox();
       assert.equal(action.x, branch.x, 'Modern UI Sync starts directly below the branch picker');
+      assert.equal(action.x + action.width, editor.x + editor.width, 'Modern UI Sync ends at the Message row edge');
+      assert.equal(settings.x + settings.width, action.x + action.width - 1, 'Settings sits against the outline border');
     }
 
     await setup(true);

@@ -659,10 +659,12 @@
     background: var(--vscode-button-background);
 }
 
-/* Modern UI removes the top-level input inset. Only the editor's 1px
-   border separates the branch picker from the tree content edge. */
+/* Align the outline with the branch picker on the left and the Message
+   row on the right. The native right padding belongs outside the outline. */
 .modern-ui.monaco-workbench .scm-view:not(.scm-history-view) .monaco-list-row[aria-level="1"] .monaco-tl-contents > .button-container.scm-toolkit-single-action-settings {
     margin-left: 1px;
+    margin-right: var(--vscode-spacing-size80);
+    padding-right: 0;
 }
 
 .scm-view:not(.scm-history-view) .button-container.scm-toolkit-single-action-settings > .monaco-button {
