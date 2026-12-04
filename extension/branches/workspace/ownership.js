@@ -1,0 +1,154 @@
+'use strict';
+
+const fs = require('node:fs/promises');
+const path = require('node:path');
+const { execFile } = require('node:child_process');
+const { randomUUID } = require('node:crypto');
+const { promisify } = require('node:util');
+const { independentWorkspaceParent } = require('./trust');
+const { resolvePythonExecutable } = require('../../ui/python-runtime');
+
+const exec = promisify(execFile);
+const windows = new WeakMap();
+const database = () => path.join(path.dirname(independentWorkspaceParent()), 'worktree-ownership.sqlite3');
+
+async function checkoutAt(location) {
+  let output;
+  try {
+    ({ stdout: output } = await exec('git', ['-C', location, 'rev-parse',
+      '--show-toplevel', '--absolute-git-dir'], { timeout: 10000 }));
+  } catch (error) {
+    if (error.code === 128 && /not a git repository/.test(error.stderr)) return null;
+    throw error;
+  }
+  const [root, directory] = await Promise.all(output.trimEnd().split('\n').map(file => fs.realpath(file)));
+  const { dev, ino } = await fs.stat(directory);
+  return { root, directory, identity: [dev, ino] };
+}
+
+async function checkoutList(locations) {
+  const results = await Promise.all(locations.map(checkoutAt));
+  return [...new Map(results.filter(Boolean).map(checkout => [checkout.directory, checkout])).values()];
+}
+
+async function transact(request, file = database()) {
+  const child = exec(resolvePythonExecutable(), [path.join(__dirname, 'ownership.py'), file], { timeout: 20000 });
+  child.child.stdin.on('error', () => {});
+  child.child.stdin.end(JSON.stringify({ pid: process.pid, ...request }));
+  const { stdout } = await child;
+  const conflict = JSON.parse(stdout);
+  if (conflict) {
+    throw Object.assign(new Error('Another VS Code window or worktree operation owns ' + conflict +
+      '. Close that window or let the operation finish before opening this checkout.'),
+    { code: 'SWEETIEBOT_WORKTREE_OWNED' });
+  }
+}
+
+async function workspaceIdentity(file, locations) {
+  if (!file) return locations[0] ? 'folder:' + await fs.realpath(locations[0]) : 'empty';
+  // A saved workspace may use an alias. Resolve its parent as well when
+  // preparing a newly allocated workspace file that has yet to be written.
+  return 'workspace:' + await fs.realpath(file).catch(async error => {
+    if (error.code !== 'ENOENT') throw error;
+    return path.join(await fs.realpath(path.dirname(file)), path.basename(file));
+  });
+}
+
+function currentLocations(vscode) {
+  return (vscode.workspace.workspaceFolders || [])
+    .filter(folder => folder.uri.scheme === 'file').map(folder => folder.uri.fsPath);
+}
+
+function createWindowOwner({ file } = {}) {
+  const owner = randomUUID();
+  let active = false;
+  return {
+    owner,
+    async activate(locations, workspaceFile) {
+      const checkouts = await checkoutList(locations);
+      if (!checkouts.length && !active) return;
+      await transact({ action: 'activate', owner, checkouts,
+        target: await workspaceIdentity(workspaceFile, locations) }, file);
+      active = checkouts.length > 0;
+    },
+    async release() {
+      if (active) await transact({ action: 'release', owner }, file);
+      active = false;
+    }
+  };
+}
+
+async function registerWindowOwnership(vscode, context) {
+  const window = createWindowOwner();
+  let pending = Promise.resolve();
+  let stopped = false;
+  const refresh = () => {
+    pending = pending.catch(() => {}).then(() => {
+      if (stopped) return;
+      const workspace = vscode.workspace.workspaceFile;
+      return window.activate(currentLocations(vscode), workspace?.scheme === 'file' ? workspace.fsPath : undefined);
+    });
+    return pending;
+  };
+  await refresh();
+  windows.set(vscode, { ...window, refresh });
+  const listener = vscode.workspace.onDidChangeWorkspaceFolders?.(() => {
+    void refresh().catch(error => vscode.window.showErrorMessage('Sweetiebot: ' + error.message));
+  });
+  // Built-in Git and CLI changes to HEAD do not fire folder-change events.
+  const timer = setInterval(() => void refresh().catch(error =>
+    console.warn('Sweetiebot worktree ownership:', error.message)), 30000);
+  timer.unref();
+  const dispose = async () => {
+    stopped = true;
+    clearInterval(timer);
+    listener?.dispose();
+    await pending.catch(() => {});
+    windows.delete(vscode);
+    await window.release();
+  };
+  context.subscriptions.push({ dispose() { void dispose().catch(console.warn); } });
+  return dispose;
+}
+
+async function assertWindowOwnership(vscode) {
+  await windows.get(vscode)?.refresh();
+}
+
+async function withWindowOpening(vscode, locations, workspaceFile, open, { newWindow = false } = {}) {
+  const window = windows.get(vscode);
+  const owner = newWindow ? randomUUID() : window?.owner || randomUUID();
+  const checkouts = await checkoutList(locations);
+  if (!checkouts.length) return open();
+  const token = randomUUID();
+  await transact({ action: 'reserve', owner, token, checkouts,
+    target: await workspaceIdentity(workspaceFile, locations) });
+  let accepted = false;
+  try {
+    const result = await open();
+    accepted = true;
+    return result;
+  } finally {
+    // VS Code can restart the host before reporting a successful open. The
+    // receiving host redeems the reservation, including after source shutdown.
+    if (!accepted || !window) await transact({ action: 'cancel', owner, token });
+  }
+}
+
+async function withCheckoutMaintenance(location, work, { vscode } = {}) {
+  const checkout = await checkoutAt(location);
+  if (!checkout) return false;
+  const owner = randomUUID();
+  try {
+    await transact({ action: 'maintenance', owner, checkouts: [checkout],
+      allowOwner: windows.get(vscode)?.owner });
+  } catch (error) {
+    if (error.code === 'SWEETIEBOT_WORKTREE_OWNED' && !vscode) return false;
+    throw error;
+  }
+  try { return await work(); }
+  finally { await transact({ action: 'release', owner }); }
+}
+
+module.exports = { createWindowOwner, registerWindowOwnership, assertWindowOwnership,
+  withWindowOpening, withCheckoutMaintenance };
