@@ -106,6 +106,50 @@ class RetiredComposerPatchTests(unittest.TestCase):
                     self.assertIn('this.view.dom.__scmToolkitComposer=this', patched)
                     self.assertNotIn('scmToolkitCodexClipboardSubmit', patched)
 
+    @unittest.skipUnless(shutil.which('node'), 'Node required for shortcut lifecycle')
+    def test_clipboard_queue_hook_follows_native_shortcut_lifecycle(self):
+        source = (
+            'function connect(f,R,register,queue,options){'
+            'const setup=(()=>()=>f.setSubmitShortcutOverride(null));'
+            'const deps=[f];(0,R.useLayoutEffect)(setup,deps);'
+            'let a=true;let b;'
+            'b=()=>f.view.dom.closest(`[data-codex-composer-root]`);'
+            'register(`composer.queue`,queue,options);}'
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            assets = root / 'webview/assets'
+            assets.mkdir(parents=True)
+            bundle = assets / 'composer-content-fixture.js'
+            bundle.write_text(source)
+            [(path, original, patched)] = codex_composer.patch_files(root, inline=False, paste_button=True)
+            self.assertEqual((path, original), (bundle, source))
+        self.assertIn('editor.__scmToolkitQueueClipboard=options.enabled?queue:null', patched)
+        self.assertNotIn('scmToolkitCodexClipboardSubmit', patched)
+        self.assertEqual(codex_composer.transform_layout(patched, False, True), patched)
+        self.assertEqual(codex_composer.transform_layout(patched, False), source)
+        script = patched + """
+            const assert = require('node:assert/strict');
+            const cleanups = [];
+            const react = {useLayoutEffect(effect) { cleanups.push(effect()); }};
+            const editor = {view: {dom: {}}, setSubmitShortcutOverride() {}};
+            let queued = 0;
+            const queue = () => queued++;
+            const register = (id, handler) => {
+                assert.equal(id, 'composer.queue');
+                assert.equal(handler, queue);
+            };
+            connect(editor, react, register, queue, {enabled: false});
+            assert.equal(editor.view.dom.__scmToolkitQueueClipboard, null);
+            cleanups.pop()();
+            connect(editor, react, register, queue, {enabled: true});
+            editor.view.dom.__scmToolkitQueueClipboard();
+            assert.equal(queued, 1);
+            cleanups.pop()();
+            assert.equal(editor.view.dom.__scmToolkitQueueClipboard, undefined);
+        """
+        subprocess.run(['node', '-e', script], check=True, capture_output=True, text=True)
+
     @unittest.skipUnless(shutil.which('node'), 'Node required for runtime safety')
     def test_optional_payload_failure_cannot_block_native_loading(self):
         payload = codex_composer.runtime_payload('fixture', 'throw new Error("upstream DOM changed");')

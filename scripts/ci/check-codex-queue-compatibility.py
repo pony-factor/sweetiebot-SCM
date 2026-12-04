@@ -12,6 +12,7 @@ sys.path.insert(0, str(SCRIPTS))
 import importaliases
 importaliases.install()
 import codex_queued_edit as patcher
+import codex_composer as composer
 
 
 def installed_extension(directory):
@@ -50,7 +51,52 @@ def check(extension, report):
         entry['status'] = 'passed'
     if {entry['adapter'] for entry in report['assets']} != {'store', 'rows'}:
         raise ValueError('Both distinct queue adapters must pass.')
+    check_clipboard(extension, report)
     report['status'] = 'passed'
+
+
+def check_clipboard(extension, report):
+    """Exercise the production clipboard patch against the installed bundles."""
+    assets = extension / 'webview/assets'
+    matches = []
+    for path in sorted(assets.glob('*.js')):
+        source = path.read_text()
+        edit = composer.clipboard_queue_edit(source)
+        if edit is not None:
+            matches.append((path, edit))
+    if len(matches) != 1:
+        raise ValueError(f'Expected exactly one native clipboard Queue registration; found {len(matches)}.')
+    queue_path, (_, replacement) = matches[0]
+    queue_verified = False
+    editor_verified = False
+    payload_verified = False
+    for path, original, patched in composer.patch_files(extension, inline=False, paste_button=True):
+        if patched == original:
+            continue
+        entry = {'file': str(path.relative_to(extension)), 'adapter': 'clipboard', 'status': 'checking',
+                 'sha256': hashlib.sha256(original.encode()).hexdigest()}
+        report['assets'].append(entry)
+        native = patched.split(composer.PASTE_START, 1)[0]
+        if path == queue_path:
+            if native.count(replacement) != 1:
+                raise ValueError('Native clipboard Queue hook was not injected exactly once.')
+            queue_verified = True
+        editor_verified |= 'this.view.dom.__scmToolkitComposer=this' in native
+        payload_verified |= 'scmToolkitCodexClipboardSubmit = true' in patched
+        module = composer.clipboard_module(path)
+        if composer.transform_layout(patched, False, True, module) != patched:
+            raise ValueError('Clipboard patch is not idempotent.')
+        if composer.transform_layout(patched, False) != original:
+            raise ValueError('Clipboard patch cannot restore the exact original bundle.')
+        result = subprocess.run(['node', '--input-type=module', '--check'], input=patched,
+                                text=True, capture_output=True, timeout=60)
+        if result.returncode:
+            raise ValueError(f'Clipboard patch produces invalid JavaScript (Node exit {result.returncode}).')
+        if path.read_text() != original:
+            raise ValueError('Compatibility checks must leave the installed bundle unchanged.')
+        entry['status'] = 'passed'
+    if not (queue_verified and editor_verified and payload_verified):
+        raise ValueError('Expected native clipboard Queue hook, editor bridge, and clipboard button payload.')
 
 
 def main(argv=None):
@@ -73,7 +119,7 @@ def main(argv=None):
     if report['status'] != 'passed':
         print(f"Codex {report.get('version', 'unknown')} ({args.channel}): {report['error']}", file=sys.stderr)
         return 1
-    print(f"Codex {report['version']} ({args.channel}): both queue adapters pass syntax, idempotence and exact restoration.")
+    print(f"Codex {report['version']} ({args.channel}): queue adapters and clipboard patch pass syntax, idempotence and exact restoration.")
     return 0
 
 

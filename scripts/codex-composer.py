@@ -136,6 +136,35 @@ def clipboard_module(bundle_path: Path) -> str | None:
     return './' + matches[0].name
 
 
+EDITOR_ANCHOR = r'this\.dictation=new [\w$]+\([\w$]+,\(\)=>this\.isInputActive\)\}'
+# The native editor registers Queue alongside its submit shortcut override.
+QUEUE_SHORTCUT = re.compile(
+    r'(?P<editor>[\w$]+)\.setSubmitShortcutOverride\(null\)\).{0,180}?'
+    r'\b(?P<react>[\w$]+)\.useLayoutEffect\)\([\w$]+,[\w$]+\);.{0,3600}?'
+    r'(?P<registration>[\w$]+\(`composer\.queue`,(?P<queue>[\w$]+),(?P<options>[\w$]+)\))'
+)
+
+
+def clipboard_queue_edit(source: str) -> tuple[str, str] | None:
+    matches = list(QUEUE_SHORTCUT.finditer(source))
+    if len(matches) != 1:
+        return None
+    match = matches[0]
+    react, editor, queue, options = (match[name] for name in ('react', 'editor', 'queue', 'options'))
+    original = match['registration']
+    if source.count(original) != 1:
+        return None
+    # Publish the committed shortcut on its own editor and clean up on remount.
+    replacement = (
+        f'{original},(0,{react}.useLayoutEffect)(()=>{{'
+        f'const editor={editor}.view.dom;'
+        f'editor.__scmToolkitQueueClipboard={options}.enabled?{queue}:null;'
+        'return()=>{delete editor.__scmToolkitQueueClipboard}'
+        f'}},[{editor},{queue},{options}.enabled])'
+    )
+    return original, replacement
+
+
 def transform_layout(source: str, inline: bool = True, paste_button: bool = False,
                      native_clipboard_module: str | None = None, wing_button: bool = False,
                      interrupt_send: bool = False, composer_layout: str | None = None) -> str:
@@ -179,8 +208,8 @@ def transform_layout(source: str, inline: bool = True, paste_button: bool = Fals
         before, rest = source.split(INTERRUPT_START, 1)
         _, after = rest.split(INTERRUPT_END, 1)
         source = before + after
-    editor_anchor = r'this\.dictation=new [\w$]+\([\w$]+,\(\)=>this\.isInputActive\)\}'
-    if is_composer or re.search(editor_anchor, source):
+    queue_edit = clipboard_queue_edit(source) if paste_button and '`composer.queue`' in source else None
+    if is_composer or re.search(EDITOR_ANCHOR, source) or queue_edit:
         if wing_button and is_composer:
             source += WING_START + ';\n' + runtime_payload('send wing', WING_ASSET.read_text()) + WING_END
         if interrupt_send and is_composer:
@@ -194,12 +223,16 @@ def transform_layout(source: str, inline: bool = True, paste_button: bool = Fals
             source += CUSTOM_START + ";\n" + runtime_payload("composer custom layout", payload) + CUSTOM_END
         if paste_button:
             edits = []
-            anchors = list(re.finditer(editor_anchor, source))
+            anchors = list(re.finditer(EDITOR_ANCHOR, source))
             if len(anchors) > 1:
                 raise ValueError('Codex native clipboard editor could not be identified uniquely.')
             if anchors:
                 original = anchors[0][0]
                 replacement = original[:-1] + ';try{this.view.dom.__scmToolkitComposer=this}catch{}}'
+                source = source.replace(original, replacement, 1)
+                edits.append([original, replacement])
+            if queue_edit:
+                original, replacement = queue_edit
                 source = source.replace(original, replacement, 1)
                 edits.append([original, replacement])
             payload = PASTE_ASSET.read_text().replace(
@@ -224,7 +257,13 @@ def patch_files(extension_path: Path | None = None, inline: bool | None = None, 
             if inline is None:
                 if START in original:
                     yield path, original, transform(original)
-            elif START in original or LAYOUT_START in original or PASTE_START in original or WING_START in original or INTERRUPT_START in original or CUSTOM_START in original or 'id:`composer.placeholder.localFollowUp.locally`' in original or (paste_button and 'this.dictation=new ' in original and re.search(r'this\.dictation=new [\w$]+\([\w$]+,\(\)=>this\.isInputActive\)\}', original)):
+            elif (
+                any(marker in original for marker in (
+                    START, LAYOUT_START, PASTE_START, WING_START, INTERRUPT_START, CUSTOM_START,
+                    'id:`composer.placeholder.localFollowUp.locally`',
+                ))
+                or paste_button and ('`composer.queue`' in original or re.search(EDITOR_ANCHOR, original))
+            ):
                 module = clipboard_module(path) if paste_button else None
                 yield path, original, transform_layout(original, inline, paste_button, module, wing_button, interrupt_send, composer_layout)
 
