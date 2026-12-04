@@ -13,6 +13,7 @@ const { promisify } = require('node:util');
 const { isConflictState, offerConflictRecoveryOptions, generatePreview, safeRelative } = require('../merge/lindsey-conflicts');
 const { reviewSyncConflicts, queueSyncReport, registerSyncReportPublisher } = require('../merge/sync-review');
 const { createResolutionCommits, validateDecisions } = require('../merge/resolution-commits');
+const { discoverReferenceMigrations, migrationReviewPaths, verifyReferenceMigrations } = require('../merge/semantic-sync');
 const { loadBranchNameHistory, chooseBranchName, saveBranchNameHistory } = require('./name-selection');
 const { listBranchStrip, checkoutBranchStrip } = require('./strip');
 const { preparePullRequestBranch } = require('./pr-checkout');
@@ -1454,14 +1455,20 @@ async function syncBranch(repository, { branch, defaultBranch, remote, strategy 
         throw new Error('Sync staged changes outside the automatic Git merge result. Review and commit substantive edits in their own human-authored commit before retrying.');
       }
     };
-    const confirmConflict = async (headBefore, expectedTree) => {
-      if (expectedTree !== null || typeof reviewConflicts !== 'function') return true;
-      const targetSha = await git(['rev-parse', target]);
+    const confirmConflict = async (headBefore, expectedTree, migrations, targetSha) => {
+      if (expectedTree !== null && !migrations.length) return true;
+      if (typeof reviewConflicts !== 'function') {
+        if (migrations.length) throw Error('Configuration migration requires Lindsey semantic review before synchronization.');
+        return true;
+      }
       const approved = await reviewConflicts(repository, {
         branch, defaultBranch, remote, strategy, targetRef: target, head: headBefore, target: targetSha,
-        publishingRepository: publish?.repository, publishingRemote, usesApp: publish?.usesApp
+        publishingRepository: publish?.repository, publishingRemote, usesApp: publish?.usesApp, migrations
       });
       if (!approved) return false;
+      if (migrations.length && (!approved.lindsey || !publish || typeof resolveConflicts !== 'function')) {
+        throw Error('Configuration migration requires an approved Lindsey integration preview.');
+      }
       conflictChoice = approved;
       browserReview = approved.browser === true;
       if (browserReview && repository.inputBox.value === message) repository.inputBox.value = previousMessage;
@@ -1475,18 +1482,25 @@ async function syncBranch(repository, { branch, defaultBranch, remote, strategy 
       }
       return true;
     };
-    const merge = async (args, headBefore, expectedTree) => {
+    const merge = async (args, headBefore, expectedTree, migrations) => {
+      let mergeError;
       try { await git(conflictChoice?.browser ? ['-c', 'merge.conflictStyle=diff3', ...args] : args); }
       catch (error) {
         if (expectedTree !== null || !conflictChoice?.lindsey || !publish
             || typeof resolveConflicts !== 'function') throw error;
+        mergeError = error;
+      }
+      if (mergeError || migrations.length) {
+        if (!mergeError) await verifyAutomaticResult(expectedTree);
         const unmerged = await git(['ls-files', '-u', '-z']);
-        if (!unmerged) throw error;
-        const paths = [...new Set(unmerged.split('\0').filter(Boolean).map(entry => entry.slice(entry.indexOf('\t') + 1)))];
+        if (mergeError && !unmerged) throw mergeError;
+        const semanticPaths = await migrationReviewPaths((...args) => git(args), migrations);
+        const paths = [...new Set([...unmerged.split('\0').filter(Boolean).map(entry => entry.slice(entry.indexOf('\t') + 1)),
+          ...semanticPaths])];
         if (!paths.every(safeRelative)) throw Error('Unsupported sync conflict paths.');
         const index = await git(['ls-files', '--stage', '-z']);
         const targetSha = await git(['rev-parse', target]);
-        const proposal = await resolveConflicts(repository, conflictChoice.lindsey);
+        const proposal = await resolveConflicts(repository, conflictChoice.lindsey, semanticPaths);
         if (!proposal) return false;
         await checkBranch();
         if (await git(['rev-parse', 'HEAD']) !== headBefore
@@ -1528,6 +1542,7 @@ async function syncBranch(repository, { branch, defaultBranch, remote, strategy 
             || await git(['ls-files', '--others', '--exclude-standard'])) {
           throw Error('Unreviewed working changes remain. No sync commit was created.');
         }
+        await verifyReferenceMigrations((...args) => git(args), migrations, headBefore, targetSha, await git(['write-tree']));
         resolved = true;
       }
       return true;
@@ -1586,17 +1601,19 @@ async function syncBranch(repository, { branch, defaultBranch, remote, strategy 
         await repository.merge(`${remote}/${defaultBranch}`);
       } else if (!await isAncestor()) {
         const headBefore = await git(['rev-parse', 'HEAD']);
+        const targetSha = await git(['rev-parse', target]);
+        const migrations = await discoverReferenceMigrations((...args) => git(args), headBefore, targetSha);
         const expectedTree = await proposedMergeTree(headBefore);
-        if (!await confirmConflict(headBefore, expectedTree)) return false;
+        if (!await confirmConflict(headBefore, expectedTree, migrations, targetSha)) return false;
         // Do not let Git auto-commit with an arbitrary/generated description.
-        if (!await merge(['merge', '--no-ff', '--no-commit', '-m', message, target], headBefore, expectedTree)) return false;
+        if (!await merge(['merge', '--no-ff', '--no-commit', '-m', message, target], headBefore, expectedTree, migrations)) return false;
         await checkBranch();
         if (await git(['rev-parse', 'HEAD']) !== headBefore) {
           throw new Error('The branch advanced during synchronization; no sync commit was created.');
         }
         const mergeHead = await git(['rev-parse', '-q', '--verify', 'MERGE_HEAD']).catch(() => '');
         if (!mergeHead) throw new Error('Git did not leave a verifiable merge to commit.');
-        await verifyAutomaticResult(expectedTree);
+        if (!resolved) await verifyAutomaticResult(expectedTree);
         await commitSync(headBefore);
         if (!resolved) await recordSync(headBefore);
       }
@@ -1605,11 +1622,13 @@ async function syncBranch(repository, { branch, defaultBranch, remote, strategy 
       const headBefore = await git(['rev-parse', 'HEAD']);
       // If the target is already an ancestor there is nothing to incorporate.
       if (!await isAncestor()) {
+        const targetSha = await git(['rev-parse', target]);
+        const migrations = await discoverReferenceMigrations((...args) => git(args), headBefore, targetSha);
         const expectedTree = await proposedMergeTree(headBefore);
-        if (!await confirmConflict(headBefore, expectedTree)) return false;
+        if (!await confirmConflict(headBefore, expectedTree, migrations, targetSha)) return false;
         await checkBranch();
         // A conflict intentionally leaves the index and worktree available to resolve.
-        if (!await merge(['merge', '--squash', target], headBefore, expectedTree)) return false;
+        if (!await merge(['merge', '--squash', target], headBefore, expectedTree, migrations)) return false;
         await checkBranch();
         const staged = await promisify(execFile)('git',
           ['diff', '--cached', '--quiet'], { cwd: root })
@@ -1621,7 +1640,7 @@ async function syncBranch(repository, { branch, defaultBranch, remote, strategy 
           if (await git(['rev-parse', 'HEAD']) !== headBefore) {
             throw new Error('The branch advanced during synchronization; changes were left staged.');
           }
-          await verifyAutomaticResult(expectedTree);
+          if (!resolved) await verifyAutomaticResult(expectedTree);
           await commitSync(headBefore);
           if (!resolved) await recordSync(headBefore);
         }
@@ -1782,8 +1801,8 @@ function registerBranchCommands(vscode, context) {
                 launchPullRequestRepair: (root, selection, sync) =>
                   require('../github/pr-session').launchSyncPullRequestRepair(vscode, context, root, selection, sync)
               }),
-              resolveConflicts: async (repo, lindsey) => {
-                try { return await generatePreview(vscode, repo, { sync: true, lindsey }); }
+              resolveConflicts: async (repo, lindsey, semanticPaths) => {
+                try { return await generatePreview(vscode, repo, { sync: true, lindsey, semanticPaths }); }
                 catch (error) {
                   // Do not replace a failed Lindsey launch with the generic
                   // conflict picker: that hides the reason Sync stopped.

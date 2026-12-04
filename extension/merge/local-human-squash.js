@@ -10,6 +10,7 @@ const path = require('node:path');
 const { existsSync } = require('node:fs');
 const { splitSquashTrailers, squashMessage, readCommits } = require('./squash-attribution');
 const { inspectResolutionPatch, safePatchPath } = require('./patch');
+const { discoverReferenceMigrations, migrationPaths, migrationSummary, verifyReferenceMigrations } = require('./semantic-sync');
 const { validateResolutionHunks, applyResolutionHunks } = require('./conflict-hunks');
 const { readMergeChecks, waitForMergeChecks, describeMergeChecks } = require('./checks');
 const { readPushedPR } = require('../github/pushed-pr');
@@ -452,6 +453,9 @@ async function humanSquashMerge(repository, number, {
       if (nativeSquash) return finish(originalSha, preparedMessage, 'squash');
 
     }
+    const migrations = operation === 'sync' ? await discoverReferenceMigrations(inRepo, liveHead, liveBase) : [];
+    const semanticPaths = migrationPaths(migrations);
+    const semanticReason = migrations.length ? ' Configuration migration requires a full base-relative repair and decisions for the superseded and replacement files: ' + migrationSummary(migrations) : '';
     const treeEntries = new Map();
     for (const tree of [liveBase, liveHead]) {
       const entries = await inRepo('ls-tree', '-z', tree, '--', ...originalFiles);
@@ -475,6 +479,11 @@ async function humanSquashMerge(repository, number, {
         conflicts = (await inRepo('diff', '--name-only', '--diff-filter=U', '-z')).split('\0').filter(Boolean);
         if (!conflicts.length) throw error;
         if (conflicts.some(name => !safePatchPath(name))) throw Error('Conflict involves an unsafe or secret-bearing path.');
+      }
+      if (migrations.length && (compactResolution || migrations.some(({ source, destination }) =>
+          !decisions.some(item => item.path === source) || !decisions.some(item => item.path === destination)))) {
+        return { merged: false, status: 'needs_resolution', number, headSha: originalSha, baseSha,
+          conflictPaths: conflicts, reason: semanticReason.trim() };
       }
       if (conflicts.length && (compactResolution && conflicts.length !== decisions.length ||
           conflicts.some(file => !decisions.some(item => item.path === file)))) {
@@ -522,13 +531,14 @@ async function humanSquashMerge(repository, number, {
         resolvedFiles = await inspectResolutionPatch(resolutionPatch, patchFile, inRepo);
       }
       const keptBase = new Set(decisions.filter(item => item.keepBase).map(item => item.path));
-      if ([...keptBase].some(name => !conflicts.includes(name) || resolvedFiles.includes(name)) ||
+      if ([...keptBase].some(name => (!conflicts.includes(name) && !semanticPaths.includes(name)) || resolvedFiles.includes(name)) ||
           conflicts.some(name => !keptBase.has(name) && !resolvedFiles.includes(name))) {
         const reason = 'Resolve every conflicted file in the patch or explicitly keep the incoming file unchanged.';
         return { merged: false, status: 'needs_resolution', number, headSha: originalSha, baseSha,
           conflictPaths: conflicts, reason };
       }
-      supportingDecisionFiles = resolvedFiles.filter(name => !conflicts.includes(name));
+      supportingDecisionFiles = [...new Set([...resolvedFiles, ...[...keptBase].filter(name => semanticPaths.includes(name))])]
+        .filter(name => !conflicts.includes(name));
       if (decisions.some(item => !conflicts.includes(item.path) && !supportingDecisionFiles.includes(item.path))) {
         throw Error('A supporting-file decision must match a file edited by the approved patch.');
       }
@@ -575,11 +585,14 @@ async function humanSquashMerge(repository, number, {
         if (!conflicts.length) throw error;
         if (conflicts.some(name => !safePatchPath(name))) throw Error('Conflict involves an unsafe or secret-bearing path.');
         return { merged: false, status: 'needs_resolution', number, headSha: originalSha, baseSha,
-          conflictPaths: conflicts, reason: 'Resolve overlapping edits in the temporary merge tree, preserving both intentions without synchronizing the PR branch.' };
+          conflictPaths: conflicts, reason: 'Resolve overlapping edits in the temporary merge tree, preserving both intentions without synchronizing the PR branch.' + semanticReason };
       }
     }
     // A clean integration is not a conflict resolution. Do not append main-only
     // changes or restart CI merely because the base branch advanced.
+    if (migrations.length && !needsResolution) return { merged: false, status: 'needs_resolution', number,
+      headSha: originalSha, baseSha, conflictPaths: [], reason: semanticReason.trim() };
+    if (migrations.length) await verifyReferenceMigrations(inRepo, migrations, liveHead, liveBase, await inRepo('write-tree'));
     if (operation === 'sync' && !needsResolution && !conflicts.length) {
       return { merged: false, status: 'synced', unchanged: true, number,
         sha: originalSha, previousHeadSha: originalSha, base, baseSha,
