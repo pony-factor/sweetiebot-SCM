@@ -88,7 +88,7 @@ def transform(source, kind, enabled=True):
                 end = next((match.start() for match in declarations if match.start() > props.start()), len(source))
                 row = source[start:end]
         refs = list(re.finditer(rf'ref:({IDENT}),style:({IDENT}),(?:initial:!1,animate:|children:)', row))
-        preview = list(re.finditer(rf'"aria-label":{IDENT}\.formatMessage\(\{{id:`composer\.queuedMessage\.preview\.trigger\.label`', source))
+        preview = list(re.finditer(rf'"aria-label":{IDENT}\.formatMessage\(\{{id:(?P<quote>[`\"])composer\.queuedMessage\.preview\.trigger\.label(?P=quote)', source))
         if props is None or len(refs) != 1 or len(preview) != 1:
             raise ValueError('Unsupported Codex queued-message row adapter.')
         original = refs[0][0]
@@ -113,16 +113,18 @@ def patch_files(extension_path=None, enabled=True):
     if not candidates:
         return []
     found = {'store': [], 'rows': []}
-    for path in (candidates[0] / 'webview/assets').glob('*.js'):
+    for path in sorted((candidates[0] / 'webview/assets').rglob('*.js')):
         source = path.read_text()
         if 'beginEdit:' in source and 'restoreEdit:' in source and 'visibleMessages:' in source and '.getTurnCoordinator()' in source:
             found['store'].append((path, source))
-        elif 'composer.queuedMessage.preview.trigger.label' in source and 'defaultMessage:' in source:
+        elif ('composer.queuedMessage.preview.trigger.label' in source and 'defaultMessage:' in source
+              and 'fullMessageText:' in source and 'isEditing:' in source):
             found['rows'].append((path, source))
         elif START in source:
             kind = 'store' if 'scmToolkitRegisterQueueStore(' in source.split(START, 1)[0] else 'rows'
             found[kind].append((path, source))
     if enabled and any(len(paths) != 1 for paths in found.values()):
-        raise ValueError('Unsupported Codex queue editing: native capabilities were not identified uniquely.')
+        raise ValueError('Unsupported Codex queue editing: native capabilities were not identified uniquely '
+                         f"(store={len(found['store'])}, rows={len(found['rows'])}).")
     return [(path, old, transform(old, kind, enabled))
             for kind, paths in found.items() for path, old in paths]

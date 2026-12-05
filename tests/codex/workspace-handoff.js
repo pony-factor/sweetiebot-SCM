@@ -91,6 +91,7 @@ const { prepareCodexHandoff, registerCodexWorkspaceHandoff, retryCodexComposerFo
       hostedManager: { manager: { getTurnCoordinator: () => coordinator,
         addTurnInterruptStartedListener(listener) { notifyStop = listener; return () => {}; } } } };
     const context = vm.createContext({ require, setTimeout, clearTimeout, Date, Symbol });
+    context.scmToolkitExperimentDirection = require('../../extension/branches/experiment/direction');
     vm.runInContext(await fs.readFile(path.join(__dirname, '../../assets/codex/workspace-handoff-host.js'), 'utf8'), context);
     let disposable = context.scmToolkitRegisterCodexWorkspaceHandoff(provider, vscode, true);
     const lookup=commands.get('sweetiebot.codex.readRateLimitReset');

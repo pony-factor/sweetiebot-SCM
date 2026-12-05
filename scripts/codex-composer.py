@@ -57,6 +57,26 @@ def runtime_payload(name: str, payload: str) -> str:
             "})();\n")
 
 
+def modern_composer_bundle(extension_path: Path) -> Path | None:
+    """Find the composer in builds that load it as a Webpack async chunk."""
+    chunks = extension_path / 'webview/assets/async'
+    matches = []
+    for path in chunks.glob('*.js'):
+        source = path.read_text()
+        if ('data-composer-navigation-target' in source
+                and 'composer.placeholder.localFollowUp.locally' in source
+                and 'data-selected-reasoning-effort' in source):
+            matches.append(path)
+    if len(matches) > 1:
+        raise ValueError('Codex async composer bundle could not be identified uniquely.')
+    return next(iter(matches), None)
+
+
+def has_follow_up_placeholder(source: str) -> bool:
+    return any(f'id:{quote}composer.placeholder.localFollowUp.locally{quote}' in source
+               for quote in ('`', '"'))
+
+
 def transform_placeholders(source: str, settings: dict) -> str:
     """Replace native placeholder expressions with reversible plain text literals."""
     if source.count(PLACEHOLDER_DISPLAY_START) != source.count(PLACEHOLDER_DISPLAY_END) or source.count(PLACEHOLDER_DISPLAY_START) > 1:
@@ -83,8 +103,9 @@ def transform_placeholders(source: str, settings: dict) -> str:
         value = str(settings.get(name, "")).strip()
         if not value:
             continue
-        pattern = (r'(?<![\w$])[\w$]+\.formatMessage\(\{id:`' + re.escape(key)
-                   + r'`,defaultMessage:`(?:\\.|[^`])*`,description:`(?:\\.|[^`])*`\}\)')
+        pattern = (r'(?<![\w$])[\w$]+\.formatMessage\(\{id:(?P<quote>[`"])' + re.escape(key)
+                   + r'(?P=quote),defaultMessage:(?P=quote)(?:\\.|(?!(?P=quote))[^\\])*(?P=quote)'
+                   + r',description:(?P=quote)(?:\\.|(?!(?P=quote))[^\\])*(?P=quote)\}\)')
         matches = list(re.finditer(pattern, source))
         if len(matches) != 1:
             raise ValueError(f"Codex placeholder {key} could not be identified uniquely.")
@@ -141,7 +162,7 @@ EDITOR_ANCHOR = r'this\.dictation=new [\w$]+\([\w$]+,\(\)=>this\.isInputActive\)
 QUEUE_SHORTCUT = re.compile(
     r'(?P<editor>[\w$]+)\.setSubmitShortcutOverride\(null\)\).{0,180}?'
     r'\b(?P<react>[\w$]+)\.useLayoutEffect\)\([\w$]+,[\w$]+\);.{0,3600}?'
-    r'(?P<registration>[\w$]+\(`composer\.queue`,(?P<queue>[\w$]+),(?P<options>[\w$]+)\))'
+    r'(?P<registration>[\w$]+\((?P<quote>[`\"])composer\.queue(?P=quote),(?P<queue>[\w$]+),(?P<options>[\w$]+)\))'
 )
 
 
@@ -208,7 +229,7 @@ def transform_layout(source: str, inline: bool = True, paste_button: bool = Fals
         before, rest = source.split(INTERRUPT_START, 1)
         _, after = rest.split(INTERRUPT_END, 1)
         source = before + after
-    queue_edit = clipboard_queue_edit(source) if paste_button and '`composer.queue`' in source else None
+    queue_edit = clipboard_queue_edit(source) if paste_button and 'composer.queue' in source else None
     if is_composer or re.search(EDITOR_ANCHOR, source) or queue_edit:
         if wing_button and is_composer:
             source += WING_START + ';\n' + runtime_payload('send wing', WING_ASSET.read_text()) + WING_END
@@ -244,15 +265,15 @@ def transform_layout(source: str, inline: bool = True, paste_button: bool = Fals
     return source
 
 
-def patch_files(extension_path: Path | None = None, inline: bool | None = None, paste_button: bool = False, wing_button: bool = False, interrupt_send: bool = False, composer_layout: str | None = None):
-    """Yield only Codex webview bundles that still contain the retired patch."""
+def patch_files(extension_path: Path | None = None, inline: bool | None = None, paste_button: bool = False, wing_button: bool = False, interrupt_send: bool = False, composer_layout: str | None = None, *, async_composer: Path | None = None):
+    """Plan edits for the composer and its native clipboard modules."""
     candidates = (
         [Path(extension_path)]
         if extension_path is not None
         else sorted((Path.home() / ".vscode/extensions").glob("openai.chatgpt-*"), reverse=True)
     )
     for candidate in candidates:
-        for path in (candidate / "webview/assets").glob("*.js"):
+        for path in sorted((candidate / "webview/assets").rglob("*.js")):
             original = path.read_text()
             if inline is None:
                 if START in original:
@@ -260,9 +281,10 @@ def patch_files(extension_path: Path | None = None, inline: bool | None = None, 
             elif (
                 any(marker in original for marker in (
                     START, LAYOUT_START, PASTE_START, WING_START, INTERRUPT_START, CUSTOM_START,
-                    'id:`composer.placeholder.localFollowUp.locally`',
                 ))
-                or paste_button and ('`composer.queue`' in original or re.search(EDITOR_ANCHOR, original))
+                or path == async_composer
+                or async_composer is None and has_follow_up_placeholder(original)
+                or paste_button and (clipboard_queue_edit(original) is not None or re.search(EDITOR_ANCHOR, original))
             ):
                 module = clipboard_module(path) if paste_button else None
                 yield path, original, transform_layout(original, inline, paste_button, module, wing_button, interrupt_send, composer_layout)

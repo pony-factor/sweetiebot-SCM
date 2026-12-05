@@ -131,6 +131,33 @@ function editor(root) {
     assert.match(noticeFailure.warnings[0], /queued messages are preserved/);
     assert(noticeFailure.warnings[0].includes(preserved.destination));
 
+    const staleHost = editor(original);
+    const copied = [];
+    staleHost.commands.getCommands = async () => [];
+    staleHost.env = { clipboard: { async writeText(text) { copied.push(text); } } };
+    staleHost.window.showWarningMessage = async (message, action) => {
+      staleHost.warnings.push(message);
+      assert.equal(action, 'Copy Trial Instructions');
+      return action;
+    };
+    const staleTrial = await openExperimentWorkspace(staleHost, { baseDirectory: copies });
+    assert.equal(staleTrial.directionSent, false);
+    assert.deepEqual(staleHost.calls.map(call => call[0]), ['vscode.openFolder']);
+    assert.equal(copied.length, 1);
+    assert(copied[0].includes(staleTrial.destination));
+    assert(copied[0].includes('Run tests, builds, trial edits'));
+
+    const unreadyChat = editor(original);
+    const runUnready = unreadyChat.commands.executeCommand;
+    unreadyChat.commands.executeCommand = (id, ...args) => {
+      if (id === 'sweetiebot.readCodexIdentity') throw new Error('Codex view is starting');
+      return runUnready(id, ...args);
+    };
+    const unready = await openExperimentWorkspace(unreadyChat, { baseDirectory: copies });
+    assert.equal(unready.directionSent, false);
+    assert.deepEqual(unreadyChat.calls.map(call => call[0]), ['vscode.openFolder']);
+    assert(unreadyChat.warnings[0].includes(unready.destination));
+
     const noChat = editor(original);
     const withoutChat = noChat.commands.executeCommand;
     noChat.commands.executeCommand = async (id, ...args) => id === 'sweetiebot.readCodexIdentity'

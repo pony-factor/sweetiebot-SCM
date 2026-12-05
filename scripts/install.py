@@ -2010,6 +2010,8 @@ def plan_codex_patches(args, settings):
         old.append(label_old)
         new.append(label_new)
 
+    async_composer = (codex_composer.modern_composer_bundle(extension_path)
+                      if extension_path is not None else None)
     color_path = codex_colors.stylesheet_path(extension_path)
     if color_path is not None:
         color_old = color_path.read_text()
@@ -2017,19 +2019,25 @@ def plan_codex_patches(args, settings):
         paths.append(color_path)
         old.append(color_old)
         new.append(color_new)
-        color_index = color_path.parent.parent / 'index.html'
-        if color_index.is_file():
-            index_old = color_index.read_text()
-            paths.append(color_index)
-            old.append(index_old)
-            new.append(codex_colors.webview_appearance(
-                index_old, color_new, remove=args.uninstall))
+    elif async_composer is not None:
+        # This layout loads its native CSS asynchronously. Scope our rules to the
+        # extension document so they apply independently of that chunk layout.
+        color_new = codex_colors.transform('', settings, remove=args.uninstall)
     elif (any(settings.get(key) for key in codex_colors.COLOR_SETTINGS)
           or settings.get("codexHideAccessLabel", False)
           or settings.get("codexFlatComposer", False)
           or settings.get("codexShowQueuePause", False)
           or not settings.get("codexShowQueuedDelete", True)):
         raise ValueError("The installed Codex composer stylesheet could not be identified.")
+
+    if color_path is not None or async_composer is not None:
+        color_index = (extension_path / 'webview/index.html' if async_composer is not None
+                       else color_path.parent.parent / 'index.html')
+        if color_index.is_file():
+            index_old = color_index.read_text()
+            paths.append(color_index)
+            old.append(index_old)
+            new.append(codex_colors.webview_appearance(index_old, color_new, remove=args.uninstall))
 
     for path, context_old, context_new in codex_context.patch_files(
         extension_path, enabled=not args.uninstall
@@ -2072,7 +2080,7 @@ def plan_codex_patches(args, settings):
             old.append(startup_old)
             new.append(startup_new)
 
-    codex_paths = codex_bundle_paths(extension_path)
+    codex_paths = [async_composer] if async_composer is not None else codex_bundle_paths(extension_path)
     try:
         awake_patch = codex_keep_awake.patch_file(
             extension_path, enabled=settings.get("codexKeepAwake", True), remove=args.uninstall
@@ -2116,7 +2124,9 @@ def plan_codex_patches(args, settings):
     interrupt_send = settings.get("codexInterruptOnSendClick", True) and not args.uninstall
     composer_layout = settings.get("codexComposerLayout") if not args.uninstall else None
     for composer_path, composer_old, composer_new in codex_composer.patch_files(
-        extension_path, inline=inline_location, paste_button=clipboard_submit, wing_button=send_wing, interrupt_send=interrupt_send, composer_layout=composer_layout
+        extension_path, inline=inline_location, paste_button=clipboard_submit,
+        wing_button=send_wing, interrupt_send=interrupt_send,
+        composer_layout=composer_layout, async_composer=async_composer,
     ):
         if composer_path in paths:
             index = paths.index(composer_path)
@@ -2129,7 +2139,7 @@ def plan_codex_patches(args, settings):
             new.append(composer_new)
 
         index = paths.index(composer_path)
-        if ("id:`composer.placeholder.localFollowUp.locally`" in new[index]
+        if (codex_composer.has_follow_up_placeholder(new[index])
                 or codex_composer.PLACEHOLDER_START in new[index]):
             new[index] = codex_composer.transform_placeholders(
                 new[index], {} if args.uninstall else settings
@@ -2289,7 +2299,20 @@ def main():
         if not args.uninstall and not args.codex_only:
             print(f"Warning: toolkit installation stopped. {error}", flush=True)
             print("Continuing browser repair.", flush=True)
-            repair_browser(args.app, check=args.check)
+            try:
+                repair_browser(args.app, check=args.check)
+            except (ValueError, OSError) as browser_error:
+                print(f"Warning: independent browser repair failed. {browser_error}", flush=True)
+            if not args.check:
+                # Native Git and workbench validation can fail before the
+                # installer reaches Codex. Restore its handoff independently.
+                codex_args = argparse.Namespace(**{**vars(args), "codex_only": True})
+                try:
+                    install_toolkit(codex_args, settings)
+                except (ValueError, OSError) as codex_error:
+                    print(f"Warning: independent Codex repair failed. {codex_error}", flush=True)
+                else:
+                    print("Sweetiebot independent Codex repair complete.", flush=True)
         raise
 
 
