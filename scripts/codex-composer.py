@@ -157,16 +157,21 @@ def clipboard_module(bundle_path: Path) -> str | None:
     return './' + matches[0].name
 
 
-EDITOR_ANCHOR = r'this\.dictation=new [\w$]+\([\w$]+,\(\)=>this\.isInputActive\)\}'
+EDITOR_ANCHOR = r'this\.dictation=new [\w$]+(?:\.[\w$]+)*\([\w$]+,\(\)=>this\.isInputActive\)(?P<delimiter>[},;])'
 # The native editor registers Queue alongside its submit shortcut override.
+# Webpack may emit qualified imported callees and comma-separated cache
+# assignments between the cleanup callback and its layout effect.
 QUEUE_SHORTCUT = re.compile(
-    r'(?P<editor>[\w$]+)\.setSubmitShortcutOverride\(null\)\).{0,180}?'
-    r'\b(?P<react>[\w$]+)\.useLayoutEffect\)\([\w$]+,[\w$]+\);.{0,3600}?'
-    r'(?P<registration>[\w$]+\((?P<quote>[`\"])composer\.queue(?P=quote),(?P<queue>[\w$]+),(?P<options>[\w$]+)\))'
+    r'(?P<editor>[\w$]+)\.setSubmitShortcutOverride\(null\)\).{0,600}?'
+    r'\b(?P<react>[\w$]+)\.useLayoutEffect\)\([\w$]+,[\w$]+\)[;,].{0,12000}?'
+    r'(?P<registration>(?:\(0,[\w$]+\.[\w$]+\)|[\w$]+(?:\.[\w$]+)?)'
+    r'\((?P<quote>[`\"])composer\.queue(?P=quote),(?P<queue>[\w$]+),(?P<options>[\w$]+)\))'
 )
 
 
 def clipboard_queue_edit(source: str) -> tuple[str, str] | None:
+    if 'composer.queue' not in source or 'setSubmitShortcutOverride(null)' not in source:
+        return None
     matches = list(QUEUE_SHORTCUT.finditer(source))
     if len(matches) != 1:
         return None
@@ -249,7 +254,12 @@ def transform_layout(source: str, inline: bool = True, paste_button: bool = Fals
                 raise ValueError('Codex native clipboard editor could not be identified uniquely.')
             if anchors:
                 original = anchors[0][0]
-                replacement = original[:-1] + ';try{this.view.dom.__scmToolkitComposer=this}catch{}}'
+                delimiter = anchors[0]['delimiter']
+                # Preserve constructor comma sequences and the value of later assignments.
+                if delimiter == ',':
+                    replacement = original[:-1] + ',(()=>{try{this.view.dom.__scmToolkitComposer=this}catch{}})(),'
+                else:
+                    replacement = original[:-1] + ';try{this.view.dom.__scmToolkitComposer=this}catch{}' + delimiter
                 source = source.replace(original, replacement, 1)
                 edits.append([original, replacement])
             if queue_edit:

@@ -83,6 +83,21 @@ class QueueReleaseCompatibilityTests(unittest.TestCase):
             self.assertEqual({entry['adapter'] for entry in report['assets']}, {'store', 'rows', 'clipboard'})
             self.assertTrue(all(path.read_bytes() == data for path, data in before.items()))
 
+    def test_webpack_clipboard_imports_and_constructor_sequence(self):
+        clipboard = CLIPBOARD.replace(
+            'register(`composer.queue`,queue,options);',
+            '(0,imports.register)("composer.queue",queue,options);').replace(
+            '(0,R.useLayoutEffect)(setup,deps);',
+            '(0,R.useLayoutEffect)(setup,deps),cache=deps;').replace(
+            'new Dictation(x,()=>this.isInputActive)}',
+            'new imports.Dictation(x,()=>this.isInputActive),this.other=1}')
+        with TemporaryDirectory() as directory:
+            extension = self.fixture(directory, clipboard=clipboard)
+            before = {path: path.read_bytes() for path in extension.rglob('*') if path.is_file()}
+            result, report = self.run_probe(directory)
+            self.assertEqual(result, 0, report)
+            self.assertTrue(all(path.read_bytes() == data for path, data in before.items()))
+
     def test_future_native_store_drift_is_a_failing_ci_check(self):
         with TemporaryDirectory() as directory:
             extension = self.fixture(directory, store=INLINE_STORE.replace('getTurnCoordinator()', 'changedCoordinator()'))
