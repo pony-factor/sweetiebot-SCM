@@ -4,7 +4,7 @@ const { execFile } = require('node:child_process');
 const { existsSync } = require('node:fs');
 const path = require('node:path');
 const { promisify } = require('node:util');
-const { loadBranchNameHistory, chooseBranchName, saveBranchNameHistory } = require('./name-selection');
+const { withReservedBranchName, availableBranchNames } = require('./name-selection');
 const { routeBranch } = require('./shared-main');
 const { ghExecutable } = require('./strip');
 
@@ -51,44 +51,39 @@ async function createStackedBranch(vscode, repository, options, dependencies = {
   if (/\b0\.[01]\.\d+\b/.test(version)) {
     throw new Error('Stacked branch worktrees require gh-stack 0.2.0 or later. Run gh extension upgrade stack.');
   }
-  const refs = await repository.getRefs({ pattern: ['refs/heads', `refs/remotes/${remote}`] });
-  const used = new Set(refs.flatMap(ref => [
-    ref.name, ref.name?.startsWith(`${remote}/`) ? ref.name.slice(remote.length + 1) : ref.name
-  ]));
-  const history = await (dependencies.loadHistory || loadBranchNameHistory)(repository);
-  const { branch, selected } = chooseBranchName(
-    [...new Set(names)].filter(name => !used.has(name)), history.selected, dependencies.randomInt
-  );
-  await run('git', ['check-ref-format', '--branch', branch]);
-  await repository.status();
-  if (repository.state.HEAD?.name !== parent
-      || output(await run('git', ['rev-parse', '--verify', 'HEAD'])) !== startingSha) {
-    throw new Error('The parent branch advanced while preparing the stack.');
-  }
+  const branch = await (dependencies.withName || withReservedBranchName)(repository,
+    () => availableBranchNames(repository, names, remote), dependencies.randomInt, async branch => {
+      await run('git', ['check-ref-format', '--branch', branch]);
+      await repository.status();
+      if (repository.state.HEAD?.name !== parent
+          || output(await run('git', ['rev-parse', '--verify', 'HEAD'])) !== startingSha) {
+        throw new Error('The parent branch advanced while preparing the stack.');
+      }
 
-  let tracked = true;
-  try {
-    await run(gh, ['stack', 'view', '--json']);
-  } catch (error) {
-    if (!/(?:not|no) (?:\w+ )*stack|stack (?:not found|does not exist)/i.test(errorText(error))) throw error;
-    tracked = false;
-  }
-  assertNoOperation();
-  if (!tracked) await run(gh, ['stack', 'init', '--base', defaultBranch, parent]);
+      let tracked = true;
+      try {
+        await run(gh, ['stack', 'view', '--json']);
+      } catch (error) {
+        if (!/(?:not|no) (?:\w+ )*stack|stack (?:not found|does not exist)/i.test(errorText(error))) throw error;
+        tracked = false;
+      }
+      assertNoOperation();
+      if (!tracked) await run(gh, ['stack', 'init', '--base', defaultBranch, parent]);
 
-  // gh stack add checks that parent is the current top layer. It creates
-  // a branch from HEAD and registers it without pushing or publishing any PR.
-  try {
-    await run(gh, ['stack', 'add', branch]);
-  } finally {
-    if (output(await run('git', ['branch', '--show-current'])) === branch) {
-      await run('git', ['switch', parent]);
-    }
-  }
-  await run('git', ['config', '--local', '--replace-all',
-    `branch.${branch}.sweetiebot-stack-parent`, parent]);
-  await (dependencies.saveHistory || saveBranchNameHistory)(history.file, selected);
-  await repository.status();
+      // gh stack add checks that parent is the current top layer. It creates
+      // a branch from HEAD and registers it without pushing or publishing any PR.
+      try {
+        await run(gh, ['stack', 'add', branch]);
+      } finally {
+        if (output(await run('git', ['branch', '--show-current'])) === branch) {
+          await run('git', ['switch', parent]);
+        }
+      }
+      await run('git', ['config', '--local', '--replace-all',
+        `branch.${branch}.sweetiebot-stack-parent`, parent]);
+      await repository.status();
+      return branch;
+    });
 
   const openBranch = dependencies.openBranch || routeBranch;
   const routed = await openBranch(vscode, repository, {
