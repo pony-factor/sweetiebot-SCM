@@ -6,7 +6,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { promisify } = require('node:util');
-const { chooseBranchName, reserveBranchName, withReservedBranchName } = require('../../extension/branches/name-selection');
+const { chooseBranchName, reserveBranchName, withReservedBranchName, historyDirectory } = require('../../extension/branches/name-selection');
 
 async function run() {
   const pool = ['alpha', 'beta', 'gamma'];
@@ -25,7 +25,7 @@ async function run() {
 
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'sweetiebot-name-history-'));
   const storage = path.join(root, 'global');
-  const file = path.join(storage, 'sweetiebot-branch-name-history.json');
+  const file = path.join(storage, 'branch-name-history.json');
   const git = (cwd, ...args) => execFileSync('git', args, { cwd, encoding: 'utf8' }).trim();
   const repository = fsPath => ({ rootUri: { fsPath } });
   const draw = (repo, names = pool) => reserveBranchName(repository(repo), names, () => 0, storage);
@@ -34,14 +34,28 @@ async function run() {
     const b = path.join(root, 'b');
     git(root, 'init', '-b', 'main', a);
     git(root, 'init', '-b', 'main', b);
-    const legacy = path.join(a, '.git', 'sweetiebot-branch-name-history.json');
-    fs.writeFileSync(legacy, JSON.stringify({ version: 1, selected: ['alpha'] }));
-    assert.equal(await draw(a), 'beta', 'Migrate existing local history');
-    assert.equal(await draw(b), 'gamma', 'Independent repositories share the same cycle');
-    assert.equal(await draw(a), 'alpha', 'Restart only after all available names are drawn');
-    assert.equal(await draw(b), 'beta');
-    assert.equal(await draw(a), 'gamma', 'Do not reimport the old history on subsequent draws');
-    assert.deepEqual(JSON.parse(fs.readFileSync(legacy, 'utf8')).selected, ['alpha']);
+    const home = path.join(root, 'home');
+    assert.equal(historyDirectory('darwin', home),
+      path.join(home, 'Library', 'Application Support', 'Sweetiebot'));
+    for (const platform of ['linux', 'win32']) {
+      assert.equal(historyDirectory(platform, home), path.join(home, '.config', 'sweetiebot'));
+    }
+    const originalHome = os.homedir;
+    os.homedir = () => home;
+    try {
+      assert.equal(await reserveBranchName(repository(a), pool, () => 0), 'alpha');
+      const destination = path.join(historyDirectory(), 'branch-name-history.json');
+      assert.deepEqual(JSON.parse(fs.readFileSync(destination, 'utf8')), { version: 2, selected: ['alpha'] });
+      assert(fs.statSync(destination + '.lock').isFile());
+      assert.equal(await reserveBranchName(repository(b), pool, () => 0), 'beta');
+    } finally {
+      os.homedir = originalHome;
+    }
+    assert.equal(await draw(a), 'alpha', 'Start a fresh global history');
+    assert.equal(await draw(b), 'beta', 'Independent repositories share the same cycle');
+    assert.equal(await draw(a), 'gamma');
+    assert.equal(await draw(b), 'alpha', 'Restart only after all available names are drawn');
+    assert.equal(await draw(a), 'beta');
     assert.equal(git(a, 'status', '--porcelain'), '', 'History is never tracked');
 
     fs.writeFileSync(path.join(a, 'base.txt'), 'base\n');
@@ -49,9 +63,8 @@ async function run() {
     git(a, '-c', 'user.name=Sweetiebot Test', '-c', 'user.email=test@example.invalid', 'commit', '-m', 'Initial');
     const linked = path.join(root, 'linked');
     git(a, 'worktree', 'add', '-b', 'linked', linked);
-    assert.equal(await draw(linked), 'alpha', 'Linked worktrees use the same global allocator');
-    assert.equal(JSON.parse(fs.readFileSync(file, 'utf8')).migrated.length, 2,
-      'A linked worktree must not import the original repository again');
+    assert.equal(await draw(linked), 'gamma', 'Linked worktrees use the same global allocator');
+    assert.deepEqual(JSON.parse(fs.readFileSync(file, 'utf8')), { version: 2, selected: pool });
 
     // Launch independent extension-host-like processes using the same history.
     const names = Array.from({ length: 12 }, (_, i) => 'pony-' + i);
