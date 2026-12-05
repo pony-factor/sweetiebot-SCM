@@ -1,6 +1,9 @@
 'use strict';
 
 const { spawn, execFile } = require('node:child_process');
+const fs = require('node:fs');
+const path = require('node:path');
+const { createHash, randomUUID } = require('node:crypto');
 const { resolvePythonExecutable, pythonLaunchError } = require('../ui/python-runtime');
 const { warnMergedBranch } = require('../branches/merged-branch');
 
@@ -102,7 +105,41 @@ function registerBackgroundCommit(vscode, context) {
     child.on('error', () => {});
     child.unref();
   };
-  resume();
+  // The detached worker cannot query the extension host. Persist the effective
+  // resource-scoped checkbox atomically so it can sample it before publication,
+  // even when VS Code has closed. Track roots after closing their SCM view too.
+  const policyRoots = new Map();
+  const savePushPolicy = root => {
+    if (root.scheme !== 'file') return undefined;
+    const directory = path.join(context.globalStorageUri.fsPath, 'push-checkbox');
+    const name = createHash('sha256').update(root.fsPath).digest('hex') + '.json';
+    const target = path.join(directory, name);
+    const enabled = vscode.workspace.getConfiguration('git', root).get('postCommitCommand') === 'push';
+    policyRoots.set(root.fsPath, root);
+    const temporary = target + '.' + randomUUID();
+    try {
+      fs.mkdirSync(directory, { recursive: true, mode: 0o700 });
+      fs.writeFileSync(temporary, JSON.stringify({ enabled }), { mode: 0o600, flag: 'wx' });
+      fs.renameSync(temporary, target);
+    } catch (error) {
+      // Do not retain a stale affirmative permission after a failed update.
+      try { fs.unlinkSync(target); } catch {}
+      throw error;
+    } finally {
+      try { fs.unlinkSync(temporary); } catch {}
+    }
+    return { path: target, enabled };
+  };
+  const refreshPushPolicy = root => {
+    try { savePushPolicy(root); }
+    catch (error) { void vscode.window.showErrorMessage('Could not save the Push checkbox state: ' + error.message); }
+  };
+  const configurationListener = vscode.workspace.onDidChangeConfiguration(event => {
+    for (const root of policyRoots.values()) {
+      if (event.affectsConfiguration('git.postCommitCommand', root)) refreshPushPolicy(root);
+    }
+  });
+  context.subscriptions.push(configurationListener);
   const control = (root, action, jobId) => {
     // Dismiss the specific blocked job without resetting notification identity.
     if (action !== 'dismiss-merged') seen.delete(root);
@@ -170,6 +207,7 @@ function registerBackgroundCommit(vscode, context) {
       }
       for (const repository of repositories) {
         const root = repository.rootUri.fsPath;
+        if (!policyRoots.has(root)) refreshPushPolicy(repository.rootUri);
         const revision = generationRevision.get(root);
         const status = await readStatus(script, root);
         if (!status) continue;
@@ -227,7 +265,7 @@ function registerBackgroundCommit(vscode, context) {
     pendingPushes.clear();
     void vscode.commands.executeCommand('setContext', 'sweetiebot.pushPending', false);
   } });
-  void scan().catch(() => {});
+  void scan().catch(() => {}).finally(resume);
   context.subscriptions.push(vscode.commands.registerCommand('sweetiebot.undoPendingCommit', async (uri, sha) => {
     const root = vscode.Uri.from(uri);
     if (root.scheme !== 'file' || !/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(sha ?? '')) return false;
@@ -332,9 +370,14 @@ function registerBackgroundCommit(vscode, context) {
         }
       }
       try {
+        // Explicit local-only automation and manual push commands retain their
+        // own intent; interactive commits follow the checkbox until dispatch.
+        const policy = options.followPushCheckbox === true || options.push === undefined
+          ? savePushPolicy(root) : undefined;
         result = await enqueue(script, root.fsPath, {
+          ...(policy ? { pushPolicy: policy.path } : {}),
           message: options.message ?? '', context: typeof snapshot === 'string' ? snapshot.slice(-6000) : '',
-          trailer: options.trailer ?? '', push: options.push ?? configuration.get('postCommitCommand') === 'push',
+          trailer: options.trailer ?? '', push: policy?.enabled ?? options.push ?? configuration.get('postCommitCommand') === 'push',
           sign: options.sign ?? configuration.get('enableCommitSigning') === true,
           signoff: options.signoff ?? configuration.get('alwaysSignOff') === true,
           noVerify: options.noVerify === true, expectedTree: limits.stagedTree,
@@ -368,7 +411,9 @@ function registerBackgroundCommit(vscode, context) {
     }
     if (result.queued) {
       generationRevision.set(root.fsPath, (generationRevision.get(root.fsPath) || 0) + 1);
-      if (options.push ?? configuration.get('postCommitCommand') === 'push') {
+      if (options.followPushCheckbox === true || options.push === undefined
+          ? vscode.workspace.getConfiguration('git', root).get('postCommitCommand') === 'push'
+          : options.push) {
         await setPushPending(root.fsPath, true);
       }
       await repository.status();

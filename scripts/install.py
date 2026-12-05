@@ -1438,7 +1438,7 @@ def transform_git_background(source, remove=False):
         + '{let sweetiebotResult=await '
         + f'{vscode}.commands.executeCommand("sweetiebot.queueCommit",{vscode}.Uri.file(this.root),'
         + '{'
-        + f'message:{message}??"",all:{options}.all,push:{options}.postCommitCommand===void 0?void 0:({options}.postCommitCommand==="push"||{options}.postCommitCommand==="git.push"),'
+        + f'message:{message}??"",all:{options}.all,push:{options}.postCommitCommand===void 0?void 0:({options}.postCommitCommand==="push"||{options}.postCommitCommand==="git.push"),followPushCheckbox:true,'
         + f'sign:{options}.signCommit,signoff:{options}.signoff,noVerify:{options}.noVerify'
         + '});if(sweetiebotResult?.queued||sweetiebotResult?.cancelled){'
         + f'if(sweetiebotResult.queued){draft}=await this.getInputTemplate();'

@@ -8,12 +8,14 @@ Stage and review the exact diff. Sweetiebot retains VS Code's Git commit behavio
 
 | Mode | Behavior | Default |
 | --- | --- | --- |
-| Commit and Commit & Push | Save the staged tree locally, finalize any temporary title in order, then push if requested | Standard |
+| Commit and Commit & Push | Save the staged tree locally, finalize any temporary title in order, then consult the current Push checkbox | Standard |
 | Auto-commit with Codex | Every 30 seconds when opted in: stage changed files and commit locally with co-author; no automatic push | Opt-in, **off** |
 
 Saved values for the retired `sweetiebot.durableBackgroundCommits` VS Code setting and the older `sweetiebot.ai-commit-async` Git setting have no effect on new commits. Unfinished legacy jobs retain their recovery and push barriers.
 
 Background recovery is in [worker](../scripts/background-commit.py), [extension bridge](../extension/commits/background.js) and [push recovery](../extension/commits/recovery/push.js). macOS session/login agent and an awake machine matter while VS Code is closed. **Never amend, reset, squash, or force-push a branch with an unresolved placeholder job**; inspect recorded status first. A "pending push" indicator is not proof of a successful remote write. New placeholder titles use the configurable `sweetiebot.placeholder-prefix` setting (default `hoof_`) followed by an 11-character Base58 job ID, separate from the Git commit SHA. Change it in Sweetiebot Settings / Magic Settings under Source control. The prefix must start with a letter, use only ASCII letters, digits, hyphens, or underscores, and end with an underscore. Each pending job records the prefix it started with, so changing the setting cannot strand an in-flight commit. Recovery continues to recognize older `placeholder_` titles and legacy hexadecimal placeholders.
+
+For ordinary interactive queued commits, the Push checkbox is read again when the finalized commit is ready to send. Turn it off during title generation to keep the commit local, or turn it on before dispatch to publish. The last observed resource-scoped setting is saved for the detached worker when VS Code closes. A manual Push request remains explicit, and unattended Codex auto-commits remain local-only. Turning off the checkbox cannot recall a push already dispatched; retries of that authorized push still use the existing recovery controls.
 
 A queued job retains the staged tree captured at submission. Changes staged afterward belong to a later operation. The worker resumes interrupted title generation and optional publication using the completed commit rather than staging current workspace files again. An offline remote can delay the push without requiring a new commit. Branch movement, authentication failures, and rejected pushes require guarded recovery; the worker does not force-push or merge remote history automatically. The login agent can retry only while the Mac is awake and the user session permits it.
 

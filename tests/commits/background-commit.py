@@ -38,6 +38,64 @@ from tests.fixtures.background_commit_support import BackgroundCommitFixture
 
 
 class BackgroundCommitRecoveryTests(BackgroundCommitFixture):
+    def test_checkbox_disabled_during_generation_keeps_finalized_commit_local(self):
+        policy = self.root / 'push-policy.json'
+        policy.write_text(json.dumps({'enabled': True}))
+        directory = self.queue(message='', push=True, pushPolicy=str(policy))
+
+        def generate(*args, **kwargs):
+            policy.write_text(json.dumps({'enabled': False}))
+            return '🧪 Final local title', ''
+
+        with patch.object(worker.core, 'generate_message', side_effect=generate):
+            worker.work(directory)
+
+        self.assertEqual(self.job(directory)['phase'], 'done')
+        self.assertEqual(self.git('log', '-1', '--format=%s'), '🧪 Final local title')
+        self.assertFalse(self.job(directory)['push'])
+        self.assertEqual(self.git('ls-remote', 'origin', 'refs/heads/main'), '')
+
+    def test_checkbox_enabled_during_generation_publishes_finalized_commit(self):
+        policy = self.root / 'push-policy.json'
+        policy.write_text(json.dumps({'enabled': False}))
+        directory = self.queue(message='', push=False, pushPolicy=str(policy))
+
+        def generate(*args, **kwargs):
+            policy.write_text(json.dumps({'enabled': True}))
+            return '🧪 Final published title', ''
+
+        with patch.object(worker.core, 'generate_message', side_effect=generate):
+            worker.work(directory)
+
+        self.assertEqual(self.job(directory)['phase'], 'done')
+        self.assertEqual(self.git('ls-remote', 'origin', 'refs/heads/main').split()[0],
+                         self.git('rev-parse', 'HEAD'))
+
+    def test_checkbox_disabled_during_remote_guard_prevents_dispatch(self):
+        policy = self.root / 'push-policy.json'
+        policy.write_text(json.dumps({'enabled': True}))
+        directory = self.queue(push=True, pushPolicy=str(policy))
+
+        def guard(*args, **kwargs):
+            policy.write_text(json.dumps({'enabled': False}))
+
+        with patch.object(merged_branch, 'require_unmerged', side_effect=guard):
+            worker.work(directory)
+
+        self.assertEqual(self.job(directory)['phase'], 'done')
+        self.assertEqual(self.git('ls-remote', 'origin', 'refs/heads/main'), '')
+
+    def test_manual_push_overrides_disabled_checkbox(self):
+        policy = self.root / 'push-policy.json'
+        policy.write_text(json.dumps({'enabled': False}))
+        directory = self.queue(message='', push=False, pushPolicy=str(policy))
+        self.assertTrue(worker.request_push({}, start=False)['queued'])
+        with patch.object(worker.core, 'generate_message', return_value=('🧪 Manual push', '')):
+            worker.work(directory)
+        self.assertEqual(self.job(directory)['phase'], 'done')
+        self.assertEqual(self.git('ls-remote', 'origin', 'refs/heads/main').split()[0],
+                         self.git('rev-parse', 'HEAD'))
+
     def test_undo_during_title_generation_releases_only_the_latest_commit(self):
         first = self.queue(push=False)
         self.git('push', '-q', 'origin', 'main')

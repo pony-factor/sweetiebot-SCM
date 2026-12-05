@@ -96,6 +96,18 @@ def branch_sync_lock(meta, branch):
         yield
 
 
+def requested_push(job):
+    """Read the latest persisted interactive checkbox; missing state fails closed."""
+    policy = job.get('push_policy')
+    if not policy:
+        return job.get('push') is True
+    try:
+        value = read_journal(Path(policy))
+        return isinstance(value, dict) and value.get('enabled') is True
+    except (OSError, ValueError):
+        return False
+
+
 def queue_entries(marker):
     owner = read_journal(marker)
     return owner.get('jobs', [owner]) if owner else []
@@ -768,8 +780,13 @@ def enqueue(request, start=True):
         remote = remote or request.get('remote', 'origin')
         destination = destination or branch
         # A remote-less repository is local-only even when Commit & Push is on.
-        push = request.get('push') is True and bool(git('remote'))
-        if push and (not isinstance(remote, str) or remote.startswith('-')
+        has_remote = bool(git('remote'))
+        push_policy = request.get('pushPolicy') if has_remote else None
+        if push_policy is not None and (not isinstance(push_policy, str)
+                                        or not Path(push_policy).is_absolute()):
+            raise ValueError('Invalid background push policy path.')
+        push = request.get('push') is True and has_remote
+        if push and not push_policy and (not isinstance(remote, str) or remote.startswith('-')
                      or git('remote', 'get-url', remote, check=False).returncode != 0):
             raise RuntimeError('Configure the push remote before queuing Commit & Push.')
         script = runtime()
@@ -785,6 +802,8 @@ def enqueue(request, start=True):
                    skip_spellcheck=request.get('skipSpellcheck') is True,
                    include_description=core.should_add_default_branch_description(),
                    phase='preparing', enqueue_pid=os.getpid())
+        if push_policy:
+            job['push_policy'] = push_policy
         write_journal(directory / 'job.json', job)
         git('update-ref', 'refs/sweetiebot/jobs/' + job['id'], job['tree'])
         entries.append({'id': job['id'], 'directory': str(directory)})
@@ -1063,11 +1082,11 @@ def merge_for_background_push(meta, job, before, remote_tip, env, check_worktree
         if any(item.get('provisional') for item in jobs):
             return False
         latest = jobs[-1]
-        if not latest['push'] or before != latest.get('publish_sha', latest['sha']):
+        if not requested_push(latest) or before != latest.get('publish_sha', latest['sha']):
             raise RuntimeError('Git sync needs the current branch tip queued for push. '
                                'Stop the background push and sync before publishing your branch.')
         destination = (job['remote'], job['destination'])
-        pushing_jobs = [(entry, item) for entry, item in zip(entries, jobs) if item['push']]
+        pushing_jobs = [(entry, item) for entry, item in zip(entries, jobs) if requested_push(item)]
         if any((item['remote'], item['destination']) != destination for _, item in pushing_jobs):
             raise RuntimeError('Git sync paused because the queued pushes target different destinations. '
                                'Stop the background push and sync the intended destination before publishing.')
@@ -1460,13 +1479,45 @@ def work(directory, commit_only=False):
                 if job['phase'] == 'cancelled':
                     return
                 captured_chain(marker, job['branch'], allow_extension=True, allow_finalized_advance=True)
-                pushed = job['push']
+                pushed = requested_push(job)
+                job['push'] = pushed
                 if pushed:
                     job['phase'] = 'pushing'
-                    write_journal(file, job)
+                else:
+                    job.pop('push_policy', None)
+                write_journal(file, job)
             if pushed:
                 from merged_branch import require_unmerged
-                retry_network_read(lambda: require_unmerged(job['branch'], job['remote']))
+                try:
+                    remote = job['remote']
+                    if (not isinstance(remote, str) or remote.startswith('-')
+                            or git('remote', 'get-url', remote, check=False).returncode != 0):
+                        raise RuntimeError('Configure the push remote before publishing the queued commit.')
+                    retry_network_read(lambda: require_unmerged(job['branch'], remote))
+                except RuntimeError:
+                    # A checkbox change during the remote guard can still stop
+                    # publication without turning a saved local commit into a failure.
+                    # Never dispatch after a failed guard, even if it is re-enabled.
+                    with repository_lock(job['gitdir']):
+                        job = read_journal(file)
+                        if requested_push(job):
+                            raise
+                        pushed = False
+                        job['push'] = False
+                        job.pop('push_policy', None)
+                        write_journal(file, job)
+                else:
+                    with repository_lock(job['gitdir']):
+                        job = read_journal(file)
+                        if job['phase'] == 'cancelled':
+                            return
+                        pushed = requested_push(job)
+                        job['push'] = pushed
+                        # Freeze only at dispatch. Subsequent retries belong to an
+                        # already authorized push, not to a new interactive commit.
+                        job.pop('push_policy', None)
+                        write_journal(file, job)
+            if pushed:
                 env = commit_hook_environment()
                 env.setdefault('GIT_SSH_COMMAND', 'ssh -oBatchMode=yes')
                 publish_sha = job.get('publish_sha', job['sha'])
@@ -1573,6 +1624,7 @@ def dismiss_merged_push(job_id):
             if not job or job['branch'] != paused['branch']:
                 continue
             job['push'] = False
+            job.pop('push_policy', None)
             if job['id'] == job_id:
                 job['phase'] = 'committed'
                 job.pop('error', None)
@@ -1795,6 +1847,7 @@ def request_push(request, start=True):
             if job['phase'] in ('done', 'cancelled'):
                 continue
             job['push'] = True
+            job.pop('push_policy', None)  # Explicit Push overrides the checkbox.
             write_journal(Path(entry['directory']) / 'job.json', job)
     if start:
         subprocess.Popen([sys.executable, str(Path(__file__).resolve()), '--resume'],
@@ -2009,7 +2062,7 @@ if __name__ == '__main__':
             status['pushPending'] = False
             for entry in queue_entries(marker):
                 item = read_journal(Path(entry['directory']) / 'job.json')
-                if (item and item.get('push')
+                if (item and requested_push(item)
                         and (item['phase'] not in ('blocked', 'done', 'cancelled')
                              or (recoverable and item['id'] == job['id']))):
                     status['pushPending'] = True
