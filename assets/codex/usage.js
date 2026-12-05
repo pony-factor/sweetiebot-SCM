@@ -398,7 +398,9 @@ function scmToolkitKeepUsageFresh(refetch) {
 
     // Keep pie-bearing location values visible under both native collapse rules.
     const style = document.createElement('style');
-    const localOnly = typeof scmToolkitCloudTasks === 'undefined' || !scmToolkitCloudTasks;
+    const preserveRunLocation = typeof scmToolkitPreserveRunLocation !== 'undefined'
+        && scmToolkitPreserveRunLocation;
+    const localOnly = !preserveRunLocation && (typeof scmToolkitCloudTasks === 'undefined' || !scmToolkitCloudTasks);
     style.textContent = `
       button[data-composer-navigation-target="run-location"]
       [data-composer-footer-collapse]:has(:is(scm-toolkit-usage-pie, scm-toolkit-usage-meter)) {
@@ -417,11 +419,12 @@ function scmToolkitKeepUsageFresh(refetch) {
         position:absolute; left:0; bottom:0; height:2px; pointer-events:none;
         border-radius:0 1px 1px 0; z-index:1;
       }
+    ` + (preserveRunLocation ? '' : `
       button[data-composer-navigation-target="run-location"]:has(scm-toolkit-usage-meter)
       :is(svg, [class*="ComposerDropdownLabelIcon_"]) {
         display:none;
       }
-    ` + (localOnly ? `
+    `) + (localOnly ? `
       button[data-composer-navigation-target="run-location"]:not([data-scm-toolkit-direct-usage], :has(scm-toolkit-usage-meter, scm-toolkit-usage-pie)) { display:none !important; }
       button[data-composer-navigation-target="run-location"]:has(scm-toolkit-usage-meter) {
         opacity:1 !important; color:inherit !important; order:-1;

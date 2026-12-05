@@ -13,6 +13,8 @@ for _sb_parent in _sb_path(__file__).resolve().parents:
 
 import unittest
 import subprocess
+from pathlib import Path
+from tempfile import TemporaryDirectory
 
 import install
 
@@ -26,7 +28,46 @@ reset=stamp==null?null:format(stamp),cache[0]=bucket.resetsAt;
 (0,R.jsx)(Thing,{title:reset,className:`reset`,children:reset});'''
 
 
+ASYNC_FIXTURE = """
+export const __webpack_modules__={utility(e,t,o){o.d(t,{ComposerUtilityBar:()=>composer});
+function summary(){let {data:w}=(0,d.Ul)(usage.Ix),v=void 0===w?null:w,y=v?.plan_type;
+return (0,n.jsx)(Heading,{id:"composer.mode.rateLimit.heading"});}
+function composer(){return (0,n.jsx)(native.Trigger,{"aria-label":label,"data-composer-navigation-target":"run-location",categoryLabel:null,collapse:"xs",icon:glyph,indicator:"chevron",value:location,valueClassName:"max-w-40"});}
+function bucket(stamp,p){let t,h=[];t=null==stamp?null:(0,format.reset)(stamp),h[0]=p.resetsAt;return t;}
+}};
+"""
+
+
 class CodexUsageTests(unittest.TestCase):
+    def test_async_utility_bundle_uses_native_query_and_preserves_run_location(self):
+        with TemporaryDirectory() as directory:
+            chunks = Path(directory) / 'webview/assets/async'
+            chunks.mkdir(parents=True)
+            (chunks / 'locale.js').write_text('const labels={"composer.mode.rateLimit.heading":"Usage remaining"};')
+            bundle = chunks / '123.hash.js'
+            bundle.write_text(ASYNC_FIXTURE)
+            [(path, original, patched)] = codex_usage.patch_files(
+                directory, pie_indicator=True, reset_time_pie=True
+            )
+        self.assertEqual(path, bundle)
+        self.assertEqual(original, ASYNC_FIXTURE)
+        self.assertIn('(0,d.Ul)(usage.Ix),percent=scmToolkitRemainingUsage(usage)', patched)
+        self.assertIn('return percent==null?e.fallback:', patched)
+        self.assertIn('scm-toolkit-usage-meter', patched)
+        self.assertIn('"aria-label":label,"data-composer-navigation-target":"run-location"', patched)
+        self.assertIn('fallback:glyph}),indicator:"chevron",value:location', patched)
+        self.assertIn('const scmToolkitPreserveRunLocation = true', patched)
+        self.assertIn('"reset-at":p.resetsAt,"window-minutes":p.windowDurationMins,"show-pie":"true"', patched)
+        self.assertEqual(codex_usage.transform(patched, pie_indicator=True, reset_time_pie=True), patched)
+        self.assertEqual(codex_usage.transform(patched, enabled=False), original)
+        self.assertEqual(codex_usage.transform(patched, reset_countdown=False), original)
+        hidden = codex_usage.transform(patched, hide_reset_times=True, pie_indicator=True)
+        self.assertIn('t=null,h[0]=p.resetsAt', hidden)
+        self.assertNotIn('"show-pie":"true"', hidden)
+        checked = subprocess.run(['node', '--input-type=module', '--check'], input=patched,
+                                 text=True, capture_output=True)
+        self.assertEqual(checked.returncode, 0, checked.stderr)
+
     def test_usage_meter_and_native_local_mode_are_reversible(self):
         original = FIXTURE + '''function mode(e){let t=cache(3),{composerMode:n,setComposerMode:r}=e,[open,setOpen]=(0,React.useState)(false);return n}'''
         for cloud in (False, True):
