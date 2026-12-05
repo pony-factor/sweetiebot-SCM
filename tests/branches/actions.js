@@ -255,7 +255,7 @@ async function run() {
       const { historyDirectory } = require('../../extension/branches/name-selection');
       const historyFile = path.join(historyDirectory(), 'branch-name-history.json');
       assert.deepEqual(JSON.parse(fs.readFileSync(historyFile, 'utf8')).selected, ['alpha']);
-      assert.equal(fs.existsSync(path.join(root, 'sweetiebot-branch-name-history.json')), false,
+      assert.equal(fs.existsSync(path.join(root, 'branch-name-history.json')), false,
         'History belongs in user storage, not the project root');
 
       repository.createBranch = async () => { throw new Error('creation failed'); };

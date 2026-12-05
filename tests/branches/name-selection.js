@@ -43,32 +43,19 @@ async function run() {
     const originalHome = os.homedir;
     os.homedir = () => home;
     try {
-      const oldDirectory = path.join(home, '.config', 'sweetiebot');
-      fs.mkdirSync(oldDirectory, { recursive: true });
-      const previous = path.join(oldDirectory, 'sweetiebot-branch-name-history.json');
-      fs.writeFileSync(previous, JSON.stringify({ version: 2, selected: ['alpha'], migrated: ['old-key'] }));
-      assert.equal(await reserveBranchName(repository(a), pool, () => 0), 'beta');
-      const destination = path.join(historyDirectory(), 'branch-name-history.json');
-      const migrated = JSON.parse(fs.readFileSync(destination, 'utf8'));
-      assert.deepEqual(migrated.selected, ['alpha', 'beta']);
-      assert(migrated.migrated.includes('old-key'));
-      assert(fs.statSync(destination + '.lock').isFile());
-      assert.equal(await reserveBranchName(repository(b), pool, () => 0), 'gamma');
       assert.equal(await reserveBranchName(repository(a), pool, () => 0), 'alpha');
-      assert.deepEqual(JSON.parse(fs.readFileSync(destination, 'utf8')).selected, ['alpha']);
-      assert.deepEqual(JSON.parse(fs.readFileSync(previous, 'utf8')).selected, ['alpha'],
-        'Migration must leave the old history unchanged');
+      const destination = path.join(historyDirectory(), 'branch-name-history.json');
+      assert.deepEqual(JSON.parse(fs.readFileSync(destination, 'utf8')), { version: 2, selected: ['alpha'] });
+      assert(fs.statSync(destination + '.lock').isFile());
+      assert.equal(await reserveBranchName(repository(b), pool, () => 0), 'beta');
     } finally {
       os.homedir = originalHome;
     }
-    const legacy = path.join(a, '.git', 'sweetiebot-branch-name-history.json');
-    fs.writeFileSync(legacy, JSON.stringify({ version: 1, selected: ['alpha'] }));
-    assert.equal(await draw(a), 'beta', 'Migrate existing local history');
-    assert.equal(await draw(b), 'gamma', 'Independent repositories share the same cycle');
-    assert.equal(await draw(a), 'alpha', 'Restart only after all available names are drawn');
-    assert.equal(await draw(b), 'beta');
-    assert.equal(await draw(a), 'gamma', 'Do not reimport the old history on subsequent draws');
-    assert.deepEqual(JSON.parse(fs.readFileSync(legacy, 'utf8')).selected, ['alpha']);
+    assert.equal(await draw(a), 'alpha', 'Start a fresh global history');
+    assert.equal(await draw(b), 'beta', 'Independent repositories share the same cycle');
+    assert.equal(await draw(a), 'gamma');
+    assert.equal(await draw(b), 'alpha', 'Restart only after all available names are drawn');
+    assert.equal(await draw(a), 'beta');
     assert.equal(git(a, 'status', '--porcelain'), '', 'History is never tracked');
 
     fs.writeFileSync(path.join(a, 'base.txt'), 'base\n');
@@ -76,9 +63,8 @@ async function run() {
     git(a, '-c', 'user.name=Sweetiebot Test', '-c', 'user.email=test@example.invalid', 'commit', '-m', 'Initial');
     const linked = path.join(root, 'linked');
     git(a, 'worktree', 'add', '-b', 'linked', linked);
-    assert.equal(await draw(linked), 'alpha', 'Linked worktrees use the same global allocator');
-    assert.equal(JSON.parse(fs.readFileSync(file, 'utf8')).migrated.length, 2,
-      'A linked worktree must not import the original repository again');
+    assert.equal(await draw(linked), 'gamma', 'Linked worktrees use the same global allocator');
+    assert.deepEqual(JSON.parse(fs.readFileSync(file, 'utf8')), { version: 2, selected: pool });
 
     // Launch independent extension-host-like processes using the same history.
     const names = Array.from({ length: 12 }, (_, i) => 'pony-' + i);

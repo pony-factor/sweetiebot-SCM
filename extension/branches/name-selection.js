@@ -1,15 +1,13 @@
 'use strict';
 
-const { execFile, spawn } = require('node:child_process');
-const { createHash, randomInt, randomUUID } = require('node:crypto');
-const { mkdir, readFile, writeFile, rename, rm, realpath } = require('node:fs/promises');
+const { spawn } = require('node:child_process');
+const { randomInt, randomUUID } = require('node:crypto');
+const { mkdir, readFile, writeFile, rename, rm } = require('node:fs/promises');
 const os = require('node:os');
 const path = require('node:path');
-const { promisify } = require('node:util');
 const { resolvePythonExecutable } = require('../ui/python-runtime');
 
 const HISTORY_FILENAME = 'branch-name-history.json';
-const LEGACY_HISTORY_FILENAME = 'sweetiebot-branch-name-history.json';
 
 // Keep persistent state alongside, not inside, managed Workspaces on macOS.
 function historyDirectory(platform = process.platform, home = os.homedir()) {
@@ -18,7 +16,7 @@ function historyDirectory(platform = process.platform, home = os.homedir()) {
     : path.join(home, '.config', 'sweetiebot');
 }
 
-async function readHistory(file, version) {
+async function readHistory(file) {
   let history;
   try {
     history = JSON.parse(await readFile(file, 'utf8'));
@@ -26,24 +24,11 @@ async function readHistory(file, version) {
     if (error.code === 'ENOENT') return null;
     if (!(error instanceof SyntaxError)) throw error;
   }
-  if (history?.version !== version || !Array.isArray(history.selected)
-      || !history.selected.every(name => typeof name === 'string')
-      || (version === 2 && (!Array.isArray(history.migrated)
-        || !history.migrated.every(key => typeof key === 'string')))) {
+  if (history?.version !== 2 || !Array.isArray(history.selected)
+      || !history.selected.every(name => typeof name === 'string')) {
     throw new Error('Invalid pony branch history in ' + file + '; repair or remove the file to reset it.');
   }
   return history;
-}
-
-async function legacyHistory(repository) {
-  const root = repository.rootUri.fsPath;
-  const { stdout } = await promisify(execFile)('git', ['rev-parse', '--git-common-dir'], {
-    cwd: root, timeout: 10000
-  });
-  const commonDir = stdout.trim();
-  if (!commonDir) throw new Error('Could not locate the Git directory for pony branch history.');
-  const file = path.join(await realpath(path.resolve(root, commonDir)), LEGACY_HISTORY_FILENAME);
-  return { file, key: createHash('sha256').update(file).digest('hex') };
 }
 
 function chooseBranchName(available, selected, secureRandomInt = randomInt) {
@@ -155,25 +140,11 @@ async function withReservedBranchName(repository, getAvailable, secureRandomInt,
     return chooseBranchName(available, selected, secureRandomInt);
   };
   if (!repository.rootUri?.fsPath) return create((await choose([])).branch);
-  const legacy = await legacyHistory(repository);
   return withHistoryLock(directory, async file => {
-    let history = await readHistory(file, 2);
-    if (!history && path.resolve(directory) === path.resolve(historyDirectory())) {
-      // Import the previous shared location once. Older extension hosts must
-      // be closed before upgrading because their lock uses a different path.
-      history = await readHistory(path.join(os.homedir(), '.config', 'sweetiebot',
-        LEGACY_HISTORY_FILENAME), 2);
-    }
-    history ||= { version: 2, selected: [], migrated: [] };
-    if (!history.migrated.includes(legacy.key)) {
-      const old = await readHistory(legacy.file, 1);
-      if (old) history.selected = [...new Set([...history.selected, ...old.selected])];
-      history.migrated.push(legacy.key);
-    }
+    const history = await readHistory(file) || { version: 2, selected: [] };
     const { branch, selected } = await choose(history.selected);
     // Persist before starting Git, including if a window dies during creation.
-    history.selected = selected;
-    await saveHistory(file, history);
+    await saveHistory(file, { version: 2, selected });
     return create(branch);
   });
 }
