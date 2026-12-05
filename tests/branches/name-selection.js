@@ -1,12 +1,12 @@
 'use strict';
 
 const assert = require('node:assert/strict');
-const { execFile, execFileSync } = require('node:child_process');
+const { execFile, execFileSync, spawn } = require('node:child_process');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { promisify } = require('node:util');
-const { chooseBranchName, reserveBranchName } = require('../../extension/branches/name-selection');
+const { chooseBranchName, reserveBranchName, withReservedBranchName } = require('../../extension/branches/name-selection');
 
 async function run() {
   const pool = ['alpha', 'beta', 'gamma'];
@@ -67,9 +67,63 @@ async function run() {
     const history = JSON.parse(fs.readFileSync(file, 'utf8'));
     assert(names.every(name => history.selected.includes(name)), 'No concurrent updates may be lost');
 
+    // At a cycle boundary, refs must be read after the first creation finishes.
+    // Both windows would otherwise see an empty single-name pool and draw it.
+    const singleton = 'cycle-race';
+    const raceScript = [
+      'const [mod, repo, storage, name] = process.argv.slice(1);',
+      'const { execFileSync } = require("node:child_process");',
+      'const git = (...args) => execFileSync("git", args, {cwd:repo, encoding:"utf8"}).trim();',
+      'const { withReservedBranchName } = require(mod);',
+      'withReservedBranchName({rootUri:{fsPath:repo}},',
+      '  () => git("branch", "--list", name) ? [] : [name], () => 0,',
+      '  async branch => {',
+      '    await new Promise(resolve => setTimeout(resolve, 200));',
+      '    git("branch", branch); return branch;',
+      '  }, storage).then(console.log).catch(error => {',
+      '    console.error(error.message); process.exitCode = 1;',
+      '  });'
+    ].join('\n');
+    const contenders = await Promise.allSettled([0, 1].map(() => execute(process.execPath,
+      ['-e', raceScript, modulePath, a, storage, singleton])));
+    assert.equal(contenders.filter(result => result.status === 'fulfilled').length, 1);
+    assert.match(contenders.find(result => result.status === 'rejected').reason.stderr, /already in use/);
+    assert.equal(git(a, 'branch', '--list', singleton).trim(), singleton);
+
+    // A crashed extension host must release its OS lock without deleting any file.
+    const crashScript = [
+      'const [mod, repo, storage] = process.argv.slice(1);',
+      'require(mod).withReservedBranchName({rootUri:{fsPath:repo}}, () => ["crash-name"],',
+      '  () => 0, async () => { console.log("holding"); await new Promise(() => {}); }, storage);'
+    ].join('\n');
+    const host = spawn(process.execPath, ['-e', crashScript, modulePath, a, storage]);
+    const exited = new Promise(resolve => host.once('close', resolve));
+    try {
+      await new Promise((resolve, reject) => {
+        host.once('error', reject);
+        host.once('close', () => reject(new Error('Lock holder exited prematurely')));
+        host.stdout.once('data', chunk => {
+          if (String(chunk).includes('holding')) resolve();
+          else reject(new Error('Unexpected lock-holder output'));
+        });
+      });
+      host.kill('SIGKILL');
+      await exited;
+      const next = await execute(process.execPath,
+        ['-e', script, modulePath, b, storage, JSON.stringify(['after-crash'])], { timeout: 10000 });
+      assert.equal(next.stdout.trim(), 'after-crash', 'A dead window must not strand the allocator');
+    } finally {
+      if (host.exitCode === null && host.signalCode === null) host.kill();
+      await exited;
+    }
+
     fs.writeFileSync(file, 'not JSON');
     await assert.rejects(draw(a), /Invalid pony branch history/);
-    assert(!fs.existsSync(file + '.lock'), 'Release the lock on failure');
+    fs.writeFileSync(file, JSON.stringify(history));
+    await assert.rejects(withReservedBranchName(repository(a), () => ['failed-name'], () => 0,
+      async () => { throw new Error('creation failed'); }, storage), /creation failed/);
+    assert.equal(await draw(b, ['after-failure']), 'after-failure', 'Release the lock on any failure');
+    assert(fs.statSync(file + '.lock').isFile(), 'The shared lock inode must not be removed');
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }

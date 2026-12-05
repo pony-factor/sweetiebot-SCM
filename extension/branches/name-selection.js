@@ -1,12 +1,12 @@
 'use strict';
 
-const { execFile } = require('node:child_process');
+const { execFile, spawn } = require('node:child_process');
 const { createHash, randomInt, randomUUID } = require('node:crypto');
-const { mkdir, readFile, writeFile, rename, rm, realpath, rmdir } = require('node:fs/promises');
+const { mkdir, readFile, writeFile, rename, rm, realpath } = require('node:fs/promises');
 const os = require('node:os');
 const path = require('node:path');
-const { setTimeout: delay } = require('node:timers/promises');
 const { promisify } = require('node:util');
+const { resolvePythonExecutable } = require('../ui/python-runtime');
 
 const HISTORY_FILENAME = 'sweetiebot-branch-name-history.json';
 
@@ -71,35 +71,87 @@ async function saveHistory(file, history) {
   }
 }
 
-// A directory lock is atomic across processes on the same local filesystem.
-// Never steal a lock by age: a suspended extension host may still own it.
+// Python is already required by Sweetiebot's Git helpers. Hold an OS file
+// lock until the parent closes its pipe; a terminated extension host cannot
+// leave the lock held. Never unlink the lock file (waiters share its inode).
+const LOCK_HELPER = [
+  'import errno, os, sys, time',
+  'fd = os.open(sys.argv[1], os.O_CREAT | os.O_RDWR | getattr(os, "O_NOFOLLOW", 0), 0o600)',
+  'with os.fdopen(fd, "r+b", buffering=0) as lock:',
+  '    if os.name == "nt":',
+  '        import msvcrt',
+  '        def acquire():',
+  '            lock.seek(0)',
+  '            msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)',
+  '    else:',
+  '        import fcntl',
+  '        def acquire():',
+  '            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)',
+  '    deadline = time.monotonic() + 180',
+  '    while True:',
+  '        try:',
+  '            acquire()',
+  '            break',
+  '        except OSError as error:',
+  '            if error.errno not in (errno.EACCES, errno.EAGAIN, errno.EDEADLK):',
+  '                raise',
+  '            if time.monotonic() >= deadline:',
+  '                raise TimeoutError("Pony branch creation is busy in another window.")',
+  '            time.sleep(0.05)',
+  '    print("locked", flush=True)',
+  '    sys.stdin.buffer.read()',
+].join('\n');
+
 async function withHistoryLock(directory, operation) {
   await mkdir(directory, { recursive: true, mode: 0o700 });
-  const lock = path.join(directory, HISTORY_FILENAME + '.lock');
-  const deadline = Date.now() + 10000;
-  for (;;) {
-    try {
-      await mkdir(lock, { mode: 0o700 });
-      break;
-    } catch (error) {
-      if (error.code !== 'EEXIST') throw error;
-      if (Date.now() >= deadline) {
-        throw new Error('Pony branch history is locked. If all Sweetiebot windows are closed, remove the stale lock at ' + lock + ' and retry.');
-      }
-      await delay(25);
-    }
-  }
+  const file = path.join(directory, HISTORY_FILENAME);
+  const child = spawn(resolvePythonExecutable(), ['-c', LOCK_HELPER, file + '.lock'], {
+    stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true
+  });
+  let diagnostics = '';
+  child.stderr.on('data', chunk => { diagnostics = (diagnostics + chunk).slice(-2048); });
+  child.stdin.on('error', () => {}); // The helper may exit before the pipe is closed.
+  const closed = new Promise(resolve => child.once('close', (code, signal) => resolve({ code, signal })));
   try {
-    return await operation(path.join(directory, HISTORY_FILENAME));
+    await new Promise((resolve, reject) => {
+      let output = '';
+      child.once('error', reject);
+      child.once('close', () => reject(new Error('Could not acquire pony branch history lock: ' + diagnostics)));
+      child.stdout.on('data', chunk => {
+        output += chunk;
+        if (output.includes('locked\n') || output.includes('locked\r\n')) resolve();
+      });
+    });
+    const result = await operation(file);
+    if (child.exitCode !== null || child.signalCode !== null) {
+      throw new Error('Pony branch history lock was interrupted during branch creation.');
+    }
+    return result;
   } finally {
-    await rmdir(lock);
+    child.stdin.end();
+    await closed;
   }
 }
 
-async function reserveBranchName(repository, available, secureRandomInt = randomInt,
+async function availableBranchNames(repository, names, remote) {
+  const refs = await repository.getRefs({ pattern: ['refs/heads', `refs/remotes/${remote}`] });
+  const used = new Set(refs.flatMap(ref => [
+    ref.name, ref.name?.startsWith(`${remote}/`) ? ref.name.slice(remote.length + 1) : ref.name
+  ]));
+  return [...new Set(names)].filter(name => !used.has(name));
+}
+
+// Read branch availability only after taking the lock, and keep it through
+// Git creation. In particular, a one-name pool must not wrap while another
+// window is still creating that name from an earlier refs snapshot.
+async function withReservedBranchName(repository, getAvailable, secureRandomInt, create,
   directory = historyDirectory()) {
-  // Virtual repositories do not have persistent Git metadata.
-  if (!repository.rootUri?.fsPath) return chooseBranchName(available, [], secureRandomInt).branch;
+  const choose = async selected => {
+    const available = await getAvailable();
+    if (!available.length) throw new Error('All configured pony branch names are already in use.');
+    return chooseBranchName(available, selected, secureRandomInt);
+  };
+  if (!repository.rootUri?.fsPath) return create((await choose([])).branch);
   const legacy = await legacyHistory(repository);
   return withHistoryLock(directory, async file => {
     const history = await readHistory(file, 2) || { version: 2, selected: [], migrated: [] };
@@ -108,13 +160,16 @@ async function reserveBranchName(repository, available, secureRandomInt = random
       if (old) history.selected = [...new Set([...history.selected, ...old.selected])];
       history.migrated.push(legacy.key);
     }
-    const { branch, selected } = chooseBranchName(available, history.selected, secureRandomInt);
-    // Persist the draw before releasing the lock. A failed creation consumes
-    // its reservation rather than risking reuse by a concurrent window.
+    const { branch, selected } = await choose(history.selected);
+    // Persist before starting Git, including if a window dies during creation.
     history.selected = selected;
     await saveHistory(file, history);
-    return branch;
+    return create(branch);
   });
 }
 
-module.exports = { chooseBranchName, reserveBranchName, historyDirectory };
+function reserveBranchName(repository, available, secureRandomInt, directory) {
+  return withReservedBranchName(repository, () => available, secureRandomInt, branch => branch, directory);
+}
+
+module.exports = { chooseBranchName, reserveBranchName, withReservedBranchName, availableBranchNames, historyDirectory };
