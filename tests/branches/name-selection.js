@@ -6,7 +6,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { promisify } = require('node:util');
-const { chooseBranchName, reserveBranchName, withReservedBranchName } = require('../../extension/branches/name-selection');
+const { chooseBranchName, reserveBranchName, withReservedBranchName, historyDirectory } = require('../../extension/branches/name-selection');
 
 async function run() {
   const pool = ['alpha', 'beta', 'gamma'];
@@ -25,7 +25,7 @@ async function run() {
 
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'sweetiebot-name-history-'));
   const storage = path.join(root, 'global');
-  const file = path.join(storage, 'sweetiebot-branch-name-history.json');
+  const file = path.join(storage, 'branch-name-history.json');
   const git = (cwd, ...args) => execFileSync('git', args, { cwd, encoding: 'utf8' }).trim();
   const repository = fsPath => ({ rootUri: { fsPath } });
   const draw = (repo, names = pool) => reserveBranchName(repository(repo), names, () => 0, storage);
@@ -34,6 +34,33 @@ async function run() {
     const b = path.join(root, 'b');
     git(root, 'init', '-b', 'main', a);
     git(root, 'init', '-b', 'main', b);
+    const home = path.join(root, 'home');
+    assert.equal(historyDirectory('darwin', home),
+      path.join(home, 'Library', 'Application Support', 'Sweetiebot'));
+    for (const platform of ['linux', 'win32']) {
+      assert.equal(historyDirectory(platform, home), path.join(home, '.config', 'sweetiebot'));
+    }
+    const originalHome = os.homedir;
+    os.homedir = () => home;
+    try {
+      const oldDirectory = path.join(home, '.config', 'sweetiebot');
+      fs.mkdirSync(oldDirectory, { recursive: true });
+      const previous = path.join(oldDirectory, 'sweetiebot-branch-name-history.json');
+      fs.writeFileSync(previous, JSON.stringify({ version: 2, selected: ['alpha'], migrated: ['old-key'] }));
+      assert.equal(await reserveBranchName(repository(a), pool, () => 0), 'beta');
+      const destination = path.join(historyDirectory(), 'branch-name-history.json');
+      const migrated = JSON.parse(fs.readFileSync(destination, 'utf8'));
+      assert.deepEqual(migrated.selected, ['alpha', 'beta']);
+      assert(migrated.migrated.includes('old-key'));
+      assert(fs.statSync(destination + '.lock').isFile());
+      assert.equal(await reserveBranchName(repository(b), pool, () => 0), 'gamma');
+      assert.equal(await reserveBranchName(repository(a), pool, () => 0), 'alpha');
+      assert.deepEqual(JSON.parse(fs.readFileSync(destination, 'utf8')).selected, ['alpha']);
+      assert.deepEqual(JSON.parse(fs.readFileSync(previous, 'utf8')).selected, ['alpha'],
+        'Migration must leave the old history unchanged');
+    } finally {
+      os.homedir = originalHome;
+    }
     const legacy = path.join(a, '.git', 'sweetiebot-branch-name-history.json');
     fs.writeFileSync(legacy, JSON.stringify({ version: 1, selected: ['alpha'] }));
     assert.equal(await draw(a), 'beta', 'Migrate existing local history');

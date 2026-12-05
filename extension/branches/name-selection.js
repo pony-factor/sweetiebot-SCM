@@ -8,11 +8,14 @@ const path = require('node:path');
 const { promisify } = require('node:util');
 const { resolvePythonExecutable } = require('../ui/python-runtime');
 
-const HISTORY_FILENAME = 'sweetiebot-branch-name-history.json';
+const HISTORY_FILENAME = 'branch-name-history.json';
+const LEGACY_HISTORY_FILENAME = 'sweetiebot-branch-name-history.json';
 
-// Use the same per-user directory for every repository, VS Code window and profile.
-function historyDirectory() {
-  return path.join(os.homedir(), '.config', 'sweetiebot');
+// Keep persistent state alongside, not inside, managed Workspaces on macOS.
+function historyDirectory(platform = process.platform, home = os.homedir()) {
+  return platform === 'darwin'
+    ? path.join(home, 'Library', 'Application Support', 'Sweetiebot')
+    : path.join(home, '.config', 'sweetiebot');
 }
 
 async function readHistory(file, version) {
@@ -39,7 +42,7 @@ async function legacyHistory(repository) {
   });
   const commonDir = stdout.trim();
   if (!commonDir) throw new Error('Could not locate the Git directory for pony branch history.');
-  const file = path.join(await realpath(path.resolve(root, commonDir)), HISTORY_FILENAME);
+  const file = path.join(await realpath(path.resolve(root, commonDir)), LEGACY_HISTORY_FILENAME);
   return { file, key: createHash('sha256').update(file).digest('hex') };
 }
 
@@ -154,7 +157,14 @@ async function withReservedBranchName(repository, getAvailable, secureRandomInt,
   if (!repository.rootUri?.fsPath) return create((await choose([])).branch);
   const legacy = await legacyHistory(repository);
   return withHistoryLock(directory, async file => {
-    const history = await readHistory(file, 2) || { version: 2, selected: [], migrated: [] };
+    let history = await readHistory(file, 2);
+    if (!history && path.resolve(directory) === path.resolve(historyDirectory())) {
+      // Import the previous shared location once. Older extension hosts must
+      // be closed before upgrading because their lock uses a different path.
+      history = await readHistory(path.join(os.homedir(), '.config', 'sweetiebot',
+        LEGACY_HISTORY_FILENAME), 2);
+    }
+    history ||= { version: 2, selected: [], migrated: [] };
     if (!history.migrated.includes(legacy.key)) {
       const old = await readHistory(legacy.file, 1);
       if (old) history.selected = [...new Set([...history.selected, ...old.selected])];
