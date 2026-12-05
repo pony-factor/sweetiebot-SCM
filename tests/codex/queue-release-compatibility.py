@@ -67,6 +67,8 @@ class QueueReleaseCompatibilityTests(unittest.TestCase):
             chunks.mkdir()
             for path in assets.glob('*.js'):
                 source = path.read_text().replace(chr(96), '"')
+                if path.name == 'native-store.js':
+                    source = source.replace('manager(scope,host)', 'manager(host)')
                 if path.name == 'native-clipboard.js':
                     source += ('const attrs={"data-composer-navigation-target":"reasoning",'
                                '"data-selected-reasoning-effort":"medium"};')

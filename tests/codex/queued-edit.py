@@ -56,6 +56,33 @@ class QueuedEditPatchTests(unittest.TestCase):
                 subprocess.run(['node', '--input-type=module', '--check'], input=patched,
                                text=True, capture_output=True, check=True)
 
+    def test_queue_store_preserves_new_coordinator_receivers_and_native_host(self):
+        for receiver in ('manager(host)', 'manager()', 'service.manager(scope,host)',
+                         '(0,service.manager)(scope,host)', 'manager(scope,host.id)',
+                         'manager(scope,useHost(thread))', 'service'):
+            with self.subTest(receiver=receiver):
+                source = INLINE_STORE.replace('manager(scope,host)', receiver)
+                patched = patcher.transform(source, 'store')
+                self.assertIn('()=>'+receiver+'.getTurnCoordinator()', patched)
+                self.assertEqual(patcher.transform(patched, 'store'), patched)
+                self.assertEqual(patcher.transform(patched, 'store', False), source)
+                script = ('globalThis.useScope=()=>"scope";globalThis.useHost=()=>"local";'
+                          'const coordinator={deferAutomaticTurns(){}};'
+                          'const service={manager:()=>service,getTurnCoordinator:()=>coordinator};'
+                          'globalThis.manager=()=>service;'
+                          'const actions={get(){return {id:"queued"}},send(){},remove(){},restore(){}};'
+                          + patched +
+                          ';const store=hook("thread");const adapter=globalThis.scmToolkitQueuedEditCurrent;'
+                          'if(adapter.threadId!=="thread"||adapter.hostId!=="local"||adapter.coordinator()!==coordinator'
+                          '||adapter.actions!==store.actions)throw Error("native store capabilities were not preserved");')
+                subprocess.run(['node', '--input-type=module'], input=script,
+                               text=True, capture_output=True, check=True)
+
+    def test_ambiguous_coordinator_receivers_are_refused(self):
+        source = INLINE_STORE.replace('return{threadKey:', 'other.getTurnCoordinator();return{threadKey:')
+        with self.assertRaisesRegex(ValueError, 'coordinator call shape'):
+            patcher.transform(source, 'store')
+
     def test_queue_store_reports_unsupported_return_shape(self):
         source = INLINE_STORE.replace('return{threadKey:', 'return factory({threadKey:').replace(
             'actions:wrap(actions)}}async ', 'actions:wrap(actions)})}async ')

@@ -23,6 +23,13 @@ ASSETS = Path(__file__).resolve().parent.parent / 'assets/codex'
 START = '\n/* sweetiebot-codex-queued-edit:start */\n'
 END = '\n/* sweetiebot-codex-queued-edit:end */\n'
 IDENT = r'[A-Za-z_$][\w$]*'
+# Match the native coordinator receiver, rather than requiring one particular
+# minifier's two-argument manager invocation. Permit member calls, wrapped
+# imported callees and simple nested arguments, but not arbitrary JS syntax.
+MEMBER = rf'{IDENT}(?:\.{IDENT})*'
+ARGUMENTS = r'\((?:[^(){};]|\([^(){};]*\))*\)'
+RECEIVER = rf'(?:{MEMBER}|\(0,\s*{MEMBER}\))(?:\.{IDENT}|{ARGUMENTS})*?'
+COORDINATOR_CALL = re.compile(rf'(?<![\w$.])(?P<receiver>{RECEIVER})\.getTurnCoordinator\(\)')
 
 
 def transform(source, kind, enabled=True):
@@ -53,27 +60,34 @@ def transform(source, kind, enabled=True):
         if len(candidates) != 1:
             raise ValueError('Unsupported Codex queue store adapter.')
         declaration, body = candidates[0]
-        manager = re.search(rf'({IDENT})\(({IDENT}),({IDENT})\)\.getTurnCoordinator\(\)', body)
+        calls = {match[0] for match in COORDINATOR_CALL.finditer(body)}
+        # Every native coordinator access must be accounted for; do not
+        # silently choose a partial or unrelated receiver from this hook.
+        if len(calls) != 1 or len(list(COORDINATOR_CALL.finditer(body))) != body.count('.getTurnCoordinator()'):
+            raise ValueError('Unsupported Codex queue store capabilities: coordinator call shape.')
+        call = calls.pop()
+        legacy = re.fullmatch(rf'{IDENT}\(({IDENT}),({IDENT})\)\.getTurnCoordinator\(\)', call)
+        # Older stores omit threadKey; only their known two-argument form
+        # supplies a fallback. New stores expose the authoritative host key.
+        host = legacy[2] if legacy is not None else 'void 0'
         # The hook can be the last declaration in an asynchronous ES module.
         # Permit its trailing semicolon/export list without matching that list
         # as part of the native store return expression.
         tail = r'(?=;?\}\s*;?\s*(?:export\s*\{[^{}]*\}\s*;?\s*)?(?:async\s*)?$)'
         result = re.search(rf'(?P<prefix>,|return\s+)(?P<value>{IDENT})' + tail, body)
         inline = re.search(r'return\s*(\{threadKey:[\s\S]*?\})' + tail, body)
-        if manager is None:
-            raise ValueError('Unsupported Codex queue store capabilities: coordinator call shape.')
         if result is None and inline is None:
             raise ValueError('Unsupported Codex queue store capabilities: return expression shape.')
-        coordinator = '()=>'+manager[1]+'('+manager[2]+','+manager[3]+').getTurnCoordinator()'
+        coordinator = '()=>'+call
         if result is not None:
             original = result[0]
-            replacement = (result['prefix'] + 'scmToolkitRegisterQueueStore(' + declaration[2] + ',' + manager[3] + ','
+            replacement = (result['prefix'] + 'scmToolkitRegisterQueueStore(' + declaration[2] + ',' + host + ','
                            + result['value'] + ',' + coordinator + ')')
             offset = declaration.start() + result.start()
         else:
             # Wrap the exact native object, retaining its action wrapper.
             original = inline[0]
-            replacement = ('return scmToolkitRegisterQueueStore(' + declaration[2] + ',' + manager[3]
+            replacement = ('return scmToolkitRegisterQueueStore(' + declaration[2] + ',' + host
                            + ',' + inline[1] + ',' + coordinator + ')')
             offset = declaration.start() + inline.start()
         # Restrict replacement to the selected native hook's return expression.
