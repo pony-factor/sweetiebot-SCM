@@ -275,6 +275,20 @@ const restarted = { ...browserContext, subscriptions: [] };
 sandbox.module.exports.registerCodexRefresh(vscode, restarted);
 assert.equal(warnings.length, beforeRestartWarning + 1, 'a new app process clears the restart notice');
 restarted.subscriptions.at(-1).dispose();
+// The Codex fallback can recover checkout handoff even if the core never ran.
+const codexContext = { ...context, subscriptions: [], workspaceState: retryContext.workspaceState };
+sandbox.module.exports.registerCodexRefresh(vscode, codexContext);
+tick();
+const codexChild = children.at(-1);
+codexChild.callbacks.get('stdout')('Sweetiebot independent Codex repair complete.\n');
+revision = 'codex-recovered-with-workbench-failure';
+const beforeCodexReload = reloads;
+codexChild.callbacks.get('close')(1);
+const [codexSettleId, codexSettle] = [...timers.entries()].at(-1);
+timers.delete(codexSettleId); codexSettle();
+await new Promise(setImmediate);
+assert.equal(reloads, beforeCodexReload + 1, 'a completed Codex fallback activates after independent repair');
+codexContext.subscriptions.at(-1).dispose();
 // Browser executable changes participate in stale-window detection.
 const { runtimeRevision } = require('../../extension/ui/runtime-revision');
 const runtimeRoot = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'sweetiebot-runtime-test-'));
