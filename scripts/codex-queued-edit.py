@@ -32,6 +32,24 @@ RECEIVER = rf'(?:{MEMBER}|\(0,\s*{MEMBER}\))(?:\.{IDENT}|{ARGUMENTS})*?'
 COORDINATOR_CALL = re.compile(rf'(?<![\w$.])(?P<receiver>{RECEIVER})\.getTurnCoordinator\(\)')
 
 
+# Scope a candidate to its own closing brace, not the next named function:
+# async modules may contain intervening arrow functions or anonymous callbacks.
+BRACE_TOKEN = re.compile(r'''(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`|/\*[\s\S]*?\*/|//[^\r\n]*|[{}])''')
+NATIVE_GETTER = re.compile(rf'(?<![\w$.])(?P<name>{IDENT})=(?:async\s*)?\(\)\s*=>\s*(?P<call>{RECEIVER}\.getTurnCoordinator\(\))(?=;return\s*\{{)')
+
+
+def function_end(source, opening):
+    depth = 0
+    for token in BRACE_TOKEN.finditer(source, opening):
+        if token[0] == '{':
+            depth += 1
+        elif token[0] == '}':
+            depth -= 1
+            if depth == 0:
+                return token.end()
+    raise ValueError('Unsupported Codex queue store function boundary.')
+
+
 def coordinator_shape(body, matches):
     """Describe unsupported syntax without exposing native bundle text."""
     # Only punctuation and anonymous token classes leave the probe.
@@ -79,7 +97,10 @@ def transform(source, kind, enabled=True):
             end = declarations[index + 1].start() if index + 1 < len(declarations) else len(source)
             body = source[match.start():end]
             if 'visibleMessages:' in body and 'getTurnCoordinator()' in body and 'actions:' in body:
-                candidates.append((match, body))
+                end = function_end(source, match.end() - 1)
+                body = source[match.start():end]
+                if 'visibleMessages:' in body and 'getTurnCoordinator()' in body and 'actions:' in body:
+                    candidates.append((match, body))
         if len(candidates) != 1:
             raise ValueError('Unsupported Codex queue store adapter.')
         declaration, body = candidates[0]
@@ -87,23 +108,29 @@ def transform(source, kind, enabled=True):
         calls = set(matches)
         # Every native coordinator access must be accounted for; do not
         # silently choose a partial or unrelated receiver from this hook.
+        getter = None
         if len(calls) != 1 or len(matches) != body.count('.getTurnCoordinator()'):
-            raise ValueError('Unsupported Codex queue store capabilities: coordinator call shape; '
-                             + coordinator_shape(body, matches))
-        call = calls.pop()
-        legacy = re.fullmatch(rf'{IDENT}\(({IDENT}),({IDENT})\)\.getTurnCoordinator\(\)', call)
+            # A direct native getter immediately preceding the store return is
+            # authoritative, even when a returned action accesses a coordinator.
+            getters = list(NATIVE_GETTER.finditer(body))
+            if len(getters) != 1:
+                raise ValueError('Unsupported Codex queue store capabilities: coordinator call shape; '
+                                 + coordinator_shape(body, matches))
+            getter = getters[0]
+            call = getter['call']
+        else:
+            call = calls.pop()
+        legacy = re.fullmatch(rf'(?:{MEMBER}|\(0,\s*{MEMBER}\))\(({IDENT}),({IDENT})\)\.getTurnCoordinator\(\)', call)
         # Older stores omit threadKey; only their known two-argument form
         # supplies a fallback. New stores expose the authoritative host key.
         host = legacy[2] if legacy is not None else 'void 0'
-        # The hook can be the last declaration in an asynchronous ES module.
-        # Permit its trailing semicolon/export list without matching that list
-        # as part of the native store return expression.
-        tail = r'(?=;?\}\s*;?\s*(?:export\s*\{[^{}]*\}\s*;?\s*)?(?:async\s*)?$)'
+        # The function boundary excludes trailing exports and unrelated code.
+        tail = r'(?=;?\}\s*$)'
         result = re.search(rf'(?P<prefix>,|return\s+)(?P<value>{IDENT})' + tail, body)
         inline = re.search(r'return\s*(\{threadKey:[\s\S]*?\})' + tail, body)
         if result is None and inline is None:
             raise ValueError('Unsupported Codex queue store capabilities: return expression shape.')
-        coordinator = '()=>'+call
+        coordinator = getter['name'] if getter is not None else '()=>'+call
         if result is not None:
             original = result[0]
             replacement = (result['prefix'] + 'scmToolkitRegisterQueueStore(' + declaration[2] + ',' + host + ','

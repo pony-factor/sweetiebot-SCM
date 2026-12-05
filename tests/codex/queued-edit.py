@@ -78,6 +78,27 @@ class QueuedEditPatchTests(unittest.TestCase):
                 subprocess.run(['node', '--input-type=module'], input=script,
                                text=True, capture_output=True, check=True)
 
+    def test_adjacent_async_callback_is_not_part_of_the_store(self):
+        source = INLINE_STORE.replace('manager(scope,host)', '(0,service.manager)(scope,host)').replace(
+            '}}async ', '}}const unrelated=async()=>{await(0,other.manager)(scope,host).getTurnCoordinator()};async ')
+        patched = patcher.transform(source, 'store')
+        self.assertIn('()=>'+ '(0,service.manager)(scope,host).getTurnCoordinator()', patched)
+        self.assertIn('scmToolkitRegisterQueueStore(thread,host,', patched)
+        self.assertIn('const unrelated=async()=>{await(0,other.manager)(scope,host).getTurnCoordinator()}', patched)
+        self.assertEqual(patcher.transform(patched, 'store'), patched)
+        self.assertEqual(patcher.transform(patched, 'store', False), source)
+        subprocess.run(['node', '--input-type=module', '--check'], input=patched,
+                       text=True, capture_output=True, check=True)
+
+    def test_native_getter_is_used_when_returned_action_accesses_coordinator(self):
+        source = INLINE_STORE.replace('actions:wrap(actions)', 'actions:wrap(actions),other:()=>other.getTurnCoordinator()')
+        patched = patcher.transform(source, 'store')
+        self.assertIn('},get)}', patched)
+        self.assertEqual(patcher.transform(patched, 'store'), patched)
+        self.assertEqual(patcher.transform(patched, 'store', False), source)
+        subprocess.run(['node', '--input-type=module', '--check'], input=patched,
+                       text=True, capture_output=True, check=True)
+
     def test_ambiguous_coordinator_receivers_are_refused(self):
         source = INLINE_STORE.replace('return{threadKey:', 'other.getTurnCoordinator();return{threadKey:')
         with self.assertRaisesRegex(ValueError, 'coordinator call shape') as error:
