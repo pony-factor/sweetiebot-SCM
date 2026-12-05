@@ -32,6 +32,29 @@ RECEIVER = rf'(?:{MEMBER}|\(0,\s*{MEMBER}\))(?:\.{IDENT}|{ARGUMENTS})*?'
 COORDINATOR_CALL = re.compile(rf'(?<![\w$.])(?P<receiver>{RECEIVER})\.getTurnCoordinator\(\)')
 
 
+def coordinator_shape(body, matches):
+    """Describe unsupported syntax without exposing native bundle text."""
+    # Only punctuation and anonymous token classes leave the probe.
+    token = re.compile(r'''(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`)|[A-Za-z_$][\w$]*|\d+|[^\s]''')
+    shapes = []
+    for call in list(re.finditer(r'\.getTurnCoordinator\(\)', body))[:6]:
+        start = max(0, call.start() - 100)
+        end = min(len(body), call.end() + 45)
+        def category(value):
+            if value[0] in "\"'`":
+                return 'S'
+            if re.fullmatch(IDENT, value):
+                return 'I'
+            if value.isdigit():
+                return 'N'
+            return value if value in '.,;(){}[]:?!<>=+-*/&|%' else '_'
+        before = ''.join(category(m[0]) for m in token.finditer(body[start:call.start()]))
+        after = ''.join(category(m[0]) for m in token.finditer(body[call.end():end]))
+        shapes.append(before + '.CALL()' + after)
+    return (f'accesses={body.count(".getTurnCoordinator()")}, matches={len(matches)}, '
+            f'distinct={len(set(matches))}, shapes={shapes}')
+
+
 def transform(source, kind, enabled=True):
     if source.count(START) != source.count(END) or source.count(START) > 1:
         raise ValueError('Incomplete Codex queued-edit patch.')
@@ -60,11 +83,13 @@ def transform(source, kind, enabled=True):
         if len(candidates) != 1:
             raise ValueError('Unsupported Codex queue store adapter.')
         declaration, body = candidates[0]
-        calls = {match[0] for match in COORDINATOR_CALL.finditer(body)}
+        matches = [match[0] for match in COORDINATOR_CALL.finditer(body)]
+        calls = set(matches)
         # Every native coordinator access must be accounted for; do not
         # silently choose a partial or unrelated receiver from this hook.
-        if len(calls) != 1 or len(list(COORDINATOR_CALL.finditer(body))) != body.count('.getTurnCoordinator()'):
-            raise ValueError('Unsupported Codex queue store capabilities: coordinator call shape.')
+        if len(calls) != 1 or len(matches) != body.count('.getTurnCoordinator()'):
+            raise ValueError('Unsupported Codex queue store capabilities: coordinator call shape; '
+                             + coordinator_shape(body, matches))
         call = calls.pop()
         legacy = re.fullmatch(rf'{IDENT}\(({IDENT}),({IDENT})\)\.getTurnCoordinator\(\)', call)
         # Older stores omit threadKey; only their known two-argument form

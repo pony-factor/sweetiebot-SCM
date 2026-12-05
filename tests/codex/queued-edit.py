@@ -80,8 +80,13 @@ class QueuedEditPatchTests(unittest.TestCase):
 
     def test_ambiguous_coordinator_receivers_are_refused(self):
         source = INLINE_STORE.replace('return{threadKey:', 'other.getTurnCoordinator();return{threadKey:')
-        with self.assertRaisesRegex(ValueError, 'coordinator call shape'):
+        with self.assertRaisesRegex(ValueError, 'coordinator call shape') as error:
             patcher.transform(source, 'store')
+        message = str(error.exception)
+        self.assertIn('accesses=2, matches=2, distinct=2', message)
+        self.assertIn('.CALL()', message)
+        for native in ('manager', 'other', 'threadKey', 'getTurnCoordinator'):
+            self.assertNotIn(native, message)
 
     def test_queue_store_reports_unsupported_return_shape(self):
         source = INLINE_STORE.replace('return{threadKey:', 'return factory({threadKey:').replace(
