@@ -42,6 +42,26 @@ class QueuedEditPatchTests(unittest.TestCase):
         self.assertIn('scmToolkitRegisterQueueStore(thread,host,result,()=>manager(scope,host).getTurnCoordinator())', patcher.transform(STORE, 'store'))
         self.assertIn('ref:scmToolkitQueueRowRef(nativeRef,id,host)', patcher.transform(ROWS, 'rows'))
 
+    def test_queue_store_return_at_end_of_async_module(self):
+        for source in (
+            STORE.replace('return cache?result:result,result}', 'return result;}'),
+            INLINE_STORE.split('async function next()', 1)[0].rstrip() + ';export{hook};',
+            INLINE_STORE.replace('}}async ', '};}async '),
+        ):
+            with self.subTest(source=source):
+                patched = patcher.transform(source, 'store')
+                self.assertIn('return scmToolkitRegisterQueueStore(', patched)
+                self.assertEqual(patcher.transform(patched, 'store'), patched)
+                self.assertEqual(patcher.transform(patched, 'store', False), source)
+                subprocess.run(['node', '--input-type=module', '--check'], input=patched,
+                               text=True, capture_output=True, check=True)
+
+    def test_queue_store_reports_unsupported_return_shape(self):
+        source = INLINE_STORE.replace('return{threadKey:', 'return factory({threadKey:').replace(
+            'actions:wrap(actions)}}async ', 'actions:wrap(actions)})}async ')
+        with self.assertRaisesRegex(ValueError, 'return expression shape'):
+            patcher.transform(source, 'store')
+
     def test_plain_row_ref_is_scoped_to_native_queue_component(self):
         unrelated = 'function other(){return jsx("div",{ref:otherRef,style:otherStyle,children:content})}'
         source = unrelated + PLAIN_ROWS

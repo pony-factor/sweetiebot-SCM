@@ -54,21 +54,25 @@ def transform(source, kind, enabled=True):
             raise ValueError('Unsupported Codex queue store adapter.')
         declaration, body = candidates[0]
         manager = re.search(rf'({IDENT})\(({IDENT}),({IDENT})\)\.getTurnCoordinator\(\)', body)
-        result = re.search(rf',({IDENT})\}}(?:async\s*)?$', body)
-        inline = re.search(r'return(\{threadKey:[\s\S]*\})\}(?:async\s*)?$', body)
-        if manager is None or (result is None and inline is None):
-            raise ValueError('Unsupported Codex queue store capabilities.')
+        # The hook can be the last declaration in an asynchronous ES module.
+        # Permit its trailing semicolon/export list without matching that list
+        # as part of the native store return expression.
+        tail = r'(?=;?\}\s*;?\s*(?:export\s*\{[^{}]*\}\s*;?\s*)?(?:async\s*)?$)'
+        result = re.search(rf'(?P<prefix>,|return\s+)(?P<value>{IDENT})' + tail, body)
+        inline = re.search(r'return\s*(\{threadKey:[\s\S]*?\})' + tail, body)
+        if manager is None:
+            raise ValueError('Unsupported Codex queue store capabilities: coordinator call shape.')
+        if result is None and inline is None:
+            raise ValueError('Unsupported Codex queue store capabilities: return expression shape.')
         coordinator = '()=>'+manager[1]+'('+manager[2]+','+manager[3]+').getTurnCoordinator()'
         if result is not None:
-            original = body[result.start():result.start() + len(result[1]) + 1]
-            replacement = (',scmToolkitRegisterQueueStore(' + declaration[2] + ',' + manager[3] + ','
-                           + result[1] + ',' + coordinator + ')')
+            original = result[0]
+            replacement = (result['prefix'] + 'scmToolkitRegisterQueueStore(' + declaration[2] + ',' + manager[3] + ','
+                           + result['value'] + ',' + coordinator + ')')
             offset = declaration.start() + result.start()
         else:
-            # Newer Codex builds return the native store object directly,
-            # without the compiler's cached-result/comma return expression.
-            # Wrap that exact object while retaining its native action wrapper.
-            original = 'return' + inline[1]
+            # Wrap the exact native object, retaining its action wrapper.
+            original = inline[0]
             replacement = ('return scmToolkitRegisterQueueStore(' + declaration[2] + ',' + manager[3]
                            + ',' + inline[1] + ',' + coordinator + ')')
             offset = declaration.start() + inline.start()
