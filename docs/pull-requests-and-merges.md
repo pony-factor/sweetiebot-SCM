@@ -27,6 +27,8 @@ The sync-commit filter normally omits routine `Sync brach/branch to main` entrie
 
 The optional external Lindsey runner is discovered by [`extension/lindsey-bulk-merge.js`](../extension/merge/lindsey-bulk-merge.js). **There is no local `scripts/bulk-merge.js` in Sweetiebot.** Its remote script and deployment must be managed separately.
 
+Local squash publication receipts prevent duplicate publication after a lost push acknowledgement. On macOS they live in `~/Library/Application Support/Sweetiebot/local-squash-receipts/`; other platforms use `~/.config/sweetiebot/local-squash-receipts/`. Complete or reconcile any pending local squash before upgrading to the new location. Previous receipts are not migrated or removed.
+
 ## One-click Lindsey handoffs and bulk conflict resolutions
 
 With separate GitHub Apps enabled, the merge and bulk-handoff executors use the configured Lindsey installation for writes, even when launched from a signed-in user session. New conflict-fix, branch-sync and local integration commits use Lindsey as both author and committer. Existing commits retain their original authors and history; a squash that consolidates original human work retains the verified human author while new local commits use the App committer. Local integration messages retain the original human's credit. Signing settings remain in effect. App authentication or identity failures stop the operation without publishing as the user. Web repair actions also use the local App handoff in this mode.

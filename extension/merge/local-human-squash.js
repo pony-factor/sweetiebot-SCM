@@ -24,11 +24,18 @@ const { verifiedHumanAuthor, verifyCommit } = require('./human-squash-merge');
 const { configuredMergeActor } = require('../github/app-commit-identity');
 const { signingEnabled, commitIdentity, attributedCommitTree, verifyLocalCommitIdentity } = require('./commit-signing');
 
+function localSquashReceiptDirectory(platform = process.platform, home = os.homedir()) {
+  const support = platform === 'darwin'
+    ? path.join(home, 'Library', 'Application Support', 'Sweetiebot')
+    : path.join(home, '.config', 'sweetiebot');
+  return path.join(support, 'local-squash-receipts');
+}
+
 async function humanSquashMerge(repository, number, {
   api, nativeAPI, git, gitToken, expected, resolutionPatch = null, resolutionHunks = [], repairChecks = false, checkOptions = {}, decisions = [], operation = 'merge', onProgress = () => {},
   localGitMerge = false, allowHistoryRewrite = false, rewriteReason = '', offerAuthorChoice = false, requireSignedCommit = false, commitProposal,
   directLocal = false, repositoryPath,
-  publicationDirectory = path.join(os.homedir(), '.sweetiebot', 'local-squash-receipts'),
+  publicationDirectory = localSquashReceiptDirectory(),
   temporaryDirectory = () => fs.mkdtemp(path.join(os.tmpdir(), 'sweetiebot-human-squash-')),
   getAppActor = configuredMergeActor
 } = {}) {
@@ -693,4 +700,4 @@ async function humanSquashMerge(repository, number, {
   }
 }
 
-module.exports = { humanSquashMerge };
+module.exports = { humanSquashMerge, localSquashReceiptDirectory };
