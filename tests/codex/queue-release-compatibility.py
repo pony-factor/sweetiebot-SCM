@@ -59,6 +59,28 @@ class QueueReleaseCompatibilityTests(unittest.TestCase):
             self.assertTrue(all(len(entry['sha256']) == 64 for entry in report['assets']))
             self.assertTrue(all(path.read_bytes() == data for path, data in before.items()))
 
+    def test_async_bundles_and_double_quoted_native_messages(self):
+        with TemporaryDirectory() as directory:
+            extension = self.fixture(directory)
+            assets = extension / 'webview/assets'
+            chunks = assets / 'async'
+            chunks.mkdir()
+            for path in assets.glob('*.js'):
+                source = path.read_text().replace(chr(96), '"')
+                if path.name == 'native-clipboard.js':
+                    source += ('const attrs={"data-composer-navigation-target":"reasoning",'
+                               '"data-selected-reasoning-effort":"medium"};')
+                (chunks / path.name).write_text(source)
+                path.unlink()
+            # A localization chunk is not a native queued-message component.
+            (chunks / 'translations.js').write_text(
+                'const translation={id:"composer.queuedMessage.preview.trigger.label",defaultMessage:"Preview"};')
+            before = {path: path.read_bytes() for path in extension.rglob('*') if path.is_file()}
+            result, report = self.run_probe(directory)
+            self.assertEqual(result, 0, report)
+            self.assertEqual({entry['adapter'] for entry in report['assets']}, {'store', 'rows', 'clipboard'})
+            self.assertTrue(all(path.read_bytes() == data for path, data in before.items()))
+
     def test_future_native_store_drift_is_a_failing_ci_check(self):
         with TemporaryDirectory() as directory:
             extension = self.fixture(directory, store=INLINE_STORE.replace('getTurnCoordinator()', 'changedCoordinator()'))

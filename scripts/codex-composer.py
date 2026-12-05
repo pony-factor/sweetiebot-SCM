@@ -162,7 +162,7 @@ EDITOR_ANCHOR = r'this\.dictation=new [\w$]+\([\w$]+,\(\)=>this\.isInputActive\)
 QUEUE_SHORTCUT = re.compile(
     r'(?P<editor>[\w$]+)\.setSubmitShortcutOverride\(null\)\).{0,180}?'
     r'\b(?P<react>[\w$]+)\.useLayoutEffect\)\([\w$]+,[\w$]+\);.{0,3600}?'
-    r'(?P<registration>[\w$]+\(`composer\.queue`,(?P<queue>[\w$]+),(?P<options>[\w$]+)\))'
+    r'(?P<registration>[\w$]+\((?P<quote>[`\"])composer\.queue(?P=quote),(?P<queue>[\w$]+),(?P<options>[\w$]+)\))'
 )
 
 
@@ -229,7 +229,7 @@ def transform_layout(source: str, inline: bool = True, paste_button: bool = Fals
         before, rest = source.split(INTERRUPT_START, 1)
         _, after = rest.split(INTERRUPT_END, 1)
         source = before + after
-    queue_edit = clipboard_queue_edit(source) if paste_button and '`composer.queue`' in source else None
+    queue_edit = clipboard_queue_edit(source) if paste_button and 'composer.queue' in source else None
     if is_composer or re.search(EDITOR_ANCHOR, source) or queue_edit:
         if wing_button and is_composer:
             source += WING_START + ';\n' + runtime_payload('send wing', WING_ASSET.read_text()) + WING_END
@@ -272,13 +272,8 @@ def patch_files(extension_path: Path | None = None, inline: bool | None = None, 
         if extension_path is not None
         else sorted((Path.home() / ".vscode/extensions").glob("openai.chatgpt-*"), reverse=True)
     )
-    if async_composer is not None:
-        original = async_composer.read_text()
-        yield async_composer, original, transform_layout(
-            original, inline, paste_button, None, wing_button, interrupt_send, composer_layout)
-        return
     for candidate in candidates:
-        for path in (candidate / "webview/assets").glob("*.js"):
+        for path in sorted((candidate / "webview/assets").rglob("*.js")):
             original = path.read_text()
             if inline is None:
                 if START in original:
@@ -287,8 +282,9 @@ def patch_files(extension_path: Path | None = None, inline: bool | None = None, 
                 any(marker in original for marker in (
                     START, LAYOUT_START, PASTE_START, WING_START, INTERRUPT_START, CUSTOM_START,
                 ))
-                or has_follow_up_placeholder(original)
-                or paste_button and ('`composer.queue`' in original or re.search(EDITOR_ANCHOR, original))
+                or path == async_composer
+                or async_composer is None and has_follow_up_placeholder(original)
+                or paste_button and (clipboard_queue_edit(original) is not None or re.search(EDITOR_ANCHOR, original))
             ):
                 module = clipboard_module(path) if paste_button else None
                 yield path, original, transform_layout(original, inline, paste_button, module, wing_button, interrupt_send, composer_layout)

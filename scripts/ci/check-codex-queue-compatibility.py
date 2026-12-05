@@ -59,7 +59,7 @@ def check_clipboard(extension, report):
     """Exercise the production clipboard patch against the installed bundles."""
     assets = extension / 'webview/assets'
     matches = []
-    for path in sorted(assets.glob('*.js')):
+    for path in sorted(assets.rglob('*.js')):
         source = path.read_text()
         edit = composer.clipboard_queue_edit(source)
         if edit is not None:
@@ -70,7 +70,9 @@ def check_clipboard(extension, report):
     queue_verified = False
     editor_verified = False
     payload_verified = False
-    for path, original, patched in composer.patch_files(extension, inline=False, paste_button=True):
+    async_composer = composer.modern_composer_bundle(extension)
+    for path, original, patched in composer.patch_files(extension, inline=False, paste_button=True,
+                                                        async_composer=async_composer):
         if patched == original:
             continue
         entry = {'file': str(path.relative_to(extension)), 'adapter': 'clipboard', 'status': 'checking',
