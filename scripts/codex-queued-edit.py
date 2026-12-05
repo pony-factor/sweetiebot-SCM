@@ -23,6 +23,54 @@ ASSETS = Path(__file__).resolve().parent.parent / 'assets/codex'
 START = '\n/* sweetiebot-codex-queued-edit:start */\n'
 END = '\n/* sweetiebot-codex-queued-edit:end */\n'
 IDENT = r'[A-Za-z_$][\w$]*'
+# Match the native coordinator receiver, rather than requiring one particular
+# minifier's two-argument manager invocation. Permit member calls, wrapped
+# imported callees and simple nested arguments, but not arbitrary JS syntax.
+MEMBER = rf'{IDENT}(?:\.{IDENT})*'
+ARGUMENTS = r'\((?:[^(){};]|\([^(){};]*\))*\)'
+RECEIVER = rf'(?:{MEMBER}|\(0,\s*{MEMBER}\))(?:\.{IDENT}|{ARGUMENTS})*?'
+COORDINATOR_CALL = re.compile(rf'(?<![\w$.])(?P<receiver>{RECEIVER})\.getTurnCoordinator\(\)')
+
+
+# Scope a candidate to its own closing brace, not the next named function:
+# async modules may contain intervening arrow functions or anonymous callbacks.
+BRACE_TOKEN = re.compile(r'''(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`|/\*[\s\S]*?\*/|//[^\r\n]*|[{}])''')
+NATIVE_GETTER = re.compile(rf'(?<![\w$.])(?P<name>{IDENT})=(?:async\s*)?\(\)\s*=>\s*(?P<call>{RECEIVER}\.getTurnCoordinator\(\))(?=;return\s*\{{)')
+
+
+def function_end(source, opening):
+    depth = 0
+    for token in BRACE_TOKEN.finditer(source, opening):
+        if token[0] == '{':
+            depth += 1
+        elif token[0] == '}':
+            depth -= 1
+            if depth == 0:
+                return token.end()
+    raise ValueError('Unsupported Codex queue store function boundary.')
+
+
+def coordinator_shape(body, matches):
+    """Describe unsupported syntax without exposing native bundle text."""
+    # Only punctuation and anonymous token classes leave the probe.
+    token = re.compile(r'''(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`)|[A-Za-z_$][\w$]*|\d+|[^\s]''')
+    shapes = []
+    for call in list(re.finditer(r'\.getTurnCoordinator\(\)', body))[:6]:
+        start = max(0, call.start() - 100)
+        end = min(len(body), call.end() + 45)
+        def category(value):
+            if value[0] in "\"'`":
+                return 'S'
+            if re.fullmatch(IDENT, value):
+                return 'I'
+            if value.isdigit():
+                return 'N'
+            return value if value in '.,;(){}[]:?!<>=+-*/&|%' else '_'
+        before = ''.join(category(m[0]) for m in token.finditer(body[start:call.start()]))
+        after = ''.join(category(m[0]) for m in token.finditer(body[call.end():end]))
+        shapes.append(before + '.CALL()' + after)
+    return (f'accesses={body.count(".getTurnCoordinator()")}, matches={len(matches)}, '
+            f'distinct={len(set(matches))}, shapes={shapes}')
 
 
 def transform(source, kind, enabled=True):
@@ -49,27 +97,49 @@ def transform(source, kind, enabled=True):
             end = declarations[index + 1].start() if index + 1 < len(declarations) else len(source)
             body = source[match.start():end]
             if 'visibleMessages:' in body and 'getTurnCoordinator()' in body and 'actions:' in body:
-                candidates.append((match, body))
+                end = function_end(source, match.end() - 1)
+                body = source[match.start():end]
+                if 'visibleMessages:' in body and 'getTurnCoordinator()' in body and 'actions:' in body:
+                    candidates.append((match, body))
         if len(candidates) != 1:
             raise ValueError('Unsupported Codex queue store adapter.')
         declaration, body = candidates[0]
-        manager = re.search(rf'({IDENT})\(({IDENT}),({IDENT})\)\.getTurnCoordinator\(\)', body)
-        result = re.search(rf',({IDENT})\}}(?:async\s*)?$', body)
-        inline = re.search(r'return(\{threadKey:[\s\S]*\})\}(?:async\s*)?$', body)
-        if manager is None or (result is None and inline is None):
-            raise ValueError('Unsupported Codex queue store capabilities.')
-        coordinator = '()=>'+manager[1]+'('+manager[2]+','+manager[3]+').getTurnCoordinator()'
+        matches = [match[0] for match in COORDINATOR_CALL.finditer(body)]
+        calls = set(matches)
+        # Every native coordinator access must be accounted for; do not
+        # silently choose a partial or unrelated receiver from this hook.
+        getter = None
+        if len(calls) != 1 or len(matches) != body.count('.getTurnCoordinator()'):
+            # A direct native getter immediately preceding the store return is
+            # authoritative, even when a returned action accesses a coordinator.
+            getters = list(NATIVE_GETTER.finditer(body))
+            if len(getters) != 1:
+                raise ValueError('Unsupported Codex queue store capabilities: coordinator call shape; '
+                                 + coordinator_shape(body, matches))
+            getter = getters[0]
+            call = getter['call']
+        else:
+            call = calls.pop()
+        legacy = re.fullmatch(rf'(?:{MEMBER}|\(0,\s*{MEMBER}\))\(({IDENT}),({IDENT})\)\.getTurnCoordinator\(\)', call)
+        # Older stores omit threadKey; only their known two-argument form
+        # supplies a fallback. New stores expose the authoritative host key.
+        host = legacy[2] if legacy is not None else 'void 0'
+        # The function boundary excludes trailing exports and unrelated code.
+        tail = r'(?=;?\}\s*$)'
+        result = re.search(rf'(?P<prefix>,|return\s+)(?P<value>{IDENT})' + tail, body)
+        inline = re.search(r'return\s*(\{threadKey:[\s\S]*?\})' + tail, body)
+        if result is None and inline is None:
+            raise ValueError('Unsupported Codex queue store capabilities: return expression shape.')
+        coordinator = getter['name'] if getter is not None else '()=>'+call
         if result is not None:
-            original = body[result.start():result.start() + len(result[1]) + 1]
-            replacement = (',scmToolkitRegisterQueueStore(' + declaration[2] + ',' + manager[3] + ','
-                           + result[1] + ',' + coordinator + ')')
+            original = result[0]
+            replacement = (result['prefix'] + 'scmToolkitRegisterQueueStore(' + declaration[2] + ',' + host + ','
+                           + result['value'] + ',' + coordinator + ')')
             offset = declaration.start() + result.start()
         else:
-            # Newer Codex builds return the native store object directly,
-            # without the compiler's cached-result/comma return expression.
-            # Wrap that exact object while retaining its native action wrapper.
-            original = 'return' + inline[1]
-            replacement = ('return scmToolkitRegisterQueueStore(' + declaration[2] + ',' + manager[3]
+            # Wrap the exact native object, retaining its action wrapper.
+            original = inline[0]
+            replacement = ('return scmToolkitRegisterQueueStore(' + declaration[2] + ',' + host
                            + ',' + inline[1] + ',' + coordinator + ')')
             offset = declaration.start() + inline.start()
         # Restrict replacement to the selected native hook's return expression.
@@ -88,7 +158,7 @@ def transform(source, kind, enabled=True):
                 end = next((match.start() for match in declarations if match.start() > props.start()), len(source))
                 row = source[start:end]
         refs = list(re.finditer(rf'ref:({IDENT}),style:({IDENT}),(?:initial:!1,animate:|children:)', row))
-        preview = list(re.finditer(rf'"aria-label":{IDENT}\.formatMessage\(\{{id:`composer\.queuedMessage\.preview\.trigger\.label`', source))
+        preview = list(re.finditer(rf'"aria-label":{IDENT}\.formatMessage\(\{{id:(?P<quote>[`\"])composer\.queuedMessage\.preview\.trigger\.label(?P=quote)', source))
         if props is None or len(refs) != 1 or len(preview) != 1:
             raise ValueError('Unsupported Codex queued-message row adapter.')
         original = refs[0][0]
@@ -113,16 +183,18 @@ def patch_files(extension_path=None, enabled=True):
     if not candidates:
         return []
     found = {'store': [], 'rows': []}
-    for path in (candidates[0] / 'webview/assets').glob('*.js'):
+    for path in sorted((candidates[0] / 'webview/assets').rglob('*.js')):
         source = path.read_text()
         if 'beginEdit:' in source and 'restoreEdit:' in source and 'visibleMessages:' in source and '.getTurnCoordinator()' in source:
             found['store'].append((path, source))
-        elif 'composer.queuedMessage.preview.trigger.label' in source and 'defaultMessage:' in source:
+        elif ('composer.queuedMessage.preview.trigger.label' in source and 'defaultMessage:' in source
+              and 'fullMessageText:' in source and 'isEditing:' in source):
             found['rows'].append((path, source))
         elif START in source:
             kind = 'store' if 'scmToolkitRegisterQueueStore(' in source.split(START, 1)[0] else 'rows'
             found[kind].append((path, source))
     if enabled and any(len(paths) != 1 for paths in found.values()):
-        raise ValueError('Unsupported Codex queue editing: native capabilities were not identified uniquely.')
+        raise ValueError('Unsupported Codex queue editing: native capabilities were not identified uniquely '
+                         f"(store={len(found['store'])}, rows={len(found['rows'])}).")
     return [(path, old, transform(old, kind, enabled))
             for kind, paths in found.items() for path, old in paths]
