@@ -14,7 +14,7 @@ const { isConflictState, offerConflictRecoveryOptions, generatePreview, safeRela
 const { reviewSyncConflicts, queueSyncReport, registerSyncReportPublisher } = require('../merge/sync-review');
 const { createResolutionCommits, validateDecisions } = require('../merge/resolution-commits');
 const { discoverReferenceMigrations, migrationReviewPaths, verifyReferenceMigrations } = require('../merge/semantic-sync');
-const { loadBranchNameHistory, chooseBranchName, saveBranchNameHistory } = require('./name-selection');
+const { reserveBranchName } = require('./name-selection');
 const { listBranchStrip, checkoutBranchStrip } = require('./strip');
 const { preparePullRequestBranch } = require('./pr-checkout');
 const { resolvePythonExecutable } = require('../ui/python-runtime');
@@ -789,8 +789,7 @@ async function createBranch(repository, { defaultBranch, remote, names, isolateB
     ]));
     const available = [...new Set(names)].filter(name => !used.has(name));
     if (!available.length) throw new Error('All configured pony branch names are already in use.');
-    const history = await loadBranchNameHistory(repository);
-    const { branch, selected } = chooseBranchName(available, history.selected, secureRandomInt);
+    const branch = await reserveBranchName(repository, available, secureRandomInt);
     await repository.status();
     if (repository.state.HEAD?.name !== continueFromBranch
         || (originalTip && repository.state.HEAD.commit !== originalTip)) {
@@ -811,7 +810,6 @@ async function createBranch(repository, { defaultBranch, remote, names, isolateB
       // API fixtures and virtual repositories retain the normal Git API path.
       await repository.createBranch(branch, true, originalTip || `refs/heads/${continueFromBranch}`);
     }
-    await saveBranchNameHistory(history.file, selected);
     return branch;
   }
   let merged = null;
@@ -830,11 +828,9 @@ async function createBranch(repository, { defaultBranch, remote, names, isolateB
   if (merged) {
     const refs = await repository.getRefs({ pattern: ['refs/heads', `refs/remotes/${remote}`] });
     const used = new Set(refs.flatMap(ref => [ref.name, ref.name?.replace(`${remote}/`, '')]));
-    const history = await loadBranchNameHistory(repository);
-    const { branch, selected } = chooseBranchName([...new Set(names)].filter(name => !used.has(name)),
-      history.selected, secureRandomInt);
+    const branch = await reserveBranchName(repository, [...new Set(names)].filter(name => !used.has(name)),
+      secureRandomInt);
     await mergedBranchAction(repository, '--new-branch', branch, remote);
-    await saveBranchNameHistory(history.file, selected);
     await repository.status();
     return branch;
   }
@@ -885,17 +881,14 @@ async function createBranch(repository, { defaultBranch, remote, names, isolateB
       offlineReason ||= errorText(error);
     }
   }
-  const [refs, history] = await Promise.all([
-    repository.getRefs({ pattern: ['refs/heads', `refs/remotes/${remote}`] }),
-    loadBranchNameHistory(repository)
-  ]);
+  const refs = await repository.getRefs({ pattern: ['refs/heads', `refs/remotes/${remote}`] });
   const used = new Set(refs.flatMap(ref => [
     ref.name,
     ref.name?.startsWith(`${remote}/`) ? ref.name.slice(remote.length + 1) : ref.name
   ]));
   const available = [...new Set(names)].filter(name => !used.has(name));
   if (!available.length) throw new Error('All configured pony branch names are already in use.');
-  const { branch, selected } = chooseBranchName(available, history.selected, secureRandomInt);
+  const branch = await reserveBranchName(repository, available, secureRandomInt);
   await repository.status();
   if (repository.state.HEAD?.name !== original) throw new Error('The active branch changed while preparing the new branch.');
   const isolated = isolateBranch && await isolateBranch(branch, start, {
@@ -910,11 +903,6 @@ async function createBranch(repository, { defaultBranch, remote, names, isolateB
     await repository.status();
   } else {
     await repository.createBranch(branch, true, start);
-  }
-  try {
-    await saveBranchNameHistory(history.file, selected);
-  } catch (error) {
-    throw new Error(`Created branch "${branch}", but could not save its name history: ${error.message}`, { cause: error });
   }
   if (offlineReason) {
     try { onOfflineMain?.({ branch, defaultBranch, reason: offlineReason }); }

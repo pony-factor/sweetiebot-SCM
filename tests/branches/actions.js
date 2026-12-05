@@ -240,6 +240,8 @@ async function run() {
     const path = require('node:path');
     const { execFileSync } = require('node:child_process');
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'sweetiebot-branch-rotation-'));
+    const originalHome = os.homedir;
+    os.homedir = () => root;
     try {
       execFileSync('git', ['init', '-b', 'main'], { cwd: root });
       const { repository, calls } = fixture(true);
@@ -250,17 +252,18 @@ async function run() {
       assert.equal(await createBranch(repository, names, () => 0), 'gamma');
       assert.equal(await createBranch(repository, names, () => 0), 'alpha',
         'The history must start a fresh cycle after all names were selected');
-      const historyFile = path.join(root, '.git', 'sweetiebot-branch-name-history.json');
+      const historyFile = path.join(root, '.config', 'sweetiebot', 'sweetiebot-branch-name-history.json');
       assert.deepEqual(JSON.parse(fs.readFileSync(historyFile, 'utf8')).selected, ['alpha']);
       assert.equal(fs.existsSync(path.join(root, 'sweetiebot-branch-name-history.json')), false,
-        'History belongs in Git metadata, not tracked project files');
+        'History belongs in user storage, not the project root');
 
       repository.createBranch = async () => { throw new Error('creation failed'); };
       await assert.rejects(createBranch(repository, names, () => 0), /creation failed/);
-      assert.deepEqual(JSON.parse(fs.readFileSync(historyFile, 'utf8')).selected, ['alpha'],
-        'A failed branch creation must not consume another name');
+      assert.deepEqual(JSON.parse(fs.readFileSync(historyFile, 'utf8')).selected, ['alpha', 'beta'],
+        'A failed branch creation keeps its already-persisted reservation');
       assert.equal(calls.filter(call => call[0] === 'create').length, 4);
     } finally {
+      os.homedir = originalHome;
       fs.rmSync(root, { recursive: true, force: true });
     }
   }

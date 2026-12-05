@@ -31,8 +31,7 @@ function fixture(tracked = false, version = '0.3.0') {
   };
   const dependencies = {
     execute,
-    loadHistory: async () => ({ file: null, selected: [] }),
-    saveHistory: async () => {},
+    reserveName: async (_repository, available, randomInt) => available[randomInt(available.length)],
     randomInt: () => 0,
     openBranch: async (_vscode, _repository, options) => {
       calls.push(['route', options]);

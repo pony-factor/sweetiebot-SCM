@@ -4,7 +4,7 @@ const { execFile } = require('node:child_process');
 const { existsSync } = require('node:fs');
 const path = require('node:path');
 const { promisify } = require('node:util');
-const { loadBranchNameHistory, chooseBranchName, saveBranchNameHistory } = require('./name-selection');
+const { reserveBranchName } = require('./name-selection');
 const { routeBranch } = require('./shared-main');
 const { ghExecutable } = require('./strip');
 
@@ -55,9 +55,8 @@ async function createStackedBranch(vscode, repository, options, dependencies = {
   const used = new Set(refs.flatMap(ref => [
     ref.name, ref.name?.startsWith(`${remote}/`) ? ref.name.slice(remote.length + 1) : ref.name
   ]));
-  const history = await (dependencies.loadHistory || loadBranchNameHistory)(repository);
-  const { branch, selected } = chooseBranchName(
-    [...new Set(names)].filter(name => !used.has(name)), history.selected, dependencies.randomInt
+  const branch = await (dependencies.reserveName || reserveBranchName)(repository,
+    [...new Set(names)].filter(name => !used.has(name)), dependencies.randomInt
   );
   await run('git', ['check-ref-format', '--branch', branch]);
   await repository.status();
@@ -87,7 +86,6 @@ async function createStackedBranch(vscode, repository, options, dependencies = {
   }
   await run('git', ['config', '--local', '--replace-all',
     `branch.${branch}.sweetiebot-stack-parent`, parent]);
-  await (dependencies.saveHistory || saveBranchNameHistory)(history.file, selected);
   await repository.status();
 
   const openBranch = dependencies.openBranch || routeBranch;
