@@ -110,6 +110,15 @@ class QueueReleaseCompatibilityTests(unittest.TestCase):
                 self.assertEqual(result, 1)
                 self.assertIn('exactly one native clipboard Queue registration', report['error'])
 
+    def test_clipboard_diagnostics_do_not_disclose_identifiers_or_strings(self):
+        source = 'secretHandler("composer.queue",secretQueue,{enabled:true}); secretEditor.setSubmitShortcutOverride(null);'
+        shapes = str(probe.clipboard_shapes(source))
+        self.assertIn('composer.queue', shapes)
+        self.assertIn('setSubmitShortcutOverride(null)', shapes)
+        self.assertNotIn('secretHandler', shapes)
+        self.assertNotIn('secretQueue', shapes)
+        self.assertNotIn('secretEditor', shapes)
+
     def test_missing_clipboard_editor_bridge_fails(self):
         with TemporaryDirectory() as directory:
             self.fixture(directory, clipboard=CLIPBOARD.replace('this.dictation=new', 'this.other=new'))

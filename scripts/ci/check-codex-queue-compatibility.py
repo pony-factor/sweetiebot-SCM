@@ -4,6 +4,7 @@ import argparse
 import hashlib
 import json
 from pathlib import Path
+import re
 import subprocess
 import sys
 
@@ -55,17 +56,55 @@ def check(extension, report):
     report['status'] = 'passed'
 
 
+def clipboard_shapes(source):
+    """Summarize nearby native syntax without logging source or identifiers."""
+    token = re.compile(r'''(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`|[A-Za-z_$][\w$]*|\d+|[^\s])''')
+    shapes = []
+    for anchor in ('composer.queue', 'setSubmitShortcutOverride(null)', 'this.dictation=new'):
+        occurrences = list(re.finditer(re.escape(anchor), source))
+        for match in occurrences[:3]:
+            start = max(0, match.start() - 160)
+            end = min(len(source), match.end() + 180)
+            names = {}
+            def shape(fragment):
+                result = []
+                for item in token.finditer(fragment):
+                    value = item[0]
+                    if value[0] in "\"'`":
+                        result.append('S')
+                    elif re.fullmatch(patcher.IDENT, value):
+                        result.append('I' + str(names.setdefault(value, len(names))))
+                    elif value.isdigit():
+                        result.append('N')
+                    else:
+                        result.append(value if value in '.,;(){}[]:?!<>=+-*/&|%' else '_')
+                return ' '.join(result)
+            shapes.append(f'{anchor} ({len(occurrences)}): '
+                          + shape(source[start:match.start()]) + ' @ ' + shape(source[match.end():end]))
+    return shapes
+
+
 def check_clipboard(extension, report):
     """Exercise the production clipboard patch against the installed bundles."""
     assets = extension / 'webview/assets'
     matches = []
+    diagnostics = []
+    native_diagnostics = []
     for path in sorted(assets.rglob('*.js')):
         source = path.read_text()
+        if 'composer.queue' not in source:
+            continue
         edit = composer.clipboard_queue_edit(source)
+        if edit is None:
+            if 'setSubmitShortcutOverride' in source and len(native_diagnostics) < 3:
+                native_diagnostics.append(clipboard_shapes(source))
+            elif len(diagnostics) < 2:
+                diagnostics.append(clipboard_shapes(source))
         if edit is not None:
             matches.append((path, edit))
     if len(matches) != 1:
-        raise ValueError(f'Expected exactly one native clipboard Queue registration; found {len(matches)}.')
+        raise ValueError(f'Expected exactly one native clipboard Queue registration; found {len(matches)}. '
+                         f'Anonymized candidate shapes: {native_diagnostics or diagnostics}')
     queue_path, (_, replacement) = matches[0]
     queue_verified = False
     editor_verified = False
