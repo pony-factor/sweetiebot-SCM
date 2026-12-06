@@ -22,6 +22,12 @@ END = '\n/* scm-toolkit-codex-usage:end */\n'
 ASSET = Path(__file__).resolve().parent.parent / 'assets/codex/usage.js'
 HIDE_ASSET = ASSET.parent / 'hide/reset-times.js'
 IDENTIFIER = r'[A-Za-z_$][\w$]*'
+ASYNC_TRIGGER = '"data-composer-navigation-target":"run-location"'
+ASYNC_HEADING = 'id:"composer.mode.rateLimit.heading"'
+
+
+def is_async_usage_bundle(source):
+    return 'ComposerUtilityBar:()=>' in source and ASYNC_TRIGGER in source and ASYNC_HEADING in source
 
 
 def mode_edits(js):
@@ -75,6 +81,46 @@ def direct_usage_edits(js):
     ]
 
 
+def async_usage_edits(js, pie_indicator, reset_countdown, reset_time_pie, hide_reset_times):
+    """Use the native query and render inside the native run-location trigger."""
+    trigger = re.search(
+        rf'\(0,({IDENTIFIER})\.jsx\)\({IDENTIFIER}\.{IDENTIFIER},\{{'
+        rf'"aria-label":{IDENTIFIER},{ASYNC_TRIGGER},[^{{}}]*?'
+        rf'icon:({IDENTIFIER}),indicator:"chevron",value:{IDENTIFIER},valueClassName:"max-w-40"', js)
+    if trigger is None:
+        raise ValueError('Unsupported Codex build: async usage menu trigger could not be identified.')
+    jsx, native_icon = trigger.groups()
+    edits = []
+    if pie_indicator:
+        query = re.search(
+            rf'\{{data:({IDENTIFIER})\}}=(\(0,{IDENTIFIER}\.{IDENTIFIER}\)\({IDENTIFIER}\.{IDENTIFIER}\)),'
+            rf'({IDENTIFIER})=void 0===\1\?null:\1,({IDENTIFIER})=\3\?\.plan_type', js)
+        if query is None:
+            raise ValueError('Unsupported Codex build: async composer usage query could not be identified.')
+        icon = (
+            f'(0,{jsx}.jsx)(function SweetiebotUsage(e){{'
+            f'let{{data:usage}}={query[2]},percent=scmToolkitRemainingUsage(usage);'
+            f'return percent==null?e.fallback:(0,{jsx}.jsx)(`scm-toolkit-usage-meter`,'
+            '{percent,"weekly-percent":scmToolkitWeeklyRemainingUsage(usage)??"unavailable"});'
+            f'}},{{fallback:{native_icon}}})'
+        )
+        patched_trigger = trigger[0].replace(f'icon:{native_icon},', f'icon:{icon},', 1)
+        edits.append((trigger[0], patched_trigger))
+    if reset_countdown or reset_time_pie or hide_reset_times:
+        reset = re.search(
+            rf'({IDENTIFIER})=null==({IDENTIFIER})\?null:\(0,{IDENTIFIER}\.{IDENTIFIER}\)\(\2\),'
+            rf'({IDENTIFIER})\[0\]=({IDENTIFIER})\.resetsAt', js)
+        if reset is None:
+            raise ValueError('Unsupported Codex build: async usage reset could not be identified.')
+        timestamp = 'null' if hide_reset_times else (
+            f'null=={reset[2]}?null:(0,{jsx}.jsx)(`scm-toolkit-menu-reset`,{{'
+            f'"reset-at":{reset[4]}.resetsAt,"window-minutes":{reset[4]}.windowDurationMins'
+            + (',"show-pie":"true"' if reset_time_pie else '') + '})'
+        )
+        edits.append((reset[0], f'{reset[1]}={timestamp},{reset[3]}[0]={reset[4]}.resetsAt'))
+    return edits
+
+
 def hide_reset_runtime():
     # The installer may also add reset hiding to this same ES module.
     # Keep this copy's helper declarations out of the shared module scope.
@@ -100,6 +146,17 @@ def transform(js, enabled=True, hide_reset_times=False, pie_indicator=False, res
             js = js.replace(replacement, original, 1)
     if not enabled:
         return js
+
+    if is_async_usage_bundle(js):
+        if not (pie_indicator or reset_countdown or reset_time_pie or hide_reset_times):
+            return js
+        edits = async_usage_edits(js, pie_indicator, reset_countdown, reset_time_pie, hide_reset_times)
+        for original, replacement in edits:
+            if js.count(original) != 1:
+                raise ValueError('Unsupported Codex build: async composer usage anchor is ambiguous.')
+            js = js.replace(original, replacement, 1)
+        asset = 'const scmToolkitPreserveRunLocation = true;\n' + ASSET.read_text()
+        return js + START + '/* edits:' + json.dumps(edits) + ' */\n' + asset + END
 
     usage_menu_edits = [] if cloud_tasks else direct_usage_edits(js)
 
@@ -191,7 +248,14 @@ def patch_files(extension_path=None, enabled=True, hide_reset_times=False, pie_i
     candidates = ([Path(extension_path)] if extension_path else
                   sorted((Path.home() / '.vscode/extensions').glob('openai.chatgpt-*'), reverse=True))
     for candidate in candidates:
-        for path in (candidate / 'webview/assets').glob('composer-utility-bar-*.js'):
+        assets = candidate / 'webview/assets'
+        for path in sorted((assets / 'async').glob('*.js')):
+            original = path.read_text()
+            if START in original or is_async_usage_bundle(original):
+                yield path, original, transform(
+                    original, enabled, hide_reset_times, pie_indicator, reset_countdown, reset_time_pie, cloud_tasks
+                )
+        for path in assets.glob('composer-utility-bar-*.js'):
             original = path.read_text()
             if START in original or 'id:`composer.mode.local`' in original:
                 yield path, original, transform(
