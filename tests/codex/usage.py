@@ -11,8 +11,9 @@ for _sb_parent in _sb_path(__file__).resolve().parents:
         importaliases.install()
         break
 
-import unittest
+import re
 import subprocess
+import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -51,8 +52,8 @@ class CodexUsageTests(unittest.TestCase):
             )
         self.assertEqual(path, bundle)
         self.assertEqual(original, ASYNC_FIXTURE)
-        self.assertIn('(0,d.Ul)(usage.Ix),percent=scmToolkitRemainingUsage(usage)', patched)
-        self.assertIn('return percent==null?e.fallback:', patched)
+        self.assertIn('(0,d.Ul)(usage.Ix)?.data;', patched)
+        self.assertIn('return scmToolkitUsagePercent==null?scmToolkitUsageProps.fallback:', patched)
         self.assertIn('scm-toolkit-usage-meter', patched)
         self.assertIn('"aria-label":label,"data-composer-navigation-target":"run-location"', patched)
         self.assertIn('fallback:glyph}),indicator:"chevron",value:location', patched)
@@ -66,6 +67,27 @@ class CodexUsageTests(unittest.TestCase):
         self.assertNotIn('"show-pie":"true"', hidden)
         checked = subprocess.run(['node', '--input-type=module', '--check'], input=patched,
                                  text=True, capture_output=True)
+        self.assertEqual(checked.returncode, 0, checked.stderr)
+
+    def test_async_usage_icon_renders_before_usage_query_is_available(self):
+        patched = codex_usage.transform(ASYNC_FIXTURE, pie_indicator=True)
+        icon = re.search(r'function SweetiebotUsage\(\w+\)\{.*?\}(?=,\{fallback:)', patched)[0]
+        checked = subprocess.run(['node', '--input-type=module'], input=f'''
+            import assert from 'node:assert/strict';
+            let queryResult;
+            const d = {{Ul: () => queryResult}};
+            const usage = {{Ix: 'usage'}};
+            const n = {{jsx: (tag, props) => ({{tag, props}})}};
+            const scmToolkitRemainingUsage = data => data?.remaining;
+            const scmToolkitWeeklyRemainingUsage = data => data?.weekly;
+            const fallback = {{icon: 'native'}};
+            {icon}
+            assert.equal(SweetiebotUsage({{fallback}}), fallback);
+            queryResult = {{data: {{remaining: 0, weekly: 71}}}};
+            assert.deepEqual(SweetiebotUsage({{fallback}}), {{
+                tag: 'scm-toolkit-usage-meter', props: {{percent: 0, 'weekly-percent': 71}},
+            }});
+        ''', text=True, capture_output=True)
         self.assertEqual(checked.returncode, 0, checked.stderr)
 
     def test_usage_meter_and_native_local_mode_are_reversible(self):

@@ -98,10 +98,11 @@ def async_usage_edits(js, pie_indicator, reset_countdown, reset_time_pie, hide_r
         if query is None:
             raise ValueError('Unsupported Codex build: async composer usage query could not be identified.')
         icon = (
-            f'(0,{jsx}.jsx)(function SweetiebotUsage(e){{'
-            f'let{{data:usage}}={query[2]},percent=scmToolkitRemainingUsage(usage);'
-            f'return percent==null?e.fallback:(0,{jsx}.jsx)(`scm-toolkit-usage-meter`,'
-            '{percent,"weekly-percent":scmToolkitWeeklyRemainingUsage(usage)??"unavailable"});'
+            f'(0,{jsx}.jsx)(function SweetiebotUsage(scmToolkitUsageProps){{'
+            f'const scmToolkitUsageData={query[2]}?.data;'
+            'const scmToolkitUsagePercent=scmToolkitRemainingUsage(scmToolkitUsageData);'
+            f'return scmToolkitUsagePercent==null?scmToolkitUsageProps.fallback:(0,{jsx}.jsx)(`scm-toolkit-usage-meter`,'
+            '{percent:scmToolkitUsagePercent,"weekly-percent":scmToolkitWeeklyRemainingUsage(scmToolkitUsageData)??"unavailable"});'
             f'}},{{fallback:{native_icon}}})'
         )
         patched_trigger = trigger[0].replace(f'icon:{native_icon},', f'icon:{icon},', 1)
