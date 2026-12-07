@@ -28,7 +28,7 @@ class InkwellHandoffTests(unittest.TestCase):
             root = Path(directory).resolve()
             original = b"Unchanged.\r\nA teh sentence.\r\nLast line."
             (root / "note.md").write_bytes(original)
-            response = {"version": 1, "model": "inkwell:0.1.0", "corrections": [
+            response = {"version": 2, "model": "inkwell:0.1.0", "corrections": [
                 {"index": 1, "before": "A teh sentence.", "after": "A the sentence."}
             ]}
             result = subprocess.CompletedProcess([], 0, stdout=json.dumps(response).encode())
@@ -40,9 +40,24 @@ class InkwellHandoffTests(unittest.TestCase):
             self.assertEqual(proposal, ("inkwell:0.1.0", original, original.replace(b"teh", b"the")))
             self.assertEqual(run.call_args.args[0], command)
             self.assertEqual(json.loads(run.call_args.kwargs["input"]), {
-                "version": 1, "file": "note.md", "content": original.decode(), "ranges": [[2, 2]],
+                "version": 2, "file": "note.md", "content": original.decode(), "ranges": [[2, 2]],
             })
             self.assertEqual((root / "note.md").read_bytes(), original)
+
+    def test_soft_wrap_join_preserves_other_lines_and_endings(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            original = b"Before.\r\nSee the\r\n[link](https://example.com).\r\nAfter."
+            (root / "note.md").write_bytes(original)
+            response = {"model": "inkwell:0.1.0", "corrections": [
+                {"index": 1, "before": "See the\r\n[link](https://example.com).",
+                 "after": "See the [link](https://example.com)."}
+            ]}
+            with patch.object(worker, "changed_line_ranges", return_value=[(2, 3)]), patch.object(
+                worker, "request_inkwell", return_value=response
+            ):
+                result = worker.spellcheck_file(["node"], root, [], "note.md")
+            self.assertEqual(result[2], original.replace(b"See the\r\n", b"See the "))
 
     def test_rejects_edits_outside_ranges_or_with_stale_original(self):
         with tempfile.TemporaryDirectory() as directory:

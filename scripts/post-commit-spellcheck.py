@@ -187,7 +187,7 @@ def inkwell_command(core: ModuleType) -> list[str]:
 
 
 def request_inkwell(command: list[str], path: str, content: str, ranges: list[tuple[int, int]]) -> dict:
-    request = {"version": 1, "file": path, "content": content, "ranges": ranges}
+    request = {"version": 2, "file": path, "content": content, "ranges": ranges}
     result = subprocess.run(
         command, input=json.dumps(request, ensure_ascii=False).encode("utf-8"),
         stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, check=False, timeout=600,
@@ -195,7 +195,7 @@ def request_inkwell(command: list[str], path: str, content: str, ranges: list[tu
     if result.returncode != 0:
         raise RuntimeError("Inkwell could not review the Markdown.")
     payload = json.loads(result.stdout)
-    if not isinstance(payload, dict) or payload.get("version") != 1:
+    if not isinstance(payload, dict) or payload.get("version") != request["version"]:
         raise ValueError("Unsupported Inkwell response.")
     return payload
 
@@ -228,22 +228,29 @@ def spellcheck_file(command: list[str], root: Path, global_args: list[str], path
 
     # Apply only the explicit line replacements covered by the request.
     lines = content.split("\n")
-    touched = set()
+    replacements = []
+    previous_end = 0
     for edit in corrections:
         if not isinstance(edit, dict):
             raise ValueError("Invalid Inkwell correction.")
         index, before, after = (edit.get(key) for key in ("index", "before", "after"))
-        if (type(index) is not int or index in touched or not 0 <= index < len(lines)
-                or not any(start <= index + 1 <= end for start, end in ranges)
-                or not isinstance(before, str) or not isinstance(after, str)
-                or re.search(r"[\r\n\0]", after)):
+        if (type(index) is not int or index < previous_end or not isinstance(before, str)
+                or not isinstance(after, str) or re.search(r"[\r\n\0]", after)):
             raise ValueError("Invalid Inkwell line replacement.")
-        # split() retains the carriage return in a CRLF line.
-        suffix = "\r" if lines[index].endswith("\r") and index < len(lines) - 1 else ""
-        if lines[index] != before + suffix:
+        end = index + before.count("\n") + 1
+        if (end > len(lines) or not all(
+                any(start <= line <= stop for start, stop in ranges)
+                for line in range(index + 1, end + 1)
+        )):
+            raise ValueError("Inkwell correction covers an unchanged line.")
+        # split() retains the carriage return in CRLF input.
+        suffix = "\r" if lines[end - 1].endswith("\r") and end < len(lines) else ""
+        if "\n".join(lines[index:end]) != before + suffix:
             raise ValueError("Inkwell correction does not match the source.")
-        touched.add(index)
-        lines[index] = after + suffix
+        replacements.append((index, end, after + suffix))
+        previous_end = end
+    for index, end, replacement in reversed(replacements):
+        lines[index:end] = [replacement]
     updated = "\n".join(lines).encode("utf-8")
     return (model, original, updated) if updated != original else None
 
