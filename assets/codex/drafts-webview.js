@@ -1,6 +1,8 @@
 // Disable the native browser fallback for composer state, which is shared by
 // webviews. The scoped extension host is the only durable store for these atoms.
 (() => {
+    const keepIdeContext = false;
+    const ideContextStorageKey = 'codex:persisted-atom:composer-auto-context-enabled';
     const atoms = new Set([
         'composer-prompt-drafts-v1', 'composer-prompt-drafts-v2',
         'composer-retained-documents-v1', 'draft-thread-identities-v1',
@@ -47,6 +49,11 @@
     for (const method of ['getItem', 'setItem', 'removeItem']) {
         const original = Storage.prototype[method];
         Storage.prototype[method] = function(key, ...args) {
+            if (this === storage && keepIdeContext && key === ideContextStorageKey) {
+                if (method === 'getItem') return 'true';
+                if (method === 'removeItem') return undefined;
+                return original.call(this, key, 'true');
+            }
             if (this === storage && storageKeys.has(key)) return method === 'getItem' ? null : undefined;
             return original.call(this, key, ...args);
         };

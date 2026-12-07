@@ -25,6 +25,7 @@
     "onCommand:sweetiebot.launchDevelopment",
     "onCommand:sweetiebot.resolveDefaultBranch",
     "onCommand:sweetiebot.openPullRequestChat",
+    "onCommand:sweetiebot.capturePullRequestSource",
     "onCommand:sweetiebot.pullRequestEligibility",
     "onCommand:sweetiebot.warnAboutDuplicatePullRequest",
     "onCommand:sweetiebot.createLocalPullRequest",
@@ -623,7 +624,7 @@
         "sweetiebot.prWarningHighlights": {
           "type": "boolean",
           "default": false,
-          "description": "Opt in to highlighting the PR icon when eligibility verification fails. Off keeps its normal muted gray appearance; PR safeguards and tooltip details remain available."
+          "description": "Opt in to highlighting the PR warning tooltip when eligibility verification fails. The PR icon stays neutral."
         },
         "sweetiebot.pullRequestQuickMerge": {
           "type": "boolean",

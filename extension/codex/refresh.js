@@ -123,7 +123,7 @@ function registerCodexRefresh(vscode, context, beforeReload = async () => {}) {
     });
     const running = child;
     let finished = false, timedOut = false;
-    let coreRepaired = false, outputTail = '';
+    let runtimeRepaired = false, outputTail = '';
     const timeout = setTimeout(() => {
       timedOut = true;
       output.appendLine('Automatic repair timed out; it will retry later.');
@@ -156,9 +156,9 @@ function registerCodexRefresh(vscode, context, beforeReload = async () => {}) {
           output.appendLine(`Retrying automatic repair in ${delay / 1000} seconds.`);
           schedule(delay);
         }
-        // A later release/optional patch failure cannot strand the core UI
-        // that the local preflight successfully restored.
-        if (!coreRepaired) return;
+        // Activate independently repaired UI or Codex handoff code even
+        // when another component in the same installer run fails.
+        if (!runtimeRepaired) return;
       }
       if (code === 0 && !timedOut) failures = 0;
       clearTimeout(settleTimer);
@@ -175,7 +175,8 @@ function registerCodexRefresh(vscode, context, beforeReload = async () => {}) {
       const message = data.toString();
       output.append(message);
       outputTail += message;
-      if (outputTail.includes('Sweetiebot core repair complete.')) coreRepaired = true;
+      if (outputTail.includes('Sweetiebot core repair complete.')
+          || outputTail.includes('Sweetiebot independent Codex repair complete.')) runtimeRepaired = true;
       if (outputTail.includes('Browser session changes require a full VS Code quit and restart')) {
         if (appPid) void Promise.resolve(restartState?.update(restartKey, appPid)).catch(error => {
           output.appendLine('Could not remember the browser restart notice: ' + error.message);

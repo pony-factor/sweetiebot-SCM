@@ -336,7 +336,7 @@ async function finishSpellcheckPreview(vscode, sessionId, action, message, runAc
         if ((await vscode.commands?.getCommands?.(true) || []).includes('sweetiebot.queueCommit')) {
           const result = await vscode.commands.executeCommand('sweetiebot.queueCommit', vscode.Uri.file(session.root), {
             paths: session.paths, message: '', description: message.trim(), trailer: session.trailer,
-            push: commitAndPush, skipSpellcheck: true
+            push: commitAndPush, followPushCheckbox: true, skipSpellcheck: true
           });
           if (result?.queued !== true) throw new Error('The reviewed spellcheck commit was not queued.');
           queuedCommit = true;

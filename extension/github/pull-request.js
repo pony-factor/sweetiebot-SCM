@@ -542,8 +542,9 @@ function registerPullRequestCommand(vscode, context, dependencies = {}) {
 
   const warnAboutDuplicate = async (branch, { reason, pullRequest } = {}) => {
     if (reason === 'drafting') {
-      await vscode.window.showWarningMessage(`A pull request for ${branch} is already being drafted in Kefania.`);
-      return;
+      return await vscode.window.showWarningMessage(
+        `A pull request for ${branch} is already being drafted in Kefania. Another attempt may duplicate work.`,
+        { modal: true }, 'Bypass') === 'Bypass';
     }
     if (reason !== 'open-pr' && reason !== 'same-starting-base') return;
     const number = pullRequest?.number;
@@ -551,12 +552,15 @@ function registerPullRequestCommand(vscode, context, dependencies = {}) {
     const url = typeof pullRequest?.url === 'string' &&
       /^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/[1-9]\d*$/.test(pullRequest.url) ? pullRequest.url : undefined;
     const message = reason === 'same-starting-base'
-      ? `PR${label} already used this starting base for ${branch}. A new PR requires a different starting base.`
+      ? `PR${label} already used this starting base for ${branch}. Sweetiebot normally requires a different starting base.`
       : `${pullRequest?.isDraft ? 'Draft PR' : 'PR'}${label} already exists for ${branch}.`;
-    const choice = await vscode.window.showWarningMessage(message, ...(url ? ['Open Pull Request'] : []));
+    const choice = await vscode.window.showWarningMessage(message +
+      ' Bypass starts another drafting attempt; GitHub may still reject duplicate publication.',
+      { modal: true }, 'Bypass', ...(url ? ['Open Pull Request'] : []));
     if (choice === 'Open Pull Request' && url) {
       await vscode.commands.executeCommand('vscode.open', vscode.Uri.parse(url));
     }
+    return choice === 'Bypass';
   };
   context.subscriptions.push(vscode.commands.registerCommand('sweetiebot.warnAboutDuplicatePullRequest', warnAboutDuplicate));
 
@@ -679,6 +683,10 @@ function registerPullRequestCommand(vscode, context, dependencies = {}) {
     handoff = () => createDraftHandoff(uri => uriHandler.handleUri(uri));
   }
 
+  // Capture the originating chat at request time, rather than when Git becomes ready.
+  context.subscriptions.push(vscode.commands.registerCommand('sweetiebot.capturePullRequestSource', () =>
+    readOptionalCodexConversation(vscode)));
+
   context.subscriptions.push(vscode.commands.registerCommand('sweetiebot.openPullRequestChat', async (uri, options) => {
     const extension = vscode.extensions.getExtension('vscode.git');
     if (!extension) throw new Error('The VS Code Git extension is unavailable.');
@@ -702,23 +710,25 @@ function registerPullRequestCommand(vscode, context, dependencies = {}) {
     const remote = repository.state.remotes.find(candidate => candidate.name === options.remote);
     const sourceRepositoryUrl = githubRepository(remote?.pushUrl || remote?.fetchUrl);
     if (!sourceRepositoryUrl) throw new Error('The selected remote must identify a GitHub repository.');
+    // An explicit override is scoped to this captured PR request, including
+    // its independent workspace handoff. It does not alter GitHub constraints.
+    const allowDuplicate = async blocker => {
+      if (options.explicitNewPullRequest !== true) return false;
+      if (options.allowDuplicatePR === true) return true;
+      if (!await warnAboutDuplicate(branch, blocker)) return false;
+      options = { ...options, allowDuplicatePR: true };
+      return true;
+    };
     if (await hasDraft(repository.rootUri.fsPath, sourceRepositoryUrl, branch, options.draftMarker)) {
-      await warnAboutDuplicate(branch, { reason: 'drafting' });
-      return { drafting: true };
+      if (options.explicitNewPullRequest !== true) await warnAboutDuplicate(branch, { reason: 'drafting' });
+      if (!await allowDuplicate({ reason: 'drafting' })) return { drafting: true };
     }
     const target = options.base === selectedBase
       ? await resolveTarget(vscode, sourceRepositoryUrl, options.base)
       : { repository: sourceRepositoryUrl.slice('https://github.com/'.length),
         repositoryUrl: sourceRepositoryUrl, base: options.base };
-    // Cached SCM eligibility can predate a new PR. Check before any fork
-    // selection prompts or conversation sharing.
-    if (options.explicitNewPullRequest === true && target.fork) {
-      const existing = await findBranchPR(target, sourceRepositoryUrl, branch);
-      if (existing) {
-        await warnAboutDuplicate(branch, { reason: 'open-pr', pullRequest: existing });
-        return { ...existing, existing: true, repositoryUrl: existing.url.replace(/\/pull\/\d+$/, '') };
-      }
-    }
+    // Check for existing PRs after the destination is chosen, so a PR on
+    // upstream does not block opening a PR against the fork (or vice versa).
     const checkCommitQueue = () => (dependencies.pendingPRCommits || pendingPRCommits)(vscode, context, root, branch);
     let waitForCommits = await checkCommitQueue();
     if (!waitForCommits) await verifyPublished(repository.rootUri.fsPath, branch, options.remote);
@@ -732,10 +742,8 @@ function registerPullRequestCommand(vscode, context, dependencies = {}) {
     // Recheck at click time, before sharing a conversation or launching a
     // workspace. The picker's cached eligibility can predate PR publication.
     const existing = await findOpenPR(vscode, repositoryUrl, branch, undefined, selected.headRepository);
-    if (existing) {
-      if (options.explicitNewPullRequest === true) {
-        await warnAboutDuplicate(branch, { reason: 'open-pr', pullRequest: existing });
-      } else {
+    if (existing && !await allowDuplicate({ reason: 'open-pr', pullRequest: existing })) {
+      if (options.explicitNewPullRequest !== true) {
         await vscode.window.showInformationMessage(`PR #${existing.number} already exists for ${branch}; opening it instead.`);
         await vscode.commands.executeCommand('vscode.open', vscode.Uri.parse(existing.url));
       }
@@ -820,19 +828,21 @@ function registerPullRequestCommand(vscode, context, dependencies = {}) {
         // A queued commit may finish after the original click-time probe.
         // Still require a fresh, explicit choice before changing the base.
         if (target.fork && !selected.fallbackToFork && upstreamAccessFailure(error)) {
+          const forkBase = target.forkBase || 'main';
           const choice = await vscode.window.showWarningMessage(
-            `Upstream access failed for ${target.repository}: ${error.message}. Open the PR against your fork ${target.headRepository}:main instead? No upstream PR will be created.`,
-            { modal: true }, 'Open PR on fork main');
-          if (choice === 'Open PR on fork main') {
+            `Upstream access failed for ${target.repository}: ${error.message}. Open the PR against your fork ${target.headRepository}:${forkBase} instead? No upstream PR will be created.`,
+            { modal: true }, 'Open PR in my fork');
+          if (choice === 'Open PR in my fork') {
             input.repository = target.headRepository;
             delete input.headRepository;
-            input.base = 'main';
-            options.base = 'main';
+            input.base = forkBase;
+            options.base = forkBase;
+            options.forkTargetDecision = 'fork-main';
             repositoryUrl = sourceRepositoryUrl;
             try {
               evidence = await comparePublished();
             } catch (fallbackError) { evidenceError = fallbackError; }
-          } else evidenceError = new Error('Upstream access failed and fork/main was not approved.');
+          } else evidenceError = new Error('Upstream access failed and publishing to the fork was not approved.');
         } else evidenceError = error;
       }
       // Kefania identifies PRs by their head branch, even when they target another base.
@@ -842,9 +852,13 @@ function registerPullRequestCommand(vscode, context, dependencies = {}) {
         if (!Number.isSafeInteger(number) || number < 1 || url !== `${repositoryUrl}/pull/${number}`) {
           throw new Error('Kefania returned an invalid existing pull-request reference.');
         }
-        await vscode.window.showInformationMessage(`PR #${number} already exists for ${branch}; opening it instead.`);
-        await vscode.commands.executeCommand('vscode.open', vscode.Uri.parse(url));
-        return { ...evidence.existingPullRequest, existing: true, repositoryUrl };
+        if (!await allowDuplicate({ reason: 'open-pr', pullRequest: evidence.existingPullRequest })) {
+          if (options.explicitNewPullRequest !== true) {
+            await vscode.window.showInformationMessage(`PR #${number} already exists for ${branch}; opening it instead.`);
+            await vscode.commands.executeCommand('vscode.open', vscode.Uri.parse(url));
+          }
+          return { ...evidence.existingPullRequest, existing: true, repositoryUrl };
+        }
       }
       if (evidence && typeof evidence.newPullRequest?.allowed !== 'boolean') {
         throw new Error('Update Kefania to verify PR eligibility against previous starting bases.');
@@ -853,10 +867,12 @@ function registerPullRequestCommand(vscode, context, dependencies = {}) {
       // even if the prior PR was merged months ago and new commits were added.
       if (evidence?.newPullRequest?.reason === 'same-starting-base') {
         const previous = evidence.newPullRequest.pullRequest;
-        await vscode.window.showInformationMessage(
-          `PR #${previous?.number ?? '?'} already used the starting base for ${branch}. Create a new branch from a different base commit.`
-        );
-        return { skipped: true, reason: 'same-starting-base', repositoryUrl };
+        if (!await allowDuplicate({ reason: 'same-starting-base', pullRequest: previous })) {
+          if (options.explicitNewPullRequest !== true) await vscode.window.showInformationMessage(
+            `PR #${previous?.number ?? '?'} already used the starting base for ${branch}. Create a new branch from a different base commit.`
+          );
+          return { skipped: true, reason: 'same-starting-base', repositoryUrl };
+        }
       }
       // Kefania's published comparison is authoritative: an empty branch cannot
       // produce a PR, so do not open either the draft or independent pony chat.
@@ -866,7 +882,9 @@ function registerPullRequestCommand(vscode, context, dependencies = {}) {
         );
         return { skipped: true, reason: 'no-commits', repositoryUrl };
       }
-      if (evidence && evidence.newPullRequest?.allowed !== true) {
+      if (evidence && evidence.newPullRequest?.allowed !== true
+          && !(options.explicitNewPullRequest === true && options.allowDuplicatePR === true
+            && ['open-pr', 'same-starting-base', 'drafting'].includes(evidence.newPullRequest?.reason))) {
         throw new Error('Kefania could not verify that this branch is eligible for a new PR.');
       }
     };

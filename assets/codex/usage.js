@@ -1,13 +1,25 @@
-function scmToolkitRemainingUsage(usage) {
-    const windows = usage?.rate_limit;
+function scmToolkitUsageWindows(usage, selectedModel) {
+    const additional = Array.isArray(usage?.additional_rate_limits)
+        ? usage.additional_rate_limits.filter(limit => limit?.rate_limit) : [];
+    const normalize = name => String(name || '').trim().toLowerCase().replace(/[_.\s]+/g, '-');
+    const active = normalize(selectedModel || usage?.rate_limit_name);
+    const named = active && additional.find(limit => normalize(limit.limit_name) === active);
+    // Codex can expose the selected model's allowance only in
+    // additional_rate_limits while leaving the general rate_limit empty.
+    return named?.rate_limit || usage?.rate_limit
+        || (additional.length === 1 ? additional[0].rate_limit : null);
+}
+
+function scmToolkitRemainingUsage(usage, selectedModel) {
+    const windows = scmToolkitUsageWindows(usage, selectedModel);
     const bucket = [windows?.primary_window, windows?.secondary_window]
         .find(bucket => bucket?.limit_window_seconds === 300 * 60
             && Number.isFinite(bucket.used_percent));
     return bucket ? Math.round(Math.max(0, Math.min(100, 100 - bucket.used_percent))) : null;
 }
 
-function scmToolkitWeeklyRemainingUsage(usage) {
-    const windows = usage?.rate_limit;
+function scmToolkitWeeklyRemainingUsage(usage, selectedModel) {
+    const windows = scmToolkitUsageWindows(usage, selectedModel);
     const bucket = [windows?.primary_window, windows?.secondary_window]
         .find(bucket => bucket?.limit_window_seconds === 7 * 24 * 60 * 60
             && Number.isFinite(bucket.used_percent));
@@ -398,7 +410,9 @@ function scmToolkitKeepUsageFresh(refetch) {
 
     // Keep pie-bearing location values visible under both native collapse rules.
     const style = document.createElement('style');
-    const localOnly = typeof scmToolkitCloudTasks === 'undefined' || !scmToolkitCloudTasks;
+    const preserveRunLocation = typeof scmToolkitPreserveRunLocation !== 'undefined'
+        && scmToolkitPreserveRunLocation;
+    const localOnly = !preserveRunLocation && (typeof scmToolkitCloudTasks === 'undefined' || !scmToolkitCloudTasks);
     style.textContent = `
       button[data-composer-navigation-target="run-location"]
       [data-composer-footer-collapse]:has(:is(scm-toolkit-usage-pie, scm-toolkit-usage-meter)) {
@@ -417,11 +431,12 @@ function scmToolkitKeepUsageFresh(refetch) {
         position:absolute; left:0; bottom:0; height:2px; pointer-events:none;
         border-radius:0 1px 1px 0; z-index:1;
       }
+    ` + (preserveRunLocation ? '' : `
       button[data-composer-navigation-target="run-location"]:has(scm-toolkit-usage-meter)
       :is(svg, [class*="ComposerDropdownLabelIcon_"]) {
         display:none;
       }
-    ` + (localOnly ? `
+    `) + (localOnly ? `
       button[data-composer-navigation-target="run-location"]:not([data-scm-toolkit-direct-usage], :has(scm-toolkit-usage-meter, scm-toolkit-usage-pie)) { display:none !important; }
       button[data-composer-navigation-target="run-location"]:has(scm-toolkit-usage-meter) {
         opacity:1 !important; color:inherit !important; order:-1;
