@@ -273,6 +273,17 @@ class BackgroundCommitRecoveryTests(BackgroundCommitFixture):
         self.assertEqual(self.job(directory)['tree'], prepared)
         self.assertEqual(self.git('rev-parse', 'HEAD^{tree}'), prepared)
 
+    def test_spellcheck_review_preflight_preserves_approved_whitespace(self):
+        path = self.repo / 'story.txt'
+        path.write_text('Preserve this approved text  \n\n')
+        self.git('add', 'story.txt')
+        original = self.git('write-tree')
+        with patch.object(worker.core, 'normalize_staged_final_newlines',
+                          side_effect=AssertionError('Inkwell owns the reviewed formatting')):
+            prepared = worker.prepare_staged_preflight(preserve_whitespace=True)['stagedTree']
+        self.assertEqual(prepared, original)
+        self.assertEqual(path.read_text(), 'Preserve this approved text  \n\n')
+
     def test_normalized_stage_approval_rejects_concurrent_changes(self):
         prepared = worker.prepare_staged_preflight()['stagedTree']
         snapshot = self.approved_snapshot()
