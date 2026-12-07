@@ -8,8 +8,10 @@ Stage and review the exact diff. Sweetiebot retains VS Code's Git commit behavio
 
 | Mode | Behavior | Default |
 | --- | --- | --- |
-| Commit and Commit & Push | Save the staged tree locally, finalize any temporary title in order, then consult the current Push checkbox | Standard |
+| Commit and Commit & Push | Save the staged tree locally, finalize any temporary title in order, then consult that repository’s current Push checkbox | Standard |
 | Auto-commit with Codex | Every 30 seconds when opted in: stage changed files and commit locally with co-author; no automatic push | Opt-in, **off** |
+
+The Push checkbox is remembered by Git checkout path. A newly opened checkout starts unchecked, even if another repository is configured to push. Reopening a checkout restores its own choice; other repositories and their queued commits are unaffected. The old native global `git.postCommitCommand` value is not used as a Sweetiebot checkbox default.
 
 Saved values for the retired `sweetiebot.durableBackgroundCommits` VS Code setting and the older `sweetiebot.ai-commit-async` Git setting have no effect on new commits. Unfinished legacy jobs retain their recovery and push barriers.
 

@@ -76,6 +76,7 @@ const configuration = {
   }
 };
 const widget = {
+  scmToolkitPushRoot: { fsPath: '/repo' },
   element: {closest: () => root, ownerDocument: doc},
   disposables: {add(item) { this.item = item; }}
 };
@@ -184,12 +185,12 @@ configurationListener({affectsConfiguration: key => key === 'sweetiebot.outgoing
 assert.equal(nativeCaption.textContent, ' Sync Changes', 'Clearing custom name restores native caption');
 
 values.outgoingSyncLabel = 'To origin';
-values.postCommitCommand = 'push';
+values.repositoryPushPreferences = { '/repo': true };
 showCounts = false;
 configurationListener({affectsConfiguration: key => key === 'sweetiebot.outgoingSyncLabel'});
 assert.equal(nativeCaption.textContent, ' To origin', 'Commit-and-push spinner works before counts appear');
-values.postCommitCommand = 'none';
-configurationListener({affectsConfiguration: key => key === 'git.postCommitCommand'});
+values.repositoryPushPreferences = {};
+configurationListener({affectsConfiguration: key => key === 'sweetiebot.repositoryPushPreferences'});
 assert.equal(nativeCaption.textContent, ' Sync Changes', 'No-count fallback only applies to push configuration');
 // Match the real Git markup: the full caption and count share a span.
 showCounts = true;

@@ -281,8 +281,8 @@ async function finishSpellcheckPreview(vscode, sessionId, action, message, runAc
   // The Source Control push checkbox controls Git's post-commit command.
   // Read it when Accept is clicked, not when the preview was first shown.
   const commitAndPush = action === 'accept'
-    && vscode.workspace?.getConfiguration?.('git', vscode.Uri.file(session.root))
-      ?.get('postCommitCommand', 'none') === 'push';
+    && vscode.workspace?.getConfiguration?.('sweetiebot')
+      ?.get('repositoryPushPreferences', {})?.[session.root] === true;
   session.acting = true;
   let queuedCommit = false;
   try {

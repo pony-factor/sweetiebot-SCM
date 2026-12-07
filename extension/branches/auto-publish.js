@@ -27,7 +27,7 @@ async function registerAutoPublish(vscode, context) {
       }
       const root = repository.rootUri;
       const config = vscode.workspace.getConfiguration('sweetiebot', root);
-      const pushAfterCommit = vscode.workspace.getConfiguration('git', root).get('postCommitCommand') === 'push';
+      const pushAfterCommit = vscode.workspace.getConfiguration('sweetiebot').get('repositoryPushPreferences', {})?.[root.fsPath] === true;
       const head = repository.state.HEAD;
       const branch = head?.name;
       // An unborn branch has nothing to publish. Local-only repositories also
@@ -83,7 +83,7 @@ async function registerAutoPublish(vscode, context) {
   } }, api.onDidOpenRepository(attach), api.onDidCloseRepository(repository => {
     watchers.get(repository)?.dispose(); watchers.delete(repository);
   }), vscode.workspace.onDidChangeConfiguration(event => {
-    if (event.affectsConfiguration('sweetiebot.autoPublishNewBranches') || event.affectsConfiguration('git.postCommitCommand')) {
+    if (event.affectsConfiguration('sweetiebot.autoPublishNewBranches') || event.affectsConfiguration('sweetiebot.repositoryPushPreferences')) {
       for (const repository of api.repositories) {
         watchers.get(repository)?.dispose(); watchers.delete(repository); attach(repository);
       }

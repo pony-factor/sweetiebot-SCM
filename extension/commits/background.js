@@ -114,7 +114,7 @@ function registerBackgroundCommit(vscode, context) {
     const directory = path.join(context.globalStorageUri.fsPath, 'push-checkbox');
     const name = createHash('sha256').update(root.fsPath).digest('hex') + '.json';
     const target = path.join(directory, name);
-    const enabled = vscode.workspace.getConfiguration('git', root).get('postCommitCommand') === 'push';
+    const enabled = vscode.workspace.getConfiguration('sweetiebot').get('repositoryPushPreferences', {})?.[root.fsPath] === true;
     policyRoots.set(root.fsPath, root);
     const temporary = target + '.' + randomUUID();
     try {
@@ -136,7 +136,7 @@ function registerBackgroundCommit(vscode, context) {
   };
   const configurationListener = vscode.workspace.onDidChangeConfiguration(event => {
     for (const root of policyRoots.values()) {
-      if (event.affectsConfiguration('git.postCommitCommand', root)) refreshPushPolicy(root);
+      if (event.affectsConfiguration('sweetiebot.repositoryPushPreferences')) refreshPushPolicy(root);
     }
   });
   context.subscriptions.push(configurationListener);
@@ -377,7 +377,7 @@ function registerBackgroundCommit(vscode, context) {
         result = await enqueue(script, root.fsPath, {
           ...(policy ? { pushPolicy: policy.path } : {}),
           message: options.message ?? '', context: typeof snapshot === 'string' ? snapshot.slice(-6000) : '',
-          trailer: options.trailer ?? '', push: policy?.enabled ?? options.push ?? configuration.get('postCommitCommand') === 'push',
+          trailer: options.trailer ?? '', push: policy?.enabled ?? options.push ?? false,
           sign: options.sign ?? configuration.get('enableCommitSigning') === true,
           signoff: options.signoff ?? configuration.get('alwaysSignOff') === true,
           noVerify: options.noVerify === true, expectedTree: limits.stagedTree,
@@ -412,7 +412,7 @@ function registerBackgroundCommit(vscode, context) {
     if (result.queued) {
       generationRevision.set(root.fsPath, (generationRevision.get(root.fsPath) || 0) + 1);
       if (options.followPushCheckbox === true || options.push === undefined
-          ? vscode.workspace.getConfiguration('git', root).get('postCommitCommand') === 'push'
+          ? vscode.workspace.getConfiguration('sweetiebot').get('repositoryPushPreferences', {})?.[root.fsPath] === true
           : options.push) {
         await setPushPending(root.fsPath, true);
       }

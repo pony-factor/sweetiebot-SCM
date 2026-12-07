@@ -120,7 +120,7 @@ async function run() {
     Uri: { from: uri => uri, joinPath: (_uri, name) => ({ fsPath: '/extension/' + name }) },
     extensions: { getExtension: () => ({ async activate() { return { getAPI: () => ({ repositories: [repository], getRepository: () => repository }) }; } }) },
     workspace: {
-      getConfiguration: () => ({ get: (key, fallback) => key === 'postCommitCommand' ? (pushEnabled ? 'push' : 'none') : fallback }),
+      getConfiguration: () => ({ get: (key, fallback) => key === 'repositoryPushPreferences' ? { '/repo': pushEnabled } : fallback }),
       onDidChangeConfiguration(handler) { configurationChanged = handler; return { dispose() {} }; }
     },
     ProgressLocation: { Notification: 15 },
@@ -227,10 +227,10 @@ async function run() {
   const policy = jobs[0].pushPolicy;
   assert.equal(JSON.parse(policyFiles.get(policy)).enabled, false);
   pushEnabled = true;
-  configurationChanged({ affectsConfiguration: key => key === 'git.postCommitCommand' });
+  configurationChanged({ affectsConfiguration: key => key === 'sweetiebot.repositoryPushPreferences' });
   assert.equal(JSON.parse(policyFiles.get(policy)).enabled, true, 'enabling Push updates an already queued job');
   pushEnabled = false;
-  configurationChanged({ affectsConfiguration: key => key === 'git.postCommitCommand' });
+  configurationChanged({ affectsConfiguration: key => key === 'sweetiebot.repositoryPushPreferences' });
   assert.equal(JSON.parse(policyFiles.get(policy)).enabled, false, 'disabling Push updates an already queued job');
   assert.equal(jobs[0].expectedTree, 'a'.repeat(40),
     'the approved staged tree must reach the Python commit worker');
