@@ -624,6 +624,14 @@ def window_title_repository_edits(js):
         )
         prefix = history.group().split('=>', 1)[0] + '=>'
         edits.append((history.group(), prefix + status))
+    else:
+        # Keep the single-repository fallback for native bundles whose history
+        # reference expression differs from the status-aware pattern above.
+        history_prefix = re.search(r'this\._activeRepositoryHistoryItemRefName=[\w$]+\(([\w$]+)=>this\.scmViewService\.activeRepository\.read\(\1\)\?\.repository', js)
+        if history_prefix:
+            reader = history_prefix.group(1)
+            active = f'this.scmViewService.activeRepository.read({reader})'
+            edits.append((history_prefix.group(), history_prefix.group().replace(active, active_repository(reader), 1)))
     context = re.search(r'let ([\w$]+)=this\.scmViewService\.activeRepository\.read\(([\w$]+)\),([\w$]+)=this\._activeRepositoryHistoryItemRefName\.read\(\2\)', js)
     if context:
         reader = context.group(2)
