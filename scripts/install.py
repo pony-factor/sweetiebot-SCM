@@ -595,14 +595,40 @@ def window_title_repository_edits(js):
             f'rootName:({root.group(1)}||({token}.folders.length===1?{token}.folders[0].name:""))', 1)))
     # Native SCM normally chooses an active repository from the active editor.
     # With no editor, use the sole visible repository for title context only.
-    history = re.search(r'this\._activeRepositoryHistoryItemRefName=[\w$]+\(([\w$]+)=>this\.scmViewService\.activeRepository\.read\(\1\)\?\.repository', js)
+    # The native observable was renamed from _visibleRepositories to _repositories.
+    def active_repository(reader):
+        visible = f'(this._visibleRepositories??this._repositories)?.read({reader})??[]'
+        fallback = f'((repos)=>repos.length===1?{{repository:repos[0]}}:undefined)({visible})'
+        return f'(this.scmViewService.activeRepository.read({reader})??{fallback})'
+
+    history = re.search(
+        r'this\._activeRepositoryHistoryItemRefName=[\w$]+\(([\w$]+)=>'
+        r'this\.scmViewService\.activeRepository\.read\(\1\)\?\.repository'
+        r'\.provider\.historyProvider\.read\(\1\)\?\.historyItemRef\.read\(\1\)\?\.name', js)
+    if history:
+        reader = history.group(1)
+        # Git publishes the checkout status independently of the history graph.
+        # Use an idle, unambiguous named-branch status before waiting for its
+        # history ref. Preserve native history semantics for other SCM providers,
+        # detached HEADs, rebases, and ambiguous protected-branch decorations.
+        status = (
+            f'((provider)=>{{const history=provider?.historyProvider.read({reader})?.historyItemRef.read({reader})?.name;'
+            f'const command=provider?.statusBarCommands?.read({reader})?.[0];'
+            'if(command?.id!=="git.checkout")return history;'
+            r'const match=/^\$\((git-branch|git-branch-changes|git-branch-staged-changes|lock)\) (.+)$/.exec(command.title);'
+            'if(!match)return history;let name=match[2];'
+            r'if(match[1]==="git-branch-changes")name=name.replace(/\*$/,"");'
+            r'else if(match[1]==="git-branch-staged-changes")name=name.replace(/\*?\+$/,"");'
+            'else if(match[1]==="lock"&&/[*+!]$/.test(name))return history;'
+            f'return name||history;}})({active_repository(reader)}?.repository.provider)'
+        )
+        prefix = history.group().split('=>', 1)[0] + '=>'
+        edits.append((history.group(), prefix + status))
     context = re.search(r'let ([\w$]+)=this\.scmViewService\.activeRepository\.read\(([\w$]+)\),([\w$]+)=this\._activeRepositoryHistoryItemRefName\.read\(\2\)', js)
-    for match, reader in [(history, history.group(1) if history else None),
-                          (context, context.group(2) if context else None)]:
-        if match:
-            active = f'this.scmViewService.activeRepository.read({reader})'
-            fallback = f'(this._visibleRepositories.read({reader}).length===1?{{repository:this._visibleRepositories.read({reader})[0]}}:undefined)'
-            edits.append((match.group(), match.group().replace(active, f'({active}??{fallback})', 1)))
+    if context:
+        reader = context.group(2)
+        active = f'this.scmViewService.activeRepository.read({reader})'
+        edits.append((context.group(), context.group().replace(active, active_repository(reader), 1)))
     return edits
 
 
