@@ -72,7 +72,7 @@ async function chooseForkPullRequestTarget(vscode, repositoryPath, target, branc
   if (priorDecision === 'upstream') return target;
   if (await checkApp(target.repository) !== true) {
     const choice = await vscode.window.showWarningMessage(
-      `Open a PR upstream (${target.repository}) or in your fork (${target.headRepository})? Upstream tries Kefania, your AI account (one access retry), then your personal Git account.`,
+      `Open a PR upstream (${target.repository}) or in your fork (${target.headRepository})?`,
       { modal: true }, 'Try upstream', 'Open PR in my fork');
     if (choice === 'Open PR in my fork') return fallback;
     if (choice !== 'Try upstream') return undefined;
