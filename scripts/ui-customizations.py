@@ -81,16 +81,13 @@ def plan(extension, settings, companion=None):
         raise ValueError('The native Codex module entry could not be identified uniquely.')
     add(css_path.parent / modules.names[0], lambda old: window_label(old, settings['codexWindowLabel']))
     usage_options = dict(
-        enabled=(settings.get('codexUsagePieIndicator', True) or settings.get('codexUsageResetCountdown', False)
-                 or settings.get('codexHideUsageResetTimes', False) or settings.get('codexResetTimePieIndicator', False)
-                 or not settings.get('codexCloudTasks', False)),
         pie_indicator=settings.get('codexUsagePieIndicator', True),
         reset_countdown=settings.get('codexUsageResetCountdown', False),
         hide_reset_times=settings.get('codexHideUsageResetTimes', False),
         reset_time_pie=settings.get('codexResetTimePieIndicator', False),
         cloud_tasks=settings.get('codexCloudTasks', False))
-    for path, _, _ in codex_usage.patch_files(extension, **usage_options):
-        add(path, lambda old: codex_usage.transform(old, **usage_options))
+    for path, old, updated in codex_usage.patch_files(extension, **usage_options):
+        patches[path] = (old, updated)
     for path, _, _ in codex_composer.patch_files(extension, inline=settings['codexInlineLocation'], paste_button=settings['codexClipboardSubmit'], interrupt_send=settings.get('codexInterruptOnSendClick', True), composer_layout=settings.get('codexComposerLayout')):
         def composer(old, path=path):
             updated = codex_composer.transform_layout(old, settings['codexInlineLocation'], settings['codexClipboardSubmit'],
