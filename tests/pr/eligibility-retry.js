@@ -6,6 +6,8 @@ const vm = require('node:vm');
 
 const source = fs.readFileSync(require.resolve('../../assets/workbench/picker.js'), 'utf8');
 const refresh = source.match(/    const refreshPullRequest = \(\) => \{[\s\S]*?\n    };/)[0];
+const click = source.match(/    const createPullRequest = async \(event, queued\) => \{[\s\S]*?\n    };/)[0];
+const flush = source.match(/    const flushQueuedPullRequest = \(\) => \{[\s\S]*?\n    };/)[0];
 const settingsAttachment = source.match(/function scmToolkitAttachCommitSettings\([\s\S]*?\n}\n\nasync function scmToolkitPullCleanRepository/)[0];
 assert.match(settingsAttachment, /widget\.element\.append\(button\)/,
   'Magic Settings must remain reachable while VS Code has no action dropdown');
@@ -34,16 +36,70 @@ function harness(executeCommand) {
     pullRequestEligibilityRetry: undefined, pullRequestEligibilityRequest: 0,
     recheckPullRequestEligibility: false,
     pending: false, deletingBranch: false, creatingPullRequest: false, creatingPonyBranch: false,
+    queuedPullRequest: undefined,
+    doc: {}, notifications: { error(error) { throw error; } },
+    scmToolkitChatgptConversationSource: () => ({ kind: 'codex', uuid: 'captured-chat' }),
     pullRequestButton: { setAttribute() {}, classList: { toggle(name, enabled) { this[name] = enabled; } } }, pullRequestTooltip: {},
     commands: { executeCommand },
     setTimeout(callback, delay) { assert([15000, 60000].includes(delay)); timers.set(++nextTimer, { callback, delay }); return nextTimer; },
     clearTimeout(id) { timers.delete(id); },
   });
-  vm.runInContext(`${warningPreference}\n${refresh}\nthis.refresh = refreshPullRequest;`, context);
+  vm.runInContext(`${warningPreference}\n${refresh}\n${click}\n${flush}
+    const refreshBranchControls = () => { refreshPullRequest(); flushQueuedPullRequest(); };
+    const refreshPullRequestOnFocus = () => {};
+    this.refresh = refreshPullRequest; this.click = createPullRequest; this.flush = flushQueuedPullRequest;`, context);
   return { context, timers };
 }
 
 async function run() {
+  const launches = [];
+  const checking = harness((command, repository, options) => {
+    if (command === 'sweetiebot.openPullRequestChat') {
+      launches.push(options);
+      return Promise.resolve({ launched: true });
+    }
+    return new Promise(() => {});
+  });
+  const event = { stopPropagation() {} };
+  checking.context.refresh();
+  assert.equal(checking.context.pullRequestButton.disabled, false,
+    'An outstanding eligibility request must not disable New PR');
+  await checking.context.click(event);
+  assert.equal(launches.length, 1, 'Click-time verification may start before the advisory check finishes');
+  assert.equal(launches[0].branch, 'draft');
+
+  const busy = harness((command, repository, options) => {
+    if (command === 'sweetiebot.openPullRequestChat') {
+      launches.push(options);
+      return Promise.resolve({ launched: true });
+    }
+    return new Promise(() => {});
+  });
+  busy.context.pending = true;
+  busy.context.refresh();
+  assert.equal(busy.context.pullRequestButton.disabled, false, 'New PR remains reachable during Git work');
+  await busy.context.click(event);
+  await busy.context.click(event);
+  assert.equal(launches.length, 1, 'Do not launch while a local Git operation is active');
+  assert.equal(busy.context.pullRequestButton.disabled, true, 'Only one queued request is accepted');
+  busy.context.pending = false;
+  busy.context.flush();
+  await tick();
+  assert.equal(launches.length, 2);
+  assert.equal(launches[1].source.uuid, 'captured-chat');
+  assert.equal(busy.context.queuedPullRequest, undefined);
+
+  const switchedWhileBusy = harness(() => new Promise(() => {}));
+  switchedWhileBusy.context.pending = true;
+  switchedWhileBusy.context.refresh();
+  await switchedWhileBusy.context.click(event);
+  switchedWhileBusy.context.currentBranch = 'other';
+  switchedWhileBusy.context.pending = false;
+  switchedWhileBusy.context.flush();
+  assert.equal(switchedWhileBusy.context.queuedPullRequest, undefined);
+  assert.equal(switchedWhileBusy.context.creatingPullRequest, false,
+    'A queued request must never follow a checkout onto a different branch');
+
   let attempts = 0;
   const { context, timers } = harness(async () => {
     if (++attempts === 1) throw new Error('Kefania was not found');

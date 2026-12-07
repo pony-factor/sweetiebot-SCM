@@ -1773,6 +1773,7 @@ function scmToolkitCreateControls(widget, observe, commands, notifications, conf
     let pending = false;
     let deletingBranch = false;
     let creatingPullRequest = false;
+    let queuedPullRequest;
     let creatingPonyBranch = false;
     let updatingPush = false;
     let updatingAutocomplete = false;
@@ -2192,17 +2193,24 @@ function scmToolkitCreateControls(widget, observe, commands, notifications, conf
         pullRequestButton.hidden = !settings.mcpPullRequest;
         const reason = pullRequestEligibility?.reason;
         const duplicate = reason === 'open-pr' || reason === 'drafting' || reason === 'same-starting-base';
-        pullRequestButton.disabled = pending || deletingBranch || creatingPullRequest
-            || creatingPonyBranch || unavailable || !pullRequestEligibility
-            || (pullRequestEligibility.allowed !== true && reason !== 'unavailable' && !duplicate);
+        // Eligibility is advisory until the click-time backend checks complete.
+        // A busy Git operation can accept one request to run once it settles.
+        pullRequestButton.disabled = deletingBranch || creatingPullRequest
+            || creatingPonyBranch || unavailable || Boolean(queuedPullRequest)
+            || (!pending && Boolean(pullRequestEligibility) && pullRequestEligibility.allowed !== true
+                && reason !== 'unavailable' && !duplicate);
         pullRequestButton.classList.toggle('scm-toolkit-pr-already-started', !unavailable && duplicate);
         pullRequestButton.classList.toggle('scm-toolkit-pr-needs-attention',
             scmToolkitHighlightPrWarnings(configuration, settings) && pullRequestEligibility?.reason === 'unavailable');
         const previous = pullRequestEligibility?.pullRequest;
         pullRequestTooltip.textContent = branch === currentDefaultBranch
             ? `${currentDefaultBranch} is the pull-request base branch`
+            : queuedPullRequest
+                ? 'New PR queued; starts when the Git operation finishes'
+            : pending
+                ? 'Queue New PR after the current Git operation'
             : !pullRequestEligibility
-                ? 'Checking existing PRs and starting base…'
+                ? 'New PR — checking existing PRs and starting base…'
                 : pullRequestEligibility.reason === 'pending-commits'
                     ? 'Open the PR window now; drafting starts after commit naming and push finish'
                     : reason === 'drafting'
@@ -2231,8 +2239,8 @@ function scmToolkitCreateControls(widget, observe, commands, notifications, conf
     };
     doc.defaultView.addEventListener('focus', refreshPullRequestOnFocus);
 
-    const createPullRequest = async event => {
-        event.stopPropagation();
+    const createPullRequest = async (event, queued) => {
+        event?.stopPropagation();
         const branch = currentBranch;
         const repository = currentRepositoryUri;
         if (
@@ -2241,13 +2249,22 @@ function scmToolkitCreateControls(widget, observe, commands, notifications, conf
             || branch === currentDefaultBranch
             || !currentDefaultBranch
             || !repository
-            || pending
             || deletingBranch
             || creatingPullRequest
             || creatingPonyBranch
+            || queuedPullRequest
         ) return;
 
-        if (pullRequestEligibility?.allowed !== true) {
+        if (pending) {
+            queuedPullRequest = { repository, branch, base: currentDefaultBranch,
+                remote: settings.remote, source: scmToolkitChatgptConversationSource(doc) };
+            refreshPullRequest();
+            return;
+        }
+
+        // Missing or stale advisory evidence must not veto the authoritative
+        // click-time verification. A queued request is revalidated after Git.
+        if (!queued && pullRequestEligibility && pullRequestEligibility.allowed !== true) {
             const reason = pullRequestEligibility?.reason;
             if (reason === 'open-pr' || reason === 'drafting' || reason === 'same-starting-base') {
                 try {
@@ -2269,7 +2286,7 @@ function scmToolkitCreateControls(widget, observe, commands, notifications, conf
         creatingPullRequest = true;
         refreshBranchControls();
         try {
-            const source = scmToolkitChatgptConversationSource(doc);
+            const source = queued ? queued.source : scmToolkitChatgptConversationSource(doc);
             const options = {
                 explicitNewPullRequest: true,
                 branch,
@@ -2300,6 +2317,18 @@ function scmToolkitCreateControls(widget, observe, commands, notifications, conf
             creatingPullRequest = false;
             refreshBranchControls();
         }
+    };
+
+    const flushQueuedPullRequest = () => {
+        if (pending || !queuedPullRequest) return;
+        const queued = queuedPullRequest;
+        queuedPullRequest = undefined;
+        if (queued.repository !== currentRepositoryUri || queued.branch !== currentBranch
+            || queued.base !== currentDefaultBranch || queued.remote !== settings.remote) {
+            refreshPullRequest();
+            return;
+        }
+        void createPullRequest(undefined, queued);
     };
 
     const refreshPonyBranch = () => {
@@ -2502,6 +2531,7 @@ function scmToolkitCreateControls(widget, observe, commands, notifications, conf
         refreshPullRequest();
         refreshPonyBranch();
         refreshStackedBranch();
+        flushQueuedPullRequest();
     };
 
     const returnHome = async event => {
@@ -2678,6 +2708,7 @@ function scmToolkitCreateControls(widget, observe, commands, notifications, conf
             repositoryResolveToken += 1;
             clearTimeout(pullRequestEligibilityRetry);
             pullRequestEligibilityRequest += 1;
+            queuedPullRequest = undefined;
             doc.defaultView.removeEventListener('focus', refreshPullRequestOnFocus);
             homeButton.removeEventListener('click', returnHome);
             branchButton.removeEventListener('click', toggleBranchPicker);
@@ -2792,6 +2823,7 @@ function scmToolkitCreateControls(widget, observe, commands, notifications, conf
             pullRequestEligibilityKey = undefined;
             pullRequestEligibility = undefined;
             recheckPullRequestEligibility = false;
+            queuedPullRequest = undefined;
             const resolutionToken = ++repositoryResolveToken;
             currentInput = undefined;
             homeButton.hidden = true;
