@@ -374,6 +374,7 @@ async function run() {
   let activeDraft = false;
   let setupCallback;
   let shareCallback;
+  let captureCallback;
   let sharedInput;
   const sharedState = new Map();
   let uriHandler;
@@ -447,6 +448,7 @@ async function run() {
     commands: {
       registerCommand(id, handler) {
         if (id === 'sweetiebot.openPullRequestChat') callback = handler;
+        else if (id === 'sweetiebot.capturePullRequestSource') captureCallback = handler;
         else if (id === 'sweetiebot.pullRequestEligibility') eligibilityCallback = handler;
         else if (id === 'sweetiebot.warnAboutDuplicatePullRequest') duplicateCallback = handler;
         else if (id === 'sweetiebot.explainPullRequestSetup') setupCallback = handler;
@@ -546,6 +548,10 @@ async function run() {
   });
 
   codexSnapshot = { source: codexSource, text: 'A previously shared Codex conversation' };
+  const captured = await captureCallback();
+  assert.equal(captured.source.uuid, codexSource.uuid);
+  assert.equal(captured.text, codexSnapshot.text);
+  assert.equal(nativeShareCalls, 0, 'Capturing a queued PR source must not publish the chat');
   sharedInput = share;
   assert.equal(await shareCallback(), true);
   assert.equal(sourceWithSharedConversationUrl(context, codexSource).sharedUrl, share);

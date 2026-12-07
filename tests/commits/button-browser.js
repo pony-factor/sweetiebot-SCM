@@ -412,13 +412,21 @@ const css = name => fs.readFileSync(path.join(__dirname, '../../assets/workbench
     assert.equal(await controlColor('auto-commit'), 'rgb(50, 100, 220)');
     await page.locator('.scm-toolkit-post-spellcheck').evaluate(node => node.classList.add('scm-toolkit-post-spellcheck-active'));
     assert.equal(await controlColor('post-spellcheck'), 'rgb(50, 100, 220)');
-    await page.locator('.scm-toolkit-pull-request').evaluate(node => node.classList.add('scm-toolkit-pr-needs-attention'));
-    assert.equal(await controlColor('pull-request'), 'rgb(220, 140, 40)');
+    const prButton = page.locator('.scm-toolkit-pull-request');
+    await prButton.evaluate(node => {
+      node.classList.add('scm-toolkit-pr-needs-attention');
+      const tooltip = document.createElement('span');
+      tooltip.className = 'scm-toolkit-tooltip';
+      node.append(tooltip);
+    });
+    assert.equal(await controlColor('pull-request'), 'rgb(20, 180, 40)', 'New PR icon remains neutral during warnings');
+    assert.equal(await prButton.locator('.scm-toolkit-tooltip').evaluate(node => getComputedStyle(node).color),
+      'rgb(220, 140, 40)', 'Only the warning tooltip changes color');
     await page.evaluate(() => document.documentElement.style.setProperty('--vscode-icon-foreground', 'rgb(170, 30, 80)'));
     assert.equal(await controlColor('home'), 'rgb(170, 30, 80)', 'Live theme changes propagate');
     for (const name of iconControls) {
       await page.locator('.scm-toolkit-' + name).evaluate(node => { node.disabled = true; });
-      assert.equal(await controlColor(name), 'rgb(90, 80, 70)', name + ' disabled');
+      assert.equal(await controlColor(name), name === 'pull-request' ? 'rgb(170, 30, 80)' : 'rgb(90, 80, 70)', name + ' disabled');
     }
     const mark = page.locator('.scm-toolkit-push-mark');
     assert.equal(await mark.evaluate(node => getComputedStyle(node).borderTopColor), 'rgb(25, 50, 75)');
