@@ -2176,7 +2176,7 @@ def plan_codex_patches(args, settings):
     reset_time_pie = settings.get("codexResetTimePieIndicator", False) and not hide_reset_times
     for usage_path, usage_old, usage_new in codex_usage.patch_files(
         extension_path,
-        enabled=(settings["codexUsageResetCountdown"] or usage_pie or reset_time_pie or hide_reset_times or not settings.get("codexCloudTasks", False)) and not args.uninstall,
+        enabled=not args.uninstall,
         hide_reset_times=hide_reset_times,
         pie_indicator=usage_pie,
         reset_countdown=settings["codexUsageResetCountdown"] and not hide_reset_times,

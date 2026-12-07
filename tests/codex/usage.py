@@ -34,7 +34,7 @@ export const __webpack_modules__={utility(e,t,o){o.d(t,{ComposerUtilityBar:()=>c
 function summary(){let {data:w}=(0,d.Ul)(usage.Ix),v=void 0===w?null:w,y=v?.plan_type;
 return (0,n.jsx)(Heading,{id:"composer.mode.rateLimit.heading"});}
 function selection(){let{activeMode:g}=(0,tw.c)(f);return g;}
-let composer=(0,u.memo)(function(e){let{conversationId:et}=e;return (0,n.jsx)(native.Trigger,{"aria-label":label,"data-composer-navigation-target":"run-location",categoryLabel:null,collapse:"xs",icon:glyph,indicator:"chevron",value:location,valueClassName:"max-w-40"});});
+let composer=(0,u.memo)(function(e){let{conversationId:et}=e;let usage=false;return (0,n.jsx)(native.Trigger,{"aria-label":label,"data-composer-navigation-target":"run-location",categoryLabel:null,collapse:"xs",icon:glyph,indicator:"chevron",value:location,valueClassName:"max-w-40"});});
 function bucket(stamp,p){let t,h=[];t=null==stamp?null:(0,format.reset)(stamp),h[0]=p.resetsAt;return t;}
 }};
 """
@@ -73,23 +73,96 @@ class CodexUsageTests(unittest.TestCase):
 
     def test_async_usage_icon_renders_before_usage_query_is_available(self):
         patched = codex_usage.transform(ASYNC_FIXTURE, pie_indicator=True)
-        icon = re.search(r'function SweetiebotUsage\(\w+\)\{.*?\}(?=,\{fallback:)', patched)[0]
         checked = subprocess.run(['node', '--input-type=module'], input=f'''
             import assert from 'node:assert/strict';
             let queryResult;
-            const d = {{Ul: () => queryResult}};
+            const d = {{Ul: (key) => {{
+                assert.equal(key, 'usage');
+                return queryResult;
+            }}}};
             const usage = {{Ix: 'usage'}};
             const tw = {{c: () => ({{activeMode: {{settings: {{model: 'gpt-6.2-sol'}}}}}})}};
-            const n = {{jsx: (tag, props) => ({{tag, props}})}};
+            const n = {{jsx: (tag, props) => typeof tag === 'function' ? tag(props) : ({{tag, props}})}};
+            const u = {{memo: (component) => component}};
+            const native = {{Trigger: 'trigger'}};
+            const label = 'Run location';
+            const location = 'local';
             const scmToolkitRemainingUsage = (data, model) => model === 'gpt-6.2-sol' ? data?.remaining : null;
             const scmToolkitWeeklyRemainingUsage = (data, model) => model === 'gpt-6.2-sol' ? data?.weekly : null;
-            const fallback = {{icon: 'native'}};
-            {icon}
-            assert.equal(SweetiebotUsage({{fallback, conversationId: 'chat'}}), fallback);
+            const glyph = {{icon: 'native'}};
+            {patched.split(codex_usage.START, 1)[0]}
+            const exports = {{}};
+            __webpack_modules__.utility(null, exports, {{d: Object.assign}});
+            const composer = exports.ComposerUtilityBar();
+            assert.equal(composer({{conversationId: 'chat'}}).props.icon, glyph);
             queryResult = {{data: {{remaining: 0, weekly: 71}}}};
-            assert.deepEqual(SweetiebotUsage({{fallback, conversationId: 'chat'}}), {{
+            assert.deepEqual(composer({{conversationId: 'chat'}}).props.icon, {{
                 tag: 'scm-toolkit-usage-meter', props: {{percent: 0, 'weekly-percent': 71}},
             }});
+        ''', text=True, capture_output=True)
+        self.assertEqual(checked.returncode, 0, checked.stderr)
+
+    def test_async_api_key_label_only_replaces_the_local_laptop(self):
+        fixture = ASYNC_FIXTURE.replace('function summary()', 'var d=o("reader");function summary()')
+        fixture = fixture.replace('let usage=false;return', (
+            'let cache=[],selected;'
+            'e.remote?(selected=remoteIcon):(selected=(0,n.jsx)("icon",{asset:laptop.asset}),'
+            'cache[0]=selected);let glyph=selected;return'
+        ))
+        with TemporaryDirectory() as directory:
+            chunks = Path(directory) / 'webview/assets/async'
+            chunks.mkdir(parents=True)
+            (chunks / 'utility.js').write_text(fixture)
+            (chunks / 'auth.js').write_text(
+                'const modules={auth(e,t,n){n.d(t,{chatGptAuthenticatedAccountId$:()=>state.id,'
+                'PO:()=>state.PO,})}};')
+            [(path, original, patched)] = codex_usage.patch_files(
+                directory, pie_indicator=False, reset_countdown=False, cloud_tasks=True)
+        self.assertEqual(codex_usage.transform(patched, enabled=False), original)
+        self.assertEqual(codex_usage.transform(
+            patched, reset_countdown=False, cloud_tasks=True, auth_signal=('auth', 'PO')), patched)
+        checked = subprocess.run(['node', '--input-type=module'], input=f'''
+            import assert from 'node:assert/strict';
+            let auth;
+            const load = id => ({{
+                auth: {{PO: 'auth status'}},
+                reader: {{Ul: signal => {{
+                    assert.equal(signal, 'auth status');
+                    return auth;
+                }}}},
+            }})[id];
+            load.d = Object.assign;
+            const n = {{jsx: (tag, props) => typeof tag === 'function' ? tag(props) : ({{tag, props}})}};
+            const u = {{memo: component => component}};
+            const native = {{Trigger: 'trigger'}};
+            const laptop = {{asset: Symbol('laptop')}};
+            const remoteIcon = {{props: {{asset: Symbol('remote')}}}};
+            const label = 'Run location';
+            const location = 'Native location';
+            {patched.split(codex_usage.START, 1)[0]}
+            const exports = {{}};
+            __webpack_modules__.utility(null, exports, load);
+            const composer = exports.ComposerUtilityBar();
+            for (auth of [undefined, {{authMethod: 'chatgpt'}}, {{authMethod: 'amazonBedrock'}}]) {{
+                const local = composer({{}}).props;
+                assert.equal(local.value, null);
+                assert.equal(local.indicator, 'none');
+                assert.deepEqual(local.style, {{paddingInlineEnd: 0}});
+                assert.equal(local.icon.props.asset, laptop.asset);
+                assert.equal(local['aria-label'], label);
+            }}
+            auth = {{authMethod: 'apikey'}};
+            const local = composer({{}}).props;
+            assert.equal(local.value, 'API on');
+            assert.equal(local.icon.tag, 'svg');
+            assert.equal(local['aria-label'], 'API on. Select where to run the chat');
+            assert.equal(local['data-composer-navigation-target'], 'run-location');
+            assert.equal(local.indicator, 'chevron');
+            assert.equal(local.style, undefined);
+            const remote = composer({{remote: true}}).props;
+            assert.equal(remote.value, location);
+            assert.equal(remote.indicator, 'chevron');
+            assert.equal(remote.icon, remoteIcon);
         ''', text=True, capture_output=True)
         self.assertEqual(checked.returncode, 0, checked.stderr)
 
