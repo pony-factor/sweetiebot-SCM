@@ -505,7 +505,7 @@ const notifications = [];
 
     def test_native_commit_handoff_captures_both_push_command_names(self):
         import subprocess
-        original = 'class Repository{async commit(e,t=Object.create(null)){let r=[...this.indexGroup.resourceStates.map(o=>o.resourceUri.fsPath)];let x=api.workspace.getConfiguration("git",api.Uri.file(this.root));return "native"}}'
+        original = 'class Repository{async commit(e,t=Object.create(null)){let r=[...this.indexGroup.resourceStates.map(o=>o.resourceUri.fsPath)];let x=api.workspace.getConfiguration("git",api.Uri.file(this.root));this.nativePostCommitCommand=t.postCommitCommand;return "native"}}'
         installed = install.transform_git_background(original)
         self.assertNotIn('durableBackgroundCommits', installed)
         self.assertIn('all:t.all', installed)
@@ -516,13 +516,14 @@ const notifications = [];
 const assert = require('node:assert/strict');
 const requests=[];
 let hasCompanion = true;
+let result = {queued: true};
 const api = {
     Uri: {file: path => path},
     extensions: {getExtension: id => hasCompanion && id === 'pony-factor.sweetiebot-scm'},
     workspace: {isTrusted: true, getConfiguration() {}},
     commands: {async executeCommand(id, root, options) {
         requests.push(options);
-        return {queued: true};
+        return result;
     }}
 };
 SOURCE
@@ -551,6 +552,13 @@ hasCompanion = true;
 repo._operations = {isRunning: kind => kind === 'Commit'};
 assert.equal(await repo.commit('Duplicate',{}),undefined);
 assert.equal(requests.length,4,'Special modes and duplicate clicks must not enqueue');
+repo._operations = undefined;
+result = {queued: false, pushAfterCommit: false};
+assert.equal(await repo.commit('Local fallback',{postCommitCommand:'git.push'}), 'native');
+assert.equal(repo.nativePostCommitCommand, null);
+result = {queued: false, pushAfterCommit: true};
+assert.equal(await repo.commit('Push fallback',{postCommitCommand:null}), 'native');
+assert.equal(repo.nativePostCommitCommand, 'git.push');
 })().catch(e=>{console.error(e);process.exitCode=1});
 """.replace('SOURCE', installed)
         subprocess.run(['node', '-e', script], check=True, capture_output=True)

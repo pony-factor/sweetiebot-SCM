@@ -71,6 +71,26 @@ class BackgroundCommitRecoveryTests(BackgroundCommitFixture):
         self.assertEqual(self.git('ls-remote', 'origin', 'refs/heads/main').split()[0],
                          self.git('rev-parse', 'HEAD'))
 
+    def test_queued_commit_uses_its_own_window_policy(self):
+        fallback = self.root / 'git-push-default.json'
+        fallback.write_text(json.dumps({'enabled': True}))
+        origin_window = self.root / 'origin-window.json'
+        peer_window = self.root / 'peer-window.json'
+        directory = self.queue(message='', push=True, pushPolicy=str(fallback),
+                               windowPushPolicy=str(origin_window))
+
+        def generate(*args, **kwargs):
+            origin_window.write_text(json.dumps({'enabled': False}))
+            peer_window.write_text(json.dumps({'enabled': True}))
+            return '🧪 Final local title', ''
+
+        with patch.object(worker.core, 'generate_message', side_effect=generate):
+            worker.work(directory)
+
+        self.assertEqual(self.job(directory)['phase'], 'done')
+        self.assertFalse(self.job(directory)['push'])
+        self.assertEqual(self.git('ls-remote', 'origin', 'refs/heads/main'), '')
+
     def test_checkbox_disabled_during_remote_guard_prevents_dispatch(self):
         policy = self.root / 'push-policy.json'
         policy.write_text(json.dumps({'enabled': True}))
