@@ -151,7 +151,28 @@ def browser_open_action_fixture():
     )
 
 
-GIT_MODEL_FIXTURE = """
+GIT_HISTORY_FIXTURE = """
+class GitHistoryProvider {
+    constructor(ref) { this.currentHistoryItemRef = ref; }
+    _onDidChangeCurrentHistoryItemRefs = { fire: () => this.listener?.() };
+    onDidChangeCurrentHistoryItemRefs(listener) { this.listener = listener; }
+    update(ref) {
+        this.currentHistoryItemRef = ref;
+        this._onDidChangeCurrentHistoryItemRefs.fire();
+    }
+    async provideHistoryItemRefs() {}
+}
+class GitSourceControl {
+    constructor(e, receiveRefs) {
+        this.sourceControl = {set historyProvider(provider) {
+            provider.onDidChangeCurrentHistoryItemRefs(() => receiveRefs(provider.currentHistoryItemRef));
+        }};
+        this.sourceControl.historyProvider=e.historyProvider,this.ready=true;
+    }
+}
+"""
+
+GIT_MODEL_FIXTURE = GIT_HISTORY_FIXTURE + """
 class GitModel {
     constructor() {
         api.workspace.onDidChangeConfiguration(this.onDidChangeConfiguration,this,this.disposables)
