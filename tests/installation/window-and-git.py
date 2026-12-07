@@ -126,16 +126,29 @@ const derive=fn=>({read:fn});
 const title=new Title();
 title.editorService={};title.contextService={getWorkspace:()=>({folders:[{name:'repo'}]})};
 assert.equal(title.getWindowTitle().rootName,'repo');
-let branch='topic', active, visible=[];
-const repo={provider:{name:'repo',historyProvider:{read:()=>({historyItemRef:{read:()=>({name:branch})}})}}};
+let branch='topic', active, visible=[], command;
+const repo={provider:{name:'repo',historyProvider:{read:()=>({historyItemRef:{read:()=>({name:branch})}})},statusBarCommands:{read:()=>[command]}}};
 const context=new Context();
 context.scmViewService={activeRepository:{read:()=>active}};
 context._visibleRepositories={read:()=>visible};context.initialize();
 assert.deepEqual(context.update(),[undefined,undefined]);
 visible=[repo];assert.deepEqual(context.update(),['repo','topic']);
 branch='other';assert.deepEqual(context.update(),['repo','other']);
+// Git status changes while the graph still points to the old history ref.
+command={id:'git.checkout',title:'$(git-branch) next'};
+assert.deepEqual(context.update(),['repo','next']);
+command.title='$(git-branch-changes) dirty*';assert.deepEqual(context.update(),['repo','dirty']);
+command.title='$(git-branch-staged-changes) plus+*+';assert.deepEqual(context.update(),['repo','plus+']);
+command.title='$(lock) protected';assert.deepEqual(context.update(),['repo','protected']);
+command.title='$(lock) ambiguous+';assert.deepEqual(context.update(),['repo','other']);
+command.title='$(git-branch-conflicts) rebase! (Rebasing)';assert.deepEqual(context.update(),['repo','other']);
+command.title='$(tag) release';assert.deepEqual(context.update(),['repo','other']);
+command={id:'other.checkout',title:'$(git-branch) wrong'};assert.deepEqual(context.update(),['repo','other']);
+command={id:'',title:'$(loading~spin) pending'};assert.deepEqual(context.update(),['repo','other']);
 visible=[repo,repo];assert.deepEqual(context.update(),[undefined,undefined]);
 active={repository:repo};assert.deepEqual(context.update(),['repo','other']);
+active=undefined;delete context._visibleRepositories;context._repositories={read:()=>[repo]};
+assert.deepEqual(context.update(),['repo','other']);
 '''], check=True, capture_output=True, text=True)
 
     def test_window_title_refreshes_on_startup_and_focus_without_editors(self):
