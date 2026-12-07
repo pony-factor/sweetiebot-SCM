@@ -95,8 +95,10 @@ def async_usage_edits(js, pie_indicator, reset_countdown, reset_time_pie, hide_r
         model_hook = re.search(
             rf'\{{activeMode:{IDENTIFIER}\}}=\(0,({IDENTIFIER})\.c\)\({IDENTIFIER}\)', js)
         composer_starts = list(re.finditer(
-            rf'\(0,{IDENTIFIER}\.memo\)\(function\(', js[:trigger.start()]))
-        composer = js[composer_starts[-1].start():trigger.start()] if composer_starts else ''
+            rf'(?:let|const|var) {IDENTIFIER}=\(0,{IDENTIFIER}\.memo\)\(function\(',
+            js[:trigger.start()]))
+        composer_start = composer_starts[-1] if composer_starts else None
+        composer = js[composer_start.start():trigger.start()] if composer_start else ''
         conversation = re.search(rf'conversationId:({IDENTIFIER})', composer[:1000])
         if model_hook is None or conversation is None:
             raise ValueError('Unsupported Codex build: selected composer model could not be identified.')
@@ -105,15 +107,19 @@ def async_usage_edits(js, pie_indicator, reset_countdown, reset_time_pie, hide_r
             rf'({IDENTIFIER})=void 0===\1\?null:\1,({IDENTIFIER})=\3\?\.plan_type', js)
         if query is None:
             raise ValueError('Unsupported Codex build: async composer usage query could not be identified.')
-        icon = (
-            f'(0,{jsx}.jsx)(function SweetiebotUsage(scmToolkitUsageProps){{'
+        # Keep the native hook references outside the composer scope, where
+        # the minifier can reuse their identifiers for unrelated locals.
+        component = (
+            'function SweetiebotUsage(scmToolkitUsageProps){'
             f'const scmToolkitUsageData={query[2]}?.data;'
             f'const scmToolkitSelectedModel=(0,{model_hook[1]}.c)(scmToolkitUsageProps.conversationId)?.activeMode?.settings?.model;'
             'const scmToolkitUsagePercent=scmToolkitRemainingUsage(scmToolkitUsageData,scmToolkitSelectedModel);'
             f'return scmToolkitUsagePercent==null?scmToolkitUsageProps.fallback:(0,{jsx}.jsx)(`scm-toolkit-usage-meter`,'
             '{percent:scmToolkitUsagePercent,"weekly-percent":scmToolkitWeeklyRemainingUsage(scmToolkitUsageData,scmToolkitSelectedModel)??"unavailable"});'
-            f'}},{{fallback:{native_icon},conversationId:{conversation[1]}}})'
+            '}'
         )
+        icon = f'(0,{jsx}.jsx)(SweetiebotUsage,{{fallback:{native_icon},conversationId:{conversation[1]}}})'
+        edits.append((composer_start[0], component + composer_start[0]))
         patched_trigger = trigger[0].replace(f'icon:{native_icon},', f'icon:{icon},', 1)
         edits.append((trigger[0], patched_trigger))
     if reset_countdown or reset_time_pie or hide_reset_times:
