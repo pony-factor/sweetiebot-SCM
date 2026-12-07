@@ -2114,9 +2114,10 @@ def plan_codex_patches(args, settings):
 
     # Draft isolation runs even when read-only Codex commit context is disabled.
     # Compose with the context patch rather than overwriting its webview edits.
+    keep_ide_context = settings.get("codexAlwaysIdeContext", True) and not args.uninstall
     try:
         draft_patches = codex_drafts.patch_files(
-            extension_path, enabled=not args.uninstall
+            extension_path, enabled=not args.uninstall, keep_ide_context=keep_ide_context
         )
     except ValueError as error:
         if args.codex_only or not str(error).startswith('Unsupported Codex '):
@@ -2129,7 +2130,10 @@ def plan_codex_patches(args, settings):
             draft_transform = (codex_drafts.transform_host if draft_path.name == 'extension.js'
                                else codex_drafts.transform_attachments if draft_path.name.startswith('composer-view-state-')
                                else codex_drafts.transform_webview)
-            new[index] = draft_transform(new[index], enabled=not args.uninstall)
+            kwargs = {} if draft_transform is codex_drafts.transform_attachments else {
+                'keep_ide_context': keep_ide_context,
+            }
+            new[index] = draft_transform(new[index], enabled=not args.uninstall, **kwargs)
         else:
             paths.append(draft_path)
             old.append(draft_old)

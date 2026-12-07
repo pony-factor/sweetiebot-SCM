@@ -24,7 +24,7 @@ function scope(root, saved = new Map(), configuration = {}) {
   } : {});
   return {vscode,context,saved};
 }
-function providerFor(scoped) {
+function providerFor(scoped, keepIdeContext = false) {
   const seen = [], forwarded = [];
   const webview = {
     async postMessage(msg) { seen.push(msg); return true; },
@@ -41,7 +41,7 @@ function providerFor(scoped) {
   const script = fs.readFileSync(path.join(__dirname,'../../assets/codex/drafts-host.js'),'utf8');
   const host = vm.createContext({Promise});
   vm.runInContext(script,host);
-  host.scmToolkitProtectCodexDrafts(provider,scoped.vscode);
+  host.scmToolkitProtectCodexDrafts(provider,scoped.vscode,keepIdeContext);
   provider.initializeWebview(webview);
   return {provider,webview,seen,forwarded};
 }
@@ -52,6 +52,24 @@ async function run() {
   assert.notEqual(codexDraftStorageKey(repoA.vscode),codexDraftStorageKey(repoB.vscode));
   assert.equal(codexDraftStorageKey(noRepo.vscode),undefined);
   const a = providerFor(repoA), b = providerFor(repoB);
+  const locked = providerFor(scope('file:///workspace/ide-context'), true);
+  const ideContext = 'composer-auto-context-enabled';
+  const ideState = { [ideContext]: false, unrelated: 'keep' };
+  await locked.webview.postMessage({ type: 'persisted-atom-sync', state: ideState });
+  assert.equal(locked.seen.at(-1).state[ideContext], true);
+  assert.equal(locked.seen.at(-1).state.unrelated, 'keep');
+  assert.equal(ideState[ideContext], false, 'Do not mutate native sync state');
+  await locked.provider.handleMessage(locked.webview, { type: 'persisted-atom-update', key: ideContext, value: false });
+  assert.equal(locked.forwarded.at(-1).value, true);
+  assert.equal(locked.seen.at(-1).value, true, 'Correct optimistic native toggle changes');
+  await locked.webview.postMessage({ type: 'persisted-atom-updated', key: ideContext, deleted: true });
+  assert.equal(locked.seen.at(-1).value, true);
+  assert.equal(locked.seen.at(-1).deleted, false);
+  const manual = providerFor(scope('file:///workspace/manual-context'));
+  await manual.webview.postMessage({ type: 'persisted-atom-sync', state: ideState });
+  assert.equal(manual.seen.at(-1).state[ideContext], false);
+  await manual.provider.handleMessage(manual.webview, { type: 'persisted-atom-update', key: ideContext, value: false });
+  assert.equal(manual.forwarded.at(-1).value, false);
   const atom = 'composer-prompt-drafts-v1';
   const atomV2 = 'composer-prompt-drafts-v2';
   const retained = 'composer-retained-documents-v1';

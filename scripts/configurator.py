@@ -484,6 +484,7 @@ SETTINGS = (
     Setting("codexSendForeground", "sweetiebot.codex-send-foreground", "Send button icon", "Hex color for the Codex send icon or pegasus-wing outline. Leave blank to use the theme.", "Codex", "color"),
     Setting("codexComposerLabelColor", "sweetiebot.codex-composer-label-color", "Composer control color", "Hex color for Full access, Work locally, and the + add-context control. Leave blank to use the theme.", "Codex", "color"),
     Setting("codexDropAccent", "sweetiebot.codex-drop-accent", "Image drop accent", "Hex color for the drop highlight, border, and attachment prompt. Leave blank to use the theme.", "Codex", "color"),
+    Setting("codexAlwaysIdeContext", "sweetiebot.codex-always-ide-context", "Always include IDE context", "Keep the native Codex IDE context preference enabled, including editor selections and open files. Turn this off and rebuild to restore manual control.", "Codex"),
     Setting("codexHideDictation", "sweetiebot.codex-hide-dictation", "Hide dictation button", "Hide the microphone dictation control in Codex chat.", "Codex"),
     Setting("codexHideChatTimestamps", "sweetiebot.codex-hide-chat-timestamps", "Hide chat timestamps", "Hide standalone date/time separators inside Codex conversations.", "Codex"),
     Setting("codexShowCannon", "sweetiebot.codex-show-cannon", "Show cannon", "Replace active and completed work-duration labels with the Flawless cannon and one dot per elapsed minute. Native activity controls remain available.", "Codex"),
