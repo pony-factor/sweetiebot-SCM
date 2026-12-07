@@ -6,8 +6,9 @@ const vm = require('node:vm');
 
 const source = fs.readFileSync(require.resolve('../../assets/workbench/picker.js'), 'utf8');
 const refresh = source.match(/    const refreshPullRequest = \(\) => \{[\s\S]*?\n    };/)[0];
-const click = source.match(/    const createPullRequest = async \(event, queued\) => \{[\s\S]*?\n    };/)[0];
-const flush = source.match(/    const flushQueuedPullRequest = \(\) => \{[\s\S]*?\n    };/)[0];
+const helpers = source.slice(source.indexOf('    const pullRequestIntentKey = '), source.indexOf('    const refreshPullRequest = '));
+const click = source.match(/    const createPullRequest = async event => \{[\s\S]*?\n    };/)[0];
+const flush = source.match(/    const flushQueuedPullRequest = async \(\) => \{[\s\S]*?\n    };/)[0];
 const settingsAttachment = source.match(/function scmToolkitAttachCommitSettings\([\s\S]*?\n}\n\nasync function scmToolkitPullCleanRepository/)[0];
 assert.match(settingsAttachment, /widget\.element\.append\(button\)/,
   'Magic Settings must remain reachable while VS Code has no action dropdown');
@@ -23,7 +24,7 @@ const warningPreference = source.match(/function scmToolkitHighlightPrWarnings\(
 assert.ok(warningPreference, 'PR eligibility test must include the warning-preference helper');
 const tick = () => new Promise(resolve => setImmediate(resolve));
 
-function harness(executeCommand) {
+function harness(executeCommand, storage = new Map()) {
   const timers = new Map();
   let nextTimer = 0;
   const context = vm.createContext({
@@ -36,69 +37,81 @@ function harness(executeCommand) {
     pullRequestEligibilityRetry: undefined, pullRequestEligibilityRequest: 0,
     recheckPullRequestEligibility: false,
     pending: false, deletingBranch: false, creatingPullRequest: false, creatingPonyBranch: false,
-    queuedPullRequest: undefined,
-    doc: {}, notifications: { error(error) { throw error; } },
+    queuedPullRequestRetry: undefined,
+    pullRequestIntents: new Map(), pullRequestSnapshots: new Map(), capturingPullRequests: new Set(),
+    doc: { defaultView: { localStorage: {
+      getItem: key => storage.get(key), setItem: (key, value) => storage.set(key, value),
+      removeItem: key => storage.delete(key)
+    } } }, notifications: { error() {} },
     scmToolkitChatgptConversationSource: () => ({ kind: 'codex', uuid: 'captured-chat' }),
-    pullRequestButton: { setAttribute() {}, classList: { toggle(name, enabled) { this[name] = enabled; } } }, pullRequestTooltip: {},
+    pullRequestButton: { setAttribute() {}, classList: { toggle(name, enabled) { this[name] = enabled; } } },
+    pullRequestCheck: { classList: { toggle(name, enabled) { this[name] = enabled; } } }, pullRequestTooltip: {},
     commands: { executeCommand },
     setTimeout(callback, delay) { assert([15000, 60000].includes(delay)); timers.set(++nextTimer, { callback, delay }); return nextTimer; },
     clearTimeout(id) { timers.delete(id); },
   });
-  vm.runInContext(`${warningPreference}\n${refresh}\n${click}\n${flush}
-    const refreshBranchControls = () => { refreshPullRequest(); flushQueuedPullRequest(); };
-    const refreshPullRequestOnFocus = () => {};
-    this.refresh = refreshPullRequest; this.click = createPullRequest; this.flush = flushQueuedPullRequest;`, context);
+  vm.runInContext(`${warningPreference}\n${helpers}\n${refresh}\n${click}\n${flush}
+    const refreshBranchControls = () => { refreshPullRequest(); };
+    this.refresh = refreshPullRequest; this.click = createPullRequest; this.flush = flushQueuedPullRequest;
+    this.intent = readPullRequestIntent;`, context);
   return { context, timers };
 }
 
 async function run() {
   const launches = [];
-  const checking = harness((command, repository, options) => {
-    if (command === 'sweetiebot.openPullRequestChat') {
-      launches.push(options);
-      return Promise.resolve({ launched: true });
-    }
-    return new Promise(() => {});
-  });
   const event = { stopPropagation() {} };
-  checking.context.refresh();
-  assert.equal(checking.context.pullRequestButton.disabled, false,
-    'An outstanding eligibility request must not disable New PR');
-  await checking.context.click(event);
-  assert.equal(launches.length, 1, 'Click-time verification may start before the advisory check finishes');
-  assert.equal(launches[0].branch, 'draft');
-
-  const busy = harness((command, repository, options) => {
-    if (command === 'sweetiebot.openPullRequestChat') {
+  let eligible = false, failLaunch = false;
+  const command = async (name, repository, options) => {
+    if (name === 'sweetiebot.openPullRequestChat') {
+      if (failLaunch) throw new Error('Git is busy');
       launches.push(options);
-      return Promise.resolve({ launched: true });
+      return { launched: true };
     }
-    return new Promise(() => {});
-  });
+    return eligible ? { allowed: true } : { allowed: false, reason: 'no-commits' };
+  };
+  const storage = new Map();
+  const busy = harness(command, storage);
   busy.context.pending = true;
   busy.context.refresh();
-  assert.equal(busy.context.pullRequestButton.disabled, false, 'New PR remains reachable during Git work');
+  assert.equal(busy.context.pullRequestButton.disabled, false, 'Checking must not disable New PR');
   await busy.context.click(event);
-  await busy.context.click(event);
-  assert.equal(launches.length, 1, 'Do not launch while a local Git operation is active');
-  assert.equal(busy.context.pullRequestButton.disabled, true, 'Only one queued request is accepted');
-  busy.context.pending = false;
-  busy.context.flush();
   await tick();
-  assert.equal(launches.length, 2);
-  assert.equal(launches[1].source.uuid, 'captured-chat');
-  assert.equal(busy.context.queuedPullRequest, undefined);
-
-  const switchedWhileBusy = harness(() => new Promise(() => {}));
-  switchedWhileBusy.context.pending = true;
-  switchedWhileBusy.context.refresh();
-  await switchedWhileBusy.context.click(event);
-  switchedWhileBusy.context.currentBranch = 'other';
-  switchedWhileBusy.context.pending = false;
-  switchedWhileBusy.context.flush();
-  assert.equal(switchedWhileBusy.context.queuedPullRequest, undefined);
-  assert.equal(switchedWhileBusy.context.creatingPullRequest, false,
-    'A queued request must never follow a checkout onto a different branch');
+  assert.equal(busy.context.pullRequestButton.disabled, false, 'Queued action remains clickable');
+  assert.ok(busy.context.intent(), 'Persist a request even without commits');
+  assert.equal(busy.context.pullRequestCheck.classList['codicon-clock'], true, 'Use a neutral clock badge for the saved request');
+  assert.equal(launches.length, 0);
+  await busy.context.click(event);
+  assert.equal(busy.context.intent(), undefined, 'Second click cancels');
+  assert.equal(busy.context.pullRequestCheck.classList['codicon-clock'], false);
+  await busy.context.click(event);
+  await tick();
+  assert.ok(busy.context.intent());
+  const restored = harness(command, storage);
+  restored.context.currentBranch = 'other';
+  restored.context.refresh();
+  await tick();
+  assert.equal(restored.context.intent(), undefined, 'Do not retarget to another branch');
+  restored.context.currentBranch = 'draft';
+  restored.context.refresh();
+  await tick();
+  assert.ok(restored.context.intent(), 'Restore original branch request after reload');
+  eligible = true;
+  failLaunch = true;
+  restored.context.currentBranchRevision = 'head2';
+  restored.context.refresh();
+  await tick();
+  assert.ok(restored.context.intent(), 'Keep request after a transient launch failure');
+  assert.equal(launches.length, 0);
+  failLaunch = false;
+  const retryLaunch = restored.timers.get(restored.context.queuedPullRequestRetry);
+  assert.ok(retryLaunch);
+  restored.timers.delete(restored.context.queuedPullRequestRetry);
+  retryLaunch.callback();
+  await tick();
+  assert.equal(launches.length, 1);
+  assert.equal(launches[0].branch, 'draft');
+  assert.equal(launches[0].source.uuid, 'captured-chat');
+  assert.equal(restored.context.intent(), undefined, 'Consume request only after dispatch');
 
   let attempts = 0;
   const { context, timers } = harness(async () => {
@@ -151,8 +164,8 @@ async function run() {
   const unqueued = harness(async () => ({ allowed: false, reason: 'no-commits' }));
   unqueued.context.refresh();
   await tick();
-  assert.equal(unqueued.context.pullRequestButton.disabled, true,
-    'Without a pending commit, the existing no-commits guard remains');
+  assert.equal(unqueued.context.pullRequestButton.disabled, false,
+    'An empty branch can accept a durable request');
   let published = false, publicationReads = 0;
   const publication = harness(async () => {
     publicationReads++;
@@ -160,7 +173,7 @@ async function run() {
   });
   publication.context.refresh();
   await tick();
-  assert.equal(publication.context.pullRequestButton.disabled, true);
+  assert.equal(publication.context.pullRequestButton.disabled, false);
   published = true;
   publication.context.currentBranchPublication = '0 outgoing';
   publication.context.refresh();

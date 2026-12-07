@@ -679,6 +679,10 @@ function registerPullRequestCommand(vscode, context, dependencies = {}) {
     handoff = () => createDraftHandoff(uri => uriHandler.handleUri(uri));
   }
 
+  // Capture the originating chat at request time, rather than when Git becomes ready.
+  context.subscriptions.push(vscode.commands.registerCommand('sweetiebot.capturePullRequestSource', () =>
+    readOptionalCodexConversation(vscode)));
+
   context.subscriptions.push(vscode.commands.registerCommand('sweetiebot.openPullRequestChat', async (uri, options) => {
     const extension = vscode.extensions.getExtension('vscode.git');
     if (!extension) throw new Error('The VS Code Git extension is unavailable.');
