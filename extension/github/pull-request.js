@@ -727,14 +727,8 @@ function registerPullRequestCommand(vscode, context, dependencies = {}) {
       ? await resolveTarget(vscode, sourceRepositoryUrl, options.base)
       : { repository: sourceRepositoryUrl.slice('https://github.com/'.length),
         repositoryUrl: sourceRepositoryUrl, base: options.base };
-    // Cached SCM eligibility can predate a new PR. Check before any fork
-    // selection prompts or conversation sharing.
-    if (options.explicitNewPullRequest === true && target.fork) {
-      const existing = await findBranchPR(target, sourceRepositoryUrl, branch);
-      if (existing && !await allowDuplicate({ reason: 'open-pr', pullRequest: existing })) {
-        return { ...existing, existing: true, repositoryUrl: existing.url.replace(/\/pull\/\d+$/, '') };
-      }
-    }
+    // Check for existing PRs after the destination is chosen, so a PR on
+    // upstream does not block opening a PR against the fork (or vice versa).
     const checkCommitQueue = () => (dependencies.pendingPRCommits || pendingPRCommits)(vscode, context, root, branch);
     let waitForCommits = await checkCommitQueue();
     if (!waitForCommits) await verifyPublished(repository.rootUri.fsPath, branch, options.remote);
@@ -834,19 +828,21 @@ function registerPullRequestCommand(vscode, context, dependencies = {}) {
         // A queued commit may finish after the original click-time probe.
         // Still require a fresh, explicit choice before changing the base.
         if (target.fork && !selected.fallbackToFork && upstreamAccessFailure(error)) {
+          const forkBase = target.forkBase || 'main';
           const choice = await vscode.window.showWarningMessage(
-            `Upstream access failed for ${target.repository}: ${error.message}. Open the PR against your fork ${target.headRepository}:main instead? No upstream PR will be created.`,
-            { modal: true }, 'Open PR on fork main');
-          if (choice === 'Open PR on fork main') {
+            `Upstream access failed for ${target.repository}: ${error.message}. Open the PR against your fork ${target.headRepository}:${forkBase} instead? No upstream PR will be created.`,
+            { modal: true }, 'Open PR in my fork');
+          if (choice === 'Open PR in my fork') {
             input.repository = target.headRepository;
             delete input.headRepository;
-            input.base = 'main';
-            options.base = 'main';
+            input.base = forkBase;
+            options.base = forkBase;
+            options.forkTargetDecision = 'fork-main';
             repositoryUrl = sourceRepositoryUrl;
             try {
               evidence = await comparePublished();
             } catch (fallbackError) { evidenceError = fallbackError; }
-          } else evidenceError = new Error('Upstream access failed and fork/main was not approved.');
+          } else evidenceError = new Error('Upstream access failed and publishing to the fork was not approved.');
         } else evidenceError = error;
       }
       // Kefania identifies PRs by their head branch, even when they target another base.
