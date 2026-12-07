@@ -45,7 +45,7 @@ async function run() {
   const target = await resolveForkPullRequestTarget({}, 'https://github.com/owner/fork', 'main', readRepository);
   assert.deepEqual(target, { repository: 'upstream/project',
     repositoryUrl: 'https://github.com/upstream/project', headRepository: 'owner/fork',
-    base: 'main', fork: true });
+    base: 'main', forkBase: 'main', fork: true });
   const unreadable = await resolveForkPullRequestTarget({}, 'https://github.com/owner/fork', 'main',
     async endpoint => {
       if (endpoint === 'repos/owner/fork') return { full_name: 'owner/fork', fork: true,
@@ -56,7 +56,7 @@ async function run() {
   const ordinary = await resolveForkPullRequestTarget({}, 'https://github.com/owner/fork', 'main',
     async () => ({ full_name: 'owner/fork', fork: false }));
   assert.equal(ordinary.headRepository, undefined);
-  let choices = ['Try upstream', 'Open PR on fork main'];
+  let choices = ['Try upstream', 'Open PR in my fork'];
   const prompts = [];
   const fakeVscode = { window: { async showWarningMessage(message, _options, ...actions) {
     prompts.push({ message, actions });
@@ -71,7 +71,7 @@ async function run() {
   assert.equal(fallback.repository, 'owner/fork');
   assert.equal(fallback.base, 'main');
   assert.equal(fallback.fallbackToFork, true);
-  choices = ['Open PR on fork main'];
+  choices = ['Open PR in my fork'];
   const unreadableChoice = await chooseForkPullRequestTarget(fakeVscode, '/workspace/fork',
     unreadable, 'topic', { checkApp: async () => false });
   assert.equal(unreadableChoice.repository, 'owner/fork');
@@ -88,6 +88,22 @@ async function run() {
     { checkApp: async () => false, run: async () => { probes++; } });
   assert.equal(selected.repository, 'upstream/project');
   assert.equal(probes, 1);
+  assert.deepEqual(prompts[0].actions, ['Try upstream', 'Open PR in my fork'],
+    'Upstream must remain the first (default) modal action');
+  const nonMainFork = await resolveForkPullRequestTarget({}, 'https://github.com/owner/fork', 'main',
+    async endpoint => endpoint === 'repos/owner/fork'
+      ? { full_name: 'owner/fork', fork: true, default_branch: 'develop', parent: { full_name: 'upstream/project' } }
+      : { full_name: 'upstream/project', default_branch: 'main' });
+  choices = ['Open PR in my fork'];
+  const directFork = await chooseForkPullRequestTarget(fakeVscode, '/workspace/fork', nonMainFork, 'topic',
+    { checkApp: async () => false, run: async () => { assert.fail('Direct fork choice must not probe upstream'); } });
+  assert.deepEqual(directFork, { repository: 'owner/fork', repositoryUrl: 'https://github.com/owner/fork',
+    base: 'develop', fallbackToFork: true });
+  choices = [undefined];
+  assert.equal(await chooseForkPullRequestTarget(fakeVscode, '/workspace/fork', target, 'topic',
+    { checkApp: async () => false, run: async () => { assert.fail('Cancellation must not probe upstream'); } }), undefined);
+  assert.deepEqual(await chooseForkPullRequestTarget(fakeVscode, '/workspace/fork', nonMainFork, 'topic',
+    { priorDecision: 'fork-main', checkApp: async () => { assert.fail('Handoff must not recheck upstream'); } }), directFork);
 
   assert.equal(
     kefaniaRulesPath('/workspace/project'),

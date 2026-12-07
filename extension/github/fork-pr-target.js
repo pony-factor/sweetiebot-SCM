@@ -16,6 +16,7 @@ async function resolveForkPullRequestTarget(vscode, repositoryUrl, base, request
     throw new Error('GitHub could not verify the selected repository identity.');
   }
   if (fork.fork !== true) return { repository: name, repositoryUrl, base };
+  const forkBase = /^[A-Za-z0-9_.\/-]+$/.test(fork.default_branch || '') ? fork.default_branch : 'main';
   const upstream = fork.parent?.full_name;
   if (!REPOSITORY_NAME.test(upstream || '') || upstream.toLowerCase() === name.toLowerCase()) {
     throw new Error('The fork parent is unavailable; Kefania will not guess an upstream PR target.');
@@ -25,16 +26,16 @@ async function resolveForkPullRequestTarget(vscode, repositoryUrl, base, request
   catch (error) {
     if (!upstreamAccessFailure(error)) throw error;
     // The fork parent itself is verified; its default branch is not. The
-    // user may opt into fork/main without pretending upstream was writable.
+    // user may opt into the fork without pretending upstream was writable.
     return { repository: upstream, repositoryUrl: 'https://github.com/' + upstream,
-      headRepository: name, base, fork: true, upstreamAccessError: error.message };
+      headRepository: name, base, forkBase, fork: true, upstreamAccessError: error.message };
   }
   if (parent?.full_name?.toLowerCase() !== upstream.toLowerCase() ||
       !/^[A-Za-z0-9_.\/-]+$/.test(parent.default_branch || '')) {
     throw new Error('GitHub could not verify the upstream default branch.');
   }
   return { repository: upstream, repositoryUrl: 'https://github.com/' + upstream,
-    headRepository: name, base: parent.default_branch, fork: true };
+    headRepository: name, base: parent.default_branch, forkBase, fork: true };
 }
 
 function upstreamAccessFailure(error) {
@@ -60,19 +61,20 @@ async function chooseForkPullRequestTarget(vscode, repositoryPath, target, branc
   if (!target.fork) return target;
   const fallback = { repository: target.headRepository,
     repositoryUrl: 'https://github.com/' + target.headRepository,
-    base: 'main', fallbackToFork: true };
+    base: target.forkBase || 'main', fallbackToFork: true };
   if (priorDecision === 'fork-main') return fallback;
   if (target.upstreamAccessError) {
     const choice = await vscode.window.showWarningMessage(
-      `GitHub cannot read the verified parent ${target.repository}: ${target.upstreamAccessError}. Open a PR against your fork ${target.headRepository}:main instead? No upstream PR will be created.`,
-      { modal: true }, 'Open PR on fork main');
-    return choice === 'Open PR on fork main' ? fallback : undefined;
+      `GitHub cannot read the verified parent ${target.repository}: ${target.upstreamAccessError}. Open a PR against your fork ${target.headRepository}:${fallback.base} instead? No upstream PR will be created.`,
+      { modal: true }, 'Open PR in my fork');
+    return choice === 'Open PR in my fork' ? fallback : undefined;
   }
   if (priorDecision === 'upstream') return target;
   if (await checkApp(target.repository) !== true) {
     const choice = await vscode.window.showWarningMessage(
-      `This checkout is a fork of ${target.repository}. Sweetiebot will try opening the upstream PR from ${target.headRepository} as Kefania, then your configured AI GitHub account. If that account fails an access check, Sweetiebot retries it once before trying the personal account from this checkout’s Git credentials.`,
-      { modal: true }, 'Try upstream');
+      `Open a PR upstream (${target.repository}) or in your fork (${target.headRepository})?`,
+      { modal: true }, 'Try upstream', 'Open PR in my fork');
+    if (choice === 'Open PR in my fork') return fallback;
     if (choice !== 'Try upstream') return undefined;
   }
   if (!skipProbe) {
@@ -82,9 +84,9 @@ async function chooseForkPullRequestTarget(vscode, repositoryPath, target, branc
     } catch (error) {
       if (!upstreamAccessFailure(error)) throw error;
       const choice = await vscode.window.showWarningMessage(
-        `Upstream access failed for ${target.repository} (${error.message}). Open the pull request against your fork ${target.headRepository}:main instead? This will NOT create a PR on upstream.`,
-        { modal: true }, 'Open PR on fork main');
-      if (choice !== 'Open PR on fork main') return undefined;
+        `Upstream access failed for ${target.repository} (${error.message}). Open the pull request against your fork ${target.headRepository}:${fallback.base} instead? This will NOT create a PR on upstream.`,
+        { modal: true }, 'Open PR in my fork');
+      if (choice !== 'Open PR in my fork') return undefined;
       return fallback;
     }
   }
