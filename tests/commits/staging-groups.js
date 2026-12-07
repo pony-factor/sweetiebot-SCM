@@ -6,7 +6,7 @@ const { execFileSync } = require('node:child_process');
 const fs = require('node:fs/promises');
 const os = require('node:os');
 const path = require('node:path');
-const { commitGroup, snapshot } = require('../../extension/commits/staging-groups');
+const { commitGroup, snapshot, firstNonemptyGroup } = require('../../extension/commits/staging-groups');
 
 async function fixture(run) {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'sweetiebot-stage-test-'));
@@ -75,3 +75,12 @@ test('an in-progress merge cannot be committed as an ordinary group', () => fixt
   await assert.rejects(commitGroup(root, await snapshot(root), ['first.txt'], 'merge'), /current Git operation/);
   assert.equal(git('diff', '--cached', '--name-only'), 'first.txt');
 }));
+
+test('shortcut chooses the first nonempty group in display order', () => {
+  const entries = [{ key: 'third' }, { key: 'second' }, { key: 'first' }];
+  const assignments = new Map([['third', 3], ['second', 2]]);
+  assert.equal(firstNonemptyGroup(entries, assignments), 1);
+  assert.equal(firstNonemptyGroup(entries.slice(0, 2), assignments), 2);
+  assert.equal(firstNonemptyGroup(entries.slice(0, 1), assignments), 3);
+  assert.equal(firstNonemptyGroup([], assignments), undefined);
+});

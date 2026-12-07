@@ -130,6 +130,11 @@ async function commitGroup(root, expected, files, message) {
   }
 }
 
+function firstNonemptyGroup(entries, assignments) {
+  return [1, 2, 3].find(number =>
+    entries.some(entry => (assignments.get(entry.key) || 1) === number));
+}
+
 function enabled(vscode, uri) {
   return vscode.workspace.getConfiguration('sweetiebot', uri).get('stagingGroups', false) === true;
 }
@@ -252,7 +257,7 @@ async function registerStagingGroups(vscode, context) {
     await refresh(state);
   }
 
-  async function commit(group) {
+  async function commit(group, useNativeDraft = false) {
     const state = [...repositories.values()].find(candidate => candidate.groups.includes(group));
     if (!state?.snapshot || state.busy) return;
     const number = state.groups.indexOf(group) + 1;
@@ -261,13 +266,18 @@ async function registerStagingGroups(vscode, context) {
     if (!entries.length) return;
     state.busy = true;
     try {
-      const message = await vscode.window.showInputBox({
+      const draft = useNativeDraft ? state.repo.inputBox?.value : undefined;
+      const message = draft?.trim() ? draft : await vscode.window.showInputBox({
         prompt: 'Commit only Staged Changes ' + number + ' (' + entries.length + ' entries); local commit',
         validateInput: value => value.trim() ? undefined : 'Enter a commit message.'
       });
       if (!message || state.closed || !enabled(vscode, state.repo.rootUri)) return;
       const result = await commitGroup(state.repo.rootUri.fsPath, expected,
         entries.flatMap(entry => entry.paths), message);
+      if (draft?.trim() && state.repo.inputBox?.value === draft &&
+          state.snapshot?.branch === expected.branch) {
+        state.repo.inputBox.value = '';
+      }
       for (const entry of entries) state.assignments.delete(entry.key);
       if (state.snapshot?.branch === expected.branch) {
         await context.workspaceState.update(keyFor(state), [...state.assignments]);
@@ -284,7 +294,27 @@ async function registerStagingGroups(vscode, context) {
     }
   }
 
+  async function commitFirst(uri) {
+    const state = [...repositories.values()].find(candidate =>
+      candidate.repo.rootUri.toString() === uri?.toString());
+    if (!state || !state.provider || !enabled(vscode, state.repo.rootUri)) {
+      throw new Error('Staging groups are unavailable; refresh Source Control and retry.');
+    }
+    if (state.busy) return;
+    await refresh(state);
+    if (!state.snapshot || state.closed || !enabled(vscode, state.repo.rootUri)) {
+      throw new Error('Cannot read staging groups; refresh Source Control and retry.');
+    }
+    const number = firstNonemptyGroup(state.snapshot.entries, state.assignments);
+    if (number === undefined) {
+      vscode.window.showInformationMessage('No staged changes in Sweetiebot staging groups.');
+      return;
+    }
+    return commit(state.groups[number - 1], true);
+  }
+
   context.subscriptions.push(
+    vscode.commands.registerCommand('sweetiebot.commitFirstStagingGroup', uri => commitFirst(uri).catch(report)),
     vscode.commands.registerCommand('sweetiebot.moveStagingGroup', (...args) => move(...args).catch(report)),
     vscode.commands.registerCommand('sweetiebot.commitStagingGroup', group => commit(group).catch(report)),
     api.onDidOpenRepository(open),
@@ -302,4 +332,4 @@ async function registerStagingGroups(vscode, context) {
   for (const repo of api.repositories) open(repo);
 }
 
-module.exports = { commitGroup, snapshot, registerStagingGroups };
+module.exports = { commitGroup, snapshot, firstNonemptyGroup, registerStagingGroups };
