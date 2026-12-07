@@ -11,6 +11,11 @@ for (const name of ['GPT-6', '6', 'GPT 6', 'GPT-6-Codex']) {
 }
 assert.equal(modelQualifier({name:'GPT-6',effort:'Light'}),'6 Low');
 assert.equal(modelQualifier({name:'GPT-6',effort:'XHigh'}),'6 XHigh');
+assert.equal(modelQualifier({name:'gpt-6.2-sol'}),'gpt-6.2-sol');
+assert.equal(modelQualifier({name:'ollama/qwen2.5:7b'}),'ollama/qwen2.5:7b');
+assert.equal(modelQualifier({name:'ollama/qwen2.5:7b',effort:'Max'}),'ollama/qwen2.5:7b Max');
+assert.equal(withModel('Codex',{name:'ollama/qwen2.5:7b'}),
+  'Codex (ollama/qwen2.5:7b)');
 assert.equal(mergeNames('Codex (6 Med)','Codex (6.1 High)'),'Codex (6 Med, 6.1 High)');
 assert.equal(withModel('Other Agent',{name:'GPT-6',effort:'Med'}),'Other Agent');
 for (const name of ['GPT-', 'GPT-6.1.2.3', 'GPT-6\nInjected', 'GPT-6 <bad>']) {
