@@ -124,6 +124,11 @@
         "icon": "$(check)"
       },
       {
+        "command": "sweetiebot.commitStagingGroupWithCodex",
+        "title": "Commit This Staging Group with Codex Co-author",
+        "category": "Sweetiebot"
+      },
+      {
         "command": "sweetiebot.launchDevelopment",
         "title": "Launch Development Environment",
         "category": "Sweetiebot",
@@ -331,6 +336,11 @@
           "command": "sweetiebot.commitStagingGroup",
           "when": "scmProvider == sweetiebot.stagingGroups",
           "group": "inline@1"
+        },
+        {
+          "command": "sweetiebot.commitStagingGroupWithCodex",
+          "when": "scmProvider == sweetiebot.stagingGroups",
+          "group": "navigation@1"
         }
       ],
       "scm/resourceState/context": [

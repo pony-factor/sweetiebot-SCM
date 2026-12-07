@@ -172,7 +172,8 @@ async function commitWithCodex(vscode, uri, options = {}) {
     const message = originalMessage.trim() ? withCoauthorTrailer(originalMessage, trailer) : '';
     return await vscode.commands.executeCommand('sweetiebot.queueCommit', root, {
       message, codex: true, codexCommitContext: useCodexContext,
-      trailer: message ? '' : trailer, push, followPushCheckbox: true
+      trailer: message ? '' : trailer, push, followPushCheckbox: true,
+      ...(options.groupSelection ? { groupSelection: options.groupSelection, expectedBranch: options.expectedBranch } : {})
     });
   } finally {
     activeCodexCommits.delete(lockKey);

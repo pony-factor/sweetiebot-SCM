@@ -257,7 +257,7 @@ async function registerStagingGroups(vscode, context) {
     await refresh(state);
   }
 
-  async function commit(group, useNativeDraft = false) {
+  async function commit(group, codex = false) {
     const state = [...repositories.values()].find(candidate => candidate.groups.includes(group));
     if (!state?.snapshot || state.busy) return;
     const number = state.groups.indexOf(group) + 1;
@@ -266,26 +266,31 @@ async function registerStagingGroups(vscode, context) {
     if (!entries.length) return;
     state.busy = true;
     try {
-      const draft = useNativeDraft ? state.repo.inputBox?.value : undefined;
-      const message = draft?.trim() ? draft : await vscode.window.showInputBox({
-        prompt: 'Commit only Staged Changes ' + number + ' (' + entries.length + ' entries); local commit',
-        validateInput: value => value.trim() ? undefined : 'Enter a commit message.'
-      });
-      if (!message || state.closed || !enabled(vscode, state.repo.rootUri)) return;
-      const result = await commitGroup(state.repo.rootUri.fsPath, expected,
-        entries.flatMap(entry => entry.paths), message);
-      if (draft?.trim() && state.repo.inputBox?.value === draft &&
-          state.snapshot?.branch === expected.branch) {
-        state.repo.inputBox.value = '';
+      const root = state.repo.rootUri;
+      const draft = state.repo.inputBox?.value ?? '';
+      await ensureOrdinaryCommit(root.fsPath);
+      const fullTree = (await git(root.fsPath, ['write-tree'])).toString().trim();
+      if (state.closed || !enabled(vscode, root) ||
+          !sameSnapshot(expected, await snapshot(root.fsPath))) {
+        throw new Error('The branch or staged content changed; refresh and retry.');
       }
-      for (const entry of entries) state.assignments.delete(entry.key);
+      const groupSelection = {
+        paths: entries.flatMap(entry => entry.paths), parent: expected.head, fullTree
+      };
+      const result = await vscode.commands.executeCommand(
+        codex ? 'sweetiebot.commitWithCodex' : 'sweetiebot.queueCommit', root, {
+          message: draft, groupSelection, expectedBranch: expected.branch.replace(/^refs\/heads\//, ''),
+          followPushCheckbox: true
+        });
+      if (result?.cancelled) return;
+      if (result?.queued !== true) {
+        throw new Error('The selected group could not be queued; no all-index fallback is allowed.');
+      }
+      if (draft && state.repo.inputBox?.value === draft &&
+          state.snapshot?.branch === expected.branch) state.repo.inputBox.value = '';
       if (state.snapshot?.branch === expected.branch) {
+        for (const entry of entries) state.assignments.delete(entry.key);
         await context.workspaceState.update(keyFor(state), [...state.assignments]);
-      }
-      if (result.treeChanged) {
-        vscode.window.showWarningMessage('Commit created, but a Git hook changed its tree. Review the remaining native staged changes.');
-      } else {
-        vscode.window.showInformationMessage('Committed Staged Changes ' + number + ': ' + result.sha.slice(0, 8));
       }
     } finally {
       state.busy = false;
@@ -310,13 +315,14 @@ async function registerStagingGroups(vscode, context) {
       vscode.window.showInformationMessage('No staged changes in Sweetiebot staging groups.');
       return;
     }
-    return commit(state.groups[number - 1], true);
+    return commit(state.groups[number - 1]);
   }
 
   context.subscriptions.push(
     vscode.commands.registerCommand('sweetiebot.commitFirstStagingGroup', uri => commitFirst(uri).catch(report)),
     vscode.commands.registerCommand('sweetiebot.moveStagingGroup', (...args) => move(...args).catch(report)),
     vscode.commands.registerCommand('sweetiebot.commitStagingGroup', group => commit(group).catch(report)),
+    vscode.commands.registerCommand('sweetiebot.commitStagingGroupWithCodex', group => commit(group, true).catch(report)),
     api.onDidOpenRepository(open),
     api.onDidCloseRepository(close),
     vscode.workspace.onDidChangeConfiguration(event => {
