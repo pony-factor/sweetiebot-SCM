@@ -37,6 +37,7 @@ function harness(executeCommand, storage = new Map()) {
     pullRequestEligibilityRetry: undefined, pullRequestEligibilityRequest: 0,
     recheckPullRequestEligibility: false,
     pending: false, deletingBranch: false, creatingPullRequest: false, creatingPonyBranch: false,
+    activePullRequestIntentId: undefined, confirmingPullRequestOverride: false,
     queuedPullRequestRetry: undefined,
     pullRequestIntents: new Map(), pullRequestSnapshots: new Map(), capturingPullRequests: new Set(),
     doc: { defaultView: { localStorage: {
@@ -112,6 +113,56 @@ async function run() {
   assert.equal(launches[0].branch, 'draft');
   assert.equal(launches[0].source.uuid, 'captured-chat');
   assert.equal(restored.context.intent(), undefined, 'Consume request only after dispatch');
+
+  for (const reason of ['drafting', 'open-pr', 'same-starting-base']) {
+    let confirmed = false, prompts = 0, dispatched = 0;
+    const duplicate = harness(async (name, branch, options) => {
+      if (name === 'sweetiebot.warnAboutDuplicatePullRequest') {
+        prompts++;
+        assert.equal(options.reason, reason);
+        return confirmed;
+      }
+      if (name === 'sweetiebot.openPullRequestChat') {
+        dispatched++;
+        assert.equal(options.allowDuplicatePR, true);
+        return { launched: true };
+      }
+      return { allowed: false, reason };
+    });
+    duplicate.context.refresh();
+    await tick();
+    await duplicate.context.click(event);
+    assert.equal(prompts, 1);
+    assert.equal(dispatched, 0, 'Cancel leaves the existing PR or draft alone');
+    confirmed = true;
+    await duplicate.context.click(event);
+    await tick();
+    assert.equal(prompts, 2, 'Explicit second click asks once again');
+    assert.equal(dispatched, 1, 'Bypass dispatches the new attempt');
+  }
+
+  let completeFirst;
+  let activeLaunches = 0;
+  const active = harness(async (name, branch, options) => {
+    if (name === 'sweetiebot.warnAboutDuplicatePullRequest') return true;
+    if (name === 'sweetiebot.openPullRequestChat') {
+      activeLaunches++;
+      if (activeLaunches === 1) return new Promise(resolve => { completeFirst = resolve; });
+      assert.equal(options.allowDuplicatePR, true);
+      return { launched: true };
+    }
+    return { allowed: true };
+  });
+  active.context.refresh();
+  await tick();
+  await active.context.click(event);
+  await tick();
+  assert.equal(activeLaunches, 1);
+  await active.context.click(event);
+  assert.ok(active.context.intent().allowDuplicatePR);
+  completeFirst({ launched: true });
+  await tick();
+  assert.equal(activeLaunches, 2, 'A confirmed request during launch dispatches when the first launch settles');
 
   let attempts = 0;
   const { context, timers } = harness(async () => {

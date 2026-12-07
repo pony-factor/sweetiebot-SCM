@@ -1773,6 +1773,8 @@ function scmToolkitCreateControls(widget, observe, commands, notifications, conf
     let pending = false;
     let deletingBranch = false;
     let creatingPullRequest = false;
+    let activePullRequestIntentId;
+    let confirmingPullRequestOverride = false;
     let queuedPullRequestRetry;
     const pullRequestIntents = new Map();
     const pullRequestSnapshots = new Map();
@@ -2246,7 +2248,7 @@ function scmToolkitCreateControls(widget, observe, commands, notifications, conf
         pullRequestTooltip.textContent = branch === currentDefaultBranch
             ? `${currentDefaultBranch} is the pull-request base branch`
             : creatingPullRequest
-                ? 'New PR is starting; already dispatched'
+                ? 'New PR is starting — click to request another attempt'
             : intent
                 ? 'New PR queued until ready — click to cancel'
             : pending
@@ -2286,9 +2288,9 @@ function scmToolkitCreateControls(widget, observe, commands, notifications, conf
     const createPullRequest = async event => {
         event.stopPropagation();
         const key = pullRequestIntentKey();
-        if (!settings.mcpPullRequest || !key || creatingPullRequest) return;
+        if (!settings.mcpPullRequest || !key || confirmingPullRequestOverride) return;
         const previous = readPullRequestIntent(key);
-        if (previous) {
+        if (previous && previous.id !== activePullRequestIntentId) {
             writePullRequestIntent(key, undefined);
             pullRequestSnapshots.delete(previous.id);
             clearTimeout(queuedPullRequestRetry);
@@ -2296,7 +2298,19 @@ function scmToolkitCreateControls(widget, observe, commands, notifications, conf
             refreshPullRequest();
             return;
         }
-        const intent = { id: Date.now() + ':' + Math.random(), source: scmToolkitChatgptConversationSource(doc) || null };
+        const blocker = creatingPullRequest ? { reason: 'drafting' } : pullRequestEligibility;
+        let allowDuplicatePR = false;
+        if (['open-pr', 'drafting', 'same-starting-base'].includes(blocker?.reason)) {
+            confirmingPullRequestOverride = true;
+            try {
+                allowDuplicatePR = await commands.executeCommand(
+                    'sweetiebot.warnAboutDuplicatePullRequest', currentBranch, blocker) === true;
+            } catch (error) { notifications.error(error); }
+            finally { confirmingPullRequestOverride = false; }
+            if (!allowDuplicatePR || pullRequestIntentKey() !== key) return;
+        }
+        const intent = { id: Date.now() + ':' + Math.random(),
+            source: scmToolkitChatgptConversationSource(doc) || null, allowDuplicatePR };
         // Persist only the source link/identity, never the conversation transcript.
         if (!intent.source) capturingPullRequests.add(intent.id);
         writePullRequestIntent(key, intent);
@@ -2330,6 +2344,7 @@ function scmToolkitCreateControls(widget, observe, commands, notifications, conf
         const branch = currentBranch;
         const options = {
             explicitNewPullRequest: true,
+            allowDuplicatePR: intent.allowDuplicatePR === true,
             branch,
             base: currentDefaultBranch,
             remote: settings.remote,
@@ -2340,13 +2355,20 @@ function scmToolkitCreateControls(widget, observe, commands, notifications, conf
             conversationModel: pullRequestSnapshots.get(intent.id)?.model,
         };
         creatingPullRequest = true;
+        activePullRequestIntentId = intent.id;
         refreshBranchControls();
         let completed = false;
         try {
-            if (duplicate) {
-                await commands.executeCommand('sweetiebot.warnAboutDuplicatePullRequest', branch, pullRequestEligibility);
-                completed = true;
-            } else {
+            if (duplicate && !options.allowDuplicatePR) {
+                options.allowDuplicatePR = await commands.executeCommand(
+                    'sweetiebot.warnAboutDuplicatePullRequest', branch, pullRequestEligibility) === true;
+                if (options.allowDuplicatePR && readPullRequestIntent(key)?.id === intent.id) {
+                    intent.allowDuplicatePR = true;
+                    writePullRequestIntent(key, intent);
+                }
+            }
+            if (duplicate && !options.allowDuplicatePR) completed = true;
+            else {
                 let result;
                 try {
                     result = await commands.executeCommand('sweetiebot.openPullRequestChat', repository, options);
@@ -2378,6 +2400,7 @@ function scmToolkitCreateControls(widget, observe, commands, notifications, conf
                 retryPullRequestIntent();
             }
             creatingPullRequest = false;
+            activePullRequestIntentId = undefined;
             if (pullRequestIntentKey() === key && completed) recheckPullRequestEligibility = true;
             refreshBranchControls();
         }
