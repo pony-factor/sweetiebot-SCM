@@ -1790,6 +1790,8 @@ def transform(js, css, remove=False, settings=None):
         )
     if settings.get("hideSCMProgress", True):
         toolkit_css += "\n" + (WORKBENCH_ASSETS / "hide-progress.css").read_text()
+    if settings.get("hideBottomPanelControls", False):
+        toolkit_css += "\n" + (WORKBENCH_ASSETS / "hide-bottom-panel-controls.css").read_text()
     if not settings["filledButtons"]:
         toolkit_css += "\n" + (WORKBENCH_ASSETS / "outlined-buttons.css").read_text()
     css += START + toolkit_css + END

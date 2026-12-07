@@ -500,6 +500,12 @@
           "default": true,
           "description": "Show the compact-window sizing button in the title bar."
         },
+        "sweetiebot.hideBottomPanelControls": {
+          "type": "boolean",
+          "default": false,
+          "scope": "application",
+          "description": "Hide the Close (X) and Maximize buttons on the bottom panel's top-right title bar. Apply through app repair and reload VS Code."
+        },
         "sweetiebot.newWorkspaceWindowButton": {
           "type": "boolean",
           "default": true,

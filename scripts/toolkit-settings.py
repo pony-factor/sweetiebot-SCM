@@ -123,6 +123,7 @@ DEFAULT_SETTINGS = {
     "cloudRepositorySync": False,
     "cmdClickCloseOthers": False,
     "compactWindowButton": True,
+    "hideBottomPanelControls": False,
     "fileIconColor": "",
     "customWorkbenchCssPath": DEFAULT_WORKBENCH_CSS_PATH,
     "newWorkspaceWindowButton": True,
@@ -465,6 +466,7 @@ SETTING_KEYS = {
     "cloudRepositorySync": "sweetiebot.cloud-repository-sync",
     "cmdClickCloseOthers": "sweetiebot.cmd-click-close-others",
     "compactWindowButton": "sweetiebot.compact-window-button",
+    "hideBottomPanelControls": "sweetiebot.hide-bottom-panel-controls",
     "fileIconColor": "sweetiebot.file-icon-color",
     "customWorkbenchCssPath": "sweetiebot.custom-workbench-css-path",
     "newWorkspaceWindowButton": "sweetiebot.new-workspace-window-button",
@@ -568,6 +570,7 @@ VSCODE_SETTINGS = {
     },
     "vscodeSettings": {
         "compactWindowButton": "compactWindowButton",
+        "hideBottomPanelControls": "hideBottomPanelControls",
         "newWorkspaceWindowButton": "newWorkspaceWindowButton",
         "windowHeading": "windowHeading",
         "windowName": "windowName",
