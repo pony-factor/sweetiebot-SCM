@@ -53,6 +53,7 @@ class DraftPatchTests(unittest.TestCase):
         web = codex_drafts.transform_webview(self.WEB, keep_ide_context=True)
         self.assertIn('scmToolkitProtectCodexDrafts(provider,vscode,true)', host)
         self.assertIn('const keepIdeContext = true;', web)
+        self.assertIn('button[aria-label*="IDE context" i]', web)
         self.assertEqual(codex_drafts.transform_host(host, keep_ide_context=True), host)
         self.assertEqual(codex_drafts.transform_webview(web, keep_ide_context=True), web)
         self.assertEqual(codex_drafts.transform_host(host), codex_drafts.transform_host(self.HOST))
