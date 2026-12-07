@@ -72,7 +72,7 @@ async function chooseForkPullRequestTarget(vscode, repositoryPath, target, branc
   if (priorDecision === 'upstream') return target;
   if (await checkApp(target.repository) !== true) {
     const choice = await vscode.window.showWarningMessage(
-      `This checkout is a fork of ${target.repository}. Sweetiebot will try opening the upstream PR from ${target.headRepository} as Kefania, then your configured AI GitHub account. If that account fails an access check, Sweetiebot retries it once before trying the personal account from this checkout’s Git credentials. You can instead open a PR in your fork ${target.headRepository}:${fallback.base}.`,
+      `Open a PR upstream (${target.repository}) or in your fork (${target.headRepository})? Upstream tries Kefania, your AI account (one access retry), then your personal Git account.`,
       { modal: true }, 'Try upstream', 'Open PR in my fork');
     if (choice === 'Open PR in my fork') return fallback;
     if (choice !== 'Try upstream') return undefined;
