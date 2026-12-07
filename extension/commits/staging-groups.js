@@ -130,6 +130,56 @@ async function commitGroup(root, expected, files, message) {
   }
 }
 
+const stageNumber = (assignments, key) => {
+  const number = assignments.get(key);
+  return Number.isInteger(number) && number >= 1 && number <= 3 ? number : 1;
+};
+
+function compactAssignments(entries, assignments) {
+  const occupied = [...new Set(entries.map(entry => stageNumber(assignments, entry.key)))]
+    .sort((a, b) => a - b);
+  const compacted = new Map();
+  for (const entry of entries) {
+    const number = occupied.indexOf(stageNumber(assignments, entry.key)) + 1;
+    if (number > 1) compacted.set(entry.key, number);
+  }
+  return compacted;
+}
+
+function orderedEntries(entries, assignments) {
+  return [...entries].sort((a, b) =>
+    stageNumber(assignments, a.key) - stageNumber(assignments, b.key) ||
+    a.paths.at(-1).localeCompare(b.paths.at(-1), undefined, { numeric: true }) ||
+    a.key.localeCompare(b.key));
+}
+
+function shiftStage(entries, assignments, keys, direction = 1) {
+  if (direction !== 1 && direction !== -1) throw new Error('Invalid stage direction.');
+  const current = compactAssignments(entries, assignments);
+  const ordered = orderedEntries(entries, current);
+  const selected = new Set(keys);
+  if (!selected.size || [...selected].some(key => !ordered.some(entry => entry.key === key))) {
+    throw new Error('Select existing staged files.');
+  }
+  // The very first file anchors the stack. Promoting it inserts a boundary
+  // after that file and advances all files below it, preserving their order.
+  const anchor = direction === 1 && selected.size === 1 && selected.has(ordered[0].key);
+  const targets = anchor ? ordered.slice(1) : ordered.filter(entry => selected.has(entry.key));
+  if (targets.some(entry => stageNumber(current, entry.key) + direction > 3)) {
+    throw new Error('The staging stack is already at its three-stage limit.');
+  }
+  if (targets.some(entry => stageNumber(current, entry.key) + direction < 1)) {
+    throw new Error('The selected file is already in the first stage.');
+  }
+  const next = new Map(current);
+  for (const entry of targets) {
+    const number = stageNumber(current, entry.key) + direction;
+    if (number === 1) next.delete(entry.key);
+    else next.set(entry.key, number);
+  }
+  return compactAssignments(entries, next);
+}
+
 function firstNonemptyGroup(entries, assignments) {
   return [1, 2, 3].find(number =>
     entries.some(entry => (assignments.get(entry.key) || 1) === number));
@@ -169,13 +219,13 @@ async function registerStagingGroups(vscode, context) {
       state.assignments = new Map(context.workspaceState.get(keyFor(state), []));
     }
     state.snapshot = next;
-    const keys = new Set(next.entries.map(entry => entry.key));
-    for (const key of state.assignments.keys()) {
-      if (!keys.has(key)) state.assignments.delete(key);
-    }
+    const compacted = compactAssignments(next.entries, state.assignments);
+    const changed = compacted.size !== state.assignments.size ||
+      [...compacted].some(([key, number]) => state.assignments.get(key) !== number);
+    state.assignments = compacted;
     state.resources.clear();
     const groups = [[], [], []];
-    for (const entry of next.entries) {
+    for (const entry of orderedEntries(next.entries, state.assignments)) {
       const uri = vscode.Uri.joinPath(state.repo.rootUri, ...entry.paths.at(-1).split('/'));
       const number = state.assignments.get(entry.key) || 1;
       state.resources.set(uri.toString(), entry);
@@ -187,6 +237,7 @@ async function registerStagingGroups(vscode, context) {
     state.groups.forEach((group, i) => { group.resourceStates = groups[i]; });
     // The native Git provider already supplies the staged-file badge.
     state.provider.count = 0;
+    if (changed) await context.workspaceState.update(keyFor(state), [...state.assignments]);
   }
 
   function removeProvider(state) {
@@ -210,7 +261,7 @@ async function registerStagingGroups(vscode, context) {
       state.provider.inputBox.visible = false;
       state.groups = [1, 2, 3].map(number => {
         const group = state.provider.createResourceGroup('stage' + number, 'Staged Changes ' + number);
-        group.hideWhenEmpty = false;
+        group.hideWhenEmpty = true;
         return group;
       });
     }
@@ -235,26 +286,29 @@ async function registerStagingGroups(vscode, context) {
     repositories.delete(repo);
   }
 
-  async function move(...resources) {
+  async function move(direction, ...resources) {
     const uris = resources.flat().map(resource => resource?.resourceUri?.toString()).filter(Boolean);
     const state = [...repositories.values()].find(candidate =>
       uris.length && uris.every(uri => candidate.resources.has(uri)));
     if (!state?.snapshot || state.busy) return;
     const expected = state.snapshot;
-    const entries = uris.map(uri => state.resources.get(uri));
-    const choice = await vscode.window.showQuickPick([1, 2, 3].map(number => ({
-      label: 'Staged Changes ' + number, number
-    })), { placeHolder: 'Move the selected staged files to a group' });
-    if (!choice || state.closed || !enabled(vscode, state.repo.rootUri)) return;
-    if (state.busy || !state.snapshot || !sameSnapshot(expected, state.snapshot)) {
-      throw new Error('The staged content changed; select the files again.');
+    const keys = uris.map(uri => state.resources.get(uri).key);
+    state.busy = true;
+    try {
+      const current = await snapshot(state.repo.rootUri.fsPath);
+      if (state.closed || !enabled(vscode, state.repo.rootUri) ||
+          !state.snapshot || !sameSnapshot(expected, current) || !sameSnapshot(expected, state.snapshot)) {
+        throw new Error('The staged content changed; select the files again.');
+      }
+      const next = shiftStage(current.entries, state.assignments, keys, direction);
+      if (next.size === state.assignments.size &&
+          [...next].every(([key, number]) => state.assignments.get(key) === number)) return;
+      state.assignments = next;
+      await context.workspaceState.update(keyFor(state), [...next]);
+    } finally {
+      state.busy = false;
+      await refresh(state);
     }
-    for (const entry of entries) {
-      if (choice.number === 1) state.assignments.delete(entry.key);
-      else state.assignments.set(entry.key, choice.number);
-    }
-    await context.workspaceState.update(keyFor(state), [...state.assignments]);
-    await refresh(state);
   }
 
   async function commit(group, codex = false) {
@@ -320,7 +374,8 @@ async function registerStagingGroups(vscode, context) {
 
   context.subscriptions.push(
     vscode.commands.registerCommand('sweetiebot.commitFirstStagingGroup', uri => commitFirst(uri).catch(report)),
-    vscode.commands.registerCommand('sweetiebot.moveStagingGroup', (...args) => move(...args).catch(report)),
+    vscode.commands.registerCommand('sweetiebot.moveStagingGroup', (...args) => move(1, ...args).catch(report)),
+    vscode.commands.registerCommand('sweetiebot.demoteStagingGroup', (...args) => move(-1, ...args).catch(report)),
     vscode.commands.registerCommand('sweetiebot.commitStagingGroup', group => commit(group).catch(report)),
     vscode.commands.registerCommand('sweetiebot.commitStagingGroupWithCodex', group => commit(group, true).catch(report)),
     api.onDidOpenRepository(open),
@@ -338,4 +393,4 @@ async function registerStagingGroups(vscode, context) {
   for (const repo of api.repositories) open(repo);
 }
 
-module.exports = { commitGroup, snapshot, firstNonemptyGroup, registerStagingGroups };
+module.exports = { commitGroup, snapshot, firstNonemptyGroup, compactAssignments, orderedEntries, shiftStage, registerStagingGroups };

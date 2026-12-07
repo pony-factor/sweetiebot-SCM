@@ -6,7 +6,7 @@ const { execFileSync } = require('node:child_process');
 const fs = require('node:fs/promises');
 const os = require('node:os');
 const path = require('node:path');
-const { commitGroup, snapshot, firstNonemptyGroup } = require('../../extension/commits/staging-groups');
+const { commitGroup, snapshot, firstNonemptyGroup, compactAssignments, orderedEntries, shiftStage } = require('../../extension/commits/staging-groups');
 
 async function fixture(run) {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'sweetiebot-stage-test-'));
@@ -83,4 +83,50 @@ test('shortcut chooses the first nonempty group in display order', () => {
   assert.equal(firstNonemptyGroup(entries.slice(0, 2), assignments), 2);
   assert.equal(firstNonemptyGroup(entries.slice(0, 1), assignments), 3);
   assert.equal(firstNonemptyGroup([], assignments), undefined);
+});
+
+const stackEntries = (...keys) => keys.map(key => ({ key, paths: [key] }));
+const stages = (entries, assignments) => entries.map(entry => assignments.get(entry.key) || 1);
+
+test('promoting the top file inserts a stage boundary and advances the suffix', () => {
+  const entries = stackEntries('a', 'b', 'c', 'd');
+  const initial = new Map();
+  const second = shiftStage(entries, initial, ['a']);
+  assert.deepEqual(stages(entries, second), [1, 2, 2, 2]);
+  assert.equal(initial.size, 0);
+  const third = shiftStage(entries, second, ['b']);
+  assert.deepEqual(stages(entries, third), [1, 3, 2, 2]);
+  assert.throws(() => shiftStage(entries, third, ['a']), /three-stage limit/);
+  assert.deepEqual(stages(entries, third), [1, 3, 2, 2]);
+});
+
+test('lower files advance individually and empty intermediate stages collapse', () => {
+  const entries = stackEntries('a', 'b', 'c', 'd');
+  const initial = new Map([['b', 2], ['c', 2], ['d', 3]]);
+  const one = shiftStage(entries, initial, ['b']);
+  assert.deepEqual(stages(entries, one), [1, 3, 2, 3]);
+  const collapsed = shiftStage(entries, one, ['c']);
+  assert.deepEqual(stages(entries, collapsed), [1, 2, 2, 2]);
+  assert.deepEqual(stages(entries, shiftStage(entries, collapsed, ['b'], -1)), [1, 1, 2, 2]);
+});
+
+test('committing or unstaging the first stage compacts the remaining assignments', () => {
+  const entries = stackEntries('b', 'c', 'd');
+  const saved = new Map([['old', 2], ['b', 2], ['c', 3], ['d', 3]]);
+  const compacted = compactAssignments(entries, saved);
+  assert.deepEqual(stages(entries, compacted), [1, 2, 2]);
+  assert.equal(compacted.has('old'), false);
+  assert.deepEqual([...compactAssignments([], saved)], []);
+  assert.deepEqual(orderedEntries(entries, compacted).map(entry => entry.key), ['b', 'c', 'd']);
+  assert.equal(firstNonemptyGroup(entries, compacted), 1);
+});
+
+test('multi-selection advances just the selected files and never partly crosses the ceiling', () => {
+  const entries = stackEntries('a', 'b', 'c', 'd');
+  const initial = new Map([['c', 2], ['d', 3]]);
+  assert.throws(() => shiftStage(entries, initial, ['b', 'd']), /three-stage limit/);
+  assert.deepEqual(stages(entries, initial), [1, 1, 2, 3]);
+  const moved = shiftStage(entries, initial, ['b', 'c']);
+  assert.deepEqual(stages(entries, moved), [1, 2, 3, 3]);
+  assert.throws(() => shiftStage(entries, moved, ['a'], -1), /first stage/);
 });

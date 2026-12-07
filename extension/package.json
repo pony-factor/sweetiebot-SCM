@@ -113,9 +113,15 @@
     "commands": [
       {
         "command": "sweetiebot.moveStagingGroup",
-        "title": "Move to Staging Group…",
+        "title": "Increase Stage",
         "category": "Sweetiebot",
-        "icon": "$(layers)"
+        "icon": "$(arrow-up)"
+      },
+      {
+        "command": "sweetiebot.demoteStagingGroup",
+        "title": "Decrease Stage",
+        "category": "Sweetiebot",
+        "icon": "$(arrow-down)"
       },
       {
         "command": "sweetiebot.commitStagingGroup",
@@ -348,6 +354,11 @@
           "command": "sweetiebot.moveStagingGroup",
           "when": "scmProvider == sweetiebot.stagingGroups",
           "group": "navigation@1"
+        },
+        {
+          "command": "sweetiebot.demoteStagingGroup",
+          "when": "scmProvider == sweetiebot.stagingGroups",
+          "group": "navigation@2"
         },
         {
           "command": "sweetiebot.openFileOnGitHub",
