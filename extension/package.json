@@ -112,6 +112,18 @@
     },
     "commands": [
       {
+        "command": "sweetiebot.moveStagingGroup",
+        "title": "Move to Staging Group…",
+        "category": "Sweetiebot",
+        "icon": "$(layers)"
+      },
+      {
+        "command": "sweetiebot.commitStagingGroup",
+        "title": "Commit This Staging Group",
+        "category": "Sweetiebot",
+        "icon": "$(check)"
+      },
+      {
         "command": "sweetiebot.launchDevelopment",
         "title": "Launch Development Environment",
         "category": "Sweetiebot",
@@ -314,7 +326,19 @@
           "group": "navigation@80"
         }
       ],
+      "scm/resourceGroup/context": [
+        {
+          "command": "sweetiebot.commitStagingGroup",
+          "when": "scmProvider == sweetiebot.stagingGroups",
+          "group": "inline@1"
+        }
+      ],
       "scm/resourceState/context": [
+        {
+          "command": "sweetiebot.moveStagingGroup",
+          "when": "scmProvider == sweetiebot.stagingGroups",
+          "group": "navigation@1"
+        },
         {
           "command": "sweetiebot.openFileOnGitHub",
           "when": "resourceScheme == file",
@@ -331,6 +355,12 @@
     "configuration": {
       "title": "Sweetiebot SCM",
       "properties": {
+        "sweetiebot.stagingGroups": {
+          "type": "boolean",
+          "default": false,
+          "scope": "resource",
+          "description": "Opt in to three staged-file groups in a separate Source Control provider. Group commits are local and use the exact staged content; native Git commits still commit the whole index. Automatic all-file Codex commits are paused while enabled."
+        },
         "sweetiebot.caseOnlyRenameDetection": {
           "type": "boolean",
           "default": true,

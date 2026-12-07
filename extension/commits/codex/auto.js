@@ -39,6 +39,7 @@ async function scanAutoCodexCommits(vscode, store, busy = new Set(), reported = 
     busy.add(root.fsPath);
     try {
       if (vscode.workspace.getConfiguration('git', root).get('enabled', true) === false) return;
+      if (vscode.workspace.getConfiguration('sweetiebot', root).get('stagingGroups', false) === true) return;
       await repository.status();
       const state = repository.state;
       const branch = state?.HEAD?.name;
@@ -56,7 +57,8 @@ async function scanAutoCodexCommits(vscode, store, busy = new Set(), reported = 
       ]);
       // The user can switch branches or turn the clock off during an await.
       await repository.status();
-      if (repository.state?.HEAD?.name !== branch
+      if (vscode.workspace.getConfiguration('sweetiebot', root).get('stagingGroups', false) === true
+          || repository.state?.HEAD?.name !== branch
           || !isAutoCommitEnabled(store, root, branch)
           || repository.state.mergeChanges?.length
           || repository.inputBox?.value?.trim()

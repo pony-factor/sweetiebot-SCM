@@ -14,6 +14,12 @@ Open **Source Control → gear at the right of the commit message** for **Sweeti
 
 Magic Settings → Message bar → **Codex co-author button icon** uses `assets/imgs/sweetiebot.png` by default. You can upload a local PNG, JPEG, GIF or WebP (up to 2 MB), or reset to Sweetiebot. Uploaded artwork remains in private local app data and is never written to the repository or Git settings. Click **Rebuild app** after changes to update the SCM button. The co-author commit behavior and trailer remain unchanged.
 
+## Three staging groups (experimental)
+
+Enable **Magic Settings → Source control → Three staging groups (experimental)**, or set `sweetiebot.stagingGroups` to `true` for a repository. Stage files through native Git as usual; the separate Sweetiebot Staging Groups provider initially lists them in Staged Changes 1. Right-click one or more entries to move them to group 2 or 3, then use the checkmark on a group to commit only that group's staged content with its own message. Renames stay together. The other staged groups and unstaged edits remain intact. Group commits are local, use ordinary Git hooks and signing settings, and do not invoke the Sweetiebot title-generation or push pipeline.
+
+The native Git provider and terminal still see the entire real index: their ordinary commit actions can commit every group. Use the group-specific checkmarks for selective commits; automatic all-file Codex commits are paused while this mode is enabled. Disabling the setting removes the extra provider without unstaging files. The experimental provider requires an existing branch commit, and refuses group commits during a merge, rebase, other ongoing Git operation, or index conflict.
+
 ## Kefania account connection and advanced setup
 
 In **Sweetiebot Settings → GitHub & Pull Requests → Apps**, click **Open Kefania setup**. This starts Kefania's existing local setup server when necessary and opens its page without typing a terminal command or localhost address. If the setup service is already running, the button reuses it. GitHub user and App credentials stored in macOS Keychain remain in place; simply opening the page does not reauthorize or reset them.
