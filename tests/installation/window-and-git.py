@@ -37,7 +37,7 @@ if _sb_root not in _sb_sys.path:
     _sb_sys.path.insert(0, _sb_root)
 
 from tests.fixtures.installer_support import (
-    SETTINGS, GIT_MODEL_FIXTURE, workbench_fixture, pr_explorer_fixture,
+    SETTINGS, GIT_HISTORY_FIXTURE, GIT_MODEL_FIXTURE, workbench_fixture, pr_explorer_fixture,
     browser_cross_window_fixture, browser_resolver_fixture, browser_open_action_fixture,
 )
 
@@ -435,6 +435,27 @@ assert.equal(win.document.title,'new title');
             install.transform_git_refresh(original + original)
         with self.assertRaisesRegex(ValueError, 'Incomplete fast Git status'):
             install.transform_git_refresh(installed.replace('/* sweetiebot-fast-status:end */', '', 1))
+
+    def test_native_history_refs_are_replayed_when_a_worktree_reattaches(self):
+        original = GIT_HISTORY_FIXTURE
+        installed = install.transform_git_history_attach(original)
+        self.assertEqual(install.transform_git_history_attach(installed), installed)
+        self.assertEqual(install.transform_git_history_attach(installed, remove=True), original)
+        for source, warm_refs in ((original, []), (installed, ['existing-head'])):
+            subprocess.run(['node', '-'], text=True, check=True, input=source + '''
+                const assert = require('node:assert/strict');
+                const refs = [];
+                const historyProvider = new GitHistoryProvider();
+                new GitSourceControl({ historyProvider }, ref => refs.push(ref));
+                assert.deepEqual(refs, [], 'Wait for a cold provider to discover HEAD');
+                historyProvider.update('existing-head');
+                assert.deepEqual(refs, ['existing-head'], 'Keep forwarding ordinary changes');
+                const reattachedRefs = [];
+                new GitSourceControl({ historyProvider }, ref => reattachedRefs.push(ref));
+                assert.deepEqual(reattachedRefs, ''' + json.dumps(warm_refs) + ''');
+                historyProvider.update('next-head');
+                assert.equal(reattachedRefs.at(-1), 'next-head');
+            ''')
 
     def test_native_remote_errors_stay_in_git_output(self):
         original = (

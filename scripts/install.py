@@ -1438,6 +1438,38 @@ def transform_git_refresh(source, remove=False):
     return source
 
 
+def transform_git_history_attach(source, remove=False):
+    """Publish cached history refs when a Git repository gets a new SCM view."""
+    start = '/* sweetiebot-git-history-attach:start */'
+    end = '/* sweetiebot-git-history-attach:end */'
+    if (source.count(start), source.count(end)) not in ((0, 0), (2, 2)):
+        raise ValueError('Incomplete Git history attachment patch.')
+    source = re.sub(re.escape(start) + r'.*?' + re.escape(end), '', source, flags=re.DOTALL)
+    if start in source or end in source:
+        raise ValueError('Incomplete Git history attachment patch.')
+    if remove:
+        return source
+
+    provider_method = 'async provideHistoryItemRefs('
+    attachment = re.compile(r'this\.sourceControl\.historyProvider=([\w$]+)\.historyProvider,')
+    attachments = list(attachment.finditer(source))
+    if (source.count(provider_method) != 1 or len(attachments) != 1
+            or 'this._onDidChangeCurrentHistoryItemRefs.fire()' not in source):
+        raise ValueError('Unsupported native Git history provider attachment.')
+    # The extension host subscribes during the assignment but only forwards
+    # later events. Replaying the refs also handles reattaching a warm worktree.
+    method = ('publishAttachedHistoryRefs(){if(this.currentHistoryItemRef)'
+              'this._onDidChangeCurrentHistoryItemRefs.fire()}')
+    match = attachments[0]
+    edits = (
+        (source.index(provider_method), method),
+        (match.end(), f'{match[1]}.historyProvider.publishAttachedHistoryRefs(),'),
+    )
+    for offset, code in sorted(edits, reverse=True):
+        source = source[:offset] + start + code + end + source[offset:]
+    return source
+
+
 def transform_git_background(source, remove=False):
     for start, end in ((BACKGROUND_GIT_START, BACKGROUND_GIT_END),
                        ('/* sweetiebot-background-push:start */', '/* sweetiebot-background-push:end */'),
@@ -2396,7 +2428,7 @@ def install_toolkit(args, settings):
         paths.append(git_extension)
         old.append(git_old)
         git_new = git_old
-        for transform_git in (transform_git_background, transform_git_refresh,
+        for transform_git in (transform_git_background, transform_git_refresh, transform_git_history_attach,
                               transform_git_offline_notifications, transform_git_repository_limit):
             git_new = transform_git(git_new, remove=args.uninstall)
         new.append(git_new)
