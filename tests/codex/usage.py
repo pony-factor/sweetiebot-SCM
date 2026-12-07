@@ -33,7 +33,8 @@ ASYNC_FIXTURE = """
 export const __webpack_modules__={utility(e,t,o){o.d(t,{ComposerUtilityBar:()=>composer});
 function summary(){let {data:w}=(0,d.Ul)(usage.Ix),v=void 0===w?null:w,y=v?.plan_type;
 return (0,n.jsx)(Heading,{id:"composer.mode.rateLimit.heading"});}
-function composer(){return (0,n.jsx)(native.Trigger,{"aria-label":label,"data-composer-navigation-target":"run-location",categoryLabel:null,collapse:"xs",icon:glyph,indicator:"chevron",value:location,valueClassName:"max-w-40"});}
+function selection(){let{activeMode:g}=(0,tw.c)(f);return g;}
+let composer=(0,u.memo)(function(e){let{conversationId:et}=e;return (0,n.jsx)(native.Trigger,{"aria-label":label,"data-composer-navigation-target":"run-location",categoryLabel:null,collapse:"xs",icon:glyph,indicator:"chevron",value:location,valueClassName:"max-w-40"});});
 function bucket(stamp,p){let t,h=[];t=null==stamp?null:(0,format.reset)(stamp),h[0]=p.resetsAt;return t;}
 }};
 """
@@ -53,10 +54,11 @@ class CodexUsageTests(unittest.TestCase):
         self.assertEqual(path, bundle)
         self.assertEqual(original, ASYNC_FIXTURE)
         self.assertIn('(0,d.Ul)(usage.Ix)?.data;', patched)
+        self.assertIn('(0,tw.c)(scmToolkitUsageProps.conversationId)?.activeMode?.settings?.model', patched)
         self.assertIn('return scmToolkitUsagePercent==null?scmToolkitUsageProps.fallback:', patched)
         self.assertIn('scm-toolkit-usage-meter', patched)
         self.assertIn('"aria-label":label,"data-composer-navigation-target":"run-location"', patched)
-        self.assertIn('fallback:glyph}),indicator:"chevron",value:location', patched)
+        self.assertIn('fallback:glyph,conversationId:et}),indicator:"chevron",value:location', patched)
         self.assertIn('const scmToolkitPreserveRunLocation = true', patched)
         self.assertIn('"reset-at":p.resetsAt,"window-minutes":p.windowDurationMins,"show-pie":"true"', patched)
         self.assertEqual(codex_usage.transform(patched, pie_indicator=True, reset_time_pie=True), patched)
@@ -77,14 +79,15 @@ class CodexUsageTests(unittest.TestCase):
             let queryResult;
             const d = {{Ul: () => queryResult}};
             const usage = {{Ix: 'usage'}};
+            const tw = {{c: () => ({{activeMode: {{settings: {{model: 'gpt-6.2-sol'}}}}}})}};
             const n = {{jsx: (tag, props) => ({{tag, props}})}};
-            const scmToolkitRemainingUsage = data => data?.remaining;
-            const scmToolkitWeeklyRemainingUsage = data => data?.weekly;
+            const scmToolkitRemainingUsage = (data, model) => model === 'gpt-6.2-sol' ? data?.remaining : null;
+            const scmToolkitWeeklyRemainingUsage = (data, model) => model === 'gpt-6.2-sol' ? data?.weekly : null;
             const fallback = {{icon: 'native'}};
             {icon}
-            assert.equal(SweetiebotUsage({{fallback}}), fallback);
+            assert.equal(SweetiebotUsage({{fallback, conversationId: 'chat'}}), fallback);
             queryResult = {{data: {{remaining: 0, weekly: 71}}}};
-            assert.deepEqual(SweetiebotUsage({{fallback}}), {{
+            assert.deepEqual(SweetiebotUsage({{fallback, conversationId: 'chat'}}), {{
                 tag: 'scm-toolkit-usage-meter', props: {{percent: 0, 'weekly-percent': 71}},
             }});
         ''', text=True, capture_output=True)
