@@ -48,6 +48,18 @@ class DraftPatchTests(unittest.TestCase):
         self.assertEqual(codex_drafts.transform_webview(web, False), self.WEB)
         self.assertTrue(web.startswith(codex_drafts.WEB_START))
 
+    def test_always_ide_context_is_opt_in_to_the_patch_and_reversible(self):
+        host = codex_drafts.transform_host(self.HOST, keep_ide_context=True)
+        web = codex_drafts.transform_webview(self.WEB, keep_ide_context=True)
+        self.assertIn('scmToolkitProtectCodexDrafts(provider,vscode,true)', host)
+        self.assertIn('const keepIdeContext = true;', web)
+        self.assertEqual(codex_drafts.transform_host(host, keep_ide_context=True), host)
+        self.assertEqual(codex_drafts.transform_webview(web, keep_ide_context=True), web)
+        self.assertEqual(codex_drafts.transform_host(host), codex_drafts.transform_host(self.HOST))
+        self.assertEqual(codex_drafts.transform_webview(web), codex_drafts.transform_webview(self.WEB))
+        self.assertEqual(codex_drafts.transform_host(host, False), self.HOST)
+        self.assertEqual(codex_drafts.transform_webview(web, False), self.WEB)
+
     def test_patch_coexists_with_existing_context_wrapper(self):
         other = self.HOST.replace('subscriptions.push(', 'subscriptions.push(scmToolkitRegisterCodexSnapshotProvider(provider,vscode),', 1)
         patched = codex_drafts.transform_host(other)
