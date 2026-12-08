@@ -121,6 +121,7 @@ class MediaTests(BackgroundCommitFixture):
         self.assertFalse(report['findings'])
 
     def test_contextual_results_map_back_to_the_original_pdf_page(self):
+        self.git('commit', '-qm', 'Base synthetic text')
         (self.repo / 'messages.pdf').write_bytes(b'%PDF-1.4\nSynthetic conversations fixture')
         self.git('add', 'messages.pdf')
         self.git('commit', '-qm', 'Capture fictional messages')
@@ -129,7 +130,7 @@ class MediaTests(BackgroundCommitFixture):
                              Location(MAX_FILES + 1, 1, 1), 'contextual')
         with patch('sensitive_media.NativeMedia.extract', return_value=extraction), \
              patch('sensitive_commit_scan.classify', return_value=([classified], set())) as classify:
-            report = scan_snapshot(worker.core.REAL_GIT, self.git('rev-parse', 'HEAD'), '',
+            report = scan_snapshot(worker.core.REAL_GIT, self.git('rev-parse', 'HEAD'), self.git('rev-parse', 'HEAD^'),
                                    contextual_model=MODEL, endpoint=ENDPOINT)
         self.assertEqual(classify.call_args.args[0], [(MAX_FILES + 1, 'Sensitive fictional conversation')])
         result, = report['findings']
