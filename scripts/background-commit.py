@@ -980,11 +980,13 @@ def enqueue(request, start=True):
                    sign=request.get('sign') is True, signoff=request.get('signoff') is True,
                    no_verify=request.get('noVerify') is True,
                    skip_spellcheck=request.get('skipSpellcheck') is True,
-                   sensitive_scan=git('config', '--type=bool', '--get', 'sweetiebot.sensitive-scan',
-                                      check=False).stdout.strip() == 'true',
                    defer_diff_inspection=defer_diff,
                    include_description=core.should_add_default_branch_description(),
                    phase='preparing', enqueue_pid=os.getpid())
+        if git('config', '--type=bool', '--get', 'sweetiebot.sensitive-scan',
+               check=False).stdout.strip() == 'true':
+            job['sensitive_scan'] = True
+            job['sensitive_scan_model'] = core.git_config_string('sweetiebot.sensitive-scan-model', '')
         if push_policy:
             job['push_policy'] = push_policy
         if window_policy:
@@ -1498,7 +1500,7 @@ def start_spellcheck(job, journal):
 def record_sensitive_scan(job, journal, meta):
     if 'sensitiveScan' in job:
         return job
-    model = core.git_config_string('sweetiebot.sensitive-scan-model', '')
+    model = job.get('sensitive_scan_model', '')
     report = scan_in_subprocess(Path(__file__).resolve(), job['sha'], job['parent'], model)
     with repository_lock(meta):
         recover_finalization(meta)
@@ -2261,7 +2263,8 @@ if __name__ == '__main__':
                 gitleaks=core.git_config_string('sweetiebot.sensitive-scan-gitleaks', ''),
                 gitleaks_config=core.git_config_string('sweetiebot.sensitive-scan-gitleaks-config', ''),
                 contextual_model=sys.argv[4], endpoint=core.configured_ollama_endpoint(),
-                recover=recover_scan_ollama, checkpoint=emit_scan_report))
+                recover=recover_scan_ollama, checkpoint=emit_scan_report,
+                inference_slot=core.title_generation_slot))
         elif len(sys.argv) == 3 and sys.argv[1] == '--branch-base':
             print(completed_branch_base(core.REAL_GIT, [], sys.argv[2]))
         elif len(sys.argv) == 5 and sys.argv[1] == '--fork-branch':

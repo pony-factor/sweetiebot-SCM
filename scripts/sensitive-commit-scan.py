@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from contextlib import nullcontext
 from dataclasses import asdict, replace
 from io import BytesIO
 import json
@@ -144,7 +145,8 @@ def scan_gitleaks(binary, config, root, sha, entries, env, report):
 
 
 def scan_snapshot(executable, sha, parent, *, rules_path='', gitleaks='', gitleaks_config='',
-                  contextual_model='', endpoint='', recover=None, checkpoint=None):
+                  contextual_model='', endpoint='', recover=None, checkpoint=None,
+                  inference_slot=nullcontext):
     if not OID.fullmatch(sha) or (parent and not OID.fullmatch(parent)):
         raise ValueError('Invalid snapshot revision.')
     report = Report()
@@ -186,7 +188,8 @@ def scan_snapshot(executable, sha, parent, *, rules_path='', gitleaks='', gitlea
     if contextual_model:
         if checkpoint is not None:
             checkpoint(serialize_report(sha, scanned, report, contextual=True))
-        findings, issues = classify(documents, contextual_model, endpoint, recover)
+        with inference_slot():
+            findings, issues = classify(documents, contextual_model, endpoint, recover)
         report = report.with_contextual_findings(findings)
         report.issues.update(issues)
     return serialize_report(sha, scanned, report, contextual=bool(contextual_model))
