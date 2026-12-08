@@ -8,6 +8,8 @@ Run **Sweetiebot: Audit Repository Privacy** from the Command Palette in a trust
 
 The read-only report lists candidate exposures with commit IDs, blob IDs, affected ref identifiers and captured tips, and category-specific remediation. Raw matched values, filenames, nonstandard ref names, commit messages, and document contents are intentionally excluded. Use the Git identifiers to investigate locally and privately. Normal Git author emails may be flagged for review.
 
+The command also requires an installed Ollama chat model, reuses the local server at 127.0.0.1:11434, and refuses to send repository material unless the server confirms its cloud features are disabled. Set OLLAMA_NO_CLOUD=1 and restart Ollama if necessary. Select a vision-capable model to classify image content in addition to text, filenames, ref names, commit metadata, and extracted document text. AI output is restricted to fixed category identifiers; the audit does not retain model prompts or free-form responses. AI errors or coverage limits are reported explicitly.
+
 Text and filename checks cover common credentials (including Stellar seeds), contact information, personal identifiers, confidential content, and metadata. Optional locally installed Tesseract and pdftotext inspect supported image and PDF content over stdin; they are not downloaded automatically. Other binary formats, encrypted or oversized objects, missing history, and documents needing additional inspection are explicitly identified as coverage gaps. An audit with no findings is not a guarantee that the repository is safe. Review historical access, rotate exposed credentials, and separately authorize and coordinate any history cleanup.
 
 ## Credits
