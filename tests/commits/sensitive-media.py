@@ -15,7 +15,7 @@ import importaliases
 importaliases.install()
 
 import background_commit as worker
-from sensitive_commit_scan import scan_snapshot, scan_in_subprocess
+from sensitive_commit_scan import MAX_FILES, scan_snapshot, scan_in_subprocess
 from sensitive_media import Visual, scan_visuals
 from sensitive_scan import Finding, Location, Report
 from tests.fixtures.background_commit_support import BackgroundCommitFixture
@@ -119,6 +119,22 @@ class MediaTests(BackgroundCommitFixture):
         report = scan_snapshot(worker.core.REAL_GIT, self.git('rev-parse', 'HEAD'), '')
         self.assertEqual(report['issues'], ['media-extraction-incomplete'])
         self.assertFalse(report['findings'])
+
+    def test_contextual_results_map_back_to_the_original_pdf_page(self):
+        (self.repo / 'messages.pdf').write_bytes(b'%PDF-1.4\nSynthetic conversations fixture')
+        self.git('add', 'messages.pdf')
+        self.git('commit', '-qm', 'Capture fictional messages')
+        extraction = {'pages': [{'number': 3, 'ocr': 'Sensitive fictional conversation'}]}
+        classified = Finding('private-correspondence', 'pii', 'medium',
+                             Location(MAX_FILES + 1, 1, 1), 'contextual')
+        with patch('sensitive_media.NativeMedia.extract', return_value=extraction), \
+             patch('sensitive_commit_scan.classify', return_value=([classified], set())) as classify:
+            report = scan_snapshot(worker.core.REAL_GIT, self.git('rev-parse', 'HEAD'), '',
+                                   contextual_model=MODEL, endpoint=ENDPOINT)
+        self.assertEqual(classify.call_args.args[0], [(MAX_FILES + 1, 'Sensitive fictional conversation')])
+        result, = report['findings']
+        self.assertEqual(result['location'], {'source': 1, 'line': 1, 'column': 1, 'encoding': 'ocr', 'page': 3})
+        self.assertNotIn('Sensitive fictional conversation', json.dumps(report))
 
     def test_media_does_not_shadow_text_secrets_or_cryptographic_key_extensions(self):
         pem = base64.b64encode(bytes(range(1, 65))).decode()

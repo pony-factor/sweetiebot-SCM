@@ -132,7 +132,7 @@ class NativeMedia:
         source = Path(__file__).with_name('sensitive-media.swift')
         version = hashlib.sha256(source.read_bytes()).hexdigest()[:20]
         self.cache.mkdir(mode=0o700, parents=True, exist_ok=True)
-        binary = self.cache / f'sensitive-media-{version}'
+        binary = self.cache / f'sensitive-media-{os.uname().machine}-{version}'
         lock = self.cache / 'sensitive-media-build.lock'
         with lock.open('a+b') as handle:
             while True:
