@@ -34,6 +34,7 @@
         "commits/mode-settings.py",
         "commits/settings.js",
         "commits/sensitive-scan.py",
+        "commits/sensitive-context.py",
         "commits/drafts.js",
         "commits/shortcut.js",
         "commits/finalized-commit-recovery.js",
@@ -63,6 +64,7 @@
         "scripts/sweetiebot-async-commit.py",
         "scripts/sensitive-scan.py",
         "scripts/sensitive-commit-scan.py",
+        "scripts/sensitive-context.py",
         "scripts/coreml-backend.py"
       ]
     },
