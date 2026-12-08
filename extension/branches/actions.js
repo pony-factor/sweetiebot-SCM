@@ -1406,7 +1406,7 @@ async function syncBranch(repository, { branch, defaultBranch, remote, strategy 
     }
     const publish = git ? await createPublisher(root, publishingRemote) : null;
     const commit = message => publish ? publish.commit(message) : git(['commit', '-m', message]);
-    let conflictChoice, resolved = false, resolution;
+    let conflictChoice, resolved = false, resolution, batchConflictReview = false;
     const isAncestor = async () => promisify(execFile)('git',
       ['merge-base', '--is-ancestor', target, 'HEAD'], { cwd: root })
       .then(() => true, error => {
@@ -1414,9 +1414,10 @@ async function syncBranch(repository, { branch, defaultBranch, remote, strategy 
         throw error;
       });
     const proposedMergeTree = async head => {
+      batchConflictReview = false;
       try {
-        const output = await git(['merge-tree', '--write-tree', head, target]);
-        const tree = output.split('\n')[0].trim();
+        const output = await git(['merge-tree', '--write-tree', '-z', head, target]);
+        const tree = output.split('\0')[0];
         if (!/^[a-f0-9]{40,64}$/i.test(tree)) {
           throw new Error('Git did not provide a verifiable automatic merge tree.');
         }
@@ -1424,7 +1425,23 @@ async function syncBranch(repository, { branch, defaultBranch, remote, strategy 
       } catch (error) {
         // An actual conflict is resolved by the existing review/editor flow.
         // It must never be silently committed as routine sync work.
-        if (error.code === 1) return null;
+        if (error.code === 1) {
+          const records = String(error.stdout || '').split('\0').slice(1);
+          const stages = records.slice(0, records.indexOf('')).flatMap(record => {
+            const match = /^100(?:644|755) ([a-f0-9]{40,64}) [123]\t([\s\S]+)$/.exec(record);
+            return match ? [{ oid: match[1], path: match[2] }] : [];
+          });
+          // The Lindsey service accepts at most eight files and 32 KiB per
+          // stage. Route large reviews before a remote resolver can reject them.
+          batchConflictReview = new Set(stages.map(stage => stage.path)).size > 8;
+          if (!batchConflictReview && stages.length) {
+            const sizes = await Promise.all(stages.map(({ oid }) => git(['cat-file', '-s', oid])
+              .then(Number, () => 0)));
+            batchConflictReview = sizes.some(size => size > 32 * 1024) ||
+              sizes.reduce((total, size) => total + size, 0) > 96 * 1024;
+          }
+          return null;
+        }
         throw error;
       }
     };
@@ -1441,7 +1458,8 @@ async function syncBranch(repository, { branch, defaultBranch, remote, strategy 
       }
       const approved = await reviewConflicts(repository, {
         branch, defaultBranch, remote, strategy, targetRef: target, head: headBefore, target: targetSha,
-        publishingRepository: publish?.repository, publishingRemote, usesApp: publish?.usesApp, migrations
+        publishingRepository: publish?.repository, publishingRemote, usesApp: publish?.usesApp, migrations,
+        batchConflictReview
       });
       if (!approved) return false;
       if (migrations.length && (!approved.lindsey || !publish || typeof resolveConflicts !== 'function')) {
