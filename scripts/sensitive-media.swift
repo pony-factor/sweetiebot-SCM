@@ -114,6 +114,64 @@ func readImageMetadata(_ properties: [String: Any]) {
     }
 }
 
+func readEmbeddedPDFImageMetadata(_ page: CGPDFPage) {
+    var dictionary = page.dictionary
+    var resources: CGPDFDictionaryRef?
+    for _ in 0..<5 {
+        if CGPDFDictionaryGetDictionary(dictionary, "Resources", &resources) { break }
+        var parent: CGPDFDictionaryRef?
+        guard CGPDFDictionaryGetDictionary(dictionary, "Parent", &parent) else { return }
+        dictionary = parent
+    }
+    var remaining = 64
+    func examine(_ resources: CGPDFDictionaryRef?, depth: Int) {
+        if depth > 4 {
+            extraction.limited = true
+            return
+        }
+        var objects: CGPDFDictionaryRef?
+        guard CGPDFDictionaryGetDictionary(resources, "XObject", &objects) else { return }
+        CGPDFDictionaryApplyBlock(objects, { _, object, _ in
+            guard remaining > 0 else {
+                extraction.limited = true
+                return false
+            }
+            remaining -= 1
+            var stream: CGPDFStreamRef?
+            guard CGPDFObjectGetValue(object, .stream, &stream), let stream,
+                  let descriptor = CGPDFStreamGetDictionary(stream) else { return true }
+            var subtype: UnsafePointer<CChar>?
+            guard CGPDFDictionaryGetName(descriptor, "Subtype", &subtype), let subtype else { return true }
+            switch String(cString: subtype) {
+            case "Form":
+                var nested: CGPDFDictionaryRef?
+                if CGPDFDictionaryGetDictionary(descriptor, "Resources", &nested) {
+                    examine(nested, depth: depth + 1)
+                }
+            case "Image":
+                var filter: UnsafePointer<CChar>?
+                var length: CGPDFInteger = 0
+                guard CGPDFDictionaryGetName(descriptor, "Filter", &filter), let filter,
+                      ["DCTDecode", "JPXDecode"].contains(String(cString: filter)),
+                      CGPDFDictionaryGetInteger(descriptor, "Length", &length),
+                      length > 0, length <= 4 * 1024 * 1024 else { return true }
+                // Read container metadata for native JPEG images. Page rendering handles
+                // their visual content and images encoded as raw PDF pixel streams.
+                var format = CGPDFDataFormat.raw
+                if let data = CGPDFStreamCopyData(stream, &format), format != .raw,
+                   let image = CGImageSourceCreateWithData(data, nil),
+                   let properties = CGImageSourceCopyPropertiesAtIndex(image, 0, nil) as? [String: Any] {
+                    readImageMetadata(properties)
+                }
+            default:
+                break
+            }
+            return true
+        }, nil)
+    }
+    examine(resources, depth: 0)
+}
+
 if mode == "image", let source = CGImageSourceCreateWithData(input as CFData, nil) {
     let frames = CGImageSourceGetCount(source)
     if frames > 3 { extraction.limited = true }
@@ -158,6 +216,7 @@ if mode == "image", let source = CGImageSourceCreateWithData(input as CFData, ni
                 extraction.incomplete = true
                 return
             }
+            if let pageRef = pdfPage.pageRef { readEmbeddedPDFImageMetadata(pageRef) }
             var page = Page(number: index + 1, text: bounded(pdfPage.string ?? ""))
             let bounds = pdfPage.bounds(for: .cropBox)
             if bounds.width.isFinite, bounds.height.isFinite, min(bounds.width, bounds.height) > 0 {
