@@ -2,6 +2,8 @@
 
 Open **Source Control → gear at the right of the commit message** for **Sweetiebot Settings / Magic Settings**. Changes auto-save. `python3 scripts/configure.py` can open the configurator from a checkout. Git-backed preferences are under `sweetiebot.*` in `~/.gitconfig`; installation, repair, and saving settings migrate legacy `scm-toolkit.*` keys automatically (existing canonical values win). Sweetiebot's controls live in Magic Settings rather than the native VS Code Settings editor. The underlying `sweetiebot.*` settings remain registered for runtime defaults, existing saved values, and resource-level JSON overrides. Generated session flags remain internal. The [manifest](../extension/package.json), [configurator](../scripts/configurator.py), and [settings store](../scripts/toolkit-settings.py) define current options.
 
+Model selections remain feature-specific when the inference service changes. Migration retains the normal and low-memory commit models, Core ML backend preferences, spellcheck and review models, search embedding and chat models, and sensitive-content model selections. Explicit canonical settings take precedence over legacy settings. An explicitly blank optional model remains blank; sharing a service does not require sharing a model.
+
 | Section | What it changes |
 | --- | --- |
 | Message bar, Source control | Commit buttons/hotkeys, Codex co-author icon upload/reset, push toggle, branch strip, sync counts/arrows, labels, whitespace |
