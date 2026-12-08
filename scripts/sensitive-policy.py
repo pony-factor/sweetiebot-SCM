@@ -20,6 +20,10 @@ EMAIL = r"[A-Za-z0-9.!#$%&'+/=?^_`{|}~-]{1,64}@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+
 IDENTITY = re.compile(r'([^<>\r\n]{1,100}) <(' + EMAIL + r')>')
 MAX_POLICY_BYTES = 64 * 1024
 SCOPES = ('organization', 'repository')
+PROHIBITED_EXTENSIONS = ('.key', '.p12', '.pfx', '.jks', '.keystore', '.kdbx', '.ppk', '.pvk')
+PROHIBITED_DIRECTORIES = ('.ssh', '.gnupg', '.aws', '.kube')
+FILE_POLICY_LISTS = ('prohibitedExtensions', 'prohibitedDirectories')
+FILE_POLICY_LIMITS = {'maxFileBytes': 12 * 1024 * 1024, 'maxPathBytes': 260}
 
 
 def digest(value):
@@ -68,7 +72,8 @@ def destination_scopes(url):
 
 
 def validate_layer(raw, *, public=False, repository=False):
-    allowed = {*SWITCHES, *MODELS, 'enforcement', 'customPatterns', 'publicEmails', 'contributorIdentities'}
+    allowed = {*SWITCHES, *MODELS, *FILE_POLICY_LISTS, *FILE_POLICY_LIMITS,
+               'enforcement', 'customPatterns', 'publicEmails', 'contributorIdentities'}
     if repository:
         allowed.add('visibility')
     if not isinstance(raw, dict) or raw.keys() - allowed:
@@ -89,6 +94,14 @@ def validate_layer(raw, *, public=False, repository=False):
             raise ValueError('Select Public, Private, or Unknown visibility.')
         if key == 'customPatterns':
             custom_rules(value)
+        if key in FILE_POLICY_LISTS:
+            pattern = r'\.[A-Za-z0-9][A-Za-z0-9._+-]{0,63}' if key == 'prohibitedExtensions' else r'[A-Za-z0-9_.+-]{1,64}'
+            if (not isinstance(value, list) or len(value) > 64 or any(
+                    not isinstance(entry, str) or entry in ('.', '..') or not re.fullmatch(pattern, entry)
+                    for entry in value)):
+                raise ValueError('Enter literal file extensions beginning with a dot or single directory names.')
+        if key in FILE_POLICY_LIMITS and (type(value) is not int or not 1 <= value <= FILE_POLICY_LIMITS[key]):
+            raise ValueError('Enter a positive file limit no greater than the built-in maximum.')
         if key in ('publicEmails', 'contributorIdentities'):
             pattern = re.compile(EMAIL) if key == 'publicEmails' else IDENTITY
             if (not isinstance(value, list) or len(value) > 64 or
@@ -143,6 +156,10 @@ class ScanPolicy:
     public_emails: frozenset = field(default_factory=frozenset)
     contributor_identities: frozenset = field(default_factory=frozenset)
     fingerprint: str = ''
+    prohibitedExtensions: tuple = PROHIBITED_EXTENSIONS
+    prohibitedDirectories: tuple = PROHIBITED_DIRECTORIES
+    maxFileBytes: int = FILE_POLICY_LIMITS['maxFileBytes']
+    maxPathBytes: int = FILE_POLICY_LIMITS['maxPathBytes']
 
     def allows_email(self, text, start, end, email):
         address = email_key(email)
@@ -186,6 +203,11 @@ def resolve_policy(raw, scopes=(), *, background=False, text_model='', vision_mo
     values['enforcement'] = max(values.get('enforcement', 'review'), public.get('enforcement', 'audit'),
                                 key=ENFORCEMENT.index)
     layers.append(public)
+    for key, default in zip(FILE_POLICY_LISTS, (PROHIBITED_EXTENSIONS, PROHIBITED_DIRECTORIES)):
+        values[key] = tuple(sorted(set(default).union(
+            entry.lower() for layer in layers for entry in layer.get(key, ()))))
+    for key, default in FILE_POLICY_LIMITS.items():
+        values[key] = min(layer.get(key, default) for layer in layers)
     emails = [email_key(value) for layer in layers for value in layer.get('publicEmails', ())]
     identities = [IDENTITY.fullmatch(value).groups() for layer in layers for value in layer.get('contributorIdentities', ())]
     patterns = [layer['customPatterns'] for layer in layers if 'customPatterns' in layer]
