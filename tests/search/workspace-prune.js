@@ -11,6 +11,7 @@ const { run: runClosedWorker } = require('../../extension/branches/closed-worktr
 const BASE = '/Users/test/Library/Application Support/Sweetiebot/Workspaces';
 const GROUP = path.join(BASE, 'pony-ABC123');
 const OID = 'b'.repeat(40);
+const fixtureMaintenance = (_roots, work) => work();
 const BASE_OID = 'a'.repeat(40);
 
 function fixture({
@@ -116,7 +117,7 @@ function fixture({
   return {
     deleted, invocations,
     scan: () => pruneManagedWorkspaces({
-      baseDirectory: BASE, io, run, now: 7200000, alive: pid => pid === 999, log() {}
+      baseDirectory: BASE, io, run, maintain: fixtureMaintenance, now: 7200000, alive: pid => pid === 999, log() {}
     })
   };
 }
@@ -268,12 +269,12 @@ function fixture({
       JSON.stringify({ folders: [{ path: checkout }] }));
     // This saved workspace has never activated; preserve it and the target.
     assert.deepEqual(await pruneManagedWorkspaces({
-      baseDirectory: base, run, alive: () => false
+      baseDirectory: base, run, maintain: fixtureMaintenance, alive: () => false
     }), [], 'A saved workspace reference protects its topic worktree');
     await fs.writeFile(savedWorkspaceFile,
       JSON.stringify({ folders: [{ path: '../topic-id/repo' }] }));
     assert.deepEqual(await pruneManagedWorkspaces({
-      baseDirectory: base, run, alive: () => false
+      baseDirectory: base, run, maintain: fixtureMaintenance, alive: () => false
     }), [], 'A relative saved workspace reference also protects its target');
     const { hasSavedWorkspaceReference } = require('../../extension/branches/workspace/prune');
     assert.equal(await hasSavedWorkspaceReference(fs, [saved], path.join(base, 'unrelated')), false,
@@ -288,7 +289,7 @@ function fixture({
     await fs.writeFile(path.join(legacySaved, 'workspace.code-workspace'),
       JSON.stringify({ folders: [{ path: checkout }] }));
     assert.deepEqual(await pruneManagedWorkspaces({
-      baseDirectory: base, run, alive: () => false
+      baseDirectory: base, run, maintain: fixtureMaintenance, alive: () => false
     }), [], 'A legacy saved workspace reference protects its topic worktree');
     await fs.rm(legacySaved, { recursive: true });
     await fs.mkdir(saved);
@@ -301,10 +302,10 @@ function fixture({
     await fs.writeFile(path.join(saved, '.sweetiebot-activated'), 'Activated');
     await fs.utimes(path.join(saved, '.sweetiebot-activated'), older, older);
     assert.deepEqual(await pruneManagedWorkspaces({
-      baseDirectory: base, run, alive: () => false, groups: [group], dryRun: true
+      baseDirectory: base, run, maintain: fixtureMaintenance, alive: () => false, groups: [group], dryRun: true
     }), [], 'A targeted scan still honors saved references outside its selection');
     assert.deepEqual(await pruneManagedWorkspaces({
-      baseDirectory: base, run, alive: () => false, groups: [saved]
+      baseDirectory: base, run, maintain: fixtureMaintenance, alive: () => false, groups: [saved]
     }), [saved], 'A closed workspace retargeted by branch handoff is archived');
     const savedRecovery = path.join(base, '.sweetiebot-recovery');
     const savedArchives = await fs.readdir(savedRecovery);
@@ -313,17 +314,17 @@ function fixture({
     'Retargeted saved workspace contents remain recoverable');
     dirty = true;
     assert.deepEqual(await pruneManagedWorkspaces({
-      baseDirectory: base, run, alive: () => false
+      baseDirectory: base, run, maintain: fixtureMaintenance, alive: () => false
     }), [], 'Dirty worktrees must be preserved');
     dirty = false;
     approved = false;
     assert.deepEqual(await pruneManagedWorkspaces({
-      baseDirectory: base, run, alive: () => false
+      baseDirectory: base, run, maintain: fixtureMaintenance, alive: () => false
     }), [], 'Unmerged topic branches must be preserved');
     approved = true;
     mergedHead = 'b'.repeat(40);
     assert.deepEqual(await pruneManagedWorkspaces({
-      baseDirectory: base, run, alive: () => false
+      baseDirectory: base, run, maintain: fixtureMaintenance, alive: () => false
     }), [], 'A divergent tip cannot be retired merely because its PR merged');
     await fs.writeFile(path.join(group, '.sweetiebot-workspace.json'), JSON.stringify({
       version: 1, kind: 'main-worktree', repositories: ['repo']
@@ -333,11 +334,11 @@ function fixture({
     await fs.mkdir(backup);
     await fs.writeFile(path.join(backup, 'fixture.patch'), 'preserve recovery data');
     assert.deepEqual(await pruneManagedWorkspaces({
-      baseDirectory: base, run, alive: () => false, dryRun: true
+      baseDirectory: base, run, maintain: fixtureMaintenance, alive: () => false, dryRun: true
     }), [group], 'Dry-run recognizes an older merged tip with a handoff backup');
     assert.equal(await fs.readFile(path.join(backup, 'fixture.patch'), 'utf8'), 'preserve recovery data');
     assert.deepEqual(await pruneManagedWorkspaces({
-      baseDirectory: base, run, alive: () => false
+      baseDirectory: base, run, maintain: fixtureMaintenance, alive: () => false
     }), [group], 'A former main worktree is removed after its current topic merges');
     const recoveryRoot = path.join(base, '.sweetiebot-recovery');
     const archives = (await fs.readdir(recoveryRoot)).filter(name => name.startsWith('topic-id-'));
@@ -390,15 +391,15 @@ function fixture({
       throw Error('Unexpected main Git command: ' + args.join(' '));
     };
     assert.deepEqual(await pruneManagedWorkspaces({
-      baseDirectory: base, run: mainRun, alive: () => false
+      baseDirectory: base, run: mainRun, maintain: fixtureMaintenance, alive: () => false
     }), [], 'Unpublished main commits protect the worktree');
     detached = true;
     assert.deepEqual(await pruneManagedWorkspaces({
-      baseDirectory: base, run: mainRun, alive: () => false
+      baseDirectory: base, run: mainRun, maintain: fixtureMaintenance, alive: () => false
     }), [], 'A detached checkout with unpublished commits is preserved');
     published = true;
     assert.deepEqual(await pruneManagedWorkspaces({
-      baseDirectory: base, run: mainRun, alive: () => false
+      baseDirectory: base, run: mainRun, maintain: fixtureMaintenance, alive: () => false
     }), [mainGroup], 'A closed detached worktree contained in origin/main is removed');
     assert(mainOperations.some(args => args[1] === 'worktree' && args[2] === 'remove'));
     assert(!mainOperations.some(args => args[1] === 'update-ref'));

@@ -29,7 +29,7 @@ const { launchMergeSession, resumePRSession, launchBlockerWebSession } = require
   const context = { globalStorageUri: { fsPath: temporary }, subscriptions: [] };
   try {
     const root = path.join(temporary, 'repo');
-    await fs.mkdir(root); execFileSync('git', ['init', '--quiet', root]);
+    await fs.mkdir(root); execFileSync('git', ['init', '--quiet', '-b', 'main', root]);
     const file = fsPath => ({ scheme: 'file', fsPath });
     const selection = { repository: 'owner/repo', pullRequests: Array.from({ length: prCount }, (_, index) => ({
       number: index + 1, title: 'Feature ' + (index + 1), url: 'https://github.com/owner/repo/pull/' + (index + 1),

@@ -1,6 +1,7 @@
 'use strict';
 
 const path = require('node:path');
+const { withWindowOpening, withCheckoutMaintenance } = require('./workspace/ownership');
 const fs = require('node:fs/promises');
 const { execFile } = require('node:child_process');
 const { promisify } = require('node:util');
@@ -102,8 +103,8 @@ async function openIndependentClone(vscode, {
   // Multi-root workspaces are grouped under their first repository.
   const firstLabel = labelFor(roots.values().next().value);
   const directory = await createWorkspaceDirectory(baseDirectory, firstLabel, io, { branch: 'main' });
+  const destinations = new Map();
   try {
-    const destinations = new Map();
     const usedNames = new Set();
     for (const root of roots) {
       const label = labelFor(root);
@@ -114,11 +115,11 @@ async function openIndependentClone(vscode, {
       while (usedNames.has(name)) name = label + '-' + suffix++;
       usedNames.add(name);
       const destination = path.join(directory, name);
+      destinations.set(root, destination);
       // Separate clone rather than another window on the same Git worktree.
       // Do not use --single-branch; later branch switching must work.
       await git(['clone', '--local', '--no-hardlinks', '--branch', 'main', '--', root, destination]);
       await copyRemotes(root, destination, git);
-      destinations.set(root, destination);
     }
 
     const targets = sources.map(source => ({
@@ -142,14 +143,15 @@ async function openIndependentClone(vscode, {
       repositories: [...destinations.values()].map(destination => path.basename(destination)),
       workspaceFileContents
     }, null, 2) + '\n', { mode: 0o600 });
-    await vscode.commands.executeCommand(
-      'vscode.openFolder', vscode.Uri.file(target), { forceNewWindow: true }
-    );
+    await withWindowOpening(vscode, targets.map(folder => folder.path), targets.length > 1 ? target : undefined,
+      dispatch => dispatch(() => vscode.commands.executeCommand(
+        'vscode.openFolder', vscode.Uri.file(target), { forceNewWindow: true }
+      )), { newWindow: true });
     return { directory, target };
   } catch (error) {
-    // Delete only our newly created directory, not a user's worktree.
-    try { await io.rm(directory, { recursive: true, force: true }); }
-    catch { /* Preserve the original error. */ }
+    await withCheckoutMaintenance([...destinations.values()],
+      () => io.rm(directory, { recursive: true, force: true })).catch(() => {});
+    await io.rmdir(directory).catch(() => {});
     throw error;
   }
 }

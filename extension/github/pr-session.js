@@ -6,6 +6,8 @@ const os = require('node:os');
 const { createHash, randomUUID } = require('node:crypto');
 const { execFile } = require('node:child_process');
 const { promisify } = require('node:util');
+const { withWindowOpening } = require('../branches/workspace/ownership');
+const { mainRoot } = require('../branches/shared-main');
 const { displayName } = require('../codex/pony-profile');
 const run = promisify(execFile);
 
@@ -154,7 +156,11 @@ async function launchSession(vscode, context, root, options, mergeUrl, mergeSele
   // is outside the trusted repository and leaves the new host in Restricted
   // Mode, where this extension cannot start. Git metadata stays under a normal
   // trusted checkout and never adds a workspace/request to the working tree.
-  const sessions = await repositorySessions(root.fsPath);
+  // Merge dashboards can run against the requested repository while their
+  // workspace displays shared main. Codex implementation tasks have their
+  // own clone, and drafts on an owned topic fall back to the calling window.
+  const folder = mergeUrl ? await mainRoot(root.fsPath, { allowLinkedMain: true }) : root.fsPath;
+  const sessions = await repositorySessions(folder);
   // Electron owns the encrypted browser data; never read or copy credentials.
   // All dedicated PR workspaces use this same persistent profile.
   await fs.mkdir(path.join(os.homedir(), 'Library', 'Application Support', 'Sweetiebot', 'browserStorage'),
@@ -171,7 +177,7 @@ async function launchSession(vscode, context, root, options, mergeUrl, mergeSele
     const workspace = path.join(directory, filename + '.code-workspace');
     const config = vscode.workspace.getConfiguration('sweetiebot');
     await fs.writeFile(workspace, JSON.stringify({
-      folders: [{ path: root.fsPath }],
+      folders: [{ path: folder }],
       settings: {
         'sweetiebot.openPanelOnStartup': false,
         'sweetiebot.automaticBranchCleanup': false,
@@ -193,10 +199,13 @@ async function launchSession(vscode, context, root, options, mergeUrl, mergeSele
     await fs.writeFile(path.join(directory, 'request.json'), JSON.stringify({
       root: root.fsPath, options, ...(mergeUrl ? { mergeUrl } : {}),
     }), { mode: 0o600 });
-    await vscode.commands.executeCommand('vscode.openFolder', vscode.Uri.file(workspace), { forceNewWindow: true });
+    await withWindowOpening(vscode, [folder], workspace, dispatch =>
+      dispatch(() => vscode.commands.executeCommand('vscode.openFolder', vscode.Uri.file(workspace), { forceNewWindow: true })),
+    { newWindow: true });
     return true;
   } catch (error) {
     await fs.rm(directory, { recursive: true, force: true }).catch(() => {});
+    if (!mergeUrl && !options.blockerTask && error.code === 'SWEETIEBOT_WORKTREE_OWNED') return false;
     throw error;
   }
 }

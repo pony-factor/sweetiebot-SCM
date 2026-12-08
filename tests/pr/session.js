@@ -60,7 +60,7 @@ const { openCodexBranch, launchBlockerAction, blockerOptions, manualBlockerActio
     const file = fsPath => ({ scheme: 'file', fsPath });
     const root = file(path.join(storage, 'repository'));
     await fs.mkdir(root.fsPath);
-    execFileSync('git', ['init', '--quiet', root.fsPath]);
+    execFileSync('git', ['init', '--quiet', '-b', 'main', root.fsPath]);
     const draftRepository = 'https://github.com/owner/repo';
     const marker = await trackPRDraft(root.fsPath, draftRepository, { branch: 'draft' });
     assert.equal(await hasActivePRDraft(root.fsPath, draftRepository, 'draft'), true);
@@ -217,16 +217,27 @@ const { openCodexBranch, launchBlockerAction, blockerOptions, manualBlockerActio
       assert.match(syncPrompt, /supporting source or test files/);
       assert.match(syncPrompt, /one commit per related repair category/);
       const callback = new URLSearchParams(destination.hash.slice(1)).get('return_to');
-      const submit = item => fetchBeforeSync(callback, { method: 'POST', headers: {
-        Origin: new URL(callback).origin, 'Content-Type': 'application/json'
+      const submit = (item, targetCallback = callback) => fetchBeforeSync(targetCallback, { method: 'POST', headers: {
+        Origin: new URL(targetCallback).origin, 'Content-Type': 'application/json'
       }, body: JSON.stringify({ version: 1, repository: syncRepository, results: [{ number: syncPR.number,
         headSha: syncPR.headSha, baseSha: 'a'.repeat(40), patch: null,
         explanation: 'Retain the incoming change.', ...item }] }) });
       const rejected = await submit({ operation: 'merge' });
       assert.equal(rejected.status, 400);
       assert.match((await rejected.json()).error, /merging is not authorized/);
-      const applied = await submit({ operation: 'sync', decisions: [{ path: 'fixture.js', keepBase: true,
-        title: '🛠️ Retain the incoming implementation', description: 'The incoming change handles this case.' }] });
+      const proposal = { operation: 'sync', decisions: [{ path: 'fixture.js', keepBase: true,
+        title: '🛠️ Retain the incoming implementation', description: 'The incoming change handles this case.' }] };
+      const first = await submit(proposal);
+      assert.equal(first.status, 200);
+      const firstResult = await first.json();
+      assert.equal(executionCount, 0, 'First proposal must not execute Git');
+      assert(firstResult.continueUrl);
+      const secondPrompt = await localPrompt(firstResult.continueUrl);
+      assert.match(secondPrompt, /INDEPENDENT SECOND PASS/);
+      const review = JSON.parse(secondPrompt.slice(secondPrompt.lastIndexOf('\n\n') + 2));
+      const secondCallback = new URLSearchParams(new URL(firstResult.continueUrl).hash.slice(1)).get('return_to');
+      const applied = await submit({ ...proposal, reviewOf: review.reviewOf,
+        reviewedChangeIds: review.reviewedChangeIds }, secondCallback);
       assert.equal(applied.status, 200);
       assert.equal((await applied.json()).results[0].status, 'synced');
       assert.equal(executionCount, 1);

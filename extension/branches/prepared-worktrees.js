@@ -8,6 +8,7 @@ const path = require('node:path');
 const { createHash } = require('node:crypto');
 const { execFile } = require('node:child_process');
 const { promisify } = require('node:util');
+const { withCheckoutMaintenance } = require('./workspace/ownership');
 const { independentWorkspaceParent } = require('./workspace/trust');
 const exec = promisify(execFile);
 const READY = '.sweetiebot-prepared.json';
@@ -89,12 +90,13 @@ async function reachable(receipt, run) {
     '--contains=' + receipt.sha, '--format=%(refname)', 'refs/heads', 'refs/remotes', 'refs/tags']));
 }
 async function retire(directory, receipt, run) {
-  if (!await valid(directory, receipt, run) || !await reachable(receipt, run)) return false;
-  // No force, reset, recursive filesystem deletion or branch deletion.
-  await run(['--git-dir=' + receipt.common, 'worktree', 'remove', '--', path.join(directory, receipt.name)]);
-  await fs.unlink(path.join(directory, BUSY));
-  await fs.rmdir(directory).catch(() => {});
-  return true;
+  return withCheckoutMaintenance(path.join(directory, receipt.name), async () => {
+    if (!await valid(directory, receipt, run) || !await reachable(receipt, run)) return false;
+    await run(['--git-dir=' + receipt.common, 'worktree', 'remove', '--', path.join(directory, receipt.name)]);
+    await fs.unlink(path.join(directory, BUSY));
+    await fs.rmdir(directory).catch(() => {});
+    return true;
+  });
 }
 async function defaultName(repo, run) {
   const local = args => run(['-C', repo.original, ...args]);
@@ -195,10 +197,13 @@ async function maintain(root, { base = independentWorkspaceParent(), count = 3, 
         // all its files when the local base advances. Preserve unreachable
         // detached commits and any unrecognized checkout state.
         if (!await reachable(existing, run)) continue;
-        await run(['-C', path.join(directory, repo.name), '-c', 'core.hooksPath=/dev/null',
-          'switch', '--detach', sha]);
-        const refreshed = { ...existing, sha, lastActive: now };
-        if (await valid(directory, refreshed, run)) await release(directory, refreshed);
+        const updated = await withCheckoutMaintenance(path.join(directory, repo.name), async () => {
+          if (!await valid(directory, existing, run)) return null;
+          await run(['-C', path.join(directory, repo.name), '-c', 'core.hooksPath=/dev/null',
+            'switch', '--detach', sha]);
+          return { ...existing, sha, lastActive: now };
+        });
+        if (await valid(directory, updated || existing, run)) await release(directory, updated || existing);
         continue;
       }
       try { await fs.mkdir(directory, { mode: 0o700 }); }
@@ -230,24 +235,27 @@ async function consume(original, destination, branch, start, {
     if (receipt.common !== repo.common || !await valid(directory, receipt, run)) continue;
     if (receipt.sha !== sha) { await release(directory, receipt).catch(() => {}); continue; }
     const source = path.join(directory, repo.name);
-    try {
-      // Git moves both the filesystem and registry, preserving worktree IDs.
-      // Do not replace an existing path or force a checkout.
-      await run(['-C', original, 'worktree', 'move', '--', source, destination]);
-    } catch (error) {
-      // A timeout may have moved it despite reporting failure. Preserve the
-      // target in that case; never allow the caller to recursively remove it.
-      if (await fs.lstat(destination).catch(() => null)) {
-        error.preservePrepared = true;
-        throw error;
+    const adopted = await withCheckoutMaintenance(source, async () => {
+      if (!await valid(directory, receipt, run)) return false;
+      try {
+        await run(['-C', original, 'worktree', 'move', '--', source, destination]);
+      } catch (error) {
+        // A timeout may have moved it despite reporting failure. Preserve the target.
+        if (await fs.lstat(destination).catch(() => null)) {
+          error.preservePrepared = true;
+          throw error;
+        }
+        return false;
       }
+      try {
+        await run(['-C', destination, 'switch', '-c', branch, sha]);
+      } catch (error) { error.preservePrepared = true; throw error; }
+      return true;
+    });
+    if (!adopted) {
       if (await valid(directory, receipt, run)) await release(directory, receipt).catch(() => {});
       continue;
     }
-    // From here on, destination is registered even if switching fails.
-    try {
-      await run(['-C', destination, 'switch', '-c', branch, sha]);
-    } catch (error) { error.preservePrepared = true; throw error; }
     await fs.unlink(path.join(directory, BUSY)).catch(() => {});
     await fs.rmdir(directory).catch(() => {});
     return true;
@@ -275,7 +283,10 @@ async function reap(base, active, { run = git, now = Date.now(), idleMs = IDLE_M
           (active.has(receipt.common) && Number(entry.split('-').pop()) <= count)) {
         await release(directory, receipt); continue;
       }
-      try { await retire(directory, receipt, run); }
+      try {
+        if (!await retire(directory, receipt, run) && await valid(directory, receipt, run))
+          await release(directory, receipt);
+      }
       catch { /* Leave a failed or ambiguous cleanup quarantined. */ }
     }
   }

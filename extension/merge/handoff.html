@@ -141,6 +141,19 @@ h2{margin:5px 0 8px;font-size:21px;line-height:1.35;letter-spacing:-.02em}
   const stop = () => { finished = true; clearInterval(timer); };
   function display(result) {
     if (finished) return;
+    if (result.syncReviewPending === true) {
+      const next = new URL(result.continueUrl);
+      const flags = new URLSearchParams(next.hash.slice(1));
+      if (next.origin !== 'https://chatgpt.com' || next.username || next.password ||
+          flags.get('sweetiebot_merge') !== '1' || flags.get('sweetiebot_sync_preview') !== '1') {
+        throw Error('Invalid independent review continuation.');
+      }
+      stop();
+      summary.textContent = 'Independent second review';
+      status.textContent = 'First proposal received. Starting a fresh review before confirmation…';
+      location.assign(next.href);
+      return;
+    }
     if (result.syncPreview === true) {
       stop();
       summary.textContent = 'Proposal received';

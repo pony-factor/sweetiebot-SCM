@@ -2,6 +2,7 @@
 
 const fs = require('node:fs/promises');
 const path = require('node:path');
+const { withWindowOpening, withCheckoutMaintenance } = require('../workspace/ownership');
 const { constants } = require('node:fs');
 const { execFile } = require('node:child_process');
 const { promisify } = require('node:util');
@@ -202,13 +203,13 @@ async function openExperimentWorkspace(vscode, {
       noticeUnavailable = true;
     }
   }
-  let directory, workspace;
+  let directory, destination, workspace;
   let opened = false;
   try {
     const snapshot = await captureSnapshot(root, git, io);
     const branch = 'trial-' + randomBytes(4).toString('hex');
     directory = await createWorkspaceDirectory(parent, label, io, { branch });
-    const destination = path.join(directory, label);
+    destination = path.join(directory, label);
     const clone = ['clone', '--local', '--no-hardlinks'];
     if (snapshot.branch) clone.push('--branch', snapshot.branch);
     clone.push('--', root, destination);
@@ -230,7 +231,9 @@ async function openExperimentWorkspace(vscode, {
       version: 1, kind: 'experiment', source: root, repository: destination,
       branch, sourceBranch: snapshot.branch || null, head: snapshot.head
     }, null, 2) + '\n', { mode: 0o600, flag: 'wx' });
-    await vscode.commands.executeCommand('vscode.openFolder', vscode.Uri.file(workspace), { forceNewWindow: true });
+    await withWindowOpening(vscode, [folder], workspace, dispatch =>
+      dispatch(() => vscode.commands.executeCommand('vscode.openFolder', vscode.Uri.file(workspace), { forceNewWindow: true })),
+    { newWindow: true });
     opened = true;
     let directionSent = false;
     const notice = { source: root, sourceBranch: snapshot.branch || null, destination: folder, branch };
@@ -254,8 +257,10 @@ async function openExperimentWorkspace(vscode, {
     }
     return { directory, destination, target: workspace, branch, directionSent };
   } catch (error) {
-    if (!opened) {
-      if (directory) await io.rm(directory, { recursive: true, force: true }).catch(() => {});
+    if (!opened && destination) {
+      await withCheckoutMaintenance(destination,
+        () => io.rm(directory, { recursive: true, force: true })).catch(() => {});
+      await io.rmdir(directory).catch(() => {});
     }
     throw error;
   }
