@@ -3,130 +3,113 @@
 const assert = require("node:assert/strict");
 const { execFileSync } = require("node:child_process");
 const fs = require("node:fs");
+const http = require("node:http");
 const os = require("node:os");
 const path = require("node:path");
-const { inspectZip, validStellarSeed, validCard, textFromXml } = require("../../extension/privacy-audit-formats");
-const { auditRepository, scanBlob, scanPath } = require("../../extension/privacy-audit");
-const { availableModels, createClassifier, parseCategories } = require("../../extension/privacy-audit-ai");
+const { auditRepository, createSharedScanner } = require("../../extension/privacy-audit");
 
 async function main() {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "sweetiebot-audit-"));
+  const jobs = fs.mkdtempSync(path.join(os.tmpdir(), "sweetiebot-audit-jobs-"));
   const git = (...args) => execFileSync("git", args, { cwd: root, stdio: ["ignore", "pipe", "ignore"] }).toString().trim();
+  const email = "private.person@fictional-scan-fixture.dev";
+  const filename = "private-" + email + ".txt";
+  const secret = "0x" + Array.from({ length: 32 }, (_, i) => i.toString(16).padStart(2, "0")).join("");
+  let cloudDisabled = true;
+  let requests = 0;
+  const server = http.createServer((request, response) => {
+    let body = "";
+    request.on("data", chunk => { body += chunk; });
+    request.on("end", () => {
+      const payload = body ? JSON.parse(body) : {};
+      let result;
+      if (request.url === "/api/status") result = { cloud: { disabled: cloudDisabled } };
+      else if (request.url === "/api/tags") result = { models: [{ name: "fixture:7b", digest: "a".repeat(64) }] };
+      else if (request.url === "/api/show") result = { capabilities: ["completion"], model_info: { fixture: true } };
+      else if (request.url === "/api/chat") {
+        requests++;
+        assert.equal(payload.model, "fixture:7b:local");
+        const lines = JSON.parse(payload.messages[1].content).lines;
+        const items = lines.filter(([, text]) => text.includes("private conversation")).map(([line]) => ({ line, kind: "private-correspondence" }));
+        result = { done: true, message: { content: JSON.stringify({ items }) } };
+      } else { response.writeHead(404).end(); return; }
+      response.writeHead(200, { "content-type": "application/json" });
+      response.end(JSON.stringify(result));
+    });
+  });
+  await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
+  const priorEndpoint = process.env.SCM_TOOLKIT_AI_OLLAMA_URL;
+  const priorJobs = process.env.SWEETIEBOT_COMMIT_JOBS;
+  process.env.SCM_TOOLKIT_AI_OLLAMA_URL = "http://127.0.0.1:" + server.address().port;
+  process.env.SWEETIEBOT_COMMIT_JOBS = jobs;
+  let scanner;
   try {
     git("init", "-b", "main");
     git("config", "user.name", "Fixture");
     git("config", "user.email", "fixture@example.test");
-    const seed = "S" + "A".repeat(55);
-    const email = "private.person@example.test";
-    const filename = "passport-" + email + ".jpg";
-    const street = "123 Example Ave., Apt 4";
-    fs.writeFileSync(path.join(root, "fixture.txt"), seed + "\n" + email + "\n" + street + "\nsynthetic test data");
-    fs.writeFileSync(path.join(root, filename), Buffer.from([255, 216, 0, 255, 217]));
-    fs.writeFileSync(path.join(root, "contract.pdf"), "%PDF-1.7\nstrictly confidential");
+    fs.mkdirSync(path.join(root, "tests"));
+    fs.writeFileSync(path.join(root, "tests", filename),
+      "ETH_PRIVATE_KEY=" + secret + "\n" + email + "\nfictional [at] mailbox [dot] dev\nsynthetic test data\nprivate conversation\n");
+    fs.writeFileSync(path.join(root, "unsupported.bin"), Buffer.from([0, 255, 1, 254]));
     git("add", ".");
     git("commit", "-m", "fixture");
     const first = git("rev-parse", "HEAD");
     git("branch", "private-" + email);
-    git("rm", "fixture.txt", filename, "contract.pdf");
+    git("rm", "tests/" + filename, "unsupported.bin");
     git("commit", "-m", "remove fixtures");
     const beforeRefs = git("show-ref");
     const beforeStatus = git("status", "--porcelain");
-    const calls = [];
-    const request = async (endpoint, payload) => {
-      if (endpoint === "/api/status") return { cloud: { disabled: true } };
-      if (endpoint === "/api/tags") return { models: [{ name: "fixture:7b", size: 500 }, { name: "fixture:cloud", size: 500 }, { name: "remote:7b", size: 500 }] };
-      if (endpoint === "/api/show") return payload.model === "remote:7b" ? { remote_host: "example.test", capabilities: ["completion"] } : { capabilities: ["completion", "vision"] };
-      assert.equal(endpoint, "/api/chat");
-      calls.push(payload);
-      const input = payload.messages[1];
-      return { message: { content: JSON.stringify({ categories: input.images ? ["ai-identification-photo"] : input.content.includes(email) ? ["ai-personal-information", "ai-email-address", ...(payload.format.properties.categories.items.enum.includes("ai-test-data") ? ["ai-test-data"] : [])] : [] }) } };
-    };
-    const models = await availableModels({ request });
-    assert.deepEqual(models, [{ name: "fixture:7b", vision: true }]);
-    const classifier = createClassifier(models[0], { request, detectTestData: true });
-    const report = await auditRepository(root, { classifier, detectTestData: true, inspect: async (buffer, kinds) => ({ categories: kinds.includes("image-review") ? ["identification-photo-review"] : [], text: "" }) });
-    assert.ok(report.ai.requestsCompleted > 0);
-    assert.ok(calls.some(payload => payload.messages[1].images));
-    assert.ok(report.findings.some(item => item.category === "ai-identification-photo" && item.source === "blob"));
-    assert.ok(report.findings.some(item => item.category === "ai-personal-information"));
-    assert.ok(report.findings.some(item => item.category === "ai-email-address"));
-    assert.ok(report.findings.some(item => item.category === "physical-address"));
-    assert.ok(report.testDataDetection.enabled);
-    assert.ok(report.testDataDetection.findings.some(item => item.category === "test-data-marker" && item.source === "blob"));
-    assert.ok(report.testDataDetection.findings.some(item => item.category === "ai-test-data"));
-    assert.ok(report.testDataDetection.refFindings.some(item => item.category === "test-data-marker"));
-    assert.ok(!report.findings.some(item => /^(?:test-|ai-test-data)/.test(item.category)));
-    assert.ok(scanPath("tests/fixtures/customer.json").includes("test-fixture-path"));
-    for (const value of ["123 Example Ave.", "10 Downing St", "12 rue Exemple", "Musterstraße 12", "PO Box 123", "address_line_1: 123 Example Building"]) {
-      assert.ok(scanBlob(Buffer.from(value)).includes("physical-address"), "Missing physical address category");
-    }
-    assert.ok(scanBlob(Buffer.from("user [at] example [dot] test")).includes("obfuscated-email-address"));
-    const withoutTests = await auditRepository(root, {
-      classifier: createClassifier(models[0], { request }),
-      inspect: async () => ({ categories: [], text: "" })
-    });
-    assert.deepEqual(withoutTests.testDataDetection, { enabled: false, findings: [], refFindings: [] });
-    for (const category of ["stellar-secret", "email-address", "physical-address", "ai-email-address"]) {
-      assert.ok(withoutTests.findings.some(item => item.category === category));
-    }
-    assert.throws(() => parseCategories({ message: { content: JSON.stringify({ categories: [email] }) } }));
-    let sent = false;
-    const blocked = createClassifier(models[0], { request: async endpoint => {
-      if (endpoint === "/api/status") return { cloud: { disabled: false } };
-      sent = true;
-    } });
-    await assert.rejects(blocked.classify({ text: email }), /cloud features/);
-    assert.equal(sent, false);
-    const json = JSON.stringify(report);
+
+    scanner = createSharedScanner(root, { model: "fixture:7b" });
+    assert.deepEqual(await scanner.models(), [{ name: "fixture:7b", vision: false }]);
+    const report = await auditRepository(root, { scanner, detectTestData: true });
+    assert.ok(requests > 0, "The historical audit must call the shared local classifier");
+    assert.ok(report.ai.required);
+    assert.ok(report.ai.objectsCompleted > 0);
     assert.equal(report.commitsScanned, 2);
-    assert.equal(report.blobsScanned, 3);
-    const credential = report.findings.find(item => item.category === "stellar-secret");
+    assert.equal(report.blobsScanned, 2);
+    assert.equal(report.complete, false);
+    assert.ok(report.gaps.includes("unsupported-binary"));
+    const credential = report.findings.find(item => item.category === "raw-signing-key" && item.source === "blob");
+    assert.ok(credential, "The canonical signing-key rule must inspect deleted historical blobs");
     assert.deepEqual(credential.commits, [first]);
     assert.ok(credential.refs.includes("refs/heads/main"));
     assert.ok(credential.refs.some(ref => ref.startsWith("ref-")));
-    assert.ok(report.refs.some(ref => ref.nameExposure.some(item => item.category === "email-address")));
-    assert.ok(report.findings.some(item => item.category === "identification-photo-review" && item.source === "blob"));
-    assert.ok(report.findings.some(item => item.category === "confidential-document-review"));
-    assert.equal(report.complete, false);
-    for (const raw of [seed, email, filename, street, "fixture@example.test", "strictly confidential", root]) assert.ok(!json.includes(raw));
+    assert.ok(report.findings.some(item => item.category === "private-email"));
+    assert.ok(report.findings.some(item => item.category === "obfuscated-email"));
+    assert.ok(report.findings.some(item => item.category === "private-correspondence"));
+    assert.ok(report.refs.some(ref => ref.nameExposure.some(item => item.category === "private-email")));
+    assert.ok(report.testDataDetection.findings.some(item => item.category === "test-fixture-path"));
+    assert.ok(report.testDataDetection.findings.some(item => item.category === "test-data-marker"));
+    assert.ok(!report.findings.some(item => item.category.startsWith("test-")));
+    for (const raw of [secret, email, filename, "private conversation", root]) assert.ok(!JSON.stringify(report).includes(raw));
+
+    const withoutTests = await auditRepository(root, { scanner });
+    assert.deepEqual(withoutTests.testDataDetection, { enabled: false, findings: [], refFindings: [] });
+    assert.ok(withoutTests.findings.some(item => item.category === "raw-signing-key"));
     assert.equal(git("show-ref"), beforeRefs);
     assert.equal(git("status", "--porcelain"), beforeStatus);
     const controller = new AbortController();
     controller.abort();
-    await assert.rejects(auditRepository(root, { signal: controller.signal }), /cancelled/);
-    assert.ok(scanBlob(Buffer.from("\ufeff" + email, "utf16le")).includes("email-address"));
-    assert.equal(validStellarSeed(seed), false);
-    assert.equal(validCard("4111 1111 1111 1111"), true);
-    assert.equal(validCard("4111 1111 1111 1112"), false);
-    assert.equal(textFromXml("<x>example&#64;example.test</x>").trim(), "example@example.test");
-    assert.equal(inspectZip(Buffer.from("not an archive")).incomplete, true);
-    const data = Buffer.from("<document>private fixture</document>");
-    const member = Buffer.from("word/document.xml");
-    const local = Buffer.alloc(30);
-    local.writeUInt32LE(0x04034b50, 0);
-    local.writeUInt32LE(data.length, 18);
-    local.writeUInt32LE(data.length, 22);
-    local.writeUInt16LE(member.length, 26);
-    const central = Buffer.alloc(46);
-    central.writeUInt32LE(0x02014b50, 0);
-    central.writeUInt32LE(data.length, 20);
-    central.writeUInt32LE(data.length, 24);
-    central.writeUInt16LE(member.length, 28);
-    const end = Buffer.alloc(22);
-    end.writeUInt32LE(0x06054b50, 0);
-    end.writeUInt16LE(1, 8);
-    end.writeUInt16LE(1, 10);
-    end.writeUInt32LE(central.length + member.length, 12);
-    end.writeUInt32LE(local.length + member.length + data.length, 16);
-    const archive = Buffer.concat([local, member, data, central, member, end]);
-    const extracted = inspectZip(archive);
-    assert.equal(extracted.incomplete, false);
-    assert.deepEqual(extracted.entries, [{ name: member.toString(), content: data }]);
-    central.writeUInt16LE(1, 8);
-    assert.equal(inspectZip(Buffer.concat([local, member, data, central, member, end])).incomplete, true);
-    const split = createClassifier({ name: "text:7b", vision: false }, { request, visionModel: models[0] });
-    await split.classify({ text: "fixture", image: Buffer.from([255, 216, 0, 255, 217]) });
-    assert.equal(calls.at(-1).model, "fixture:7b");
-  } finally { fs.rmSync(root, { recursive: true, force: true }); }
+    await assert.rejects(auditRepository(root, { scanner, signal: controller.signal }), /cancelled/);
+    await assert.rejects(auditRepository(root), /shared scanner/);
+
+    cloudDisabled = false;
+    await assert.rejects(scanner.models(), /unavailable/);
+    const beforeRequests = requests;
+    const blocked = await scanner.scan("blob", Buffer.from(email), "fixture.txt");
+    assert.ok(blocked.issues.includes("audit-local-ai-unavailable"));
+    assert.ok(blocked.rules.includes("private-email"), "AI failure must not erase deterministic evidence");
+    assert.equal(requests, beforeRequests);
+  } finally {
+    scanner?.close();
+    await new Promise(resolve => server.close(resolve));
+    if (priorEndpoint === undefined) delete process.env.SCM_TOOLKIT_AI_OLLAMA_URL;
+    else process.env.SCM_TOOLKIT_AI_OLLAMA_URL = priorEndpoint;
+    if (priorJobs === undefined) delete process.env.SWEETIEBOT_COMMIT_JOBS;
+    else process.env.SWEETIEBOT_COMMIT_JOBS = priorJobs;
+    fs.rmSync(root, { recursive: true, force: true });
+    fs.rmSync(jobs, { recursive: true, force: true });
+  }
 }
 main().catch(error => { console.error(error); process.exitCode = 1; });

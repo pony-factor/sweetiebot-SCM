@@ -207,6 +207,7 @@ def source_files(root: Path | None = None) -> dict[Path, Path]:
     files[Path("sensitive-media.swift")] = here / "sensitive-media.swift"
     files[Path("sensitive-scan.py")] = here / "sensitive-scan.py"
     files[Path("sensitive-cache.py")] = here / "sensitive-cache.py"
+    files[Path("sensitive-audit.py")] = here / "sensitive-audit.py"
     files[Path("sensitive-local.py")] = here / "sensitive-local.py"
     files[Path("sensitive-policy.py")] = here / "sensitive-policy.py"
     files[Path("sensitive-policy-settings.py")] = here / "sensitive-policy-settings.py"
