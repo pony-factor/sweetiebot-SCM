@@ -5,6 +5,7 @@ Open **Source Control → gear at the right of the commit message** for **Sweeti
 | Section | What it changes |
 | --- | --- |
 | Message bar, Source control | Commit buttons/hotkeys, Codex co-author icon upload/reset, push toggle, branch strip, sync counts/arrows, labels, whitespace |
+| Commits | Provisional commit prefix and opt-in [sensitive content scanning](commits-and-spellcheck.md#sensitive-content-scanning) |
 | Ollama | Commit-title models, budgets, low-memory options, direct/background workflows |
 | Spellchecker | Draft-title suggestions, filename proposals, post-commit Markdown, manual Spellcheck Only and its saved date-format preference |
 | Branch names, Workspaces | Name packs, worktree windows, cleanup, stack selection, trust |

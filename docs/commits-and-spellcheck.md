@@ -23,6 +23,35 @@ Sweetiebot Settings → Diagnostics shows the complete queued job ID and its Git
 
 A co-author action adds `Co-authored-by` after a **blank line**, without replacing the Git author. Optional Codex draft/context features may read a local conversation snapshot for text generation but do not authorize unstaged changes.
 
+## Sensitive content scanning
+
+Enable **Sweetiebot Settings → Commits → Scan background commits for sensitive content**, or run `git config --local sweetiebot.sensitive-scan true` in a repository. It is off by default. The detached worker scans the immutable snapshot after Sweetiebot creates the commit or placeholder. It scans complete added or changed Git blobs, including captured environment and configuration files, and leaves unstaged files alone.
+
+When Sweetiebot finds possible secrets or personal or financial information, **View scan report** shows rule names, confidence, and locations. Reports use numbered changed files in Git diff order and omit filenames, matched values, and snippets. Decoded findings point to the source of the encoded content. The worker uses a generic title for a placeholder with findings and skips post-commit spellcheck for that commit. Reports are advisory and the existing Push checkbox governs publication.
+
+The built-in scanner reads text, common serialized credentials, UTF-16, and bounded nested Base64, hex, URL, and escaped text. It checks Stellar seed and Bitcoin key checksums and English BIP-39 recovery phrases. It recognizes common placeholders, reserved example data, and explicitly labeled public contact information. PII formats vary by country, and contextual rules can produce false positives. Reports flag unsupported binary or LFS content and scans limited by size, file count, decoding depth budget, or time. Image and document extraction and push protection can consume the same findings interface when added.
+
+To use [Gitleaks](https://github.com/gitleaks/gitleaks) alongside the built-in scanner, configure a trusted local Gitleaks executable. Optionally set `sweetiebot.sensitive-scan-gitleaks-config` globally to the path of a Gitleaks TOML configuration. Sweetiebot invokes Gitleaks locally against the commit patch and retains only rule and location metadata.
+
+```sh
+git config --global sweetiebot.sensitive-scan-gitleaks /absolute/path/to/gitleaks
+git config --global sweetiebot.sensitive-scan-gitleaks-config /absolute/path/to/gitleaks.toml
+```
+
+For additional deterministic checks, set `sweetiebot.sensitive-scan-rules` globally to a local JSON file containing an array of rules. Each rule takes an `id` and Python `regex`, plus optional `group` (the captured value, default 0), `entropy` (minimum bits per character), and `category` (`secret`, `pii`, or `financial`). Rules run in the timed worker. Use generic patterns and keep sensitive values out of rule identifiers and configuration.
+
+```json
+[
+  {
+    "id": "internal-service-token",
+    "regex": "service_token[ \\t]*=[ \\t]*(internal_[A-Za-z0-9]{24})",
+    "group": 1,
+    "entropy": 3.5,
+    "category": "secret"
+  }
+]
+```
+
 ## Four separate spellcheck paths
 
 1. **Draft title** — proposes a conservative correction to the message field; confirm before using.
