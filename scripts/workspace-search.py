@@ -215,6 +215,7 @@ def source_files(root: Path | None = None) -> dict[Path, Path]:
     files[Path("cloud-repo-sync.py")] = here / "cloud-repo-sync.py"
     files[Path("pony-git-publish.js")] = here.parent / "extension/commits/pony/publish.js"
     files[Path("push-protection.js")] = here.parent / "extension/commits/push-protection.js"
+    files[Path("sensitive-review.js")] = here.parent / "extension/commits/sensitive-review.js"
     files[Path("push-protection.py")] = here / "push-protection.py"
     files[Path("merged-branch.py")] = here / "merged-branch.py"
     files[Path("post-commit-spellcheck.py")] = here / "post-commit-spellcheck.py"

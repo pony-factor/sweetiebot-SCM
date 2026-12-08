@@ -80,6 +80,8 @@ def wrapper_files(directory, executable):
         directory.parent / "extension/commits/pony/publish.js")
     files[executable.with_name("push-protection.js")] = (
         directory.parent / "extension/commits/push-protection.js")
+    files[executable.with_name("sensitive-review.js")] = (
+        directory.parent / "extension/commits/sensitive-review.js")
     for source in files.values():
         if not source.is_file():
             raise RuntimeError(f"Git wrapper source is missing: {source.name}")
