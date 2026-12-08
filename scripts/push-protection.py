@@ -25,6 +25,7 @@ from sensitive_scan import MAX_BYTES, Report, Scanner, text_content
 
 
 BLOCK_PREFIX = 'Sweetiebot sensitive content protection blocked publication'
+HOOK_HEADER = '#!/bin/sh\n# Sweetiebot managed push protection\n'
 MAX_OBJECTS = 16000
 MAX_BYTES_TOTAL = 40 * 1024 * 1024
 MAX_UPDATES = 256
@@ -264,7 +265,7 @@ def protected_arguments(real_git, args, directory, env):
     hook = directory / 'pre-push'
     launcher = ' '.join(shlex.quote(str(value)) for value in
                         (sys.executable, Path(__file__).resolve(), '--hook', real_git, str(directory), 'skip' if skip else 'run'))
-    hook.write_text(f'#!/bin/sh\nexec {launcher} "$@"\n', encoding='utf-8')
+    hook.write_text(f'{HOOK_HEADER}exec {launcher} "$@"\n', encoding='utf-8')
     hook.chmod(0o700)
     return [*args[:index], '-c', 'core.hooksPath=' + str(directory), 'push', '--verify',
             *safe, *options[delimiter:]]
@@ -289,7 +290,17 @@ def hook(real_git, directory, original_policy, remote, url):
         paths = subprocess.run([real_git, 'config', '--null', '--get-all', 'core.hooksPath'], env=env,
                                capture_output=True, check=False, timeout=10)
         values = [part for part in paths.stdout.split(b'\0') if part]
-        while values and os.fsdecode(values[-1]) == directory:
+        while values:
+            candidate = Path(os.fsdecode(values[-1]))
+            if str(candidate) != directory:
+                if not candidate.name.startswith('sweetiebot-protected-push-'):
+                    break
+                try:
+                    with (candidate / 'pre-push').open('rb') as managed:
+                        if managed.read(len(HOOK_HEADER)) != HOOK_HEADER.encode():
+                            break
+                except OSError:
+                    break
             values.pop()
         if values:
             original = Path(os.fsdecode(values[-1])).expanduser() / 'pre-push'
