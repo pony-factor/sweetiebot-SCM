@@ -655,20 +655,6 @@
         "princess-skystar",
         "yigrid"
       ],
-      "aliases": {
-        "athletic-dancerflashdancer": "flashdancer",
-        "builder-ponyambrosia": "ambrosia",
-        "clerkraspberry-vinaigrette": "raspberry-vinaigrette",
-        "inquisitive-shopperrainbowshine": "rainbowshine",
-        "librarianamethyst-maresbury": "amethyst-maresbury",
-        "masseuse-ponyquake": "quake-masseuse",
-        "posh-ponycayenne": "cayenne-canterlot",
-        "pushy-ponyturf": "turf",
-        "salesponyjasmine-leaf": "jasmine-leaf",
-        "serene-dignitaryimmemoria": "immemoria",
-        "clever-schoolponyboysenberry": "boysenberry",
-        "dr-fauna": "doctor-fauna"
-      },
       "displayNames": {
         "quake-masseuse": "Quake",
         "cayenne-canterlot": "Cayenne"
@@ -703,7 +689,7 @@
         "george-horrsen",
         "ginger-beard",
         "beaude-mane",
-        "bellhopluggage-cart",
+        "luggage-cart",
         "beuford",
         "big-bucks",
         "big-daddy-mccolt",
@@ -738,9 +724,9 @@
         "biff",
         "rogue",
         "withers",
-        "cabbiepronto",
+        "pronto",
         "caboose",
-        "captainblow-dry",
+        "blow-dry",
         "caramel",
         "spearhead",
         "cattail",
@@ -973,7 +959,7 @@
         "noteworthy",
         "nurse-fahrenheit",
         "oak-nut",
-        "officerquick-trim",
+        "quick-trim",
         "ol-salt",
         "open-skies",
         "opulence",
@@ -1054,7 +1040,7 @@
         "shining-armor",
         "shiny-pear",
         "shooting-star",
-        "shopkeeperburlap",
+        "burlap",
         "shortround",
         "shrimp-cuisine",
         "sightseer",
@@ -1077,7 +1063,7 @@
         "snappy-scoop",
         "port-wine",
         "soarin",
-        "soldierneon-brush",
+        "neon-brush",
         "vinny",
         "whinnyfield",
         "sour-drops",
@@ -1187,34 +1173,6 @@
         "grampa-gruff",
         "gustave-le-grand"
       ],
-      "aliases": {
-        "announcer-ponymadden": "madden",
-        "astro-ponyneptunio": "neptunio",
-        "caballerons-bandolerobiff": "biff",
-        "caballerons-brigandrogue": "rogue",
-        "caballerons-thugwithers": "withers",
-        "clumsy-clownsponypratfall": "pratfall",
-        "coloraturas-stylistlimelight": "limelight",
-        "dancing-clownsponycaramel": "caramel",
-        "elite-ponyponet": "ponet",
-        "emt-ponyhermes": "hermes",
-        "eyeshade-ponykarat": "karat",
-        "henchponypickpocket": "pickpocket",
-        "horticultural-pegasusevergreen": "evergreen",
-        "messy-stallionpigpen": "pigpen",
-        "pegasus-dadnightjar": "nightjar",
-        "sandbars-dadbeachcomber": "beachcomber",
-        "security-guardlockdown": "lockdown",
-        "train-conductorsteamer": "steamer",
-        "conductorall-aboard": "all-aboard",
-        "hoofar": "hoo-far",
-        "dr-caballeron": "doctor-caballeron",
-        "dr-hooves": "doctor-hooves",
-        "dr-horse": "doc-top",
-        "dr-steth": "doctor-steth",
-        "dr-whooves": "doctor-whooves",
-        "doctor-horse-doc-top": "doc-top"
-      },
       "displayNames": {
         "hoo-far": "Hoo'Far"
       }
@@ -1311,7 +1269,7 @@
         "powder-puff",
         "princess-erroria",
         "pumpkin-cake",
-        "purpletastic-purpleskies",
+        "purpleskies",
         "rainberry",
         "rainbow-harmony",
         "rainy-feather",
@@ -1357,9 +1315,6 @@
             "kind": "show screenshot"
           }
         ]
-      },
-      "aliases": {
-        "rookie-archaeologistgentiana": "gentiana"
       }
     },
     {
@@ -1423,11 +1378,7 @@
         "waltzer",
         "water-spout",
         "frosty-quartz"
-      ],
-      "aliases": {
-        "snide-bullyscore": "score",
-        "teachers-pettruffle": "truffle-shuffle"
-      }
+      ]
     },
     {
       "id": "g4-creatures",
@@ -1811,7 +1762,6 @@
         "aqua-mist",
         "floribunda",
         "shining-lights",
-        "flim-and-flam",
         "nightmare-rarity",
         "twily",
         "aaron-sparrow",
@@ -1886,13 +1836,7 @@
         "princess-amore",
         "queen-cleopatrot",
         "accord"
-      ],
-      "aliases": {
-        "magical-ponycelena": "celena",
-        "the-great-and-powerfultwily": "twily",
-        "dr-philly": "doctor-philly",
-        "dr-greymare": "doctor-greymare"
-      }
+      ]
     },
     {
       "id": "pony-life",

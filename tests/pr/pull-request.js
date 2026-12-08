@@ -121,14 +121,14 @@ async function run() {
   assert.equal(celena.packId, 'idw-comics');
   assert.equal(celena.source, undefined, 'Built-in source URLs now live in Kefania');
   assert(ponyCatalog.packs.every(pack => !pack.sources), 'Migrated catalog sources must not remain duplicated');
-  const legacyCelena = matchSweetiebotPonyCatalog('magical-ponycelena', ponyCatalog);
-  assert.equal(legacyCelena.slug, 'magical-ponycelena');
-  assert.equal(legacyCelena.canonicalSlug, 'celena');
-  assert.equal(legacyCelena.name, 'Celena');
-  assert.equal(legacyCelena.source, celena.source);
-  assert.equal((await readSweetiebotPony('magical-ponycelena')).name, 'Celena');
+  assert.equal(matchSweetiebotPonyCatalog('magical-ponycelena', ponyCatalog), undefined);
+  assert(ponyCatalog.packs.every(pack => !pack.aliases));
+  assert.equal(matchSweetiebotPonyCatalog('flim-and-flam', ponyCatalog), undefined);
+  for (const slug of ['flim', 'flam']) {
+    assert.equal(matchSweetiebotPonyCatalog(slug, ponyCatalog).packId, 'g4-stallions');
+  }
   assert.equal(ponyCatalog.packs.flatMap(pack => pack.names).filter(name => name === 'celena').length, 1);
-  // Every corrected branch remains recognizable without appearing as a new branch option.
+  // Retired scrape artifacts must not resolve to another character.
   const legacyNames = {
     'athletic-dancerflashdancer': 'flashdancer',
     'builder-ponyambrosia': 'ambrosia',
@@ -163,24 +163,25 @@ async function run() {
     'clever-schoolponyboysenberry': 'boysenberry',
     'rookie-archaeologistgentiana': 'gentiana',
     'the-great-and-powerfultwily': 'twily',
+    'bellhopluggage-cart': 'luggage-cart',
+    'cabbiepronto': 'pronto',
+    'captainblow-dry': 'blow-dry',
+    'officerquick-trim': 'quick-trim',
+    'shopkeeperburlap': 'burlap',
+    'soldierneon-brush': 'neon-brush',
+    'purpletastic-purpleskies': 'purpleskies',
   };
-  assert.equal(Object.keys(legacyNames).length + 1, 34); // Celena is tested above.
+  assert.equal(Object.keys(legacyNames).length + 1, 41); // Celena is tested above.
   const allSelectableNames = ponyCatalog.packs.flatMap(pack => pack.names);
   const correctedNames = new Set([...Object.values(legacyNames), 'celena']);
-  assert.equal(correctedNames.size, 34);
+  assert.equal(correctedNames.size, 41);
   for (const name of correctedNames) {
     assert.equal(allSelectableNames.filter(candidate => candidate === name).length, 1,
       `${name} must be offered in exactly one built-in pony pack`);
   }
   for (const [old, target] of Object.entries(legacyNames)) {
-    const legacy = matchSweetiebotPonyCatalog(old, ponyCatalog);
-    const canonical = matchSweetiebotPonyCatalog(target, ponyCatalog);
-    assert(canonical, `Missing target: ${target}`);
-    assert(legacy, `Missing legacy alias: ${old}`);
-    assert.equal(legacy.slug, old);
-    assert.equal(legacy.packId, canonical.packId);
-    assert.equal(legacy.name, canonical.name || target.split('-').map(part => part[0].toUpperCase() + part.slice(1)).join(' '));
-    assert.equal(legacy.source, canonical.source);
+    assert(matchSweetiebotPonyCatalog(target, ponyCatalog), `Missing canonical name: ${target}`);
+    assert.equal(matchSweetiebotPonyCatalog(old, ponyCatalog), undefined);
     assert(!ponyCatalog.packs.some(pack => pack.names.includes(old)));
   }
   const frazzleRock = matchSweetiebotPonyCatalog('frazzle-rock', ponyCatalog);

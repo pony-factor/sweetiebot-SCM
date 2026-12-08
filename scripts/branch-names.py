@@ -74,16 +74,8 @@ def _normalize_pack(value: object, context: str) -> dict[str, object]:
             raise ValueError(f"{context} source for {name!r} cannot be empty.")
         sources[name] = source.strip()
 
-    raw_aliases = value.get("aliases", {})
-    if not isinstance(raw_aliases, dict):
-        raise ValueError(f"{context} aliases must be an object when present.")
-    aliases: dict[str, str] = {}
-    for old_slug, target in raw_aliases.items():
-        old_slug = _validate_slug(old_slug, f"{context} alias")
-        target = _validate_slug(target, f"{context} alias target")
-        if old_slug in seen_names or target not in seen_names:
-            raise ValueError(f"{context} alias {old_slug!r} must point to an existing distinct name.")
-        aliases[old_slug] = target
+    if "aliases" in value:
+        raise ValueError(f"{context} must use canonical names, not aliases.")
 
     raw_display_names = value.get("displayNames", {})
     if not isinstance(raw_display_names, dict):
@@ -102,8 +94,6 @@ def _normalize_pack(value: object, context: str) -> dict[str, object]:
     }
     if sources:
         normalized["sources"] = sources
-    if aliases:
-        normalized["aliases"] = aliases
     if display_names:
         normalized["displayNames"] = display_names
     return normalized
