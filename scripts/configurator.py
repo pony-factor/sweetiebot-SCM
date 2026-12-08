@@ -61,6 +61,8 @@ from window_title_configurator import WINDOW_TITLE_SCRIPT, WINDOW_TITLE_STYLE, r
 from github_apps_ui import APP_PANEL, APP_SCRIPT
 from github_apps import app_status, save_app, save_mode, check_connection
 from sensitive_context import ContextUnavailable, LocalOllama, local_model_tag
+from sensitive_policy import POLICY_KEY, parse_policies
+from sensitive_policy_settings import render_policy_settings
 
 
 OLLAMA_URL = "http://127.0.0.1:11434"
@@ -423,9 +425,10 @@ SETTINGS = (
     Setting("aiCoremlLowMemoryModel", "sweetiebot.ai-coreml-low-memory-model", "Core ML low-memory model", "Registered smaller CoreML-LLM model ID, used when available RAM falls below your threshold.", "AI", "text"),
     Setting("aiCoremlCommand", "sweetiebot.ai-coreml-command", "Core ML bridge executable", "Absolute path to your locally built sweetiebot-ane bridge. Install instructions in native/coreml-llm-bridge/README.md.", "AI", "text"),
     Setting("placeholderPrefix", "sweetiebot.placeholder-prefix", "Provisional commit prefix", "Customize the temporary title prefix used while background commit titles are generated. Include the trailing underscore; use 2–16 ASCII letters, digits, hyphens, or underscores, starting with a letter. Default: hoof_. Existing jobs retain the prefix they started with.", "Commits", "placeholder_prefix"),
-    Setting("sensitiveScan", "sweetiebot.sensitive-scan", "Scan background commits for sensitive content", "Scan changed files locally after creating the commit or placeholder. Reports contain redacted secret and personal information findings. This setting is off by default. Findings are advisory and existing push settings still apply.", "Commits"),
-    Setting("sensitiveScanModel", "sweetiebot.sensitive-scan-model", "Sensitive content scan model", "Choose an installed local Ollama model for contextual text scanning. Contextual scans use a generic automatic commit title and skip post-commit spellcheck.", "Commits", "sensitive_model"),
-    Setting("sensitiveScanVisionModel", "sweetiebot.sensitive-scan-vision-model", "Sensitive content vision model", "Choose an installed local Ollama vision model to classify committed images and rendered document pages. Local OCR and metadata inspection also work without a vision model.", "Commits", "sensitive_model"),
+    Setting("sensitiveContentPolicies", POLICY_KEY, "Sensitive content policies", "", "Sensitive Content Protection", "sensitive_policies"),
+    Setting("sensitiveScan", "sweetiebot.sensitive-scan", "Scan background commits for sensitive content", "Fallback when a policy inherits this option. Scan changed files locally after creating a local commit or placeholder. These reports are advisory.", "Sensitive Content Protection"),
+    Setting("sensitiveScanModel", "sweetiebot.sensitive-scan-model", "Sensitive content scan model", "Fallback text model when a policy inherits its model selection. Contextual scans use a generic automatic commit title and skip post-commit spellcheck.", "Sensitive Content Protection", "sensitive_model"),
+    Setting("sensitiveScanVisionModel", "sweetiebot.sensitive-scan-vision-model", "Sensitive content vision model", "Fallback vision model when a policy inherits its model selection. Local OCR and metadata inspection also work without a vision model.", "Sensitive Content Protection", "sensitive_model"),
     Setting("aiDetailedCommitStyle", "sweetiebot.ai-detailed-commit-style", "Detailed AI commit descriptions on all branches", "Opt in to generated explanatory commit bodies on topic branches as well as main. Your configured instructions, emoji priorities, and co-author settings apply in both fast and durable modes.", "AI"),
     Setting("aiTitleExplanations", "sweetiebot.ai-title-explanations", "Explain AI commit title choices", "Optional: ask the same Ollama generation request for a short explanation of the title wording. Diagnostics shows a collapsible Why this title? note. Explanations are stored locally in diagnostics logs and JSON exports, never in the Git commit. Off by default for speed and privacy.", "AI"),
     Setting("aiCommitFallback", "sweetiebot.ai-commit-fallback", "Fall back to simple commit messages", "After failed attempts or when the generation time budget expires, use a simple staged-file message instead of blocking the commit. Missing models fall back immediately. Disable for strict AI-only debugging.", "AI"),
@@ -600,6 +603,9 @@ def parse_submission(values: dict[str, list[str]]) -> dict[str, bool | str]:
             continue
 
         raw_value = values.get(setting.name, [""])[0]
+        if setting.kind == "sensitive_policies":
+            parsed[setting.name] = json.dumps(parse_policies(raw_value), separators=(",", ":"), sort_keys=True)
+            continue
         if setting.kind in {"color", "color_picker"}:
             parsed[setting.name] = validate_color(raw_value)
             continue
@@ -1174,7 +1180,7 @@ def read_build_committed_at() -> int | None:
 
 
 SIDEBAR_CATEGORIES = (
-    ("Source Control & Commits", ("Message bar", "Source control", "Commits")),
+    ("Source Control & Commits", ("Message bar", "Source control", "Commits", "Sensitive Content Protection")),
     ("Branches & Workspaces", ("Branch names",)),
     ("AI & Spellcheck", ("AI", "Spellchecker", "Search")),
     ("GitHub & Pull Requests", ("Pull requests", "Kefania", "AI GitHub Account", "Lindsey", "GitHub", "GitHub Apps")),
@@ -1227,8 +1233,12 @@ def render_form(
         controls = "".join(
             _setting_control(setting, current.get(setting.name, ""))
             for setting in SETTINGS
-            if setting.section == section
+            if setting.section == section and setting.kind != "sensitive_policies"
         )
+        if section == "Sensitive Content Protection":
+            controls = render_policy_settings(current.get("sensitiveContentPolicies", "{}")) + (
+                '<details class="settings-group"><summary>Inherited scan settings</summary>' + controls + '</details>'
+            )
         if section == "AI":
             controls = (
                 '<div class="settings-group"><h3>AI commit generation</h3>'

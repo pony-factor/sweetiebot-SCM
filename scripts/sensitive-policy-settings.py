@@ -10,11 +10,14 @@ def render_policy_settings(raw):
     try:
         current = parse_policies(raw)
         invalid = ''
+        invalid_attribute = ''
     except ValueError:
         current = {}
         invalid = '<p role="alert">The saved policy is invalid. Review the policies before saving.</p>'
+        invalid_attribute = ' data-invalid="true"'
     data = html.escape(json.dumps(current), quote=True)
-    return (f'<div class="settings-group" id="sensitive-policies" data-policies="{data}">'
+    return (f'<div class="settings-group" id="sensitive-policies" data-policies="{data}"{invalid_attribute}>'
+            '<style>#sensitive-policies .setting[hidden]{display:none}</style>'
             '<h3>Publication policies</h3>'
             '<p>Set global defaults and override them for a host-qualified organization or repository. '
             'The public policy can only add checks or raise enforcement. It also applies when visibility is unknown.</p>'
@@ -38,6 +41,7 @@ _SCRIPT = """
   const hidden = editor.querySelector('[name="sensitiveContentPolicies"]');
   const status = document.getElementById('sensitive-policy-validation');
   const initial = JSON.parse(editor.dataset.policies);
+  let invalidSaved = editor.dataset.invalid === 'true';
   const detectors = {
     credentials: 'Credential scanning', pii: 'Personal and financial information',
     images: 'Image analysis', documents: 'Document and embedded-image analysis',
@@ -189,13 +193,18 @@ _SCRIPT = """
     return JSON.stringify(result);
   }
 
-  function update() {
+  function update(event) {
+    if (event) invalidSaved = false;
+    if (invalidSaved) {
+      hidden.value = 'invalid';
+      return;
+    }
     try { hidden.value = serialize(); status.textContent = ''; }
     catch (error) { hidden.value = 'invalid'; status.textContent = error.message; }
   }
 
   function changed() {
-    update();
+    update(true);
     hidden.dispatchEvent(new Event('change', { bubbles: true }));
   }
 
