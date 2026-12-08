@@ -1,0 +1,170 @@
+"""Scoped policy, settings, and publication regressions with fictional data."""
+
+import json
+import os
+from pathlib import Path
+import sys
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path[:0] = [str(ROOT / 'scripts'), str(ROOT)]
+import importaliases
+importaliases.install()
+
+import unittest
+from unittest.mock import patch
+
+import configurator
+from push_protection import read_review, review_action, review_path, run_git_push
+from sensitive_policy import POLICY_KEY, destination_scopes, parse_policies, resolve_policy
+from sensitive_policy_settings import render_policy_settings
+from tests.fixtures.background_commit_support import BackgroundCommitFixture
+
+
+ADDRESS = 'public@fictional-office.org'
+CONTRIBUTOR = 'Approved Contributor <contributor@fictional-office.org>'
+PASSWORD = 'Fixture_Policy-Key48!'
+REPO = 'github.com/fictional/office'
+
+
+class PolicyTests(unittest.TestCase):
+    def resolve(self, config, url='git@github.com:Fictional/Office.git', **defaults):
+        return resolve_policy(json.dumps(config), destination_scopes(url), **defaults)
+
+    def test_priority_public_floor_and_a_separate_private_destination(self):
+        config = {
+            'global': {'credentials': False, 'pii': False, 'enforcement': 'audit', 'textModel': 'fixture-text'},
+            'organization': {'github.com/fictional': {'images': False, 'documents': False}},
+            'repository': {
+                REPO: {'images': True, 'enforcement': 'review', 'textModel': '', 'visibility': 'public'},
+                'github.com/fictional/internal': {'visibility': 'private', 'visionModel': 'fixture-vision'}
+            },
+            'public': {'credentials': True, 'pii': True, 'enforcement': 'block', 'documents': True}
+        }
+        public = self.resolve(config)
+        self.assertEqual((public.credentials, public.pii, public.images, public.documents), (True, True, True, True))
+        self.assertEqual((public.enforcement, public.textModel, public.strict_public), ('block', '', True))
+        private = self.resolve(config, 'https://github.com/fictional/internal')
+        self.assertEqual((private.credentials, private.pii, private.images, private.documents), (False, False, False, False))
+        self.assertEqual((private.enforcement, private.textModel, private.visionModel), ('audit', 'fixture-text', 'fixture-vision'))
+        self.assertTrue(self.resolve(config, 'https://github.com/unrelated/unknown.git').strict_public)
+        self.assertTrue(self.resolve(config, '/tmp/synthetic-only').strict_public)
+        self.assertEqual(destination_scopes('ssh://git@github.com:22/Fictional/Office.git'),
+                         destination_scopes('https://git@github.com:443/fictional/office'))
+        self.assertNotEqual(destination_scopes('git@forge.invalid:Owner/Repo'),
+                            destination_scopes('git@forge.invalid:owner/repo'))
+
+    def test_exact_scope_allowlist_and_custom_detectors(self):
+        config = {'organization': {'github.com/fictional': {
+            'credentials': False, 'publicEmails': [ADDRESS], 'contributorIdentities': [CONTRIBUTOR],
+            'customPatterns': [{'id': 'fixture', 'regex': 'Fictional-Record-[0-9]{5}'}]}},
+            'public': {'pii': True}}
+        content = '\n'.join([ADDRESS, 'Elsewhere <public+different@fictional-office.org>', CONTRIBUTOR,
+            'Different Person <contributor@fictional-office.org>', 'public email: staff@fictional-office.org',
+            'password=' + PASSWORD, 'Fictional-Record-92857']).encode()
+        findings = self.resolve(config).scanner().scan(content).findings
+        self.assertEqual({(item.rule, item.location.line) for item in findings},
+                         {('private-email', 2), ('private-email', 4), ('private-email', 5), ('custom.fixture', 7)})
+        elsewhere = self.resolve(config, 'https://github.com/unrelated/office')
+        self.assertTrue(any(item.rule == 'private-email' and item.location.line == 1
+                            for item in elsewhere.scanner().scan(content).findings))
+        independent = self.resolve({'global': {'pii': False, 'publicEmails': [ADDRESS]}})
+        check = independent.scanner().scan(f'{ADDRESS}\npassword={PASSWORD}'.encode())
+        self.assertEqual({finding.category for finding in check.findings}, {'secret'})
+
+    def test_settings_validation_and_rendering(self):
+        for invalid in [
+            {'global': {'publicEmails': ['*@fictional-office.org']}},
+            {'public': {'credentials': False}},
+            {'public': {'textModel': ''}},
+            {'public': {'enforcement': 'audit'}},
+            {'repository': {'https://github.com/owner/repo': {}}},
+            {'organization': {'github.com/owner': {'visibility': 'private'}}},
+        ]:
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                parse_policies(json.dumps(invalid))
+        raw = json.dumps({'repository': {'GitHub.com/Fictional/Office.git': {
+            'contributorIdentities': [CONTRIBUTOR], 'visibility': 'public'}}})
+        saved = configurator.parse_submission({
+            key: ['true' if value is True else str(value)] for key, value in configurator.DEFAULT_SETTINGS.items()
+            if value is not False
+        } | {'sensitiveContentPolicies': [raw]})
+        self.assertEqual(list(json.loads(saved['sensitiveContentPolicies'])['repository']), [REPO])
+        rendered = render_policy_settings(saved['sensitiveContentPolicies'])
+        self.assertIn('Add organization policy', rendered)
+        self.assertIn('Add repository policy', rendered)
+        self.assertIn('&lt;contributor@', rendered)
+        self.assertNotIn(CONTRIBUTOR, rendered)
+        self.assertNotIn('untrusted-garbage', render_policy_settings('untrusted-garbage'))
+
+
+class PolicyPublicationTests(BackgroundCommitFixture):
+    def setUp(self):
+        super().setUp()
+        self.policy_env = patch.dict(os.environ, {'GIT_CONFIG_GLOBAL': str(self.root / 'global-git-config')})
+        self.policy_env.start()
+        self.addCleanup(self.policy_env.stop)
+
+    def policy(self, options):
+        self.git('config', '--global', POLICY_KEY, json.dumps(options))
+
+    def push(self):
+        return run_git_push('/usr/bin/git', ['push', 'origin', 'main'], capture_output=True, text=True)
+
+    def fixture_commit(self):
+        (self.repo / 'fixture.txt').write_text('password=' + PASSWORD + '\n' + ADDRESS)
+        self.git('add', 'fixture.txt')
+        self.git('commit', '-qm', 'Fictional policy fixture')
+
+    def test_audit_allows_findings_but_rejects_incomplete_coverage(self):
+        self.policy({'global': {'enforcement': 'audit', 'publicEmails': [ADDRESS]}})
+        self.fixture_commit()
+        self.assertEqual(self.push().returncode, 0)
+        review = read_review(review_path('/usr/bin/git'))
+        self.assertEqual(review['enforcement'], 'audit')
+        self.assertEqual({finding['category'] for finding in review['findings']}, {'secret'})
+        self.assertNotIn(PASSWORD, json.dumps(review))
+        self.assertNotIn(ADDRESS, json.dumps(review))
+        with self.assertRaisesRegex(RuntimeError, 'can be authorized'):
+            review_action('/usr/bin/git', 'authorize', review['id'])
+
+        (self.repo / 'opaque.bin').write_bytes(b'\0opaque fixture')
+        self.git('add', 'opaque.bin')
+        self.git('commit', '-qm', 'Opaque policy fixture')
+        failure = self.push()
+        self.assertNotEqual(failure.returncode, 0)
+        self.assertIn('unsupported-binary', failure.stderr)
+
+    def test_stricter_policy_invalidates_existing_bypass(self):
+        self.fixture_commit()
+        self.assertNotEqual(self.push().returncode, 0)
+        path = review_path('/usr/bin/git')
+        review = read_review(path)
+        review_action('/usr/bin/git', 'authorize', review['id'])
+        self.policy({'public': {'enforcement': 'block'}})
+        self.assertNotEqual(self.push().returncode, 0)
+        updated = read_review(path)
+        self.assertEqual(updated['enforcement'], 'block')
+        self.assertNotEqual(review['id'], updated['id'])
+        with self.assertRaisesRegex(RuntimeError, 'can be authorized'):
+            review_action('/usr/bin/git', 'authorize', updated['id'])
+        self.assertFalse(self.git('ls-remote', 'origin', 'refs/heads/main'))
+
+    def test_independent_media_and_credential_switches_in_actual_push(self):
+        (self.repo / 'photo.png').write_bytes(b'\x89PNG\r\n\x1a\ninvalid synthetic image')
+        self.fixture_commit()
+        self.git('add', 'photo.png')
+        self.git('commit', '-qm', 'Fictional image fixture')
+        self.policy({'global': {'credentials': False, 'pii': False, 'images': False, 'documents': True}})
+        self.assertEqual(self.push().returncode, 0)
+        (self.repo / 'locked.doc').write_bytes(b'\0synthetic unsupported document')
+        self.git('add', 'locked.doc')
+        self.git('commit', '-qm', 'Fictional document fixture')
+        blocked = self.push()
+        self.assertNotEqual(blocked.returncode, 0)
+        self.assertIn('unsupported-document', blocked.stderr)
+        self.policy({'global': {'credentials': False, 'pii': False, 'documents': False}})
+        self.assertEqual(self.push().returncode, 0)
+
+
+if __name__ == '__main__':
+    unittest.main()
