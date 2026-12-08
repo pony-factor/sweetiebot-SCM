@@ -143,7 +143,7 @@ class ScannerTests(unittest.TestCase):
             'private_email: ada@fictional-scan-fixture.dev', 'mobile_phone: +44 7700 812345',
             'home_address: 27 Imaginary Lane, Storyborough', 'ssn: 457-12-3048',
             'passport_number: F73591264', 'date_of_birth: 1989-04-19', 'patient_name: Ada Storyland',
-            'medical_record_id: Z000417', 'card_number: 4929 5000 0000 0010',
+            'medical_record_id: Z000417', 'card_number: 4929 5000 0000 0017',
             'iban: GB82 WEST 1234 5698 7654 32', 'routing_number: 021000021',
             'checking_account: 710582734', 'cvv: 128',
         ])
@@ -153,7 +153,7 @@ class ScannerTests(unittest.TestCase):
                                    'card-security-code')
         self.assertEqual({'pii', 'financial'}, {finding.category for finding in report.findings})
         self.assertTrue(all(finding.location.source == 3 for finding in report.findings))
-        self.assertFalse(self.scan('card_number: 4929 5000 0000 0011').findings)
+        self.assertFalse(self.scan('card_number: 4929 5000 0000 0018').findings)
 
     def test_public_keys_placeholders_and_intentionally_public_fixtures(self):
         text = '\n'.join([

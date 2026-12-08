@@ -33,6 +33,7 @@
         "commits/limits.js",
         "commits/mode-settings.py",
         "commits/settings.js",
+        "commits/sensitive-scan.py",
         "commits/drafts.js",
         "commits/shortcut.js",
         "commits/finalized-commit-recovery.js",
@@ -60,6 +61,8 @@
         "scripts/ai-commit.py",
         "scripts/commit-diagnostics-dashboard.py",
         "scripts/sweetiebot-async-commit.py",
+        "scripts/sensitive-scan.py",
+        "scripts/sensitive-commit-scan.py",
         "scripts/coreml-backend.py"
       ]
     },

@@ -9,6 +9,7 @@ import os
 from pathlib import Path
 import re
 import subprocess
+import sys
 import tempfile
 
 from sensitive_scan import Finding, Location, MAX_BYTES, Report, RULE_ID, Scanner, custom_rules
@@ -96,7 +97,7 @@ def scan_gitleaks(binary, config, root, sha, entries, env, report):
         return
     args = [str(executable), 'git', '--redact=100', '--no-banner', '--log-level=error',
             '--exit-code=42', '--report-format=json', '--report-path=/dev/stdout',
-            '--max-target-megabytes=2', '--max-decode-depth=2',
+            '--max-target-megabytes=2', '--max-decode-depth=2', '--timeout=17',
             f'--log-opts=--no-ext-diff --no-textconv -1 {sha}', root]
     try:
         # Use an isolated cwd and explicit config precedence. Repository contents
@@ -162,7 +163,7 @@ def scan_snapshot(executable, sha, parent, *, rules_path='', gitleaks='', gitlea
                 report.extend(scanner.scan(blob, source))
         if gitleaks:
             scan_gitleaks(gitleaks, gitleaks_config, os.getcwd(), sha, entries, env, report)
-    except (OSError, RuntimeError, ValueError, subprocess.TimeoutExpired):
+    except (OSError, RuntimeError, ValueError, RecursionError, subprocess.TimeoutExpired):
         report.issues.add('snapshot-unavailable')
     return {'commit': sha, 'filesScanned': scanned, 'findings': [asdict(item) for item in report.findings],
             'issues': sorted(report.issues)}
@@ -170,7 +171,7 @@ def scan_snapshot(executable, sha, parent, *, rules_path='', gitleaks='', gitlea
 
 def scan_in_subprocess(script, sha, parent):
     try:
-        result = subprocess.run([os.sys.executable, str(script), '--scan-sensitive-snapshot', sha, parent],
+        result = subprocess.run([sys.executable, str(script), '--scan-sensitive-snapshot', sha, parent],
                                 stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                                 timeout=SCAN_TIMEOUT, check=False)
         if result.returncode == 0:

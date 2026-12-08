@@ -131,7 +131,8 @@ def basic_auth(value):
 
 
 def b64url(value):
-    return base64.b64decode(value + '=' * (-len(value) % 4), altchars=b'-_', validate=True)
+    standard = value.replace('-', '+').replace('_', '/')
+    return base64.b64decode(standard + '=' * (-len(standard) % 4), validate=True)
 
 
 def jose(value):
@@ -263,7 +264,8 @@ RULES = (
                                  r'[5KL9c][1-9A-HJ-NP-Za-km-z]{50,51})(?!\w)'), validate=wallet_import),
     field_rule('raw-signing-key', r'(?:[\w-]+[_-])?(?:private[_-]?key|signing[_-]?key|secret[_-]?seed)',
                r'(?:0x)?[0-9a-f]{64}(?![\da-f])', validate=lambda value: len(set(value.removeprefix('0x'))) > 4),
-    Rule('aws-access-key', rx(r'\b(?:AKIA|ASIA)[0-9A-Z]{16}\b'), validate=structured_token),
+    Rule('aws-access-key', rx(r'\b(?:AKIA|ASIA)[0-9A-Z]{16}\b'),
+         validate=lambda value: not value.endswith('EXAMPLE') and structured_token(value)),
     field_rule('aws-secret-key', r'aws[_-]?secret[_-]?access[_-]?key', r'[A-Za-z0-9/+=]{40}(?![\w/+=])',
                validate=structured_token),
     Rule('github-token', rx(r'\b(?:gh[pousr]_[A-Za-z0-9]{36}|github_pat_[A-Za-z0-9_]{60,100})(?!\w)'),
@@ -286,7 +288,8 @@ RULES = (
     Rule('basic-auth', rx(r'(?i)\b(?:proxy-)?authorization["\x27]?\s*[:=]\s*["\x27]?'
                           r'Basic[ \t]+([A-Za-z0-9+/=]{4,1024})'), validate=basic_auth, group=1),
     Rule('bearer-token', rx(r'(?i)\b(?:proxy-)?authorization["\x27]?\s*[:=]\s*["\x27]?'
-                            r'Bearer[ \t]+([\w./+=~-]{8,4096})'), validate=literal_password, group=1),
+                            r'(?:Bearer|Token|Negotiate)[ \t]+([\w./+=~-]{8,4096})'),
+         validate=literal_password, group=1),
     Rule('database-uri', rx(r'(?i)\b(?:postgres(?:ql)?|mysql|mariadb|mongodb(?:\+srv)?|'
                              r'rediss?|mssql|sqlserver|amqps?|cassandra|oracle(?:\+\w+)?)(?:\+\w+)?://'
                              r'[^\s"\x27:@/]{0,256}:([^\s"\x27@/]{1,512})@[^\s"\x27,;<>]+'),
@@ -328,7 +331,7 @@ RULES = (
          'financial', 'high', iban),
     field_rule('bank-routing-number', r'(?:bank[_-]?|aba[_-]?)?routing[_-]?(?:number|no)?',
                r'\d{9}(?!\d)', category='financial', validate=routing_number),
-    field_rule('bank-account-number', r'(?:bank|checking|savings|ach)[_-]?account(?:[_-]?number)?|account[_-]?number',
+    field_rule('bank-account-number', r'(?:bank|checking|savings|ach)[ _-]?account(?:[ _-]?number)?|account[ _-]?number',
                r'\d{5,17}(?!\d)', category='financial', confidence='medium',
                validate=lambda value: len(set(value)) > 2),
     field_rule('card-security-code', r'card[_-]?(?:verification|security)[_-]?code|cvv2?|cvc2?',
