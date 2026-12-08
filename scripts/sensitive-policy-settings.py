@@ -29,8 +29,6 @@ def render_policy_settings(raw):
             '<div id="sensitive-policy-rows"></div>'
             '<button type="button" data-add-scope="organization">Add organization policy</button> '
             '<button type="button" data-add-scope="repository">Add repository policy</button>'
-            '<datalist id="sensitive-policy-text-models"></datalist>'
-            '<datalist id="sensitive-policy-vision-models"></datalist>'
             '<output role="status" id="sensitive-policy-validation"></output>'
             '</div>' + _SCRIPT)
 
@@ -45,6 +43,7 @@ _SCRIPT = """
   const status = document.getElementById('sensitive-policy-validation');
   const initial = JSON.parse(editor.dataset.policies);
   let invalidSaved = editor.dataset.invalid === 'true';
+  let modelSequence = 0;
   const detectors = {
     credentials: 'Credential scanning', pii: 'Personal and financial information',
     images: 'Image analysis', documents: 'Document and embedded-image analysis',
@@ -72,6 +71,45 @@ _SCRIPT = """
     for (const [id, name] of choices) input.add(new Option(name, id));
     input.value = value ?? '';
     return field(row, key, label, input);
+  }
+
+  function modelField(row, name, label, endpoint, value) {
+    const fieldRow = document.createElement('div');
+    fieldRow.className = 'setting model-row';
+    const picker = document.createElement('div');
+    picker.className = 'model-picker';
+    picker.dataset.modelEndpoint = endpoint;
+    const input = document.createElement('input');
+    input.id = 'sensitive-policy-model-' + (++modelSequence);
+    input.type = 'text';
+    input.name = 'sensitivePolicyDraft';
+    input.dataset.field = name;
+    input.value = value || '';
+    input.placeholder = 'Installed Ollama model';
+    input.autocomplete = 'off';
+    input.setAttribute('role', 'combobox');
+    input.setAttribute('aria-autocomplete', 'list');
+    input.setAttribute('aria-expanded', 'false');
+    const title = document.createElement('label');
+    title.htmlFor = input.id;
+    title.textContent = label;
+    const toggle = document.createElement('button');
+    toggle.type = 'button';
+    toggle.className = 'model-picker-toggle';
+    toggle.textContent = '▾';
+    toggle.setAttribute('aria-label', 'Choose ' + label.toLowerCase());
+    toggle.setAttribute('aria-expanded', 'false');
+    const options = document.createElement('div');
+    options.className = 'model-options';
+    options.id = input.id + '-options';
+    options.setAttribute('role', 'listbox');
+    options.hidden = true;
+    input.setAttribute('aria-controls', options.id);
+    picker.append(input, toggle, options);
+    fieldRow.append(title, picker);
+    row.append(fieldRow);
+    document.dispatchEvent(new CustomEvent('sweetiebot:model-picker-added', {detail: picker}));
+    return fieldRow;
   }
 
   const enabled = [['', 'Inherit'], ['true', 'On']];
@@ -116,21 +154,16 @@ _SCRIPT = """
       field(row, name, label, input);
     }
     for (const [index, name] of modelKeys.entries()) {
-      const type = index === 0 ? 'text' : 'vision';
+      const endpoint = index === 0 ? '/sensitive-scan-models' : '/sensitive-scan-vision-models';
       const choices = [['', 'Inherit'], ['model', 'Choose model']];
       if (scope !== 'public') choices.splice(1, 0, ['off', 'Off']);
       const mode = select(row, name + 'Mode', index === 0 ? 'Local text model' : 'Local vision model',
         choices, name in policy ? (policy[name] ? 'model' : 'off') : '');
-      const input = document.createElement('input');
-      input.type = 'text';
-      input.value = policy[name] || '';
-      input.placeholder = 'Installed Ollama model';
-      input.setAttribute('list', 'sensitive-policy-' + type + '-models');
-      field(row, name, index === 0 ? 'Text model name' : 'Vision model name', input);
-      const update = () => { input.closest('label').hidden = mode.value !== 'model'; };
+      const modelRow = modelField(row, name, index === 0 ? 'Text model name' : 'Vision model name',
+        endpoint, policy[name]);
+      const update = () => { modelRow.hidden = mode.value !== 'model'; };
       update();
       mode.addEventListener('change', update);
-      input.addEventListener('focus', () => loadModels(type), { once: true });
     }
     for (const [name, label, placeholder] of [
       ['customPatterns', 'Custom patterns (JSON)', '[{"id":"internal-key","regex":"..."}]'],
@@ -156,19 +189,6 @@ _SCRIPT = """
     }
     rows.append(row);
     return row;
-  }
-
-  async function loadModels(kind) {
-    const list = document.getElementById('sensitive-policy-' + kind + '-models');
-    if (list.options.length) return;
-    const route = kind === 'vision' ? '/sensitive-scan-vision-models' : '/sensitive-scan-models';
-    try {
-      const response = await fetch(route + location.search);
-      if (response.ok) {
-        const { models } = await response.json();
-        list.replaceChildren(...models.map(model => new Option(model)));
-      }
-    } catch { /* An installed local model can still be entered by name. */ }
   }
 
   function serialize() {

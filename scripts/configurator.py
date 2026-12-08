@@ -1861,10 +1861,14 @@ const scanModelEndpoints = {{
 const scanModelCatalogs = new Map();
 const loadingScanModels = new Set();
 const normalizeModel = name => name.split('/').pop().includes(':') ? name : name + ':latest';
-const modelPickers = [...document.querySelectorAll('.model-picker')];
+const modelPickers = document.getElementsByClassName('model-picker');
 
 function modelInput(picker) {{
   return picker.querySelector('input[role="combobox"]');
+}}
+
+function scanModelEndpoint(picker) {{
+  return picker.dataset.modelEndpoint || scanModelEndpoints[modelInput(picker).id];
 }}
 
 function closeModelPicker(picker) {{
@@ -1887,7 +1891,7 @@ function renderModelOptions(picker, filter = '') {{
   const input = modelInput(picker);
   const options = picker.querySelector('.model-options');
   const needle = filter.trim().toLocaleLowerCase();
-  const scanEndpoint = scanModelEndpoints[input.id];
+  const scanEndpoint = scanModelEndpoint(picker);
   const catalog = scanEndpoint ? (scanModelCatalogs.get(scanEndpoint) ?? []) : installedModels;
   const matches = catalog.filter(name => !needle || name.toLocaleLowerCase().includes(needle));
   options.replaceChildren();
@@ -1920,14 +1924,18 @@ function openModelPicker(picker, filter = '') {{
   const toggle = picker.querySelector('.model-picker-toggle');
   const options = picker.querySelector('.model-options');
   picker.dataset.modelFilter = filter;
-  const scanEndpoint = scanModelEndpoints[input.id];
+  const scanEndpoint = scanModelEndpoint(picker);
   if (scanEndpoint && !scanModelCatalogs.has(scanEndpoint) && !loadingScanModels.has(scanEndpoint)) {{
     loadingScanModels.add(scanEndpoint);
     fetch(scanEndpoint + location.search).then(response => response.json()).then(result => {{
       scanModelCatalogs.set(scanEndpoint, Array.isArray(result.models) ? result.models : []);
     }}).catch(() => {{ scanModelCatalogs.set(scanEndpoint, []); }}).finally(() => {{
       loadingScanModels.delete(scanEndpoint);
-      if (!options.hidden) renderModelOptions(picker, picker.dataset.modelFilter);
+      for (const active of modelPickers) {{
+        if (scanModelEndpoint(active) === scanEndpoint && !active.querySelector('.model-options').hidden) {{
+          renderModelOptions(active, active.dataset.modelFilter);
+        }}
+      }}
     }});
   }}
   renderModelOptions(picker, filter);
@@ -1945,7 +1953,7 @@ function chooseModel(picker, value) {{
   focusModelInput(picker);
 }}
 
-for (const picker of modelPickers) {{
+function bindModelPicker(picker) {{
   const input = modelInput(picker);
   const toggle = picker.querySelector('.model-picker-toggle');
   const options = picker.querySelector('.model-options');
@@ -2004,6 +2012,9 @@ for (const picker of modelPickers) {{
     }}
   }});
 }}
+
+for (const picker of modelPickers) bindModelPicker(picker);
+document.addEventListener('sweetiebot:model-picker-added', event => bindModelPicker(event.detail));
 
 document.addEventListener('pointerdown', event => {{
   for (const picker of modelPickers) {{
