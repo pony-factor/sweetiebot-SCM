@@ -14,6 +14,12 @@ All Sweetiebot VS Code windows, worktrees, Git wrappers, and background processe
 
 All inference transports use the same default ten-minute Ollama idle retention period, irrespective of the originating feature. Ollama reuses compatible resident runners; Sweetiebot does not change pinned model tags, embedding identities, security-scanner model requirements, or per-request output options to force a match. When Ask Ollama is enabled and its chat model is blank, it prefers a verified local completion model already resident on the shared server, falling back to the configured commit model if compatible. Explicit per-request lifetimes are honored, and Ollama may still evict or reload incompatible runners.
 
+### Multiple resident models
+
+Sweetiebot's recovery-started Ollama server permits up to three resident models by default (`OLLAMA_MAX_LOADED_MODELS=3`). This is a ceiling, not a reservation: Ollama determines how many models and their runtime caches fit in available memory and can unload idle runners to make room. The shared ten-minute idle retention still applies independently to each requested model; there is no feature-specific unloading or eager loading. Explicit server limits, including a deliberately chosen single-model limit, are preserved. The serialized request queue does not limit how many idle models may remain resident.
+
+An already-running Ollama server is never restarted or reconfigured by Sweetiebot. For an externally managed server with a restrictive limit, configure `OLLAMA_MAX_LOADED_MODELS` in the server's own startup environment and restart it only after its work finishes. For the macOS Ollama app, quit it when idle, run `launchctl setenv OLLAMA_MAX_LOADED_MODELS 3`, and reopen the app. Use `ollama ps` after requesting different compatible models to inspect actual residency and memory use. See [Ollama's concurrency documentation](https://docs.ollama.com/faq#how-does-ollama-handle-concurrent-requests) for server memory and eviction behavior.
+
 ## Requirements and initial check
 
 Install Git and Python 3; optional Ollama supplies local AI commit titles, spellcheck and semantic search. Optional `gh`, Kefania, Lindsey and `gh-stack` are needed only for their workflows. Review App Management permissions before patching VS Code.

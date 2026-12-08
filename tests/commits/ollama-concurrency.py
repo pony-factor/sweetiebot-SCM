@@ -102,7 +102,8 @@ class WorkerTests(unittest.TestCase):
                 self.assertTrue(agent.exists())
 
     def test_fresh_install_is_noop(self):
-        with tempfile.TemporaryDirectory() as folder, patch.object(worker.sys, "platform", "darwin"), \
+        with tempfile.TemporaryDirectory() as folder, \
+                    patch.object(worker.sys, "platform", "darwin"), \
                 patch.object(worker.subprocess, "run", side_effect=[self.result(1), self.result(113)]) as run, \
                 patch.object(worker, "ready") as ready:
             self.assertFalse(worker.migrate(Path(folder)))
@@ -185,7 +186,8 @@ class WorkerTests(unittest.TestCase):
             self.assertEqual(run.call_count, 3)
 
     def test_recovery_never_recreates_retired_worker(self):
-        with tempfile.TemporaryDirectory() as folder, patch.object(worker.sys, "platform", "darwin"), \
+        with tempfile.TemporaryDirectory() as folder, \
+                    patch.object(worker.sys, "platform", "darwin"), \
                 patch.object(worker, "ready", return_value=False), \
                 patch.object(worker.subprocess, "Popen") as spawn:
             with self.assertRaisesRegex(worker.OllamaUnavailable, "retired"):
@@ -193,7 +195,9 @@ class WorkerTests(unittest.TestCase):
             spawn.assert_not_called()
 
     def test_recovery_starts_the_cli_on_the_shared_port(self):
-        with tempfile.TemporaryDirectory() as folder:
+        with tempfile.TemporaryDirectory() as folder, \
+                    patch.dict(worker.os.environ):
+            worker.os.environ.pop("OLLAMA_MAX_LOADED_MODELS", None)
             with patch.object(worker.sys, 'platform', 'linux'), \
                     patch.object(worker.shutil, 'which', return_value='/bin/echo'), \
                     patch.object(worker, 'ready', side_effect=[False, True]), \
@@ -201,6 +205,29 @@ class WorkerTests(unittest.TestCase):
                 worker.recover(worker.URL, 2, Path(folder))
             self.assertEqual(spawn.call_args.args[0], ['/bin/echo', 'serve'])
             self.assertEqual(spawn.call_args.kwargs['env']['OLLAMA_HOST'], '127.0.0.1:11434')
+            self.assertEqual(spawn.call_args.kwargs['env']['OLLAMA_MAX_LOADED_MODELS'], '3')
+            self.assertNotIn("OLLAMA_MAX_LOADED_MODELS", worker.os.environ)
+
+    def test_recovery_preserves_explicit_residency_limit_and_other_settings(self):
+        for limit in ("1", "5", "0"):
+            with self.subTest(limit=limit), tempfile.TemporaryDirectory() as folder, \
+                    patch.dict(worker.os.environ, {"OLLAMA_MAX_LOADED_MODELS": limit,
+                                                   "OLLAMA_NUM_PARALLEL": "2"}), \
+                    patch.object(worker, "installed_binary", return_value="/bin/echo"), \
+                    patch.object(worker, "ready", side_effect=[False, True]), \
+                    patch.object(worker.subprocess, "Popen") as spawn:
+                worker.recover(worker.URL, 2, Path(folder))
+                self.assertEqual(spawn.call_args.kwargs["env"]["OLLAMA_MAX_LOADED_MODELS"], limit)
+                self.assertEqual(spawn.call_args.kwargs["env"]["OLLAMA_NUM_PARALLEL"], "2")
+
+    def test_recovery_never_restarts_running_shared_server_to_change_residency(self):
+        with tempfile.TemporaryDirectory() as folder, \
+                patch.object(worker, "ready", return_value=True), \
+                patch.object(worker, "installed_binary") as binary, \
+                patch.object(worker.subprocess, "Popen") as spawn:
+            worker.recover(worker.URL, 2, Path(folder))
+            binary.assert_not_called()
+            spawn.assert_not_called()
 
     def test_recovery_reports_missing_ollama(self):
         with tempfile.TemporaryDirectory() as folder:

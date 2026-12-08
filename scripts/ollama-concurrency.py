@@ -32,6 +32,7 @@ LABEL = "dev.ponyfactor.sweetiebot-ollama"
 LEGACY_URL = "http://127.0.0.1:11435"
 URL = "http://127.0.0.1:11434"
 CONFIG_KEY = "sweetiebot.ai-ollama-url"
+DEFAULT_MAX_LOADED_MODELS = "3"
 class NoOllamaRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         return None
@@ -96,6 +97,10 @@ def recover(url, timeout, state_directory):
             )
         environment = os.environ.copy()
         environment["OLLAMA_HOST"] = "127.0.0.1:11434"
+        # Residency is independent of Sweetiebot's request admission limit.
+        # Ollama checks model and context memory requirements and evicts idle
+        # runners when necessary. Do not reserve memory or force preloads.
+        environment.setdefault("OLLAMA_MAX_LOADED_MODELS", DEFAULT_MAX_LOADED_MODELS)
         process = subprocess.Popen([binary, "serve"], cwd=home, env=environment,
                                    stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                                    stderr=subprocess.DEVNULL, start_new_session=True)
