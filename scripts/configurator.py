@@ -32,6 +32,7 @@ import urllib.parse
 import urllib.request
 import webbrowser
 from collections.abc import Callable
+from contextlib import contextmanager
 from pathlib import Path
 from dataclasses import dataclass
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -61,6 +62,7 @@ from codex_composer_layout import CONFIG_SCRIPT as CODEX_LAYOUT_SCRIPT, CONFIG_S
 from window_title_configurator import WINDOW_TITLE_SCRIPT, WINDOW_TITLE_STYLE, render_heading
 from github_apps_ui import APP_PANEL, APP_SCRIPT
 from github_apps import app_status, save_app, save_mode, check_connection
+from ollama_scheduler import request_slot
 from sensitive_context import ContextUnavailable, LocalOllama, local_model_tag
 from sensitive_policy import POLICY_KEY, parse_policies
 from sensitive_policy_settings import render_policy_settings
@@ -510,7 +512,7 @@ SETTINGS = (
 def fetch_ollama_models() -> tuple[list[str], str]:
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoOllamaRedirect())
     try:
-        with opener.open(f"{OLLAMA_URL}/api/tags", timeout=2) as response:
+        with request_slot(), opener.open(f"{OLLAMA_URL}/api/tags", timeout=2) as response:
             payload = json.loads(response.read().decode("utf-8"))
     except Exception:
         return [], "Ollama was not detected at 127.0.0.1:11434. You can still enter model tags manually."
@@ -534,12 +536,16 @@ def model_tag(value: str) -> str:
     return value
 
 
+@contextmanager
 def ollama_request(endpoint: str, payload: dict, timeout: int = 30):
     request = urllib.request.Request(
         OLLAMA_URL + endpoint, data=json.dumps(payload).encode(),
         headers={"Content-Type": "application/json"}, method="POST",
     )
-    return urllib.request.build_opener(urllib.request.ProxyHandler({}), NoOllamaRedirect()).open(request, timeout=timeout)
+    priority = "background" if endpoint == "/api/pull" else "interactive"
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoOllamaRedirect())
+    with request_slot(priority), opener.open(request, timeout=timeout) as response:
+        yield response
 
 
 def validate_models(settings: dict) -> None:
@@ -2407,25 +2413,25 @@ def run_configurator(
                 self._send_json({"started": True})
                 return
             if urllib.parse.urlsplit(self.path).path == "/pull":
+                started = False
                 try:
                     name = model_tag(values.get("model", [""])[0])
-                    response = ollama_request("/api/pull", {"model": name, "stream": True}, timeout=3600)
-                except Exception as error:
-                    self._send_json({"error": str(error)}, 400)
-                    return
-                self.send_response(200)
-                self.send_header("Content-Type", "application/x-ndjson")
-                self.send_header("Cache-Control", "no-store")
-                self.end_headers()
-                try:
-                    with response:
+                    with ollama_request("/api/pull", {"model": name, "stream": True}, timeout=3600) as response:
+                        self.send_response(200)
+                        self.send_header("Content-Type", "application/x-ndjson")
+                        self.send_header("Cache-Control", "no-store")
+                        self.end_headers()
+                        started = True
                         for line in response:
                             self.wfile.write(line)
                             self.wfile.flush()
                 except (BrokenPipeError, ConnectionResetError):
                     pass
-                except Exception:
-                    self.wfile.write(b'{"error":"Download interrupted. Retry the download."}\n')
+                except Exception as error:
+                    if not started:
+                        self._send_json({"error": str(error)}, 400)
+                    else:
+                        self.wfile.write(b'{"error":"Download interrupted. Retry the download."}\n')
                 return
             path = urllib.parse.urlsplit(self.path).path
             if path == "/ai-review/setup":

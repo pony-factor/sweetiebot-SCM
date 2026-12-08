@@ -107,7 +107,9 @@ class RepairTests(unittest.TestCase):
             stack.enter_context(patch.object(install, 'ai_wrapper_path', return_value=wrapper_path))
             stack.enter_context(patch.object(install, 'legacy_ai_wrapper_path', return_value=root / 'bin/git-auto-title'))
             wrapper = stack.enter_context(patch.object(install, 'sync_ai_wrapper', wraps=install.sync_ai_wrapper))
-            picker = stack.enter_context(patch.object(install, 'sync_model_picker'))
+            picker_path = root / 'bin/scm-toolkit-models'
+            stack.enter_context(patch.object(install, 'ai_model_picker_path', return_value=picker_path))
+            picker = stack.enter_context(patch.object(install, 'sync_model_picker', wraps=install.sync_model_picker))
             install.main()
             self.assertIn(install.START, js.read_text())
             self.assertIn(install.START, css.read_text())
@@ -128,6 +130,10 @@ class RepairTests(unittest.TestCase):
             self.assertFalse(install.sync_ai_wrapper(check=True, destination=wrapper_path))
             self.assertFalse(workspace_search.sync_extension(check=True, settings=dict(toolkit_settings.DEFAULT_SETTINGS)))
             picker.assert_not_called()
+            picker_path.write_text('stale installed picker')
+            install.main()
+            self.assertEqual(picker_path.read_bytes(), (install.HERE / 'model-picker.py').read_bytes())
+            self.assertTrue(picker_path.stat().st_mode & 0o111)
 
     def test_bundled_repair_has_workbench_assets(self):
         sources = workspace_search.source_files()

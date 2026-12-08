@@ -6,6 +6,7 @@ const { execFile } = require('node:child_process');
 const { promisify } = require('node:util');
 const { resolveCommitRepository } = require('../commits/codex/manual');
 const { normalizeBaseUrl } = require('../search/ollama');
+const { withOllamaLease } = require('../search/ollama-scheduler');
 const { gitCredentialIdentity, reviewerIdentity } = require('../github/reviewer-account');
 const runFile = promisify(execFile);
 const STATE_KEY = 'sweetiebot.aiReviewReplyPending.v1';
@@ -167,8 +168,8 @@ async function assessWithOllama(vscode, job, patch) {
     'Review comment:', job.comment.slice(0, 5000),
     'Published commit patch:', patch
   ].join('\n\n');
-  const generate = async model => {
-    const signal = AbortSignal.timeout(REVIEW_ASSESSMENT_TIMEOUT);
+  const generate = model => withOllamaLease('interactive', async leaseSignal => {
+    const signal = AbortSignal.any([leaseSignal, AbortSignal.timeout(REVIEW_ASSESSMENT_TIMEOUT)]);
     try {
       const response = await fetch(new URL('/api/generate', endpoint), {
         method: 'POST', signal, redirect: 'error',
@@ -178,8 +179,11 @@ async function assessWithOllama(vscode, job, patch) {
           options: { temperature: 0, num_predict: 600 }
         })
       });
-      if (response.status === 404 && model !== REVIEW_FALLBACK_MODEL) return null;
-      if (!response.ok) throw new Error('Ollama review assessment with ' + model + ' failed (HTTP ' + response.status + ').');
+      if (!response.ok) {
+        await response.body?.cancel();
+        if (response.status === 404 && model !== REVIEW_FALLBACK_MODEL) return null;
+        throw new Error('Ollama review assessment with ' + model + ' failed (HTTP ' + response.status + ').');
+      }
       const result = await response.json();
       return parseAssessment(result.response);
     } catch (error) {
@@ -187,7 +191,7 @@ async function assessWithOllama(vscode, job, patch) {
       if (model !== REVIEW_FALLBACK_MODEL) return null;
       throw new Error('Ollama review assessment timed out after ' + (REVIEW_ASSESSMENT_TIMEOUT / 1000) + ' seconds with ' + model + '.');
     }
-  };
+  });
   return await generate(configuredModel) ?? await generate(REVIEW_FALLBACK_MODEL);
 }
 

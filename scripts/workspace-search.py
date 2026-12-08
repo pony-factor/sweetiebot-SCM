@@ -200,6 +200,7 @@ def source_files(root: Path | None = None) -> dict[Path, Path]:
     files[Path("ai-commit.py")] = here / "ai-commit.py"
     files[Path("coreml-backend.py")] = here / "coreml-backend.py"
     files[Path("ollama-concurrency.py")] = here / "ollama-concurrency.py"
+    files[Path("ollama-scheduler.py")] = here / "ollama-scheduler.py"
     files[Path("background-commit.py")] = here / "background-commit.py"
     files[Path("sensitive-commit-scan.py")] = here / "sensitive-commit-scan.py"
     files[Path("sensitive-context.py")] = here / "sensitive-context.py"

@@ -29,4 +29,28 @@ assert.throws(() => normalizeBaseUrl('https://example.com'), /local Ollama/);
 for (const address of ['https://localhost:11434', 'http://user:pass@localhost:11434', 'http://localhost:11434/path']) {
   assert.throws(() => normalizeBaseUrl(address), /local HTTP/);
 }
-console.log('Workspace Search core checks passed.');
+const { withOllamaLease } = require('../../../extension/search/ollama-scheduler');
+
+async function verifySharedLease() {
+  let active = 0;
+  let completed = 0;
+  const request = () => withOllamaLease('interactive', async signal => {
+    assert.strictEqual(signal.aborted, false);
+    assert.strictEqual(active++, 0, 'Independent extension lease processes must not overlap');
+    await new Promise(resolve => setTimeout(resolve, 50));
+    active--;
+    completed++;
+  });
+  await Promise.all([request(), request()]);
+  assert.strictEqual(completed, 2);
+  await assert.rejects(withOllamaLease('interactive', async () => {
+    throw new Error('simulated transport error');
+  }), /simulated transport error/);
+  await request();
+  assert.strictEqual(completed, 3, 'A rejected request must release its lease');
+  console.log('Workspace Search core and cross-process scheduler checks passed.');
+}
+verifySharedLease().catch(error => {
+  console.error(error);
+  process.exitCode = 1;
+});

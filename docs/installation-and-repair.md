@@ -8,6 +8,10 @@ All Sweetiebot Ollama inference, discovery, and model downloads use the standard
 
 If retirement is deferred, start Ollama normally, let pending legacy jobs and model keep-alive finish, and rerun repair. For a customized LaunchAgent or explicit port-11435 override, review the configuration manually first. You can also retry just the migration with `python3 scripts/ollama-concurrency.py`; the old `--uninstall` option performs the same safe retirement. Validation with `--check` never performs migration.
 
+### Shared Ollama request admission
+
+All Sweetiebot VS Code windows, worktrees, Git wrappers, and background processes use one account-wide scheduler in `~/Library/Application Support/Sweetiebot/ollama-scheduler`. The queue is independent of the configured commit-job directory and stores only priority and arrival metadata; prompts and responses remain in their originating process. Interactive requests go ahead of queued background commits and embeddings, with aging to avoid starvation. Admission is initially serialized; the admitted request is never preempted, and process exit releases its kernel lease. Network timeouts begin after admission. Service readiness and legacy retirement probes remain outside the inference queue, and Core ML keeps its own memory guard. Reload all existing VS Code windows after upgrading to replace old extension hosts.
+
 ## Requirements and initial check
 
 Install Git and Python 3; optional Ollama supplies local AI commit titles, spellcheck and semantic search. Optional `gh`, Kefania, Lindsey and `gh-stack` are needed only for their workflows. Review App Management permissions before patching VS Code.

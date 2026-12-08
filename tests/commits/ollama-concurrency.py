@@ -12,6 +12,10 @@ for _sb_parent in _sb_path(__file__).resolve().parents:
         break
 
 import unittest
+import subprocess
+import sys
+import time
+from contextlib import ExitStack
 import tempfile
 import plistlib
 from pathlib import Path
@@ -19,6 +23,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 import ollama_concurrency as worker
+import ollama_scheduler as scheduler
 
 
 class WorkerTests(unittest.TestCase):
@@ -204,6 +209,75 @@ class WorkerTests(unittest.TestCase):
                     patch.object(worker, 'ready', return_value=False), \
                     self.assertRaisesRegex(worker.OllamaUnavailable, 'Install Ollama'):
                 worker.recover(worker.URL, 2, Path(folder))
+
+
+class SharedSchedulerTests(unittest.TestCase):
+    def test_queue_uses_one_slot_across_processes_and_recovers_abandoned_tickets(self):
+        code = (
+            "import importlib.util, sys; from pathlib import Path; "
+            "spec=importlib.util.spec_from_file_location('scheduler', sys.argv[1]); "
+            "module=importlib.util.module_from_spec(spec); spec.loader.exec_module(module); "
+            "lease=module.request_slot(sys.argv[3], directory=Path(sys.argv[2])); "
+            "lease.__enter__(); print('ready', flush=True); sys.stdin.read(1); lease.__exit__(None,None,None)"
+        )
+        with tempfile.TemporaryDirectory() as folder, ExitStack() as stack:
+            directory = Path(folder)
+            def child(priority):
+                proc = subprocess.Popen([sys.executable, "-c", code, scheduler.__file__, folder, priority],
+                                        stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+                def cleanup():
+                    if proc.poll() is None:
+                        proc.kill()
+                    proc.communicate()
+                stack.callback(cleanup)
+                return proc
+            def await_ticket(rank):
+                until = time.monotonic() + 5
+                while not list(directory.glob(f"ticket-{rank}-*")):
+                    if time.monotonic() >= until:
+                        self.fail("The scheduler did not register the queued request.")
+                    time.sleep(.02)
+            def read_ready(proc):
+                import select
+                self.assertTrue(select.select([proc.stdout], [], [], 5)[0])
+                self.assertEqual(proc.stdout.readline().strip(), "ready")
+            with scheduler.request_slot(directory=directory):
+                abandoned = child("background")
+                await_ticket(1)
+                abandoned_ticket, = directory.glob("ticket-1-*")
+                abandoned.kill()
+                abandoned.wait(timeout=5)
+                background = child("background")
+                until = time.monotonic() + 5
+                while not any(ticket != abandoned_ticket for ticket in directory.glob("ticket-1-*")):
+                    if time.monotonic() >= until:
+                        self.fail("Background request did not queue.")
+                    time.sleep(.02)
+                interactive = child("interactive")
+                await_ticket(0)
+                import select
+                self.assertFalse(select.select([interactive.stdout, background.stdout], [], [], .1)[0])
+            read_ready(interactive)
+            self.assertFalse(select.select([background.stdout], [], [], .1)[0])
+            interactive.kill()
+            interactive.wait(timeout=5)
+            read_ready(background)
+            background.stdin.close()
+            background.stdin = None
+            background.wait(timeout=5)
+            with scheduler.request_slot(directory=directory):
+                self.assertFalse(list(directory.glob("ticket-*")))
+
+    def test_queue_timeout_cancels_and_releases_metadata(self):
+        with tempfile.TemporaryDirectory() as folder:
+            directory = Path(folder)
+            with scheduler.request_slot(directory=directory):
+                with self.assertRaises(TimeoutError):
+                    with scheduler.request_slot(directory=directory, wait_timeout=.05):
+                        self.fail("Concurrent request bypassed the scheduler.")
+                self.assertFalse(list(directory.glob("ticket-*")))
+            with scheduler.request_slot(directory=directory):
+                pass
 
 
 if __name__ == "__main__":

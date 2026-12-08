@@ -2465,9 +2465,14 @@ def install_toolkit(args, settings):
         )
     )
     model_picker_path = ai_model_picker_path()
+    # Repair an existing enabled picker without installing an optional picker
+    # that was absent, so old model discovery also uses the new scheduler.
+    refresh_picker = not args.codex_only and (not args.repair or (
+        settings["aiModelPicker"] and model_picker_path.is_file() and not model_picker_path.is_symlink()
+    ))
     model_picker_changed = (
         False
-        if args.codex_only or args.repair
+        if not refresh_picker
         else sync_model_picker(
             enabled=settings["aiModelPicker"],
             remove=args.uninstall,
@@ -2558,7 +2563,7 @@ def install_toolkit(args, settings):
                 ollama_concurrency.migrate_if_needed()
             if not args.uninstall and resume_stalled_background_jobs():
                 print("Refreshed and resumed unfinished Sweetiebot background commits.")
-        if not args.codex_only and not args.repair:
+        if refresh_picker:
             sync_model_picker(
                 enabled=settings["aiModelPicker"],
                 remove=args.uninstall,

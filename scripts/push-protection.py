@@ -324,8 +324,6 @@ def review_targets(objects):
 
 
 def scan_graph(objects, *, scanner, policy, endpoint, cache, targets, path_targets, fingerprints):
-    from contextlib import nullcontext
-
     report = Report(accept=policy.accepts)
     paths, media, documents = {}, [], []
     object_locations = {}
@@ -382,19 +380,17 @@ def scan_graph(objects, *, scanner, policy, endpoint, cache, targets, path_targe
         import ai_commit as core
         recover = (lambda address: core.ollama_concurrency.recover(address, 15, core.commit_jobs_directory())
                    if core.ollama_concurrency else None)
-        gate = core.title_generation_slot if (documents or extracted or previews) else nullcontext
-        with gate():
-            if text_model:
-                media_locations = {path_number + i: item.location for i, item in enumerate(extracted, 1)}
-                documents.extend((path_number + i, item.text) for i, item in enumerate(extracted, 1))
-                findings, issues = classify(documents, text_model, endpoint, recover, evidence=scanner.cache)
-                for finding in findings:
-                    location = media_locations.get(finding.location.source)
-                    report.add(replace(finding, location=replace(location, line=finding.location.line))
-                               if location is not None else finding)
-                report.issues.update(issues)
-            if vision_model and previews:
-                scan_visuals(previews, vision_model, endpoint, recover, report, evidence=scanner.cache)
+        if text_model:
+            media_locations = {path_number + i: item.location for i, item in enumerate(extracted, 1)}
+            documents.extend((path_number + i, item.text) for i, item in enumerate(extracted, 1))
+            findings, issues = classify(documents, text_model, endpoint, recover, evidence=scanner.cache)
+            for finding in findings:
+                location = media_locations.get(finding.location.source)
+                report.add(replace(finding, location=replace(location, line=finding.location.line))
+                           if location is not None else finding)
+            report.issues.update(issues)
+        if vision_model and previews:
+            scan_visuals(previews, vision_model, endpoint, recover, report, evidence=scanner.cache)
     return report, object_locations
 
 

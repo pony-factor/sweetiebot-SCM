@@ -4,6 +4,7 @@ const http = require('http');
 const { execFile } = require('child_process');
 const { promisify } = require('util');
 const { normalizeVector } = require('./core');
+const { withOllamaLease } = require('./ollama-scheduler');
 
 const execFileAsync = promisify(execFile);
 
@@ -22,9 +23,10 @@ function normalizeBaseUrl(raw) {
 
 function requestJson(baseUrl, endpoint, payload, timeoutMs = 120000) {
   const base = normalizeBaseUrl(baseUrl);
-  const url = new URL(endpoint, `${base.toString().replace(/\/$/, '')}/`);
+  const url = new URL(endpoint, base);
+  if (url.origin !== base.origin) throw new Error('Ollama requests must use the shared local origin.');
   const body = Buffer.from(JSON.stringify(payload));
-  return new Promise((resolve, reject) => {
+  return withOllamaLease(endpoint === '/api/embed' ? 'background' : 'interactive', signal => new Promise((resolve, reject) => {
     const request = http.request({
       protocol: url.protocol,
       hostname: url.hostname,
@@ -32,9 +34,11 @@ function requestJson(baseUrl, endpoint, payload, timeoutMs = 120000) {
       path: `${url.pathname}${url.search}`,
       method: 'POST',
       headers: { 'content-type': 'application/json', 'content-length': body.length },
-      timeout: timeoutMs
+      timeout: timeoutMs, signal
     }, response => {
       const chunks = [];
+      response.on('error', reject);
+      response.on('aborted', () => reject(new Error('Ollama response was interrupted.')));
       response.on('data', chunk => chunks.push(chunk));
       response.on('end', () => {
         const text = Buffer.concat(chunks).toString('utf8');
@@ -48,15 +52,18 @@ function requestJson(baseUrl, endpoint, payload, timeoutMs = 120000) {
     request.on('timeout', () => request.destroy(new Error('Ollama request timed out.')));
     request.on('error', reject);
     request.end(body);
-  });
+  }));
 }
 
 function getJson(baseUrl, endpoint, timeoutMs = 5000) {
   const base = normalizeBaseUrl(baseUrl);
-  const url = new URL(endpoint, `${base.toString().replace(/\/$/, '')}/`);
-  return new Promise((resolve, reject) => {
-    const request = http.get(url, { timeout: timeoutMs }, response => {
+  const url = new URL(endpoint, base);
+  if (url.origin !== base.origin) throw new Error('Ollama requests must use the shared local origin.');
+  return withOllamaLease('interactive', signal => new Promise((resolve, reject) => {
+    const request = http.get(url, { timeout: timeoutMs, signal }, response => {
       const chunks = [];
+      response.on('error', reject);
+      response.on('aborted', () => reject(new Error('Ollama response was interrupted.')));
       response.on('data', chunk => chunks.push(chunk));
       response.on('end', () => {
         const text = Buffer.concat(chunks).toString('utf8');
@@ -66,7 +73,7 @@ function getJson(baseUrl, endpoint, timeoutMs = 5000) {
     });
     request.on('timeout', () => request.destroy(new Error('Ollama request timed out.')));
     request.on('error', reject);
-  });
+  }));
 }
 
 async function embedTexts(settings, texts) {
