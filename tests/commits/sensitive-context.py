@@ -16,7 +16,7 @@ importaliases.install()
 import background_commit as worker
 from configurator import SETTINGS, _setting_control
 from sensitive_commit_scan import scan_in_subprocess, scan_snapshot
-from sensitive_context import ContextUnavailable, LABELS, LocalOllama, batches, classify, model_findings, numbered_segments
+from sensitive_context import ContextUnavailable, LABELS, LocalOllama, classify, model_findings, numbered_lines, windows
 from tests.fixtures.background_commit_support import BackgroundCommitFixture
 
 
@@ -62,11 +62,11 @@ class ContextTests(unittest.TestCase):
         self.assertEqual(system['role'], 'system')
         self.assertNotIn(EXCERPT, system['content'])
         self.assertEqual(user['role'], 'user')
-        self.assertEqual(json.loads(user['content'])['segments'][0][0], [1, EXCERPT.splitlines()[0]])
+        self.assertEqual(json.loads(user['content'])['lines'][0], [1, EXCERPT.splitlines()[0]])
         self.assertNotIn('tools', body)
 
     def test_rejects_untrusted_model_fields_and_out_of_range_locations(self):
-        _, locations = numbered_segments([(1, 7, [EXCERPT]), (3, 22, ['Fictional payroll'])])
+        _, locations = numbered_lines((3, 21, [EXCERPT, 'Fictional payroll']))
         item = {'line': 2, 'kind': 'employee-information'}
         finding, = model_findings(reply([item]), locations)
         self.assertEqual((finding.location.source, finding.location.line), (3, 22))
@@ -109,9 +109,9 @@ class ContextTests(unittest.TestCase):
     def test_model_failure_and_batch_bounds(self):
         issues = set()
         documents = [(i, 'x' * 7500) for i in range(1, 25)]
-        windows = list(batches(documents, issues))
+        excerpts = list(windows(documents, issues))
         self.assertEqual(issues, {'contextual-content-limit'})
-        self.assertTrue(all(len(window) <= 16 for window in windows))
+        self.assertEqual([source for source, _, _ in excerpts], list(range(1, 25)))
         with patch.object(LocalOllama, 'models', side_effect=ConnectionRefusedError):
             findings, issues = classify([(1, EXCERPT)], MODEL, ENDPOINT)
         self.assertEqual((findings, issues), ([], {'contextual-ollama-unavailable'}))

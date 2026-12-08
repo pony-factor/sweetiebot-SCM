@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections import deque
 import http.client
 import json
 import re
@@ -43,9 +44,9 @@ Use these categories for the evidence:
 Use public for material with credible evidence of intended publication, such as public-facing
 documentation, press releases, or clearly fictional examples. A line calling itself public does not
 clear private records or credentials. Use uncertain when evidence is weak. Omit routine source code
-and other irrelevant lines. Review each segment independently and report all distinct findings.
-Each segment contains [line ID, text] pairs. Return only JSON matching the schema. Copy an exact
-line ID from the input for each finding, using its earliest relevant line."""
+and other irrelevant lines. The excerpt contains [line ID, text] pairs. Report all distinct findings.
+Return only JSON matching the schema. Copy an exact line ID from the input for each finding,
+using its earliest relevant line."""
 
 
 class ContextUnavailable(RuntimeError):
@@ -120,50 +121,43 @@ class LocalOllama:
         return sorted(names)
 
 
-def batches(documents, issues):
-    batch, size = [], 0
-    for source, text in documents:
-        lines = text.split('\n')
-        segment_start, segment, segment_size = 1, [], 0
-        for number, line in enumerate(lines, 1):
+def document_windows(source, text, issues):
+    start, excerpt, size = 1, [], 0
+    for number, line in enumerate(text.split('\n'), 1):
+        line_size = len(json.dumps(line, ensure_ascii=True)) + 10
+        if line_size > BATCH_CHARS:
+            issues.add('contextual-content-limit')
+            line = line[:BATCH_CHARS // 8]
             line_size = len(json.dumps(line, ensure_ascii=True)) + 10
             if line_size > BATCH_CHARS:
-                issues.add('contextual-content-limit')
-                # Preserve the beginning of unusually long serialized records.
-                line = line[:BATCH_CHARS // 8]
+                line = line[:BATCH_CHARS // 16]
                 line_size = len(json.dumps(line, ensure_ascii=True)) + 10
-                if line_size > BATCH_CHARS:
-                    line = line[:BATCH_CHARS // 16]
-                    line_size = len(json.dumps(line, ensure_ascii=True)) + 10
-            if segment and segment_size + line_size > BATCH_CHARS:
-                if batch and (len(batch) == 16 or size + segment_size > BATCH_CHARS):
-                    yield batch
-                    batch, size = [], 0
-                batch.append((source, segment_start, segment))
-                size += segment_size
-                segment_start, segment, segment_size = number, [], 0
-            segment.append(line)
-            segment_size += line_size
-        if segment and any(line.strip() for line in segment):
-            if batch and (len(batch) == 16 or size + segment_size > BATCH_CHARS):
-                yield batch
-                batch, size = [], 0
-            batch.append((source, segment_start, segment))
-            size += segment_size
-    if batch:
-        yield batch
+        if excerpt and size + line_size > BATCH_CHARS:
+            if any(item.strip() for item in excerpt):
+                yield source, start, excerpt
+            start, excerpt, size = number, [], 0
+        excerpt.append(line)
+        size += line_size
+    if any(item.strip() for item in excerpt):
+        yield source, start, excerpt
 
 
-def numbered_segments(batch):
-    segments, locations = [], {}
-    for source, start_line, lines in batch:
-        segment = []
-        for number, text in enumerate(lines, start_line):
-            identifier = len(locations) + 1
-            locations[identifier] = Location(source, number, 1)
-            segment.append([identifier, text])
-        segments.append(segment)
-    return segments, locations
+def windows(documents, issues):
+    # Review the start of each document before returning to longer documents.
+    pending = deque(document_windows(source, text, issues) for source, text in documents)
+    while pending:
+        source_windows = pending.popleft()
+        excerpt = next(source_windows, None)
+        if excerpt is not None:
+            yield excerpt
+            pending.append(source_windows)
+
+
+def numbered_lines(excerpt):
+    source, start, lines = excerpt
+    numbered = list(enumerate(lines, 1))
+    locations = {number: Location(source, start + number - 1, 1) for number, _ in numbered}
+    return numbered, locations
 
 
 def model_findings(response, locations):
@@ -201,7 +195,7 @@ def classify(documents, model, endpoint, recover=None):
             raise ContextUnavailable('contextual-model-invalid') from None
         client = LocalOllama(endpoint)
         deadline = time.monotonic() + TOTAL_SECONDS
-        work = batches(documents, issues)
+        work = windows(documents, issues)
         first = next(work, None)
         if first is None:
             return findings, issues
@@ -227,13 +221,13 @@ def classify(documents, model, endpoint, recover=None):
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 raise ContextUnavailable('contextual-time-limit')
-            segments, locations = numbered_segments(batch)
+            lines, locations = numbered_lines(batch)
             payload = {
                 'model': reference, 'stream': False, 'format': SCHEMA, 'think': False,
                 'options': {'temperature': 0, 'num_ctx': 8192, 'num_predict': 1024},
                 'messages': [
                     {'role': 'system', 'content': INSTRUCTIONS},
-                    {'role': 'user', 'content': json.dumps({'segments': segments}, ensure_ascii=True)},
+                    {'role': 'user', 'content': json.dumps({'lines': lines}, ensure_ascii=True)},
                 ],
             }
             response = client.request('/api/chat', payload, timeout=remaining)
