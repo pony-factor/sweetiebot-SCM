@@ -428,17 +428,20 @@ def runtime():
             os.replace(temporary, target / name)
         finally:
             Path(temporary).unlink(missing_ok=True)
-    pony_source = Path(__file__).with_name('pony-git-publish.js')
-    if not pony_source.exists():
-        pony_source = Path(__file__).resolve().parent.parent / 'extension' / 'commits' / 'pony' / 'publish.js'
-    if pony_source.resolve() != (target / pony_source.name).resolve():
-        fd, temporary = tempfile.mkstemp(dir=target)
-        try:
-            with os.fdopen(fd, 'wb') as output:
-                output.write(pony_source.read_bytes())
-            os.replace(temporary, target / pony_source.name)
-        finally:
-            Path(temporary).unlink(missing_ok=True)
+    extension = Path(__file__).resolve().parent.parent / 'extension' / 'commits'
+    for name, source in (('pony-git-publish.js', extension / 'pony' / 'publish.js'),
+                         ('push-protection.js', extension / 'push-protection.js')):
+        packaged = Path(__file__).with_name(name)
+        if packaged.exists():
+            source = packaged
+        if source.resolve() != (target / name).resolve():
+            fd, temporary = tempfile.mkstemp(dir=target)
+            try:
+                with os.fdopen(fd, 'wb') as output:
+                    output.write(source.read_bytes())
+                os.replace(temporary, target / name)
+            finally:
+                Path(temporary).unlink(missing_ok=True)
     return target / 'background-commit.py'
 
 def enqueue_pony(request, start=True):
@@ -529,9 +532,10 @@ def work_pony(directory):
                 env.pop('GIT_INDEX_FILE', None)
                 env['GIT_TERMINAL_PROMPT'] = '0'
                 env['SCM_TOOLKIT_REAL_GIT'] = core.REAL_GIT
+                env['SWEETIEBOT_PUSH_PYTHON'] = sys.executable
                 result = subprocess.run([job['node'], str(helper)],
                     input=json.dumps(dict(directory=job['root'], pony=job['pony'], path=job['path'])),
-                    capture_output=True, text=True, env=env, timeout=300)
+                    capture_output=True, text=True, env=env, timeout=600)
                 if result.returncode:
                     # The helper emits only its controlled error messages, not raw Git output.
                     raise RuntimeError(result.stderr.strip() or 'Pony publication will retry.')

@@ -78,6 +78,8 @@ def wrapper_files(directory, executable):
         directory / "post-commit-spellcheck.py")
     files[executable.with_name("pony-git-publish.js")] = (
         directory.parent / "extension/commits/pony/publish.js")
+    files[executable.with_name("push-protection.js")] = (
+        directory.parent / "extension/commits/push-protection.js")
     for source in files.values():
         if not source.is_file():
             raise RuntimeError(f"Git wrapper source is missing: {source.name}")

@@ -3,6 +3,7 @@
 // Preserve PR history: ordinary local squashes publish one destination commit;
 // Lindsey's assisted merges retain GitHub-confirmed merge finalization.
 const { execFile } = require('node:child_process');
+const { protectedGitPush } = require('../commits/push-protection');
 const { promisify } = require('node:util');
 const fs = require('node:fs/promises');
 const os = require('node:os');
@@ -60,11 +61,12 @@ async function humanSquashMerge(repository, number, {
     for (const key of Object.keys(env)) {
       if (/^GIT_(?:AUTHOR|COMMITTER)_/.test(key)) delete env[key];
     }
-    try { return (await exec('git', ['-c', 'core.hooksPath=/dev/null',
-    '-c', 'core.fsmonitor=false', '-c', 'credential.helper=',
-    '-c', 'credential.helper=!' + gh + ' auth git-credential', ...args],
-  { timeout: 120000, maxBuffer: 4 * 1024 * 1024,
-    env })).stdout.trim();
+    const gitArgs = ['-c', 'core.hooksPath=/dev/null', '-c', 'core.fsmonitor=false',
+      '-c', 'credential.helper=', '-c', 'credential.helper=!' + gh + ' auth git-credential', ...args];
+    const options = { timeout: 120000, maxBuffer: 4 * 1024 * 1024, env };
+    try {
+      const pushing = args[0] === 'push' || (args[0] === '-C' && args[2] === 'push');
+      return (await (pushing ? protectedGitPush(exec, gitArgs, options) : exec('git', gitArgs, options))).stdout.trim();
     } catch (error) { throw require('../commits/git-failure').gitFailure(error, args); }
   };
   const endpoint = 'repos/' + repository;

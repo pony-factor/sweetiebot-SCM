@@ -1,10 +1,13 @@
 'use strict';
 
 const fs = require('node:fs/promises');
+const { existsSync } = require('node:fs');
 const path = require('node:path');
 const { execFile } = require('node:child_process');
 const { promisify } = require('node:util');
 const { randomUUID, createHash } = require('node:crypto');
+const { protectedGitPush } = require(existsSync(path.join(__dirname, 'push-protection.js'))
+  ? './push-protection' : '../push-protection');
 
 const execute = promisify(execFile);
 const VALID_SLUG = /^[a-z0-9][a-z0-9_-]{0,127}$/;
@@ -80,10 +83,12 @@ async function publishPonyProfile(directory, pony, storedPath, { run = execute }
   const relativePath = key ? storedPath : `ponies/${storedPath}`;
   const root = path.resolve(directory);
   const git = async (...args) => {
-    const { stdout } = await run(process.env.SCM_TOOLKIT_REAL_GIT || 'git', args, {
+    const options = {
       cwd: root, timeout: 30000, maxBuffer: 512 * 1024,
       env: { ...process.env, GIT_TERMINAL_PROMPT: '0' }
-    });
+    };
+    const { stdout } = await (args[0] === 'push' ? protectedGitPush(run, args, options)
+      : run(process.env.SCM_TOOLKIT_REAL_GIT || 'git', args, options));
     return String(stdout).trim();
   };
 
