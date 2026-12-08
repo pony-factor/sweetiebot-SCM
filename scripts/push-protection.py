@@ -30,8 +30,9 @@ MAX_OBJECTS = 16000
 MAX_BYTES_TOTAL = 40 * 1024 * 1024
 MAX_UPDATES = 256
 OID = re.compile(rb'(?:[0-9a-f]{40}|[0-9a-f]{64})\Z')
-ATTRIBUTION = re.compile(rb'^(?:(?:author|committer|tagger) [^<>\n]* <[^<>\n]+> \d+ [+-]\d{4}|'
-                         rb'(?i:co-authored-by|signed-off-by): [^<>\n]* <[^<>\n]+>)$')
+IDENTITY = re.compile(rb'^(?:author|committer|tagger) [^<>\n]* <[^<>\n]+> \d+ [+-]\d{4}$')
+ATTRIBUTION_TRAILER = re.compile(rb'^(?i:co-authored-by|signed-off-by): [^<>\n]* <[^<>\n]+>$')
+GIT_TRAILER = re.compile(rb'^[a-zA-Z][a-zA-Z0-9-]*: .+$')
 
 
 class ProtectionIncomplete(RuntimeError):
@@ -132,6 +133,19 @@ def tree_entries(oid, data):
         offset = end
 
 
+def attribution_lines(data):
+    headers, separator, message = data.partition(b'\n\n')
+    attributed = {line for line, value in enumerate(headers.split(b'\n'), 1) if IDENTITY.fullmatch(value)}
+    if separator:
+        body, blank, trailers = message.rstrip(b'\n').rpartition(b'\n\n')
+        lines = trailers.split(b'\n')
+        if blank and all(GIT_TRAILER.fullmatch(value) for value in lines):
+            start = headers.count(b'\n') + body.count(b'\n') + 5
+            attributed.update(line for line, value in enumerate(lines, start)
+                              if ATTRIBUTION_TRAILER.fullmatch(value))
+    return attributed
+
+
 def scan_graph(objects, *, scanner, models, endpoint, cache):
     from contextlib import nullcontext
     from sensitive_media import scan_media, scan_visuals
@@ -163,7 +177,7 @@ def scan_graph(objects, *, scanner, models, endpoint, cache):
         if kind in (b'commit', b'tag'):
             # Git identity and co-author lines are intentional attribution.
             # All other evidence, and other detectors on these lines, remain in scope.
-            attributed = {line for line, value in enumerate(data.split(b'\n'), 1) if ATTRIBUTION.fullmatch(value)}
+            attributed = attribution_lines(data)
             result.findings[:] = [finding for finding in result.findings
                                   if finding.rule != 'private-email' or finding.location.line not in attributed]
         report.extend(result)
@@ -233,7 +247,7 @@ def verify_outgoing(real_git, url, payload):
         raise ProtectionIncomplete('required scanning could not complete (' + ', '.join(sorted(report.issues)) + ')')
 
 
-def protected_arguments(real_git, args, directory, env):
+def protected_arguments(real_git, args, directory, env, cwd=None):
     from ai_commit import git_command_index, git_config_bool
 
     command = git_command_index(args)
@@ -248,6 +262,7 @@ def protected_arguments(real_git, args, directory, env):
     # well as --no-verify, while preserving values of push options.
     safe = []
     pending_value = False
+    recurse = None
     for option in leading:
         if pending_value:
             safe.append(option)
@@ -258,30 +273,44 @@ def protected_arguments(real_git, args, directory, env):
         elif option.startswith('--no-veri') and '--no-verify'.startswith(option.split('=', 1)[0]):
             skip = True
         elif option.startswith('--recurse') and '--recurse-submodules'.startswith(option.split('=', 1)[0]):
-            if option.partition('=')[2] not in ('no', 'check'):
+            recurse = option.partition('=')[2]
+            if recurse not in ('no', 'check'):
                 raise ProtectionIncomplete('recursive submodule publication requires separate protected pushes')
+            safe.append(option)
+        elif option.startswith('--no-recurse') and '--no-recurse-submodules'.startswith(option):
+            recurse = 'no'
             safe.append(option)
         else:
             safe.append(option)
     if pending_value:
         raise ProtectionIncomplete('a push option is missing its value')
+    if recurse is None:
+        for name, boolean in (('push.recurseSubmodules', ()), ('submodule.recurse', ('--type=bool',))):
+            configured = subprocess.run([real_git, *args[:index], 'config', *boolean, '--get', name],
+                                        cwd=cwd, env=env, capture_output=True, text=True, timeout=10)
+            if configured.returncode == 0:
+                recurse = configured.stdout.strip().lower()
+                break
+            if configured.returncode != 1:
+                raise ProtectionIncomplete('could not verify the Git submodule push policy')
+        if recurse not in (None, 'false', 'no', 'check'):
+            raise ProtectionIncomplete('recursive submodule publication requires separate protected pushes')
     directory = Path(directory)
     hook = directory / 'pre-push'
     launcher = ' '.join(shlex.quote(str(value)) for value in
                         (sys.executable, Path(__file__).resolve(), '--hook', real_git, str(directory), 'skip' if skip else 'run'))
     hook.write_text(f'{HOOK_HEADER}exec {launcher} "$@"\n', encoding='utf-8')
     hook.chmod(0o700)
-    # Git can publish submodules before invoking the superproject hook.
-    # Keep it in checking mode unless the caller explicitly selects no recursion.
+    # On-demand pushes can publish submodules before the superproject hook.
     return [*args[:index], '-c', 'core.hooksPath=' + str(directory), 'push', '--verify',
-            '--recurse-submodules=check',
+            '--recurse-submodules=' + ('check' if recurse == 'check' else 'no'),
             *safe, *options[delimiter:]]
 
 
 def run_git_push(real_git, args, **kwargs):
     env = kwargs.get('env', os.environ)
     with tempfile.TemporaryDirectory(prefix='sweetiebot-protected-push-') as directory:
-        protected = protected_arguments(real_git, args, directory, env)
+        protected = protected_arguments(real_git, args, directory, env, kwargs.get('cwd'))
         return subprocess.run([real_git, *protected], **kwargs)
 
 
