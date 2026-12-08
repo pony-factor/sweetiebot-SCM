@@ -11,6 +11,7 @@ import json
 import os
 from pathlib import Path
 import re
+import selectors
 import shlex
 import shutil
 import subprocess
@@ -26,7 +27,7 @@ from sensitive_commit_scan import SAFE_ENV, read_rules, scan_gitleaks
 from sensitive_cache import ObjectScanner, ScanCache, object_fingerprint
 from sensitive_context import classify
 from sensitive_media import MEDIA_BYTES, media_kind, scan_media, scan_visuals
-from sensitive_scan import MAX_BYTES, Report, binary_key, text_content
+from sensitive_scan import Finding, Location, MAX_BYTES, MAX_FINDINGS, Report, binary_key, text_content
 from sensitive_policy import configured_policy, destination_scopes
 
 
@@ -35,6 +36,8 @@ HOOK_HEADER = '#!/bin/sh\n# Sweetiebot managed push protection\n'
 MAX_OBJECTS = 16000
 MAX_BYTES_TOTAL = 40 * 1024 * 1024
 MAX_UPDATES = 256
+MAX_PATH_OUTPUT = 8 * 1024 * 1024
+MAX_PATH_RECORDS = 24000
 REVIEW_NAME = "sweetiebot-push-review.json"
 REVIEW_TTL = 15 * 60
 REVIEW_ID = re.compile(r"[0-9a-f]{64}\Z")
@@ -95,7 +98,7 @@ def known_remote_objects(real_git, url, updates, env, local_env):
     return tuple(line.split()[0] for line in present.splitlines() if len(line.split()) == 3)
 
 
-def outgoing_objects(real_git, roots, exclusions, env):
+def outgoing_inventory(real_git, roots, exclusions, env):
     listing = b'\n'.join((*dict.fromkeys(roots), *(b'^' + sha for sha in exclusions))) + b'\n'
     objects = git_read(real_git, ['rev-list', '--objects', '--no-object-names', '--stdin'], env,
                        input=listing, timeout=30).splitlines()
@@ -109,26 +112,154 @@ def outgoing_objects(real_git, roots, exclusions, env):
                          input=b'\n'.join(objects) + b'\n').splitlines()
     if len(objects) != len(inventory):
         raise ProtectionIncomplete('the outgoing object inventory is incomplete')
-    total = 0
     for oid, record in zip(objects, inventory):
         fields = record.split()
         if len(fields) != 3 or fields[0] != oid or fields[1] not in (b'commit', b'tag', b'tree', b'blob'):
             raise ProtectionIncomplete('an outgoing Git object is missing or unsupported')
-        size = int(fields[2])
-        if size > MEDIA_BYTES:
-            raise ProtectionIncomplete('an outgoing object exceeds the per-object scan limit')
-        total += size
-        if total > MAX_BYTES_TOTAL:
-            raise ProtectionIncomplete('the outgoing object data exceeds the scan limit')
+        yield oid, fields[1], int(fields[2])
+
+
+def outgoing_objects(real_git, inventory, env):
+    if any(size > MEDIA_BYTES for _, _, size in inventory):
+        raise ProtectionIncomplete('an outgoing object exceeds the per-object scan limit')
+    if sum(size for _, _, size in inventory) > MAX_BYTES_TOTAL:
+        raise ProtectionIncomplete('the outgoing object data exceeds the scan limit')
+    objects = [oid for oid, _, _ in inventory]
     stream = BytesIO(git_read(real_git, ['cat-file', '--batch'], env, input=b'\n'.join(objects) + b'\n'))
-    for expected in inventory:
-        if stream.readline().rstrip(b'\n') != expected:
+    for oid, kind, size in inventory:
+        if stream.readline().split() != [oid, kind, str(size).encode('ascii')]:
             raise ProtectionIncomplete('the outgoing Git object data is incomplete')
-        oid, kind, size = expected.split()
-        data = stream.read(int(size))
-        if len(data) != int(size) or stream.read(1) != b'\n':
+        data = stream.read(size)
+        if len(data) != size or stream.read(1) != b'\n':
             raise ProtectionIncomplete('the outgoing Git object data is incomplete')
         yield oid, kind, data
+
+
+def git_paths(real_git, args, env, revisions=()):
+    """Bound the expansion of compact trees containing many repeated subtrees."""
+    with tempfile.TemporaryFile() as input:
+        input.write(b''.join(oid + b'\n' for oid in revisions))
+        input.seek(0)
+        with subprocess.Popen([real_git, *args], env=env, stdin=input, stdout=subprocess.PIPE,
+                              stderr=subprocess.DEVNULL) as process, selectors.DefaultSelector() as selector:
+            selector.register(process.stdout, selectors.EVENT_READ)
+            deadline = time.monotonic() + 30
+            output = bytearray()
+            try:
+                while True:
+                    if not selector.select(max(0, deadline - time.monotonic())):
+                        raise ProtectionIncomplete('the outgoing path scan timed out')
+                    block = os.read(process.stdout.fileno(), 65536)
+                    if not block:
+                        break
+                    output.extend(block)
+                    if len(output) > MAX_PATH_OUTPUT:
+                        raise ProtectionIncomplete('the outgoing path scan exceeds the output limit')
+                if process.wait(timeout=max(0.1, deadline - time.monotonic())):
+                    raise ProtectionIncomplete('could not read the outgoing Git paths')
+            finally:
+                if process.poll() is None:
+                    process.kill()
+    if output and not output.endswith(b'\0'):
+        raise ProtectionIncomplete('Git returned an incomplete path inventory')
+    return bytes(output).split(b'\0')[:-1]
+
+
+def outgoing_paths(real_git, roots, objects, env):
+    commits = [oid for oid, (kind, _) in objects.items() if kind == b'commit']
+    if commits:
+        entries = iter(git_paths(real_git, ['diff-tree', '--stdin', '--root', '-r', '-t', '--raw',
+                           '--no-abbrev', '--no-renames', '--no-ext-diff', '--no-textconv',
+                           '--diff-filter=AMT', '--diff-merges=first-parent', '-z'], env, commits))
+        revision = None
+        for entry in entries:
+            if OID.fullmatch(entry):
+                revision = entry
+                continue
+            fields = entry.split()
+            name = next(entries, None)
+            if not revision or not entry.startswith(b':') or len(fields) != 5 or not name:
+                raise ProtectionIncomplete('Git returned an invalid outgoing path')
+            yield revision, fields[1], fields[3], name
+    peeled = git_read(real_git, ['rev-parse', '--verify', roots[0].decode('ascii') + '^{}'], env).splitlines() if len(roots) == 1 else (
+        git_read(real_git, ['rev-parse', *(oid.decode('ascii') + '^{}' for oid in roots)], env).splitlines())
+    if len(peeled) != len(roots) or any(not OID.fullmatch(oid) for oid in peeled):
+        raise ProtectionIncomplete('Git returned an invalid publication root')
+    for tree in dict.fromkeys(peeled):
+        if objects.get(tree, (None,))[0] != b'tree':
+            continue
+        for entry in git_paths(real_git, ['ls-tree', '-r', '-t', '-z', tree.decode('ascii')], env):
+            header, separator, name = entry.partition(b'\t')
+            fields = header.split()
+            if not separator or not name or len(fields) != 3:
+                raise ProtectionIncomplete('Git returned an invalid outgoing tree path')
+            yield tree, fields[0], fields[2], name
+
+
+def file_policy_findings(real_git, roots, inventory, env, policy):
+    objects = {oid: (kind, size) for oid, kind, size in inventory}
+    paths = {}
+    missing = set()
+    for index, (revision, mode, oid, path) in enumerate(outgoing_paths(real_git, roots, objects, env)):
+        if index >= MAX_PATH_RECORDS:
+            raise ProtectionIncomplete('the outgoing path count exceeds the scan limit')
+        if not OID.fullmatch(oid) or mode not in (b'040000', b'100644', b'100755', b'120000', b'160000'):
+            raise ProtectionIncomplete('Git returned an invalid outgoing path object')
+        directory = mode in (b'040000', b'160000')
+        paths.setdefault((path, oid, directory), revision)
+        if not directory and oid not in objects:
+            missing.add(oid)
+    if missing:
+        expected = sorted(missing)
+        metadata = git_read(real_git, ['cat-file', '--batch-check'], env, input=b'\n'.join(expected) + b'\n').splitlines()
+        if len(metadata) != len(expected):
+            raise ProtectionIncomplete('the outgoing file sizes are incomplete')
+        for oid, row in zip(expected, metadata):
+            fields = row.split()
+            if len(fields) != 3 or fields[:2] != [oid, b'blob']:
+                raise ProtectionIncomplete('an outgoing file size is unavailable')
+            objects[oid] = (b'blob', int(fields[2]))
+
+    extensions = tuple(extension.encode('ascii') for extension in policy.prohibitedExtensions)
+    directories = {directory.encode('ascii') for directory in policy.prohibitedDirectories}
+    rows = []
+
+    def add(rule, oid, *, path=b'', revision=b'', directory=False, actual=None, limit=None):
+        if len(rows) == MAX_FINDINGS:
+            return
+        row = asdict(Finding(rule, 'file-policy', 'high', Location(len(rows) + 1, 1, 1, 'path'), 'file-policy'))
+        row['target'] = {'commit': revision.decode('ascii'), 'oid': oid.decode('ascii'),
+                         'kind': 'directory' if directory else 'blob',
+                         'pathId': hashlib.sha256(path).hexdigest() if path else ''}
+        if limit is not None:
+            row.update(actualBytes=actual, limitBytes=limit)
+        rows.append(row)
+
+    located_sizes = set()
+    for (path, oid, directory), revision in paths.items():
+        components = [component.rstrip(b' .').lower() for component in path.split(b'/')]
+        if directories.intersection(components if directory else components[:-1]):
+            add('prohibited-directory', oid, path=path, revision=revision, directory=directory)
+        if len(path) > policy.maxPathBytes:
+            add('maximum-file-path-length', oid, path=path, revision=revision, directory=directory,
+                actual=len(path), limit=policy.maxPathBytes)
+        if directory:
+            continue
+        name = components[-1]
+        env_file = name.endswith(b'.env') or (name.startswith(b'.env.') and not
+                   name.endswith((b'.example', b'.sample', b'.template', b'.dist')))
+        if env_file or name.endswith(extensions):
+            add('prohibited-file-extension', oid, path=path, revision=revision)
+        kind, size = objects[oid]
+        if kind != b'blob':
+            raise ProtectionIncomplete('Git returned an invalid outgoing file type')
+        if size > policy.maxFileBytes:
+            located_sizes.add(oid)
+            add('maximum-file-size', oid, path=path, revision=revision, actual=size, limit=policy.maxFileBytes)
+    for oid, kind, size in inventory:
+        if kind == b'blob' and size > policy.maxFileBytes and oid not in located_sizes:
+            add('maximum-file-size', oid, actual=size, limit=policy.maxFileBytes)
+    return rows
 
 
 def tree_entries(oid, data):
@@ -284,10 +415,15 @@ def assess(real_git, roots, excluded, env, scopes=(), *, refresh=False):
 
     policy = publication_policy(scopes)
     details = {'enforcement': policy.enforcement, 'policy': policy.fingerprint}
-    objects = list(outgoing_objects(real_git, roots, excluded, env))
-    if not objects:
+    inventory_rows = list(outgoing_inventory(real_git, roots, excluded, env))
+    if not inventory_rows:
         return {'inventory': hashlib.sha256(b'').hexdigest(), 'findings': [], 'issues': [], **details}
-    inventory = hashlib.sha256(b'\n'.join(sorted(oid for oid, _, _ in objects))).hexdigest()
+    inventory = hashlib.sha256(b'\n'.join(sorted(oid for oid, _, _ in inventory_rows))).hexdigest()
+    forbidden = file_policy_findings(real_git, roots, inventory_rows, env, policy)
+    if forbidden:
+        return {'inventory': inventory, 'policy': policy.fingerprint, 'findings': forbidden,
+                'issues': [], 'enforcement': 'block'}
+    objects = list(outgoing_objects(real_git, inventory_rows, env))
     rules = read_rules(git_config_string('sweetiebot.sensitive-scan-rules', ''))
     binary = git_config_string('sweetiebot.sensitive-scan-gitleaks', '')
     home = commit_jobs_directory()
