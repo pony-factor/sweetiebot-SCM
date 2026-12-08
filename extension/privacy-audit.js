@@ -162,7 +162,7 @@ async function inspectLocalFormats(buffer, kinds, signal) {
       const ocr = await localText("tesseract", ["stdin", "stdout"], image, signal);
       if (ocr) text += "\n" + ocr;
     }
-  } else if (buffer.readUInt32LE?. && buffer.length >= 4 && buffer.readUInt32LE(0) === 0x04034b50) {
+  } else if (buffer.length >= 4 && buffer.readUInt32LE(0) === 0x04034b50) {
     const archive = inspectZip(buffer);
     incomplete = archive.incomplete;
     for (const member of archive.entries) {
