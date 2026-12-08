@@ -556,11 +556,11 @@ def install_agent(script):
                        check=True, capture_output=True)
 
 
-def prepare_staged_preflight():
-    """Normalize the staged index under the queue lock before size inspection."""
+def prepare_staged_preflight(preserve_whitespace=False):
+    """Capture the staged tree under the queue lock before size inspection."""
     meta = Path(git('rev-parse', '--absolute-git-dir'))
     with repository_lock(meta):
-        if core.staged_whitespace_enabled():
+        if not preserve_whitespace and core.staged_whitespace_enabled():
             core.normalize_staged_final_newlines()
         return {'stagedTree': git('write-tree')}
 
@@ -636,7 +636,7 @@ def prepare_group_preflight(selection):
                 'sequencer', 'BISECT_LOG')):
             raise RuntimeError('Finish the current Git operation before committing a staging group.')
         selected_group_tree(selection, parent, full_tree)
-        if core.staged_whitespace_enabled():
+        if selection.get('preserveWhitespace') is not True and core.staged_whitespace_enabled():
             core.normalize_staged_final_newlines(selection['paths'])
         normalized = git('write-tree')
         if state() != (branch, parent) or not group_changed_paths(full_tree, normalized) <= set(selection['paths']):
@@ -830,7 +830,7 @@ def enqueue(request, start=True):
                 raise ValueError('Invalid pre-normalized staged-tree identifier.')
         elif group is not None:
             raise ValueError('A staging group requires normalized, approved preflight metadata.')
-        elif core.staged_whitespace_enabled():
+        elif request.get('skipSpellcheck') is not True and core.staged_whitespace_enabled():
             core.normalize_staged_final_newlines()
         tree = group_tree or git('write-tree')
         # Legacy normalization can modify the tree; never reuse its old
@@ -2127,8 +2127,8 @@ if __name__ == '__main__':
             print(fork_branch(*sys.argv[2:5], expected_tip=sys.argv[5]))
         elif len(sys.argv) == 6 and sys.argv[1] == '--fork-worktree':
             print(fork_branch(*sys.argv[2:]))
-        elif sys.argv[1:] == ['--prepare-stage']:
-            print(json.dumps(prepare_staged_preflight()))
+        elif sys.argv[1:] in (['--prepare-stage'], ['--prepare-stage', '--preserve-whitespace']):
+            print(json.dumps(prepare_staged_preflight(preserve_whitespace=len(sys.argv) == 3)))
         elif sys.argv[1:] == ['--enqueue']:
             print(json.dumps(enqueue(json.load(sys.stdin))))
         elif sys.argv[1:] == ['--enqueue-pony']:

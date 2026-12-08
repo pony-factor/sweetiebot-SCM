@@ -35,10 +35,11 @@ function enqueue(script, cwd, request, action = '--enqueue') {
   });
 }
 
-function normalizeStage(script, cwd) {
+function normalizeStage(script, cwd, preserveWhitespace = false) {
   return new Promise((resolve, reject) => {
     // Staged content is normalized before its final diff and limit inspection.
-    execFile(resolvePythonExecutable(), [script, '--prepare-stage'], {
+    const args = [script, '--prepare-stage', ...(preserveWhitespace ? ['--preserve-whitespace'] : [])];
+    execFile(resolvePythonExecutable(), args, {
       cwd, timeout: 120000
     }, (error, stdout, stderr) => {
       if (error) {
@@ -372,8 +373,8 @@ function registerBackgroundCommit(vscode, context) {
     // pair; no approval can be reused across distinct trees.
     for (let attempt = 0; attempt < 3; attempt++) {
       const preparedGroup = group
-        ? await enqueue(script, root.fsPath, group, '--prepare-group') : undefined;
-      const normalizedTree = preparedGroup?.tree ?? await normalizeStage(script, root.fsPath);
+        ? await enqueue(script, root.fsPath, { ...group, preserveWhitespace: options.skipSpellcheck === true }, '--prepare-group') : undefined;
+      const normalizedTree = preparedGroup?.tree ?? await normalizeStage(script, root.fsPath, options.skipSpellcheck === true);
       const limits = preparedGroup
         ? await inspectGroup(vscode, root, normalizedTree)
         : await vscode.commands.executeCommand('sweetiebot.checkCommitLimits', root, { captureTree: true });

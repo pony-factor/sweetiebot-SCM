@@ -7,7 +7,7 @@ const { execFile } = require('node:child_process');
 const { promisify } = require('node:util');
 const { renderSpellcheckDiff, spellcheckDiffFiles } = require('./diff');
 const { getPushAfterCommit } = require('../push-preference');
-const { resolvePythonExecutable, pythonLaunchError } = require('../../ui/python-runtime');
+const { resolvePythonExecutable } = require('../../ui/python-runtime');
 
 const execFileAsync = promisify(execFile);
 const NOTICE_NAME = 'sweetiebot-spellcheck-ready.json';
@@ -226,21 +226,6 @@ async function undoSpellcheckChange(vscode, sessionId, changeId) {
   return saveSpellcheckEdit(vscode, sessionId, change.editId, replacement);
 }
 
-async function normalizeReviewedWhitespace(root, paths) {
-  const bundled = path.join(__dirname, '../../local-codex-commit.py');
-  const script = await fs.access(bundled).then(() => bundled,
-    () => path.join(__dirname, '../../../scripts/local-codex-commit.py'));
-  await new Promise((resolve, reject) => {
-    const child = execFile(resolvePythonExecutable(), [script, '--normalize-reviewed-whitespace'],
-      {cwd: root, timeout: 30000}, (error, _stdout, stderr) => {
-        if (error) reject(new Error(stderr?.trim() || pythonLaunchError(error).message));
-        else resolve();
-      });
-    child.stdin.on('error', reject);
-    child.stdin.end(JSON.stringify(paths));
-  });
-}
-
 // Compare reviewed edits, not diff hunk positions. A later commit can shift
 // line numbers or context without changing any of the proposed corrections.
 function reviewedPatchChanges(patch) {
@@ -272,7 +257,7 @@ async function verifyPreviewHead(session) {
 }
 
 async function finishSpellcheckPreview(vscode, sessionId, action, message, runAction = gitAction,
-  normalize = normalizeReviewedWhitespace, generateTitle = generateReviewedCommitMessage) {
+  generateTitle = generateReviewedCommitMessage) {
   const session = previewSessions.get(sessionId);
   if (!session || !['accept', 'revert'].includes(action)) throw new Error('This spellcheck preview is no longer available.');
   if (session.saving || session.acting) throw new Error('Wait for the current spelling edit to finish.');
@@ -320,12 +305,6 @@ async function finishSpellcheckPreview(vscode, sessionId, action, message, runAc
       if (staged.trim()) throw new Error('These files also have staged changes. Unstage them before accepting this preview.');
       let stagedByPreview;
       try {
-        await normalize(session.root, session.paths);
-        // Normalization can change the reviewed patch even when title generation
-        // fails. Keep the next attempt aligned with the actual worktree.
-        session.patch = await session.readDiff(session.root, [
-          'diff', '--no-ext-diff', '--no-color', '--unified=3', '--', ...session.paths
-        ]);
         // Stage reviewed files BEFORE normal title generation. --only later
         // restricts the commit to these files, preserving unrelated staged work.
         await runAction(session.root, ['--literal-pathspecs', 'add', '--', ...session.paths]);
@@ -502,6 +481,6 @@ async function registerPostCommitSpellcheckNotice(vscode, extensionContext, depe
 }
 
 module.exports = {
-  normalizeReviewedWhitespace, finishSpellcheckPreview, saveSpellcheckEdit, undoSpellcheckChange, closeSpellcheckPopup, takeSpellcheckPopup, parseNotice, coauthor, spellcheckMessage, takeNotice, showNotice, gitDiff,
+  finishSpellcheckPreview, saveSpellcheckEdit, undoSpellcheckChange, closeSpellcheckPopup, takeSpellcheckPopup, parseNotice, coauthor, spellcheckMessage, takeNotice, showNotice, gitDiff,
   registerPostCommitSpellcheckNotice, postCommitSpellcheck,
 };

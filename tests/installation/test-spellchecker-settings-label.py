@@ -32,8 +32,7 @@ class SpellcheckerSettingsLabelTests(unittest.TestCase):
             "spellcheckModel",
             "spellcheckThinkingEffort",
             "postCommitSpellcheck",
-            "spellcheckPreserveLineBreaks",
-            "spellcheckInstructions",
+            "inkwellCheckout",
         }
         controls = [setting for setting in configurator.SETTINGS if setting.name in names]
         self.assertEqual({setting.name for setting in controls}, names)
