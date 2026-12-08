@@ -75,8 +75,11 @@ class ScanCache:
             self.db = sqlite3.connect(filename, timeout=2)
             self.db.execute('PRAGMA journal_mode=WAL')
             self.db.execute('PRAGMA journal_size_limit=2097152')
+            page_size = self.db.execute('PRAGMA page_size').fetchone()[0]
+            self.db.execute(f'PRAGMA max_page_count={MAX_CACHE_BYTES // page_size}')
             self.db.execute('''CREATE TABLE IF NOT EXISTS evidence
                 (key TEXT PRIMARY KEY, updated INTEGER NOT NULL, payload TEXT NOT NULL)''')
+            self.db.execute('CREATE INDEX IF NOT EXISTS evidence_expiry ON evidence(updated)')
             self.revision = revision
         except (OSError, sqlite3.Error):
             self.__exit__()
@@ -113,15 +116,14 @@ class ScanCache:
                 self.db.execute('''DELETE FROM evidence WHERE key IN (
                     SELECT key FROM evidence ORDER BY updated DESC, rowid DESC LIMIT -1 OFFSET ?)
                     AND (SELECT COUNT(*) FROM evidence) > ?''', (MAX_ENTRIES - 256, MAX_ENTRIES))
-                pages = self.db.execute('PRAGMA page_count').fetchone()[0]
-                size = self.db.execute('PRAGMA page_size').fetchone()[0]
-                if pages * size > MAX_CACHE_BYTES:
-                    self.db.execute('''DELETE FROM evidence WHERE key IN (
-                        SELECT key FROM evidence ORDER BY updated, rowid LIMIT 256)''')
-            if pages * size > MAX_CACHE_BYTES:
-                self.db.execute('VACUUM')
-        except sqlite3.Error:
-            pass   # Cache availability must not change scan coverage or enforcement.
+        except sqlite3.Error as error:
+            if getattr(error, 'sqlite_errorcode', None) == sqlite3.SQLITE_FULL:
+                try:
+                    with self.db:
+                        self.db.execute('''DELETE FROM evidence WHERE key IN (
+                            SELECT key FROM evidence ORDER BY updated, rowid LIMIT 256)''')
+                except sqlite3.Error:
+                    pass
 
     @contextmanager
     def lock(self, lane, key):
@@ -179,9 +181,11 @@ class ScanCache:
                         reference = client.verified_model(model, capability)
                         digest = client.model_digest(reference)
                         if not digest:
-                            return compute()
+                            break
                         identities.append((client.endpoint, reference, digest))
             except (ContextUnavailable, OSError, ValueError, TypeError):
+                identities.clear()
+            if len(identities) != sum(map(bool, models)):
                 return compute()
 
         def complete(result):

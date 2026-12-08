@@ -246,6 +246,14 @@ def model_findings(response, locations):
         raise ContextUnavailable('contextual-response-invalid') from None
 
 
+def reuse_inference(evidence, client, reference, payload, lane, infer):
+    digest = client.model_digest(reference)
+    if evidence is None or not digest:
+        return infer()
+    return evidence.reuse(lane, (client.endpoint, digest, key_for(payload)), infer,
+                         save=lambda result: result if client.model_digest(reference, refresh=True) == digest else None)
+
+
 def classify(documents, model, endpoint, recover=None, *, evidence=None):
     findings, issues = [], set()
     try:
@@ -278,10 +286,7 @@ def classify(documents, model, endpoint, recover=None, *, evidence=None):
                     normalized = {number: Location(0, number, 1) for number in locations}
                     return [(item.rule, item.location.line) for item in model_findings(response, normalized)]
 
-                digest = client.model_digest(reference)
-                labels = (evidence.reuse('text', (client.endpoint, digest, key_for(payload)), infer,
-                          save=lambda result: result if client.model_digest(reference, refresh=True) == digest else None)
-                          if evidence is not None and digest else infer())
+                labels = reuse_inference(evidence, client, reference, payload, 'text', infer)
                 findings.extend(Finding(rule, KINDS[rule], 'medium', locations[line], 'contextual')
                                 for rule, line in labels)
             except ContextUnavailable as error:

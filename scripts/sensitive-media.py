@@ -18,8 +18,8 @@ import time
 from xml.etree import ElementTree
 from zipfile import BadZipFile, ZipFile
 
-from sensitive_context import ContextUnavailable, LocalOllama
-from sensitive_cache import evidence_report, evidence_rows, key_for
+from sensitive_context import ContextUnavailable, LocalOllama, reuse_inference
+from sensitive_cache import evidence_report, evidence_rows
 from sensitive_local import detector_command
 from sensitive_scan import Finding, Location, Report
 
@@ -402,10 +402,7 @@ def scan_visuals(visuals, model, endpoint, recover, report, *, evidence=None):
                 def infer():
                     return list(visual_kinds(client.request('/api/chat', payload, timeout=remaining)))
 
-                digest = client.model_digest(reference)
-                labels = (evidence.reuse('vision', (client.endpoint, digest, key_for(payload)), infer,
-                          save=lambda result: result if client.model_digest(reference, refresh=True) == digest else None)
-                          if evidence is not None and digest else infer())
+                labels = reuse_inference(evidence, client, reference, payload, 'vision', infer)
             except ContextUnavailable as error:
                 if str(error) not in {'vision-response-invalid', 'contextual-response-invalid'}:
                     raise
