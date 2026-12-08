@@ -1900,13 +1900,14 @@ function openModelPicker(picker, filter = '') {{
   const input = modelInput(picker);
   const toggle = picker.querySelector('.model-picker-toggle');
   const options = picker.querySelector('.model-options');
+  picker.dataset.modelFilter = filter;
   if (input.id === 'sensitiveScanModel' && sensitiveScanModels === undefined && !loadingSensitiveScanModels) {{
     loadingSensitiveScanModels = true;
     fetch('/sensitive-scan-models' + location.search).then(response => response.json()).then(result => {{
-      sensitiveScanModels = result.models;
+      sensitiveScanModels = Array.isArray(result.models) ? result.models : [];
     }}).catch(() => {{ sensitiveScanModels = []; }}).finally(() => {{
       loadingSensitiveScanModels = false;
-      if (!options.hidden) renderModelOptions(picker, input.value);
+      if (!options.hidden) renderModelOptions(picker, picker.dataset.modelFilter);
     }});
   }}
   renderModelOptions(picker, filter);
