@@ -259,7 +259,7 @@ def scan_native(scanner, report, documents, visuals, native, source, kind, data,
             add_text(scanner, report, documents, location, ocr)
         document_findings(report, location, text + '\n' + ocr)
         for payload in page.get('barcodes', []):
-            code_location = replace(location, encoding=prefix + 'qr')
+            code_location = replace(location, encoding=prefix + 'barcode')
             add_text(scanner, report, documents, code_location, payload)
             if QR_CREDENTIAL.search(payload):
                 report.add(Finding('barcode-credential', 'secret', 'high', code_location))

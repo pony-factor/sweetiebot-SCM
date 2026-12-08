@@ -424,7 +424,7 @@ SETTINGS = (
     Setting("aiCoremlCommand", "sweetiebot.ai-coreml-command", "Core ML bridge executable", "Absolute path to your locally built sweetiebot-ane bridge. Install instructions in native/coreml-llm-bridge/README.md.", "AI", "text"),
     Setting("placeholderPrefix", "sweetiebot.placeholder-prefix", "Provisional commit prefix", "Customize the temporary title prefix used while background commit titles are generated. Include the trailing underscore; use 2–16 ASCII letters, digits, hyphens, or underscores, starting with a letter. Default: hoof_. Existing jobs retain the prefix they started with.", "Commits", "placeholder_prefix"),
     Setting("sensitiveScan", "sweetiebot.sensitive-scan", "Scan background commits for sensitive content", "Scan changed files locally after creating the commit or placeholder. Reports contain redacted secret and personal information findings. This setting is off by default. Findings are advisory and existing push settings still apply.", "Commits"),
-    Setting("sensitiveScanModel", "sweetiebot.sensitive-scan-model", "Sensitive content scan model", "Choose an installed local Ollama model for contextual scanning. Leave empty for pattern scanning only. Contextual scans use a generic automatic commit title and skip post-commit spellcheck.", "Commits", "sensitive_model"),
+    Setting("sensitiveScanModel", "sweetiebot.sensitive-scan-model", "Sensitive content scan model", "Choose an installed local Ollama model for contextual text scanning. Contextual scans use a generic automatic commit title and skip post-commit spellcheck.", "Commits", "sensitive_model"),
     Setting("sensitiveScanVisionModel", "sweetiebot.sensitive-scan-vision-model", "Sensitive content vision model", "Choose an installed local Ollama vision model to classify committed images and rendered document pages. Local OCR and metadata inspection also work without a vision model.", "Commits", "sensitive_model"),
     Setting("aiDetailedCommitStyle", "sweetiebot.ai-detailed-commit-style", "Detailed AI commit descriptions on all branches", "Opt in to generated explanatory commit bodies on topic branches as well as main. Your configured instructions, emoji priorities, and co-author settings apply in both fast and durable modes.", "AI"),
     Setting("aiTitleExplanations", "sweetiebot.ai-title-explanations", "Explain AI commit title choices", "Optional: ask the same Ollama generation request for a short explanation of the title wording. Diagnostics shows a collapsible Why this title? note. Explanations are stored locally in diagnostics logs and JSON exports, never in the Git commit. Off by default for speed and privacy.", "AI"),
@@ -1011,7 +1011,7 @@ def _setting_control(setting: Setting, current: object) -> str:
         required = ' placeholder="https://chatgpt.com/"'
     elif setting.kind == "sensitive_model":
         placeholder = ('OCR and metadata only' if setting.name == 'sensitiveScanVisionModel'
-                       else 'Pattern scanning only')
+                       else 'Optional local text model')
         required = f' placeholder="{placeholder}"'
     elif setting.kind == "optional_model":
         required = ' placeholder="Choose a chat model"'

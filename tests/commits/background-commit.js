@@ -204,7 +204,9 @@ async function run() {
     id: 'scan-job', commit: '1'.repeat(40), filesScanned: 2,
     findings: [{ rule: 'github-token', confidence: 'high',
       location: { source: 1, line: 3, column: 12, encoding: 'base64' },
-      value: 'synthetic-private-value' }],
+      value: 'synthetic-private-value' },
+    { rule: 'identification-card', confidence: 'medium', origin: 'contextual',
+      location: { source: 2, line: 1, column: 1, page: 2, encoding: 'embedded-vision' } }],
     issues: ['unsupported-binary']
   }] };
   poll();
@@ -213,6 +215,7 @@ async function run() {
   await new Promise(setImmediate);
   assert.equal(warnings.filter(message => message.includes('sensitive-content finding')).length, 1);
   assert.match(details.join('\n'), /Changed file 1, line 3, column 12.*github-token/);
+  assert.match(details.join('\n'), /Changed file 2, embedded image 2.*identification-card \(local model, medium confidence\)/);
   assert.match(details.join('\n'), /unsupported-binary/);
   assert.doesNotMatch(details.join('\n'), /synthetic-private-value/);
   details.length = 0;

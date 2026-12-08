@@ -177,7 +177,7 @@ class ContextTests(unittest.TestCase):
         control = _setting_control(setting, MODEL)
         self.assertIn('name="sensitiveScanModel"', control)
         self.assertIn(f'value="{MODEL}"', control)
-        self.assertIn('Pattern scanning only', control)
+        self.assertIn('Optional local text model', control)
         self.assertNotIn('download-model', control)
 
 
