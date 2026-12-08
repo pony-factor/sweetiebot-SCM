@@ -186,7 +186,7 @@ async function verifyChangeInventory(root, inventory, final, audit = []) {
     if (final instanceof Map && !final.has(file.path)) throw Error('Integration audit is missing a candidate file.');
     candidates.set(file.path, final instanceof Map ? final.get(file.path) : await readSnapshot(root, final, file.path));
   }
-  const findings = [];
+  const findings = [], nonVerbatim = [];
   let preserved = 0, explained = 0;
   for (const file of inventory.files) {
     const candidate = candidates.get(file.path);
@@ -213,7 +213,13 @@ async function verifyChangeInventory(root, inventory, final, audit = []) {
       const stale = independent && !baseDelta.some(delta => overlaps(change, delta)) &&
         !(disposition?.disposition === 'adapted' && evidencePath !== file.path && proof);
       if (!stale && disposition && (disposition.disposition === 'superseded'
-        ? disposition.evidence === undefined || proof : proof)) { explained++; continue; }
+        ? disposition.evidence === undefined || proof : proof)) {
+        explained++;
+        // The confirmation report comes from actual non-retained edits, not
+        // the model's self-reported list (which may include retained edits).
+        nonVerbatim.push({ ...change, path: file.path, ...disposition });
+        continue;
+      }
       findings.push({ path: file.path, ...change,
         reason: stale ? 'Independent edit was omitted; the ancestor tokens remain unchanged.'
           : 'Change is not retained verbatim and needs a specific, verified disposition.' });
@@ -223,7 +229,7 @@ async function verifyChangeInventory(root, inventory, final, audit = []) {
     throw Object.assign(Error('Integration audit rejected ' + findings.length + ' unaccounted change(s). Review every finding before retrying.'),
       { auditFindings: findings });
   }
-  return { preserved, explained };
+  return { preserved, explained, nonVerbatim };
 }
 
 module.exports = { collectChangeInventory, collectBranchEvidence, inventoryFromSnapshots, readSnapshot,

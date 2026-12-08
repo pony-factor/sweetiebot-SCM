@@ -230,8 +230,8 @@ async function prepareChatGPTSyncPreview(vscode, repository, { branch, head, tar
             const final = new Map(proposal.candidates.map(file => [file.path, file.deleted ? null : {
               mode: files.get(file.path).candidateMode, type: 'blob', text: file.contents
             }]));
-            await verifyChangeInventory(root, changeInventory, final, proposal.changeAudit);
-            receive(proposal);
+            const { nonVerbatim } = await verifyChangeInventory(root, changeInventory, final, proposal.changeAudit);
+            receive({ ...proposal, nonVerbatim });
             return { syncPreview: true };
           } catch (error) {
             reject(error);
@@ -299,7 +299,8 @@ async function prepareChatGPTSyncPreview(vscode, repository, { branch, head, tar
       setReceipt({ closeBrowser, dispose: () => handoff.dispose() });
       bridge = undefined; // The local review now owns the browser receipt.
     }
-    return { version: 1, branch, head, files: candidates, decisions: proposal.decisions };
+    return { version: 1, branch, head, files: candidates, decisions: proposal.decisions,
+      nonVerbatim: proposal.nonVerbatim };
   } finally { bridge?.dispose(); }
 }
 

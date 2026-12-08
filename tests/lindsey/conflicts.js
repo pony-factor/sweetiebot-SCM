@@ -200,11 +200,14 @@ async function run() {
       prepareChatGPTSyncPreview(webUI, repository, details, checkout, output, setReceipt) });
     onReview = async (html, receive) => {
       assert.match(html, /Keep both changes/);
+      assert.match(html, /Discarded changes/);
+      assert.match(html, /No source changes were discarded\./);
       assert.match(html, /Download patch notes/);
       assert.equal(savedNotes, undefined);
       assert.equal(openedNotes, undefined);
       await receive({ action: 'download' });
       assert.match(savedNotes, /Keep both changes/);
+      assert.match(savedNotes, /Discarded changes\nNo source changes were discarded\./);
       assert.deepEqual(openedNotes, ['/tmp/lindsey-notes.txt', 2]);
     };
     assert.equal(await webPreview(), undefined);
@@ -340,7 +343,7 @@ async function run() {
           headSha: base, baseSha: details.target, resolutionHunks,
           changeAudit: changeInventory.files.flatMap(file => file.changes.map(change => ({
             id: change.id, disposition: 'superseded',
-            reason: 'The fixture selects the surviving document or explicitly deletes the superseded path.'
+            reason: 'The fixture selects the surviving document or explicitly deletes the superseded path. <not markup>'
           }))),
           decisions: files.map(file => ({ path: file.path, title: '🛠️ Reconcile the document changes',
             description: 'Retain the documentation where it belongs and remove superseded paths.' }))
@@ -351,7 +354,19 @@ async function run() {
       resolutionHunks.find(file => file.path === 'delete.txt').hunks[0].choice = 'theirs';
       assert.deepEqual(await (await post()).json(), { syncPreview: true });
     };
-    onReview = html => { assert.match(html, /Delete file/); };
+    onReview = html => {
+      assert.match(html, /Delete file/);
+      const section = html.slice(html.indexOf('<h2>Discarded changes</h2>'), html.indexOf('</section>', html.indexOf('<h2>Discarded changes</h2>')));
+      assert.match(section, /<ul class="audit-list">/);
+      assert.match(section, /Incoming branch · empty\.txt/);
+      assert.match(section, /Topic branch · delete\.txt/);
+      assert.match(section, /Why: The fixture selects the surviving document/);
+      assert.match(section, /&lt;not markup&gt;/);
+      assert(!section.includes('<not markup>'));
+      assert(!section.includes('Incoming branch · delete.txt'), 'Retained deletion must not be reported as discarded');
+      assert(!section.includes('Incoming branch · keep.txt'), 'Retained incoming edit must not be reported as discarded');
+      assert(html.indexOf('<h2>Discarded changes</h2>') > html.indexOf('aria-label="Proposed file changes"'));
+    };
     approve = false;
     assert.equal(await webPreview(), undefined);
     assert.equal(fs.readFileSync(path.join(root, 'delete.txt'), 'utf8'), survivor);
