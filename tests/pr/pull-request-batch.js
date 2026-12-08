@@ -319,6 +319,7 @@ async function run() {
     state: { remotes: [{ name: 'origin', fetchUrl: 'git@github.com:owner/repo.git' }] }
   };
   let mergeAllHandler;
+  let syncAllHandler;
   let configuredProject = '';
   let filterSyncSummaries = true;
   let emojiOnlySummaries = false;
@@ -358,6 +359,7 @@ async function run() {
     commands: {
       registerCommand(id, callback) {
         if (id === 'sweetiebot.mergeAllPullRequests') mergeAllHandler = callback;
+        else if (id === 'sweetiebot.syncAllPullRequests') syncAllHandler = callback;
         else {
           assert.equal(id, 'sweetiebot.openPullRequestBatchChat');
           handler = callback;
@@ -513,7 +515,45 @@ async function run() {
   includeStack = false;
   pickerAction = 'first';
 
+  const selectedSync = [];
+  const syncHost = { ...vscode, window: { ...vscode.window,
+    createQuickPick() { return pickerHarness('all', picker => {
+      assert.equal(picker.title, 'Sync all open PRs with Lindsey');
+      assert.equal(picker.selectedItems.length, picker.items.length);
+      assert.match(picker.placeholder, /no PR will be merged or closed/);
+    }).picker; } },
+    commands: { ...vscode.commands, registerCommand(id, cb) {
+      if (id === 'sweetiebot.syncAllPullRequests') syncAllHandler = cb;
+      return { dispose() {} };
+    } }
+  };
+  registerPullRequestBatchCommand(syncHost, { subscriptions: [] }, async () => ({
+    ok: true, status: 200, async json() {
+      return [
+        { number: 50, title: 'Eligible', html_url: 'https://github.com/owner/repo/pull/50',
+          head: { ref: 'eligible', sha: 'a'.repeat(40), repo: { full_name: 'owner/repo' } }, base: { ref: 'develop' } },
+        { number: 51, title: 'Fork', html_url: 'https://github.com/owner/repo/pull/51',
+          head: { ref: 'fork', sha: 'b'.repeat(40), repo: { full_name: 'other/repo' } }, base: { ref: 'main' } },
+        { number: 52, title: 'Draft', draft: true, html_url: 'https://github.com/owner/repo/pull/52',
+          head: { ref: 'draft', sha: 'c'.repeat(40), repo: { full_name: 'owner/repo' } }, base: { ref: 'main' } }
+      ];
+    }
+  }), {
+    async launchMergeSession() { assert.fail('Bulk sync must not launch a merge session'); },
+    async launchBulkSyncSession(host, context, root, url, selection) { selectedSync.push(selection); }
+  });
+  await syncAllHandler(localRepository.rootUri);
+  assert.deepEqual(selectedSync.map(s => s.pullRequests.map(pr => [pr.number, pr.base])), [[[50, 'develop']]]);
+  await syncAllHandler({ fsPath: '/different/repo' });
+  assert.equal(selectedSync.length, 1);
+  const pickerSource = readFileSync(path.join(__dirname, '../../assets/workbench/picker.js'), 'utf8');
+  assert(pickerSource.includes("syncButton.addEventListener('contextmenu', showSyncContextMenu)"));
+  assert(pickerSource.includes("syncButton.removeEventListener('contextmenu', showSyncContextMenu)"));
+  assert(pickerSource.includes("syncButton.addEventListener('click', syncBranch)"));
+
   const pkg = require('../../extension/package.json');
+  assert(pkg.activationEvents.includes('onCommand:sweetiebot.syncAllPullRequests'));
+  assert(pkg.contributes.commands.some(command => command.command === 'sweetiebot.syncAllPullRequests'));
   assert(pkg.activationEvents.includes('onCommand:sweetiebot.openPullRequestBatchChat'));
   assert(pkg.contributes.commands.some(command => command.command === 'sweetiebot.openPullRequestBatchChat'));
   assert(pkg.contributes.menus['view/title'].some(item =>

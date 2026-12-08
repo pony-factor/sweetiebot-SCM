@@ -2759,6 +2759,41 @@ function scmToolkitCreateControls(widget, observe, commands, notifications, conf
         branchContextMenu = menu;
         action.focus();
     };
+    let launchingBulkSync = false;
+    const showSyncContextMenu = event => {
+        if (syncButton.disabled || currentTrialWorkspace || !currentRepositoryUri || launchingBulkSync) return;
+        event.preventDefault();
+        event.stopPropagation();
+        closeBranchContextMenu();
+        const repository = currentRepositoryUri;
+        const menu = doc.createElement('div');
+        menu.className = 'scm-toolkit-branch-context-menu';
+        menu.setAttribute('role', 'menu');
+        const action = doc.createElement('button');
+        action.type = 'button';
+        action.setAttribute('role', 'menuitem');
+        action.textContent = 'Sync all open PRs with Lindsey…';
+        action.addEventListener('click', async click => {
+            click.stopPropagation();
+            closeBranchContextMenu();
+            if (launchingBulkSync || currentRepositoryUri?.fsPath !== repository.fsPath) return;
+            launchingBulkSync = true;
+            try {
+                await commands.executeCommand('sweetiebot.syncAllPullRequests', repository);
+            } catch (error) {
+                notifications.error(error);
+            } finally {
+                launchingBulkSync = false;
+            }
+        });
+        menu.append(action);
+        (doc.body || doc.documentElement).append(menu);
+        const width = 260;
+        menu.style.left = `${Math.max(0, Math.min(event.clientX, doc.defaultView.innerWidth - width))}px`;
+        menu.style.top = `${Math.max(0, Math.min(event.clientY, doc.defaultView.innerHeight - menu.offsetHeight))}px`;
+        branchContextMenu = menu;
+        action.focus();
+    };
     const dismissBranchContextMenu = event => {
         if (branchContextMenu && !branchContextMenu.contains(event.target)) closeBranchContextMenu();
     };
@@ -2768,6 +2803,7 @@ function scmToolkitCreateControls(widget, observe, commands, notifications, conf
     doc.addEventListener('pointerdown', dismissBranchContextMenu, true);
     doc.addEventListener('keydown', escapeBranchContextMenu);
     branchButton.addEventListener('contextmenu', showBranchContextMenu);
+    syncButton.addEventListener('contextmenu', showSyncContextMenu);
 
     const openSettings = async event => {
         event.stopPropagation();
@@ -2806,6 +2842,7 @@ function scmToolkitCreateControls(widget, observe, commands, notifications, conf
             homeButton.removeEventListener('click', returnHome);
             branchButton.removeEventListener('click', toggleBranchPicker);
             branchButton.removeEventListener('contextmenu', showBranchContextMenu);
+            syncButton.removeEventListener('contextmenu', showSyncContextMenu);
             doc.removeEventListener('pointerdown', dismissBranchContextMenu, true);
             doc.removeEventListener('keydown', escapeBranchContextMenu);
             closeBranchContextMenu();
