@@ -467,9 +467,12 @@ async function stackedPullRequestBase(root, branch, fallback, run = promisify(ex
 async function verifyPublishedBranch(root, branch, remote, run = promisify(execFile)) {
   const { stdout } = await run('git', ['ls-remote', '--heads', remote, `refs/heads/${branch}`],
     { cwd: root, timeout: 20000 });
-  if (!stdout.split('\n').some(line => line.split(/\s+/)[1] === `refs/heads/${branch}`)) {
+  const head = stdout.split('\n').map(line => line.split(/\s+/))
+    .find(([, ref]) => ref === `refs/heads/${branch}`);
+  if (!head) {
     throw new Error(`Branch ${branch} is not published on ${remote}. If it was merged, create a new branch; otherwise publish it before requesting a PR.`);
   }
+  return head[0];
 }
 
 function registerPullRequestCommand(vscode, context, dependencies = {}) {
@@ -539,8 +542,9 @@ function registerPullRequestCommand(vscode, context, dependencies = {}) {
 
   const warnAboutDuplicate = async (branch, { reason, pullRequest } = {}) => {
     if (reason === 'drafting') {
-      await vscode.window.showWarningMessage(`A pull request for ${branch} is already being drafted in Kefania.`);
-      return;
+      return await vscode.window.showWarningMessage(
+        `A pull request for ${branch} is already being drafted in Kefania. Another attempt may duplicate work.`,
+        { modal: true }, 'Bypass') === 'Bypass';
     }
     if (reason !== 'open-pr' && reason !== 'same-starting-base') return;
     const number = pullRequest?.number;
@@ -548,12 +552,15 @@ function registerPullRequestCommand(vscode, context, dependencies = {}) {
     const url = typeof pullRequest?.url === 'string' &&
       /^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/[1-9]\d*$/.test(pullRequest.url) ? pullRequest.url : undefined;
     const message = reason === 'same-starting-base'
-      ? `PR${label} already used this starting base for ${branch}. A new PR requires a different starting base.`
+      ? `PR${label} already used this starting base for ${branch}. Sweetiebot normally requires a different starting base.`
       : `${pullRequest?.isDraft ? 'Draft PR' : 'PR'}${label} already exists for ${branch}.`;
-    const choice = await vscode.window.showWarningMessage(message, ...(url ? ['Open Pull Request'] : []));
+    const choice = await vscode.window.showWarningMessage(message +
+      ' Bypass starts another drafting attempt; GitHub may still reject duplicate publication.',
+      { modal: true }, 'Bypass', ...(url ? ['Open Pull Request'] : []));
     if (choice === 'Open Pull Request' && url) {
       await vscode.commands.executeCommand('vscode.open', vscode.Uri.parse(url));
     }
+    return choice === 'Bypass';
   };
   context.subscriptions.push(vscode.commands.registerCommand('sweetiebot.warnAboutDuplicatePullRequest', warnAboutDuplicate));
 
@@ -676,6 +683,10 @@ function registerPullRequestCommand(vscode, context, dependencies = {}) {
     handoff = () => createDraftHandoff(uri => uriHandler.handleUri(uri));
   }
 
+  // Capture the originating chat at request time, rather than when Git becomes ready.
+  context.subscriptions.push(vscode.commands.registerCommand('sweetiebot.capturePullRequestSource', () =>
+    readOptionalCodexConversation(vscode)));
+
   context.subscriptions.push(vscode.commands.registerCommand('sweetiebot.openPullRequestChat', async (uri, options) => {
     const extension = vscode.extensions.getExtension('vscode.git');
     if (!extension) throw new Error('The VS Code Git extension is unavailable.');
@@ -699,24 +710,27 @@ function registerPullRequestCommand(vscode, context, dependencies = {}) {
     const remote = repository.state.remotes.find(candidate => candidate.name === options.remote);
     const sourceRepositoryUrl = githubRepository(remote?.pushUrl || remote?.fetchUrl);
     if (!sourceRepositoryUrl) throw new Error('The selected remote must identify a GitHub repository.');
+    // An explicit override is scoped to this captured PR request, including
+    // its independent workspace handoff. It does not alter GitHub constraints.
+    const allowDuplicate = async blocker => {
+      if (options.explicitNewPullRequest !== true) return false;
+      if (options.allowDuplicatePR === true) return true;
+      if (!await warnAboutDuplicate(branch, blocker)) return false;
+      options = { ...options, allowDuplicatePR: true };
+      return true;
+    };
     if (await hasDraft(repository.rootUri.fsPath, sourceRepositoryUrl, branch, options.draftMarker)) {
-      await warnAboutDuplicate(branch, { reason: 'drafting' });
-      return { drafting: true };
+      if (options.explicitNewPullRequest !== true) await warnAboutDuplicate(branch, { reason: 'drafting' });
+      if (!await allowDuplicate({ reason: 'drafting' })) return { drafting: true };
     }
     const target = options.base === selectedBase
       ? await resolveTarget(vscode, sourceRepositoryUrl, options.base)
       : { repository: sourceRepositoryUrl.slice('https://github.com/'.length),
         repositoryUrl: sourceRepositoryUrl, base: options.base };
-    // Cached SCM eligibility can predate a new PR. Check before any fork
-    // selection prompts or conversation sharing.
-    if (options.explicitNewPullRequest === true && target.fork) {
-      const existing = await findBranchPR(target, sourceRepositoryUrl, branch);
-      if (existing) {
-        await warnAboutDuplicate(branch, { reason: 'open-pr', pullRequest: existing });
-        return { ...existing, existing: true, repositoryUrl: existing.url.replace(/\/pull\/\d+$/, '') };
-      }
-    }
-    const waitForCommits = await (dependencies.pendingPRCommits || pendingPRCommits)(vscode, context, root, branch);
+    // Check for existing PRs after the destination is chosen, so a PR on
+    // upstream does not block opening a PR against the fork (or vice versa).
+    const checkCommitQueue = () => (dependencies.pendingPRCommits || pendingPRCommits)(vscode, context, root, branch);
+    let waitForCommits = await checkCommitQueue();
     if (!waitForCommits) await verifyPublished(repository.rootUri.fsPath, branch, options.remote);
     const selected = await chooseTarget(vscode, repository.rootUri.fsPath, target, branch, {
       run, priorDecision: options.forkTargetDecision, skipProbe: Boolean(waitForCommits)
@@ -728,10 +742,8 @@ function registerPullRequestCommand(vscode, context, dependencies = {}) {
     // Recheck at click time, before sharing a conversation or launching a
     // workspace. The picker's cached eligibility can predate PR publication.
     const existing = await findOpenPR(vscode, repositoryUrl, branch, undefined, selected.headRepository);
-    if (existing) {
-      if (options.explicitNewPullRequest === true) {
-        await warnAboutDuplicate(branch, { reason: 'open-pr', pullRequest: existing });
-      } else {
+    if (existing && !await allowDuplicate({ reason: 'open-pr', pullRequest: existing })) {
+      if (options.explicitNewPullRequest !== true) {
         await vscode.window.showInformationMessage(`PR #${existing.number} already exists for ${branch}; opening it instead.`);
         await vscode.commands.executeCommand('vscode.open', vscode.Uri.parse(existing.url));
       }
@@ -751,24 +763,26 @@ function registerPullRequestCommand(vscode, context, dependencies = {}) {
     // Never invoke native Share or reuse cached public links without opt-in.
     const autoShareCodexChat = vscode.workspace.getConfiguration('sweetiebot')
       .get('kefaniaAutoShareCodexChat', false) === true;
-    if (autoShareCodexChat) source = sourceWithSharedConversationUrl(context, source);
     // Capture a fresh native Share snapshot in the originating window before
-    // opening the independent Kefania session. Do not share a different chat.
-    if (autoShareCodexChat && options.explicitNewPullRequest === true
-        && source?.kind === 'codex' && !options.source) {
+    // opening the independent Kefania session. The picker may already have
+    // captured the originating thread without a share link.
+    if (autoShareCodexChat && options.explicitNewPullRequest === true && !options.draftMarker
+        && source?.kind === 'codex' && !source.sharedUrl) {
       try {
-      const shared = await vscode.window.withProgress({
-        location: vscode.ProgressLocation.Notification, title: 'Sharing the active Codex chat for Kefania', cancellable: false,
-      }, () => vscode.commands.executeCommand('sweetiebot.shareCodexConversation', source.uuid,
-        { explicitNewPullRequest: true }));
-      if (!validSharedConversationUrl(shared?.sharedUrl) || shared.uuid !== source.uuid) {
-        throw new Error('Kefania could not verify publication of the active Codex chat.');
-      }
-      source = { ...source, sharedUrl: shared.sharedUrl };
+        const shared = await vscode.window.withProgress({
+          location: vscode.ProgressLocation.Notification, title: 'Sharing the active Codex chat for Kefania', cancellable: false,
+        }, () => vscode.commands.executeCommand('sweetiebot.shareCodexConversation', source.uuid,
+          { explicitNewPullRequest: true }));
+        const sharedUrl = validSharedConversationUrl(shared?.sharedUrl);
+        if (!sharedUrl || shared.uuid !== source.uuid) {
+          throw new Error('Kefania could not verify publication of the active Codex chat.');
+        }
+        source = { ...source, sharedUrl };
       } catch (error) {
-        void vscode.window.showWarningMessage('The chat could not be shared. Kefania will continue with the captured conversation and local chat link. ' + error.message);
+        void vscode.window.showWarningMessage('The chat could not be shared. Kefania will continue with the captured conversation and available source links. ' + error.message);
       }
     }
+    if (autoShareCodexChat) source = sourceWithSharedConversationUrl(context, source);
 
     if (!repositoryUrl) throw new Error('The selected remote must identify a GitHub repository.');
     const launchSession = dependencies.launchPRSession || launchPRSession;
@@ -789,28 +803,48 @@ function registerPullRequestCommand(vscode, context, dependencies = {}) {
     const input = { repository: selected.repository, ...(selected.headRepository ? { headRepository: selected.headRepository } : {}),
       head: branch, base: options.base, source };
     let evidence, evidenceError;
-    const loadEvidence = async () => {
-      try {
+    const comparePublished = async () => {
+      for (let attempt = 0; attempt < 3; attempt++) {
         await verifyPublished(repository.rootUri.fsPath, branch, options.remote);
-        evidence = await run(repository.rootUri.fsPath, { ...input, contextOnly: true });
+        const comparison = await run(repository.rootUri.fsPath, { ...input, contextOnly: true });
+        // Recheck the published ref before accepting an empty comparison. A
+        // push can both start and finish during the GitHub request.
+        const publishedHead = comparison?.aheadBy === 0
+          ? await verifyPublished(repository.rootUri.fsPath, branch, options.remote) : undefined;
+        waitForCommits = await checkCommitQueue();
+        if (waitForCommits) return;
+        // A GitHub comparison can still describe the old head just after a push.
+        if (!comparison?.headSha || !publishedHead || comparison.headSha === publishedHead) return comparison;
+      }
+      throw new Error(`GitHub's comparison for ${branch} has not caught up with the published branch. Retry preparing the pull request.`);
+    };
+    const loadEvidence = async () => {
+      evidence = undefined;
+      evidenceError = undefined;
+      try {
+        evidence = await comparePublished();
       }
       catch (error) {
+        waitForCommits = await checkCommitQueue();
+        if (waitForCommits) return;
         // A queued commit may finish after the original click-time probe.
         // Still require a fresh, explicit choice before changing the base.
         if (target.fork && !selected.fallbackToFork && upstreamAccessFailure(error)) {
+          const forkBase = target.forkBase || 'main';
           const choice = await vscode.window.showWarningMessage(
-            `Upstream access failed for ${target.repository}: ${error.message}. Open the PR against your fork ${target.headRepository}:main instead? No upstream PR will be created.`,
-            { modal: true }, 'Open PR on fork main');
-          if (choice === 'Open PR on fork main') {
+            `Upstream access failed for ${target.repository}: ${error.message}. Open the PR against your fork ${target.headRepository}:${forkBase} instead? No upstream PR will be created.`,
+            { modal: true }, 'Open PR in my fork');
+          if (choice === 'Open PR in my fork') {
             input.repository = target.headRepository;
             delete input.headRepository;
-            input.base = 'main';
-            options.base = 'main';
+            input.base = forkBase;
+            options.base = forkBase;
+            options.forkTargetDecision = 'fork-main';
             repositoryUrl = sourceRepositoryUrl;
             try {
-              evidence = await run(repository.rootUri.fsPath, { ...input, contextOnly: true });
+              evidence = await comparePublished();
             } catch (fallbackError) { evidenceError = fallbackError; }
-          } else evidenceError = new Error('Upstream access failed and fork/main was not approved.');
+          } else evidenceError = new Error('Upstream access failed and publishing to the fork was not approved.');
         } else evidenceError = error;
       }
       // Kefania identifies PRs by their head branch, even when they target another base.
@@ -820,9 +854,13 @@ function registerPullRequestCommand(vscode, context, dependencies = {}) {
         if (!Number.isSafeInteger(number) || number < 1 || url !== `${repositoryUrl}/pull/${number}`) {
           throw new Error('Kefania returned an invalid existing pull-request reference.');
         }
-        await vscode.window.showInformationMessage(`PR #${number} already exists for ${branch}; opening it instead.`);
-        await vscode.commands.executeCommand('vscode.open', vscode.Uri.parse(url));
-        return { ...evidence.existingPullRequest, existing: true, repositoryUrl };
+        if (!await allowDuplicate({ reason: 'open-pr', pullRequest: evidence.existingPullRequest })) {
+          if (options.explicitNewPullRequest !== true) {
+            await vscode.window.showInformationMessage(`PR #${number} already exists for ${branch}; opening it instead.`);
+            await vscode.commands.executeCommand('vscode.open', vscode.Uri.parse(url));
+          }
+          return { ...evidence.existingPullRequest, existing: true, repositoryUrl };
+        }
       }
       if (evidence && typeof evidence.newPullRequest?.allowed !== 'boolean') {
         throw new Error('Update Kefania to verify PR eligibility against previous starting bases.');
@@ -831,10 +869,12 @@ function registerPullRequestCommand(vscode, context, dependencies = {}) {
       // even if the prior PR was merged months ago and new commits were added.
       if (evidence?.newPullRequest?.reason === 'same-starting-base') {
         const previous = evidence.newPullRequest.pullRequest;
-        await vscode.window.showInformationMessage(
-          `PR #${previous?.number ?? '?'} already used the starting base for ${branch}. Create a new branch from a different base commit.`
-        );
-        return { skipped: true, reason: 'same-starting-base', repositoryUrl };
+        if (!await allowDuplicate({ reason: 'same-starting-base', pullRequest: previous })) {
+          if (options.explicitNewPullRequest !== true) await vscode.window.showInformationMessage(
+            `PR #${previous?.number ?? '?'} already used the starting base for ${branch}. Create a new branch from a different base commit.`
+          );
+          return { skipped: true, reason: 'same-starting-base', repositoryUrl };
+        }
       }
       // Kefania's published comparison is authoritative: an empty branch cannot
       // produce a PR, so do not open either the draft or independent pony chat.
@@ -844,7 +884,9 @@ function registerPullRequestCommand(vscode, context, dependencies = {}) {
         );
         return { skipped: true, reason: 'no-commits', repositoryUrl };
       }
-      if (evidence && evidence.newPullRequest?.allowed !== true) {
+      if (evidence && evidence.newPullRequest?.allowed !== true
+          && !(options.explicitNewPullRequest === true && options.allowDuplicatePR === true
+            && ['open-pr', 'same-starting-base', 'drafting'].includes(evidence.newPullRequest?.reason))) {
         throw new Error('Kefania could not verify that this branch is eligible for a new PR.');
       }
     };
@@ -906,6 +948,7 @@ function registerPullRequestCommand(vscode, context, dependencies = {}) {
     const timers = new Map();
     context.subscriptions.push({ dispose() { for (const timer of timers.values()) clearTimeout(timer); } });
     localHandoff.register(draftId, { pony, profile: cachedProfile, artwork, artworkRefreshPending: Boolean(cachedProfile),
+      waitingForCommits: Boolean(waitForCommits),
       onArtwork: artworkCache?.save,
       ludicrousMode,
       appearance: async () => {
@@ -1029,8 +1072,13 @@ function registerPullRequestCommand(vscode, context, dependencies = {}) {
       }
       if (waitForCommits) {
         try {
-          await waitForCommits();
-          const result = await loadEvidence();
+          let result;
+          while (waitForCommits) {
+            await waitForCommits();
+            waitForCommits = await checkCommitQueue();
+            if (!waitForCommits) result = await loadEvidence();
+          }
+          localHandoff.setWaitingForCommits(draftId, false);
           if (result) {
             const message = result.existing ? `Opened existing PR #${result.number}.`
               : result.reason === 'no-commits' ? `No published commits on ${branch} ahead of ${options.base} when Kefania checked.`
@@ -1050,6 +1098,7 @@ function registerPullRequestCommand(vscode, context, dependencies = {}) {
             timers.set('draft', timer);
           }
         } catch (error) {
+          localHandoff.setWaitingForCommits(draftId, false);
           localHandoff.reportError(draftId, 'draft', error.message);
           await drafting.dispose();
         }

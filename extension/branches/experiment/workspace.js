@@ -9,6 +9,7 @@ const { promisify } = require('node:util');
 const { createWorkspaceDirectory, isWorkspaceDirectory, workspaceFileName } = require('../workspace/layout');
 const { randomBytes } = require('node:crypto');
 const { copyRemotes } = require('../new-workspace');
+const experimentDirection = require('./direction');
 
 const OPEN_EXPERIMENT_COMMAND = 'sweetiebot.openExperimentWorkspace';
 const EXPERIMENT_PARENT = '/var/tmp/Sweetiebot';
@@ -187,12 +188,19 @@ async function openExperimentWorkspace(vscode, {
   // An experiment opens alongside this window. Keep the original chat, draft,
   // attachments and native message queue here; do not prepare a branch handoff.
   const codex = vscode.extensions?.getExtension('openai.chatgpt');
-  let noticeThread;
+  let noticeThread, noticeUnavailable;
   if (codex) {
-    await codex.activate();
-    const commands = await vscode.commands.getCommands(true);
-    if (commands.includes('sweetiebot.readCodexIdentity')) {
-      noticeThread = (await vscode.commands.executeCommand('sweetiebot.readCodexIdentity'))?.threadId;
+    try {
+      await codex.activate();
+      const commands = await vscode.commands.getCommands(true);
+      noticeUnavailable = !commands.includes('sweetiebot.readCodexIdentity')
+        || !commands.includes('sweetiebot.codex.sendExperimentDirection');
+      if (!noticeUnavailable) {
+        noticeThread = (await vscode.commands.executeCommand('sweetiebot.readCodexIdentity'))?.threadId;
+      }
+    } catch {
+      // A temporarily unavailable Codex view must not prevent opening the trial.
+      noticeUnavailable = true;
     }
   }
   let directory, destination, workspace;
@@ -228,21 +236,24 @@ async function openExperimentWorkspace(vscode, {
     { newWindow: true });
     opened = true;
     let directionSent = false;
+    const notice = { source: root, sourceBranch: snapshot.branch || null, destination: folder, branch };
     if (noticeThread) {
       try {
         directionSent = await vscode.commands.executeCommand('sweetiebot.codex.sendExperimentDirection', {
-          source: root, sourceBranch: snapshot.branch || null, destination: folder, branch, expectedThreadId: noticeThread
+          ...notice, expectedThreadId: noticeThread
         }) === true;
-        if (!directionSent) throw new Error('The original Codex chat did not confirm the notice.');
       } catch {
-        vscode.window.showWarningMessage('The trial window is open, but its notice could not be sent to the original Codex chat. ' +
-          'The chat and queued messages are preserved. Reload the original window if Codex was recently updated. Trial checkout: ' + folder);
+        // A lost reply can follow a successful send. Never retry automatically.
       }
-    } else if (codex) {
-      const commands = await vscode.commands.getCommands(true);
-      if (!commands.includes('sweetiebot.readCodexIdentity')) {
-        vscode.window.showWarningMessage('The trial window is open. Reload the original window to enable Codex trial notices. Trial checkout: ' + folder);
-      }
+    }
+    if (noticeUnavailable || (noticeThread && !directionSent)) {
+      const copy = 'Copy Trial Instructions';
+      const warning = vscode.window.showWarningMessage(
+        'The trial window is open, but delivery to the original Codex chat could not be confirmed. ' +
+        'The chat and queued messages are preserved. Trial checkout: ' + folder, copy);
+      void Promise.resolve(warning).then(choice => {
+        if (choice === copy) return vscode.env.clipboard.writeText(experimentDirection(notice));
+      }).catch(() => vscode.window.showErrorMessage('Could not copy the trial instructions. Trial checkout: ' + folder));
     }
     return { directory, destination, target: workspace, branch, directionSent };
   } catch (error) {

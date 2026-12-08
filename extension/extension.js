@@ -11,6 +11,7 @@ const { registerGraphStartupRefresh } = require('./branches/graph-refresh');
 const { registerCodexCommitCommand } = require('./commits/codex/manual');
 const { registerCommitShortcut } = require('./commits/shortcut');
 const { registerBackgroundCommit } = require('./commits/background');
+const { getPushAfterCommit } = require('./commits/push-preference');
 const { registerAiReviewReply } = require('./codex/ai-review-reply');
 const { registerAutoPublish } = require('./branches/auto-publish');
 const { registerAutoCodexCommit } = require('./commits/codex/auto');
@@ -143,6 +144,7 @@ async function ensureSettingsServer(context, openBrowserWhenReady = false, welco
       hideIncomingSyncCount: scm.get('hideIncomingSyncCount', false),
       hideOutgoingSyncCount: scm.get('hideOutgoingSyncCount', true),
       caseOnlyRenameDetection: scm.get('caseOnlyRenameDetection', true),
+      stagingGroups: scm.get('stagingGroups', false),
       prewarmBranchWorktrees: scm.get('prewarmBranchWorktrees', true),
       preparedWorktreesPerRepository: scm.get('preparedWorktreesPerRepository', 3),
       replenishPreparedWorktrees: scm.get('replenishPreparedWorktrees', true),
@@ -216,7 +218,7 @@ async function ensureSettingsServer(context, openBrowserWhenReady = false, welco
       position: vscode.workspace.getConfiguration('workbench.notifications').get('position', 'bottom-left')
     },
     gitSettings: {
-      postCommitCommand: vscode.workspace.getConfiguration('git').get('postCommitCommand', 'none')
+      postCommitCommand: getPushAfterCommit(vscode, vscode.workspace.workspaceFolders?.[0]?.uri) ? 'push' : 'none'
     }
   };
   const child = spawn(python, [
@@ -288,8 +290,7 @@ async function ensureSettingsServer(context, openBrowserWhenReady = false, welco
           ['appUpdateSettings', 'update'],
           ['extensionUpdateSettings', 'extensions'],
           ['workbenchNotificationSettings', 'workbench.notifications'],
-          ['editorSettings', 'editor'],
-          ['gitSettings', 'git']
+          ['editorSettings', 'editor']
         ]) {
           if (!message[group]) continue;
           const cfg = vscode.workspace.getConfiguration(root);
@@ -303,6 +304,11 @@ async function ensureSettingsServer(context, openBrowserWhenReady = false, welco
             }
             return cfg.update(key, settingValue, vscode.ConfigurationTarget.Global);
           }));
+        }
+        if (typeof message.gitSettings?.postCommitCommand === 'string') {
+          settingUpdates.push(vscode.commands.executeCommand(
+            'sweetiebot.pushAfterCommit', undefined, message.gitSettings.postCommitCommand === 'push'
+          ));
         }
         if (settingUpdates.length) {
           void Promise.all(settingUpdates).catch(error =>
@@ -463,6 +469,8 @@ async function activate(context) {
   // The workbench reads branch preferences while SCM is opening, before the
   // remaining asynchronous startup work has finished.
   registerAutoCodexCommit(vscode, context);
+  void require('./commits/staging-groups').registerStagingGroups(vscode, context)
+    .catch(error => console.warn('Sweetiebot staging groups initialization:', error.message));
   registerGitGraphRelativeDates(vscode, context);
   void require('./branches/commit-drafts').registerCommitDrafts(vscode, context)
     .catch(error => console.warn('Sweetiebot commit draft restore:', error.message));

@@ -37,7 +37,7 @@ if _sb_root not in _sb_sys.path:
     _sb_sys.path.insert(0, _sb_root)
 
 from tests.fixtures.installer_support import (
-    SETTINGS, GIT_MODEL_FIXTURE, workbench_fixture, pr_explorer_fixture,
+    SETTINGS, GIT_HISTORY_FIXTURE, GIT_MODEL_FIXTURE, workbench_fixture, pr_explorer_fixture,
     browser_cross_window_fixture, browser_resolver_fixture, browser_open_action_fixture,
 )
 
@@ -126,16 +126,29 @@ const derive=fn=>({read:fn});
 const title=new Title();
 title.editorService={};title.contextService={getWorkspace:()=>({folders:[{name:'repo'}]})};
 assert.equal(title.getWindowTitle().rootName,'repo');
-let branch='topic', active, visible=[];
-const repo={provider:{name:'repo',historyProvider:{read:()=>({historyItemRef:{read:()=>({name:branch})}})}}};
+let branch='topic', active, visible=[], command;
+const repo={provider:{name:'repo',historyProvider:{read:()=>({historyItemRef:{read:()=>({name:branch})}})},statusBarCommands:{read:()=>[command]}}};
 const context=new Context();
 context.scmViewService={activeRepository:{read:()=>active}};
 context._visibleRepositories={read:()=>visible};context.initialize();
 assert.deepEqual(context.update(),[undefined,undefined]);
 visible=[repo];assert.deepEqual(context.update(),['repo','topic']);
 branch='other';assert.deepEqual(context.update(),['repo','other']);
+// Git status changes while the graph still points to the old history ref.
+command={id:'git.checkout',title:'$(git-branch) next'};
+assert.deepEqual(context.update(),['repo','next']);
+command.title='$(git-branch-changes) dirty*';assert.deepEqual(context.update(),['repo','dirty']);
+command.title='$(git-branch-staged-changes) plus+*+';assert.deepEqual(context.update(),['repo','plus+']);
+command.title='$(lock) protected';assert.deepEqual(context.update(),['repo','protected']);
+command.title='$(lock) ambiguous+';assert.deepEqual(context.update(),['repo','other']);
+command.title='$(git-branch-conflicts) rebase! (Rebasing)';assert.deepEqual(context.update(),['repo','other']);
+command.title='$(tag) release';assert.deepEqual(context.update(),['repo','other']);
+command={id:'other.checkout',title:'$(git-branch) wrong'};assert.deepEqual(context.update(),['repo','other']);
+command={id:'',title:'$(loading~spin) pending'};assert.deepEqual(context.update(),['repo','other']);
 visible=[repo,repo];assert.deepEqual(context.update(),[undefined,undefined]);
 active={repository:repo};assert.deepEqual(context.update(),['repo','other']);
+active=undefined;delete context._visibleRepositories;context._repositories={read:()=>[repo]};
+assert.deepEqual(context.update(),['repo','other']);
 '''], check=True, capture_output=True, text=True)
 
     def test_window_title_refreshes_on_startup_and_focus_without_editors(self):
@@ -423,6 +436,27 @@ assert.equal(win.document.title,'new title');
         with self.assertRaisesRegex(ValueError, 'Incomplete fast Git status'):
             install.transform_git_refresh(installed.replace('/* sweetiebot-fast-status:end */', '', 1))
 
+    def test_native_history_refs_are_replayed_when_a_worktree_reattaches(self):
+        original = GIT_HISTORY_FIXTURE
+        installed = install.transform_git_history_attach(original)
+        self.assertEqual(install.transform_git_history_attach(installed), installed)
+        self.assertEqual(install.transform_git_history_attach(installed, remove=True), original)
+        for source, warm_refs in ((original, []), (installed, ['existing-head'])):
+            subprocess.run(['node', '-'], text=True, check=True, input=source + '''
+                const assert = require('node:assert/strict');
+                const refs = [];
+                const historyProvider = new GitHistoryProvider();
+                new GitSourceControl({ historyProvider }, ref => refs.push(ref));
+                assert.deepEqual(refs, [], 'Wait for a cold provider to discover HEAD');
+                historyProvider.update('existing-head');
+                assert.deepEqual(refs, ['existing-head'], 'Keep forwarding ordinary changes');
+                const reattachedRefs = [];
+                new GitSourceControl({ historyProvider }, ref => reattachedRefs.push(ref));
+                assert.deepEqual(reattachedRefs, ''' + json.dumps(warm_refs) + ''');
+                historyProvider.update('next-head');
+                assert.equal(reattachedRefs.at(-1), 'next-head');
+            ''')
+
     def test_native_remote_errors_stay_in_git_output(self):
         original = (
             'function command(e,a){return telemetry.sendTelemetryEvent("git.command",{command:e}),'
@@ -471,7 +505,7 @@ const notifications = [];
 
     def test_native_commit_handoff_captures_both_push_command_names(self):
         import subprocess
-        original = 'class Repository{async commit(e,t=Object.create(null)){let r=[...this.indexGroup.resourceStates.map(o=>o.resourceUri.fsPath)];let x=api.workspace.getConfiguration("git",api.Uri.file(this.root));return "native"}}'
+        original = 'class Repository{async commit(e,t=Object.create(null)){let r=[...this.indexGroup.resourceStates.map(o=>o.resourceUri.fsPath)];let x=api.workspace.getConfiguration("git",api.Uri.file(this.root));this.nativePostCommitCommand=t.postCommitCommand;return "native"}}'
         installed = install.transform_git_background(original)
         self.assertNotIn('durableBackgroundCommits', installed)
         self.assertIn('all:t.all', installed)
@@ -482,13 +516,14 @@ const notifications = [];
 const assert = require('node:assert/strict');
 const requests=[];
 let hasCompanion = true;
+let result = {queued: true};
 const api = {
     Uri: {file: path => path},
     extensions: {getExtension: id => hasCompanion && id === 'pony-factor.sweetiebot-scm'},
     workspace: {isTrusted: true, getConfiguration() {}},
     commands: {async executeCommand(id, root, options) {
         requests.push(options);
-        return {queued: true};
+        return result;
     }}
 };
 SOURCE
@@ -517,6 +552,13 @@ hasCompanion = true;
 repo._operations = {isRunning: kind => kind === 'Commit'};
 assert.equal(await repo.commit('Duplicate',{}),undefined);
 assert.equal(requests.length,4,'Special modes and duplicate clicks must not enqueue');
+repo._operations = undefined;
+result = {queued: false, pushAfterCommit: false};
+assert.equal(await repo.commit('Local fallback',{postCommitCommand:'git.push'}), 'native');
+assert.equal(repo.nativePostCommitCommand, null);
+result = {queued: false, pushAfterCommit: true};
+assert.equal(await repo.commit('Push fallback',{postCommitCommand:null}), 'native');
+assert.equal(repo.nativePostCommitCommand, 'git.push');
 })().catch(e=>{console.error(e);process.exitCode=1});
 """.replace('SOURCE', installed)
         subprocess.run(['node', '-e', script], check=True, capture_output=True)

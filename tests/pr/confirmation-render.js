@@ -564,7 +564,11 @@ console.log('Confirmation Markdown, lightbox, image fallback, and close action c
   assert.equal(getElementById('draft-status').textContent,layoutState.errors.publish,'Show the specific error');
   assert.equal(getElementById('draft-status').hidden,false);
   assert.equal(getElementById('pr-number').hidden,true,'An unsuccessful publication has no PR badge');
-  layoutState={...layoutState,errors:{},draftStopped:'No published commits ahead of main.'};
+  layoutState={...layoutState,errors:{},waitingForCommits:true};
+  await context.refresh();
+  assert.equal(getElementById('title').textContent,'Waiting for queued commits');
+  assert.equal(getElementById('publish').hidden,true);
+  layoutState={...layoutState,waitingForCommits:false,draftStopped:'No published commits ahead of main.'};
   await context.refresh();
   assert.equal(getElementById('title').textContent,'No draft needed');
   assert.equal(getElementById('draft-status').textContent,layoutState.draftStopped);

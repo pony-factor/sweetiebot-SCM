@@ -51,11 +51,15 @@ async function run() {
   selectedModel = {name:'GPT-6.1',effort:'High'};
   await commit(root,{message:'Changed model',trailer:basic});
   assert.equal(calls.at(-1).message,'Changed model\n\nCo-authored-by: Codex (6.1 High) <noreply@openai.com>');
-  assert.equal(modelReads,2,'Each commit must read the current composer model');
+  selectedModel = {name:'ollama/qwen2.5:7b'};
+  await commit(root,{message:'External model',trailer:basic});
+  assert.equal(calls.at(-1).message,
+    'External model\n\nCo-authored-by: Codex (ollama/qwen2.5:7b) <noreply@openai.com>');
+  assert.equal(modelReads,3,'Each commit must read the current composer model');
   const custom = 'Co-authored-by: Codex <other@example.org>';
   await commit(root,{message:'Custom identity',trailer:custom});
   assert.equal(calls.at(-1).message,'Custom identity\n\n'+custom);
-  assert.equal(modelReads,2,'Do not label unrelated identities with the Codex model');
+  assert.equal(modelReads,3,'Do not label unrelated identities with the Codex model');
   console.log('Durable Codex trailer consolidation checks passed');
 }
 run().catch(error=>{console.error(error);process.exitCode=1});

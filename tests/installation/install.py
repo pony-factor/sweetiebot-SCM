@@ -230,6 +230,17 @@ class WorkbenchFixture(unittest.TestCase):
 
 
 class WorkbenchRepairTests(WorkbenchFixture):
+    def test_bottom_panel_controls_follow_the_setting(self):
+        _, default_css = install.transform(*self.original, settings=dict(SETTINGS, hideBottomPanelControls=False))
+        self.assertNotIn("hide-bottom-panel-controls", default_css)
+        self.assertNotIn("codicon-panel-close", default_css)
+
+        _, hidden_css = install.transform(*self.original, settings=dict(SETTINGS, hideBottomPanelControls=True))
+        self.assertIn(".part.panel.bottom", hidden_css)
+        self.assertIn("codicon-panel-close", hidden_css)
+        self.assertIn("codicon-panel-maximize", hidden_css)
+        self.assertIn("codicon-panel-restore", hidden_css)
+
     def test_mounts_scm_controls_after_native_resize_observer(self):
         legacy_mount = "this.disposables.add(this.toolbar)}static{this.ValidationTimeouts="
         observer = ('this.disposables.add(this.toolbar);let observer=this.disposables.add('
@@ -442,6 +453,7 @@ class IndependentRepairTests(WorkbenchFixture):
                 (install.codex_label, 'patch_file', (self.manifest, 'original manifest', 'planned manifest')),
                 (install.codex_colors, 'stylesheet_path', self.styles),
                 (install.codex_colors, 'transform', 'planned CSS'),
+                (install, 'registered_codex_extension', self.codex.parent),
                 (install, 'codex_bundle_paths', [self.codex])):
             mock = patch.object(target, name, return_value=value)
             mock.start()
@@ -565,16 +577,21 @@ class IndependentRepairTests(WorkbenchFixture):
                 self.assertIn(install.browser_pr.STORAGE_START, self.native_main.read_text())
                 self.assertIn(install.browser_pr.START, self.preload.read_text())
                 self.assertEqual({path: path.read_bytes() for path in before}, before)
-        self.codex_transform.assert_not_called()
+        self.assertEqual(self.codex_transform.call_count, 2)
+        self.assertIn("independent Codex repair failed", self.output.getvalue())
         self.assertIn('full VS Code quit and restart', self.output.getvalue())
 
-    def test_full_installer_repairs_browser_even_if_native_git_is_unsupported(self):
+    def test_full_installer_repairs_browser_and_codex_even_if_native_git_is_unsupported(self):
         self.git_extension.write_text('unsupported native Git lifecycle')
+        self.codex_transform.side_effect = None
+        self.codex_transform.return_value = 'supported Codex patch'
         with self.assertRaisesRegex(ValueError, 'Unsupported native Git staged commit lifecycle'):
             self.run_installer()
         self.assertIn(install.browser_pr.STORAGE_START, self.native_main.read_text())
         self.assertIn(install.browser_pr.START, self.preload.read_text())
         self.assertEqual(self.git_extension.read_text(), 'unsupported native Git lifecycle')
+        self.assertEqual(self.codex.read_text(), 'supported Codex patch')
+        self.assertIn('Installed Codex customizations', self.output.getvalue())
         self.assertIn('full VS Code quit and restart', self.output.getvalue())
 
     def test_full_check_and_uninstall_leave_browser_untouched_when_workbench_is_incomplete(self):

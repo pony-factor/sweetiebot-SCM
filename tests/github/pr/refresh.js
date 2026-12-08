@@ -35,10 +35,14 @@ async function testBulkEligibility() {
   run = checkRun;
   for (const state of ["dirty", "blocked", "behind", "unstable", "unknown"]) {
     currentPr = { ...pr, mergeable_state: state };
-    assert.equal((await check()).eligible, false, "Reject mergeability state " + state);
+    const result = await check();
+    assert.equal(result.eligible, false, "Reject mergeability state " + state);
+    assert.equal(Boolean(result.retryable), state === "unknown");
   }
   currentPr = { ...pr, mergeable: null };
-  assert.equal((await check()).eligible, false, "Unknown mergeability is not approval");
+  const unknown = await check();
+  assert.equal(unknown.eligible, false, "Unknown mergeability is not approval");
+  assert.equal(unknown.retryable, true);
   currentPr = { ...pr, draft: true };
   assert.equal((await check()).eligible, false);
   currentPr = { ...pr, state: "closed" };
@@ -254,7 +258,8 @@ async function main() {
     const folderSubscriptions = [], folderCommands = new Map();
     const folderCalls = [], folderResolvers = [], folderProgress = [], folderWarnings = [], folderErrors = [];
     const folderConfirmations = [], confirmationResolvers = [];
-    let filterBlocked = true;
+    let filterBlocked = true, transientReadiness = false;
+    const readinessWaits = [];
     const eligibilityCalls = new Map();
     const checkBulkEligibility = async request => {
       const count = (eligibilityCalls.get(request.number) || 0) + 1;
@@ -265,9 +270,13 @@ async function main() {
       if (filterBlocked && request.number === 14 && count > 1) {
         return { eligible: false, reason: "Merge conflicts" };
       }
-      return { eligible: true, headSha: "a".repeat(40),
+      const snapshot = { headSha: "a".repeat(40),
         head: "topic-" + request.number, base: "main",
         title: "PR " + request.number };
+      if (transientReadiness && request.number === 13 && count >= 3 && count <= 4) {
+        return { ...snapshot, eligible: false, retryable: true, reason: "GitHub has not confirmed merge readiness (unknown)" };
+      }
+      return { ...snapshot, eligible: true };
     };
     const folderOwner = {
       _register: item => folderSubscriptions.push(item),
@@ -320,7 +329,7 @@ async function main() {
     };
     installPullRequestRefresh(folderVscode, {
       visible: false, onDidChangeVisibility: () => ({ dispose() {} })
-    }, folderOwner, { checkBulkEligibility });
+    }, folderOwner, { checkBulkEligibility, waitForReadiness: async ms => readinessWaits.push(ms) });
     const folderMerge = folderCommands.get('sweetiebot.github.squashMergeTreePullRequest');
     assert.deepEqual((await pullRequestsInFolder(folderOwner, folder)).map(pr => pr.url),
       [url, secondPr.url, thirdPr.url]);
@@ -347,10 +356,12 @@ async function main() {
     assert.deepEqual(folderCalls, [url], "Fresh conflicts prevent even attempting the second PR");
     assert.match(folderWarnings[0], /1 merged, 0 queued, 0 pending, 0 cancelled, 0 failed, 1 skipped/);
     assert.match(folderWarnings[0], /#14: Merge conflicts/);
+    assert.deepEqual(readinessWaits, [], "Do not retry a confirmed conflict");
 
     // Once all three PRs become eligible, merges remain sequential and one
     // failed merge still allows the next independently eligible PR to run.
     filterBlocked = false;
+    transientReadiness = true;
     const allMerge = folderMerge(folder);
     await new Promise(setImmediate);
     assert.equal(folderConfirmations[1].message, "Squash merge 3 eligible pull requests?");
@@ -359,6 +370,7 @@ async function main() {
     assert.deepEqual(folderCalls, [url, url]);
     folderResolvers[1].resolve({ state: "merged" });
     await new Promise(setImmediate);
+    assert.deepEqual(readinessWaits, [1000, 2000], "Retry unknown readiness before dispatching the next PR");
     assert.deepEqual(folderCalls, [url, url, secondPr.url]);
     folderResolvers[2].reject(new Error("Merge checks failed"));
     await new Promise(setImmediate);

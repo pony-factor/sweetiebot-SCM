@@ -11,6 +11,7 @@
         "commits/emoji-and-context.py",
         "commits/async-commit.py",
         "commits/auto-codex-commit.js",
+        "commits/staging-groups.js",
         "commits/auto-publish.js",
         "commits/auto-publish-watcher.js",
         "commits/background-commit.js",
@@ -51,6 +52,7 @@
       "syntax": [
         "extension/codex/attribution.js",
         "extension/commits/codex/manual.js",
+        "extension/commits/staging-groups.js",
         "extension/commits/chatgpt-title.js",
         "extension/search/ollama.js",
         "extension/commits/spellcheck/native-bridge.js",
@@ -402,6 +404,7 @@
         "installation/diagnostics.py",
         "installation/extension-cache.js",
         "installation/github-apps.py",
+        "installation/bot-avatars.py",
         "installation/install.py",
         "installation/window-and-git.py",
         "installation/controls.py",

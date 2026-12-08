@@ -86,6 +86,23 @@ class SettingsValidationTests(unittest.TestCase):
         self.assertTrue(parsed["cmdClickCloseOthers"])
         self.assertTrue(parsed["browserChatgptHome"])
 
+    def test_bottom_panel_controls_toggle_round_trips(self):
+        values = form_values()
+        self.assertFalse(install.DEFAULT_SETTINGS["hideBottomPanelControls"])
+        self.assertFalse(configurator.parse_submission(values)["hideBottomPanelControls"])
+
+        values["hideBottomPanelControls"] = ["true"]
+        parsed = configurator.parse_submission(values)
+        self.assertTrue(parsed["hideBottomPanelControls"])
+        page = configurator.render_form(parsed, [], "Ready", "test-token", "Save")
+        self.assertIn('name="hideBottomPanelControls" value="true" checked', page)
+        payload = configurator.extension_settings_payload(parsed)
+        self.assertTrue(payload["vscodeSettings"]["hideBottomPanelControls"])
+
+        current = dict(install.DEFAULT_SETTINGS)
+        configurator.apply_vscode_settings(current, payload)
+        self.assertTrue(current["hideBottomPanelControls"])
+
     def test_blank_browser_url_saves_custom_destination_and_defaults_to_chatgpt(self):
         values = form_values()
         self.assertEqual(configurator.parse_submission(values)["browserHomeUrl"], "https://chatgpt.com/")
