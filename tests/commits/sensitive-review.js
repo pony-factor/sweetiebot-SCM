@@ -27,4 +27,6 @@ assert.throws(() => guardRemotePublication('graphql', 'POST', { query: 'mutation
   { code: 'SWEETIEBOT_SENSITIVE_CONTENT' });
 assert.doesNotThrow(() => guardRemotePublication('repos/owner/repo/issues/1/comments', 'POST'));
 assert.doesNotThrow(() => guardRemotePublication('repos/owner/repo/git/refs/heads/foo', 'DELETE'));
+assert.throws(() => guardRemotePublication('repos/owner/repo/contents/fixture.txt', 'DELETE'),
+  { code: 'SWEETIEBOT_SENSITIVE_CONTENT' });
 console.log('Sensitive review grouping, redaction, and publication safety checks passed.');

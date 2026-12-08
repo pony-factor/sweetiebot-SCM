@@ -208,6 +208,7 @@ async function humanSquashMerge(repository, number, {
         ['-f', 'sha=' + sha, '-f', 'merge_method=' + method,
           ...(method === 'squash' ? ['-f', 'commit_title=' + prepared.title, '-f', 'commit_message=' + prepared.message] : [])]);
     } catch (error) {
+      if (error.code === 'SWEETIEBOT_SENSITIVE_CONTENT') throw error;
       // A failed response does not prove the server rejected the write. Read
       // the exact PR before reporting failure; never resubmit the merge here.
       for (let attempt = 0; attempt < 3; attempt++) {

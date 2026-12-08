@@ -87,21 +87,8 @@ async function run() {
     /App not installed/);
 
 
-    if (process.platform === 'darwin') {
-      const probe = path.join(tmp, 'probe.cjs');
-      await fs.writeFile(probe, `
-        require('node:child_process').execFileSync('gh', ['--version']);
-        process.stdout.write(${JSON.stringify(JSON.stringify(good))});
-      `);
-      const originalPath = process.env.PATH;
-      try {
-        process.env.PATH = '/usr/bin:/bin';
-        assert.deepEqual(await invokeLindseyBulkMerge(probe, selection, 'session-token', undefined, legacy), good);
-      } finally {
-        if (originalPath === undefined) delete process.env.PATH;
-        else process.env.PATH = originalPath;
-      }
-    }
+    await assert.rejects(invokeLindseyBulkMerge(found, selection, 'session-token', undefined, legacy),
+      { code: 'SWEETIEBOT_SENSITIVE_CONTENT' });
 
     const lines = [], notices = [];
     let progressTitle;

@@ -42,16 +42,20 @@ async function protectedGitPush(run, args, options, git = defaultGit()) {
 }
 
 function guardRemotePublication(endpoint, method, body) {
-  if (['GET', 'HEAD', 'DELETE'].includes(method.toUpperCase())) return;
+  const verb = method.toUpperCase();
+  if (verb === 'GET' || verb === 'HEAD') return;
   const route = decodeURIComponent(endpoint.split('?')[0]).replace(/^\/+/, '');
-  const createsObjects = /\/(?:pulls\/\d+\/(?:merge(?:-async)?|update-branch)|git\/(?:refs|commits|trees|blobs)(?:\/|$)|stacks?\/[^/]+\/merge)(?:\/|$)/i;
+  if (verb === 'DELETE' && /\/git\/refs\//i.test(route)) return;
+  const createsObjects = /\/(?:pulls\/\d+\/(?:merge(?:-async)?|update-branch)|git\/(?:refs|commits|trees|blobs|tags)|contents|stacks?\/[^/]+\/merge)(?:\/|$)/i;
   const publishesGraphQL = route === 'graphql' &&
-    /\b(?:mergePullRequest|enqueuePullRequest|createCommitOnBranch|createRef|updateRef)\b/.test(body?.query || '');
-  if (createsObjects.test(route) || publishesGraphQL) {
-    if (showBlocked) void showBlocked(undefined, { unavailable: true }).catch(() => {});
-    throw Object.assign(new Error(blockPrefix + ': GitHub generates or publishes objects without a locally inspectable push.'),
-      { code: 'SWEETIEBOT_SENSITIVE_CONTENT' });
-  }
+    /\b(?:mergePullRequest|enqueuePullRequest|enablePullRequestAutoMerge|createCommitOnBranch|createRef|updateRefs?)\b/.test(body?.query || '');
+  if (createsObjects.test(route) || publishesGraphQL) requireInspectablePublication();
+}
+
+function requireInspectablePublication() {
+  if (showBlocked) void showBlocked(undefined, { unavailable: true }).catch(() => {});
+  throw Object.assign(new Error(blockPrefix + ': this operation has no locally inspectable push.'),
+    { code: 'SWEETIEBOT_SENSITIVE_CONTENT' });
 }
 
 function createReviewAccess(run) {
@@ -112,4 +116,5 @@ function registerNativePushProtection(vscode, context, run) {
   }));
 }
 
-module.exports = { createReviewAccess, guardRemotePublication, protectedGitPush, registerNativePushProtection };
+module.exports = { createReviewAccess, guardRemotePublication, protectedGitPush, registerNativePushProtection,
+  requireInspectablePublication };

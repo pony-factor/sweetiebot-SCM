@@ -200,16 +200,13 @@ async function run() {
   assert.match(prompt, /NEVER invoke the GitHub connector native squash operation/);
   assert.match(prompt, /HUMAN GIT AUTHOR, INCLUDING BOT-OPENED PRs/);
   assert.doesNotMatch(prompt, /git commit --author/);
-  assert.match(prompt, /NO FORCE PUSHES OR HISTORY REWRITES ARE AUTHORIZED/);
-  assert(prompt.includes('node extension/merge/human-squash-merge.js'));
-  assert.match(prompt, /NEVER push a squash commit directly to main/);
-  assert.match(prompt, /This uses no git push and does not rewrite the PR branch/);
-  assert(prompt.includes('NEVER use that route when the PR opener is codex-pony[bot]'));
+  assert.match(prompt, /Never force-push or rewrite any branch/);
+  assert.match(prompt, /Leave any server-generated merge, rebase, stack merge or merge-queue publication blocked/);
   assert.match(prompt, /Git author is the verified original HUMAN/);
   const lindseyPrompt = batchMergePrompt({ repositoryUrl: 'https://github.com/owner/repo',
     pullRequests: [{ number: 1, title: 'Fix behavior', base: 'main', head: 'topic' }], localHandoff: true });
-  assert.match(lindseyPrompt, /A different or bot PR opener is eligible for Lindsey to merge/);
-  assert.match(lindseyPrompt, /verifies the original human is credited in the final commit message/);
+  assert.match(lindseyPrompt, /Preserve the verified human Git author and the existing PR opener/);
+  assert.match(lindseyPrompt, /Send verified local integration work to Lindsey with the configured App/);
   assert.doesNotMatch(lindseyPrompt, /opener must match|never codex-pony\[bot\] or another bot/);
   const priorities = [
     '1. Main/original human Git authors first',

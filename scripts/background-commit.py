@@ -1358,6 +1358,9 @@ def sync_with_lindsey(job, remote_tip):
             result = subprocess.run([node, str(script), job['root'], before, remote_tip, str(guarded_git)],
                                     capture_output=True, text=True, timeout=540, env=env)
         if result.returncode:
+            guarded = next((line for line in result.stderr.splitlines() if line.startswith(BLOCK_PREFIX)), '')
+            if guarded:
+                raise RuntimeError(guarded)
             raise RuntimeError('Lindsey could not prepare the sync; your local commits and files are preserved.')
         plan = json.loads(result.stdout)
         if plan.get('status') == 'conflicts':
