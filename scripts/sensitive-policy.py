@@ -29,8 +29,14 @@ def digest(value):
 def canonical_scope(value, depth):
     if not isinstance(value, str):
         raise ValueError('Use a host-qualified organization or repository name.')
-    name = value.strip().lower().removesuffix('.git') if depth == 2 else value.strip().lower()
-    if not re.fullmatch(HOST + (r'/' + SEGMENT) * depth, name) or any(
+    host, separator, path = value.strip().partition('/')
+    host = host.lower()
+    if host == 'github.com':
+        path = path.lower()
+    if depth == 2:
+        path = path.removesuffix('.git')
+    name = host + separator + path
+    if not re.fullmatch(HOST + (r'/' + SEGMENT) * depth, name, re.IGNORECASE | re.ASCII) or any(
             part in ('.', '..') for part in name.split('/')):
         raise ValueError('Use host/organization or host/organization/repository.')
     return name
@@ -73,7 +79,7 @@ def validate_layer(raw, *, public=False, repository=False):
         if key in MODELS and (not isinstance(value, str) or (value and not MODEL.fullmatch(value)) or
                               (public and not value)):
             raise ValueError('Choose an installed local model, Off, or Inherit. The public policy cannot disable a model.')
-        if key == 'enforcement' and value not in ENFORCEMENT:
+        if key == 'enforcement' and (value not in ENFORCEMENT or (public and value == 'audit')):
             raise ValueError('Select a valid sensitive content enforcement mode.')
         if key == 'visibility' and value not in ('private', 'public'):
             raise ValueError('Select Public, Private, or Unknown visibility.')

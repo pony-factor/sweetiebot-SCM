@@ -46,6 +46,8 @@ function reportHtml(record, message = '') {
   const nonce = randomBytes(16).toString('hex');
   const groups = groupRows(record?.findings || []);
   const complete = record && !record.issues.length;
+  const audited = complete && record.enforcement === 'audit';
+  const canAuthorize = complete && record.findings.length && !audited && record.enforcement !== 'block';
   const findings = [...groups].map(([commit, files]) =>
     `<details open><summary>${commit ? 'Commit ' + escape(commit.slice(0, 12)) : 'Other outgoing objects'}</summary>${
       [...files].map(([file, categories]) => `<details open><summary>${escape(file)}</summary>${
@@ -81,13 +83,16 @@ function reportHtml(record, message = '') {
   </style>
   <main>
     <h1>Sensitive content review</h1>
-    <p>${complete && !record.findings.length ? 'This snapshot has a clean scan.' : 'Sweetiebot blocked publication.'}</p>
+    <p>${complete && !record.findings.length ? 'This snapshot has a clean scan.'
+      : audited ? 'The audit policy logged these findings and allowed publication.'
+      : 'Sweetiebot blocked publication.'}</p>
     ${record ? '<p>Remove sensitive material from the unpublished history, then retry the push to scan the updated revisions.</p>' :
       '<p>An inspectable local Git publication plan is required.</p>'}
     ${record?.issues.length ? `<h2>Incomplete coverage</h2><ul>${record.issues.map(issue =>
       `<li>${escape(LABEL.test(issue) ? issue : 'Required scanning could not complete')}</li>`).join('')}</ul>` : ''}
     ${record ? '<button data-action="rescan">Rescan snapshot</button>' : ''}
-    ${complete && record.findings.length ? '<button data-action="authorize">Authorize this push once</button>' : ''}
+    ${canAuthorize ? '<button data-action="authorize">Authorize this push once</button>' : ''}
+    ${complete && record.enforcement === 'block' && record.findings.length ? '<p>The active policy requires remediation before publishing.</p>' : ''}
     <p role="status">${escape(message)}</p>
     ${findings}
   </main>
@@ -159,7 +164,8 @@ function registerSensitiveReview(vscode, context, access) {
           current = await access.rescan(root, current.id);
           if (!closed) panels.get(key).id = current.id;
           render('Rescan complete.');
-        } else if (action === 'authorize' && !current.issues.length && current.findings.length) {
+        } else if (action === 'authorize' && !current.issues.length && current.findings.length
+                   && !['block', 'audit'].includes(current.enforcement)) {
           const choice = await vscode.window.showWarningMessage('Authorize publication of the reviewed sensitive Git objects?',
             { modal: true, detail: retry
               ? 'Sweetiebot will retry the original push once if the destination, objects, and findings still match.'

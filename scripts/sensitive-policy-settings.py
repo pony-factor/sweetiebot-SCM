@@ -180,7 +180,7 @@ _SCRIPT = """
         if (fields[name]) policy[name] = fields[name].split(/\\r?\\n/).map(line => line.trim()).filter(Boolean);
       }
       if (scope === 'organization' || scope === 'repository') {
-        const key = fields.scopeName.toLowerCase();
+        const key = fields.scopeName;
         if (!key) {
           if (Object.keys(policy).length) throw new Error('Enter a host-qualified Git destination.');
           continue;

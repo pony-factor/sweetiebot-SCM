@@ -248,8 +248,7 @@ def scan_in_subprocess(script, sha, parent, model='', vision_model='', *, scopes
     try:
         result = subprocess.run([sys.executable, str(script), '--scan-sensitive-snapshot', sha, parent, model, vision_model, *scopes],
                                 stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                                timeout=SCAN_TIMEOUT + MEDIA_SECONDS + (TOTAL_SECONDS if model else 0)
-                                + (VISION_SECONDS if vision_model else 0), check=False)
+                                timeout=SCAN_TIMEOUT + MEDIA_SECONDS + TOTAL_SECONDS + VISION_SECONDS, check=False)
         if result.returncode == 0:
             return json.loads(result.stdout.splitlines()[-1])
         output = result.stdout

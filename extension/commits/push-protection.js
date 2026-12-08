@@ -37,7 +37,8 @@ async function protectedGitPush(run, args, options, git = defaultGit()) {
       const review = root ? await createReviewAccess(run).read(root).catch(() => null) : null;
       const blocked = Object.assign(new Error(detail),
         { code: 'SWEETIEBOT_SENSITIVE_CONTENT', reviewRoot: review ? root : undefined });
-      if (showBlocked && beforeReviewRetry && review?.findings.length && !review.issues.length) {
+      if (showBlocked && beforeReviewRetry && review?.findings.length && !review.issues.length
+          && review.enforcement !== 'block') {
         let timer;
         const authorized = await new Promise(resolve => {
           timer = setTimeout(resolve, 10 * 60 * 1000, false);
