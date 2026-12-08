@@ -28,10 +28,22 @@ class WorkerTests(unittest.TestCase):
         definition = {
             "Label": worker.LABEL,
             "ProgramArguments": ["/opt/homebrew/bin/ollama", "serve"],
+            "RunAtLoad": True,
+            "KeepAlive": True,
             "EnvironmentVariables": {
+                "HOME": str(home),
                 "OLLAMA_HOST": "127.0.0.1:11435",
                 "OLLAMA_MODELS": str(home / ".ollama/models"),
+                "OLLAMA_MAX_LOADED_MODELS": "1",
+                "OLLAMA_NUM_PARALLEL": "6",
+                "OLLAMA_CONTEXT_LENGTH": "4096",
+                "OLLAMA_FLASH_ATTENTION": "1",
+                "OLLAMA_KV_CACHE_TYPE": "q8_0",
+                "OLLAMA_NO_CLOUD": "1",
             },
+            # Do not persist prompts or inherited environment values in logs.
+            "StandardOutPath": "/dev/null",
+            "StandardErrorPath": "/dev/null",
         }
         definition.update(changes)
         agent.write_bytes(plistlib.dumps(definition))
@@ -103,6 +115,38 @@ class WorkerTests(unittest.TestCase):
                     agent.symlink_to(target)
                 with patch.object(worker.sys, "platform", "darwin"), \
                         patch.object(worker.subprocess, "run", side_effect=[self.result(1), self.result(113)]) as run:
+                    with self.assertRaisesRegex(RuntimeError, "preserved"):
+                        worker.migrate(home)
+                self.assertEqual(run.call_count, 2)
+                self.assertTrue(agent.exists())
+
+    def test_known_historical_parallel_counts_are_recognized(self):
+        with tempfile.TemporaryDirectory() as folder:
+            home = Path(folder)
+            agent = self.agent(home)
+            self.assertTrue(worker.legacy_agent_owned(agent, home))
+            definition = plistlib.loads(agent.read_bytes())
+            definition["EnvironmentVariables"]["OLLAMA_NUM_PARALLEL"] = "4"
+            agent.write_bytes(plistlib.dumps(definition))
+            self.assertTrue(worker.legacy_agent_owned(agent, home))
+
+    def test_custom_environment_and_launchd_keys_are_preserved(self):
+        for change in ("environment", "logging", "extra"):
+            with self.subTest(change=change), tempfile.TemporaryDirectory() as folder:
+                home = Path(folder)
+                agent = self.agent(home)
+                definition = plistlib.loads(agent.read_bytes())
+                if change == "environment":
+                    definition["EnvironmentVariables"]["OLLAMA_CONTEXT_LENGTH"] = "8192"
+                elif change == "logging":
+                    definition["StandardOutPath"] = str(home / "ollama.log")
+                else:
+                    definition["WorkingDirectory"] = str(home)
+                agent.write_bytes(plistlib.dumps(definition))
+                with patch.object(worker.sys, "platform", "darwin"), \
+                        patch.object(worker.subprocess, "run", side_effect=[
+                            self.result(1), self.result(113),
+                        ]) as run:
                     with self.assertRaisesRegex(RuntimeError, "preserved"):
                         worker.migrate(home)
                 self.assertEqual(run.call_count, 2)

@@ -125,19 +125,47 @@ def api_models(url: str, endpoint: str) -> dict[str, str]:
     return result
 
 
+def legacy_service_definition(binary: str, home: Path, parallel: str) -> dict:
+    return {
+        "Label": LABEL,
+        "ProgramArguments": [binary, "serve"],
+        "RunAtLoad": True,
+        "KeepAlive": True,
+        "EnvironmentVariables": {
+            "HOME": str(home),
+            "OLLAMA_HOST": "127.0.0.1:11435",
+            "OLLAMA_MODELS": str(home / ".ollama/models"),
+            "OLLAMA_MAX_LOADED_MODELS": "1",
+            "OLLAMA_NUM_PARALLEL": parallel,
+            "OLLAMA_CONTEXT_LENGTH": "4096",
+            "OLLAMA_FLASH_ATTENTION": "1",
+            "OLLAMA_KV_CACHE_TYPE": "q8_0",
+            "OLLAMA_NO_CLOUD": "1",
+        },
+        # Do not persist prompts or inherited environment values in logs.
+        "StandardOutPath": "/dev/null",
+        "StandardErrorPath": "/dev/null",
+    }
+
+
 def legacy_agent_owned(agent: Path, home: Path) -> bool:
     if agent.is_symlink() or not agent.is_file():
         return False
     definition = plistlib.loads(agent.read_bytes())
+    if not isinstance(definition, dict):
+        return False
     arguments = definition.get("ProgramArguments", [])
-    environment = definition.get("EnvironmentVariables", {})
-    return (
-        definition.get("Label") == LABEL
-        and isinstance(arguments, list) and len(arguments) == 2
-        and isinstance(arguments[0], str) and Path(arguments[0]).name == "ollama"
-        and arguments[1] == "serve"
-        and environment.get("OLLAMA_HOST") == "127.0.0.1:11435"
-        and environment.get("OLLAMA_MODELS") == str(home / ".ollama/models")
+    if not (
+        isinstance(arguments, list) and len(arguments) == 2
+        and isinstance(arguments[0], str) and Path(arguments[0]).is_absolute()
+        and Path(arguments[0]).name == "ollama" and arguments[1] == "serve"
+    ):
+        return False
+    # Only retire the known generated definitions. Extra launchd keys or
+    # changed environment values may be intentional user customizations.
+    return any(
+        definition == legacy_service_definition(arguments[0], home, parallel)
+        for parallel in ("4", "6")
     )
 
 
