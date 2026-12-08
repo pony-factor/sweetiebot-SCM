@@ -633,7 +633,7 @@ class BranchNamePackTests(unittest.TestCase):
         packs = {pack["id"]: pack for pack in catalog["packs"]}
         names = packs["idw-comics"]["names"]
 
-        self.assertEqual(len(names), 296)
+        self.assertEqual(len(names), 295)
         for name in (
             "acacia-pie",
             "accord",
