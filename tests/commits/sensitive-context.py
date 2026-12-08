@@ -114,6 +114,26 @@ class ContextTests(unittest.TestCase):
             findings, issues = classify([(1, EXCERPT)], MODEL, ENDPOINT)
         self.assertEqual((findings, issues), ([], {'contextual-ollama-unavailable'}))
 
+    def test_rejects_redirect_from_inference_without_replaying_the_body(self):
+        def response(status, payload=None):
+            result = MagicMock(status=status)
+            result.__enter__.return_value = result
+            result.read.return_value = json.dumps(payload).encode()
+            return result
+
+        with patch('sensitive_context.http.client.HTTPConnection') as connect:
+            connection = connect.return_value
+            connection.getresponse.side_effect = [
+                response(200, {'models': [{'name': MODEL}]}),
+                response(200, {'model_info': {'fixture': True}, 'capabilities': ['completion']}),
+                response(307),
+            ]
+            findings, issues = classify([(1, EXCERPT)], MODEL, ENDPOINT)
+        self.assertEqual((findings, issues), ([], {'contextual-redirect-rejected'}))
+        self.assertEqual([call.args[:2] for call in connection.request.call_args_list],
+                         [('GET', '/api/tags'), ('POST', '/api/show'), ('POST', '/api/chat')])
+        self.assertTrue(all(call.args[:2] == ('127.0.0.1', 11435) for call in connect.call_args_list))
+
     def test_timeout_preserves_checkpointed_deterministic_evidence(self):
         report = {'commit': 'a' * 40, 'findings': [{'rule': 'fixture-secret'}], 'issues': [],
                   'contextualEnabled': True, 'filesScanned': 1}

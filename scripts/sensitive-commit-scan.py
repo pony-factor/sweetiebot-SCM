@@ -220,7 +220,7 @@ def scan_in_subprocess(script, sha, parent, model=''):
     if model and b'\n' in output:
         try:
             deterministic = json.loads(output.split(b'\n', 1)[0])
-            deterministic['issues'].append(issue)
+            deterministic['issues'].append('contextual-ollama-unavailable' if issue == 'scanner-unavailable' else issue)
             return deterministic
         except (TypeError, KeyError, ValueError):
             pass

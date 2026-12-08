@@ -35,7 +35,7 @@ The built-in scanner reads text, common serialized credentials, UTF-16, and up t
 
 ### Local Ollama contextual scanning
 
-With sensitive content scanning enabled, choose **Sensitive content scan model** under **Commits**. The picker lists models from Sweetiebot's configured Ollama endpoint. Selecting a model adds a local review for private correspondence, customer records, employee information, internal business documents, and unfamiliar credential formats. Clear the selection to use pattern scanning alone. The selection is independent of the commit-title, spellcheck, and search models.
+With sensitive content scanning enabled, choose **Sensitive content scan model** under **Commits**. The picker lists models from Sweetiebot's configured Ollama endpoint. Selecting a model adds a local review for private correspondence, customer records, employee information, internal business documents, and unfamiliar credential formats. Clear the selection to use pattern scanning alone. The selection is independent of the commit-title, spellcheck, and search models. The corresponding global Git setting is `sweetiebot.sensitive-scan-model`.
 
 The contextual pass sends bounded excerpts to an installed Ollama model through a direct loopback connection using Ollama's local-only model reference. Its report contains predefined labels and source locations. A public or uncertain classification leaves deterministic evidence intact. If the model is unavailable or reaches a coverage limit, the report retains deterministic findings and flags the incomplete contextual pass.
 
