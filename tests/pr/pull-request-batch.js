@@ -206,6 +206,11 @@ async function run() {
   assert.match(prompt, /This uses no git push and does not rewrite the PR branch/);
   assert(prompt.includes('NEVER use that route when the PR opener is codex-pony[bot]'));
   assert.match(prompt, /Git author is the verified original HUMAN/);
+  const lindseyPrompt = batchMergePrompt({ repositoryUrl: 'https://github.com/owner/repo',
+    pullRequests: [{ number: 1, title: 'Fix behavior', base: 'main', head: 'topic' }], localHandoff: true });
+  assert.match(lindseyPrompt, /A different or bot PR opener is eligible for Lindsey to merge/);
+  assert.match(lindseyPrompt, /verifies the original human is credited in the final commit message/);
+  assert.doesNotMatch(lindseyPrompt, /opener must match|never codex-pony\[bot\] or another bot/);
   const priorities = [
     '1. Main/original human Git authors first',
     '2. Other human contributors',

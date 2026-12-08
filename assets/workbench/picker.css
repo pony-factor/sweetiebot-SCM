@@ -9,7 +9,7 @@
     border: 0;
     border-radius: 0;
     background: transparent;
-    color: var(--vscode-descriptionForeground);
+    color: var(--vscode-icon-foreground, var(--vscode-foreground));
     cursor: pointer;
 }
 
@@ -152,7 +152,7 @@
     width: 13px;
     height: 13px;
     box-sizing: border-box;
-    border: 1px solid var(--vscode-descriptionForeground);
+    border: 1px solid var(--vscode-checkbox-border, var(--vscode-icon-foreground, var(--vscode-foreground)));
     border-radius: 3px;
     background: transparent;
 }
@@ -164,7 +164,7 @@
     top: 0;
     width: 4px;
     height: 8px;
-    border: solid var(--vscode-descriptionForeground);
+    border: solid var(--vscode-checkbox-foreground, var(--vscode-icon-foreground, var(--vscode-foreground)));
     border-width: 0 2px 2px 0;
     transform: rotate(45deg);
 }
@@ -195,7 +195,7 @@
     border: 0;
     border-radius: 0 3px 3px 0;
     background: var(--vscode-input-background);
-    color: var(--vscode-descriptionForeground);
+    color: var(--vscode-icon-foreground, var(--vscode-foreground));
     cursor: pointer;
 }
 
@@ -233,7 +233,7 @@
     border: 0;
     border-radius: 0 3px 3px 0;
     background: var(--vscode-input-background);
-    color: var(--vscode-descriptionForeground);
+    color: var(--vscode-icon-foreground, var(--vscode-foreground));
     cursor: pointer;
 }
 
@@ -273,7 +273,7 @@
     border: 0;
     border-radius: 0 3px 3px 0;
     background: var(--vscode-input-background);
-    color: var(--vscode-descriptionForeground);
+    color: var(--vscode-icon-foreground, var(--vscode-foreground));
     cursor: pointer;
 }
 
@@ -320,7 +320,7 @@
     border: 0;
     border-radius: 0 3px 3px 0;
     background: var(--vscode-input-background);
-    color: var(--vscode-descriptionForeground);
+    color: var(--vscode-icon-foreground, var(--vscode-foreground));
     cursor: pointer;
 }
 
@@ -374,7 +374,7 @@
     background: var(--vscode-editorHoverWidget-background);
     box-shadow: 0 2px 8px var(--vscode-widget-shadow);
     color: var(--vscode-editorHoverWidget-foreground);
-    font-family: var(--vscode-font-family);
+    font-family: var(--vscode-font-family, Helvetica, Arial, sans-serif);
     font-size: 12px;
     font-weight: normal;
     line-height: 18px;
@@ -411,7 +411,7 @@
     border: 0;
     border-radius: 0 3px 3px 0;
     background: var(--vscode-input-background);
-    color: var(--vscode-descriptionForeground);
+    color: var(--vscode-icon-foreground, var(--vscode-foreground));
     cursor: pointer;
 }
 
@@ -429,12 +429,34 @@
 }
 
 .scm-view .scm-editor > .scm-toolkit-pull-request:disabled {
-    opacity: .6;
-    cursor: default;
+    opacity: 1;
+    cursor: pointer;
 }
 
-.scm-view .scm-editor > .scm-toolkit-pull-request.scm-toolkit-pr-needs-attention {
+.scm-view .scm-editor > .scm-toolkit-pull-request.scm-toolkit-pr-needs-attention > .scm-toolkit-tooltip {
     color: var(--vscode-editorWarning-foreground, #cca700);
+}
+
+.scm-toolkit-pull-request > .scm-toolkit-pr-check {
+    display: none;
+    position: absolute;
+    top: 1px;
+    right: 1px;
+    padding: 1px;
+    border-radius: 50%;
+    background: var(--vscode-input-background);
+    color: var(--vscode-gitDecoration-addedResourceForeground, var(--vscode-icon-foreground));
+    font-size: 10px;
+    pointer-events: none;
+}
+
+.scm-toolkit-pull-request.scm-toolkit-pr-already-started > .scm-toolkit-pr-check {
+    display: block;
+}
+
+.scm-toolkit-pull-request.scm-toolkit-pr-queued > .scm-toolkit-pr-check {
+    display: block;
+    color: var(--vscode-icon-foreground, var(--vscode-foreground));
 }
 
 .scm-toolkit-pull-request:hover > .scm-toolkit-tooltip,
@@ -460,7 +482,7 @@
     border: 0;
     border-radius: 0 3px 3px 0;
     background: transparent;
-    color: var(--vscode-descriptionForeground);
+    color: var(--vscode-icon-foreground, var(--vscode-foreground));
     cursor: pointer;
 }
 
@@ -498,7 +520,7 @@
     border: 0;
     border-radius: 0 3px 3px 0;
     background: transparent;
-    color: var(--vscode-descriptionForeground);
+    color: var(--vscode-icon-foreground, var(--vscode-foreground));
     cursor: pointer;
 }
 
@@ -544,7 +566,7 @@
     border: 0;
     border-radius: 0 3px 3px 0;
     background: transparent;
-    color: var(--vscode-textLink-foreground);
+    color: var(--vscode-icon-foreground, var(--vscode-foreground));
     cursor: pointer;
 }
 .scm-view .scm-editor > .scm-toolkit-stacked-branch[hidden] { display: none; }
@@ -645,21 +667,33 @@
     border-bottom-right-radius: 0;
 }
 
-/* Native Sync uses a single button instead of the Commit dropdown. Give it
-   the same continuous action box so Magic Settings stays attached. */
+/* Match the Commit dropdown's inset from the native action row. Sync draws
+   its outline on the row itself, so use a margin in place of the row padding. */
 .scm-view:not(.scm-history-view) .button-container.scm-toolkit-single-action-settings {
     display: flex;
     align-items: stretch;
     box-sizing: border-box;
+    height: 28px;
+    margin-left: 11px;
     padding-inline: 0;
     border: 1px solid var(--vscode-button-border, transparent);
     border-radius: var(--vscode-cornerRadius-small, 4px);
     background: var(--vscode-button-background);
 }
 
+/* Align the outline with the branch picker on the left and the Message
+   row on the right. The native right padding belongs outside the outline. */
+.modern-ui.monaco-workbench .scm-view:not(.scm-history-view) .monaco-list-row[aria-level="1"] .monaco-tl-contents > .button-container.scm-toolkit-single-action-settings {
+    margin-left: 1px;
+    margin-right: var(--vscode-spacing-size80);
+    padding-right: 0;
+}
+
 .scm-view:not(.scm-history-view) .button-container.scm-toolkit-single-action-settings > .monaco-button {
     flex: 1 1 auto;
+    width: auto;
     min-width: 0;
+    padding-inline: 12px;
     border: 0 !important;
     border-radius: var(--vscode-cornerRadius-small, 4px) 0 0 var(--vscode-cornerRadius-small, 4px);
 }
@@ -700,7 +734,7 @@
     border: 0;
     border-radius: 0;
     background: var(--vscode-input-background);
-    color: var(--vscode-descriptionForeground);
+    color: var(--vscode-icon-foreground, var(--vscode-foreground));
     cursor: pointer;
 }
 
@@ -734,7 +768,7 @@
     border: 0;
     border-radius: 0;
     background: var(--vscode-input-background);
-    color: var(--vscode-descriptionForeground);
+    color: var(--vscode-icon-foreground, var(--vscode-foreground));
     cursor: pointer;
 }
 
@@ -760,6 +794,18 @@
     color: var(--vscode-textLink-foreground);
 }
 
+.scm-view .scm-editor > .scm-toolkit-auto-commit-active::after {
+    content: '✓';
+    position: absolute;
+    right: 3px;
+    bottom: 3px;
+    background: var(--vscode-input-background);
+    color: inherit;
+    font-size: 10px;
+    font-weight: bold;
+    line-height: 10px;
+}
+
 .scm-view .scm-editor > .scm-toolkit-auto-publish-active::after {
     content: '✓';
     position: absolute;
@@ -767,6 +813,28 @@
     top: 4px;
     font-size: 12px;
     line-height: 13px;
+}
+
+/* Resolve disabled foreground after active and warning rules. */
+.scm-view .scm-editor > .scm-toolkit-home:disabled,
+.scm-view .scm-editor > .scm-toolkit-delete-branch:disabled,
+.scm-view .scm-editor > .scm-toolkit-autocomplete:disabled,
+.scm-view .scm-editor > .scm-toolkit-spellcheck:disabled,
+.scm-view .scm-editor > .scm-toolkit-post-spellcheck:disabled,
+.scm-view .scm-editor > .scm-toolkit-codex-coauthor:disabled,
+.scm-view .scm-editor > .scm-toolkit-sync-branch:disabled,
+.scm-view .scm-editor > .scm-toolkit-pony-branch:disabled,
+.scm-view .scm-editor > .scm-toolkit-stacked-branch:disabled,
+.scm-view .scm-editor > .scm-toolkit-auto-publish:disabled,
+.scm-view .scm-editor > .scm-toolkit-auto-commit:disabled {
+    color: var(--vscode-disabledForeground, var(--vscode-descriptionForeground));
+    opacity: 1;
+}
+
+.scm-toolkit-push-checkbox:disabled + .scm-toolkit-push-mark,
+.scm-toolkit-push-checkbox:disabled + .scm-toolkit-push-mark::after {
+    border-color: var(--vscode-disabledForeground, var(--vscode-descriptionForeground));
+    opacity: 1;
 }
 
 .scm-toolkit-auto-publish:hover > .scm-toolkit-tooltip,
@@ -787,7 +855,7 @@
 .notification-list-item.scm-toolkit-preparing-lindsey .notification-list-item-icon.codicon-info::before,
 .notification-list-item.scm-toolkit-pr-merged .notification-list-item-icon.codicon-info::before,
 .notification-list-item.scm-toolkit-pr-queued .notification-list-item-icon.codicon-info::before,
-.notification-list-item.scm-toolkit-branch-squash-synced .notification-list-item-icon.codicon-info::before,
+.notification-list-item.scm-toolkit-branch-synced .notification-list-item-icon.codicon-info::before,
 .notification-list-item.scm-toolkit-operation-failed .notification-list-item-icon.codicon-error::before {
     font-family: 'Apple Color Emoji', 'Segoe UI Emoji', 'Noto Color Emoji', sans-serif;
     font-size: 14px;
@@ -819,7 +887,7 @@
 .notification-list-item.scm-toolkit-pr-queued .notification-list-item-icon.codicon-info::before {
     content: '⏳';
 }
-.notification-list-item.scm-toolkit-branch-squash-synced .notification-list-item-icon.codicon-info::before {
+.notification-list-item.scm-toolkit-branch-synced .notification-list-item-icon.codicon-info::before {
     content: '🔄';
 }
 
@@ -1144,6 +1212,15 @@ body:has(.scm-toolkit-spellcheck-popup[open]) .webview {
     flex: 1 0 128px;
     max-width: 100%;
 }
+
+/* Wrapping the message controls must not turn the branch picker into a row. */
+.scm-view .scm-editor.scm-toolkit-responsive-message-bar > .scm-toolkit-branch {
+    flex: 0 1 auto;
+    width: auto;
+    max-width: 28%;
+    box-sizing: border-box;
+}
+
 .scm-view .scm-toolkit-message-break {
     flex: 0 0 100%;
     height: 0;

@@ -114,7 +114,7 @@ const item = (number, baseSha, patch = null, headSha = number === 1 ? a : b) => 
     execute:async body=>{
       assert.equal(body.results[0].operation,'sync');repairAttempts++;
       return {repository:selection.repository,results:[{number:1,status:repairAttempts===1?'needs_resolution':'synced',
-        merged:false,sha:a,previousHeadSha:a,conflictPaths:repairAttempts===1?['options.html']:[]}]};
+        merged:false,sha:a,previousHeadSha:a,additionalFiles:repairAttempts===1?[]:['tests/supporting.test.mjs'],conflictPaths:repairAttempts===1?['options.html']:[]}]};
     }});
   try {
     const forbidden=await submit(repair.url,[{...item(1,c),operation:'merge'}]);
@@ -126,9 +126,45 @@ const item = (number, baseSha, patch = null, headSha = number === 1 ? a : b) => 
     assert(prompt.includes('options.html'));
     const second=await submit(first.value.continueUrl,[{...item(1,c,'complete patch\n'),operation:'sync'}]);
     assert.equal(second.value.batch.prepared.length,1);
+    assert.deepEqual(second.value.batch.prepared[0].additionalFiles, ['tests/supporting.test.mjs'],
+      'Restored batch history retains the additional repair file highlights');
     assert.equal(second.value.batch.merged.length,0,'A branch fix never claims a merge');
     assert.equal(second.value.continueUrl,undefined,'Successful synchronization finishes the repair loop');
   } finally {repair.dispose();}
+
+  const fullRepair = await createMergeBatch(repairSelection, { api, destination: 'https://chatgpt.com/',
+    branchOnly: true, fullSyncRepair: true,
+    collectSyncEvidence: async pr => ({ headSha: pr.headSha, baseSha: pr.baseSha,
+      mergeBaseSha: 'f'.repeat(40), status: 'conflicts', conflictPaths: ['first-attempt.js'],
+      ancestorToHead: { text: '+topic evidence' }, ancestorToIncoming: { text: '+incoming evidence' } }),
+    execute: async () => ({ repository: selection.repository,
+      results: [{ number: 1, status: 'needs_resolution', conflictPaths: ['options.html'],
+        reason: 'Resolve every conflicted file in the patch or explicitly keep the incoming file unchanged.' }]
+    }) });
+  try {
+    const prompt = await readPrompt(fullRepair.url);
+    assert.match(prompt, /Choose the design yourself/);
+    assert.match(prompt, /one commit per related repair category/);
+    assert.match(prompt, /groupTitle/);
+    assert.match(prompt, /skipping unchanged decision groups/);
+    assert.match(prompt, /first-attempt\.js/);
+    assert.match(prompt, /"mergeBaseSha":"f{40}"/);
+    assert.match(prompt, /\+topic evidence/);
+    assert.match(prompt, /\+incoming evidence/);
+    assert.match(prompt, /supporting source or test files/);
+    assert.match(prompt, /title and body you would use/);
+    assert(!prompt.includes('resolutionHunks') && !prompt.includes('AUTOMATIC SEQUENTIAL BULK MERGE'));
+    const flags = new URLSearchParams(new URL(fullRepair.url).hash.slice(1));
+    assert(prompt.includes('[Apply with Lindsey](<' + flags.get('return_to') + '#result_gz='));
+    assert.match(prompt, /Never return a raw diff by itself/);
+    assert.equal(flags.has('sweetiebot_sync_preview'), false, 'Full PR repair can recover an incomplete result');
+    const incomplete = await submit(fullRepair.url, [{ ...item(1, base, 'partial patch'), operation: 'sync' }]);
+    assert.equal(incomplete.status, 200);
+    assert.equal(incomplete.value.batch.deferred.length, 0);
+    const retryPrompt = await readPrompt(incomplete.value.continueUrl);
+    assert.match(retryPrompt, /options\.html/);
+    assert.match(retryPrompt, /Resolve every conflicted file/);
+  } finally { fullRepair.dispose(); }
 
   // Choices travel through the local handoff rather than a personal connector.
   {
@@ -205,7 +241,8 @@ const item = (number, baseSha, patch = null, headSha = number === 1 ? a : b) => 
     execute:async()=>({repository:'owner/repo',results:[{number:1,merged:false,status:'needs_resolution',conflictPaths:['feature.js']}]})});
   try {
     const next=await submit(parallelConflict.url,[item(1,c)]);
-    assert.equal(next.value.batch.deferred[0].kind,'conflict','The first conflict is handed to a separate repair worker');
+    assert(!next.value.batch.deferred.some(pr=>pr.number===1),
+      'A textual conflict stays owned by its merge lane until resolved or its retry budget is exhausted');
     assert(next.value.continueUrl,'Reviewing continues for other PRs while conflict repair runs');
     repairedHead=e;
     const refreshed=await parallelConflict.reconcile([1]);
@@ -370,6 +407,12 @@ const item = (number, baseSha, patch = null, headSha = number === 1 ? a : b) => 
     assert.equal(failed.value.batch.merged.length, 0);
     assert.equal(failed.value.continueUrl, undefined, 'Dedicated CI repair must precede another merge');
     assert.equal(attempts, 1, 'Do not resubmit unchanged failing trees');
+    assert.equal(await failing.reconcile([], {recoveredCi: new Map([[1, a]])}), null,
+      'Passing checks on an old head cannot clear the deferral');
+    const recovered = await failing.reconcile([], {recoveredCi: new Map([[1, e]])});
+    assert(recovered?.url, 'Passing rerun on the exact same head starts a fresh merge review');
+    assert.equal(failing.state().deferred.length, 0);
+    assert.equal(attempts, 1, 'A passing rerun requests review without automatically publishing a commit');
   } finally { failing.dispose(); }
 
   // Main may advance during preparation. Retry and adopt only our verified
@@ -412,6 +455,26 @@ const item = (number, baseSha, patch = null, headSha = number === 1 ? a : b) => 
   assert.equal((await readMergeChecks(checkApi, 'owner/repo', a)).state, 'failed');
   checks.check_runs.push({ id: 2, name: 'test', status: 'completed', conclusion: 'success' });
   assert.equal((await readMergeChecks(checkApi, 'owner/repo', a)).state, 'passed', 'A successful rerun supersedes an old failure');
+  const cancelled = { id: 10, name: 'Smoke', status: 'completed', conclusion: 'cancelled',
+    check_suite: { id: 20 }, updated_at: '2026-12-07T19:38:00Z' };
+  const rerun = { ...cancelled, id: 11, conclusion: 'success', updated_at: '2026-12-07T19:37:00Z' };
+  const interrupted = { ...cancelled, id: 12, name: 'Resources', check_suite: { id: 21 } };
+  const interruptedChecks = await readMergeChecks(async endpoint => {
+    if (endpoint.includes('/check-runs?')) {
+      assert.match(endpoint, /[?&]filter=all(?:&|$)/);
+      return { check_runs: [rerun, interrupted, cancelled] };
+    }
+    if (endpoint.includes('/check-suites?')) return { check_suites: [20, 21].map(id => ({
+      id, status: 'completed', conclusion: 'startup_failure', app: { name: 'GitHub Actions' }
+    })) };
+    return { statuses: [] };
+  }, 'owner/repo', a, { collectEvidence: true, collectFailedRuns: true });
+  assert.equal(interruptedChecks.state, 'failed');
+  assert.deepEqual(interruptedChecks.names, ['Resources']);
+  assert.deepEqual(interruptedChecks.failedRuns, [interrupted]);
+  assert.deepEqual(interruptedChecks.evidence, [
+    { name: 'Smoke', result: 'success' }, { name: 'Resources', result: 'cancelled' }
+  ]);
   checks.check_runs = [];
   assert.equal((await readMergeChecks(checkApi, 'owner/repo', a, { expectChecks: true })).state, 'pending');
   assert.equal((await waitForMergeChecks(checkApi, 'owner/repo', a, { expectChecks: true, timeoutMs: 0 })).state, 'pending');
@@ -444,13 +507,35 @@ const item = (number, baseSha, patch = null, headSha = number === 1 ? a : b) => 
   checks.check_runs[0] = { name: 'test', status: 'completed', conclusion: 'success' };
   checks.check_suites = [{ status: 'in_progress' }];
   assert.equal((await readMergeChecks(checkApi, 'owner/repo', a)).state, 'pending', 'Wait for the full suite, not only its first finished job');
-  checks.check_suites = [{ status: 'completed', conclusion: 'failure' }];
-  assert.equal((await readMergeChecks(checkApi, 'owner/repo', a)).state, 'failed', 'A failed suite cannot pass just because its jobs are absent');
+  checks.check_suites = [{ status: 'completed', conclusion: 'startup_failure' }];
+  const failedSuite = await readMergeChecks(checkApi, 'owner/repo', a, { collectEvidence: true });
+  assert.equal(failedSuite.state, 'failed', 'A failed suite cannot pass just because its jobs are absent');
+  assert.deepEqual(failedSuite.evidence.at(-1), { name: 'GitHub check suite', result: 'startup_failure' });
   checks.check_runs = [{ id: 1, name: 'test', check_suite: { id: 10 }, status: 'completed', conclusion: 'failure' },
     { id: 2, name: 'test', check_suite: { id: 11 }, status: 'completed', conclusion: 'success' }];
   checks.check_suites = [{ id: 10, status: 'completed', conclusion: 'failure' },
     { id: 11, status: 'completed', conclusion: 'success' }];
   assert.equal((await readMergeChecks(checkApi, 'owner/repo', a)).state, 'passed', 'An old suite failure does not override a successful job rerun');
+  checks.check_runs = [{ id: 3, name: 'native host', head_sha: a, check_suite: { id: 12 },
+    status: 'in_progress', conclusion: 'success', completed_at: '2026-11-13T18:29:34Z' }];
+  checks.check_suites = [{ id: 12, head_sha: a, status: 'completed', conclusion: 'success' }];
+  const settledCheck = await readMergeChecks(checkApi, 'owner/repo', a, { collectEvidence: true });
+  assert.equal(settledCheck.state, 'passed', 'A terminal job corroborated by its exact-head suite must not stall the batch');
+  assert.equal(settledCheck.evidence[0].result, 'success');
+  for (const change of [{ status: 'in_progress' }, { head_sha: b }, { conclusion: 'failure' }]) {
+    const suite = checks.check_suites[0];
+    checks.check_suites[0] = { ...suite, ...change };
+    assert.notEqual((await readMergeChecks(checkApi, 'owner/repo', a)).state, 'passed',
+      'Incomplete, different-head or contradictory suite evidence cannot clear a running job');
+    checks.check_suites[0] = suite;
+  }
+  checks.check_runs[0].completed_at = null;
+  assert.equal((await readMergeChecks(checkApi, 'owner/repo', a)).state, 'pending');
+  checks.check_runs[0].completed_at = '2026-11-13T18:29:34Z';
+  checks.check_runs[0].conclusion = 'failure';
+  checks.check_suites[0].conclusion = 'failure';
+  assert.equal((await readMergeChecks(checkApi, 'owner/repo', a)).state, 'failed',
+    'A terminal failure must remain blocking even with a stale running status');
   {
     // Concurrent check requests avoid three serial GitHub round trips per poll.
     const checkEndpointsStarted = [];

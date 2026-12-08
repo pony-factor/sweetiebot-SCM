@@ -7,7 +7,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { execFile } = require('node:child_process');
 const run = require('node:util').promisify(execFile);
-const { githubApi, gitCommitSigningEnabled } = require('../../extension/merge/pull-request');
+const { githubApi } = require('../../extension/merge/pull-request');
 const { squashMergePullRequest } = require('../../extension/merge/pull-request');
 
 (async () => {
@@ -203,20 +203,18 @@ const { squashMergePullRequest } = require('../../extension/merge/pull-request')
   const signingRepo=await fs.mkdtemp(path.join(os.tmpdir(),'sweetiebot-signing-config-'));
   try {
     await run('git',['init','--quiet',signingRepo]);
-    assert.equal(await gitCommitSigningEnabled(signingRepo),false);
     await run('git',['-C',signingRepo,'config','commit.gpgsign','true']);
-    assert.equal(await gitCommitSigningEnabled(signingRepo),true);
-    let autoSignedOptions;
-    const autoSignedResult=await squashMergePullRequest(input,async(endpoint,options)=>{
+    let workspaceOptions;
+    const workspaceResult=await squashMergePullRequest(input,async(endpoint,options)=>{
       if(endpoint==='repos/owner/repo/pulls/12'&&!options)return {...pr,mergeable:true};
       return api(endpoint,options);
     },{repositoryPath:signingRepo,humanMerge:async(repository,number,options)=>{
-      autoSignedOptions=options;
-      return {merged:true,sha:'b'.repeat(40)};
+      workspaceOptions=options;
+      return {merged:true,githubMerged:true,sha:'b'.repeat(40)};
     }});
-    assert.equal(autoSignedResult.merged,true);
-    assert.equal(autoSignedOptions,undefined,
-      'Local commit.gpgsign must not turn native squash into an unsupported local-signer operation');
+    assert.equal(workspaceResult.merged,true);
+    assert.equal(workspaceOptions.requireSignedCommit,false);
+    assert.equal(workspaceOptions.directLocal,false,'A workspace signing preference must still use a GitHub PR merge');
   } finally { await fs.rm(signingRepo,{recursive:true,force:true}); }
   // A human opener differing from the original author uses the same local path.
   let differentAuthorPrepared = false;
@@ -274,8 +272,17 @@ const { squashMergePullRequest } = require('../../extension/merge/pull-request')
   }), /No verified original human Git author/);
   assert.equal(blockedCalls.filter(([,options]) => options?.method === 'PUT').length, 0,
     'A human PR opener without a linked human original author is not mergeable');
+  const mergedElsewhere = { ...pr, state: 'closed', merged: true, merged_at: '2026-12-04T05:00:00Z',
+    merge_commit_sha: 'b'.repeat(40) };
+  const mergeReads = [];
+  assert.deepEqual(await squashMergePullRequest(input, async (...args) => {
+    mergeReads.push(args);
+    return mergedElsewhere;
+  }), { merged: true, alreadyMerged: true, sha: mergedElsewhere.merge_commit_sha,
+    url: input.result.url, number: input.result.number, base: input.base });
+  assert.deepEqual(mergeReads, [['repos/owner/repo/pulls/12']], 'An external merge requires only a PR read');
   for(const [update,message] of [
-    [{state:'closed'},'no longer open'],
+    [{state:'closed', merged:false, merge_commit_sha: 'b'.repeat(40)},'no longer open'],
     [{draft:true},'ready for review'],
     [{head:{...pr.head,ref:'different'}},'changed'],
     [{base:{...pr.base,ref:'develop'}},'changed'],

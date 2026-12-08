@@ -1,0 +1,168 @@
+// Reorder and temporarily hide native Codex composer controls without moving React nodes.
+// Hidden controls are restored in Settings; native event handlers and access prompts stay owned by Codex.
+(() => {
+  "use strict";
+  if (globalThis.scmToolkitCodexComposerLayout) return;
+  globalThis.scmToolkitCodexComposerLayout = true;
+  const layout = __SCM_TOOLKIT_COMPOSER_LAYOUT__;
+  const hidden = new Set((layout.hidden || []).filter(id => id !== "input"));
+  const accessSelector = 'button[data-composer-navigation-target="permissions"]';
+  const modelSelector = 'button:is([data-composer-navigation-target="model"], [data-composer-navigation-target="reasoning"])';
+  const measuredControl = '[class~="@container/composer-control"]';
+  const footerSelector = '[data-composer-footer-responsive], [class*="ComposerLayoutFooter_"]';
+  const conceal = "position:absolute!important;width:1px!important;height:1px!important;overflow:hidden!important;clip-path:inset(50%)!important;opacity:0!important;pointer-events:none!important;";
+  const style = document.createElement("style");
+  style.textContent = [
+    ".scm-toolkit-custom-layout-controlled{display:flex!important;flex-wrap:wrap;align-items:center;justify-content:flex-start!important;box-sizing:border-box;min-width:0;max-width:100%;}",
+    ".scm-toolkit-custom-layout-controlled .scm-toolkit-layout-group{display:contents!important;}",
+    ".scm-toolkit-custom-layout-controlled>*,.scm-toolkit-custom-layout-controlled .scm-toolkit-layout-group>*{flex:0 0 auto!important;margin-inline-start:0!important;}",
+    ".scm-toolkit-custom-layout-controlled > .scm-toolkit-layout-input{box-sizing:border-box!important;min-width:0!important;max-width:100%!important;flex:1 1 100%!important;margin-inline:0!important;order:-1!important;}",
+    `.scm-toolkit-layout-concealed{${conceal}}`,
+    // Codex can mount access buttons outside the footer or in multiple composer variants.
+    hidden.has("access") ? `:root[data-codex-window-type="extension"] ${accessSelector}{${conceal}}` : "",
+    ".scm-toolkit-custom-layout-controlled .scm-toolkit-layout-aligned{margin-inline-start:0!important;}",
+    // A thread's trailing group can take the entire footer width even when
+    // the model picker is the only control in it.
+    ".scm-toolkit-custom-layout-controlled .scm-toolkit-layout-model:not(button){inline-size:max-content!important;max-inline-size:100%;}",
+    ".scm-toolkit-custom-layout-controlled .scm-toolkit-model-left{justify-content:flex-start;}",
+    // Let native measured labels use the remaining space after the fixed-width buttons.
+    `.scm-toolkit-custom-layout-controlled .scm-toolkit-layout-aligned:has(> ${measuredControl}){flex:1 1 0px!important;max-inline-size:max-content;}`,
+    // The model trigger is positioned inside a wider box that measures its full label.
+    `.scm-toolkit-custom-layout-controlled .scm-toolkit-model-left > ${measuredControl} > :has(> ${modelSelector}){justify-content:flex-start;}`,
+    ".scm-toolkit-custom-layout-controlled .scm-toolkit-layout-right-start{margin-inline-start:auto!important;}"
+  ].join("\n");
+  document.head.append(style);
+
+  function label(button) {
+    return [button?.getAttribute?.("aria-label"), button?.getAttribute?.("title"),
+      button?.getAttribute?.("data-testid"), button?.textContent].filter(Boolean).join(" ");
+  }
+
+  function locate() {
+    const footer = document.querySelector(`:is(${footerSelector}):has(${accessSelector})`)
+      || document.querySelector(".scm-toolkit-composer-footer")
+      || document.querySelector(footerSelector);
+    if (!footer || !footer.isConnected) return null;
+    let composer = footer.closest("[data-composer-body]") || footer.parentElement;
+    if (!composer) return null;
+    // The utility rail can be a sibling of the input surface.
+    while (!composer.querySelector('button[data-composer-navigation-target="run-location"]')
+      && composer.parentElement && composer.parentElement !== document.body
+      && composer.parentElement.querySelectorAll('[data-composer-body]').length <= 1) {
+      composer = composer.parentElement;
+    }
+    const buttons = [...composer.querySelectorAll("button")];
+    const find = predicate => buttons.find(predicate);
+    const input = footer.querySelector(
+      ':scope > :is([data-composer-input], [class*="AdaptiveFooterInput_"], :has([data-composer-input]))'
+    );
+    if (input && !input.classList.contains("scm-toolkit-layout-input")) {
+      input.classList.add("scm-toolkit-layout-input");
+    }
+    return {
+      footer,
+      controls: {
+        model: footer.querySelector(modelSelector),
+        attachments: find(b => b.getAttribute("data-composer-navigation-target") === "attachments"
+          || /^(add (context|files?|attachment)|attach files?)/i.test(label(b))),
+        access: footer.querySelector(accessSelector) || find(b => b.matches(accessSelector)),
+        location: find(b => b.getAttribute("data-composer-navigation-target") === "run-location"),
+        clipboard: find(b => b.id === "scm-toolkit-codex-clipboard-submit"),
+        send: find(b => footer.contains(b)
+          && b.matches("button.bg-composer-primary, button.bg-primary-solid")
+          && /\b(send|stop|interrupt|submit|cancel run|queue|steer)\b/i.test(label(b))
+          && !/\b(settings|dictation)\b/i.test(label(b)))
+      }
+    };
+  }
+
+  function slot(node, footer) {
+    if (!node) return null;
+    if (node.scmToolkitLayoutSlot?.parentElement === footer) return node.scmToolkitLayoutSlot;
+    if (!footer.contains(node)) return node;
+    const modelBox = node.matches(modelSelector) ? node.closest(measuredControl)?.parentElement : null;
+    let control = node;
+    // Order the outermost single-button wrapper that generates a flex item.
+    // Native display:contents wrappers have no box for order or auto margins.
+    for (let parent = node.parentElement; parent !== footer;
+      parent = parent.parentElement) {
+      if (parent.querySelectorAll("button").length > 1) break;
+      if (getComputedStyle(parent).display !== "contents") control = parent;
+      if (parent === modelBox) break;
+    }
+    for (let parent = control.parentElement; parent !== footer;
+      parent = parent.parentElement) {
+      if (!parent.classList.contains("scm-toolkit-layout-group"))
+        parent.classList.add("scm-toolkit-layout-group");
+    }
+    return control;
+  }
+
+  function scan() {
+    if (document.documentElement.getAttribute("data-codex-window-type") !== "extension") return;
+    const found = locate();
+    if (!found) return;
+    const { footer, controls } = found;
+    const left = layout.left || (layout.visible || []).filter(id => id !== "send");
+    const right = layout.right || (layout.visible || []).filter(id => id === "send");
+    const ordered = [...left, ...right];
+    const targets = Object.fromEntries(Object.entries(controls).map(([id, node]) => [id, slot(node, footer)]));
+    const firstRight = right.find(id => {
+      const target = targets[id];
+      return target && footer.contains(target) && !hidden.has(id);
+    });
+    if (!footer.classList.contains("scm-toolkit-custom-layout-controlled"))
+      footer.classList.add("scm-toolkit-custom-layout-controlled");
+    const reserved = new Set();
+    // Keep React's native nodes in place and use footer flex order for the
+    // left/right rail. A single auto margin starts the right-aligned group.
+    ordered.forEach((id, index) => {
+      const target = targets[id];
+      if (!target || reserved.has(target)) return;
+      reserved.add(target);
+      const order = String(index);
+      if (target.style.order !== order) target.style.order = order;
+      if (footer.contains(target)) {
+        target.classList.toggle("scm-toolkit-layout-aligned", true);
+        if (id === "model") {
+          target.classList.add("scm-toolkit-layout-model");
+          target.classList.toggle("scm-toolkit-model-left", index < left.length);
+        }
+        target.classList.toggle("scm-toolkit-layout-right-start", id === firstRight);
+      }
+    });
+    for (const [id, target] of Object.entries(targets)) {
+      if (!target) continue;
+      const node = controls[id];
+      const shouldHide = hidden.has(id);
+      if (target.classList.contains("scm-toolkit-layout-concealed") !== shouldHide) {
+        target.classList.toggle("scm-toolkit-layout-concealed", shouldHide);
+      }
+      if (node.scmToolkitLayoutSlot === target
+        && node.classList.contains("scm-toolkit-layout-concealed") !== shouldHide) {
+        node.classList.toggle("scm-toolkit-layout-concealed", shouldHide);
+      }
+    }
+  }
+
+  let pending = false;
+  function schedule() {
+    if (pending) return;
+    pending = true;
+    requestAnimationFrame(() => {
+      pending = false;
+      try { scan(); } catch (error) {
+        console.warn("Sweetiebot Codex composer layout unavailable", error);
+      }
+    });
+  }
+  if (globalThis.__SCM_TOOLKIT_COMPOSER_LAYOUT_TEST__) {
+    Object.assign(globalThis.__SCM_TOOLKIT_COMPOSER_LAYOUT_TEST__, {locate, slot, scan, label});
+    return;
+  }
+  schedule();
+  new MutationObserver(schedule).observe(document.documentElement, {
+    subtree: true, childList: true, attributes: true,
+    attributeFilter: ["class", "aria-label", "data-composer-navigation-target", "data-codex-window-type"]
+  });
+})();

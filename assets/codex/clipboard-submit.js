@@ -15,6 +15,8 @@
     const NATIVE_CLIPBOARD_MODULE = null /* scm-toolkit-native-clipboard */;
 
     async function readClipboard(load = path => import(path), module = NATIVE_CLIPBOARD_MODULE) {
+        const readHostClipboard = globalThis.scmToolkitReadCodexClipboard;
+        if (typeof readHostClipboard === 'function') return readHostClipboard();
         if (module) {
             try {
                 const { appServices } = await load(module);
@@ -36,23 +38,57 @@
         return Boolean(element && element.isConnected && element.getClientRects().length);
     }
 
+    function composerControl(button) {
+        // Queued messages expose their own Steer/Send actions. The native rail
+        // exclusion also works before the optional queue bridge tags its rows.
+        return Boolean(button && !button.closest?.(
+            '[data-composer-rail], [data-scm-toolkit-queue-id], .scm-toolkit-queue-editor'
+        ));
+    }
+
     function classify(button, includeDisabled = false) {
-        if (!button || button.id === BUTTON_ID || !visible(button)
+        if (!composerControl(button) || button.id === BUTTON_ID || !visible(button)
             || (!includeDisabled && (button.disabled || button.getAttribute('aria-disabled') === 'true'))) return '';
         const name = label(button);
         if (/\b(stop|cancel|interrupt|pause|voice|dictat|microphone|retry)\b/i.test(name)) return '';
         if (/\bqueue\b/i.test(name) && !/\b(remove|delete|edit|reorder)\b/i.test(name)) return 'queue';
-        if (/\b(send|submit)\b/i.test(name) && !/\bsettings?\b/i.test(name)) return 'send';
+        if (/\b(send|submit|steer)\b/i.test(name) && !/\bsettings?\b/i.test(name)) return 'send';
         if (button.type === 'submit') return 'send';
         return '';
     }
 
+    function runInProgress(props) {
+        return props?.turn?.serverInProgress ?? props?.isResponseInProgress;
+    }
+
+    function nativeFooter(button) {
+        const key = Object.keys(button || {}).find(key => key.startsWith('__reactFiber$'));
+        let fiber = key && button[key];
+        let top = fiber;
+        while (top?.return) top = top.return;
+        if (top?.stateNode?.current && top.stateNode.current !== top) fiber = fiber.alternate;
+        for (let depth = 0; fiber && depth < 40; fiber = fiber.return, depth++) {
+            const props = fiber.memoizedProps;
+            if (typeof runInProgress(props) === 'boolean'
+                && typeof props.handleSubmit === 'function' && typeof props.onStop === 'function') return props;
+        }
+        return null;
+    }
+
+    function nativeSubmit(button) {
+        const footer = nativeFooter(button);
+        // Newer footers accept a click timestamp and always use the primary action.
+        return footer?.turn ? null : footer;
+    }
+
     function chooseAction(buttons, active, pendingQueue = false) {
         const eligible = buttons.filter(button => classify(button));
-        const queue = eligible.find(button => classify(button) === 'queue');
-        // Do not submit ahead of existing native queued messages.
-        if (pendingQueue) return queue || (active ? eligible.find(button => classify(button) === 'send') : null) || null;
-        return (active && queue) || eligible.find(button => classify(button) === 'send') || null;
+        if (active || pendingQueue) {
+            return eligible.find(button => classify(button) === 'queue')
+                || eligible.find(button => nativeSubmit(button)) || null;
+        }
+        return eligible.find(button => classify(button) === 'send'
+            && !/\bsteer\b/i.test(label(button))) || null;
     }
 
     function hasPendingQueue(root) {
@@ -64,7 +100,7 @@
     // Mounting must not depend on an enabled Send button: after a chat starts,
     // Send can be disabled (empty draft) or replaced by Stop during a run.
     function chooseMountTarget(buttons, active) {
-        const candidates = buttons.filter(button => button && button.id !== BUTTON_ID && visible(button));
+        const candidates = buttons.filter(button => composerControl(button) && button.id !== BUTTON_ID && visible(button));
         const kind = button => RUNNING_CONTROL.test(label(button)) ? 'stop' : classify(button, true);
         const find = (target, enabledOnly = false) => candidates.find(button =>
             kind(button) === target && (!enabledOnly
@@ -75,7 +111,8 @@
 
     function isRunning(root) {
         return [...root.querySelectorAll('button')].some(button =>
-            visible(button) && RUNNING_CONTROL.test(label(button)))
+            composerControl(button) && visible(button)
+                && (RUNNING_CONTROL.test(label(button)) || runInProgress(nativeFooter(button))))
             || Boolean(root.querySelector('[data-state="streaming"], [data-state="generating"], [data-state="running"]'));
     }
 
@@ -86,7 +123,8 @@
         for (const anchor of [...anchors, ...editors]) {
             let root = anchor.parentElement;
             for (let depth = 0; root && root !== document.body && depth < 10; depth++, root = root.parentElement) {
-                const editor = [...root.querySelectorAll(EDITOR_SELECTOR)].find(visible);
+                const editor = [...root.querySelectorAll(EDITOR_SELECTOR)].find(editor => visible(editor)
+                    && !editor.closest?.('.scm-toolkit-queue-editor'));
                 if (!editor) continue;
                 const mountTarget = chooseMountTarget([...root.querySelectorAll('button')], isRunning(root));
                 if (mountTarget) return { root, editor, mountTarget };
@@ -207,11 +245,20 @@
                 }
                 const active = isRunning(current.root);
                 const pendingQueue = hasPendingQueue(current.root);
-                const action = chooseAction([...current.root.querySelectorAll('button')], active, pendingQueue);
-                if (!action) continue;
-                // Only click the native Send / Queue action; never click Stop
-                // or synthesize Enter, which could change the draft instead.
-                action.click();
+                const queue = active || pendingQueue;
+                const queueClipboard = editor.__scmToolkitQueueClipboard;
+                if (queue && typeof queueClipboard === 'function') {
+                    await queueClipboard();
+                } else {
+                    const action = chooseAction([...current.root.querySelectorAll('button')], active, pendingQueue);
+                    if (!action) continue;
+                    const native = nativeSubmit(action);
+                    if (queue && native && classify(action) !== 'queue') {
+                        await native.handleSubmit({followUpSubmitAction: 'queue'});
+                    } else {
+                        action.click();
+                    }
+                }
                 message(button, active || pendingQueue ? 'Queue clipboard prompt' : 'Send clipboard prompt');
                 return;
             }
@@ -269,6 +316,7 @@
 
     // Pure helpers are exposed only to the local Node test harness.
     if (globalThis.__SCM_TOOLKIT_CLIPBOARD_TEST__) {
+        globalThis.__SCM_TOOLKIT_CLIPBOARD_TEST__.nativeSubmit = nativeSubmit;
         globalThis.__SCM_TOOLKIT_CLIPBOARD_TEST__.classify = classify;
         globalThis.__SCM_TOOLKIT_CLIPBOARD_TEST__.chooseAction = chooseAction;
         globalThis.__SCM_TOOLKIT_CLIPBOARD_TEST__.hasPendingQueue = hasPendingQueue;

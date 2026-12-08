@@ -1,22 +1,21 @@
 name: Checks
 
 on:
-  # Every push to main runs the full check suite independently.
-  push:
-    branches: [main]
-  # PR updates run the same suite but can supersede older checks for that PR.
+  # Run the full suite on PR changes, not again after each merge to main.
   pull_request:
+  # Maintainers can still run the full suite explicitly for diagnostics.
+  workflow_dispatch:
 
-# Only PR runs can cancel one another. Use unique groups for main pushes
-# and rerun attempts to avoid replacing even queued main runs.
+# New PR revisions supersede older PR runs; manually triggered runs are independent.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || format('main-{0}-{1}', github.run_id, github.run_attempt) }}
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || format('manual-{0}', github.run_id) }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
 
 jobs:
+
   python-compatibility:
     name: Python repair and web-commit safety (3.12 and 3.14)
     runs-on: ubuntu-latest
@@ -40,16 +39,16 @@ jobs:
         continue-on-error: true
         run: |
           python -m unittest -v \
-            tests.commits.background_commit.BackgroundCommitTests.test_published_external_commit_blocks_placeholder_replacement \
-            tests.commits.background_commit.BackgroundCommitTests.test_web_commit_published_during_generation_cannot_replace_history \
-            tests.commits.background_commit.BackgroundCommitTests.test_published_followup_after_title_is_ready_blocks_replacement \
-            tests.commits.background_commit.BackgroundCommitTests.test_published_web_followup_blocks_multiple_pending_local_titles \
-            tests.commits.background_commit.BackgroundCommitTests.test_published_provisional_without_followup_keeps_existing_sha \
-            tests.commits.background_commit.BackgroundCommitTests.test_published_ancestor_allows_unpublished_local_title_finalization \
-            tests.commits.background_commit.BackgroundCommitTests.test_previously_blocked_published_job_can_resume_without_rewrite \
-            tests.commits.background_commit.BackgroundCommitTests.test_published_title_fast_forwards_clean_branch_to_web_commits \
-            tests.commits.background_commit.BackgroundCommitTests.test_published_title_does_not_fast_forward_dirty_checkout \
-            tests.commits.background_commit.BackgroundCommitTests.test_linear_external_commit_survives_pending_title_and_push
+            tests.commits.background_history.BackgroundCommitHistoryTests.test_published_external_commit_blocks_placeholder_replacement \
+            tests.commits.background_history.BackgroundCommitHistoryTests.test_web_commit_published_during_generation_cannot_replace_history \
+            tests.commits.background_history.BackgroundCommitHistoryTests.test_published_followup_after_title_is_ready_blocks_replacement \
+            tests.commits.background_history.BackgroundCommitHistoryTests.test_published_web_followup_blocks_multiple_pending_local_titles \
+            tests.commits.background_history.BackgroundCommitHistoryTests.test_published_provisional_without_followup_keeps_existing_sha \
+            tests.commits.background_history.BackgroundCommitHistoryTests.test_published_ancestor_allows_unpublished_local_title_finalization \
+            tests.commits.background_history.BackgroundCommitHistoryTests.test_previously_blocked_published_job_can_resume_without_rewrite \
+            tests.commits.background_history.BackgroundCommitHistoryTests.test_published_title_fast_forwards_clean_branch_to_web_commits \
+            tests.commits.background_history.BackgroundCommitHistoryTests.test_published_title_does_not_fast_forward_dirty_checkout \
+            tests.commits.background_history.BackgroundCommitHistoryTests.test_linear_external_commit_survives_pending_title_and_push
       - name: Set up Python 3.14
         id: setup314
         if: ${{ !cancelled() }}
@@ -67,16 +66,16 @@ jobs:
         continue-on-error: true
         run: |
           python -m unittest -v \
-            tests.commits.background_commit.BackgroundCommitTests.test_published_external_commit_blocks_placeholder_replacement \
-            tests.commits.background_commit.BackgroundCommitTests.test_web_commit_published_during_generation_cannot_replace_history \
-            tests.commits.background_commit.BackgroundCommitTests.test_published_followup_after_title_is_ready_blocks_replacement \
-            tests.commits.background_commit.BackgroundCommitTests.test_published_web_followup_blocks_multiple_pending_local_titles \
-            tests.commits.background_commit.BackgroundCommitTests.test_published_provisional_without_followup_keeps_existing_sha \
-            tests.commits.background_commit.BackgroundCommitTests.test_published_ancestor_allows_unpublished_local_title_finalization \
-            tests.commits.background_commit.BackgroundCommitTests.test_previously_blocked_published_job_can_resume_without_rewrite \
-            tests.commits.background_commit.BackgroundCommitTests.test_published_title_fast_forwards_clean_branch_to_web_commits \
-            tests.commits.background_commit.BackgroundCommitTests.test_published_title_does_not_fast_forward_dirty_checkout \
-            tests.commits.background_commit.BackgroundCommitTests.test_linear_external_commit_survives_pending_title_and_push
+            tests.commits.background_history.BackgroundCommitHistoryTests.test_published_external_commit_blocks_placeholder_replacement \
+            tests.commits.background_history.BackgroundCommitHistoryTests.test_web_commit_published_during_generation_cannot_replace_history \
+            tests.commits.background_history.BackgroundCommitHistoryTests.test_published_followup_after_title_is_ready_blocks_replacement \
+            tests.commits.background_history.BackgroundCommitHistoryTests.test_published_web_followup_blocks_multiple_pending_local_titles \
+            tests.commits.background_history.BackgroundCommitHistoryTests.test_published_provisional_without_followup_keeps_existing_sha \
+            tests.commits.background_history.BackgroundCommitHistoryTests.test_published_ancestor_allows_unpublished_local_title_finalization \
+            tests.commits.background_history.BackgroundCommitHistoryTests.test_previously_blocked_published_job_can_resume_without_rewrite \
+            tests.commits.background_history.BackgroundCommitHistoryTests.test_published_title_fast_forwards_clean_branch_to_web_commits \
+            tests.commits.background_history.BackgroundCommitHistoryTests.test_published_title_does_not_fast_forward_dirty_checkout \
+            tests.commits.background_history.BackgroundCommitHistoryTests.test_linear_external_commit_survives_pending_title_and_push
       - name: Require all four Python compatibility checks to pass
         if: ${{ !cancelled() }}
         env:
@@ -198,14 +197,18 @@ jobs:
           node --check extension/branches/strip.js
           node --check extension/branches/actions.js
           node --check tests/branches/window.js
-          node --check tests/branches/strip.js
+          node --check tests/branches/strip/core.js
           node --check tests/branches/shared-main.js
+          node --check extension/branches/prepared-worktrees.js
+          node --check tests/branches/prepared-worktrees.js
       - name: Test live-window focus, refusal, and stale session handling
         run: node tests/branches/window.js
       - name: Test Git's occupied-branch checkout guard
-        run: node tests/branches/strip.js
+        run: node tests/branches/strip/core.js
       - name: Test real Git worktrees, session publication, and branch handoff
-        run: node tests/branches/shared-main.js
+        run: |
+          node tests/branches/shared-main.js
+          node --test tests/branches/prepared-worktrees.js
 
   worktree-shutdown-safety:
     name: Closed worktree safety (ubuntu-latest)
@@ -217,8 +220,8 @@ jobs:
           node-version: '22'
       - name: Check shutdown and pruning source and test syntax
         run: |
-          node --check extension/branches/workspace-activity.js
-          node --check extension/branches/workspace-prune.js
+          node --check extension/branches/workspace/activity.js
+          node --check extension/branches/workspace/prune.js
           node --check extension/branches/closed-worktree.js
           node --check tests/search/workspace-activity.js
           node --check tests/search/workspace-prune.js
@@ -258,8 +261,9 @@ jobs:
       - name: Browser-backed Codex webview simulation
         run: |
           python tests/browser/codex-queued-edit-browser.py
-          python tests/browser/codex-webview-browser.py
-          python tests/browser/codex-webview-iframe.py
+          python tests/browser/codex-submission-performance.py
+          python tests/browser/codex_webview/browser.py
+          python tests/browser/codex_webview/iframe.py
       - name: Commit wand placement, shared outline and workflow recovery
         run: python tests/browser/workflow-recovery-browser.py
       - name: Node.js timestamp, heading and countdown tests
@@ -289,7 +293,7 @@ jobs:
       - name: Check separate App auth wiring and regressions
         run: |
           node --check extension/github/app-identity.js
-          node --check extension/codex/kefania-runner.js
+          node --check extension/codex/kefania/runner.js
           node --check extension/github/local-pull-request.js
           node --check extension/merge/lindsey-bulk-merge.js
           node --check extension/github/pull-request.js
@@ -297,6 +301,7 @@ jobs:
           node tests/kefania/github-app-settings.js
           node tests/kefania/app-environment.js
           node tests/lindsey/bulk-merge.js
+          node tests/lindsey/resolver-auth.js
 
   packaged-runtime:
     name: Installed extension imports (ubuntu-latest)
@@ -338,22 +343,26 @@ jobs:
           node --check extension/branches/strip.js
           node --check extension/branches/actions.js
           node --check tests/branches/window.js
-          node --check tests/branches/strip.js
+          node --check tests/branches/strip/core.js
           node --check tests/branches/shared-main.js
+          node --check extension/branches/prepared-worktrees.js
+          node --check tests/branches/prepared-worktrees.js
       - name: Test live-window focus, refusal, and stale session handling
         if: ${{ !cancelled() }}
         run: node tests/branches/window.js
       - name: Test Git's occupied-branch checkout guard
         if: ${{ !cancelled() }}
-        run: node tests/branches/strip.js
+        run: node tests/branches/strip/core.js
       - name: Test real Git worktrees, session publication, and branch handoff
         if: ${{ !cancelled() }}
-        run: node tests/branches/shared-main.js
+        run: |
+          node tests/branches/shared-main.js
+          node --test tests/branches/prepared-worktrees.js
       - name: Check shutdown and pruning source and test syntax
         if: ${{ !cancelled() }}
         run: |
-          node --check extension/branches/workspace-activity.js
-          node --check extension/branches/workspace-prune.js
+          node --check extension/branches/workspace/activity.js
+          node --check extension/branches/workspace/prune.js
           node --check extension/branches/closed-worktree.js
           node --check tests/search/workspace-activity.js
           node --check tests/search/workspace-prune.js
@@ -509,3 +518,40 @@ jobs:
           else
             python tests/fixtures/browser-cookie-sessions.py "$runner"
           fi
+
+  required-checks:
+    name: Required CI checks
+    if: ${{ always() }}
+    needs:
+      - python-compatibility
+      - inventory
+      - coreml-bridge
+      - suites
+      - worktree-window-handoff
+      - worktree-shutdown-safety
+      - codex-webview-browser
+      - bot-app-identities
+      - packaged-runtime
+      - macos-functionality
+      - macos-native-prompt-transport
+      - native-prompt-transport
+    runs-on: ubuntu-latest
+    steps:
+      - name: Verify every required job succeeded
+        env:
+          JOB_RESULTS: ${{ toJSON(needs) }}
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+          import sys
+
+          jobs = json.loads(os.environ["JOB_RESULTS"])
+          for name, details in sorted(jobs.items()):
+              result = details["result"]
+              print(f"{name}: {result}")
+              if result != "success":
+                  print(f"::error::{name} returned {result}")
+          if any(details["result"] != "success" for details in jobs.values()):
+              sys.exit(1)
+          PY

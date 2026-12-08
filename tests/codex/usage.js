@@ -64,6 +64,24 @@ assert.equal(weeklyRemaining(usage(bucket(10080, 25), bucket(300, 0))), 75);
 assert.equal(weeklyRemaining(usage(bucket(300, 0), null)), null);
 assert.equal(weeklyRemaining(undefined), null);
 
+const modelLimits = {
+    rate_limit: null,
+    rate_limit_name: 'gpt-6.2-sol',
+    additional_rate_limits: [
+        { limit_name: 'gpt-6.2-sol', rate_limit: {
+            primary_window: bucket(300, 7), secondary_window: bucket(10080, 29),
+        } },
+        { limit_name: 'gpt-6.2-astra', rate_limit: {
+            primary_window: bucket(300, 30), secondary_window: bucket(10080, 40),
+        } },
+    ],
+};
+assert.equal(remaining(modelLimits, 'gpt-6.2-sol'), 93);
+assert.equal(weeklyRemaining(modelLimits, 'gpt-6.2-sol'), 71);
+assert.equal(remaining(modelLimits, 'gpt-6.2-astra'), 70);
+assert.equal(weeklyRemaining(modelLimits, 'gpt-6.2-astra'), 60);
+assert.equal(remaining(modelLimits), 93);
+
 const piePercent = context.scmToolkitUsagePiePercent;
 assert.equal(piePercent(100), 100);
 assert.equal(piePercent(42.4), 42);
@@ -165,7 +183,39 @@ assert.equal(meter.pie.style.display, 'inline-block');
 assert.equal(meter.limitLabel, undefined);
 meter.pie.update();
 assert.equal(meter.pie.textContent, '');
+// The weekly limit takes precedence even when the five-hour allowance is full.
+meter.setAttribute('percent', 100);
+meter.setAttribute('weekly-percent', 0);
+meter.update();
+meter.pie.update();
+assert.equal(meter.pie.getAttribute('percent'), '0');
+assert.equal(meter.pie.getAttribute('kind'), 'weekly');
+assert.equal(meter.pie.style.display, 'inline-grid');
+assert.equal(meter.pie.textContent, '!');
+assert.equal(meter.pie.getAttribute('aria-label'), 'Rate limited — 0% weekly Codex usage remaining');
+// Renewing the weekly allowance restores the five-hour percentage and green pie.
+meter.setAttribute('weekly-percent', 50);
+meter.update();
+meter.pie.update();
+assert.equal(meter.pie.getAttribute('percent'), '100');
+assert.equal(meter.pie.style.display, 'inline-block');
+assert.equal(meter.pie.textContent, '');
+assert.equal(meter.pie.getAttribute('aria-label'), '100% Codex usage remaining');
+// When the five-hour limit is exhausted instead, the usual warning remains.
+meter.setAttribute('percent', 0);
+meter.update();
+meter.pie.update();
+assert.equal(meter.pie.textContent, '!');
+assert.equal(meter.pie.getAttribute('aria-label'), 'Rate limited — 0% Codex usage remaining');
+// A known empty weekly allowance still warns if five-hour data is unavailable.
+meter.setAttribute('percent', 'unavailable');
+meter.setAttribute('weekly-percent', 0);
+meter.update();
+meter.pie.update();
+assert.equal(meter.pie.getAttribute('percent'), '0');
+assert.equal(meter.pie.textContent, '!');
 const usageSource = fs.readFileSync(path.join(__dirname, '../../assets/codex/usage.js'), 'utf8');
+assert.ok(usageSource.includes('scm-toolkit-usage-meter[weekly-percent="0"]'));
 assert.doesNotMatch(usageSource, /scm-toolkit-usage-add-button|scm-toolkit-usage-replaced|attachToAddButton/);
 assert.doesNotMatch(usageSource, /button\[aria-label="Add files and more"\]/);
 const MenuReset = components.get('scm-toolkit-menu-reset');
@@ -251,5 +301,37 @@ context.scmToolkitApplyUsageDialogRelativeTimes({
 }, lateEvening);
 assert.equal(resetRows[0].textContent, '');
 assert.equal(resetRows[1].textContent, '');
+
+// Mutation refreshes inspect new/changed labels, preserving the periodic full
+// refresh without rescanning historic messages on every composer keystroke.
+let usageMutationCallback;
+let fullTextScans = 0;
+const observedDocument = {
+    createElement: () => ({textContent: ''}),
+    head: {append() {}},
+    querySelectorAll(selector) {
+        if (selector === '*') fullTextScans++;
+        return [];
+    },
+};
+const observerContext = vm.createContext({...context,
+    document: observedDocument,
+    scmToolkitHideUsageResetTimes: false,
+    MutationObserver: class {
+        constructor(callback) { usageMutationCallback = callback; }
+        observe() {}
+    },
+});
+vm.runInContext(fs.readFileSync(path.join(__dirname, '../../assets/codex/usage.js'), 'utf8'), observerContext);
+assert.equal(fullTextScans, 1);
+const changedLabel = {nodeType: 1, children: [], textContent: 'Your rate limit resets in 0m.',
+    querySelectorAll: () => [], closest: () => null};
+usageMutationCallback([{type: 'childList', target: observedDocument, addedNodes: [changedLabel]}]);
+assert.equal(changedLabel.textContent, 'Your rate limit resets in 1m.');
+assert.equal(fullTextScans, 1);
+changedLabel.textContent = 'Your rate limit resets in 0m.';
+usageMutationCallback([{type: 'characterData', target: {parentElement: changedLabel}}]);
+assert.equal(changedLabel.textContent, 'Your rate limit resets in 1m.');
+assert.equal(fullTextScans, 1);
 
 console.log('Codex five-hour usage and reset regression checks passed.');

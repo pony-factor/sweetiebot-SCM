@@ -22,6 +22,7 @@ function setup() {
   git('config', 'user.name', 'Human Author');
   git('config', 'user.email', 'human@example.invalid');
   fs.writeFileSync(path.join(root, 'shared.txt'), 'common\n');
+  fs.writeFileSync(path.join(root, 'old.txt'), 'older documentation\n');
   git('add', '.'); git('commit', '-m', 'Initial');
   git('branch', 'topic');
   fs.writeFileSync(path.join(root, 'main.txt'), 'existing main work\n');
@@ -48,16 +49,26 @@ async function run() {
   // Exercise actual Git commits through the App writer, mocking only network
   // authorization/publication and the external conflict proposal service.
   for (const strategy of ['merge', 'squash']) {
-    for (const scenario of ['clean', 'conflict', 'cancel', 'edited', 'index-changed']) {
+    for (const scenario of ['clean', 'no-installation', 'conflict', 'browser', 'cancel', 'edited', 'index-changed']) {
       const { root, git, repository, options } = setup();
       try {
-        if (scenario !== 'clean') {
+        const missingApp = scenario === 'no-installation';
+        const conflicts = scenario !== 'clean' && !missingApp;
+        if (conflicts) {
           git('switch', 'main');
           fs.writeFileSync(path.join(root, 'shared.txt'), 'main change\n');
+          if (scenario === 'browser') {
+            fs.writeFileSync(path.join(root, 'keep.txt'), 'main variant\n');
+            fs.unlinkSync(path.join(root, 'old.txt'));
+          }
           git('add', '.'); git('commit', '-m', 'Conflicting main edit');
           git('update-ref', 'refs/remotes/origin/main', git('rev-parse', 'main'));
           git('switch', 'topic');
           fs.writeFileSync(path.join(root, 'shared.txt'), 'topic change\n');
+          if (scenario === 'browser') {
+            fs.writeFileSync(path.join(root, 'keep.txt'), 'topic variant\n');
+            fs.appendFileSync(path.join(root, 'old.txt'), 'topic edit\n');
+          }
           git('add', '.'); git('commit', '-m', 'Conflicting topic edit');
         }
         const before = git('rev-parse', 'HEAD');
@@ -65,25 +76,43 @@ async function run() {
         let pushed = 0, proposed = 0;
         const createPublisher = () => syncPublisher(root, 'origin', {
           enabled: () => true,
-          identity: async () => ({ name: 'lindsey-fixture[bot]', email: '123+lindsey-fixture[bot]@users.noreply.github.com' }),
-          transport: () => ({ gitToken: async () => 'fixture-token' }),
+          identity: async () => {
+            assert(!missingApp, 'Local attribution needs no App identity lookup');
+            return { name: 'lindsey-fixture[bot]', email: '123+lindsey-fixture[bot]@users.noreply.github.com' };
+          },
+          transport: () => ({ gitToken: async () => {
+            if (missingApp) throw Object.assign(Error('Installation missing'), { code: 'SWEETIEBOT_APP_REPOSITORY_ACCESS' });
+            return 'fixture-token';
+          } }),
           run: async (command, args, opts) => {
             if (args[0] === 'remote') return { stdout: 'https://github.com/owner/repo.git' };
             if (args.includes('push')) {
               pushed++;
               assert(args.includes(git('rev-parse', 'HEAD') + ':refs/heads/topic'));
-              assert.equal(opts.env.GH_TOKEN, 'fixture-token');
+              if (missingApp) {
+                assert.deepEqual(args, ['push', 'origin', git('rev-parse', 'HEAD') + ':refs/heads/topic']);
+                assert.equal(opts.env.GH_TOKEN, process.env.GH_TOKEN);
+              } else assert.equal(opts.env.GH_TOKEN, 'fixture-token');
               return { stdout: '' };
             }
             return exec(command, args, opts);
           }
         });
+        const preparePreview = () => { throw Error('Preview generation is mocked by resolveConflicts'); };
         const result = syncBranch(repository, { ...options, strategy, createPublisher,
-          reviewConflicts: async (_, details) => { assert.equal(details.appIdentity, true); return 'lindsey'; },
-          resolveConflicts: async () => {
+          reviewConflicts: async (_, details) => {
+            assert.equal(details.publishingRepository, 'owner/repo');
+            return { lindsey: preparePreview, browser: ['browser', 'cancel'].includes(scenario) };
+          },
+          resolveConflicts: async (checkout, preview) => {
+            assert.equal(checkout, repository);
+            assert.equal(preview, preparePreview, 'The approved resolver is forwarded to conflict resolution');
             proposed++;
             assert(git('ls-files', '-u'), 'Resolver receives the actual conflicting index');
-            if (scenario === 'cancel') return undefined;
+            if (scenario === 'cancel') {
+              assert.equal(repository.inputBox.value, 'Human draft');
+              return undefined;
+            }
             const contents = 'main change\ntopic change\n';
             fs.writeFileSync(path.join(root, 'shared.txt'), contents);
             if (scenario === 'edited') fs.appendFileSync(path.join(root, 'shared.txt'), 'later edit\n');
@@ -91,7 +120,21 @@ async function run() {
               fs.writeFileSync(path.join(root, 'unreviewed'), 'keep separate\n');
               git('add', 'unreviewed');
             }
-            return { files: [{ path: 'shared.txt', sha256: createHash('sha256').update(contents).digest('hex') }] };
+            const files = [{ path: 'shared.txt', sha256: createHash('sha256').update(contents).digest('hex') }];
+            if (scenario !== 'browser') return { files };
+            const kept = 'topic variant\n';
+            fs.writeFileSync(path.join(root, 'keep.txt'), kept);
+            files.push({ path: 'keep.txt', sha256: createHash('sha256').update(kept).digest('hex') });
+            fs.unlinkSync(path.join(root, 'old.txt'));
+            files.push({ path: 'old.txt', deleted: true });
+            return { files, decisions: [
+              { path: 'shared.txt', title: '🛠️ Preserve both edits to the shared file',
+                description: 'Keep the independent main and topic lines.' },
+              { path: 'keep.txt', title: '🛠️ Keep the topic variant',
+                description: 'The branch already contains the selected behavior.' },
+              { path: 'old.txt', title: '🛠️ Remove obsolete documentation',
+                description: 'The approved resolution removes the obsolete path.' }
+            ] };
           }
         });
         if (['edited', 'index-changed'].includes(scenario)) {
@@ -99,19 +142,31 @@ async function run() {
         } else {
           assert.equal(await result, scenario === 'cancel' ? false : 'topic');
         }
-        const success = ['clean', 'conflict'].includes(scenario);
+        const success = ['clean', 'no-installation', 'conflict', 'browser'].includes(scenario);
         assert.equal(pushed, success ? 1 : 0);
-        assert.equal(proposed, scenario === 'clean' ? 0 : 1);
+        assert.equal(proposed, conflicts ? 1 : 0);
         assert.equal(git('rev-parse', 'main'), main, 'Synchronization never rewrites main');
         assert.equal(git('show', '-s', '--format=%an', before), 'Human Author', 'Existing authors remain intact');
         assert.equal(git('config', 'user.name'), 'Human Author', 'App identity does not change user config');
         if (!success) {
           assert.equal(git('rev-parse', 'HEAD'), before, 'Cancelled or stale proposals cannot create a commit');
+          if (scenario === 'cancel') assert.equal(repository.inputBox.value, 'Human draft');
           continue;
         }
-        assert.equal(git('show', '-s', '--format=%an%x00%ae%x00%cn%x00%ce'),
-          'lindsey-fixture[bot]\x00123+lindsey-fixture[bot]@users.noreply.github.com\x00lindsey-fixture[bot]\x00123+lindsey-fixture[bot]@users.noreply.github.com');
-        assert.equal(git('rev-parse', 'HEAD^'), before);
+        const name = missingApp ? 'Lindsey Pony' : 'lindsey-fixture[bot]';
+        const email = missingApp ? '346700433+sync@users.noreply.github.com' : '123+lindsey-fixture[bot]@users.noreply.github.com';
+        assert.equal(git('show', '-s', '--format=%an%x00%ae%x00%cn%x00%ce'), [name, email, name, email].join('\x00'));
+        if (missingApp) assert(!fs.existsSync(path.join(root, '.git', 'sweetiebot-sync-reports')));
+        if (scenario === 'browser') {
+          assert.equal(git('rev-parse', 'HEAD~3'), before);
+          assert.equal(git('show', '-s', '--format=%s', 'HEAD'), '🔄 Sync branch to main');
+          assert.equal(git('show', '-s', '--format=%B', 'HEAD~2'),
+            '🛠️ Preserve both edits to the shared file\n\nKeep the independent main and topic lines.');
+          assert.equal(git('diff', '--name-only', 'HEAD~3', 'HEAD~2'), 'shared.txt');
+          assert.equal(git('diff', '--name-status', 'HEAD~2', 'HEAD^'), 'D\told.txt');
+          assert.equal(git('diff', '--name-only', 'HEAD^', 'HEAD'), 'main.txt');
+          assert.equal(git('show', '-s', '--format=%an', 'HEAD^'), 'lindsey-fixture[bot]');
+        } else assert.equal(git('rev-parse', 'HEAD^'), before);
         assert.equal(git('status', '--porcelain'), '');
         assert.equal(git('show', '-s', '--format=%P').split(' ').length, strategy === 'merge' ? 2 : 1);
         assert(!git('log', '-1', '--format=%B').includes('Co-authored-by:'), 'Routine automation invents no assistant credits');
@@ -147,6 +202,23 @@ async function run() {
       await assert.rejects(syncBranch(repository, { ...options, strategy }), /Commit or stash/);
       assert.equal(git('rev-parse', 'HEAD'), tip);
       assert.equal(fs.readFileSync(path.join(root, 'draft.txt'), 'utf8'), 'Unreviewed local edit\n');
+    } finally { fs.rmSync(root, { recursive: true, force: true }); }
+  }
+  {
+    const { root, git, repository, options } = setup();
+    try {
+      await syncBranch(repository, { ...options, strategy: 'squash' });
+      const squashTip = git('rev-parse', 'HEAD');
+      const tree = git('rev-parse', 'HEAD^{tree}');
+      assert.equal(git('diff', '--name-only', 'origin/main...HEAD'), 'main.txt\ntopic.txt');
+      await syncBranch(repository, options);
+      const syncTip = git('rev-parse', 'HEAD');
+      assert.equal(git('rev-parse', 'HEAD^1'), squashTip);
+      assert.equal(git('rev-parse', 'HEAD^2'), git('rev-parse', 'origin/main'));
+      assert.equal(git('rev-parse', 'HEAD^{tree}'), tree);
+      assert.equal(git('diff', '--name-only', 'origin/main...HEAD'), 'topic.txt');
+      await syncBranch(repository, options);
+      assert.equal(git('rev-parse', 'HEAD'), syncTip);
     } finally { fs.rmSync(root, { recursive: true, force: true }); }
   }
   // Conflicts must not be committed automatically under a routine sync title.

@@ -4,6 +4,7 @@ const path = require('node:path');
 const vm = require('node:vm');
 
 const hooks = {};
+const globals = { __SCM_TOOLKIT_CLIPBOARD_TEST__: hooks };
 const document = { body: {}, querySelectorAll: () => [] };
 let clipboardText = '';
 let timeoutTicks = 0;
@@ -12,7 +13,7 @@ const navigator = { clipboard: { readText: async () => clipboardText } };
 vm.runInNewContext(fs.readFileSync(
     path.join(__dirname, '../../assets/codex/clipboard-submit.js'), 'utf8'
 ), {
-    globalThis: { __SCM_TOOLKIT_CLIPBOARD_TEST__: hooks },
+    globalThis: globals,
     document,
     navigator,
     Event: class { constructor(type) { this.type = type; } },
@@ -43,7 +44,7 @@ assert.equal(hooks.classify(queue), 'queue');
 assert.equal(hooks.classify(stop), '');
 assert.equal(hooks.chooseAction([send, stop], false), send);
 assert.equal(hooks.chooseAction([send, stop, queue], true), queue);
-assert.equal(hooks.chooseAction([send, stop], true), send, 'native default queues active follow-ups');
+assert.equal(hooks.chooseAction([send, stop], true), null, 'an ambiguous Send must not steer an active turn');
 assert.equal(hooks.chooseAction([send, queue], false, true), queue, 'FIFO queue goes first');
 assert.equal(hooks.chooseAction([send], false, true), null, 'never leapfrog a pending queue');
 assert.equal(hooks.chooseAction([send, queue], false, false), send, 'idle clipboard submits');
@@ -66,6 +67,25 @@ assert.equal(hooks.chooseMountTarget([stop, disabledSend], true), stop);
 assert.equal(hooks.chooseMountTarget([stop, queue], true), queue);
 assert.equal(hooks.chooseAction([stop], true), null, 'never click Stop instead of queueing');
 
+// Queue-row Steer buttons appear before the composer in DOM order. They must
+// never own the clipboard icon or receive its submission, even before tagging.
+const queuedActions = ['[data-composer-rail]', '[data-scm-toolkit-queue-id]', '.scm-toolkit-queue-editor']
+    .flatMap(container => ['Steer', 'Queue message', 'Send message', 'Stop response'].map(name => {
+        const action = button(name);
+        action.closest = selector => selector.includes(container) ? {} : null;
+        return action;
+    }));
+for (const action of queuedActions) {
+    assert.equal(hooks.classify(action), '', 'queue controls are not composer actions');
+    assert.equal(hooks.chooseMountTarget([action, disabledSend], true), disabledSend);
+    assert.equal(hooks.chooseMountTarget([action], true), null);
+    assert.equal(hooks.chooseAction([action, queue], true, true), queue);
+    assert.equal(hooks.chooseAction([action], true, true), null);
+}
+const composerSteer = button('Steer');
+assert.equal(hooks.chooseMountTarget([...queuedActions, composerSteer], true), composerSteer,
+    'the composer primary action can itself be Steer');
+
 // Exercise the composer search as well as the target selector: the original
 // bug dropped the entire composer surface when Send was disabled or absent.
 function surfaceWith(buttons) {
@@ -84,6 +104,12 @@ function surfaceWith(buttons) {
 assert.equal(surfaceWith([disabledSend]).mountTarget, disabledSend);
 assert.equal(surfaceWith([stop]).mountTarget, stop);
 assert.equal(surfaceWith([stop, queue]).mountTarget, queue);
+assert.equal(surfaceWith([...queuedActions, disabledSend]).mountTarget, disabledSend,
+    'queue controls preceding the empty composer cannot capture its clipboard icon');
+const mainSurface = surfaceWith([send]);
+const queuedEditor = {isConnected:true,getClientRects:()=>[1],closest:()=>({})};
+mainSurface.root.querySelectorAll = selector => selector === 'button' ? [send] : [queuedEditor, mainSurface.editor];
+assert.equal(hooks.findSurface().editor, mainSurface.editor, 'clipboard must skip the queued-message editor');
 console.log('Codex clipboard button action-selection checks passed.');
 
 
@@ -93,6 +119,10 @@ console.log('Codex clipboard button action-selection checks passed.');
 async function runClipboardChecks() {
     const browserRead = navigator.clipboard.readText;
     navigator.clipboard.readText = async () => { throw new Error('NotAllowedError'); };
+    globals.scmToolkitReadCodexClipboard = async () => 'clipboard on first click';
+    assert.equal(await hooks.readClipboard(), 'clipboard on first click',
+        'the host reads the clipboard even when the webview cannot access it');
+    delete globals.scmToolkitReadCodexClipboard;
     assert.equal(await hooks.readClipboard(async module => {
         assert.equal(module, './index.extension-fixture.js');
         return { appServices: { clipboard: { readText: async () => 'native clipboard' } } };
@@ -195,6 +225,81 @@ async function runClipboardChecks() {
     assert.equal(nativeClicks, 2, 'clicks native Send even when persistence lags');
     assert.equal(setCalls, 1);
     assert.equal(liveText, '', 'native Send clears the submitted document');
+
+    // Modern Codex exposes Steer as its primary action, without a Stop button.
+    // Explicit native queue submission must override that primary default.
+    let queued = 0;
+    const nativeProps = {
+        isResponseInProgress: true,
+        onStop() { throw Error('clipboard must never stop the response'); },
+        async handleSubmit(options) {
+            assert.equal(options.followUpSubmitAction, 'queue');
+            queued++;
+            liveText = '';
+        },
+    };
+    submit.getAttribute = key => key === 'aria-label' ? 'Steer' : null;
+    submit.__reactFiber$fixture = {memoizedProps:nativeProps};
+    submit.click = () => { throw Error('primary click would steer'); };
+    await hooks.sendClipboard(clipboardButton);
+    assert.equal(queued, 1, 'running follow-up explicitly enters the queue');
+    assert.equal(liveText, '');
+    nativeProps.isResponseInProgress = false;
+    root.querySelector = selector => selector.includes('queue-id') ? {} : null;
+    await hooks.sendClipboard(clipboardButton);
+    assert.equal(queued, 2, 'idle pending queue also retains FIFO order');
+    const currentRoot = {stateNode:{current:null}};
+    currentRoot.stateNode.current = currentRoot;
+    const committed = {memoizedProps:nativeProps,return:currentRoot};
+    submit.__reactFiber$fixture = {memoizedProps:{...nativeProps, handleSubmit(){throw Error('stale callback');}},
+        return:{stateNode:currentRoot.stateNode},alternate:committed};
+    assert.equal(hooks.nativeSubmit(submit), nativeProps, 'uses the committed React handler');
+    await hooks.sendClipboard(clipboardButton);
+    assert.equal(queued, 3);
+    delete submit.__reactFiber$fixture;
+    root.querySelector = () => null;
+    submit.getAttribute = key => key === 'aria-label' ? 'Send message' : null;
+    submit.click = () => { nativeClicks++; liveText = ''; };
+
+    // Current Codex puts running state on the footer turn. Its click handler
+    // always chooses the primary action, while the editor's shortcut queues.
+    submit.getAttribute = key => key === 'aria-label' ? 'Steer' : null;
+    submit.__reactFiber$fixture = {memoizedProps: {
+        turn: {serverInProgress: true},
+        onStop() { throw Error('clipboard must never stop the response'); },
+        handleSubmit() { throw Error('modern footer submit would steer'); },
+    }};
+    submit.click = () => { throw Error('primary click would steer'); };
+    editor.__scmToolkitQueueClipboard = null;
+    timeoutTicks = 0;
+    onTimeout = () => {
+        if (timeoutTicks === 4) {
+            editor.__scmToolkitQueueClipboard = () => {
+                queued++;
+                liveText = '';
+            };
+        }
+    };
+    clipboardText = 'queue on the current composer';
+    await hooks.sendClipboard(clipboardButton);
+    assert.equal(timeoutTicks, 4, 'waits for the committed Queue shortcut to become enabled');
+    assert.equal(queued, 4, 'queues while the modern footer exposes Steer');
+    assert.equal(liveText, '');
+    submit.getAttribute = key => key === 'aria-label' ? 'Stop response' : null;
+    await hooks.sendClipboard(clipboardButton);
+    assert.equal(queued, 5, 'queues when Stop is the only visible action');
+    assert.equal(liveText, '');
+    submit.getAttribute = key => key === 'aria-label' ? 'Send message' : null;
+    submit.__reactFiber$fixture.memoizedProps.turn.serverInProgress = false;
+    root.querySelector = selector => selector.includes('queue-id') ? {} : null;
+    await hooks.sendClipboard(clipboardButton);
+    assert.equal(queued, 6, 'joins the existing queue while the current composer is idle');
+    assert.equal(liveText, '');
+    root.querySelector = () => null;
+    delete editor.__scmToolkitQueueClipboard;
+    delete submit.__reactFiber$fixture;
+    submit.getAttribute = key => key === 'aria-label' ? 'Send message' : null;
+    submit.click = () => { nativeClicks++; liveText = ''; };
 
     // Clipboard reads can await a host/permission roundtrip. User edits during
     // that await must survive rather than being overwritten and submitted.

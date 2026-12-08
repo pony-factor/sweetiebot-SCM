@@ -1,4 +1,4 @@
-// Snapshots are read-only; explicit checkout handoffs can restore composer focus.
+// Snapshots are read-only. Explicit composer requests can restore focus or append a draft.
 function scmToolkitRegisterCodexSnapshot(api) {
     const uuid = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i;
     const composerFocus = typeof scmToolkitComposerFocus === 'function' ? scmToolkitComposerFocus() : null;
@@ -9,6 +9,29 @@ function scmToolkitRegisterCodexSnapshot(api) {
     let checkoutRequestId = 0;
     let shareGeneration = 0;
     let captureGeneration = 0;
+    let clipboardRequestId = 0;
+    let pendingClipboard;
+
+    globalThis.scmToolkitReadCodexClipboard = () => new Promise((resolve, reject) => {
+        if (pendingClipboard) {
+            reject(new Error('A clipboard read is already pending.'));
+            return;
+        }
+        const requestId = ++clipboardRequestId;
+        const finish = (text, error) => {
+            clearTimeout(timeout);
+            pendingClipboard = undefined;
+            if (error) reject(error);
+            else resolve(text);
+        };
+        const timeout = setTimeout(() => finish(undefined, new Error('Clipboard read timed out.')), 1500);
+        pendingClipboard = { requestId, finish };
+        try {
+            api.postMessage({ type: 'scm-toolkit-read-clipboard', requestId });
+        } catch (error) {
+            finish(undefined, error);
+        }
+    });
 
     const conversationId = (allowHidden = false) => {
         const locations = [
@@ -59,6 +82,13 @@ function scmToolkitRegisterCodexSnapshot(api) {
 
     window.addEventListener('message', async event => {
         const request = event.data;
+        if (request?.type === 'scm-toolkit-clipboard-result') {
+            if (pendingClipboard && pendingClipboard.requestId === request.requestId) {
+                const error = typeof request.text === 'string' ? undefined : new Error('Clipboard read failed.');
+                pendingClipboard.finish(request.text, error);
+            }
+            return;
+        }
         if (request?.type === 'scm-toolkit-cancel-capture') {
             ++captureGeneration;
             ++shareGeneration;
@@ -85,10 +115,10 @@ function scmToolkitRegisterCodexSnapshot(api) {
             return;
         }
         // Restore only after Codex announces its persisted state is ready.
-        if (request?.type === 'persisted-atom-sync' && !restored) {
+        if (request?.type === 'persisted-atom-sync' && (!restored || request.scmToolkitDraftThread)) {
             restored = true;
             const state = api.getState?.();
-            const saved = state?.[reloadKey];
+            const saved = request.scmToolkitDraftThread ?? state?.[reloadKey];
             if (saved !== undefined) {
                 const next = { ...state };
                 delete next[reloadKey];
@@ -100,6 +130,30 @@ function scmToolkitRegisterCodexSnapshot(api) {
         }
         // Checkout requests cannot fall through into transcript export.
         if (typeof request?.id !== 'string') return;
+        if (request.type === 'scm-toolkit-composer-prompt-request') {
+            let inserted = false;
+            try {
+                const editors = [...document.querySelectorAll('[data-composer-body] .ProseMirror[contenteditable="true"], .ProseMirror[contenteditable="true"]')]
+                    .filter(editor => editor.getClientRects().length && !editor.closest('.scm-toolkit-queue-editor'));
+                const editor = editors.length === 1 ? editors[0] : undefined;
+                const view = editor?.__scmToolkitComposer?.view ?? editor?.pmViewDesc?.view;
+                const prompt = request.composerPrompt;
+                if (view?.editable && !view.isDestroyed && typeof prompt === 'string' && prompt.trim() && prompt.length <= 12000) {
+                    const { doc, schema, tr } = view.state;
+                    const paragraph = schema.nodes.paragraph;
+                    const lines = prompt.split(/\r\n|\r|\n/).map(line => paragraph.create(null, line ? schema.text(line) : null));
+                    const empty = doc.childCount === 1 && doc.firstChild.type === paragraph && !doc.firstChild.childCount;
+                    view.dispatch(empty ? tr.replaceWith(0, doc.content.size, lines) : tr.insert(doc.content.size, lines));
+                    inserted = view.state.doc.lastChild?.eq(lines.at(-1)) === true;
+                    if (inserted) editor.focus({ preventScroll: true });
+                }
+            } catch {
+                // A changed or unavailable composer must leave the review linked for a retry.
+            } finally {
+                api.postMessage({ type: 'scm-toolkit-context-response', id: request.id, inserted });
+            }
+            return;
+        }
         if (request.type === 'scm-toolkit-composer-focus-request' || request.type === 'scm-toolkit-context-request' && request.composerFocus) {
             const focused = await composerFocus?.restore(request.composerFocus?.state, conversationId, request.composerFocus?.threadId ?? undefined);
             api.postMessage({ type: 'scm-toolkit-context-response', id: request.id,
@@ -184,26 +238,29 @@ function scmToolkitRegisterCodexSnapshot(api) {
             }
             return;
         }
-        // Capture only visible composer labels at handoff time. Codex does not
-        // provide a stable public API for a thread's historical model choices.
-        const composerLabel = kind => {
-            const button = [...document.querySelectorAll(
-                'button[data-composer-navigation-target="' + kind + '"]'
-            )].find(item => item.getClientRects().length);
-            const visible = String(button?.innerText || button?.textContent || '').replace(/\s+/g, ' ').trim();
-            const attrs = [button?.getAttribute('title'), button?.getAttribute('aria-label')]
-                .filter(value => typeof value === 'string');
-            // A descriptive accessible label is more complete than Sweetiebot's
-            // intentionally abbreviated visible text (e.g. "6.1" or "Uber").
-            const descriptive = attrs.find(value => /\bGPT[- ]?\d|\b(?:o[1-9]|Codex)[- ]\d/i.test(value));
-            const label = descriptive || visible || attrs[0] || '';
-            const normalized = kind === 'model' && /^\d+(?:\.\d+)*(?:\s|$)/.test(label)
-                ? 'GPT-' + label : kind === 'reasoning' && /^Uber$/i.test(label)
-                    ? 'Extra High' : kind === 'reasoning' && /^Med$/i.test(label)
-                        ? 'Medium' : label;
-            return normalized.trim().slice(0, 100);
+        // The visible composer label is presentation-only and may be replaced
+        // by Sweetiebot or shortened by Codex. Read the model captured from
+        // Codex's activeMode.settings instead; this also preserves external
+        // providers such as Ollama.
+        const threadId = conversationId(true);
+        const activeModel = globalThis.scmToolkitActiveCodexModel;
+        const captured = (threadId && globalThis.scmToolkitActiveCodexModels?.[threadId])
+            ?? (!threadId || activeModel?.conversationId === threadId ? activeModel : undefined);
+        const rawModel = captured?.model;
+        const modelValue = typeof rawModel === 'string' ? rawModel.trim()
+            : rawModel && typeof rawModel === 'object'
+                ? (typeof rawModel.slug === 'string' ? rawModel.slug.trim()
+                    : typeof rawModel.id === 'string' ? rawModel.id.trim()
+                        : typeof rawModel.modelId === 'string' ? rawModel.modelId.trim()
+                            : typeof rawModel.name === 'string' ? rawModel.name.trim()
+                                : typeof rawModel.model === 'string' ? rawModel.model.trim() : '')
+                : '';
+        const model = {
+            name: modelValue,
+            effort: typeof captured?.effort === 'string' ? captured.effort.trim()
+                : rawModel && typeof rawModel === 'object' && typeof rawModel.thinkingEffort === 'string'
+                    ? rawModel.thinkingEffort.trim() : ''
         };
-        const model = { name: composerLabel('model'), effort: composerLabel('reasoning') };
         if (request.modelOnly) {
             api.postMessage({ type: 'scm-toolkit-context-response', id: request.id, model });
             return;

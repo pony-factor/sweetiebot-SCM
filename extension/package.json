@@ -19,10 +19,15 @@
     }
   },
   "activationEvents": [
+    "onCommand:sweetiebot.allowCheckoutEditor",
+    "onCommand:sweetiebot.codexHandoff.pendingQueue",
     "onCommand:sweetiebot.returnHome",
+    "onCommand:sweetiebot.launchDevelopment",
     "onCommand:sweetiebot.resolveDefaultBranch",
     "onCommand:sweetiebot.openPullRequestChat",
+    "onCommand:sweetiebot.capturePullRequestSource",
     "onCommand:sweetiebot.pullRequestEligibility",
+    "onCommand:sweetiebot.warnAboutDuplicatePullRequest",
     "onCommand:sweetiebot.createLocalPullRequest",
     "onCommand:sweetiebot.setCodexSharedConversationUrl",
     "onCommand:sweetiebot.openPullRequestBatchChat",
@@ -30,6 +35,7 @@
     "onCommand:sweetiebot.mergeAllPullRequests",
     "onCommand:sweetiebot.openIndependentWorkspace",
     "onCommand:sweetiebot.openExperimentWorkspace",
+    "onCommand:sweetiebot.isTrialWorkspace",
     "onCommand:sweetiebot.configureIndependentWorkspaceTrust",
     "onCommand:sweetiebot.closeAllEditors",
     "onCommand:sweetiebot.copyTerminalContents",
@@ -37,6 +43,7 @@
     "onCommand:sweetiebot.commitWithCodex",
     "onCommand:sweetiebot.autoCommitForBranch",
     "onCommand:sweetiebot.prepareCodexCommit",
+    "onCommand:sweetiebot.queueCommit",
     "onCommand:sweetiebot.commitWithMessage",
     "onCommand:sweetiebot.generateCodexCommitMessage",
     "onCommand:sweetiebot.suggestCommitTitleWithChatGPT",
@@ -87,6 +94,7 @@
     "onCommand:sweetiebot.endCommit",
     "onCommand:scmToolkit.endCommit",
     "onCommand:sweetiebot.codexDraft.read",
+    "onCommand:sweetiebot.codexDraft.readAtoms",
     "onCommand:sweetiebot.codexDraft.write",
     "onCommand:sweetiebot.respondToAiReview"
   ],
@@ -103,6 +111,35 @@
       ]
     },
     "commands": [
+      {
+        "command": "sweetiebot.moveStagingGroup",
+        "title": "Increase Stage",
+        "category": "Sweetiebot",
+        "icon": "$(arrow-up)"
+      },
+      {
+        "command": "sweetiebot.demoteStagingGroup",
+        "title": "Decrease Stage",
+        "category": "Sweetiebot",
+        "icon": "$(arrow-down)"
+      },
+      {
+        "command": "sweetiebot.commitStagingGroup",
+        "title": "Commit This Staging Group",
+        "category": "Sweetiebot",
+        "icon": "$(check)"
+      },
+      {
+        "command": "sweetiebot.commitStagingGroupWithCodex",
+        "title": "Commit This Staging Group with Codex Co-author",
+        "category": "Sweetiebot"
+      },
+      {
+        "command": "sweetiebot.launchDevelopment",
+        "title": "Launch Development Environment",
+        "category": "Sweetiebot",
+        "icon": "$(play)"
+      },
       {
         "command": "sweetiebot.setCodexSharedConversationUrl",
         "title": "Set Shared Codex Conversation Link",
@@ -281,6 +318,11 @@
       ],
       "scm/title": [
         {
+          "command": "sweetiebot.launchDevelopment",
+          "when": "!isWeb && isWorkspaceTrusted",
+          "group": "navigation@74"
+        },
+        {
           "command": "sweetiebot.openExperimentWorkspace",
           "when": "!isWeb",
           "group": "navigation@75"
@@ -295,7 +337,29 @@
           "group": "navigation@80"
         }
       ],
+      "scm/resourceGroup/context": [
+        {
+          "command": "sweetiebot.commitStagingGroup",
+          "when": "scmProvider == sweetiebot.stagingGroups",
+          "group": "inline@1"
+        },
+        {
+          "command": "sweetiebot.commitStagingGroupWithCodex",
+          "when": "scmProvider == sweetiebot.stagingGroups",
+          "group": "navigation@1"
+        }
+      ],
       "scm/resourceState/context": [
+        {
+          "command": "sweetiebot.moveStagingGroup",
+          "when": "scmProvider == sweetiebot.stagingGroups",
+          "group": "navigation@1"
+        },
+        {
+          "command": "sweetiebot.demoteStagingGroup",
+          "when": "scmProvider == sweetiebot.stagingGroups",
+          "group": "navigation@2"
+        },
         {
           "command": "sweetiebot.openFileOnGitHub",
           "when": "resourceScheme == file",
@@ -312,11 +376,17 @@
     "configuration": {
       "title": "Sweetiebot SCM",
       "properties": {
+        "sweetiebot.stagingGroups": {
+          "type": "boolean",
+          "default": false,
+          "scope": "resource",
+          "description": "Opt in to three staged-file groups in a separate Source Control provider. Group commits are local and use the exact staged content; native Git commits still commit the whole index. Automatic all-file Codex commits are paused while enabled."
+        },
         "sweetiebot.caseOnlyRenameDetection": {
           "type": "boolean",
           "default": true,
           "scope": "resource",
-          "description": "Recognize filename capitalization-only renames and show them in a separate Source Control group. Turn off globally, for a workspace, or in a repository's .vscode/settings.json. Disabling removes that group's entries without modifying files or Git's index."
+          "description": "Recognize filename capitalization-only renames and show them in a separate Source Control group. Turn off globally in Magic Settings, or override it in a repository's .vscode/settings.json. Disabling removes that group's entries without modifying files or Git's index."
         },
         "sweetiebot.postCommitSpellcheck": {
           "type": "boolean",
@@ -341,11 +411,39 @@
           "scope": "application",
           "description": "Sync existing local main checkouts every 15 minutes when upstream main has commits in the past seven days, even after VS Code closes. Skips local changes and divergence."
         },
-        "sweetiebot.durableBackgroundCommits": {
+        "sweetiebot.prewarmBranchWorktrees": {
           "type": "boolean",
-          "default": false,
+          "default": true,
           "scope": "application",
-          "description": "Commit staged changes locally at once with a placeholder, then apply the generated message and optionally push in the background, with restart recovery. Off uses the earlier direct commit workflow."
+          "description": "Prepare clean detached worktrees for faster New Branch handoffs in trusted local repositories."
+        },
+        "sweetiebot.preparedWorktreesPerRepository": {
+          "type": "integer",
+          "default": 3,
+          "minimum": 1,
+          "maximum": 6,
+          "scope": "application",
+          "description": "Maximum number of prepared worktrees per shared Git database."
+        },
+        "sweetiebot.replenishPreparedWorktrees": {
+          "type": "boolean",
+          "default": true,
+          "scope": "application",
+          "description": "Automatically refill and refresh standby worktree slots while the repository is open."
+        },
+        "sweetiebot.preparedWorktreeIdleMinutes": {
+          "type": "integer",
+          "default": 30,
+          "minimum": 5,
+          "maximum": 1440,
+          "scope": "application",
+          "description": "Idle minutes before clean unused standby worktrees become eligible for reclamation."
+        },
+        "sweetiebot.singleRepositoryPerWindow": {
+          "type": "boolean",
+          "default": true,
+          "scope": "application",
+          "description": "Keep Source Control and Codex in the primary Git checkout and block editor opens from other linked worktrees."
         },
         "sweetiebot.automaticWorkspaceCleanup": {
           "type": "boolean",
@@ -453,6 +551,12 @@
           "default": true,
           "description": "Show the compact-window sizing button in the title bar."
         },
+        "sweetiebot.hideBottomPanelControls": {
+          "type": "boolean",
+          "default": false,
+          "scope": "application",
+          "description": "Hide the Close (X) and Maximize buttons on the bottom panel's top-right title bar. Apply through app repair and reload VS Code."
+        },
         "sweetiebot.newWorkspaceWindowButton": {
           "type": "boolean",
           "default": true,
@@ -505,6 +609,12 @@
           "type": "boolean",
           "default": false,
           "description": "Show the Ask Ollama action. Requires an explicit chat model."
+        },
+        "sweetiebot.aiReviewModel": {
+          "type": "string",
+          "default": "qwen2.5-coder:7b",
+          "scope": "application",
+          "description": "Local Ollama model for automatic replies to inline PR code reviews, independent of workspace search."
         },
         "sweetiebot.workspaceSearch.chatModel": {
           "type": "string",
@@ -561,7 +671,7 @@
           "type": "boolean",
           "default": true,
           "scope": "window",
-          "description": "Open Sweetie Bot / Source Control when each VS Code window starts, then return keyboard focus to the editor."
+          "description": "Open Sweetiebot / Source Control when each VS Code window starts, then return keyboard focus to the editor."
         },
         "sweetiebot.pullRequestAutoRefresh": {
           "type": "boolean",
@@ -571,7 +681,7 @@
         "sweetiebot.prWarningHighlights": {
           "type": "boolean",
           "default": false,
-          "description": "Opt in to highlighting the PR icon when eligibility verification fails. Off keeps its normal muted gray appearance; PR safeguards and tooltip details remain available."
+          "description": "Opt in to highlighting the PR warning tooltip when eligibility verification fails. The PR icon stays neutral."
         },
         "sweetiebot.pullRequestQuickMerge": {
           "type": "boolean",
@@ -609,7 +719,7 @@
           "type": "boolean",
           "default": true,
           "scope": "machine",
-          "description": "Automatically install Sweetie Bot updates from main, restore customizations, and reload stale windows after updates settle. Background windows reload when focused."
+          "description": "Automatically install Sweetiebot updates from main, reapply its patches after VS Code or extension updates, and reload windows when required. Background windows reload when focused."
         },
         "sweetiebot.messageBarLayout": {
           "type": "string",
@@ -633,10 +743,17 @@
           "default": "Send",
           "description": "Text shown on the primary Source Control commit action."
         },
+        "sweetiebot.repositoryPushPreferences": {
+          "type": "object",
+          "default": {},
+          "scope": "application",
+          "additionalProperties": { "type": "boolean" },
+          "description": "Remember the Commit and Push checkbox independently for each Git checkout. Unlisted repositories default to unchecked."
+        },
         "sweetiebot.commitAndSendButtonLabel": {
           "type": "string",
           "default": "Send",
-          "description": "Text shown on the primary commit action when git.postCommitCommand is push."
+          "description": "Text shown on the primary commit action when the repository Push checkbox is checked."
         },
         "sweetiebot.hideIncomingSyncCount": {
           "type": "boolean",
@@ -741,11 +858,6 @@
           "description": "Pause when GitHub does not supply a reset time. Choose 60–3600 seconds. Server reset times always take precedence.",
           "minimum": 60,
           "maximum": 3600
-        },
-        "sweetiebot.codexHidePermissionsIcon": {
-          "type": "boolean",
-          "default": false,
-          "description": "Hide the Codex permissions icon; use Change permissions in Magic Settings instead."
         },
         "sweetiebot.mergeAutoFixCi": {
           "type": "boolean",

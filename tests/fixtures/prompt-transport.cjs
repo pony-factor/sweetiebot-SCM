@@ -27,22 +27,27 @@ function finish(error) {
   bridge?.dispose();
   win?.destroy();
   if (error) console.error(error);
-  else console.log('Real Electron sandbox, strict CSP, short prompt transport and JSON callback passed.');
+  else console.log('Real Electron sandbox, strict CSP, large prompt transport and JSON callback passed.');
   app.exit(error ? 1 : 0);
 }
 app.whenReady().then(async () => {
-  const prompt = 'Inspect this selected fake batch. 🪄\n'.repeat(1500);
+  const prompt = 'Inspect this selected fake batch. 🪄\n'.repeat(9000);
   bridge = await createMergeHandoff({repository:'test/fixture',pullRequests:[{
     number:1,title:'Fixture',head:'topic',base:'main',headSha:'a'.repeat(40),url:'https://github.com/test/fixture/pull/1'
-  }]}, {validate(input){assert.equal(input.repository,'test/fixture');assert.deepEqual(input.results,[]);},
+  }]}, {confirmPrompt:true,validate(input){assert.equal(input.repository,'test/fixture');assert.deepEqual(input.results,[]);},
     async execute(){executions++;return {repository:'test/fixture',results:[],validated:true};},
     onResult(){
       assert.equal(executions,1);
       setTimeout(async()=>{
-        try {assert.match(await win.webContents.executeJavaScript('document.getElementById("status").textContent'),/^No pull requests were delegated/);finish();}
+        try {
+          assert.equal(await bridge.promptResult, true);
+          assert.match(await win.webContents.executeJavaScript('document.getElementById("status").textContent'),/^No pull requests were delegated/);
+          finish();
+        }
         catch(error){finish(error);}
       },500);
     }});
+  assert.throws(() => bridge.setPrompt('x'.repeat(512 * 1024)), /transport budget/);
   bridge.setPrompt(prompt);
   const preload = path.join(temporary, 'preload.cjs');
   fs.writeFileSync(preload, 'globalThis.sweetiebotEnsureMaximumThinking=()=>true;\n'
@@ -52,10 +57,21 @@ app.whenReady().then(async () => {
     assert(request.url.length<1000,'Prompt text must never enter a browser request URL');
     assert([...request.headers].reduce((size,[key,value])=>size+key.length+value.length+4,0)<16384,'Workflow browser headers stay below the local server budget');
     return new Response(`<!doctype html><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'nonce-fixture'; style-src 'unsafe-inline'; connect-src 'none'"><textarea id="prompt-textarea"></textarea><button aria-label="Send prompt">Send</button><script nonce="fixture">
-      document.querySelector('button').onclick=()=>{
-        const actual=document.querySelector('textarea').value,expected=${JSON.stringify(prompt)}; if(actual!==expected) throw Error('Prompt was truncated '+actual.length+'/'+expected.length+' first difference '+Array.from({length:expected.length},(_,i)=>i).find(i=>actual[i]!==expected[i]));
+      const pageStarted = performance.now();
+      const composer = document.querySelector('textarea');
+      const button = document.querySelector('button');
+      let clicks = 0;
+      button.onclick=()=>{
+        if (performance.now() - pageStarted < 750) throw Error('Send ran before the composer settled');
+        const actual=composer.value,expected=${JSON.stringify(prompt)}; if(actual!==expected) throw Error('Prompt was truncated '+actual.length+'/'+expected.length+' first difference '+Array.from({length:expected.length},(_,i)=>i).find(i=>actual[i]!==expected[i]));
         if(location.href!=='https://chatgpt.com/') throw Error('Launch metadata leaked');
-        document.querySelector('button').disabled=true;
+        if (++clicks === 1) return;
+        button.disabled = true;
+        composer.value = '';
+        const userTurn = document.createElement('div');
+        userTurn.dataset.messageAuthorRole = 'user';
+        userTurn.textContent = actual;
+        document.body.append(userTurn);
         const article=document.createElement('article'); article.dataset.testid='conversation-turn-1';
         const marker=document.createElement('div');marker.dataset.conversationRole='assistant';article.append(marker);
         const pre=document.createElement('pre');pre.textContent=JSON.stringify({version:1,repository:'test/fixture',results:[]});article.append(pre);document.body.append(article);
@@ -69,9 +85,11 @@ app.whenReady().then(async () => {
   win.webContents.on('preload-error',(_event,_file,error)=>finish(error));
   win.webContents.on('console-message',(...args)=>{
     const message=args[0]?.message ?? (typeof args[1]==='object'?args[1].message:args[2]);
-    if (/Sweetiebot merge launch:|Prompt was truncated|Launch metadata leaked/.test(message||'')) finish(Error(message));
+    if (/Sweetiebot merge launch:|Prompt was truncated|Launch metadata leaked|Send ran before the composer settled/.test(message||'')) finish(Error(message));
   });
-  const launch='https://chatgpt.com/?sweetiebot_launch=fixture#'+new URLSearchParams({sweetiebot_merge:'1',return_to:bridge.url});
+  const launch='https://chatgpt.com/?sweetiebot_launch=fixture#'+new URLSearchParams({
+    sweetiebot_merge:'1',sweetiebot_confirm_prompt:'1',return_to:bridge.url
+  });
   assert(launch.length<300);
   await win.loadURL(launch);
 }).catch(finish);

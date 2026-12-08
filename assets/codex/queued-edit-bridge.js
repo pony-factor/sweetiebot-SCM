@@ -1,7 +1,8 @@
 // Called from a guarded native store adapter, without running DOM work at import time.
 function scmToolkitRegisterQueueStore(threadId, hostId, store, coordinator) {
     try {
-        if (!threadId || typeof store?.actions?.get !== 'function'
+        hostId = store?.threadKey?.hostId ?? hostId;
+        if (!threadId || hostId == null || typeof store?.actions?.get !== 'function'
             || typeof store.actions.send !== 'function' || typeof store.actions.beginEdit !== 'function' || typeof store.actions.restoreEdit !== 'function') return store;
         const registry = globalThis.scmToolkitQueuedEditStores ??= new Map();
         const adapter = {threadId, hostId, actions:store.actions, coordinator};

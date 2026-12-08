@@ -5,7 +5,8 @@ const vm=require('node:vm');
 const html=fs.readFileSync(require.resolve('../../extension/ui/draft-confirmation.html'),'utf8')
   .replace('__MARKDOWN_RENDERER__',fs.readFileSync(require.resolve('../../extension/merge/dashboard-markdown.js'),'utf8'));
 assert.match(html,/\.merge-buttons\{display:flex;align-items:center;gap:8px/,'Merge method buttons retain spacing beside the PR badge');
-assert.match(html,/id="merge-local-signed"/,'Local signed squash is an explicit choice');
+assert.match(html,/id="merge-local-signed"[^>]*title=/,'Local signed squash remains an explicit recovery choice with a tooltip');
+assert.doesNotMatch(html,/id="merge-(?:history|local-signed)-help"/,'Merge explanations do not occupy permanent space below the controls');
 assert.match(html,/class="merge-spinner" aria-hidden="true"/,'The progress indicator includes a visible spinner');
 assert.match(html,/@media\(prefers-reduced-motion:reduce\)\{\.merge-spinner\{animation:none\}\}/,
   'The merge spinner respects reduced-motion preferences');
@@ -99,7 +100,7 @@ const sourceBlock='Body.\n\n<details>\n<summary>Source details</summary>\n\n'
 context.renderMarkdown(output,sourceBlock);
 assert.equal(output.children.at(-1).tag,'details','Legacy source footer still renders as a collapsed disclosure');
 assert.equal(output.children.at(-1).children[0].tag,'summary');
-assert.equal(output.children.at(-1).children[0].textContent,'Source links');
+assert.equal(output.children.at(-1).children[0].textContent,'🔗 Source');
 const sourceLinks=output.children.at(-1).children[1].children.filter(node=>node.tag==='a');
 assert.deepEqual(sourceLinks.map(node=>node.href),[sourceShared,localLink,desktopLink]);
 assert.deepEqual(sourceLinks.map(node=>node.textContent),['Online','Local','Desktop']);
@@ -114,8 +115,8 @@ const generatedLinks=output.children.at(-1).children[1].children.filter(node=>no
 assert.equal(generatedLinks.length,2,'Local and Desktop links are available without a shared Online link');
 assert(generatedLinks[0].href.startsWith('https://vscode.dev/redirect?'));
 assert.equal(generatedLinks[0].textContent,'Local');
-assert.equal(generatedLinks[1].href,desktopLink,
-  'Derive the Desktop deeplink from the Local thread ID without requiring native copy');
+assert.equal(generatedLinks[1].href,'https://wooten.link/codex/'+sourceId,
+  'Generate a standalone HTTPS Codex launcher link without Sweetiebot');
 assert.equal(generatedLinks[1].textContent,'Desktop');
 const copiedDesktopSource=require('../../extension/github/pull-request').sourceDetailsMarkdown({
   kind:'codex',uuid:sourceId,
@@ -125,8 +126,20 @@ const copiedDesktopSource=require('../../extension/github/pull-request').sourceD
 context.renderMarkdown(output,'Body.\n\n'+copiedDesktopSource);
 const copiedDesktopLinks=output.children.at(-1).children[1].children.filter(node=>node.tag==='a');
 assert.equal(copiedDesktopLinks.length,2);
-assert.equal(copiedDesktopLinks[1].href,desktopLink+'?host=remote',
+assert.equal(new URL(copiedDesktopLinks[1].href).searchParams.get('url'),desktopLink+'?host=remote',
   'Preserve query parameters on verified copied native Codex routes');
+const githubDesktop=generatedLinks[1].href;
+for(const invalid of [
+  'https://wooten.link/codex/not-a-thread',
+  githubDesktop+'?url='+encodeURIComponent('https://evil.example/'),
+  githubDesktop+'?url='+encodeURIComponent('codex://threads/11111111-2222-4333-8444-555555555555'),
+  githubDesktop+'?url='+encodeURIComponent(desktopLink)+'&url='+encodeURIComponent(desktopLink),
+  githubDesktop+'#fragment'
+]) {
+  context.renderMarkdown(output,'Body.\n\n'+generatedSource.replace(githubDesktop,invalid));
+  const links=output.children.at(-1).children[1].children.filter(node=>node.tag==='a');
+  assert.equal(links.length,1,'A Desktop link must reference a valid same-thread Codex destination');
+}
 context.renderMarkdown(output,sourceBlock.replaceAll(desktopLink,desktopLink+'#fragment'));
 const rejectedDesktopLinks=output.children.at(-1).children[1].children.filter(node=>node.tag==='a');
 assert.deepEqual(rejectedDesktopLinks.map(node=>node.href),[sourceShared,localLink],
@@ -155,7 +168,7 @@ const sharedSource=require('../../extension/github/pull-request').sourceDetailsM
 context.renderMarkdown(output,'Body.\n\n'+sharedSource);
 const sharedLinks=output.children.at(-1).children[1].children.filter(node=>node.tag==='a');
 assert.deepEqual(sharedLinks.map(node=>node.href),[
-  sourceShared,require('../../extension/github/pull-request').codexConversationUrl(sourceId),desktopLink
+  sourceShared,require('../../extension/github/pull-request').codexConversationUrl(sourceId),generatedLinks[1].href
 ]);
 assert.deepEqual(sharedLinks.map(node=>node.textContent),['Online','Local','Desktop']);
 assert.equal(output.children.at(-1).children[1].textContent,'Online · Local · Desktop');
@@ -259,9 +272,24 @@ images.children[0].children[0].fire('click');
 assert.equal(getElementById('lightbox-image').src,'https://example.com/art.png','The image still uses its direct asset');
 assert.equal(getElementById('lightbox-source').href,'https://example.com/posts/42','The source opens the contextual artwork page');
 lightbox.close();
+const offlineKey='a'.repeat(64);
+context.imageIndex('Previously sourced pony.',{slug:'happy-trails'},[{key:offlineKey,url:'https://derpicdn.net/cache.png',source:'https://derpibooru.org/images/42',credit:'Hasbro'}],true);
+const offlineArt=pendingImages.at(-1);
+assert.equal(offlineArt.src,'https://derpicdn.net/cache.png','Stored references load from their original hosts');
+offlineArt.naturalWidth=300;
+offlineArt.onload();
+images.children[0].children[0].fire('click');
+assert.equal(getElementById('lightbox-image').src,'https://derpicdn.net/cache.png');
+assert.equal(getElementById('lightbox-source').href,'https://derpibooru.org/images/42');
+lightbox.close();
 assert.equal(context.imageSourcePage('https://derpicdn.net/img/download/2022/9/26/2954957__safe.png'),'https://derpibooru.org/images/2954957');
 assert.equal(context.imageSourcePage('https://static.manebooru.art/img/2021/12/25/4017785/large.png'),'https://manebooru.art/images/4017785');
 assert.equal(context.imageSourcePage('https://example.com/img/2021/12/25/4017785/large.png'),'https://example.com/img/2021/12/25/4017785/large.png','Unknown hosts are not guessed');
+const duplicatePostStart=pendingImages.length;
+context.imageIndex('[![Large](https://derpicdn.net/large.png)](https://derpibooru.org/images/42)\n[![Medium](https://derpicdn.net/medium.png)](https://www.derpibooru.org/42?ref=gallery)\n[![Different](https://derpicdn.net/different.png)](https://derpibooru.org/images/43)');
+for(const item of pendingImages.slice(duplicatePostStart)){item.naturalWidth=400;item.onload();}
+assert.equal(images.children.length,2,'Different representations of one individual post collapse, but distinct posts remain');
+assert.equal(images.children[0].children[1].textContent,'Large');
 const orderingStart=pendingImages.length;
 context.imageIndex('![First](https://example.com/first.png)\n![Second](https://example.com/second.png)\n![Duplicate](https://example.com/first.png)');
 assert.equal(images.children.length,0,'Unverified image URLs never reserve empty card slots');
@@ -406,6 +434,78 @@ console.log('Confirmation Markdown, lightbox, image fallback, and close action c
   await context.refresh();
   assert.equal(getElementById('pony-section').hidden,true,'Switching back to PR-only removes the pony column');
   assert.equal(getElementById('subtitle').textContent,'Pull request published. Review the details.');
+  layoutState={...layoutState,mergeIssue:{kind:'access',message:'The Lindsey GitHub App does not have access.'},mergeHelpAvailable:true};
+  await context.refresh();
+  assert.equal(getElementById('merge-issue-title').textContent,'GitHub access required');
+  assert.equal(getElementById('pr-number').href,layoutState.result.url);
+  assert.equal(getElementById('merge-help').hidden,true);
+  layoutState={...layoutState,mergeIssue:undefined,ci:{state:'pending',message:'CI checks are still running or queued — Compile bridge.'}};
+  await context.refresh();
+  assert.equal(getElementById('ci-status').hidden,false,'CI is visible before a merge attempt');
+  assert.match(getElementById('ci-status').textContent,/running or queued.*Compile bridge/);
+  const checkNames=['GitHub pull requests','Commit system','Installation and configuration','Lindsey bulk merge','Build, test','<script>literal name</script>'];
+  layoutState={...layoutState,ci:{state:'pending',message:'CI checks are still running or queued — GitHub pull requests and 5 more.',summary:'CI checks are still running or queued.',names:checkNames}};
+  await context.refresh();
+  const ciList=getElementById('ci-status').children[0];
+  assert.equal(ciList.tag,'ul');
+  assert.equal(ciList.className,'ci-check-list');
+  assert.deepEqual(ciList.children.map(item=>item.tag),checkNames.map(()=> 'li'));
+  assert.deepEqual(ciList.children.map(item=>item.textContent),checkNames);
+  await context.refresh();
+  assert.equal(getElementById('ci-status').children[0],ciList,'Unchanged polls preserve the live region contents');
+  layoutState={...layoutState,ci:{...layoutState.ci,names:['Build, test']}};
+  await context.refresh();
+  assert.deepEqual(getElementById('ci-status').children[0].children.map(item=>item.textContent),['Build, test']);
+  layoutState={...layoutState,mergeIssue:{kind:'ci-pending',message:layoutState.ci.message},mergeHelpAvailable:true};
+  await context.refresh();
+  assert.equal(getElementById('merge-issue-title').textContent,'Waiting for CI checks');
+  assert.equal(getElementById('merge-help').hidden,true);
+  layoutState={...layoutState,mergeIssue:{kind:'ci-failed',message:'CI checks failed — Test suite.'}};
+  await context.refresh();
+  assert.equal(getElementById('merge-issue-title').textContent,'CI checks failed');
+  assert.match(getElementById('merge-error').textContent,/Test suite/);
+  assert.equal(getElementById('merge-help').hidden,false);
+  layoutState={...layoutState,ci:{state:'passed',message:'CI checks passed.'},mergeIssue:undefined};
+  await context.refresh();
+  assert.equal(getElementById('ci-status').textContent,'CI checks passed.');
+  assert.equal(getElementById('ci-status').children.length,0,'No per-check evidence leaves only the summary');
+  const allChecks=[{name:'Build',result:'success'},{name:'Test',result:'in_progress'},{name:'Lint',result:'queued'},{name:'Optional',result:'skipped'}];
+  layoutState={...layoutState,ci:{state:'pending',summary:'CI checks are still running or queued.',checks:allChecks}};
+  await context.refresh();
+  const rows=()=>getElementById('ci-status').children[0].children;
+  assert.deepEqual(rows().map(item=>item['data-check-state']),['running','pending','skipped','passed']);
+  assert.equal(rows()[3]['aria-label'],'Build — success');
+  assert.deepEqual(rows().map(item=>item.textContent),['Test','Lint','Optional','Build']);
+  assert.deepEqual(allChecks.map(check=>check.name),['Build','Test','Lint','Optional'],'Rendering does not reorder the source evidence');
+  layoutState={...layoutState,ci:{...layoutState.ci,checks:[
+    {name:'Passed first',result:'success'},{name:'Skipped first',result:'neutral'},
+    {name:'Queued first',result:'queued'},{name:'Failed first',result:'timed_out'},
+    {name:'Running second',result:'in_progress'},{name:'Failed second',result:'failure'},
+    {name:'Unknown third',result:'unrecognized'},{name:'Skipped second',result:'skipped'},
+    {name:'Passed second',result:'success'}
+  ]}};
+  await context.refresh();
+  assert.deepEqual(rows().map(item=>item.textContent),[
+    'Failed first','Failed second','Queued first','Running second','Unknown third',
+    'Skipped first','Skipped second','Passed first','Passed second'
+  ],'Stable priority groups keep failures first, unfinished next, skipped next and successes last');
+  const orderedList=getElementById('ci-status').children[0];
+  await context.refresh();
+  assert.equal(getElementById('ci-status').children[0],orderedList,'Unchanged sorted polls preserve the live region');
+  layoutState={...layoutState,ci:{state:'failed',summary:'CI checks failed.',checks:allChecks.map(check=>check.name==='Test'?{...check,result:'failure'}:check)},mergeIssue:{kind:'ci-failed',message:'Test failed.'}};
+  await context.refresh();
+  assert.equal(getElementById('ci-status').hidden,false,'CI details remain visible beside a merge blocker');
+  assert.deepEqual(rows().map(item=>item['data-check-state']),['failed','pending','skipped','passed']);
+  layoutState={...layoutState,ci:{state:'passed',summary:'CI checks passed.',checks:allChecks.map(check=>check.result==='skipped'?check:{...check,result:'success'})},mergeIssue:undefined};
+  await context.refresh();
+  assert.deepEqual(rows().map(item=>item.textContent),['Optional','Build','Test','Lint'],'Completed checks remain visible in priority order');
+  assert.deepEqual(rows().map(item=>item['data-check-state']),['skipped','passed','passed','passed']);
+  layoutState={...layoutState,merging:true,mergeProgress:{stage:'checks-polled',ci:{state:'pending',message:'Waiting for CI checks.',checks:allChecks}}};
+  await context.refresh();
+  assert.equal(getElementById('ci-status').hidden,false,'Live merge polling displays individual checks');
+  assert.deepEqual(rows().map(item=>item['data-check-state']),['running','pending','skipped','passed']);
+  layoutState={...layoutState,merging:false,mergeProgress:undefined};
+  assert.equal(getElementById('merge-issue').hidden,true);
   layoutState={errors:{merge:'Resolve the overlapping edits.'},result:{number:479,url:'https://github.com/pony-factor/sweetiebot-SCM/pull/479'},mergeIssue:{kind:'conflict',message:'Resolve the overlapping edits.'},mergeHelpAvailable:true};
   await context.refresh();
   assert.equal(getElementById('title').textContent,'Merge conflicts need resolution');
@@ -436,12 +536,47 @@ console.log('Confirmation Markdown, lightbox, image fallback, and close action c
   assert.equal(getElementById('merge-buttons').hidden,false,'Published PR shows merge methods');
   assert.equal(getElementById('pr-number').href,layoutState.result.url);
   assert.equal(getElementById('draft-status').hidden,true,'No duplicate publication status below the controls');
+  assert.equal(getElementById('merge-local-signed').hidden,true,'No local handler means no signer action');
+  layoutState={...layoutState,localSignedMergeAvailable:true};
+  await context.refresh();
+  assert.equal(getElementById('merge-local-signed').hidden,true,'Normal publication shows only the ordinary squash even with a local signing handler');
+  assert.equal(getElementById('merge').hidden,false,'Ordinary squash remains visible');
+  assert.equal(getElementById('merge-history').hidden,true,'History-preserving merge still requires an attribution choice');
+  layoutState={...layoutState,mergeChoice:'SQUASH_AUTHOR_CHOICE_REQUIRED'};
+  await context.refresh();
+  assert.equal(getElementById('merge-history').hidden,false,'Attribution choice exposes history-preserving merge');
+  assert.equal(getElementById('merge-local-signed').hidden,false,'Explicit signer is available for attribution recovery');
+  layoutState={...layoutState,merging:true};
+  await context.refresh();
+  assert.equal(getElementById('merge-local-signed').disabled,true,'Signer recovery is disabled during a merge');
+  assert.equal(getElementById('merge-history').disabled,true,'History recovery is disabled during a merge');
+  layoutState={...layoutState,merging:false,localSignedMergeAvailable:false};
+  await context.refresh();
+  assert.equal(getElementById('merge-local-signed').hidden,true,'Attribution recovery does not expose an unavailable signer');
+  layoutState={...layoutState,localSignedMergeAvailable:true};
+  layoutState={...layoutState,mergeChoice:undefined,mergeResult:{merged:false}};
+  await context.refresh();
+  assert.equal(getElementById('merge-local-signed').hidden,true,'An already-published squash cannot be repeated');
+  layoutState={...layoutState,mergeResult:undefined};
   layoutState={...layoutState,result:null,errors:{publish:'GitHub rejected publication: branch has no new commits.'}};
   await context.refresh();
   assert.equal(getElementById('title').textContent,'Publication failed');
   assert.equal(getElementById('draft-status').textContent,layoutState.errors.publish,'Show the specific error');
   assert.equal(getElementById('draft-status').hidden,false);
   assert.equal(getElementById('pr-number').hidden,true,'An unsuccessful publication has no PR badge');
+  layoutState={...layoutState,errors:{},waitingForCommits:true};
+  await context.refresh();
+  assert.equal(getElementById('title').textContent,'Waiting for queued commits');
+  assert.equal(getElementById('publish').hidden,true);
+  layoutState={...layoutState,waitingForCommits:false,draftStopped:'No published commits ahead of main.'};
+  await context.refresh();
+  assert.equal(getElementById('title').textContent,'No draft needed');
+  assert.equal(getElementById('draft-status').textContent,layoutState.draftStopped);
+  assert.equal(getElementById('publish').hidden,true);
+  layoutState={...layoutState,draftStopped:undefined,result:{number:439},mergeResult:{merged:true,alreadyMerged:true}};
+  await context.refresh();
+  assert.equal(getElementById('title').textContent,'Already merged');
+  assert.equal(getElementById('merge-buttons').hidden,true);
   console.log('Kefania title, number badge and publication status checks passed.');
 
   let merges=0, prompts=0;
@@ -470,19 +605,48 @@ console.log('Confirmation Markdown, lightbox, image fallback, and close action c
   await getElementById('merge').onclick();
   assert.equal(prompts,2,'Turning the setting off restores confirmation');
   assert.equal(merges,2);
-  let signerPrompts=0,signerCalls=0;
+  let signerPrompts=0,signerCalls=0,approveSigner=false;
   state={result:{number:2},mergeChoice:'SQUASH_AUTHOR_CHOICE_REQUIRED',localSignedMergeAvailable:true,ludicrousMode:true};
-  context.confirm=()=>{signerPrompts++;return false;};
+  context.confirm=message=>{
+    signerPrompts++;
+    assert.match(message,/original PR branch will remain unchanged/);
+    assert.match(message,/GitHub may not mark the PR merged/);
+    return approveSigner;
+  };
   context.fetch=async (url,options)=>{
-    if(options?.method==='POST')signerCalls++;
+    if(options?.method==='POST'){
+      assert.match(url,/\/merge-local-signed$/);
+      signerCalls++;
+      return {ok:true,json:async()=>({merged:true})};
+    }
     return {ok:true,json:async()=>state};
   };
   await getElementById('merge-local-signed').onclick();
-  assert.equal(signerPrompts,1,'Even ludicrous mode needs explicit local rewrite approval');
-  assert.equal(signerCalls,0,'Cancelling cannot rewrite a branch');
+  assert.equal(signerPrompts,1,'Even Ludicrous mode requires explicit signed squash approval');
+  assert.equal(signerCalls,0,'Cancelling cannot publish a signed squash');
   state.mergeChoice=undefined;
+  approveSigner=true;
   await getElementById('merge-local-signed').onclick();
-  assert.equal(signerPrompts,1,'No signer action without attribution choice');
+  assert.equal(signerPrompts,1,'Hidden recovery action cannot prompt during normal publication');
+  assert.equal(signerCalls,0,'Hidden recovery action cannot publish');
+  state.mergeChoice='SQUASH_AUTHOR_CHOICE_REQUIRED';
+  await getElementById('merge-local-signed').onclick();
+  assert.equal(signerPrompts,2,'Recovery signed squash still requires confirmation');
+  assert.equal(signerCalls,1,'Explicit approval posts exactly one signed squash request');
+  for(const blocked of [
+    {result:null},
+    {localSignedMergeAvailable:false},
+    {merging:true},
+    {mergeResult:{merged:true}},
+    {mergeResult:{merged:false}}
+  ]){
+    const available=state;
+    state={...available,...blocked};
+    await getElementById('merge-local-signed').onclick();
+    state=available;
+  }
+  assert.equal(signerPrompts,2,'Unavailable signed squash actions cannot prompt');
+  assert.equal(signerCalls,1,'Unavailable signed squash actions cannot publish');
   // Restore the normal successful merge mock for close-after-merge assertions.
   state={result:{number:2},ludicrousMode:false};
   context.confirm=()=>{prompts++;return true;};
@@ -521,6 +685,10 @@ console.log('Confirmation Markdown, lightbox, image fallback, and close action c
   await getElementById('merge').onclick();
   assert.equal(closes,1,'Pending pony cache storage keeps the confirmation visible');
   state.ponyCachePending=false;
+  state.artworkRefreshPending=true;
+  await getElementById('merge').onclick();
+  assert.equal(closes,1,'Pending fan art enrichment keeps a merged confirmation visible');
+  state.artworkRefreshPending=false;
   state.errors={ponyCache:'Publication failed'};
   await getElementById('merge').onclick();
   assert.equal(closes,1,'Failed pony cache publication remains inspectable');
@@ -531,6 +699,14 @@ console.log('Confirmation Markdown, lightbox, image fallback, and close action c
   context.refresh=async()=>state;
   await getElementById('merge').onclick();
   assert.equal(closes,2,'Confirmed merge closes after pony profile and cache finish');
+  state={result:{number:2},closeAfterMerge:false,pony:{slug:'maud-pie'}};
+  context.refresh=async()=>assert.fail('An externally merged PR closes without refreshing the status');
+  context.fetch=async (_url,options)=>options?.method==='POST'
+    ? {ok:true,json:async()=>({merged:true,alreadyMerged:true})}
+    : {ok:true,json:async()=>state};
+  await getElementById('merge').onclick();
+  assert.equal(closes,3,'An externally merged PR closes on click even with automatic closing disabled');
+  context.refresh=async()=>state;
   getElementById('close-confirmation').onclick=originalClose;
   let nativeCloses=0;
   mockWindow.close=()=>{nativeCloses++;};

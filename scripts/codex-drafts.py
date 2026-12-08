@@ -31,7 +31,7 @@ HOST_ANCHOR = re.compile(
 )
 
 
-def transform_host(source, enabled=True):
+def transform_host(source, enabled=True, *, keep_ide_context=False):
     if source.count(HOST_START) != source.count(HOST_END) or source.count(HOST_START) > 1:
         raise ValueError('Incomplete Codex draft host patch.')
     if HOST_START in source:
@@ -57,13 +57,14 @@ def transform_host(source, enabled=True):
     original = match.group()
     replacement = original.replace(
         ',' + match['provider'] + ',',
-        ',scmToolkitProtectCodexDrafts(' + match['provider'] + ',' + match['vscode'] + '),', 1)
+        ',scmToolkitProtectCodexDrafts(' + match['provider'] + ',' + match['vscode'] +
+        (',true' if keep_ide_context else '') + '),', 1)
     return (source.replace(original, replacement, 1) + HOST_START +
             '/* edit:' + json.dumps([original, replacement]) + ' */\n' +
             (ASSETS / 'drafts-host.js').read_text() + HOST_END)
 
 
-def transform_webview(source, enabled=True):
+def transform_webview(source, enabled=True, *, keep_ide_context=False):
     if source.count(WEB_START) != source.count(WEB_END) or source.count(WEB_START) > 1:
         raise ValueError('Incomplete Codex draft webview patch.')
     if source.startswith(WEB_START):
@@ -75,10 +76,13 @@ def transform_webview(source, enabled=True):
         return source
     if not re.search(r'acquireVsCodeApi\(\)', source):
         raise ValueError('Unsupported Codex webview draft bootstrap.')
-    return WEB_START + (ASSETS / 'drafts-webview.js').read_text() + '\n' + WEB_END + source
+    payload = (ASSETS / 'drafts-webview.js').read_text()
+    if keep_ide_context:
+        payload = payload.replace('const keepIdeContext = false;', 'const keepIdeContext = true;', 1)
+    return WEB_START + payload + '\n' + WEB_END + source
 
 
-def patch_files(extension_path, enabled=True):
+def patch_files(extension_path, enabled=True, *, keep_ide_context=False):
     root = Path(extension_path) if extension_path is not None else None
     if root is None:
         candidates = sorted((Path.home() / '.vscode/extensions').glob('openai.chatgpt-*'), reverse=True)
@@ -100,7 +104,9 @@ def patch_files(extension_path, enabled=True):
         raise ValueError('Unsupported Codex attachment composer: ambiguous state module.')
     if composers:
         paths.append((composers[0], transform_attachments))
-    return [(p, p.read_text(), transform(p.read_text(), enabled)) for p, transform in paths]
+    return [(p, p.read_text(), transform(p.read_text(), enabled, **(
+        {} if transform is transform_attachments else {'keep_ide_context': keep_ide_context}
+    ))) for p, transform in paths]
 
 
 def transform_attachments(source, enabled=True):
@@ -146,4 +152,4 @@ def transform_attachments(source, enabled=True):
             raise ValueError('Unsupported Codex attachment composer anchor.')
         source = source.replace(original, replacement, 1)
     return (source + ATTACH_START + '/* edits:' + json.dumps(edits) + ' */\n' +
-            (ASSETS / 'composer-attachments.js').read_text() + ATTACH_END)
+            (ASSETS / 'composer/attachments.js').read_text() + ATTACH_END)

@@ -17,7 +17,8 @@ const os = require('node:os');
 const path = require('node:path');
 const { execFileSync } = require('node:child_process');
 const { launchPRSession, launchMergeSession, resumePRSession, sessionDirectory, closePRSession,
-  publishOptionalMergeSummaries, launchBlockerCodexSession } = require('../../extension/github/pr-session');
+  publishOptionalMergeSummaries, launchBlockerCodexSession, hasActivePRDraft, trackPRDraft,
+  launchSyncPullRequestRepair } = require('../../extension/github/pr-session');
 const { openCodexBranch, launchBlockerAction, blockerOptions, manualBlockerActions } = require('../../extension/merge/blocker-actions');
 
 (async () => {
@@ -60,6 +61,15 @@ const { openCodexBranch, launchBlockerAction, blockerOptions, manualBlockerActio
     const root = file(path.join(storage, 'repository'));
     await fs.mkdir(root.fsPath);
     execFileSync('git', ['init', '--quiet', root.fsPath]);
+    const draftRepository = 'https://github.com/owner/repo';
+    const marker = await trackPRDraft(root.fsPath, draftRepository, { branch: 'draft' });
+    assert.equal(await hasActivePRDraft(root.fsPath, draftRepository, 'draft'), true);
+    assert.equal(await hasActivePRDraft(root.fsPath, draftRepository, 'draft', marker.id), false);
+    assert.equal(await hasActivePRDraft(root.fsPath, draftRepository, 'other'), false);
+    marker.handoff();
+    const resumedMarker = await trackPRDraft(root.fsPath, draftRepository, { branch: 'draft', draftMarker: marker.id });
+    await resumedMarker.dispose();
+    assert.equal(await hasActivePRDraft(root.fsPath, draftRepository, 'draft'), false);
     const sessions = path.join(root.fsPath, '.git', 'sweetiebot-pr-sessions');
     const context = { globalStorageUri: file(storage) };
     const source = {
@@ -151,6 +161,80 @@ const { openCodexBranch, launchBlockerAction, blockerOptions, manualBlockerActio
     assert.equal(mergeCalls.length, 4, 'Reloading never resubmits a bulk merge');
     await launchMergeSession(source, context, root, mergeUrl);
     assert.notEqual(calls.at(-1)[1].fsPath, mergeWorkspace.fsPath, 'Each merge request owns an independent workspace');
+    const syncPR = { number: 290, title: 'Branch repair fixture', head: 'topic', base: 'main',
+      headSha: 'b'.repeat(40), url: 'https://github.com/pony-factor/example/pull/290' };
+    const syncRepository = 'pony-factor/example';
+    const syncCalls = [];
+    const syncContext = { ...context, subscriptions: [] };
+    const project = 'https://chatgpt.com/g/g-p-fixture/project';
+    const syncHost = { ...source, ViewColumn: { One: 1, Two: 2 }, ProgressLocation: { Notification: 15 },
+      window: {
+        tabGroups: { all: [] },
+        withProgress: (_options, task) => task({ report() {} }),
+        async showTextDocument() { assert.fail('Sync must not open a second review'); },
+        async showInformationMessage() { assert.fail('Sync must not ask for another approval'); }
+      },
+      workspace: { getConfiguration: () => ({ get: (key, fallback) =>
+        key === 'chatgptProjectUrl' ? project : fallback }) },
+      authentication: { async getSession() { return { accessToken: 'fixture', scopes: ['repo'] }; } },
+      commands: { async executeCommand(...args) { syncCalls.push(args); } }
+    };
+    const fetchBeforeSync = globalThis.fetch;
+    const resolution = require('../../extension/merge/resolution');
+    const invokeBeforeSync = resolution.invokeResolutionCLI;
+    let executionCount = 0;
+    resolution.invokeResolutionCLI = async (input, snapshot) => {
+      executionCount++;
+      assert.equal(snapshot.repository, syncRepository);
+      assert.equal(input.results[0].decisions[0].path, 'fixture.js');
+      return { repository: syncRepository, results: [{ number: syncPR.number, status: 'synced',
+        unchanged: true, sha: syncPR.headSha, previousHeadSha: syncPR.headSha }] };
+    };
+    globalThis.fetch = async address => {
+      const endpoint = new URL(address).pathname;
+      const base = { ref: syncPR.base, commit: { sha: 'a'.repeat(40) } };
+      const head = { ref: syncPR.head, sha: syncPR.headSha, repo: { full_name: syncRepository } };
+      if (endpoint.endsWith('/branches/main')) return { ok: true, json: async () => base };
+      assert.equal(endpoint, '/repos/' + syncRepository + '/pulls/290');
+      return { ok: true, json: async () => ({ ...syncPR, state: 'open', mergeable: false, head, base }) };
+    };
+    try {
+      const beforeSync = await fs.readdir(sessions);
+      assert.equal(await launchSyncPullRequestRepair(syncHost, syncContext, root,
+        { repository: syncRepository, pullRequests: [syncPR] }, { publishingRemote: 'origin' }), true);
+      assert.deepEqual(await fs.readdir(sessions), beforeSync, 'Sync repair creates no workspace');
+      assert.deepEqual(syncCalls.slice(0, 2), [
+        ['vscode.setEditorLayout', { orientation: 0, groups: [{ size: 800 }, { size: 200 }] }],
+        ['workbench.action.focusLastEditorGroup']
+      ]);
+      const [open, { url: syncUrl, openToSide }] = syncCalls[2];
+      assert.equal(open, 'workbench.action.browser.open');
+      assert.equal(openToSide, false);
+      const destination = new URL(syncUrl);
+      assert.equal(destination.origin + destination.pathname, project);
+      const syncPrompt = await localPrompt(syncUrl);
+      assert(syncPrompt.includes(syncPR.url));
+      assert.match(syncPrompt, /supporting source or test files/);
+      assert.match(syncPrompt, /one commit per related repair category/);
+      const callback = new URLSearchParams(destination.hash.slice(1)).get('return_to');
+      const submit = item => fetchBeforeSync(callback, { method: 'POST', headers: {
+        Origin: new URL(callback).origin, 'Content-Type': 'application/json'
+      }, body: JSON.stringify({ version: 1, repository: syncRepository, results: [{ number: syncPR.number,
+        headSha: syncPR.headSha, baseSha: 'a'.repeat(40), patch: null,
+        explanation: 'Retain the incoming change.', ...item }] }) });
+      const rejected = await submit({ operation: 'merge' });
+      assert.equal(rejected.status, 400);
+      assert.match((await rejected.json()).error, /merging is not authorized/);
+      const applied = await submit({ operation: 'sync', decisions: [{ path: 'fixture.js', keepBase: true,
+        title: '🛠️ Retain the incoming implementation', description: 'The incoming change handles this case.' }] });
+      assert.equal(applied.status, 200);
+      assert.equal((await applied.json()).results[0].status, 'synced');
+      assert.equal(executionCount, 1);
+    } finally {
+      resolution.invokeResolutionCLI = invokeBeforeSync;
+      globalThis.fetch = fetchBeforeSync;
+      for (const disposable of syncContext.subscriptions) disposable.dispose();
+    }
 
     // A selected batch persists only its public PR snapshot in the dedicated
     // workspace and restores a live dashboard without resubmitting ChatGPT.
@@ -259,7 +343,10 @@ const { openCodexBranch, launchBlockerAction, blockerOptions, manualBlockerActio
     assert(directPrompt.includes('DIRECT WEB REPAIR'));
     assert(directPrompt.includes('Implement the selected repair directly'));
     assert(directPrompt.includes('Do not bury conflict decisions'));
-    assert(directPrompt.includes('separate sync commit containing only the remaining nonconflicting incoming changes'));
+    assert(directPrompt.includes('one explanatory commit per cohesive repair category'));
+    assert(directPrompt.includes('When synchronization has remaining nonconflicting incoming changes, append a separate sync commit containing only those changes'));
+    assert(directPrompt.includes('record incoming ancestry in the final substantive category instead'));
+    assert(directPrompt.includes('Never create an unchanged commit'));
     assert(!new URLSearchParams(new URL(embeddedUrl).hash.slice(1)).has('return_to'),'Direct web repairs have no local apply callback');
     // App-enabled web repairs launch the same branch-only executor route.
     const localOption = manualBlockerActions({ ...pr, state: 'conflict' }).find(item => item.id === 'resolve-conflicts-local');
@@ -280,7 +367,10 @@ const { openCodexBranch, launchBlockerAction, blockerOptions, manualBlockerActio
     const actionRequest = JSON.parse(await fs.readFile(path.join(actionDirectory, 'request.json'), 'utf8'));
     const actionPrompt = new URLSearchParams(new URL(actionRequest.mergeUrl).hash.slice(1)).get('q');
     assert(actionPrompt.includes('LOCAL KEFANIA REPAIR'));
-    assert(actionPrompt.includes('one explanatory commit per actual conflicted file'));
+    assert(actionPrompt.includes('one explanatory decision per actual conflicted file'));
+    assert(actionPrompt.includes('shared emoji-led groupTitle'));
+    assert(actionPrompt.includes('one commit per related repair category, skipping unchanged groups'));
+    assert(actionPrompt.includes('record incoming ancestry in the final substantive category instead'));
     assert(!actionPrompt.includes('DIRECT WEB REPAIR'));
     assert(actionPrompt.includes('does not authorize merging or closing'));
     assert.equal(actionRequest.options.syncOnly, true, 'Implementation follow-ups receive only branch synchronization authority');

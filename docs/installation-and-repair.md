@@ -27,11 +27,15 @@ an up-to-date checkout. Index-only `git reset HEAD -- <paths>` works without
 optional commit-recovery imports, while ref-changing operations still fail
 closed if the required safety dependencies cannot load.
 
-**Initialization → Automatically update and restore app customizations** (extension setting `sweetiebot.automaticAppRepair=true` by default) can restore compatible patches after app/extension updates. Some workbench components replace live; others require a reload. An unsupported anchor must be skipped, not patched by guessing.
+**Initialization → Automatically update Sweetiebot and restore patches** (extension setting `sweetiebot.automaticAppRepair=true` by default) can restore compatible patches after app/extension updates. Some workbench components replace live; others require a reload. An unsupported anchor must be skipped, not patched by guessing.
 
-Inspect **Output → Sweetie Bot app repair** when UI customizations disappear. Use `python3 scripts/install.py --check` to validate compatibility and app permissions before reinstalling. VS Code may report an installation-integrity warning because its application files changed.
+Inspect **Output → Sweetiebot app repair** when UI customizations disappear. Use `python3 scripts/install.py --check` to validate compatibility and app permissions before reinstalling. VS Code may report an installation-integrity warning because its application files changed.
 
-The full installer and automatic repair plan Codex customizations independently. If Codex compatibility validation fails, its pending edits are discarded and its installed files are preserved; compatible SCM and Integrated Browser repairs still proceed. The output identifies the skipped Codex customizations. Explicit Codex-only operations and uninstall continue to stop on compatibility failures. Browser session-sharing changes require fully quitting and reopening VS Code; Reload Window does not restart the main process that owns browser profiles.
+Automatic repair first restores the installed SCM controls, Explorer layout, and shared browser profile before checking for remote updates or optional integrations. If the shared stop flag pauses repair, startup shows **Resume automatic repair**. Browser profile repairs show a full-restart notice that remains after Reload Window until VS Code is fully quit and reopened. Updates can temporarily open the native VS Code browser profile; the repair returns ordinary browser windows to the existing Sweetiebot profile without reading, copying, or deleting its cookies. Ordinary workspace browser tabs and native global browser sessions share the existing persistent `sweetiebot-browser` partition under VS Code's user data directory. The older path-based profile remains on disk; users switching directly from it may need to sign in again. Sites can still expire their own sign-ins.
+
+For the same local recovery without a remote update or changes to companion extensions and Git tools, run `python3 scripts/install.py --core-only`. Add `--check` to validate without writing. The SCM repair can proceed even when the browser lifecycle is unsupported; the output identifies that skipped repair. Keep the original app files in the printed backup directories until verification is complete.
+
+The full installer and automatic repair plan Codex customizations independently. If Codex compatibility validation fails, its installed files are preserved and compatible SCM and Integrated Browser repairs still proceed. Explicit Codex-only operations and uninstall continue to stop on compatibility failures. If a workbench or native Git compatibility error stops the full installer, it still restores a compatible shared browser profile and reports the error. Browser session-sharing changes require fully quitting and reopening VS Code because Reload Window keeps the browser process running.
 
 To restore only the SCM workbench without checking optional extension patches:
 
@@ -41,6 +45,22 @@ python3 scripts/install.py --workbench-only
 ```
 
 This uses the existing customization settings and guarded workbench transforms, saves the previous workbench files in the printed backup directory, and refreshes the live workbench components. Reload the affected VS Code window afterward. This option excludes browser profile repairs; use the full installer to restore shared browser sessions. Codex assets, companion extensions, Git configuration, and repository files are untouched. An unsupported or externally modified workbench patch still stops the repair before writing.
+
+### Local workbench CSS
+
+In **Magic Settings → Window → Custom workbench CSS file**, enter an absolute path or a path starting with `~/`, then use **Rebuild app**. Sweetiebot reads the current contents on each rebuild or repair and appends the rules after its built-in styles. Reload the VS Code window to see the result. The default path is `~/Library/Application Support/Sweetiebot/workbench.css`. Clear the setting to remove custom rules on the next rebuild or repair. Uninstall removes the applied rules and keeps your source file.
+
+## Codex queue compatibility checks
+
+Every PR and main push runs the queue adapters against fresh stable and pre-release Codex packages installed through the [official VS Code CLI](https://code.visualstudio.com/docs/configure/command-line). A separate daily run detects upstream releases even when Sweetiebot has no new commits; the workflow also supports manual runs. These checks require both native adapters, validate the patched JavaScript with Node, verify repeat installation and exact restoration, and leave the downloaded bundles unchanged. Existing browser tests cover queue editing, pause/resume, order and attachments. An unsupported release fails CI rather than silently skipping the override. Reports retain the exact version, platform, bundle hashes and adapter result for 14 days; no sign-in or credentials are required.
+
+To check a local package without changing it:
+
+```sh
+python3 scripts/ci/check-codex-queue-compatibility.py \
+  --extension /path/to/openai.chatgpt-version \
+  --report /tmp/codex-queue-compatibility.json
+```
 
 ## Security and removal
 

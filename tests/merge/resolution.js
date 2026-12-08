@@ -67,6 +67,8 @@ assert(handoffPolicy.includes('Do not create or request a synchronization commit
     await fs.mkdir(path.join(directory, '.git'));
     for (const enabled of [true, false]) {
       const created = [], messages = [];
+      let writes = 0;
+      const newSha = 'c'.repeat(40);
       const git = async (...args) => {
         if (args[0] === 'config') {
           if (args.at(-1) === 'gpg.format') return 'openpgp';
@@ -74,29 +76,35 @@ assert(handoffPolicy.includes('Do not create or request a synchronization commit
           if (args.at(-1) === 'user.email') return 'human@example.test';
           return String(enabled);
         }
+        if (args[0] === 'read-tree') { writes = 0; return ''; }
+        if (args[0] === 'write-tree') return writes++ ? base : head;
         if (args[0] === 'ls-tree') return '100644 blob ' + head + '\tfile.txt\0';
+        if (args[0] === 'rev-parse') return args[1] === head + '^{tree}' ? head : base;
+        if (args[0] === 'show' && args.includes('--format=%P')) return head + ' ' + base;
         if (args[0] === 'show') return ['Human', 'human@example.test', 'Human', 'human@example.test'].join('\0');
         if (args[0] === 'cat-file') return 'tree ' + base + '\ngpgsig signature\n';
         if (args[0] === 'verify-commit') return '';
         return base;
       };
-      const createCommitTree = async ({ identity, messageFile }) => {
+      const createCommitTree = async ({ identity, messageFile, parents, tree }) => {
+        assert.deepEqual(parents, [head, base]);
+        assert.equal(tree, base);
         messages.push(await fs.readFile(messageFile, 'utf8'));
         const args = ['commit-tree', ...(identity.signed ? ['-S'] : [])];
         created.push(args);
-        return head;
+        return newSha;
       };
       const options = { git, directory, headSha: head, baseSha: base, finalTree: base,
         createCommitTree, conflicts: ['file.txt'], decisions: [{ path: 'file.txt', title: '🛠️ Preserve behavior', description: 'Keep both changes.' }],
         author: { name: 'Human', email: 'human@example.test' }, base: 'main' };
       await require('../../extension/merge/resolution-commits').createResolutionCommits(options);
-      assert.equal(created.length, 2, 'Sign both file decisions and the final synchronization');
+      assert.equal(created.length, 1, 'The substantive decision records merge ancestry without an empty sync marker');
       assert(created.every(args => args.includes('-S') === enabled));
       assert(created.every(args => !args.includes('commit.gpgsign=false')));
       const syncMessage = await fs.readFile(path.join(directory, '.git', 'sweetiebot-resolution-message'), 'utf8');
       assert.equal(messages[0], '🛠️ Preserve behavior\n\nKeep both changes.\n',
         'Each resolution commit describes the decision without attribution or procedural metadata');
-      assert.equal(syncMessage, '🔄 Sync branch to main\n', 'Sync messages have no source or file annotations');
+      assert.equal(syncMessage, messages[0], 'No unchanged sync marker is created');
 
       if (enabled) {
         await assert.rejects(require('../../extension/merge/resolution-commits').createResolutionCommits({ ...options,
@@ -159,7 +167,8 @@ assert(handoffPolicy.includes('Do not create or request a synchronization commit
           return String(configured);
         }
         if (args[0] === 'rev-parse') {
-          return { [head + '^{tree}']: tree, [sha + '^1']: base, [sha + '^2']: head }[args[1]];
+          return { [head + '^{tree}']: tree, [base + '^{tree}']: base,
+            [sha + '^{tree}']: tree, [sha + '^1']: base, [sha + '^2']: head }[args[1]];
         }
         if (args[0] === 'show') {
           if (args.includes('--format=%an%x00%ae%x00%cn%x00%ce%x00%B'))
@@ -221,7 +230,11 @@ assert(handoffPolicy.includes('Do not create or request a synchronization commit
   assert.throws(() => applyResolutionHunks(conflict,[]), /count changed/);
   assert.throws(() => validateResolutionHunks([{path:'../../secrets',hunks:same}]), /safe file/);
   assert.throws(() => validateResolutionHunks([{path:'file.txt',hunks:[{index:1,choice:'ours'}]}]), /ordered/);
-  assert.throws(() => validateResolutionHunks([{path:'file.txt',hunks:[{index:0,choice:'custom'}]}]), /ordered/);
+  const validateHunk = hunk => validateResolutionHunks([{ path: 'file.txt', hunks: [{ index: 0, ...hunk }] }])[0].hunks[0];
+  assert.throws(() => validateHunk({ choice: 'custom' }), /resolved/);
+  assert.deepEqual(validateHunk({ choice: 'custom', text: '' }), { index: 0, choice: 'custom', resolved: '' });
+  assert.throws(() => validateHunk({ choice: 'custom', text: 'a', resolved: 'b' }), /resolved/);
+  assert.throws(() => validateHunk({ choice: 'ours', text: 'a' }), /resolved/);
   const compactDecision=[{path:'file.txt',title:'🛠️ Keep both sides',description:'Retain the corrected main behavior and PR feature.'}];
   const compactHunks=[{path:'file.txt',hunks:[{index:0,choice:'both-ours-first'}]}];
   const compactInput={...input,results:[{...input.results[0],resolutionHunks:compactHunks,
@@ -253,15 +266,30 @@ assert(handoffPolicy.includes('Do not create or request a synchronization commit
   } });
   assert.equal(calls, 1); assert.equal(result.results[0].status, 'merged');
   for (const decisions of [[{ path: '../../outside', title: '🛠️ Preserve behavior', description: 'why' }],
-    [{ path: 'file.txt', title: 'Resolve conflicts', description: 'why' }],
+    [{ path: 'file.txt', title: '🛠️', description: 'why' }],
     [{ path: 'file.txt', title: '🛠️ Preserve behavior', description: '' }]]) {
     assert.throws(() => validateResolution({ ...input, results: [{ ...input.results[0], decisions }] }, selection));
   }
-  const branchOnly = { ...input, results: [{ ...input.results[0], operation: 'sync' }] };
+  const decisions = [
+    { path: 'file.txt', title: 'Resolve conflicts', groupTitle: 'Preserve checkout behavior', description: 'Keep the feature.' },
+    { path: 'test.txt', title: '  🧑🏽‍🔧Keep test coverage ', groupTitle: '🛠️ Preserve checkout behavior', description: 'Exercise the feature.' }
+  ];
+  const branchOnly = { ...input, results: [{ ...input.results[0], operation: 'sync', decisions }] };
   assert.equal(validateSyncResolution(branchOnly, selection)[0].operation, 'sync');
+  for (const title of ['🛠️', '🛠️ 🐛 Fix', 'a\nb', 'a\x00b', 'a\u2028b', 'x'.repeat(160)]) {
+    for (const field of ['title', 'groupTitle']) {
+      const invalid = [decisions[0], { ...decisions[1], [field]: title }];
+      assert.throws(() => validateSyncResolution({ ...branchOnly, results: [{ ...branchOnly.results[0], decisions: invalid }] }, selection),
+        new RegExp('Resolution decision 2 ' + field + ' must have a nonempty subject, no line breaks or NUL characters, and at most one leading emoji; the normalized title must not exceed 160 characters\\.'));
+    }
+  }
   assert.throws(() => validateSyncResolution(input, selection), /merging is not authorized/);
   const synced = await executeResolution(branchOnly, selection, { merge: async (repo, number, options) => {
     assert.equal(options.operation, 'sync');
+    assert.deepEqual(options.decisions, [
+      { ...decisions[0], title: '🛠️ Resolve conflicts', groupTitle: '🛠️ Preserve checkout behavior' },
+      { ...decisions[1], title: '🧑🏽‍🔧 Keep test coverage' }
+    ]);
     return { merged: false, status: 'synced', sha: 'c'.repeat(40) };
   } });
   assert.equal(synced.results[0].status, 'synced', 'Branch preparation is never reported as merged');
@@ -322,11 +350,19 @@ assert(handoffPolicy.includes('Do not create or request a synchronization commit
     assert.throws(() => patchPaths('', '1\t1\t' + name + '\0', [name]));
   }
   assert.throws(() => patchPaths('new file mode 120000\n', '1\t0\tfile.txt\0', ['file.txt']), /regular text/);
-  assert.throws(() => patchPaths('', '1\t1\tunrelated.txt\0', ['file.txt']), /unrelated/);
+  assert.deepEqual(patchPaths('', '1\t1\tsupporting.js\0', ['file.txt']), ['supporting.js']);
+  assert.throws(() => patchPaths('', '1\t1\t../outside.txt\0', ['file.txt']), error =>
+    error.code !== 'INVALID_RESOLUTION_PATCH' && /unsafe/.test(error.message));
   assert.deepEqual(patchPaths('', '1\t1\ttests/test_regression.js\0', ['file.txt'], { allowCheckRepairTests: true }), ['tests/test_regression.js']);
-  assert.throws(() => patchPaths('', '1\t1\ttests/test_regression.js\0', ['file.txt']), /unrelated/);
-  assert.throws(() => patchPaths('', '1\t1\tproduction.js\0', ['file.txt'], { allowCheckRepairTests: true }), /unrelated/);
+  assert.deepEqual(patchPaths('', '1\t1\ttests/test_regression.js\0', ['file.txt']), ['tests/test_regression.js']);
+  assert.deepEqual(patchPaths('', '1\t1\tproduction.js\0', ['file.txt'], { allowCheckRepairTests: true }), ['production.js']);
   assert.throws(() => patchPaths('GIT binary patch\n', '', ['file.txt']), /regular text/);
+  const rename = 'rename from old.webp\nrename to moved.webp\n';
+  assert.deepEqual(patchPaths(rename, '0\t0\tmoved.webp\0', '0\t0\told.webp\0'), ['moved.webp', 'old.webp']);
+  assert.throws(() => patchPaths(rename, '0\t0\tmoved.webp\0'), /Both paths/);
+  assert.throws(() => patchPaths(rename, '0\t0\tmoved.webp\0', '0\t0\t.env\0'), /unsafe/);
+  assert.throws(() => patchPaths(rename, '0\t0\t.git/config\0', '0\t0\told.webp\0'), /unsafe/);
+  assert.throws(() => patchPaths('copy from old.webp\ncopy to moved.webp\n', '0\t0\tmoved.webp\0'), /copies/);
 
   let executions = 0, finish;
   const bridge = await createMergeHandoff(selection, { execute: async received => {
@@ -358,6 +394,11 @@ assert(handoffPolicy.includes('Do not create or request a synchronization commit
     assert.equal((await post(input, { Origin: 'https://evil.invalid' })).status, 403);
     assert.equal((await post(input, { Host: 'evil.invalid' })).status, 404);
     assert.equal((await post({ ...input, results: [{ ...input.results[0], number: 99 }] })).status, 400);
+    const badDecision = { ...decisions[1], description: '' };
+    const badDecisions = await post({ ...branchOnly, results: [{ ...branchOnly.results[0], decisions: [decisions[0], badDecision] }] });
+    assert.equal(badDecisions.status, 400);
+    assert.match((await badDecisions.json()).error, /Resolution decision 2 description/);
+    assert.equal((await (await fetch(bridge.url + '/status')).json()).phase, 'ready');
     assert.equal(executions, 0);
     const compressed = gzipSync(JSON.stringify(input));
     const data = compressed.toString('base64url');

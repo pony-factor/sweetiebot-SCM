@@ -8,6 +8,8 @@ const { execFileSync } = require('node:child_process');
 const { createBranch } = require('../../extension/branches/actions');
 
 const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'sweetiebot-background-test-'));
+const originalHome = os.homedir;
+os.homedir = () => directory;
 const git = (cwd, ...args) => execFileSync('git', args, {
   cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'],
   env: { ...process.env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1', GIT_EDITOR: 'true' }
@@ -153,5 +155,6 @@ async function run() {
 }
 
 run().catch(error => { console.error(error); process.exitCode = 1; }).finally(() => {
+  os.homedir = originalHome;
   fs.rmSync(directory, { recursive: true, force: true });
 });

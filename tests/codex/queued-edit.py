@@ -24,11 +24,15 @@ STORE = ('function hook(thread){let scope=useScope(),host=useHost(thread),get=as
 ROWS = ('function Row(e){let {messageId:id,position:position,fullMessageText:text,messageText:preview,hostId:host,isEditing:editing}=e;'
         'let label={"aria-label":intl.formatMessage({id:`composer.queuedMessage.preview.trigger.label`,defaultMessage:`Preview`})};'
         'return jsx("div",{ref:nativeRef,style:style,initial:!1,animate:motion})}function next(){}')
+INLINE_STORE = ('function hook(thread){let scope=useScope(),host=useHost(thread),get=async()=>manager(scope,host).getTurnCoordinator();'
+                'return{threadKey:{threadId:thread,hostId:host},messages:[],visibleMessages:[],actions:wrap(actions)}}async '
+                'function next(){}function wrap(e){return {...e,beginEdit:e.remove,restoreEdit:e.restore}}')
+PLAIN_ROWS = ROWS.replace('initial:!1,animate:motion', 'children:content')
 
 
 class QueuedEditPatchTests(unittest.TestCase):
     def test_adapters_are_idempotent_and_fully_reversible(self):
-        for kind, source in [('store', STORE), ('rows', ROWS)]:
+        for kind, source in [('store', STORE), ('store', INLINE_STORE), ('rows', ROWS), ('rows', PLAIN_ROWS)]:
             with self.subTest(kind=kind):
                 patched = patcher.transform(source, kind)
                 self.assertEqual(patcher.transform(patched, kind), patched)
@@ -37,6 +41,100 @@ class QueuedEditPatchTests(unittest.TestCase):
                                text=True, capture_output=True, check=True)
         self.assertIn('scmToolkitRegisterQueueStore(thread,host,result,()=>manager(scope,host).getTurnCoordinator())', patcher.transform(STORE, 'store'))
         self.assertIn('ref:scmToolkitQueueRowRef(nativeRef,id,host)', patcher.transform(ROWS, 'rows'))
+
+    def test_queue_store_return_at_end_of_async_module(self):
+        for source in (
+            STORE.replace('return cache?result:result,result}', 'return result;}'),
+            INLINE_STORE.split('async function next()', 1)[0].rstrip() + ';export{hook};',
+            INLINE_STORE.replace('}}async ', '};}async '),
+        ):
+            with self.subTest(source=source):
+                patched = patcher.transform(source, 'store')
+                self.assertIn('return scmToolkitRegisterQueueStore(', patched)
+                self.assertEqual(patcher.transform(patched, 'store'), patched)
+                self.assertEqual(patcher.transform(patched, 'store', False), source)
+                subprocess.run(['node', '--input-type=module', '--check'], input=patched,
+                               text=True, capture_output=True, check=True)
+
+    def test_queue_store_preserves_new_coordinator_receivers_and_native_host(self):
+        for receiver in ('manager(host)', 'manager()', 'service.manager(scope,host)',
+                         '(0,service.manager)(scope,host)', 'manager(scope,host.id)',
+                         'manager(scope,useHost(thread))', 'service'):
+            with self.subTest(receiver=receiver):
+                source = INLINE_STORE.replace('manager(scope,host)', receiver)
+                patched = patcher.transform(source, 'store')
+                self.assertIn('()=>'+receiver+'.getTurnCoordinator()', patched)
+                self.assertEqual(patcher.transform(patched, 'store'), patched)
+                self.assertEqual(patcher.transform(patched, 'store', False), source)
+                script = ('globalThis.useScope=()=>"scope";globalThis.useHost=()=>"local";'
+                          'const coordinator={deferAutomaticTurns(){}};'
+                          'const service={manager:()=>service,getTurnCoordinator:()=>coordinator};'
+                          'globalThis.manager=()=>service;'
+                          'const actions={get(){return {id:"queued"}},send(){},remove(){},restore(){}};'
+                          + patched +
+                          ';const store=hook("thread");const adapter=globalThis.scmToolkitQueuedEditCurrent;'
+                          'if(adapter.threadId!=="thread"||adapter.hostId!=="local"||adapter.coordinator()!==coordinator'
+                          '||adapter.actions!==store.actions)throw Error("native store capabilities were not preserved");')
+                subprocess.run(['node', '--input-type=module'], input=script,
+                               text=True, capture_output=True, check=True)
+
+    def test_adjacent_async_callback_is_not_part_of_the_store(self):
+        source = INLINE_STORE.replace('manager(scope,host)', '(0,service.manager)(scope,host)').replace(
+            '}}async ', '}}const unrelated=async()=>{await(0,other.manager)(scope,host).getTurnCoordinator()};async ')
+        patched = patcher.transform(source, 'store')
+        self.assertIn('()=>'+ '(0,service.manager)(scope,host).getTurnCoordinator()', patched)
+        self.assertIn('scmToolkitRegisterQueueStore(thread,host,', patched)
+        self.assertIn('const unrelated=async()=>{await(0,other.manager)(scope,host).getTurnCoordinator()}', patched)
+        self.assertEqual(patcher.transform(patched, 'store'), patched)
+        self.assertEqual(patcher.transform(patched, 'store', False), source)
+        subprocess.run(['node', '--input-type=module', '--check'], input=patched,
+                       text=True, capture_output=True, check=True)
+
+    def test_native_getter_is_used_when_returned_action_accesses_coordinator(self):
+        source = INLINE_STORE.replace('actions:wrap(actions)', 'actions:wrap(actions),other:()=>other.getTurnCoordinator()')
+        patched = patcher.transform(source, 'store')
+        self.assertIn('},get)}', patched)
+        self.assertEqual(patcher.transform(patched, 'store'), patched)
+        self.assertEqual(patcher.transform(patched, 'store', False), source)
+        subprocess.run(['node', '--input-type=module', '--check'], input=patched,
+                       text=True, capture_output=True, check=True)
+
+    def test_ambiguous_coordinator_receivers_are_refused(self):
+        source = INLINE_STORE.replace('return{threadKey:', 'other.getTurnCoordinator();return{threadKey:')
+        with self.assertRaisesRegex(ValueError, 'coordinator call shape') as error:
+            patcher.transform(source, 'store')
+        message = str(error.exception)
+        self.assertIn('accesses=2, matches=2, distinct=2', message)
+        self.assertIn('.CALL()', message)
+        for native in ('manager', 'other', 'threadKey', 'getTurnCoordinator'):
+            self.assertNotIn(native, message)
+
+    def test_queue_store_reports_unsupported_return_shape(self):
+        source = INLINE_STORE.replace('return{threadKey:', 'return factory({threadKey:').replace(
+            'actions:wrap(actions)}}async ', 'actions:wrap(actions)})}async ')
+        with self.assertRaisesRegex(ValueError, 'return expression shape'):
+            patcher.transform(source, 'store')
+
+    def test_plain_row_ref_is_scoped_to_native_queue_component(self):
+        unrelated = 'function other(){return jsx("div",{ref:otherRef,style:otherStyle,children:content})}'
+        source = unrelated + PLAIN_ROWS
+        patched = patcher.transform(source, 'rows')
+        self.assertIn(unrelated, patched)
+        self.assertIn('ref:scmToolkitQueueRowRef(nativeRef,id,host),style:style,children:', patched)
+        self.assertIn('"data-scm-toolkit-queue-preview":!0', patched)
+        self.assertEqual(patcher.transform(patched, 'rows', False), source)
+
+    def test_inline_store_keeps_native_actions_and_registers_the_coordinator(self):
+        script = ('globalThis.useScope=()=>"scope";globalThis.useHost=()=>"local";'
+                  'const coordinator={deferAutomaticTurns(){}};globalThis.manager=()=>({getTurnCoordinator:()=>coordinator});'
+                  'const actions={get(){return {id:"queued"}},send(){},remove(){},restore(){}};'
+                  + patcher.transform(INLINE_STORE, 'store') +
+                  ';const store=hook("thread");const adapter=globalThis.scmToolkitQueuedEditCurrent;'
+                  'if(adapter.threadId!=="thread"||adapter.hostId!=="local"||adapter.coordinator()!==coordinator'
+                  '||store.actions.beginEdit!==actions.remove||store.actions.restoreEdit!==actions.restore'
+                  '||adapter.actions!==store.actions)throw Error("native store capabilities were not preserved");')
+        subprocess.run(['node', '--input-type=module'], input=script,
+                       text=True, capture_output=True, check=True)
 
     def test_discovery_uses_capabilities_and_never_partially_installs(self):
         with tempfile.TemporaryDirectory() as directory:

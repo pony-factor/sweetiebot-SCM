@@ -15,6 +15,17 @@ const { prepareCodexHandoff, registerCodexWorkspaceHandoff, retryCodexComposerFo
     const newThreadId = '019c56c3-06fc-7db3-a928-9c3607e17130';
     const commands = new Map(), providers = new Map(), requests = [], routes = [], opened = [];
     let active = true, wrongCwd = false, wrongThread = false, identity = { threadId }, turnStatus = 'inProgress';
+    let coordinator, notifyStop, pendingQueue, stopBeforeHandoff = false, completeBeforeHandoff = false;
+    let loadedCwd;
+    let leases = 0;
+    const queue = [{ id: 'first' }, { id: 'second' }];
+    const makeCoordinator = () => ({
+      deferAutomaticTurns(id) {
+        assert.equal(id, threadId);
+        leases++;
+        return { [Symbol.dispose]() { leases--; } };
+      }
+    });
     const connection = {
       registerProvider(name, callbacks) { providers.set(name, callbacks); return { dispose() { providers.delete(name); } }; },
       sendProviderRequest(name, id, method, params) {
@@ -28,11 +39,29 @@ const { prepareCodexHandoff, registerCodexWorkspaceHandoff, retryCodexComposerFo
         } else if (method === 'thread/turns/list') {
           assert.equal(params.itemsView, 'notLoaded');
           result = { data: [{ id: 'running-turn', status: turnStatus }] };
+          if (stopBeforeHandoff) {
+            stopBeforeHandoff = false;
+            notifyStop(threadId);
+            active = false;
+            turnStatus = 'interrupted';
+            for (const message of queue) message.paused = true;
+          }
         } else if (method === 'turn/interrupt') {
-          assert.equal(params.turnId, 'running-turn'); active = false; result = {};
+          assert.equal(params.turnId, 'running-turn');
+          assert(leases > 0, 'Hold automatic dispatch before interrupting');
+          active = false;
+          turnStatus = completeBeforeHandoff ? 'completed' : 'interrupted';
+          if (turnStatus === 'interrupted' && !context.scmToolkitIsCheckoutInterrupt(coordinator, threadId, params.turnId)) {
+            for (const message of queue) message.paused = true;
+          }
+          result = {};
         } else if (method === 'thread/resume') {
-          result = { cwd: wrongCwd ? from : params.cwd, thread: { id: threadId, status: { type: 'idle' } } };
+          result = { cwd: wrongCwd ? from : loadedCwd ?? params.cwd, thread: { id: threadId, status: { type: 'idle' } } };
           assert(!('approvalPolicy' in params), 'Preserve the existing permission policy');
+        } else if (method === 'thread/settings/update') {
+          assert(leases > 0, 'Keep the native queue suspended during checkout verification');
+          loadedCwd = params.cwd;
+          result = {};
         } else if (method === 'thread/start') {
           assert.equal(params.cwd, destination);
           assert(!('approvalPolicy' in params));
@@ -51,15 +80,20 @@ const { prepareCodexHandoff, registerCodexWorkspaceHandoff, retryCodexComposerFo
       registerCommand(id, fn) { commands.set(id, fn); return { dispose() { commands.delete(id); } }; },
       async executeCommand(id, ...args) {
         if (id === 'sweetiebot.readCodexIdentity') return identity;
+        if (id === 'sweetiebot.codexHandoff.pendingQueue') return pendingQueue;
         if (id === 'chatgpt.openSidebar') return;
         if (id === 'vscode.openFolder') { opened.push(args); return; }
         return commands.get(id)(...args);
       }
     } };
-    const provider = { codexMcpConnection: connection, navigateToRoute: route => routes.push(route) };
-    const context = vm.createContext({ require, setTimeout, clearTimeout, Date });
+    coordinator = makeCoordinator();
+    const provider = { codexMcpConnection: connection, navigateToRoute: route => routes.push(route),
+      hostedManager: { manager: { getTurnCoordinator: () => coordinator,
+        addTurnInterruptStartedListener(listener) { notifyStop = listener; return () => {}; } } } };
+    const context = vm.createContext({ require, setTimeout, clearTimeout, Date, Symbol });
+    context.scmToolkitExperimentDirection = require('../../extension/branches/experiment/direction');
     vm.runInContext(await fs.readFile(path.join(__dirname, '../../assets/codex/workspace-handoff-host.js'), 'utf8'), context);
-    const disposable = context.scmToolkitRegisterCodexWorkspaceHandoff(provider, vscode);
+    let disposable = context.scmToolkitRegisterCodexWorkspaceHandoff(provider, vscode, true);
     const lookup=commands.get('sweetiebot.codex.readRateLimitReset');
     const limits=await lookup({threadId});
     assert(limits.known && limits.limited && limits.resetAt>Date.now()+1100000);
@@ -69,7 +103,7 @@ const { prepareCodexHandoff, registerCodexWorkspaceHandoff, retryCodexComposerFo
     assert.equal((await lookup({threadId:'wrong-thread'})).known,false);
     requests.length=0;
     const prepare = commands.get('sweetiebot.codex.prepareWorkspaceHandoff');
-    const resume = commands.get('sweetiebot.codex.resumeWorkspaceHandoff');
+    let resume = commands.get('sweetiebot.codex.resumeWorkspaceHandoff');
     const openCheckout = commands.get('sweetiebot.codex.openChatCheckout');
     const visibility = commands.get('sweetiebot.codex.chatCheckoutVisibility');
     assert.equal((await visibility(threadId)).needsNewWindow, true, 'A checkout outside this window needs the shortcut');
@@ -96,10 +130,15 @@ const { prepareCodexHandoff, registerCodexWorkspaceHandoff, retryCodexComposerFo
     assert.equal(historical.oldCwd, from, 'Retain the original worker location for recovery');
     assert.equal(historical.wasActive, true);
     assert.deepEqual(requests.slice(beforeUnrelated).map(request => request.method),
-      ['thread/read', 'thread/turns/list', 'turn/interrupt', 'thread/read'],
+      ['thread/read', 'thread/turns/list', 'turn/interrupt', 'thread/read', 'thread/turns/list'],
       'Stop the historical worker before taking over the destination');
     assert.equal(active, false);
-    active = true;
+    assert.equal(context.scmToolkitIsCheckoutInterrupt(coordinator, threadId, 'other-turn'), false);
+    assert.deepEqual(queue, [{ id: 'first' }, { id: 'second' }], 'Leave queued records untouched');
+    await resume({ ...historical, destination: from });
+    routes.length = 0;
+    requests.length = 0;
+    active = true; turnStatus = 'inProgress';
     const plan = await prepare({ from });
     assert.equal(plan.threadId, threadId); assert.equal(plan.wasActive, true);
     assert(requests.some(request => request.method === 'turn/interrupt'));
@@ -114,16 +153,36 @@ const { prepareCodexHandoff, registerCodexWorkspaceHandoff, retryCodexComposerFo
     assert(requests.at(-1).params.input[0].text.includes('Run tests'));
     const experimentDirection = requests.at(-1).params.input[0].text;
     assert(experimentDirection.includes('Original branch: "original-topic"'));
-    assert(experimentDirection.includes('apply the final intended code changes to the original checkout and original branch'));
-    assert(experimentDirection.includes('relative to the initial experiment snapshot'));
-    assert(experimentDirection.includes('Preserve existing user edits and staging'));
-    assert(experimentDirection.includes('Work left only in the trial checkout is not completion'));
-    assert(!experimentDirection.includes('copy experimental edits back without explicit permission'));
-    active = true;
+    for (const requirement of [
+      "only in the experimental checkout",
+      "verify cwd before destructive commands",
+      "verify and use the experimental VS Code window",
+      "actual UI, webview, focus, reload, restart and lifecycle checks",
+      "not the original window or just static/shell checks",
+      "Isolate shared app files or profiles",
+      "report blocked live tests and remaining manual checks",
+      "Preserve the original checkout, index, files and chat",
+      "committed, staged, unstaged and non-ignored untracked files",
+      "Never reset, clean or checkout the original",
+      "verify the original checkout/branch and inspect current changes",
+      "relative to the initial experiment snapshot",
+      "including new files/deletions, back to the original branch without asking again",
+      "Preserve user edits and staging; reconcile overlaps",
+      "Do not stage, commit, push or rewrite history unless requested",
+      "never publish trial commits",
+      "Verify changes in the original before reporting completion",
+      "Keep the trial intact until verified",
+      "preserve work and report blockers if transfer fails",
+      "the trial window can run its own Codex session"
+    ]) assert(experimentDirection.includes(requirement), requirement);
+    active = true; turnStatus = 'inProgress';
     const beforeNotice = requests.length;
     assert.equal(await notifyExperiment({ source: from, destination: sandbox, branch: 'topic', expectedThreadId: threadId }), true);
     assert.equal(requests.at(-1).method, 'turn/steer', 'In-flight chats receive a steer, not an interruption');
     assert.equal(requests.at(-1).params.expectedTurnId, 'running-turn');
+    assert.equal(requests.at(-1).params.input[0].text,
+      experimentDirection.replace('Original branch: "original-topic"', 'Original branch: null'),
+      'Active and idle chats receive the same safety directions');
     assert.deepEqual(requests.slice(beforeNotice).map(request => request.method),
       ['thread/read', 'thread/turns/list', 'turn/steer'],
       'A notice does not resume, interrupt or drain the native follow-up queue');
@@ -163,15 +222,22 @@ const { prepareCodexHandoff, registerCodexWorkspaceHandoff, retryCodexComposerFo
     assert.equal(await retryCodexComposerFocus(staleFocus, focus, () => false, immediate), false);
 
     const beforeResumption = requests.filter(request => request.method === 'turn/start').length;
+    loadedCwd = from;
     await resume({ ...plan, destination });
+    loadedCwd = undefined;
+    assert.deepEqual(requests.slice(-4).map(request => request.method),
+      ['thread/resume', 'thread/settings/update', 'thread/resume', 'turn/start'],
+      'Verify the updated cwd when thread/resume reuses a loaded thread');
     assert.deepEqual(routes, ['/local/' + threadId]);
     assert.equal((await visibility(threadId)).needsNewWindow, false,
       'A rebound worker in the current checkout must not show the shortcut');
     assert.equal(requests.filter(request => request.method === 'turn/start').length, beforeResumption + 1);
+    assert.equal(requests.filter(request => request.method === 'turn/start').at(-1).params.input[0].text,
+      'Continue this task in the selected Git checkout: ' + destination + '. Use it for file operations; preserve existing commit and staging instructions.');
 
-    await resume({ ...plan, destination, continuationText: 'Try the experiment and run relevant tests here.' });
-    assert.equal(requests.at(-1).params.cwd, destination);
-    assert.equal(requests.at(-1).params.input[0].text, 'Try the experiment and run relevant tests here.');
+    await resume({ ...plan, destination });
+    assert.equal(requests.filter(request => request.method === 'turn/start').length, beforeResumption + 1,
+      'Retrying a handoff must never send another continuation');
 
     const startsAfterExperiment = requests.filter(request => request.method === 'turn/start').length;
     await resume({ ...plan, destination, wasActive: false, continuationText: 'Try the experiment.' });
@@ -197,6 +263,17 @@ const { prepareCodexHandoff, registerCodexWorkspaceHandoff, retryCodexComposerFo
     connection.sendProviderRequest('frontend', 'frontend-request', 'thread/resume', { threadId, cwd: from });
     assert.equal(requests.at(-1).params.cwd, destination, 'A stale frontend resume cannot reattach the worker to main');
 
+    let windowLimit = true;
+    vscode.workspace.getConfiguration = () => ({ get: () => windowLimit });
+    await fs.mkdir(path.join(destination, '.git'));
+    connection.sendProviderRequest('frontend', 'new-thread', 'thread/start', { cwd: from });
+    assert.equal(requests.at(-1).params.cwd, destination, 'New chats start in the window checkout');
+    connection.sendProviderRequest('frontend', 'queued-turn', 'turn/start', { threadId: newThreadId, cwd: from });
+    assert.equal(requests.at(-1).params.cwd, destination, 'The native queue cannot start in another checkout');
+    windowLimit = false;
+    connection.sendProviderRequest('frontend', 'queued-turn', 'turn/start', { threadId: newThreadId, cwd: from });
+    assert.equal(requests.at(-1).params.cwd, from, 'Disabling the limit keeps native cwd selection');
+
     wrongCwd = true;
     const before = requests.filter(request => request.method === 'turn/start').length;
     await assert.rejects(resume({ ...plan, destination }), /did not resume the same chat/);
@@ -216,6 +293,35 @@ const { prepareCodexHandoff, registerCodexWorkspaceHandoff, retryCodexComposerFo
     assert.equal(requests.filter(request => request.method === 'turn/start').length, tasksBeforeWrongCwd);
     wrongCwd = false;
     identity = { threadId };
+    active = true; turnStatus = 'inProgress'; stopBeforeHandoff = true;
+    const interruptsBeforeStop = requests.filter(request => request.method === 'turn/interrupt').length;
+    const manuallyStopped = await prepare({ from: destination });
+    assert.equal(manuallyStopped.wasActive, false, 'A manual Stop wins the race against checkout');
+    assert.equal(requests.filter(request => request.method === 'turn/interrupt').length, interruptsBeforeStop);
+    await resume({ ...manuallyStopped, destination });
+    assert(queue.every(message => message.paused), 'The native manual Stop pause survives');
+    assert.equal(requests.at(-1).method, 'thread/resume');
+    active = true; turnStatus = 'inProgress'; completeBeforeHandoff = true;
+    const completed = await prepare({ from: destination });
+    assert.equal(completed.wasActive, false, 'Naturally completed work must not receive a continuation');
+    await resume({ ...completed, destination });
+    completeBeforeHandoff = false;
+    active = true; turnStatus = 'inProgress';
+    context.scmToolkitUserQueuePause(coordinator, threadId, true);
+    const paused = await prepare({ from: destination });
+    assert.equal(paused.queuePaused, true);
+    context.scmToolkitUserQueuePause(coordinator, threadId, false);
+    disposable.dispose();
+    assert.equal(leases, 0);
+    coordinator = makeCoordinator();
+    pendingQueue = paused;
+    disposable = context.scmToolkitRegisterCodexWorkspaceHandoff(provider, vscode, true);
+    resume = commands.get('sweetiebot.codex.resumeWorkspaceHandoff');
+    await resume({ ...paused, destination, continuationText: 'Continue the paused task after checkout.' });
+    assert.equal(requests.at(-1).params.input[0].text, 'Continue the paused task after checkout.');
+    assert.equal(leases, 1, 'Only the intentional pause survives the destination handoff');
+    assert.equal(context.scmToolkitUserQueuePause(coordinator, threadId, false), false);
+    assert.equal(leases, 0);
     const continueAtReset = commands.get('sweetiebot.codex.continueAfterRateLimit');
     turnStatus = 'failed'; active = false;
     const resetAt = Date.now() - 1000;

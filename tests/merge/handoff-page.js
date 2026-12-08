@@ -4,7 +4,7 @@ const fs = require('node:fs');
 const vm = require('node:vm');
 const {gzipSync} = require('node:zlib');
 const script = fs.readFileSync(require.resolve('../../extension/merge/handoff.html'),'utf8').match(/<script>([\s\S]*?)<\/script>/)[1];
-async function page({raw, compressedRaw, stagedId, state, result, statusFailsDuringPost = false}) {
+async function page({raw, compressedRaw, stagedId, state, result, syncPreview = false, statusFailsDuringPost = false}) {
   const element = tag => ({ tag, children: [], textContent: '', className: '',
     append(...nodes) { this.children.push(...nodes); },
     replaceChildren(...nodes) { this.children = nodes; },
@@ -13,7 +13,8 @@ async function page({raw, compressedRaw, stagedId, state, result, statusFailsDur
   const navigations = [], posts = [];
   let poll;
   const sandbox = {URL,URLSearchParams,JSON,Error,Blob,DecompressionStream,TextDecoder,Uint8Array,atob,
-    document:{getElementById:id=>({status,results,summary})[id],createElement:element},
+    document:{title:'',getElementById:id=>({status,results,summary,'report-title':element('h2')})[id],
+      querySelector:()=>element('span'),createElement:element},
     location:{hash:stagedId!==undefined?'#result_id='+stagedId:compressedRaw!==undefined?'#result_gz='+compressedRaw:raw===undefined?'':'#result='+encodeURIComponent(raw),pathname:'/lindsey-merge/nonce',assign:url=>navigations.push(url)},
     history:{replaceState(){}},setInterval:callback=>{poll=callback;return 1;},clearInterval(){},
     fetch:async (path,options)=> {
@@ -27,7 +28,7 @@ async function page({raw, compressedRaw, stagedId, state, result, statusFailsDur
       return {ok:true,json:async()=>state};
     }
   };
-  await vm.runInNewContext(script,sandbox);
+  await vm.runInNewContext(syncPreview ? script.replace('__SYNC_PREVIEW__','true') : script,sandbox);
   return {status:status.textContent,summary:summary.textContent,cards:results.children,navigations,posts};
 }
 (async()=>{
@@ -37,6 +38,11 @@ async function page({raw, compressedRaw, stagedId, state, result, statusFailsDur
   assert.equal(fresh.summary,'1 PR processed');
   assert.equal(fresh.cards[0].children[0].children[0].textContent,'#1');
   assert.equal(fresh.cards[0].children[0].children[1].className,'flag merged');
+  const pendingSync = await page({syncPreview:true,state:{phase:'finished',result:{syncPreview:true}}});
+  assert.equal(pendingSync.summary,'Proposal received');
+  assert.match(pendingSync.status,/Confirm branch sync in VS Code/);
+  assert.deepEqual(pendingSync.cards,[],'The browser receipt exposes no second approval button');
+  assert.deepEqual(pendingSync.posts,[]);
   const blocked = await page({state:{phase:'finished',result:{results:[{number:544,status:'blocked',
     reason:'Selected PR changed',url:'javascript:alert(1)'}],batch:{merged:[],deferred:[544]}}}});
   assert.equal(blocked.summary,'0 merged · 1 need attention');
@@ -47,6 +53,28 @@ async function page({raw, compressedRaw, stagedId, state, result, statusFailsDur
     url:'https://github.com/pony-factor/sweetiebot-SCM/pull/3'}]}}});
   assert.equal(linked.cards[0].children[1].href,'https://github.com/pony-factor/sweetiebot-SCM/pull/3');
   assert.equal(linked.cards[0].children[1].rel,'noopener noreferrer');
+  const firstFix = 'a'.repeat(40), secondFix = 'b'.repeat(40), syncCommit = 'c'.repeat(40);
+  const syncResult = {number:298,status:'synced',base:'main',sha:syncCommit,resolutionCommits:[
+    {sha:firstFix,path:'options.html',title:'Preserve feature controls'},
+    {sha:secondFix,path:'tests/options.js',title:'Keep both test cases'},
+    {sha:'../pull/298',title:'Do not link malformed SHAs'}
+  ]};
+  const receipt = await page({state:{phase:'finished',result:{
+    repository:'pony-factor/flawless-GPT',results:[syncResult]}}});
+  const links = receipt.cards[0].children[1].children.map(entry => entry.children[0]);
+  assert.deepEqual(links.map(link => link.href), [firstFix, secondFix, syncCommit]
+    .map(sha => 'https://github.com/pony-factor/flawless-GPT/commit/' + sha));
+  assert.deepEqual(links.map(link => link.textContent), [
+    'Preserve feature controls · options.html', 'Keep both test cases · tests/options.js', 'Sync branch to main'
+  ]);
+  for (const [repository, item] of [
+    ['pony-factor/flawless-GPT', {...syncResult,status:'blocked'}],
+    ['pony-factor/flawless-GPT', {...syncResult,unchanged:true}],
+    ['https://example.invalid/repo', syncResult]
+  ]) {
+    const outcome = await page({state:{phase:'finished',result:{repository,results:[item]}}});
+    assert.equal(outcome.cards[0].children.length,1,'Only published commits in a valid GitHub repository are linked');
+  }
   const stylesheet = fs.readFileSync(require.resolve('../../extension/merge/header.css'),'utf8');
   const pageMarkup = fs.readFileSync(require.resolve('../../extension/merge/handoff.html'),'utf8');
   assert(pageMarkup.includes('__MERGE_HEADER_CSS__'));

@@ -6,13 +6,15 @@ const { randomBytes } = require('node:crypto');
 const { parseReportOptions, stripReportOptions, blockerOptions, manualBlockerActions, dashboardActionPlan, launchBlockerAction } = require('./blocker-actions');
 const { createReactionChoices } = require('./reaction-choices');
 const { createMergeDashboardPersistence } = require('./dashboard-persistence');
-const { deferredCiRepairCandidate, deferredConflictRepairCandidate } = require('./auto-ci-repair');
+const { deferredCiRepairCandidate, deferredConflictRepairCandidate, runnerCapacityFailure } = require('./auto-ci-repair');
+const { describeMergeChecks, readMergeChecks } = require('./checks');
 
 const REPORT_MARKER = '<!-- sweetiebot-merge-report -->';
 const REVIEW_MARKER = '<!-- sweetiebot-merge-review -->';
 const SHA = /^[0-9a-f]{40,64}$/i;
 const REPO = /^[\w.-]+\/[\w.-]+$/;
 const TIMELINE_MODES = ['hidden', 'relative', 'clock'];
+const CHECKABLE_MERGE_STATES = new Set(['blocked', 'unstable']);
 const ROUTINE_BATCH_PHASES = new Set(['verifying', 'reviewing', 'applying', 'refreshing']);
 const ROUTINE_LOCAL_STAGES = new Set([
   'preparing', 'message-prepared', 'integrating', 'applying-resolution',
@@ -169,13 +171,12 @@ function mergePhase(pr, previous, checkResults = null) {
   if (pr.state !== 'open') return 'blocked';
   if (pr.mergeable_state === 'dirty' || pr.mergeable === false) return 'conflict';
   if (previous.review) return 'review';
-  if (pr.mergeable_state === 'unstable') {
+  if (CHECKABLE_MERGE_STATES.has(pr.mergeable_state)) {
     if (checkResults?.state === 'pending') return 'checks-pending';
     if (checkResults?.state === 'failed') return 'checks';
-    // Do not claim a check failed when the check API cannot confirm one.
+    // GitHub can also block an open PR for reviews or repository rules.
     return 'blocked';
   }
-  if (pr.mergeable_state === 'blocked') return 'blocked';
   if (previous.sawConflict && pr.mergeable === true && pr.head?.sha !== previous.originalHead) {
     return 'resolved';
   }
@@ -194,12 +195,13 @@ function normalizeFiles(files) {
   }));
 }
 
-async function githubGet(fetchImpl, token, repository, endpoint) {
+async function githubGet(fetchImpl, token, repository, endpoint, { method = 'GET' } = {}) {
   const url = 'https://api.github.com/repos/' + repository + endpoint;
-  const request = 'GitHub request failed: GET /repos/' + repository + endpoint;
+  const request = 'GitHub request failed: ' + method + ' /repos/' + repository + endpoint;
   let response;
   try {
     response = await fetchImpl(url, {
+      ...(method === 'GET' ? {} : { method }),
       headers: {
         Accept: 'application/vnd.github+json',
         Authorization: 'Bearer ' + token,
@@ -225,6 +227,7 @@ async function githubGet(fetchImpl, token, repository, endpoint) {
     throw Error(request + '. ' + (code ? reasons[code] + ' (' + code + ')' :
       'No HTTP response was received. Check your network or proxy, then use Refresh GitHub status.'), { cause: failure });
   }
+  if (method === 'POST' && response.status === 201) return;
   if (!response.ok) {
     const hints = { 401: 'GitHub authentication was rejected. Sign in again.',
       403: 'GitHub denied access. Check repository permissions.',
@@ -292,7 +295,7 @@ function postedReviewActivity(notes) {
 
 // Observe GitHub state and dispatch explicit user decisions. Never infer
 // successful conflict resolution from an AI assertion or stale snapshot.
-function startMergeDashboard(vscode, rawSelection, token, { fetchImpl = globalThis.fetch,
+function startMergeDashboard(vscode, rawSelection, token, { fetchImpl = globalThis.fetch, refreshOnOpen = false,
   initialRateLimit, intervalMs, setTimer = setInterval, clearTimer = clearInterval,
   context, rootUri, launchAction = launchBlockerAction, onRefresh = async () => {}, onFocusWorker = async () => {}, onViewportChange = async () => {}, onClose = () => {}, viewColumn = vscode.ViewColumn?.Two || 2 } = {}) {
   const selection = validateSelection(rawSelection);
@@ -334,6 +337,14 @@ function startMergeDashboard(vscode, rawSelection, token, { fetchImpl = globalTh
     events: persistence.restoredEvents.filter(event => event.number === pr.number).slice(-35)
   }));
   const byNumber = new Map(prs.map(pr => [pr.number, pr]));
+  const additionalFilesKey = pr => 'sweetiebot.additionalFiles.' + selection.repository + '.' + pr.number + '.' + pr.originalHead;
+  function recordAdditionalFiles(pr, files) {
+    if (!Array.isArray(files)) return;
+    pr.additionalFiles = [...new Set([...(pr.additionalFiles || []), ...files]
+      .filter(file => require('./patch').safePatchPath(file)))].sort();
+    void Promise.resolve(context?.workspaceState?.update(additionalFilesKey(pr), pr.additionalFiles)).catch(() => {});
+  }
+  for (const pr of prs) recordAdditionalFiles(pr, context?.workspaceState?.get(additionalFilesKey(pr), []) || []);
   let workers = [];
   const repairWorkers = new Map();
   let disposed = false;
@@ -350,6 +361,7 @@ function startMergeDashboard(vscode, rawSelection, token, { fetchImpl = globalTh
   const observedReviewActivity = new Map();
   const reportedDeferrals = new Set();
   const autoRepairAttempts = new Set();
+  const capacityRetries = new Map();
   let latestBatchState = null;
   const reactionChoices = createReactionChoices({ repository: selection.repository, token, fetchImpl,
     storageDirectory: context?.globalStorageUri?.fsPath,
@@ -531,19 +543,19 @@ function startMergeDashboard(vscode, rawSelection, token, { fetchImpl = globalTh
       item.inlineReviewComments = normalizeInlineReviewComments(notes.inlineComments);
       item.analysis = notes.analysis;
     }
-    // GitHub's `unstable` mergeability is not proof of failed CI. Check the
-    // current head before distinguishing unfinished checks from failures.
+    // GitHub can report `blocked` for a failed required check. Check the
+    // current head to distinguish CI failures from other merge restrictions.
     let checkResults = null;
     if (info.state === 'open' && !info.merged && !info.merged_at &&
         info.mergeable !== false && !item.review &&
-        info.mergeable_state === 'unstable' && SHA.test(info.head?.sha || '')) {
+        CHECKABLE_MERGE_STATES.has(info.mergeable_state) && SHA.test(info.head?.sha || '')) {
       const prefix = 'repos/' + selection.repository;
       const checkApi = endpoint => {
         if (!endpoint.startsWith(prefix + '/')) throw Error('Unexpected GitHub checks endpoint.');
         return githubGet(readFetch, token, selection.repository, endpoint.slice(prefix.length));
       };
-      checkResults = await require('./checks').readMergeChecks(
-        checkApi, selection.repository, info.head.sha, { expectChecks: true });
+      checkResults = await readMergeChecks(checkApi, selection.repository, info.head.sha,
+        { expectChecks: info.mergeable_state === 'unstable' });
     }
     const next = mergePhase(info, item, checkResults);
     item.state = next;
@@ -564,14 +576,13 @@ function startMergeDashboard(vscode, rawSelection, token, { fetchImpl = globalTh
       review: 'Human review required',
       queued: 'GitHub reports the pull request is queued',
       'checks-pending': 'PR is open; checks are queued or in progress',
-      checks: 'PR is open; one or more checks failed',
       blocked: info.state !== 'open' ? 'GitHub PR state is unavailable; merging is blocked'
-        : checkResults?.state === 'passed' ? 'Checks passed; waiting for GitHub to clear its merge restriction'
+        : checkResults?.state === 'passed' && checkResults.hasChecks ? 'Checks passed; GitHub is still blocking the merge'
         : 'PR is open; merging is blocked',
       updated: 'PR head differs from the selected snapshot',
       waiting: 'GitHub reports the PR is open; awaiting merge'
     };
-    item.statusMessage = labels[next];
+    item.statusMessage = next === 'checks' ? describeMergeChecks(checkResults) : labels[next];
     if (before !== next || previousMessage !== item.statusMessage) {
       addEvent(item, next, item.statusMessage);
     }
@@ -641,7 +652,27 @@ function startMergeDashboard(vscode, rawSelection, token, { fetchImpl = globalTh
             (pr.sawConflict && pr.conflictCleared && pr.mergeable === true && !pr.review) ||
             (SHA.test(pr.currentHead || '') &&
               pr.currentHead !== (batchHeads.get(pr.number) || pr.originalHead)));
-          await onRefresh(candidates.map(pr => pr.number));
+          const recovered = new Map();
+          for (const pr of prs) {
+            const retry = capacityRetries.get(pr.number);
+            if (!retry || retry.head !== pr.currentHead || pr.review || !batchHeads.has(pr.number)) continue;
+            if (!deferredCiRepairCandidate(latestBatchState, pr)) {
+              capacityRetries.delete(pr.number);
+              continue;
+            }
+            const attempts = await Promise.all(retry.runIds.map(id =>
+              githubGet(readFetch, token, selection.repository, '/actions/runs/' + id)));
+            if (attempts.some(run => run.run_attempt < 2 || run.status !== 'completed')) continue;
+            const checks = await require('./checks').readMergeChecks(endpoint =>
+              githubGet(readFetch, token, selection.repository, endpoint.slice(('repos/' + selection.repository).length)),
+            selection.repository, pr.currentHead, { expectChecks: true });
+            if (checks.state === 'passed') recovered.set(pr.number, pr.currentHead);
+            if (checks.state === 'failed') {
+              capacityRetries.delete(pr.number);
+              autoRepairAttempts.delete(retry.key);
+            }
+          }
+          await onRefresh(candidates.map(pr => pr.number), recovered);
         } catch (failure) {
           error = 'Could not refresh the merge queue: ' + failure.message;
           if (failure.rateLimited) rateLimitedUntil = failure.retryAt || Date.now() + 60000;
@@ -650,6 +681,7 @@ function startMergeDashboard(vscode, rawSelection, token, { fetchImpl = globalTh
     } finally {
       working = false;
       publish();
+      if (latestBatchState) queueAutomaticRepair(latestBatchState);
     }
     })().finally(() => { activeRefresh = null; });
     return activeRefresh;
@@ -672,6 +704,7 @@ function startMergeDashboard(vscode, rawSelection, token, { fetchImpl = globalTh
       if (autoRepairAttempts.has(key)) continue;
       autoRepairAttempts.add(key);
       launchingActions.add(pr.number);
+      let openedSuccessfully = false;
       publish();
       void (async () => {
         const fresh = await githubGet(readFetch, token, selection.repository, '/pulls/' + pr.number);
@@ -687,28 +720,44 @@ function startMergeDashboard(vscode, rawSelection, token, { fetchImpl = globalTh
         // Bind the repair to the branch endpoint, just like the Git executor.
         const baseTip=await githubGet(readFetch,token,selection.repository,
           '/branches/'+encodeURIComponent(candidate.base));
-        if(disposed || baseTip.commit?.sha!==candidate.baseSha){
-          addEvent(pr,'updated','Automatic '+kind+' repair skipped · current base branch advanced');
-          return;
-        }
+        if(disposed || !SHA.test(baseTip.commit?.sha || '')) return;
+        // No repair patch exists yet. Use the current base for the new task and
+        // verify any CI failures on the exact selected PR head below.
+        const repairCandidate = { ...candidate, baseSha: baseTip.commit.sha };
         const checkApi = endpoint => {
           const prefix = 'repos/' + selection.repository;
           if (!endpoint.startsWith(prefix + '/')) throw Error('Unexpected GitHub checks endpoint.');
           return githubGet(readFetch, token, selection.repository, endpoint.slice(prefix.length));
         };
-        const checks = ci ? await require('./checks').readMergeChecks(
-          checkApi, selection.repository, candidate.headSha) : null;
+        const checks = ci ? await readMergeChecks(
+          checkApi, selection.repository, candidate.headSha, { collectFailedRuns: true }) : null;
         if (ci && checks.state !== 'failed') {
           addEvent(pr, 'updated', 'Automatic CI repair skipped · current checks are ' + checks.state);
           return;
+        }
+        if (ci) {
+          const capacity = await runnerCapacityFailure(checkApi, selection.repository, candidate.headSha, checks.failedRuns);
+          if (capacity) {
+            if (disposed || vscode.workspace?.getConfiguration('sweetiebot')?.get(preference, true) !== true) return;
+            for (const id of capacity.runIds) {
+              await githubGet(fetchImpl, token, selection.repository, '/actions/runs/' + id + '/rerun-failed-jobs', { method: 'POST' });
+            }
+            if (capacity.runIds.length)
+              capacityRetries.set(pr.number, { head: candidate.headSha, runIds: capacity.runIds, key });
+            openedSuccessfully = true;
+            addEvent(pr, 'action', capacity.runIds.length
+              ? 'Retried CI jobs after GitHub could not assign a hosted runner'
+              : 'GitHub hosted runner capacity failure · automatic retry already used');
+            return;
+          }
         }
         if (conflict && (fresh.mergeable !== false || fresh.mergeable_state !== 'dirty')) {
           addEvent(pr, 'updated', 'Automatic conflict repair skipped · conflicts are no longer confirmed');
           return;
         }
         const notes = await readReports(readFetch, token, selection.repository, pr.number, 3,
-          { headSha: candidate.headSha, baseSha: candidate.baseSha });
-        const snapshot = { ...pr, ...candidate, ...notes, state: conflict ? 'conflict' : 'blocked',
+          { headSha: repairCandidate.headSha, baseSha: repairCandidate.baseSha });
+        const snapshot = { ...pr, ...repairCandidate, ...notes, state: conflict ? 'conflict' : 'blocked',
           currentHead: candidate.headSha, mergeableState: fresh.mergeable_state };
         if (notes.review || blockerOptions(snapshot).length >= 2) {
           addEvent(pr, 'blocked', 'Automatic ' + kind + ' repair skipped · a human implementation choice is pending');
@@ -723,15 +772,20 @@ function startMergeDashboard(vscode, rawSelection, token, { fetchImpl = globalTh
         if (!option) return;
         const opened = await launchAction(vscode, context, rootUri, selection.repository, snapshot,
           {...option,automatic:true},method);
+        openedSuccessfully = opened !== false;
         addEvent(pr, opened === false ? 'updated' : 'action',
           opened === false ? 'Automatic ' + kind + ' repair was not opened'
-            : 'Automatic ' + kind + ' repair opened with ' + (method === 'codex' ? 'Codex' : 'ChatGPT') +
+            : 'Automatic ' + kind + (method === 'codex' ? ' repair opened with Codex' : ' repair prompt sent to ChatGPT') +
               ' · merge remains blocked until checks pass',
           ci ? checks.names.join(', ').slice(0, 1000) : 'Resolve compatible intentions from the PR and current base.');
       })().catch(failure => {
+        if (failure.code === 'SWEETIEBOT_REPAIR_PROMPT_UNCONFIRMED') openedSuccessfully = true;
         if (!disposed) addEvent(pr, 'error', 'Automatic ' + kind + ' repair could not start',
           String(failure.message || failure).slice(0, 1000));
       }).finally(() => {
+        // Failed validation or a canceled/failed launch did not start a repair.
+        // A later status refresh must be able to try again.
+        if (!openedSuccessfully) autoRepairAttempts.delete(key);
         launchingActions.delete(pr.number);
         publish();
       });
@@ -907,10 +961,11 @@ function startMergeDashboard(vscode, rawSelection, token, { fetchImpl = globalTh
     onClose();
   });
   publish();
-  void refresh();
+  void refresh({ force: refreshOnOpen });
   return { panel, refresh, selection, flushLocalState: () => persistence.flush(), recordLocalProgress(event) {
     const pr = byNumber.get(event?.number);
     if (!pr) return;
+    recordAdditionalFiles(pr, event.additionalFiles);
     const stages = {
       ...require('./progress').stages,
       preparing: 'Preparing PR in a temporary checkout',
@@ -919,7 +974,7 @@ function startMergeDashboard(vscode, rawSelection, token, { fetchImpl = globalTh
       'applying-resolution': 'Applying the complete conflict-resolution patch',
       'rewrite-approved': 'Using an explicitly approved history rewrite as a last resort',
       prepared: 'Full PR squash prepared locally · not pushed yet',
-      'decision-commit': 'Conflict decision recorded as a separate local commit',
+      'decision-commit': 'Related conflict decisions recorded as a local commit',
       'sync-prepared': 'Branch synchronization prepared locally',
       pushed: 'Prepared commit pushed to the PR branch · not merged',
       'verifying-push': 'Verifying GitHub sees the pushed PR head',
@@ -950,10 +1005,13 @@ function startMergeDashboard(vscode, rawSelection, token, { fetchImpl = globalTh
         pr.localExplanation = event.description.trim().slice(0, 4000);
       }
     }
-    if (event.stage === 'decision-commit' && file) {
+    if (event.stage === 'decision-commit') {
       pr.localDecisions ||= {};
-      pr.localDecisions[file] = { path: file, title: String(event.title || '').slice(0, 160),
-        description: String(event.description || '').slice(0, 4000) };
+      for (const item of Array.isArray(event.decisions) ? event.decisions : file ? [event] : []) {
+        if (!require('./patch').safePatchPath(item?.path)) continue;
+        pr.localDecisions[item.path] = { path: item.path, title: String(item.title || '').slice(0, 160),
+          description: String(item.description || '').slice(0, 4000) };
+      }
     }
     if (event.stage === 'pushed') pr.lastPushedHead = sha;
     const decision = ['decision-commit', 'preparing', 'rewrite-approved', 'message-prepared'].includes(event.stage)
@@ -998,6 +1056,7 @@ function startMergeDashboard(vscode, rawSelection, token, { fetchImpl = globalTh
     for (const item of state.history || []) {
       const pr = byNumber.get(item.number);
       if (!pr) continue;
+      recordAdditionalFiles(pr, item.additionalFiles);
       if (item.status === 'needs_resolution' || item.conflictPaths?.length) pr.sawConflict = true;
       if (typeof item.explanation === 'string' && item.explanation.trim()) {
         pr.localExplanation = item.explanation.trim().slice(0, 4000);
@@ -1054,6 +1113,7 @@ function startMergeDashboard(vscode, rawSelection, token, { fetchImpl = globalTh
     for (const item of result.results) {
       const pr = byNumber.get(item.number);
       if (!pr) continue;
+      recordAdditionalFiles(pr, item.additionalFiles);
       const merged = item.status === 'merged' && item.merged === true && item.githubMerged === true && SHA.test(item.sha || '');
       if (merged) confirmMerge(pr, item.sha, undefined, item.githubMerged !== false);
       if (typeof item.reason === 'string') pr.localResultReason = item.reason.slice(0, 4000);

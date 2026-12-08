@@ -131,7 +131,8 @@ function scmToolkitDisposeActionButton(widget) {
     widget.scmToolkitPressState = undefined;
 }
 
-function scmToolkitCustomizeSyncLabels(widget, configuration, settings) {
+function scmToolkitCustomizeSyncLabels(widget, configuration, settings, readPush = () =>
+    configuration.getValue('sweetiebot.repositoryPushPreferences')?.[widget.scmToolkitPushRoot?.fsPath] === true) {
     const doc = widget.element.ownerDocument;
     const Observer = doc.defaultView?.MutationObserver;
     if (!Observer) return;
@@ -166,8 +167,7 @@ function scmToolkitCustomizeSyncLabels(widget, configuration, settings) {
         const hasOutgoing = Boolean(action.querySelector('.codicon-arrow-up'));
         const hasIncoming = Boolean(action.querySelector('.codicon-arrow-down'));
         // A commit-and-push can briefly show no ahead count during the push.
-        const pushWithoutCounts = !hasIncoming && !hasOutgoing
-            && configuration.getValue('git.postCommitCommand') === 'push';
+        const pushWithoutCounts = !hasIncoming && !hasOutgoing && readPush();
         const fallbackDirection = ((hasOutgoing && !hasIncoming) || (spinning && pushWithoutCounts)) ? 'up'
             : hasIncoming && !hasOutgoing ? 'down' : undefined;
         let renamedDirection;
@@ -289,7 +289,7 @@ function scmToolkitCustomizeSyncLabels(widget, configuration, settings) {
             || event.affectsConfiguration('sweetiebot.hideOutgoingSyncArrow')
             || event.affectsConfiguration('sweetiebot.hideIncomingSyncCount')
             || event.affectsConfiguration('sweetiebot.hideOutgoingSyncCount')
-            || event.affectsConfiguration('git.postCommitCommand')) update();
+            || event.affectsConfiguration('sweetiebot.repositoryPushPreferences')) update();
     });
     widget.disposables.add({
         dispose() {
@@ -299,13 +299,15 @@ function scmToolkitCustomizeSyncLabels(widget, configuration, settings) {
         }
     });
     update();
+    return update;
 }
 
 function scmToolkitCustomizeCommitButtonLabel(
     widget,
     configuration,
     commitLabel,
-    commitAndSendLabel
+    commitAndSendLabel,
+    readPush = () => configuration.getValue('sweetiebot.repositoryPushPreferences')?.[widget.scmToolkitPushRoot?.fsPath] === true
 ) {
     const fallbackCommitValue = String(commitLabel ?? '').trim();
     const fallbackCommitAndSendValue = String(commitAndSendLabel ?? '').trim();
@@ -354,7 +356,7 @@ function scmToolkitCustomizeCommitButtonLabel(
             'commitAndSendButtonLabel',
             fallbackCommitAndSendValue
         );
-        const current = configuration.getValue('git.postCommitCommand') === 'push'
+        const current = readPush()
             ? (commitAndSendValue || commitValue)
             : commitValue;
         if (!button || !current || button.querySelector('.codicon-sync')) return;
@@ -378,7 +380,7 @@ function scmToolkitCustomizeCommitButtonLabel(
 
     const configurationDisposable = configuration.onDidChangeConfiguration(event => {
         if (
-            event.affectsConfiguration('git.postCommitCommand')
+            event.affectsConfiguration('sweetiebot.repositoryPushPreferences')
             || event.affectsConfiguration('sweetiebot.commitButtonLabel')
             || event.affectsConfiguration('sweetiebot.commitAndSendButtonLabel')
         ) {
@@ -391,6 +393,7 @@ function scmToolkitCustomizeCommitButtonLabel(
             configurationDisposable.dispose();
         }
     });
+    return update;
 }
 
 function scmToolkitCustomizeMessagePlaceholder(
@@ -703,7 +706,7 @@ function scmToolkitCoauthorTrailer(settings = {}) {
         || /[\x00-\x1f\x7f<>\u2028\u2029]/.test(name)
         || typeof email !== 'string' || email.length > 254
         || !/^[^\s<>@]+@[^\s<>@]+$/.test(email)) {
-        throw new Error('Invalid co-author name or email in Sweetie Bot settings.');
+        throw new Error('Invalid co-author name or email in Sweetiebot settings.');
     }
     if (name === 'Codex' && email === 'noreply@openai.com') return SCM_TOOLKIT_CODEX_COAUTHOR;
     return `Co-authored-by: ${name} <${email}>`;
@@ -774,6 +777,12 @@ async function scmToolkitPushWithPullRetry(repository, originalPush, expectedBra
     }
 }
 
+function scmToolkitGitRemoteUnavailable(error) {
+    return /could not resolve host(?:name)?|temporary failure in name resolution|failed to connect|error connecting to api\.github\.com|network is unreachable|no route to host|connection (?:timed out|reset|closed|refused)|tls handshake timeout|i\/o timeout|dial tcp.*lookup|\b(?:ENOTFOUND|EAI_AGAIN|ENETUNREACH|ECONNRESET|ETIMEDOUT)\b|requested URL returned error: (?:502|503|504)/i
+        .test([error, error?.cause].flatMap(item =>
+            [item?.stderr, item?.stdout, item?.message, item?.code]).filter(Boolean).join('\n'));
+}
+
 function scmToolkitGuardCommit(repository, commands, configuration, notifications, settings = {}) {
     if (!repository || typeof repository.commit !== 'function') return;
 
@@ -785,15 +794,15 @@ function scmToolkitGuardCommit(repository, commands, configuration, notification
         const originalCommit = repository.commit;
         const originalPush = repository.push;
 
-        const wrappedCommit = async function(message, options) {
+        const performCommit = async (message, options) => {
             // Blank-message commits generate their title inside Git's wrapper.
             // Show progress before any asynchronous preflight or model queueing.
             const generating = settings.aiCommit === true
                 && !String(message ?? '').trim()
                 && !options?.amend;
             let progress;
-            const asynchronous = configuration.getValue('sweetiebot.durableBackgroundCommits') === true
-                && !options?.amend && !options?.empty
+            const useQueue = !options?.amend && !options?.empty
+                && !repository.rebaseCommit && !repository.mergeInProgress && !repository.cherryPickInProgress
                 && (String(message ?? '').trim() || settings.aiCommit === true);
             const showProgress = () => {
                 try {
@@ -804,13 +813,12 @@ function scmToolkitGuardCommit(repository, commands, configuration, notification
                     // Notification API failures must never block Git.
                 }
             };
-            if (generating && !asynchronous) showProgress();
             const finishProgress = () => {
                 try { progress?.close?.(); } catch { /* Ignore disposed notice. */ }
                 progress = null;
             };
-            // Direct commits inspect here before Git may generate a title. In
-            // durable mode, the queue first completes any automatic staging,
+            // Direct commits inspect here before Git may generate a title.
+            // The queue first completes any automatic staging,
             // then inspects that final selection exactly once before enqueue.
             // A pre-staging inspection would miss newly staged/Commit All files.
             const checkCommitLimits = async approvedTree => {
@@ -826,45 +834,26 @@ function scmToolkitGuardCommit(repository, commands, configuration, notification
                     return true;
                 }
             };
-            if (!asynchronous && !(await checkCommitLimits())) {
+            const localOnly = Array.isArray(repository.remotes) && repository.remotes.length === 0;
+            const configuredPush = configuration.getValue('sweetiebot.repositoryPushPreferences')?.[repository.rootUri?.fsPath] === true;
+            const canReleasePush = !localOnly && typeof originalPush === 'function';
+            const queued = useQueue
+                ? await commands.executeCommand('sweetiebot.queueCommit', repository.rootUri, {
+                    message: String(message ?? ''), push: canReleasePush && configuredPush, followPushCheckbox: true, all: options?.all,
+                    sign: options?.signCommit, signoff: options?.signoff, noVerify: options?.noVerify
+                })
+                : undefined;
+            // Cancellation is terminal. A declined job can reuse approval for the same staged tree.
+            if (queued?.queued || queued?.cancelled) return;
+            if (generating) showProgress();
+            if (!(await checkCommitLimits(queued?.preflightApproved ? queued.stagedTree : undefined))) {
                 finishProgress(false);
                 return;
             }
-
-            const requestedPostCommitCommand = options?.postCommitCommand;
-            const configuredPostCommitCommand = configuration.getValue('git.postCommitCommand');
-            const shouldReleasePush = typeof originalPush === 'function' && (
-                (requestedPostCommitCommand === 'push' || requestedPostCommitCommand === 'git.push')
-                || (requestedPostCommitCommand === undefined && configuredPostCommitCommand === 'push')
-            );
-            if (asynchronous) {
-                let queued;
-                try {
-                    queued = await commands.executeCommand('sweetiebot.queueCommit', repository.rootUri, {
-                        message: String(message ?? ''), push: shouldReleasePush, all: options?.all,
-                        sign: options?.signCommit, signoff: options?.signoff
-                    });
-                } catch (error) {
-                    finishProgress(false);
-                    throw error;
-                }
-                if (queued?.queued || queued?.cancelled) {
-                    // Cancellation is terminal: never fall through to native
-                    // Git and bypass a rejected size/merged-branch preflight.
-                    finishProgress(false);
-                    return;
-                }
-                // A declined special mode reuses the queue's approval only
-                // for the same staged tree. If it changed, the shared inspector
-                // reruns before direct Git can generate a title.
-                if (!(await checkCommitLimits(
-                    queued?.preflightApproved ? queued.stagedTree : undefined
-                ))) {
-                    finishProgress(false);
-                    return;
-                }
-            }
-            if (generating && asynchronous) showProgress();
+            const pushOverride = queued?.pushAfterCommit ?? await commands.executeCommand(
+                'sweetiebot.pushAfterCommit', repository.rootUri, 'override'
+            ).catch(() => undefined);
+            const shouldReleasePush = canReleasePush && (pushOverride ?? configuredPush);
             const selectedBranch = repository.HEAD?.name;
             let commitLease = false;
             let gateToken = null;
@@ -880,7 +869,8 @@ function scmToolkitGuardCommit(repository, commands, configuration, notification
                 }
 
                 if (!shouldReleasePush) {
-                    const result = await originalCommit.call(repository, message, options);
+                    const result = await originalCommit.call(repository, message,
+                        { ...(options ?? {}), postCommitCommand: null });
                     finishProgress(true);
                     return result;
                 }
@@ -890,7 +880,10 @@ function scmToolkitGuardCommit(repository, commands, configuration, notification
                 finishProgress(true);
                 // Preserve the branch being committed and run push/retry in the background.
                 pushTask = scmToolkitPushWithPullRetry(repository, originalPush, selectedBranch)
-                    .then(() => true, error => { notifications.error(error); return false; });
+                    .then(() => true, error => {
+                        if (!scmToolkitGitRemoteUnavailable(error)) notifications.error(error);
+                        return false;
+                    });
             } finally {
                 finishProgress(false);
                 if (commitLease) {
@@ -910,6 +903,17 @@ function scmToolkitGuardCommit(repository, commands, configuration, notification
                         await finish(false);
                     }
                 }
+            }
+        };
+
+        let committing = false;
+        const wrappedCommit = async function(message, options) {
+            if (committing) return;
+            committing = true;
+            try {
+                return await performCommit(message, options);
+            } finally {
+                committing = false;
             }
         };
 
@@ -1545,15 +1549,14 @@ function scmToolkitCreateControls(widget, observe, commands, notifications, conf
     scmToolkitWatchSpellcheckPopups(widget.element.ownerDocument, commands);
     scmToolkitExpireNotifications(notifications);
     const doc = widget.element.ownerDocument;
-    scmToolkitCustomizeSyncLabels(widget, configuration, settings);
-    if (settings.commitButtonLabel || settings.commitAndSendButtonLabel) {
-        scmToolkitCustomizeCommitButtonLabel(
-            widget,
-            configuration,
-            settings.commitButtonLabel,
-            settings.commitAndSendButtonLabel
-        );
-    }
+    let pushAfterCommit;
+    const readPush = () => pushAfterCommit ?? (configuration.getValue('sweetiebot.repositoryPushPreferences')?.[widget.scmToolkitPushRoot?.fsPath] === true);
+    const refreshSyncLabels = scmToolkitCustomizeSyncLabels(widget, configuration, settings, readPush);
+    const refreshCommitLabel = settings.commitButtonLabel || settings.commitAndSendButtonLabel
+        ? scmToolkitCustomizeCommitButtonLabel(
+            widget, configuration, settings.commitButtonLabel, settings.commitAndSendButtonLabel, readPush
+        )
+        : undefined;
     const homeButton = doc.createElement('button');
     homeButton.type = 'button';
     homeButton.className = 'scm-toolkit-home codicon codicon-home';
@@ -1578,7 +1581,7 @@ function scmToolkitCreateControls(widget, observe, commands, notifications, conf
     const pushControl = doc.createElement('label');
     pushControl.className = 'scm-toolkit-push';
     pushControl.hidden = true;
-    pushControl.title = 'Checked: push after committing. Unchecked: do nothing after committing.';
+    pushControl.title = 'Push after committing in this window';
 
     const pushCheckbox = doc.createElement('input');
     pushCheckbox.type = 'checkbox';
@@ -1690,10 +1693,13 @@ function scmToolkitCreateControls(widget, observe, commands, notifications, conf
     pullRequestButton.className = 'scm-toolkit-pull-request codicon codicon-git-pull-request';
     pullRequestButton.hidden = true;
 
+    const pullRequestCheck = doc.createElement('span');
+    pullRequestCheck.className = 'scm-toolkit-pr-check codicon codicon-check';
+    pullRequestCheck.setAttribute('aria-hidden', 'true');
     const pullRequestTooltip = doc.createElement('span');
     pullRequestTooltip.className = 'scm-toolkit-tooltip';
     pullRequestTooltip.setAttribute('aria-hidden', 'true');
-    pullRequestButton.append(pullRequestTooltip);
+    pullRequestButton.append(pullRequestCheck, pullRequestTooltip);
 
     const ponyBranchButton = doc.createElement('button');
     ponyBranchButton.type = 'button';
@@ -1753,19 +1759,28 @@ function scmToolkitCreateControls(widget, observe, commands, notifications, conf
 
     let currentCommand;
     let currentBranch;
+    let currentTrialWorkspace = false;
     let currentRepositoryArgument;
     let currentRepositoryUri;
     let currentDefaultBranch;
     let currentBranchRevision;
+    let currentBranchPublication;
     let pullRequestEligibilityKey;
     let pullRequestEligibility;
     let pullRequestEligibilityRetry;
     let pullRequestEligibilityRequest = 0;
+    let recheckPullRequestEligibility = false;
     let repositoryResolveToken = 0;
     let defaultBranchRetry;
     let pending = false;
     let deletingBranch = false;
     let creatingPullRequest = false;
+    let activePullRequestIntentId;
+    let confirmingPullRequestOverride = false;
+    let queuedPullRequestRetry;
+    const pullRequestIntents = new Map();
+    const pullRequestSnapshots = new Map();
+    const capturingPullRequests = new Set();
     let creatingPonyBranch = false;
     let updatingPush = false;
     let updatingAutocomplete = false;
@@ -1779,39 +1794,56 @@ function scmToolkitCreateControls(widget, observe, commands, notifications, conf
     let publishingBranch;
     let committingWithCodex = false;
 
-    const refreshPush = () => {
-        if (configuration.getValue('git.postCommitCommand') === 'sync') {
-            void configuration.updateValue('git.postCommitCommand', 'none')
-                .catch(error => notifications.error(error));
+    const applyPush = enabled => {
+        pushAfterCommit = enabled;
+        pushCheckbox.checked = readPush();
+        refreshSyncLabels?.();
+        refreshCommitLabel?.();
+    };
+    let pushRead = 0;
+    const refreshPush = async () => {
+        if (!currentRepositoryUri) return;
+        const read = ++pushRead;
+        const repository = currentRepositoryUri;
+        const enabled = await commands.executeCommand('sweetiebot.pushAfterCommit', repository)
+            .catch(() => undefined);
+        if (read === pushRead && repository === currentRepositoryUri && !updatingPush) {
+            applyPush(typeof enabled === 'boolean' ? enabled : undefined);
         }
-        pushCheckbox.checked = configuration.getValue('git.postCommitCommand') === 'push';
     };
 
     const changePush = async event => {
         event.stopPropagation();
-        if (updatingPush) return;
+        const repository = currentRepositoryUri;
+        if (updatingPush || !repository?.fsPath) return;
 
         updatingPush = true;
         pushCheckbox.disabled = true;
         const enabled = pushCheckbox.checked;
         try {
-            await configuration.updateValue(
-                'git.postCommitCommand',
-                enabled ? 'push' : 'none'
-            );
+            const result = await commands.executeCommand('sweetiebot.pushAfterCommit', repository, enabled);
+            if (repository === currentRepositoryUri) applyPush(typeof result === 'boolean' ? result : undefined);
         } catch (error) {
             notifications.error(error);
         } finally {
             updatingPush = false;
             pushCheckbox.disabled = deletingBranch;
-            refreshPush();
+            void refreshPush();
         }
     };
 
     pushCheckbox.addEventListener('change', changePush);
     widget.disposables.add(configuration.onDidChangeConfiguration(event => {
-        if (event.affectsConfiguration('git.postCommitCommand')) refreshPush();
+        if (event.affectsConfiguration('sweetiebot.repositoryPushPreferences')) void refreshPush();
     }));
+    const pushContextListener = commands.onDidExecuteCommand?.(({ commandId, args }) => {
+        if (commandId === 'setContext' && args?.[0] === 'sweetiebot.pushAfterCommit'
+            && currentRepositoryUri?.fsPath && args[1]?.root === currentRepositoryUri.fsPath) {
+            pushRead++;
+            applyPush(args[1].enabled);
+        }
+    });
+    if (pushContextListener) widget.disposables.add(pushContextListener);
 
     const refreshCodexResume = () => {
         codexResumeCheckbox.checked = configuration.getValue('sweetiebot.codexContinueAtReset') === true;
@@ -2059,7 +2091,7 @@ function scmToolkitCreateControls(widget, observe, commands, notifications, conf
             );
             return Boolean(published);
         } catch (error) {
-            notifications.error(error);
+            if (!scmToolkitGitRemoteUnavailable(error)) notifications.error(error);
             return false;
         } finally {
             if (publishingBranch === branch) publishingBranch = undefined;
@@ -2124,6 +2156,41 @@ function scmToolkitCreateControls(widget, observe, commands, notifications, conf
         }
     };
 
+    const pullRequestIntentKey = () => currentRepositoryUri && currentBranch
+        && currentDefaultBranch && currentBranch !== currentDefaultBranch
+        ? 'scm-toolkit:new-pr:' + JSON.stringify([currentRepositoryUri.toString(), currentBranch,
+            currentDefaultBranch, settings.remote]) : undefined;
+
+    const readPullRequestIntent = (key = pullRequestIntentKey()) => {
+        if (!key) return undefined;
+        try {
+            const storage = doc.defaultView?.localStorage;
+            if (storage) return JSON.parse(storage.getItem(key) || 'null') || undefined;
+        } catch { /* Storage may be unavailable in a restricted window. */ }
+        return pullRequestIntents.get(key);
+    };
+
+    const writePullRequestIntent = (key, intent) => {
+        if (!key) return;
+        if (intent) pullRequestIntents.set(key, intent);
+        else pullRequestIntents.delete(key);
+        try {
+            const storage = doc.defaultView?.localStorage;
+            if (intent) storage?.setItem(key, JSON.stringify(intent));
+            else storage?.removeItem(key);
+        } catch { /* Keep the in-window queue usable even without storage. */ }
+    };
+
+    const retryPullRequestIntent = (delay = 15000) => {
+        clearTimeout(queuedPullRequestRetry);
+        queuedPullRequestRetry = setTimeout(() => {
+            queuedPullRequestRetry = undefined;
+            pullRequestEligibility = undefined;
+            recheckPullRequestEligibility = true;
+            refreshPullRequest();
+        }, delay);
+    };
+
     const refreshPullRequest = () => {
         const branch = currentBranch;
         const unavailable =
@@ -2134,17 +2201,29 @@ function scmToolkitCreateControls(widget, observe, commands, notifications, conf
             || !currentRepositoryUri;
 
         const key = [currentRepositoryUri?.toString(), branch, currentDefaultBranch,
-            currentBranchRevision, settings.remote].join('|');
+            currentBranchRevision, currentBranchPublication, settings.remote].join('|');
         if (unavailable) {
             clearTimeout(pullRequestEligibilityRetry);
             pullRequestEligibilityRetry = undefined;
+            if (pullRequestEligibilityKey !== undefined) pullRequestEligibilityRequest += 1;
+            pullRequestEligibilityKey = undefined;
+            pullRequestEligibility = undefined;
         }
-        if (!unavailable && key !== pullRequestEligibilityKey) {
+        if (!unavailable && (key !== pullRequestEligibilityKey || recheckPullRequestEligibility)) {
             clearTimeout(pullRequestEligibilityRetry);
             pullRequestEligibilityRetry = undefined;
             const request = ++pullRequestEligibilityRequest;
+            if (key !== pullRequestEligibilityKey) pullRequestEligibility = undefined;
             pullRequestEligibilityKey = key;
-            pullRequestEligibility = undefined;
+            recheckPullRequestEligibility = false;
+            const retryAfter = delay => {
+                pullRequestEligibilityRetry = setTimeout(() => {
+                    pullRequestEligibilityRetry = undefined;
+                    if (pullRequestEligibilityKey !== key || pullRequestEligibilityRequest !== request) return;
+                    recheckPullRequestEligibility = true;
+                    refreshPullRequest();
+                }, delay);
+            };
             void commands.executeCommand('sweetiebot.pullRequestEligibility', currentRepositoryUri, {
                 branch,
                 base: currentDefaultBranch,
@@ -2152,6 +2231,9 @@ function scmToolkitCreateControls(widget, observe, commands, notifications, conf
             }).then(result => {
                 if (pullRequestEligibilityKey !== key || pullRequestEligibilityRequest !== request) return;
                 pullRequestEligibility = result;
+                if (result?.reason === 'drafting'
+                    || (readPullRequestIntent() && result?.allowed !== true
+                        && !['open-pr', 'same-starting-base'].includes(result?.reason))) retryAfter(15000);
                 refreshPullRequest();
             }).catch(error => {
                 if (pullRequestEligibilityKey !== key || pullRequestEligibilityRequest !== request) return;
@@ -2164,100 +2246,181 @@ function scmToolkitCreateControls(widget, observe, commands, notifications, conf
                 // can make that failure worse. Keep manual Retry available.
                 const retryDelay = /GitHub App request failed \(HTTP 422\)/.test(pullRequestEligibility.message)
                     ? 60000 : 15000;
-                pullRequestEligibilityRetry = setTimeout(() => {
-                    pullRequestEligibilityRetry = undefined;
-                    if (pullRequestEligibilityKey !== key || pullRequestEligibilityRequest !== request) return;
-                    pullRequestEligibilityKey = undefined;
-                    refreshPullRequest();
-                }, retryDelay);
+                retryAfter(retryDelay);
                 refreshPullRequest();
             });
         }
 
         pullRequestButton.hidden = !settings.mcpPullRequest;
-        pullRequestButton.disabled = pending || deletingBranch || creatingPullRequest
-            || creatingPonyBranch || unavailable || !pullRequestEligibility
-            || (pullRequestEligibility.allowed !== true && pullRequestEligibility.reason !== 'unavailable');
+        const reason = pullRequestEligibility?.reason;
+        const duplicate = reason === 'open-pr' || reason === 'drafting' || reason === 'same-starting-base';
+        const intent = readPullRequestIntent();
+        // The icon is a request toggle, not an eligibility indicator.
+        pullRequestButton.disabled = false;
+        pullRequestButton.classList.toggle('scm-toolkit-pr-already-started', !unavailable && duplicate);
+        pullRequestButton.classList.toggle('scm-toolkit-pr-queued', Boolean(intent));
+        pullRequestCheck.classList.toggle('codicon-clock', Boolean(intent));
+        pullRequestCheck.classList.toggle('codicon-check', !intent);
         pullRequestButton.classList.toggle('scm-toolkit-pr-needs-attention',
             scmToolkitHighlightPrWarnings(configuration, settings) && pullRequestEligibility?.reason === 'unavailable');
         const previous = pullRequestEligibility?.pullRequest;
         pullRequestTooltip.textContent = branch === currentDefaultBranch
             ? `${currentDefaultBranch} is the pull-request base branch`
+            : creatingPullRequest
+                ? 'New PR is starting — click to request another attempt'
+            : intent
+                ? 'New PR queued until ready — click to cancel'
+            : pending
+                ? 'Queue New PR after the current Git operation'
             : !pullRequestEligibility
-                ? 'Checking existing PRs and starting base…'
+                ? 'New PR — checking existing PRs and starting base…'
                 : pullRequestEligibility.reason === 'pending-commits'
                     ? 'Open the PR window now; drafting starts after commit naming and push finish'
-                    : pullRequestEligibility.reason === 'open-pr'
-                        ? `PR #${previous?.number ?? '?'} is already open; new commits appear there automatically`
+                    : reason === 'drafting'
+                        ? 'A PR is already being drafted for this branch'
+                    : reason === 'open-pr'
+                        ? `${previous?.isDraft ? 'Draft PR' : 'PR'} #${previous?.number ?? '?'} is already open for this branch`
                     : pullRequestEligibility.reason === 'same-starting-base'
                         ? `PR #${previous?.number ?? '?'} already used this starting base; branch must start from a different commit`
                         : pullRequestEligibility.reason === 'no-commits'
-                            ? 'No published commits ahead of the base'
+                            ? 'Queue New PR until commits are published'
                             : pullRequestEligibility.reason === 'unavailable'
                                 ? /Install codex-pony on this repository/.test(pullRequestEligibility.message)
-                                    ? 'New PR needs codex-pony access to this repository. Click for setup and retry.'
-                                    : `New PR is unavailable: ${pullRequestEligibility.message}. Click for details and retry.`
+                                    ? 'Queue New PR until codex-pony has repository access'
+                                    : `Queue New PR; waiting for eligibility: ${pullRequestEligibility.message}`
                                 : `Research a pull request for ${branch ?? 'the current branch'} in ChatGPT and publish with Kefania`;
         pullRequestButton.setAttribute('aria-label', pullRequestTooltip.textContent);
+        pullRequestButton.setAttribute('aria-pressed', String(Boolean(intent)));
+        if (intent && !unavailable) void flushQueuedPullRequest();
     };
 
     widget.disposables.add(configuration.onDidChangeConfiguration(event => {
         if (event.affectsConfiguration('sweetiebot.prWarningHighlights')) refreshPullRequest();
     }));
+    const refreshPullRequestOnFocus = () => {
+        if (!pullRequestEligibility || pullRequestEligibility.reason === 'unavailable') return;
+        recheckPullRequestEligibility = true;
+        refreshPullRequest();
+    };
+    doc.defaultView.addEventListener('focus', refreshPullRequestOnFocus);
 
     const createPullRequest = async event => {
         event.stopPropagation();
-        const branch = currentBranch;
-        const repository = currentRepositoryUri;
-        if (
-            !settings.mcpPullRequest
-            || !branch
-            || branch === currentDefaultBranch
-            || !currentDefaultBranch
-            || !repository
-            || pending
-            || deletingBranch
-            || creatingPullRequest
-            || creatingPonyBranch
-        ) return;
-
-        if (pullRequestEligibility?.allowed !== true) {
-            if (pullRequestEligibility?.reason === 'unavailable') {
-                try {
-                    const retry = await commands.executeCommand('sweetiebot.explainPullRequestSetup', pullRequestEligibility.message);
-                    if (retry) {
-                        pullRequestEligibilityKey = undefined;
-                        refreshPullRequest();
-                    }
-                } catch (error) { notifications.error(error); }
-            }
+        const key = pullRequestIntentKey();
+        if (!settings.mcpPullRequest || !key || confirmingPullRequestOverride) return;
+        const previous = readPullRequestIntent(key);
+        if (previous && previous.id !== activePullRequestIntentId) {
+            writePullRequestIntent(key, undefined);
+            pullRequestSnapshots.delete(previous.id);
+            clearTimeout(queuedPullRequestRetry);
+            queuedPullRequestRetry = undefined;
+            refreshPullRequest();
             return;
         }
-
-        creatingPullRequest = true;
-        refreshBranchControls();
-        try {
-            const source = scmToolkitChatgptConversationSource(doc);
-            const options = {
-                explicitNewPullRequest: true,
-                branch,
-                base: currentDefaultBranch,
-                remote: settings.remote,
-                mcpServer: settings.mcpPrServer,
-                mcpTool: settings.mcpPrTool,
-                source,
-            };
+        const blocker = creatingPullRequest ? { reason: 'drafting' } : pullRequestEligibility;
+        let allowDuplicatePR = false;
+        if (['open-pr', 'drafting', 'same-starting-base'].includes(blocker?.reason)) {
+            confirmingPullRequestOverride = true;
             try {
-                await commands.executeCommand('sweetiebot.openPullRequestChat', repository, options);
-            } catch (error) {
-                // Only fall back before any browser chat can have been launched.
-                if (!error?.browserUnavailable && error?.name !== 'SweetiebotBrowserUnavailable') throw error;
-                await commands.executeCommand('sweetiebot.createLocalPullRequest', repository, options);
+                allowDuplicatePR = await commands.executeCommand(
+                    'sweetiebot.warnAboutDuplicatePullRequest', currentBranch, blocker) === true;
+            } catch (error) { notifications.error(error); }
+            finally { confirmingPullRequestOverride = false; }
+            if (!allowDuplicatePR || pullRequestIntentKey() !== key) return;
+        }
+        const intent = { id: Date.now() + ':' + Math.random(),
+            source: scmToolkitChatgptConversationSource(doc) || null, allowDuplicatePR };
+        // Persist only the source link/identity, never the conversation transcript.
+        if (!intent.source) capturingPullRequests.add(intent.id);
+        writePullRequestIntent(key, intent);
+        if (pullRequestEligibility?.allowed !== true) recheckPullRequestEligibility = true;
+        refreshPullRequest();
+        if (!intent.source) {
+            try {
+                const snapshot = await commands.executeCommand('sweetiebot.capturePullRequestSource');
+                if (readPullRequestIntent(key)?.id === intent.id && snapshot?.source) {
+                    intent.source = snapshot.source;
+                    pullRequestSnapshots.set(intent.id, snapshot);
+                    writePullRequestIntent(key, intent);
+                }
+            } catch { /* Never substitute a later, unrelated conversation. */ }
+            finally {
+                capturingPullRequests.delete(intent.id);
+                refreshPullRequest();
+            }
+        }
+    };
+
+    const flushQueuedPullRequest = async () => {
+        const key = pullRequestIntentKey();
+        const intent = readPullRequestIntent(key);
+        if (!settings.mcpPullRequest || !intent || pending || deletingBranch || creatingPonyBranch
+            || creatingPullRequest || capturingPullRequests.has(intent.id) || queuedPullRequestRetry !== undefined) return;
+        const reason = pullRequestEligibility?.reason;
+        const duplicate = ['open-pr', 'drafting', 'same-starting-base'].includes(reason);
+        if (!duplicate && pullRequestEligibility?.allowed !== true) return;
+        const repository = currentRepositoryUri;
+        const branch = currentBranch;
+        const options = {
+            explicitNewPullRequest: true,
+            allowDuplicatePR: intent.allowDuplicatePR === true,
+            branch,
+            base: currentDefaultBranch,
+            remote: settings.remote,
+            mcpServer: settings.mcpPrServer,
+            mcpTool: settings.mcpPrTool,
+            source: intent.source || undefined,
+            conversationContext: pullRequestSnapshots.get(intent.id)?.text || '',
+            conversationModel: pullRequestSnapshots.get(intent.id)?.model,
+        };
+        creatingPullRequest = true;
+        activePullRequestIntentId = intent.id;
+        refreshBranchControls();
+        let completed = false;
+        try {
+            if (duplicate && !options.allowDuplicatePR) {
+                options.allowDuplicatePR = await commands.executeCommand(
+                    'sweetiebot.warnAboutDuplicatePullRequest', branch, pullRequestEligibility) === true;
+                if (options.allowDuplicatePR && readPullRequestIntent(key)?.id === intent.id) {
+                    intent.allowDuplicatePR = true;
+                    writePullRequestIntent(key, intent);
+                }
+            }
+            if (duplicate && !options.allowDuplicatePR) completed = true;
+            else {
+                let result;
+                try {
+                    result = await commands.executeCommand('sweetiebot.openPullRequestChat', repository, options);
+                } catch (error) {
+                    // Only fall back before any browser chat can have been launched.
+                    if (!error?.browserUnavailable && error?.name !== 'SweetiebotBrowserUnavailable') throw error;
+                    result = await commands.executeCommand('sweetiebot.createLocalPullRequest', repository, options);
+                }
+                completed = result?.reason !== 'no-commits';
+                if (pullRequestIntentKey() === key) {
+                    if (result?.launched || result?.drafting) {
+                        pullRequestEligibility = { allowed: false, reason: 'drafting' };
+                    } else if (result?.existing) {
+                        pullRequestEligibility = { allowed: false, reason: 'open-pr', pullRequest: result };
+                    }
+                }
             }
         } catch (error) {
             notifications.error(error);
+            if (pullRequestIntentKey() === key) {
+                const delay = /GitHub App request failed \\(HTTP 422\\)/.test(String(error?.message || error)) ? 60000 : 15000;
+                retryPullRequestIntent(delay);
+            }
         } finally {
+            if (completed && readPullRequestIntent(key)?.id === intent.id) {
+                writePullRequestIntent(key, undefined);
+                pullRequestSnapshots.delete(intent.id);
+            } else if (!completed && pullRequestIntentKey() === key && queuedPullRequestRetry === undefined) {
+                retryPullRequestIntent();
+            }
             creatingPullRequest = false;
+            activePullRequestIntentId = undefined;
+            if (pullRequestIntentKey() === key && completed) recheckPullRequestEligibility = true;
             refreshBranchControls();
         }
     };
@@ -2362,7 +2525,7 @@ function scmToolkitCreateControls(widget, observe, commands, notifications, conf
 
         const description = branch === currentDefaultBranch
             ? `Sync ${branch} with its upstream branch (pull updates and push local commits)`
-            : `Sync ${branch ?? 'current branch'} with ${settings.remote}/${currentDefaultBranch} as one commit (Alt-click to preserve merge ancestry)`;
+            : `Merge ${settings.remote}/${currentDefaultBranch} into ${branch ?? 'current branch'}`;
         syncButton.title = description;
         syncButton.setAttribute('aria-label', description);
     };
@@ -2393,14 +2556,11 @@ function scmToolkitCreateControls(widget, observe, commands, notifications, conf
                 branch,
                 defaultBranch: currentDefaultBranch,
                 remote: settings.remote,
-                strategy: event.altKey ? 'merge' : 'squash',
             });
             if (result) {
                 notifications.info(branch === currentDefaultBranch
                     ? `Synced ${branch} with its upstream branch.`
-                    : event.altKey
-                        ? `Synced ${branch} with ${currentDefaultBranch} (merge).`
-                        : `Squash synced '${branch}' with '${currentDefaultBranch}'`);
+                    : `Synced '${branch}' with '${currentDefaultBranch}'.`);
             }
         } catch (error) {
             // Leave merge conflicts untouched and keep the sync message for the manual commit.
@@ -2426,20 +2586,23 @@ function scmToolkitCreateControls(widget, observe, commands, notifications, conf
 
         const unavailable =
             !settings.branchCleanup
-            || !currentBranch
+            || (!currentTrialWorkspace && !currentBranch)
             || !currentRepositoryUri;
 
-        deleteButton.hidden = !settings.branchCleanup || !currentBranch;
+        deleteButton.hidden = !settings.branchCleanup || (!currentTrialWorkspace && !currentBranch);
         deleteButton.disabled =
             pending
             || deletingBranch
             || creatingPullRequest
             || creatingPonyBranch
             || unavailable
-            || !currentDefaultBranch
-            || currentBranch === currentDefaultBranch;
+            || (!currentTrialWorkspace && (!currentDefaultBranch || currentBranch === currentDefaultBranch));
 
-        if (!currentBranch) {
+        if (currentTrialWorkspace) {
+            const description = 'Move trial workspace to Trash and close window';
+            deleteButton.setAttribute('aria-label', description);
+            deleteTooltip.textContent = description;
+        } else if (!currentBranch) {
             deleteButton.removeAttribute('aria-label');
             deleteTooltip.textContent = '';
         } else if (currentBranch === currentDefaultBranch) {
@@ -2509,9 +2672,8 @@ function scmToolkitCreateControls(widget, observe, commands, notifications, conf
 
         if (
             !settings.branchCleanup
-            || !branch
             || !repositoryArgument
-            || !currentDefaultBranch
+            || (!currentTrialWorkspace && (!branch || !currentDefaultBranch))
             || deletingBranch
             || creatingPullRequest
             || creatingPonyBranch
@@ -2520,7 +2682,7 @@ function scmToolkitCreateControls(widget, observe, commands, notifications, conf
             return;
         }
 
-        if (branch === currentDefaultBranch) {
+        if (!currentTrialWorkspace && branch === currentDefaultBranch) {
             notifications.error(`Cannot delete ${currentDefaultBranch}.`);
             return;
         }
@@ -2571,7 +2733,7 @@ function scmToolkitCreateControls(widget, observe, commands, notifications, conf
     };
     const showBranchContextMenu = event => {
         if (
-            !settings.branchCleanup || !currentBranch || !currentRepositoryUri
+            !settings.branchCleanup || currentTrialWorkspace || !currentBranch || !currentRepositoryUri
             || !currentDefaultBranch || currentBranch === currentDefaultBranch
             || pending || deletingBranch || creatingPullRequest || creatingPonyBranch
         ) return;
@@ -2639,6 +2801,8 @@ function scmToolkitCreateControls(widget, observe, commands, notifications, conf
             repositoryResolveToken += 1;
             clearTimeout(pullRequestEligibilityRetry);
             pullRequestEligibilityRequest += 1;
+            clearTimeout(queuedPullRequestRetry);
+            doc.defaultView.removeEventListener('focus', refreshPullRequestOnFocus);
             homeButton.removeEventListener('click', returnHome);
             branchButton.removeEventListener('click', toggleBranchPicker);
             branchButton.removeEventListener('contextmenu', showBranchContextMenu);
@@ -2737,8 +2901,12 @@ function scmToolkitCreateControls(widget, observe, commands, notifications, conf
         bind(input) {
             currentCommand = undefined;
             currentBranch = undefined;
+            currentTrialWorkspace = false;
             currentRepositoryArgument = undefined;
             currentRepositoryUri = undefined;
+            widget.scmToolkitPushRoot = undefined;
+            pushRead++;
+            applyPush(undefined);
             refreshAutoCommit();
             currentDefaultBranch = undefined;
             branchStrip.update(undefined, undefined, undefined, false);
@@ -2750,6 +2918,9 @@ function scmToolkitCreateControls(widget, observe, commands, notifications, conf
             pullRequestEligibilityRequest += 1;
             pullRequestEligibilityKey = undefined;
             pullRequestEligibility = undefined;
+            recheckPullRequestEligibility = false;
+            clearTimeout(queuedPullRequestRetry);
+            queuedPullRequestRetry = undefined;
             const resolutionToken = ++repositoryResolveToken;
             currentInput = undefined;
             homeButton.hidden = true;
@@ -2786,6 +2957,14 @@ function scmToolkitCreateControls(widget, observe, commands, notifications, conf
             const provider = input.repository.provider;
             refreshSettings();
             currentRepositoryUri = provider.rootUri;
+            widget.scmToolkitPushRoot = provider.rootUri;
+            applyPush(undefined);
+            void commands.executeCommand('sweetiebot.isTrialWorkspace', provider.rootUri).then(isTrial => {
+                if (repositoryResolveToken !== resolutionToken || isTrial !== true) return;
+                currentTrialWorkspace = true;
+                refreshBranchControls();
+                widget.layout();
+            }, () => {});
             const resolveBase = async () => {
                 try {
                     const branch = await commands.executeCommand('sweetiebot.resolveDefaultBranch', provider.rootUri, {
@@ -2808,8 +2987,8 @@ function scmToolkitCreateControls(widget, observe, commands, notifications, conf
 
             if (settings.commitAndPush) {
                 pushControl.hidden = false;
-                refreshPush();
             }
+            void refreshPush();
             codexResumeControl.hidden = false;
             refreshCodexResume();
 
@@ -2933,6 +3112,9 @@ function scmToolkitCreateControls(widget, observe, commands, notifications, conf
             widget.repositoryDisposables.add(observe(reader => {
                 provider.actionButton?.read(reader);
                 const items = provider.statusBarCommands.read(reader) ?? [];
+                // A push changes the native ahead/behind command without
+                // changing HEAD. Recheck remote PR eligibility after it settles.
+                currentBranchPublication = items.map(item => [item.id, item.title].join(':')).join('|');
                 // Keep the first Git status command and its original arguments so the
                 // built-in branch picker remains the source of truth.
                 const command = items[0];
@@ -3022,8 +3204,8 @@ function scmToolkitCreateControls(widget, observe, commands, notifications, conf
             /^PR #[1-9]\d* merged into main\.$/.test(text));
         row.classList.toggle('scm-toolkit-pr-queued',
             /^PR #[1-9]\d* queued for merge\.$/.test(text));
-        row.classList.toggle('scm-toolkit-branch-squash-synced',
-            /^Squash synced '.+' with '.+'$/.test(text));
+        row.classList.toggle('scm-toolkit-branch-synced',
+            /^Synced '.+' with '.+'\.$/.test(text));
         row.classList.toggle('scm-toolkit-operation-failed',
             /^(?:Git (?:could not complete the operation:|is locked|stopped because|refused because|could not authenticate|rejected the update|could not find|cannot complete|reported)|This folder is not a Git repository\.|Unable to squash-merge pull request:|Unable to merge #\d+:|(?:Failed|Unable) to (?:auto[- ]?merge|merge) (?:PR\b|pull request\b)|(?:Auto[- ]?merge|Automatic merge) (?:failed|failure)\b)/i.test(text));
     };
@@ -3048,13 +3230,16 @@ function scmToolkitCreateControls(widget, observe, commands, notifications, conf
 
 // Called by the native titlebar, including auxiliary windows. Browser resizeTo
 // cannot resize the Electron workspace window; use VS Code's native host bridge.
-function scmToolkitMountCompactWindow(doc, nativeHost, commands, configuration, settings = {}) {
+function scmToolkitMountCompactWindow(doc, nativeHost, commands, configuration, settings = {}, auxiliary = false) {
     // The SCM input widget may never mount in a tiny or hidden Source Control view.
     // The titlebar is always present, so watch for spelling reviews independently.
-    if (commands?.executeCommand) scmToolkitWatchSpellcheckPopups(doc, commands);
+    if (!auxiliary && commands?.executeCommand) scmToolkitWatchSpellcheckPopups(doc, commands);
     if (doc.__sweetiebotCompactWindow) return;
     const win = doc.defaultView;
     if (!win || !nativeHost?.positionWindow) return;
+    // VS Code only allows creating elements in the main window's JS realm.
+    // Appending these elements adopts them into the detached document.
+    const elementDocument = auxiliary ? document : doc;
     const state = { restore: null, busy: false, opening: false, autoLayoutStarted: false };
     doc.__sweetiebotCompactWindow = state;
     const placementKey = 'sweetiebot.compact-window-placements.v1';
@@ -3231,7 +3416,7 @@ function scmToolkitMountCompactWindow(doc, nativeHost, commands, configuration, 
         }
     };
     const startLayoutIfRequested = action => {
-        if (state.autoLayoutStarted) return;
+        if (auxiliary || state.autoLayoutStarted) return;
         const expanded = configuration?.getValue('sweetiebot.startExpandedMergeSession') === true;
         if (!expanded && configuration?.getValue('sweetiebot.startCompactPRSession') !== true) return;
         state.autoLayoutStarted = true;
@@ -3245,19 +3430,19 @@ function scmToolkitMountCompactWindow(doc, nativeHost, commands, configuration, 
         if (!left) return;
         let toolbar = left.querySelector('.sweetiebot-compact-window-toolbar');
         if (!toolbar) {
-            toolbar = doc.createElement('div');
+            toolbar = elementDocument.createElement('div');
             toolbar.className = 'monaco-action-bar sweetiebot-compact-window-toolbar';
-            const actions = doc.createElement('ul');
+            const actions = elementDocument.createElement('ul');
             actions.className = 'actions-container';
             toolbar.appendChild(actions);
             left.appendChild(toolbar);
         }
         const actions = toolbar.querySelector('.actions-container');
-        const item = doc.createElement('li');
+        const item = elementDocument.createElement('li');
         item.id = actionId;
         item.className = 'action-item sweetiebot-compact-window-action';
         item.setAttribute('role', 'presentation');
-        const action = doc.createElement('a');
+        const action = elementDocument.createElement('a');
         action.className = 'action-label codicon';
         action.setAttribute('role', 'button');
         action.setAttribute('tabindex', '0');
@@ -3277,11 +3462,11 @@ function scmToolkitMountCompactWindow(doc, nativeHost, commands, configuration, 
         item.appendChild(action);
         actions.prepend(item);
         if (commands?.executeCommand) {
-            const newItem = doc.createElement('li');
+            const newItem = elementDocument.createElement('li');
             newItem.id = newActionId;
             newItem.className = 'action-item sweetiebot-compact-window-action';
             newItem.setAttribute('role', 'presentation');
-            const newAction = doc.createElement('a');
+            const newAction = elementDocument.createElement('a');
             newAction.className = 'action-label codicon codicon-link-external';
             newAction.title = 'Open a window on shared main';
             newAction.setAttribute('aria-label', newAction.title);
