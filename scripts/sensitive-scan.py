@@ -153,20 +153,22 @@ def jose(value):
         return False
 
 
-def stellar_key(value, version):
+def stellar_payload(value, version):
     raw = base64.b32decode(value)
-    return (len(raw) == 35 and raw[0] == version << 3
-            and raw[-2:] == binascii.crc_hqx(raw[:-2], 0).to_bytes(2, 'little'))
+    if (len(raw) == 35 and raw[0] == version << 3
+            and raw[-2:] == binascii.crc_hqx(raw[:-2], 0).to_bytes(2, 'little')):
+        return raw[1:-2]
+    return b''
 
 
 def stellar_seed(value):
-    return stellar_key(value, 18) and any(base64.b32decode(value)[1:-2])
+    return any(stellar_payload(value, 18))
 
 
 def generic_token(value):
     if re.fullmatch(r'pk_(?:live|test)_[A-Za-z0-9]{16,160}', value):
         return False
-    if re.fullmatch(r'G[A-Z2-7]{55}', value) and stellar_key(value, 6):
+    if re.fullmatch(r'G[A-Z2-7]{55}', value) and stellar_payload(value, 6):
         return False
     return structured_token(value)
 
