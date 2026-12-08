@@ -33,7 +33,7 @@ function localSquashReceiptDirectory(platform = process.platform, home = os.home
 }
 
 async function humanSquashMerge(repository, number, {
-  api, nativeAPI, git, gitToken, expected, resolutionPatch = null, resolutionHunks = [], repairChecks = false, checkOptions = {}, decisions = [], changeAudit = [], operation = 'merge', onProgress = () => {},
+  api, nativeAPI, git, gitToken, expected, resolutionPatch = null, resolutionHunks = [], repairChecks = false, checkOptions = {}, decisions = [], changeAudit = [], operation = 'merge', explicitSync = false, onProgress = () => {},
   localGitMerge = false, allowHistoryRewrite = false, rewriteReason = '', offerAuthorChoice = false, requireSignedCommit = false, commitProposal,
   directLocal = false, repositoryPath,
   publicationDirectory = localSquashReceiptDirectory(),
@@ -44,6 +44,7 @@ async function humanSquashMerge(repository, number, {
       !expected || !SHA.test(expected.headSha || '') || !SHA.test(expected.baseSha || '')) {
     throw Error('Invalid repository or PR number.');
   }
+  if (explicitSync && operation !== 'sync') throw Error('Explicit synchronization cannot merge or close a PR.');
   const appActor = directLocal ? null : await getAppActor(repository);
   if (appActor) {
     api = appActor.api;
@@ -598,8 +599,9 @@ async function humanSquashMerge(repository, number, {
           reason: 'Resolve overlapping edits in the temporary merge tree, preserving both intentions without synchronizing the PR branch.' + semanticReason };
       }
     }
-    // A clean integration is not a conflict resolution. Do not append main-only
-    // changes or restart CI merely because the base branch advanced.
+    // Ordinary conflict repair must not append base-only changes or restart CI.
+    // An explicit bulk sync is different: the maintainer requested incorporation
+    // of the current base, including clean integrations.
     if (migrations.length && !needsResolution) return { merged: false, status: 'needs_resolution', number,
       headSha: originalSha, baseSha, conflictPaths: [], reason: semanticReason.trim() };
     if (migrations.length) await verifyReferenceMigrations(inRepo, migrations, liveHead, liveBase, await inRepo('write-tree'));
@@ -616,13 +618,13 @@ async function humanSquashMerge(repository, number, {
           conflictPaths: conflicts, auditFindings: error.auditFindings, reason: error.message };
       }
     }
-    if (operation === 'sync' && !needsResolution && !conflicts.length) {
+    if (operation === 'sync' && !explicitSync && !needsResolution && !conflicts.length) {
       return { merged: false, status: 'synced', unchanged: true, number,
         sha: originalSha, previousHeadSha: originalSha, base, baseSha,
         reason: 'No merge conflicts or explicit resolution changes; left the PR branch unchanged.' };
     }
     const staged = await inRepo('diff', '--cached', '--no-renames', '--name-only', '-z');
-    if (!staged.trim() && !(operation === 'sync' && baseOnlyResolution)) {
+    if (!staged.trim() && !(operation === 'sync' && (baseOnlyResolution || explicitSync))) {
       throw Error('Squash would make no changes; refusing empty commit.');
     }
     // Additional supporting files are allowed when explicitly supplied by the

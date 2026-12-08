@@ -18,9 +18,10 @@ function recordBatchActivity(activities, number, phase, message, round, now = ne
 }
 
 async function createMergeBatch(rawSelection, { api, execute, makePrompt, destination,
-  onResult = async () => {}, onState = async () => {}, onProgress = () => {}, reviewOrder = 'Oldest first', branchOnly = false, fullSyncRepair = false,
+  onResult = async () => {}, onState = async () => {}, onProgress = () => {}, reviewOrder = 'Oldest first', branchOnly = false, explicitSync = false, fullSyncRepair = false,
   collectSyncEvidence, parallelConflicts = false, persistentHandoffs = false, confirmPrompt = false,
   maxRounds = rawSelection.pullRequests.length * 4 + 4 } = {}) {
+  if (explicitSync && !branchOnly) throw Error('Explicit bulk sync requires branch-only execution.');
   const original = validateSelection(rawSelection);
   const entries = new Map(original.pullRequests.map(pr => [pr.number, { ...pr, attempts: 0 }]));
   const merged = [], prepared = [], deferred = [], history = [], bridges = [];
@@ -90,7 +91,8 @@ async function createMergeBatch(rawSelection, { api, execute, makePrompt, destin
         pr.changeSize = fresh.additions + fresh.deletions;
       }
       pr.waitingFor = [...entries.values()].filter(parent => parent.number !== pr.number && parent.head === pr.base
-        && !merged.some(item => item.number === parent.number)).map(parent => parent.number);
+        && !merged.some(item => item.number === parent.number)
+        && !(branchOnly && prepared.some(item => item.number === parent.number))).map(parent => parent.number);
       pr.baseAdvanced = pr.baseSha !== pr.initialBaseSha;
     }
   }
@@ -103,7 +105,9 @@ async function createMergeBatch(rawSelection, { api, execute, makePrompt, destin
     if (input.results.length > 1) throw Error('Return one PR per round so the next resolution uses the actual merged base.');
     for (const item of input.results) {
       const pr = entries.get(item.number);
-      if (pr.waitingFor?.length) throw Error('Merge the selected ancestor before its dependent PR.');
+      if (pr.waitingFor?.length) throw Error(branchOnly
+        ? 'Synchronize the selected ancestor before its dependent PR.' : 'Merge the selected ancestor before its dependent PR.');
+      if (explicitSync && item.repairChecks) throw Error('Bulk synchronization does not authorize unrelated CI repair.');
     }
     if (input.deferred !== undefined && (!Array.isArray(input.deferred) || input.deferred.length > selection.pullRequests.length)) {
       throw Error('Invalid deferred PR decisions.');
@@ -293,7 +297,8 @@ async function createMergeBatch(rawSelection, { api, execute, makePrompt, destin
       'Reassess remaining PRs after every merge. Do not treat checks from the old PR head as checks on the integrated tree. Local preparation is allowed to incorporate the new base; merging still requires the resulting head’s checks to pass. After resolving conflicts in the disposable integration tree, check CI. Defer confirmed failures immediately with kind:failed_checks for a dedicated current-head repair; inspect the failing job logs and correct the actual failure before retrying a merge. Never synchronize the PR head because main advanced or CI failed. Sweetiebot Sync is a separate maintainer action. Do not repeat deterministic failures or bypass checks, reviews and branch policy. Ambiguous behavior choices remain blockers. Update existing tagged reports rather than duplicating them.',
       'For a genuine non-routine blocker, include deferred:[{"number":123,"headSha":"exact selected head","kind":"human_review|capability|failed_checks","reason":"specific ambiguity or actual failure"}] in the versioned result JSON. Do not defer routine integration merely because it needs a new Git resolution. Continue unrelated remaining PRs. An unrelated external head/title/base-branch change is outside this batch’s snapshot and must not be overwritten.',
       require('./blocker-actions').reportOptionsInstructions(),
-      resolutionInstructions(selection, bridge.url)
+      resolutionInstructions(selection, bridge.url),
+      ...(explicitSync ? ['EXPLICIT BULK SYNC overrides the generic no-op/conflict-only guidance: sync each selected PR with its own current base even when the merge is clean. Return operation:"sync" and patch:null to attempt ordinary local integration. Already-current or identical trees must remain unchanged; never make an empty commit. Synchronize selected ancestors before children, do not merge or close any PR, and do not request unrelated CI repair. Resolve conflicts against the refreshed base only.'] : [])
     ].join('\n\n');
     syncEvidence = fullSyncRepair && collectSyncEvidence
       ? await collectSyncEvidence(snapshots[0]) : undefined;

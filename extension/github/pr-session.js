@@ -88,6 +88,11 @@ async function launchMergeSession(vscode, context, root, url, selection) {
   return launchSession(vscode, context, root, { expandedOnStartup: true }, url, selection);
 }
 
+async function launchBulkSyncSession(vscode, context, root, url, selection) {
+  return launchSession(vscode, context, root, { expandedOnStartup: true, syncOnly: true, explicitSync: true,
+    sessionTitle: `Bulk Sync [${path.basename(root.fsPath)}]` }, url, selection);
+}
+
 async function launchBlockerWebSession(vscode, context, root, url, number, selection, { automatic = false } = {}) {
   if (selection && activeRepairRuntime?.repository === selection.repository &&
       activeRepairRuntime.root === root.fsPath && activeRepairRuntime.accepts(selection))
@@ -249,7 +254,7 @@ function notifyPublicationErrors(vscode, errors) {
     'Lindsey could not publish GitHub updates: ' + errors.map(item => '#' + item.number + ': ' + item.error).join('; '));
 }
 
-function localResolutionRunner(vscode, root, token, { syncOnly, reviewSync, getDashboard, recordPublication }) {
+function localResolutionRunner(vscode, root, token, { syncOnly, explicitSync = false, reviewSync, getDashboard, recordPublication }) {
   const { invokeResolutionCLI, validateSyncResolution } = require('../merge/resolution');
   const { withMergeProgress } = require('../merge/progress');
   const { executionResources } = require('../merge/runner-layout');
@@ -267,7 +272,7 @@ function localResolutionRunner(vscode, root, token, { syncOnly, reviewSync, getD
       }
     }
     const executed = await invokeResolutionCLI(result, snapshot, token, undefined,
-      event => { report(event); controller?.recordLocalProgress?.(event); });
+      event => { report(event); controller?.recordLocalProgress?.(event); }, { explicitSync });
     if (reviewSync) {
       const synced = executed.results.find(item => item.status === 'synced' && !item.unchanged);
       if (synced && !await refreshSyncedCheckout(root.fsPath, reviewSync, synced.sha).catch(() => false)) {
@@ -279,12 +284,12 @@ function localResolutionRunner(vscode, root, token, { syncOnly, reviewSync, getD
   }), executionResources(result, snapshot, syncOnly));
 }
 
-function prepareBranchRepair(vscode, selection, url, { reviewSync, root, api, execute, onResult, onState }) {
+function prepareBranchRepair(vscode, selection, url, { reviewSync, explicitSync = false, root, api, execute, onResult, onState }) {
   const initialPrompt = new URLSearchParams(url.hash.slice(1)).get('q') || '';
   return vscode.window.withProgress({ location: vscode.ProgressLocation.Notification,
     title: 'Preparing Lindsey PR fix ' + selection.pullRequests.map(pr => '#' + pr.number).join(', '), cancellable: false
   }, progress => require('../merge/batch').createMergeBatch(selection, {
-    persistentHandoffs: true, branchOnly: true, fullSyncRepair: Boolean(reviewSync),
+    persistentHandoffs: true, branchOnly: true, explicitSync, fullSyncRepair: Boolean(reviewSync),
     ...(reviewSync && root?.fsPath ? { collectSyncEvidence: pr => require('../merge/sync-review').collectSyncEvidence(root.fsPath, pr) } : {}),
     api, execute, onResult, onState, onProgress: update => progress.report(update),
     destination: url.origin + url.pathname,
@@ -543,11 +548,12 @@ async function resumePRSession(vscode, context) {
     if (selection) {
       const auth = await require('./session').githubSession(vscode);
       const syncOnly = input.options?.syncOnly === true;
+      const explicitSync = syncOnly && input.options?.explicitSync === true;
       const reviewSync = input.options?.reviewSync;
       const initialPrompt = new URLSearchParams(url.hash.slice(1)).get('q') || '';
       const api = mergeReadAPI(selection.repository, auth.accessToken);
       const runLocal = localResolutionRunner(vscode, root, auth.accessToken, {
-        syncOnly, reviewSync, getDashboard: () => resumeMergeDashboard(vscode, directory, context),
+        syncOnly, explicitSync, reviewSync, getDashboard: () => resumeMergeDashboard(vscode, directory, context),
         recordPublication: (...args) => mergePublications.record(...args)
       });
       if (!syncOnly) {
@@ -556,7 +562,7 @@ async function resumePRSession(vscode, context) {
       }
       if (syncOnly) {
         handoff = await prepareBranchRepair(vscode, selection, url, {
-          reviewSync, root, api, execute: runLocal,
+          reviewSync, explicitSync, root, api, execute: runLocal,
           onResult: async result => {
             const controller = await resumeMergeDashboard(vscode, directory, context);
             controller?.recordLocalResult?.(result);
@@ -691,5 +697,5 @@ async function closePRSession(vscode, context) {
   return true;
 }
 
-module.exports = { sessionDirectory, launchPRSession, hasActivePRDraft, trackPRDraft, launchMergeSession, launchBlockerWebSession,
+module.exports = { sessionDirectory, launchPRSession, hasActivePRDraft, trackPRDraft, launchMergeSession, launchBulkSyncSession, launchBlockerWebSession,
   launchBlockerCodexSession, launchSyncPullRequestRepair, resumePRSession, closePRSession, publishOptionalMergeSummaries };

@@ -143,6 +143,23 @@ const run = promisify(execFile);
       assert.equal(cleanSync.sha, headSha);
       assert.equal(await branch('feature'), headSha);
       assert.equal(pushes.length, 0, 'Clean preparation must not push base-only commits');
+      const explicit = await attempt({ operation: 'sync', explicitSync: true });
+      assert.equal(explicit.status, 'synced');
+      assert.notEqual(explicit.sha, headSha);
+      assert.equal(await branch('feature'), explicit.sha);
+      assert.equal(await branch('main'), baseSha);
+      assert.equal(merged || closed, false);
+      await git('--git-dir=' + remote, 'merge-base', '--is-ancestor', baseSha, explicit.sha);
+      await git('--git-dir=' + remote, 'merge-base', '--is-ancestor', headSha, explicit.sha);
+      assert.equal(await git('--git-dir=' + remote, 'show', explicit.sha + ':base.txt'), 'base update');
+      assert.equal(await git('--git-dir=' + remote, 'show', explicit.sha + ':feature-only.txt'), 'retain this new feature');
+      const current = await attempt({ operation: 'sync', explicitSync: true, expected: { ...expected, headSha: explicit.sha } });
+      assert.equal(current.unchanged, true);
+      assert.equal(pushes.length, 1);
+      // Reset only the isolated test fixture for the existing subsequent cases.
+      await git('--git-dir=' + remote, 'update-ref', 'refs/heads/feature', headSha, explicit.sha);
+      pushed = false;
+      pushes.length = 0;
     }
     await assert.rejects(attempt({ expected: { ...expected, headSha: 'a'.repeat(40) } }), /changed/);
     if (resolving) await assert.rejects(attempt({ expected: { ...expected, baseSha: 'b'.repeat(40) } }), /changed|Base changed/);

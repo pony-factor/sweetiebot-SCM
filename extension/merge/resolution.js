@@ -60,9 +60,10 @@ function validateSyncResolution(input, selection) {
   return items;
 }
 
-async function executeResolution(input, selection, { merge = humanSquashMerge, api, nativeAPI, git, gitToken, onProgress, authorHandoff = false } = {}) {
+async function executeResolution(input, selection, { merge = humanSquashMerge, api, nativeAPI, git, gitToken, onProgress, authorHandoff = false, explicitSync = false } = {}) {
   // Validate the entire batch before any PR can be changed.
-  const items = validateResolution(input, selection);
+  const items = explicitSync ? validateSyncResolution(input, selection) : validateResolution(input, selection);
+  if (explicitSync && items.some(item => item.repairChecks)) throw Error('Bulk synchronization does not authorize unrelated CI repair.');
   const results = [];
   let rateLimit;
   for (const item of items) {
@@ -72,6 +73,7 @@ async function executeResolution(input, selection, { merge = humanSquashMerge, a
         api, nativeAPI, git, gitToken, expected: item, onProgress,
         resolutionPatch: item.patch, resolutionHunks: item.resolutionHunks, repairChecks: item.repairChecks,
         decisions: item.decisions, changeAudit: item.changeAudit, operation: item.operation, commitProposal: item.commitProposal,
+        ...(explicitSync ? { explicitSync: true } : {}),
         localGitMerge: item.operation === 'merge'
       });
       if (result.merged && result.githubMerged === false) throw Error('GitHub did not confirm this PR as merged; closure alone is insufficient.');
@@ -91,12 +93,13 @@ async function executeResolution(input, selection, { merge = humanSquashMerge, a
   return { repository: selection.repository, results };
 }
 
-async function invokeResolutionCLI(input, selection, token, runner = promisify(execFile), onProgress = () => {}) {
-  validateResolution(input, selection);
+async function invokeResolutionCLI(input, selection, token, runner = promisify(execFile), onProgress = () => {}, { explicitSync = false } = {}) {
+  if (explicitSync) validateSyncResolution(input, selection);
+  else validateResolution(input, selection);
   const temporary = await fs.mkdtemp(path.join(os.tmpdir(), 'sweetiebot-merge-handoff-'));
   try {
     const file = path.join(temporary, 'handoff.json');
-    await fs.writeFile(file, JSON.stringify({ input, selection }), { mode: 0o600 });
+    await fs.writeFile(file, JSON.stringify({ input, selection, ...(explicitSync ? { explicitSync: true } : {}) }), { mode: 0o600 });
     const running = runner(process.execPath,
       [path.join(__dirname, 'resolution-cli.js'), '--input', file], {
         // One integration may wait for both source-head and prepared-head CI.
