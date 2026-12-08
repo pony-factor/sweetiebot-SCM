@@ -1,7 +1,7 @@
 """Recovery and push barriers for retired legacy provisional commits.
 
-New commits use direct or durable background mode. Existing legacy journal jobs
-must still finalize or block ref moves and publication safely after an upgrade.
+Existing legacy journal jobs must still finalize or block ref moves and
+publication safely after an upgrade.
 """
 from __future__ import annotations
 
@@ -52,7 +52,7 @@ def get_placeholder_prefix():
     prefix = read_git_string(SETTING_KEYS["placeholderPrefix"], DEFAULT_PLACEHOLDER_PREFIX)
     if not re.fullmatch(PLACEHOLDER_PREFIX_PATTERN, prefix):
         raise RuntimeError(
-            "Invalid provisional commit prefix in scm-toolkit.placeholder-prefix; "
+            "Invalid provisional commit prefix in sweetiebot.placeholder-prefix; "
             "use 2–16 ASCII letters, digits, hyphens, or underscores, starting with a "
             "letter and ending with an underscore."
         )

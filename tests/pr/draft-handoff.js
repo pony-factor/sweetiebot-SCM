@@ -68,12 +68,31 @@ const {createDraftHandoff} = require('../../extension/codex/draft-handoff');
     assert.match(pageHtml, /id="merge-progress" class="merge-progress" role="status" aria-live="polite" hidden/,
       'Merge confirmation exposes an accessible, initially hidden live progress indicator');
     assert.match(pageHtml, /function renderMergeMarkdown\(/, 'The browser page uses the shared Markdown renderer');
-    assert.match(pageHtml, /renderMarkdown\(el\('profile'\),imageIndex\(cleanProfileReferences\(state\.profile\),state\.pony\)\)/, 'The confirmation window renders the independent pony profile as Markdown, including timestamped moment links');
+    assert.match(pageHtml, /renderMarkdown\(el\('profile'\),imageIndex\(cleanProfileReferences\(state\.profile\)\+\(state\.ponyArt\?'\\n\\n'\+state\.ponyArt:''\),state\.pony,state\.artwork,state\.artworkEnabled\)\)/, 'The confirmation window renders the independent pony profile and additional fan art as Markdown, including timestamped moment links');
     assert.doesNotMatch(pageHtml, /__MARKDOWN_RENDERER__/, 'Shared renderer is inserted before serving');
     assert.match(pageHtml, /function keepOpenForPony\(state\)/, 'Automatic merge close must inspect pony research and pending cache writes');
     assert.equal((pageHtml.match(/!keepOpenForPony\(state\)&&updated&&!keepOpenForPony\(updated\)/g)||[]).length, 2,
       'Normal and locally signed squash merges both retain pending pony research');
     assert.equal(writes,0,'Opening a draft must not publish it');
+    const artId = '98765432-2222-4333-8444-555555555555';
+    const key = 'a'.repeat(64), art = {url:'https://derpicdn.net/art.png',source:'https://derpibooru.org/images/42',credit:'Hasbro'};
+    let artWrites = 0;
+    handoff.register(artId, {pony:{slug:'bushel'},profile:'Cached biography.',onArtwork:async input=>{
+      artWrites++; assert.equal(input.credit, art.credit); return {...art,key};
+    }});
+    const artUrl = handoff.origin+'/kefania-draft/'+artId;
+    const artPost = origin => fetch(artUrl+'/artwork',{method:'POST',headers:{Origin:origin,'Content-Type':'application/json'},body:JSON.stringify(art)});
+    assert.equal((await artPost('https://example.com')).status,403);
+    assert.equal((await artPost(handoff.origin)).status,200);
+    assert.equal((await artPost(handoff.origin)).status,200);
+    assert.equal(artWrites,1);
+    const artState = await (await fetch(artUrl+'/state')).json();
+    assert.equal(artState.artworkEnabled,true);
+    assert.equal(artState.artwork[0].source,art.source);
+    assert.equal(artState.profile,'Cached biography.');
+    assert.equal((await fetch(artUrl+'/artwork')).status,405);
+    assert.equal((await fetch(artUrl+'/artwork/'+key)).status,404,'No image byte endpoint exists');
+    assert.equal(writes,0,'Artwork collection cannot publish a PR');
     const detailsId = '44444444-2222-4333-8444-555555555555';
     handoff.register(detailsId, {decorateDraft: draft => ({
       ...draft, body: draft.body + '\n\n<details>\n<summary>Source details</summary>\n\nOnline URL\n</details>'
@@ -135,10 +154,16 @@ const {createDraftHandoff} = require('../../extension/codex/draft-handoff');
     assert.equal(merges,1);
     assert.equal((await (await fetch(url+'/state')).json()).mergeResult.merged,true);
     const progressId='12121212-3434-4333-8444-121212121212';
-    let releaseMerge;
+    let releaseMerge, releaseChecks, releasePassed;
     const mergeGate=new Promise(resolve=>{releaseMerge=resolve;});
+    const checksGate=new Promise(resolve=>{releaseChecks=resolve;});
+    const passedGate=new Promise(resolve=>{releasePassed=resolve;});
     handoff.register(progressId,{onMerge:async (_published,report)=>{
       report({stage:'reading-pr'});
+      await checksGate;
+      report({stage:'checks-polled',sha:'a'.repeat(40),state:'pending',hasChecks:true,evidence:[{name:'Build',result:'success'},{name:'Test',result:'in_progress'}]});
+      await passedGate;
+      report({stage:'checks-polled',sha:'a'.repeat(40),state:'passed',hasChecks:true,evidence:[{name:'Build',result:'success'},{name:'Test',result:'success'}]});
       await mergeGate;
       report({stage:'verifying-merge'});
       return {merged:true,sha:'d'.repeat(40)};
@@ -159,6 +184,20 @@ const {createDraftHandoff} = require('../../extension/codex/draft-handoff');
     assert.equal(inFlight.mergeProgress.stage,'reading-pr','A real merge stage is visible while GitHub work is pending');
     assert.equal(typeof inFlight.mergeProgress.startedAt,'number');
     assert.equal((await progressPost('/merge')).status,409,'Progress must not permit a duplicate merge');
+    releaseChecks();
+    for(let attempt=0;attempt<30;attempt++){
+      inFlight=await (await fetch(progressUrl+'/state')).json();
+      if(inFlight.mergeProgress?.ci?.state==='pending')break;
+      await new Promise(resolve=>setTimeout(resolve,5));
+    }
+    assert.deepEqual(inFlight.mergeProgress.ci.checks.map(check=>check.result),['success','in_progress']);
+    releasePassed();
+    for(let attempt=0;attempt<30;attempt++){
+      inFlight=await (await fetch(progressUrl+'/state')).json();
+      if(inFlight.mergeProgress?.ci?.state==='passed')break;
+      await new Promise(resolve=>setTimeout(resolve,5));
+    }
+    assert.deepEqual(inFlight.mergeProgress.ci.checks.map(check=>check.result),['success','success']);
     releaseMerge();
     assert.equal((await pendingMerge).status,200);
     const completedProgress=await (await fetch(progressUrl+'/state')).json();
@@ -183,6 +222,26 @@ const {createDraftHandoff} = require('../../extension/codex/draft-handoff');
     assert.equal(cachedState.profile,'Previously sourced character.','Cache hits are visible without a pony callback');
     assert.equal(cachedState.draft,undefined);
     assert.equal(writes,3,'A cache hit never publishes a PR');
+    const enrichmentId = 'bbbbbbbb-2222-4333-8444-555555555555';
+    let enrichmentResults = 0;
+    handoff.register(enrichmentId, {pony:{slug:'bushel'},profile:'Saved [source](https://example.com/old-post).',
+      artwork:[{url:'https://example.com/old.png',source:'https://example.com/old-art'}],
+      artworkRefreshPending:true,onResult:()=>{enrichmentResults++;}});
+    const enrichmentUrl = handoff.origin+'/kefania-draft/'+enrichmentId;
+    const readEnrichment = async () => (await fetch(enrichmentUrl+'/state')).json();
+    const postEnrichment = profile => fetch(enrichmentUrl+'/pony',{method:'POST',
+      headers:{Origin:handoff.origin,'Content-Type':'application/json'},body:JSON.stringify({profile})});
+    assert.equal((await readEnrichment()).artworkRefreshPending,true);
+    const freshArt = '[![New artist](https://example.com/new.png)](https://example.com/new-art)';
+    const duplicateArt = '[![Different asset](https://example.com/other.png)](https://example.com/old-art)';
+    assert.equal((await postEnrichment('Replacement biography.\n'+duplicateArt+'\n'+freshArt+'\n'+freshArt)).status,200);
+    const enriched = await readEnrichment();
+    assert.equal(enriched.profile,'Saved [source](https://example.com/old-post).');
+    assert.equal(enriched.ponyArt,freshArt,'Only unique, newly linked images are accepted');
+    assert.equal(enriched.artworkRefreshPending,false);
+    assert.equal((await postEnrichment('[![Later](https://example.com/later.png)](https://example.com/later-art)')).status,200);
+    assert.equal((await readEnrichment()).ponyArt,freshArt,'Repeated callbacks do not append or replace artwork');
+    assert.equal(enrichmentResults,1);
     const choiceId = '99999999-2222-4333-8444-555555555555';
     let preserved = 0;
     handoff.register(choiceId, { autoPublish: true,
@@ -268,6 +327,32 @@ const {createDraftHandoff} = require('../../extension/codex/draft-handoff');
       const updatedCI = await readCIState();
       assert.equal(updatedCI.ci.state, 'passed');
       assert.equal(updatedCI.mergeIssue, undefined, 'A fresh passing result clears the stale CI blocker');
+    } finally { Date.now = realNow; }
+    const privateId = '77177177-2222-4333-8444-555555555556';
+    const privateUrl = handoff.origin + '/kefania-draft/' + privateId;
+    const privateState = async () => (await fetch(privateUrl + '/state')).json();
+    const privatePost = (suffix, input) => fetch(privateUrl + suffix, { method: 'POST',
+      headers: { Origin: handoff.origin, 'Content-Type': 'application/json' }, body: input });
+    let ciError = Object.assign(Error('Not Found'), { status: 404 });
+    handoff.register(privateId, {
+      onReadCI: async () => { throw ciError; },
+      onMerge: async () => { throw Object.assign(Error('GitHub App request failed (HTTP 404).'),
+        { code: 'SWEETIEBOT_APP_REPOSITORY_ACCESS' }); }
+    });
+    assert.equal((await privatePost('', body)).status, 200);
+    await privateState();
+    const inaccessible = await privateState();
+    assert.equal(inaccessible.result.url, 'https://github.com/owner/repo/pull/2');
+    assert.match(inaccessible.ci.message, /published PR.*VS Code GitHub account.*access this repository/);
+    const deniedMerge = await privatePost('/merge', '{}');
+    assert.equal(deniedMerge.status, 409);
+    assert.match((await deniedMerge.json()).error, /published.*Lindsey GitHub App does not have access.*Open the PR link in GitHub/);
+    assert.equal((await privateState()).mergeIssue.kind, 'access');
+    try {
+      Date.now = () => realNow() + 16000;
+      ciError = Object.assign(Error('Rate limited'), { status: 403, rateLimited: true });
+      await privateState();
+      assert.match((await privateState()).ci.message, /rate limited CI status/);
     } finally { Date.now = realNow; }
     const failureId='88888888-2222-4333-8444-555555555555';
     handoff.register(failureId,{onMerge:async()=>{throw Object.assign(Error('Human authorship requires another method.'),{code:'SQUASH_AUTHOR_CHOICE_REQUIRED'});}});

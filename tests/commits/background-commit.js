@@ -7,7 +7,9 @@ const { PassThrough } = require('node:stream');
 
 async function run() {
   const commands = new Map(), preparations = [], jobs = [], events = [];
-  let poll;
+  let poll, configurationChanged;
+  let pushEnabled = false;
+  const policyFiles = new Map();
   let status = {};
   let limitsAllowed = true, declineEnqueue = false;
   let staleEnqueueCount = 0, validatedTree = 'a'.repeat(40);
@@ -27,7 +29,7 @@ async function run() {
   let statusCalls = 0;
   const repository = {
     rootUri: root,
-    state: { indexChanges: [], mergeChanges: [] },
+    state: { HEAD: { name: 'topic' }, indexChanges: [], mergeChanges: [] },
     async status() { statusCalls++; },
   };
   const sandbox = vm.createContext({
@@ -51,13 +53,28 @@ async function run() {
           return 'follow-up';
         }
       };
+      if (['node:path', 'node:crypto', 'node:os', 'node:util'].includes(name)) return require(name);
+      if (name === 'node:fs') return {
+        mkdirSync() {},
+        writeFileSync(file, value) { policyFiles.set(file, value); },
+        renameSync(from, to) { policyFiles.set(to, policyFiles.get(from)); policyFiles.delete(from); },
+        unlinkSync(file) { policyFiles.delete(file); }
+      };
       assert.equal(name, 'node:child_process');
       return { execFile(_exe, args, _options, callback) {
         if (args.includes('--prepare-stage')) {
           events.push('normalize');
           callback(null, JSON.stringify({ stagedTree: validatedTree }));
         } else {
-          assert(args.includes('--status'));
+          if (args.includes('--pr-status')) {
+            assert.equal(args.at(-1), repository.state.HEAD.name);
+            if (status.branch && status.branch !== 'refs/heads/' + args.at(-1)) {
+              callback(null, '{}');
+              return;
+            }
+          } else {
+            assert(args.includes('--status'));
+          }
           callback(null, JSON.stringify(status));
         }
       }, spawn(_exe, args) {
@@ -98,11 +115,14 @@ async function run() {
       } };
     }
   });
-  vm.runInContext(fs.readFileSync(require.resolve('../../extension/commits/background-commit'), 'utf8'), sandbox);
+  vm.runInContext(fs.readFileSync(require.resolve('../../extension/commits/background'), 'utf8'), sandbox);
   const vscode = {
     Uri: { from: uri => uri, joinPath: (_uri, name) => ({ fsPath: '/extension/' + name }) },
     extensions: { getExtension: () => ({ async activate() { return { getAPI: () => ({ repositories: [repository], getRepository: () => repository }) }; } }) },
-    workspace: { getConfiguration: () => ({ get: (_key, fallback) => fallback }) },
+    workspace: {
+      getConfiguration: () => ({ get: (key, fallback) => key === 'postCommitCommand' ? (pushEnabled ? 'push' : 'none') : fallback }),
+      onDidChangeConfiguration(handler) { configurationChanged = handler; return { dispose() {} }; }
+    },
     ProgressLocation: { Notification: 15 },
     window: {
       showInformationMessage(message) { notices.push(message); },
@@ -145,7 +165,7 @@ async function run() {
       }
     }
   };
-  sandbox.module.exports.registerBackgroundCommit(vscode, { extensionUri: root, subscriptions: [] });
+  sandbox.module.exports.registerBackgroundCommit(vscode, { extensionUri: root, globalStorageUri: { fsPath: '/storage' }, subscriptions: [] });
   await new Promise(setImmediate);
   status = { ollamaWarning: 'Ollama is not installed. Install Ollama to generate commit titles.' };
   poll();
@@ -180,6 +200,10 @@ async function run() {
   const notQueued = await commit(root, { message: 'Manual', onlyIfPending: true });
   assert.equal(notQueued.queued, false);
   assert.deepEqual(events, [], 'checking an empty queue never stages or commits');
+  status = { id: 'another-branch', branch: 'refs/heads/other', phase: 'generating' };
+  assert.equal((await commit(root, { message: 'Direct', onlyIfPending: true })).queued, false);
+  assert.deepEqual(events, [], 'another branch’s queue leaves the direct commit path available');
+  status = {};
 
   // Once final staged content is known, rejection must stop *before* enqueue,
   // snapshotting or background Ollama title generation.
@@ -200,6 +224,14 @@ async function run() {
     'queue refreshes once before preflight and once after the local commit');
   assert.equal(preparations[0].statusFresh, true,
     'preparation reuses the verified Git state');
+  const policy = jobs[0].pushPolicy;
+  assert.equal(JSON.parse(policyFiles.get(policy)).enabled, false);
+  pushEnabled = true;
+  configurationChanged({ affectsConfiguration: key => key === 'git.postCommitCommand' });
+  assert.equal(JSON.parse(policyFiles.get(policy)).enabled, true, 'enabling Push updates an already queued job');
+  pushEnabled = false;
+  configurationChanged({ affectsConfiguration: key => key === 'git.postCommitCommand' });
+  assert.equal(JSON.parse(policyFiles.get(policy)).enabled, false, 'disabling Push updates an already queued job');
   assert.equal(jobs[0].expectedTree, 'a'.repeat(40),
     'the approved staged tree must reach the Python commit worker');
   assert.deepEqual(jobs[0].validatedSnapshot, snapshotFor('a'.repeat(40)),
@@ -245,6 +277,7 @@ async function run() {
   const manualMessage = '🧪 Manual subject\n\nCo-authored-by: Codex <noreply@openai.com>';
   await commit(root, { message: manualMessage, onlyIfPending: true });
   assert.equal(jobs.at(-1).message, manualMessage);
+  assert.equal(jobs.at(-1).expectedBranch, 'topic');
   status = {};
   repository.state.mergeChanges = ['conflict'];
   const beforeConflict = jobs.length;
@@ -253,6 +286,7 @@ async function run() {
   repository.state.mergeChanges = [];
   await commit(root, { push: true });
   assert.equal(titleContexts.at(-1), true, 'Commit & Push sets the title before the next status poll');
+  assert.equal(jobs.at(-1).pushPolicy, undefined, 'explicit pushes do not follow the checkbox');
   await commit(root);
   assert.equal(progress.length, 1, 'parallel title jobs share the original generation box');
   assert.equal(progress[0].title, 'Generating commit message asynchronously');
@@ -327,13 +361,13 @@ async function run() {
   poll();
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(errors.length, 2, 'a rejected push produces one actionable error');
-  assert.equal(errors[1], 'Sweetiebot: Push blocked by merge conflicts in 2 files. Lindsey could not sync this branch.');
+  assert.equal(errors[1], 'Sweetiebot: Push blocked by merge conflicts in 2 files. Your local commit is preserved.');
   assert.deepEqual(errorActions[1], ['View conflicting files', 'Retry sync and push', 'Stop background push']);
   assert(details[0].includes('Repository: /repo\nBranch: hoofar'));
   assert(details[0].includes('  • Sources/RepoLauncher.swift'));
   assert(details[0].includes('  • Repository Launcher.app/Contents/MacOS/RepositoryLauncher'));
   const legacy = sandbox.module.exports.blockedNotification('/work/mobli', { error: status.error });
-  assert.equal(legacy.message, 'Sweetiebot: Push blocked by merge conflicts. Lindsey could not sync this branch.');
+  assert.equal(legacy.message, 'Sweetiebot: Push blocked by merge conflicts. Your local commit is preserved.');
   assert.equal(progress.length, 2, 'a separate generation batch gets a new notification');
   assert.equal(completed.length, 2, 'jobs finishing early close their notification immediately');
   assert.equal(noticeTimers[1].cancelled, true, 'early completion cancels the one-second timer');

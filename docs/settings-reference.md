@@ -1,6 +1,6 @@
 # Settings reference
 
-Open **Source Control → gear at the right of the commit message** for **Sweetiebot Settings / Magic Settings**. Changes auto-save. `python3 scripts/configure.py` can open the configurator from a checkout. Git-backed preferences are under `scm-toolkit.*` in `~/.gitconfig`; VS Code settings use `sweetiebot.*`, sometimes with resource-level overrides. The [manifest](../extension/package.json), [configurator](../scripts/configurator.py), and [settings store](../scripts/toolkit-settings.py) define current options.
+Open **Source Control → gear at the right of the commit message** for **Sweetiebot Settings / Magic Settings**. Changes auto-save. `python3 scripts/configure.py` can open the configurator from a checkout. Git-backed preferences are under `sweetiebot.*` in `~/.gitconfig`; installation, repair, and saving settings migrate legacy `scm-toolkit.*` keys automatically (existing canonical values win). Sweetiebot's controls live in Magic Settings rather than the native VS Code Settings editor. The underlying `sweetiebot.*` settings remain registered for runtime defaults, existing saved values, and resource-level JSON overrides. Generated session flags remain internal. The [manifest](../extension/package.json), [configurator](../scripts/configurator.py), and [settings store](../scripts/toolkit-settings.py) define current options.
 
 | Section | What it changes |
 | --- | --- |
@@ -13,6 +13,12 @@ Open **Source Control → gear at the right of the commit message** for **Sweeti
 | Codex, Browser, Window, Initialization | UI injection and labels, composer options, wake behavior, repair/reload |
 
 Magic Settings → Message bar → **Codex co-author button icon** uses `assets/imgs/sweetiebot.png` by default. You can upload a local PNG, JPEG, GIF or WebP (up to 2 MB), or reset to Sweetiebot. Uploaded artwork remains in private local app data and is never written to the repository or Git settings. Click **Rebuild app** after changes to update the SCM button. The co-author commit behavior and trailer remain unchanged.
+
+## Three staging groups (experimental)
+
+Enable **Magic Settings → Source control → Three staging groups (experimental)**, or set `sweetiebot.stagingGroups` to `true` for a repository. Stage files through native Git as usual; the separate Sweetiebot Staging Groups provider initially lists them in Staged Changes 1. Use **Increase Stage** on the topmost file to keep it as the stack anchor and advance everything below it by one stage, or on any lower file to advance that file alone. Multi-selection advances only the selected files. **Decrease Stage** moves selected files back one stage. A move exceeding stage 3 is rejected in full. Empty stages disappear and the remaining stages renumber consecutively after moves, commits, or unstaging. Use the checkmark on a group to commit only that group's staged content. Renames stay together. The other staged groups and unstaged edits remain intact. Group commits use the shared durable commit queue, scoped whitespace and size checks, Git hooks and signing, background title generation, and the current Commit & Push checkbox. Enter a message in the normal SCM input, or leave it blank for automatic title generation when enabled. The group context menu also provides the existing Codex co-author workflow. If a group exceeds a hard file limit or needs automatic multi-commit splitting, split or restage it manually before retrying.
+
+The native Git provider and terminal still see the entire real index: their ordinary commit actions can commit every group. Use the group-specific checkmarks for selective commits, or the regular Sweetiebot Commit hotkey to commit the first nonempty group (1, then 2, then 3). The hotkey uses the same group commit flow; if no group has staged entries, it does not commit. Automatic Codex commits retain their normal behavior when enabled for the branch, including committing changes across groups. Disabling the setting removes the extra provider without unstaging files. The experimental provider requires an existing branch commit, and refuses group commits during a merge, rebase, other ongoing Git operation, or index conflict.
 
 ## Kefania account connection and advanced setup
 
@@ -29,12 +35,11 @@ Magic Settings organizes its existing pages under **Source Control & Commits**, 
 | Setting | Default | Meaning |
 | --- | --- | --- |
 | `sweetiebot.autoCommitWithCodex` | `false` | Optional 30-second local co-authored commits, **never auto-push** |
-| `sweetiebot.durableBackgroundCommits` | `false` | Temporary title, ordered finalization, guarded push |
-| `scm-toolkit.placeholder-prefix` | `hoof_` | Custom prefix for temporary background commit titles; configure in the Source control settings panel. |
-| `scm-toolkit.graph-prefer-open-commit` | `false` | Switch the built-in Source Control Graph's inline action from Open Changes to Open Commit, displaying native commit metadata; right-click Open Changes remains available |
+| `sweetiebot.placeholder-prefix` | `hoof_` | Custom prefix for temporary background commit titles; configure in the Source control settings panel. |
+| `sweetiebot.graph-prefer-open-commit` | `false` | Switch the built-in Source Control Graph's inline action from Open Changes to Open Commit, displaying native commit metadata; right-click Open Changes remains available |
 | `sweetiebot.cloudRepositorySync` | `false` | 15-minute clean-main sync |
-| `scm-toolkit.remote` | `origin` | Publish/push remote, independent of auto-pull |
-| `scm-toolkit.pull-remote` | `auto` | On the default branch, prefer an existing `upstream` remote for auto-pull; fall back to the publish remote |
+| `sweetiebot.remote` | `origin` | Publish/push remote, independent of auto-pull |
+| `sweetiebot.pull-remote` | `auto` | On the default branch, prefer an existing `upstream` remote for auto-pull; fall back to the publish remote |
 | `sweetiebot.gitGraphRelativeDates` | `false` | Enforce `git-graph.date.format = Relative` for the separate Git Graph extension; disabling stops enforcement without reverting the format |
 | `sweetiebot.automaticBranchCleanup` | `true` | Eligible merged branch cleanup |
 | `sweetiebot.automaticWorkspaceCleanup` | `true` | Guarded managed workspace/worktree pruning |
@@ -43,6 +48,7 @@ Magic Settings organizes its existing pages under **Source Control & Commits**, 
 | `sweetiebot.kefaniaAutoShareCodexChat` | `false` | Opt in to making a public snapshot of the active Codex chat when clicking Kefania |
 | `sweetiebot.postCommitSpellcheck` | `true` | Permit a globally enabled post-commit spellcheck in this repo |
 | `sweetiebot.spellcheckDateFormat` | `preserve` | Date style used in manual ChatGPT Spellcheck Only reviews; configurable in Magic Settings → Spellchecker |
+| `sweetiebot.aiReviewModel` | `qwen2.5-coder:7b` | Dedicated Ollama model for inline PR review replies; choose in AI GitHub Account |
 | `sweetiebot.workspaceSearch.mode` | `hybrid` | Blend text and semantic ranking |
 | `sweetiebot.workspaceSearch.embeddingModel` | `qwen3-embedding:0.6b` | Local embedding model name |
 | `sweetiebot.workspaceSearch.autoReindex` | `true` | Reindex approximately every 2 minutes |
@@ -53,13 +59,13 @@ Magic Settings organizes its existing pages under **Source Control & Commits**, 
 | `sweetiebot.pullRequestQuickMerge` | `true` | Show guarded squash action |
 | `sweetiebot.automaticAppRepair` | `true` | Restore compatible patches |
 | `sweetiebot.codexKeepAwake` | `true` | Hold macOS awake while Codex works |
-| `scm-toolkit.codex-continue-at-reset` | `false` | Drag **Resume at reset** from SCM Settings → Message bar → Available buttons into either message-bar row. The live checkbox is compact, with its explanatory wording in a tooltip |
+| `sweetiebot.codex-continue-at-reset` | `false` | Drag **Resume at reset** from SCM Settings → Message bar → Available buttons into either message-bar row. The live checkbox is compact, with its explanatory wording in a tooltip |
 
 **Kefania chat privacy:** In Magic Settings → Kefania, **Publicly share Codex chat when launching Kefania** is off by default. When enabled, clicking Kefania uses native Share on whichever Codex conversation is active, publicly exposing a snapshot of prompts and AI replies to anyone with the link; the link is also included in the PR's final expandable Source details block. Sweetiebot cannot unpublish or revoke a shared chat, so treat the action as permanent. This preference governs public links, not the separate transmission of captured conversation text to the AI preparing the PR draft.
 
 For fork checkouts where local `main` tracks `origin/main`, automatic pull fetches `upstream/main` when an `upstream` remote exists, then performs a safe fast-forward only. It leaves `origin` as the push and publishing destination and never force-pushes, rewrites divergent history, or changes branch tracking. Use Magic Settings → Initialization → **Default-branch auto-pull remote** to choose `origin` instead, or another named remote. Non-default branches continue using their configured tracking branches. The manual Sync action still syncs and publishes against the tracked branch.
 
-The retired `scm-toolkit.ai-commit-async` Git setting is ignored. Use `sweetiebot.durableBackgroundCommits` for background finalization, including commit-only actions; it does not require automatic pushing. Pending legacy commits retain recovery protection.
+Commit and Commit & Push both use background finalization. The former background mode settings are retired. Pending legacy commits retain recovery protection.
 
 The repo-level `sweetiebot.postCommitSpellcheck` **does not turn the global spellcheck feature on**. To exclude one project from post-commit Markdown changes only, add to that project's `.vscode/settings.json`:
 
@@ -68,3 +74,7 @@ The repo-level `sweetiebot.postCommitSpellcheck` **does not turn the global spel
 ```
 
 Use the live settings page for remaining settings and effective values; a manual edit may require app repair/reload before a patched control updates.
+
+### AI GitHub account
+
+Open **Magic Settings → AI GitHub Account**, enter the username, and click **Set up account** to start GitHub CLI sign-in. **Test connection** verifies a saved CLI login. The account is used for automatic AI review replies, the explicit Codex review command, and upstream PR publication when Kefania lacks App access. See [AI review replies](ai-review-reply.md) for authentication and usage.

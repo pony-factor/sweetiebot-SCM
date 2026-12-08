@@ -98,7 +98,7 @@ async function run() {
     repository.state.HEAD = { name: 'main', commit: 'local', upstream: { remote: 'origin', name: 'main' }, ahead: 0, behind: 0 };
     repository.fetch = async opts => { calls.push(['fetch', opts]); repository.state.HEAD.behind = 1; };
     assert.equal(await autoPullClean(repository, { fetch: true }), true);
-    assert.deepEqual(calls.find(call => call[0] === 'fetch'), ['fetch', { remote: 'origin', ref: 'main' }]);
+    assert.deepEqual(calls.find(call => call[0] === 'fetch'), ['fetch', { remote: 'origin', ref: 'main', silent: true }]);
     assert.deepEqual(calls.find(call => call[0] === 'merge'), ['merge', 'origin/main']);
   }
   for (const mutation of ['name', 'commit', 'upstream', 'ahead']) {
@@ -240,6 +240,8 @@ async function run() {
     const path = require('node:path');
     const { execFileSync } = require('node:child_process');
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'sweetiebot-branch-rotation-'));
+    const originalHome = os.homedir;
+    os.homedir = () => root;
     try {
       execFileSync('git', ['init', '-b', 'main'], { cwd: root });
       const { repository, calls } = fixture(true);
@@ -250,17 +252,19 @@ async function run() {
       assert.equal(await createBranch(repository, names, () => 0), 'gamma');
       assert.equal(await createBranch(repository, names, () => 0), 'alpha',
         'The history must start a fresh cycle after all names were selected');
-      const historyFile = path.join(root, '.git', 'sweetiebot-branch-name-history.json');
+      const { historyDirectory } = require('../../extension/branches/name-selection');
+      const historyFile = path.join(historyDirectory(), 'branch-name-history.json');
       assert.deepEqual(JSON.parse(fs.readFileSync(historyFile, 'utf8')).selected, ['alpha']);
-      assert.equal(fs.existsSync(path.join(root, 'sweetiebot-branch-name-history.json')), false,
-        'History belongs in Git metadata, not tracked project files');
+      assert.equal(fs.existsSync(path.join(root, 'branch-name-history.json')), false,
+        'History belongs in user storage, not the project root');
 
       repository.createBranch = async () => { throw new Error('creation failed'); };
       await assert.rejects(createBranch(repository, names, () => 0), /creation failed/);
-      assert.deepEqual(JSON.parse(fs.readFileSync(historyFile, 'utf8')).selected, ['alpha'],
-        'A failed branch creation must not consume another name');
+      assert.deepEqual(JSON.parse(fs.readFileSync(historyFile, 'utf8')).selected, ['alpha', 'beta'],
+        'A failed branch creation keeps its already-persisted reservation');
       assert.equal(calls.filter(call => call[0] === 'create').length, 4);
     } finally {
+      os.homedir = originalHome;
       fs.rmSync(root, { recursive: true, force: true });
     }
   }
@@ -576,7 +580,7 @@ async function run() {
     assert.equal(await commands.get('sweetiebot.publishBranch')({ rootUri: uri }, {
       branch: 'topic', remote: 'origin'
     }), true);
-    const experimentPolicy = require('../../extension/branches/experiment-policy');
+    const experimentPolicy = require('../../extension/branches/experiment/policy');
     const originalPolicy = experimentPolicy.deferExperimentPublish;
     experimentPolicy.deferExperimentPublish = async () => true;
     try {
@@ -705,7 +709,7 @@ async function run() {
     assert.equal(await commands.get('sweetiebot.autoPullClean')(uri), false,
       'A failed operation must not block subsequent background work');
   }
-  // Exercise the default squash path against a real disposable Git repository.
+  // Exercise the default merge path against a real disposable Git repository.
   // The mocked VS Code Git API cannot validate index behavior or commit ancestry.
   {
     const fs = require('node:fs');
@@ -733,30 +737,31 @@ async function run() {
 
       const { repository } = fixture();
       repository.rootUri = { fsPath: root };
-      const syncOptions = { ...options, branch: 'topic' };
+      const syncOptions = { ...options, branch: 'topic', createPublisher: async () => null };
       assert.equal(await syncBranch(repository, syncOptions), 'topic');
-      const squashHead = git('rev-parse', 'HEAD');
+      const syncHead = git('rev-parse', 'HEAD');
       assert.equal(git('log', '-1', '--format=%s'), '🔄 Sync brach to main');
       assert.doesNotMatch(git('log', '-1', '--format=%B'), /Co-authored-by:/);
-      assert.equal(git('rev-list', '--count', 'HEAD'), '3', 'Exactly one squash commit on the topic branch');
+      assert.equal(git('rev-parse', 'HEAD^2'), git('rev-parse', 'origin/main'));
+      assert.equal(git('diff', '--name-only', 'origin/main...HEAD'), 'topic.txt');
       assert.equal(fs.readFileSync(path.join(root, 'shared.txt'), 'utf8'), 'upstream change\\n');
       assert.equal(fs.readFileSync(path.join(root, 'topic.txt'), 'utf8'), 'topic change\\n');
       assert.equal(git('status', '--porcelain'), '');
       assert.equal(repository.inputBox.value, 'Existing draft');
 
-      // Repeating an unchanged squash must not create another commit.
+      // Repeating a sync must not create another commit after main is an ancestor.
       assert.equal(await syncBranch(repository, syncOptions), 'topic');
-      assert.equal(git('rev-parse', 'HEAD'), squashHead);
+      assert.equal(git('rev-parse', 'HEAD'), syncHead);
       // Even an incorporated target must not bypass divergent local main.
-      git('update-ref', 'refs/remotes/origin/main', squashHead);
+      git('update-ref', 'refs/remotes/origin/main', git('rev-parse', 'HEAD^1'));
       await assert.rejects(syncBranch(repository, syncOptions), /has diverged/);
-      assert.equal(git('rev-parse', 'HEAD'), squashHead);
+      assert.equal(git('rev-parse', 'HEAD'), syncHead);
 
       // Never swallow or rewrite local edits to the workspace.
       fs.writeFileSync(path.join(root, 'untracked.txt'), 'keep this\\n');
       await assert.rejects(syncBranch(repository, syncOptions), /Commit or stash your changes/);
       assert.equal(fs.readFileSync(path.join(root, 'untracked.txt'), 'utf8'), 'keep this\\n');
-      assert.equal(git('rev-parse', 'HEAD'), squashHead);
+      assert.equal(git('rev-parse', 'HEAD'), syncHead);
     } finally {
       fs.rmSync(root, { recursive: true, force: true });
     }

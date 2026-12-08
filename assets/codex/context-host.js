@@ -175,6 +175,15 @@ function scmToolkitRegisterCodexSnapshotProvider(provider, vscode) {
         .trim();
 
     provider.handleMessage = function(webview, message) {
+        if (message?.type === 'scm-toolkit-read-clipboard') {
+            if (!Number.isSafeInteger(message.requestId)) return;
+            const reply = text => webview.postMessage({
+                type: 'scm-toolkit-clipboard-result', requestId: message.requestId, text
+            });
+            void Promise.resolve().then(() => vscode.env.clipboard.readText())
+                .then(text => reply(text), () => reply()).catch(() => {});
+            return;
+        }
         if (message?.type === 'scm-toolkit-read-resume-setting') {
             void sendResumeSetting(webview);
             return;
@@ -295,6 +304,10 @@ function scmToolkitRegisterCodexSnapshotProvider(provider, vscode) {
                 request.reject(new Error(message.error));
                 return;
             }
+            if (request.composerPrompt) {
+                request.resolve(message.inserted === true);
+                return;
+            }
             if (request.reloadState) {
                 // Restore only an identified chat. No conversation text is captured.
                 request.resolve(uuid.test(message.conversationId ?? ''));
@@ -373,7 +386,7 @@ function scmToolkitRegisterCodexSnapshotProvider(provider, vscode) {
         return originalInitialize.call(this, webview, role, onDispose, ...args);
     };
 
-    const captureRaw = (includeSource, identityOnly = false, modelOnly = false, shareOnly = false, clipboard, reloadState = false, clipboardMarker, composerFocus, copyMode = 'combined', expectedThreadId) => {
+    const captureRaw = (includeSource, identityOnly = false, modelOnly = false, shareOnly = false, clipboard, reloadState = false, clipboardMarker, composerFocus, copyMode = 'combined', expectedThreadId, targetWebview, composerPrompt) => {
         const panels = [...provider.editorPanels.keys()].filter(panel => provider.getWebviewForPanel(panel));
         const activePanel = panels.find(panel => {
             try { return panel.active; } catch { return false; }
@@ -385,7 +398,13 @@ function scmToolkitRegisterCodexSnapshotProvider(provider, vscode) {
         const sidebar = sidebars.find(view => view.visible) ?? provider.sidebarView ?? sidebars[0];
         // Background windows and hidden views must not reopen a previous chat.
         if (reloadState && !activePanel && !sidebar?.visible) return Promise.resolve(false);
-        const webview = focusedWebview ?? (activePanel ? provider.getWebviewForPanel(activePanel) : sidebar?.webview)
+        const visibleWebviews = new Set([...panels.filter(panel => panel.visible).map(panel => provider.getWebviewForPanel(panel)),
+            ...sidebars.filter(view => view.visible).map(view => view.webview)]);
+        const webview = composerPrompt
+            ? (visibleWebviews.has(focusedWebview) ? focusedWebview
+                : activePanel ? provider.getWebviewForPanel(activePanel)
+                : visibleWebviews.size === 1 ? visibleWebviews.values().next().value : undefined)
+            : targetWebview ?? focusedWebview ?? (activePanel ? provider.getWebviewForPanel(activePanel) : sidebar?.webview)
             ?? (panels.length === 1 ? provider.getWebviewForPanel(panels[0]) : undefined);
         if (!webview) {
             if (reloadState) return Promise.resolve(false);
@@ -399,16 +418,18 @@ function scmToolkitRegisterCodexSnapshotProvider(provider, vscode) {
                 reject(new Error(shareOnly
                     ? 'Codex Share is still preparing. PR creation can continue without its public link.'
                     : identityOnly ? 'Codex chat identification timed out. Reload this window and retry the branch switch.'
+                    : composerPrompt ? 'Codex did not confirm prompt insertion.'
                     : composerFocus ? 'Codex composer focus restoration timed out.'
                     : 'Codex text capture timed out. Reopen this window after installing the toolkit.'));
                 if (clipboard !== undefined) void vscode.env.clipboard.writeText(clipboard);
-            }, shareOnly ? 155000 : (identityOnly || modelOnly || reloadState || composerFocus) ? 5000 : 45000);
-            pending.set(id, { webview, resolve, reject, timeout, includeSource, identityOnly, modelOnly, shareOnly, clipboard, reloadState, marker: clipboardMarker, composerFocus, copyMode, expectedThreadId });
+            }, shareOnly ? 155000 : (identityOnly || modelOnly || reloadState || composerFocus || composerPrompt) ? 5000 : 45000);
+            pending.set(id, { webview, resolve, reject, timeout, includeSource, identityOnly, modelOnly, shareOnly, clipboard, reloadState, marker: clipboardMarker, composerFocus, copyMode, expectedThreadId, composerPrompt });
             const allowHidden = !activePanel && !sidebars.some(view => view.webview === webview && view.visible);
-            const type = identityOnly ? 'scm-toolkit-chat-identity-request'
+            const type = composerPrompt ? 'scm-toolkit-composer-prompt-request'
+                : identityOnly ? 'scm-toolkit-chat-identity-request'
                 : composerFocus ? 'scm-toolkit-composer-focus-request' : 'scm-toolkit-context-request';
             webview.postMessage({ type, id, identityOnly, modelOnly, allowHidden, shareOnly, reloadState,
-                composerFocus, copyDeepLink: copyMode === 'deeplink', expectedThreadId }).then(sent => {
+                composerFocus, copyDeepLink: copyMode === 'deeplink', expectedThreadId, composerPrompt }).then(sent => {
                 if (!sent && pending.has(id)) {
                     clearTimeout(timeout);
                     pending.delete(id);
@@ -505,8 +526,16 @@ function scmToolkitRegisterCodexSnapshotProvider(provider, vscode) {
         return capture(false, false, false, threadId);
     });
     const identityCommand = vscode.commands.registerCommand('sweetiebot.readCodexIdentity', () => capture(false, true));
+    provider.scmToolkitReadDraftThread = webview =>
+        captureRaw(false, true, false, false, undefined, false, undefined, undefined, 'combined', undefined, webview)
+            .then(identity => identity.threadId);
     const focusCommand = vscode.commands.registerCommand('sweetiebot.codex.restoreComposerFocus', value =>
         capture(false, false, false, false, undefined, false, value));
+    const promptCommand = vscode.commands.registerCommand('sweetiebot.codex.appendComposerPrompt', prompt => {
+        if (typeof prompt !== 'string' || !prompt.trim() || prompt.length > 12000) return false;
+        return captureRaw(false, false, false, false, undefined, false, undefined, undefined, 'combined',
+            undefined, undefined, prompt);
+    });
     const modelCommand = vscode.commands.registerCommand('sweetiebot.readCodexModel', () => capture(false, false, true));
     const legacyTextCommand = vscode.commands.registerCommand(
         'scmToolkit.readCodexContext', () => capture(false)
@@ -524,6 +553,7 @@ function scmToolkitRegisterCodexSnapshotProvider(provider, vscode) {
         reloadCommand.dispose();
         identityCommand.dispose();
         focusCommand.dispose();
+        promptCommand.dispose();
         shareCommand.dispose();
         cancelShareCommand.dispose();
         cancelCaptureCommand.dispose();
@@ -532,6 +562,7 @@ function scmToolkitRegisterCodexSnapshotProvider(provider, vscode) {
         legacySourceCommand.dispose();
         resumeSubscription?.dispose();
         checkoutSubscription?.dispose();
+        delete provider.scmToolkitReadDraftThread;
         provider.initializeWebview = originalInitialize;
         provider.handleMessage = originalHandleMessage;
         for (const listener of listeners) listener.dispose();

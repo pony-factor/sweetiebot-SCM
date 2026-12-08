@@ -10,6 +10,7 @@ const path = require('node:path');
 const { existsSync } = require('node:fs');
 const { splitSquashTrailers, squashMessage, readCommits } = require('./squash-attribution');
 const { inspectResolutionPatch, safePatchPath } = require('./patch');
+const { discoverReferenceMigrations, migrationPaths, migrationSummary, verifyReferenceMigrations } = require('./semantic-sync');
 const { validateResolutionHunks, applyResolutionHunks } = require('./conflict-hunks');
 const { readMergeChecks, waitForMergeChecks, describeMergeChecks } = require('./checks');
 const { readPushedPR } = require('../github/pushed-pr');
@@ -23,11 +24,18 @@ const { verifiedHumanAuthor, verifyCommit } = require('./human-squash-merge');
 const { configuredMergeActor } = require('../github/app-commit-identity');
 const { signingEnabled, commitIdentity, attributedCommitTree, verifyLocalCommitIdentity } = require('./commit-signing');
 
+function localSquashReceiptDirectory(platform = process.platform, home = os.homedir()) {
+  const support = platform === 'darwin'
+    ? path.join(home, 'Library', 'Application Support', 'Sweetiebot')
+    : path.join(home, '.config', 'sweetiebot');
+  return path.join(support, 'local-squash-receipts');
+}
+
 async function humanSquashMerge(repository, number, {
   api, nativeAPI, git, gitToken, expected, resolutionPatch = null, resolutionHunks = [], repairChecks = false, checkOptions = {}, decisions = [], operation = 'merge', onProgress = () => {},
   localGitMerge = false, allowHistoryRewrite = false, rewriteReason = '', offerAuthorChoice = false, requireSignedCommit = false, commitProposal,
   directLocal = false, repositoryPath,
-  publicationDirectory = path.join(os.homedir(), '.sweetiebot', 'local-squash-receipts'),
+  publicationDirectory = localSquashReceiptDirectory(),
   temporaryDirectory = () => fs.mkdtemp(path.join(os.tmpdir(), 'sweetiebot-human-squash-')),
   getAppActor = configuredMergeActor
 } = {}) {
@@ -84,10 +92,11 @@ async function humanSquashMerge(repository, number, {
   resolutionHunks = validateResolutionHunks(resolutionHunks);
   decisions = require('./resolution-commits').validateDecisions(decisions);
   const compactResolution = resolutionHunks.length > 0;
-  const baseOnlyResolution = operation === 'sync' && !compactResolution && resolutionPatch === null &&
-    decisions.length > 0 && decisions.every(item => item.keepBase);
-  if (decisions.some(item => item.keepBase) && (operation !== 'sync' || compactResolution)) {
-    throw Error('Keeping the exact incoming file requires a full branch-sync resolution.');
+  const keepsBase = decisions.some(item => item.keepBase);
+  const baseOnlyResolution = resolutionPatch === null && !compactResolution && keepsBase &&
+    decisions.every(item => item.keepBase);
+  if (keepsBase && (compactResolution || (resolutionPatch === null && !baseOnlyResolution))) {
+    throw Error('Use a complete base-relative patch with keepBase decisions, or patch:null when every decision keeps the incoming file.');
   }
   if (compactResolution && resolutionPatch !== null) throw Error('Compact hunks and a full patch are mutually exclusive.');
   const needsResolution = resolutionPatch !== null || compactResolution || baseOnlyResolution;
@@ -125,19 +134,19 @@ async function humanSquashMerge(repository, number, {
   // server-generated GitHub squash to use the local key. An explicitly chosen
   // local-signer operation still cannot be replaced with a native merge.
   const signLocally = requireSignedCommit;
-  // A native squash uses the PR opener as Git author. For Kefania PRs,
-  // preserve the verified human credit in the commit's author trailers.
-  const kefaniaOpener = original.user?.type === 'Bot' &&
-    original.user.login?.toLowerCase() === 'kefania-pony[bot]';
+  // GitHub credits the PR opener on a native squash. Preserve the original
+  // human's credit in a trailer whenever a different account opened the PR.
+  const openerLogin = typeof original.user?.login === 'string' ? original.user.login.toLowerCase() : '';
+  const knownOpener = Boolean(openerLogin) && ['User', 'Bot'].includes(original.user?.type);
+  const originalAuthorIsOpener = original.user?.type === 'User' && openerLogin === verifiedAuthor.login.toLowerCase();
+  const creditOriginalAuthor = knownOpener && !originalAuthorIsOpener;
   // Installation-scoped repository reads can omit administrative merge settings.
   // Only an explicit false disables this route; GitHub's merge endpoint still
   // enforces the repository setting, checks and branch protection.
   const nativeSquash = !directLocal && !signLocally && repositoryInfo.allow_squash_merge !== false &&
-    (kefaniaOpener || (original.user?.type === 'User' &&
-      original.user.login?.toLowerCase() === verifiedAuthor.login.toLowerCase()));
-  decisions = require('./resolution-commits').validateDecisions(decisions);
+    knownOpener;
   if (!['merge', 'sync'].includes(operation)) throw Error('Unknown local merge operation.');
-  const primaryAuthor = kefaniaOpener && nativeSquash && operation === 'merge' ? undefined : author;
+  const primaryAuthor = creditOriginalAuthor && nativeSquash && operation === 'merge' ? undefined : author;
   const prepared = require('./commit-proposal').validateCommitProposal(commitProposal,
     squashMessage(original.title, number, commits, { primaryAuthor }));
   progress('message-prepared', { title: prepared.title, description: prepared.message, proposed: prepared.proposed, adjusted: prepared.adjusted });
@@ -162,7 +171,7 @@ async function humanSquashMerge(repository, number, {
   }
   let additionalFiles = [];
   const finish = async (sha, expected, method = 'rebase') => {
-    const creditAsCoauthor = method === 'squash' && kefaniaOpener;
+    const creditAsCoauthor = method === 'squash' && creditOriginalAuthor;
     progress('waiting-checks', { sha, title: operationCommitTitle });
     const checks = await waitForMergeChecks(api, repository, sha, {
       ...checkOptions, expectChecks: initialChecks.hasChecks, collectEvidence: true,
@@ -268,8 +277,9 @@ async function humanSquashMerge(repository, number, {
       }
     }
   }
-  // GitHub can squash a clean PR without a preliminary sync.
-  if (operation === 'merge' && !needsResolution && original.mergeable === true && nativeSquash && initialChecks.state !== 'failed') {
+  // GitHub can squash a conflict-free PR without a preliminary sync. Let
+  // finish report failed checks on this head before attempting a merge.
+  if (operation === 'merge' && !needsResolution && original.mergeable === true && nativeSquash) {
     return finish(originalSha, preparedMessage, 'squash');
   }
   if (!directLocal && operation === 'merge' && alreadyPrepared && !needsResolution && !signLocally && !appActor) {
@@ -450,6 +460,9 @@ async function humanSquashMerge(repository, number, {
       if (nativeSquash) return finish(originalSha, preparedMessage, 'squash');
 
     }
+    const migrations = operation === 'sync' ? await discoverReferenceMigrations(inRepo, liveHead, liveBase) : [];
+    const semanticPaths = migrationPaths(migrations);
+    const semanticReason = migrations.length ? ' Configuration migration requires a full base-relative repair and decisions for the superseded and replacement files: ' + migrationSummary(migrations) : '';
     const treeEntries = new Map();
     for (const tree of [liveBase, liveHead]) {
       const entries = await inRepo('ls-tree', '-z', tree, '--', ...originalFiles);
@@ -474,7 +487,12 @@ async function humanSquashMerge(repository, number, {
         if (!conflicts.length) throw error;
         if (conflicts.some(name => !safePatchPath(name))) throw Error('Conflict involves an unsafe or secret-bearing path.');
       }
-      if (conflicts.length && ((operation !== 'sync' || compactResolution) && conflicts.length !== decisions.length ||
+      if (migrations.length && (compactResolution || migrations.some(({ source, destination }) =>
+          !decisions.some(item => item.path === source) || !decisions.some(item => item.path === destination)))) {
+        return { merged: false, status: 'needs_resolution', number, headSha: originalSha, baseSha,
+          conflictPaths: conflicts, reason: semanticReason.trim() };
+      }
+      if (conflicts.length && (compactResolution && conflicts.length !== decisions.length ||
           conflicts.some(file => !decisions.some(item => item.path === file)))) {
         return { merged: false, status: 'needs_resolution', number, headSha: originalSha, baseSha,
           conflictPaths: conflicts, reason: 'Provide a specific decision title and explanation for each conflicted file before preparing the merge.' };
@@ -520,16 +538,14 @@ async function humanSquashMerge(repository, number, {
         resolvedFiles = await inspectResolutionPatch(resolutionPatch, patchFile, inRepo);
       }
       const keptBase = new Set(decisions.filter(item => item.keepBase).map(item => item.path));
-      if ([...keptBase].some(name => !conflicts.includes(name) || resolvedFiles.includes(name)) ||
+      if ([...keptBase].some(name => (!conflicts.includes(name) && !semanticPaths.includes(name)) || resolvedFiles.includes(name)) ||
           conflicts.some(name => !keptBase.has(name) && !resolvedFiles.includes(name))) {
         const reason = 'Resolve every conflicted file in the patch or explicitly keep the incoming file unchanged.';
-        if (operation === 'sync') {
-          return { merged: false, status: 'needs_resolution', number, headSha: originalSha, baseSha,
-            conflictPaths: conflicts, reason };
-        }
-        throw Error(reason);
+        return { merged: false, status: 'needs_resolution', number, headSha: originalSha, baseSha,
+          conflictPaths: conflicts, reason };
       }
-      if (operation === 'sync') supportingDecisionFiles = resolvedFiles.filter(name => !conflicts.includes(name));
+      supportingDecisionFiles = [...new Set([...resolvedFiles, ...[...keptBase].filter(name => semanticPaths.includes(name))])]
+        .filter(name => !conflicts.includes(name));
       if (decisions.some(item => !conflicts.includes(item.path) && !supportingDecisionFiles.includes(item.path))) {
         throw Error('A supporting-file decision must match a file edited by the approved patch.');
       }
@@ -576,18 +592,23 @@ async function humanSquashMerge(repository, number, {
         if (!conflicts.length) throw error;
         if (conflicts.some(name => !safePatchPath(name))) throw Error('Conflict involves an unsafe or secret-bearing path.');
         return { merged: false, status: 'needs_resolution', number, headSha: originalSha, baseSha,
-          conflictPaths: conflicts, reason: 'Resolve overlapping edits in the temporary merge tree, preserving both intentions without synchronizing the PR branch.' };
+          conflictPaths: conflicts, reason: 'Resolve overlapping edits in the temporary merge tree, preserving both intentions without synchronizing the PR branch.' + semanticReason };
       }
     }
     // A clean integration is not a conflict resolution. Do not append main-only
     // changes or restart CI merely because the base branch advanced.
+    if (migrations.length && !needsResolution) return { merged: false, status: 'needs_resolution', number,
+      headSha: originalSha, baseSha, conflictPaths: [], reason: semanticReason.trim() };
+    if (migrations.length) await verifyReferenceMigrations(inRepo, migrations, liveHead, liveBase, await inRepo('write-tree'));
     if (operation === 'sync' && !needsResolution && !conflicts.length) {
       return { merged: false, status: 'synced', unchanged: true, number,
         sha: originalSha, previousHeadSha: originalSha, base, baseSha,
         reason: 'No merge conflicts or explicit resolution changes; left the PR branch unchanged.' };
     }
     const staged = await inRepo('diff', '--cached', '--no-renames', '--name-only', '-z');
-    if (!staged.trim() && !baseOnlyResolution) throw Error('Squash would make no changes; refusing empty commit.');
+    if (!staged.trim() && !(operation === 'sync' && baseOnlyResolution)) {
+      throw Error('Squash would make no changes; refusing empty commit.');
+    }
     // Additional supporting files are allowed when explicitly supplied by the
     // resolution patch. Keep the staged tree bound to that validated patch.
     const proposedFiles = staged.split('\0').filter(Boolean).sort();
@@ -679,4 +700,4 @@ async function humanSquashMerge(repository, number, {
   }
 }
 
-module.exports = { humanSquashMerge };
+module.exports = { humanSquashMerge, localSquashReceiptDirectory };

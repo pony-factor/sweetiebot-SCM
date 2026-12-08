@@ -31,7 +31,7 @@ from wrapper_dependencies import wrapper_files
 REMOTE = "https://github.com/pony-factor/sweetiebot-SCM.git"
 THINKING_ASSET = Path('assets/browser/maximize-thinking.js')
 SHARED_PROFILE_SOURCE = Path('scripts/browser-pr.py')
-SHARED_PROFILE_MARKER = 'SHARED_BROWSER_PROFILE = 4'
+SHARED_PROFILE_MARKER = 'SHARED_BROWSER_PROFILE = 7'
 FORMATS = {
     "scripts": {".py", ".json"},
     "extension": None,  # Archive the complete extension subtree; filter with the shared predicate.
@@ -99,7 +99,7 @@ def installed_sources_match(candidate, extensions_dir):
                 not os.access(target, os.X_OK) or target.read_bytes() != source.read_bytes()):
             return False
     legacy = Path.home() / ".local/bin/git-auto-title"
-    pony_source = candidate / "extension/commits/pony-git-publish.js"
+    pony_source = candidate / "extension/commits/pony/publish.js"
     pony_target = wrapper.with_name("pony-git-publish.js")
     if pony_source.is_file() and (pony_target.is_symlink() or not pony_target.is_file()
             or pony_target.read_bytes() != pony_source.read_bytes()):

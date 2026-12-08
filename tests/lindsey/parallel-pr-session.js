@@ -120,6 +120,31 @@ const { launchMergeSession, resumePRSession, launchBlockerWebSession } = require
     for(const handle of handles)handle.dispose();
     await Promise.all(handles.map(handle=>handle.done));
     assert.equal(tabs.length,runnerCount,'Finishing repairs retains the review chats');
+    const previousOpens = calls.filter(([command]) => command === 'workbench.action.browser.open').length;
+    let acknowledged = false;
+    const automaticLaunch = launchBlockerWebSession(vscode,context,file(root),
+      'https://chatgpt.com/#sweetiebot_merge=1&q=Repair+current+checks',1,
+      {...selection,pullRequests:[selection.pullRequests[0]]},{automatic:true}).then(handle => {
+      acknowledged = true;
+      return handle;
+    });
+    const deadline = Date.now() + 5000;
+    let automaticUrl;
+    while (!automaticUrl && Date.now() < deadline) {
+      automaticUrl = calls.filter(([command]) => command === 'workbench.action.browser.open')[previousOpens]?.[1].url;
+      if (!automaticUrl) await new Promise(resolve => setTimeout(resolve,10));
+    }
+    const flags = new URLSearchParams(new URL(automaticUrl).hash.slice(1));
+    assert.equal(flags.get('sweetiebot_confirm_prompt'),'1');
+    assert.equal(acknowledged,false,'Opening a tab does not complete the automatic launch');
+    const callback = new URL(flags.get('return_to'));
+    const confirmation = await originalFetch(callback.href+'/prompt-result',{method:'POST',
+      headers:{Origin:callback.origin,'Content-Type':'application/json'},body:'{"submitted":true}'});
+    assert.equal(confirmation.status,200);
+    const automaticHandle = await automaticLaunch;
+    automaticHandle.dispose();
+    await automaticHandle.done;
+    assert.equal(tabs.length,runnerCount,'Completed automatic repair retires only its own tab');
     const openedBeforeRestore=calls.filter(([command])=>command==='workbench.action.browser.open').length;
     dashboardOptions.onClose();
     await new Promise(resolve=>setTimeout(resolve,20));

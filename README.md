@@ -78,23 +78,27 @@ To connect your GitHub account to Kefania or access its advanced setup, open **S
 | **Message bar** | Branch selector, message-bar layout, commit and co-author hotkeys, labels, publish and push controls |
 | **Source control** | Button style, sync counts and arrows, branch cleanup, auto-pull, working-file opening, whitespace normalization |
 | **Branch names** | Enable/disable built-in name packs, custom names, imported JSON packs |
-| **Commits** | Durable background Commit and Push, provisional commit prefix and local commit workflow controls |
+| **Commits** | Temporary commit title prefix and local commit workflow controls |
 | **AI** | Commit-instruction customization, AI commit titles, backend and model selection, generation budgets, descriptions and emoji priorities |
 | **Spellchecker** | Draft-title corrections, Markdown spellcheck, spelling model, protected vocabulary, line breaks |
 | **Search** | Workspace Search appearance, modes, Ollama models, limits, exclusions |
 | **Pull requests**, **Kefania**, **Lindsey**, **GitHub** | PR drafting, merge dashboard, review and refresh preferences |
 | **Codex**, **Browser**, **Window**, **Initialization** | Codex adjustments, Integrated Browser, title-bar controls, startup, updates |
 
-Git-backed preferences are stored under `[scm-toolkit]` in the user's `~/.gitconfig`; VS Code-specific preferences are saved to VS Code User Settings. The configuration page handles both.
+Git-backed preferences are stored under `[sweetiebot]` in the user's `~/.gitconfig`; VS Code-specific preferences are saved to VS Code User Settings. The configuration page handles both.
 
 Individual command-line overrides remain supported for scripting:
 
 ```sh
-git config --global scm-toolkit.horizontal-branch-selector true
-git config --global scm-toolkit.ai-commit-model qwen2.5-coder:7b
+git config --global sweetiebot.horizontal-branch-selector true
+git config --global sweetiebot.ai-commit-model qwen2.5-coder:7b
 ```
 
 Use the live Settings page for the complete option list, defaults, and descriptions rather than relying on hardcoded examples in this README. Manual changes affecting the installed workbench may require another `python3 scripts/install.py` and a VS Code reload.
+
+### Folder and Markdown icon color
+
+Folder and Markdown icons inherit the active VS Code file icon theme by default. To apply a tint, open **Magic Settings → Window → Folder and Markdown icon color**, use the picker or enter a hex color, then select **Rebuild app** and reload VS Code. Choose **Use theme** to restore the theme colors on the next rebuild. The selected theme supplies the icon shapes.
 
 ## Source Control and committing
 
@@ -115,7 +119,7 @@ The Git wrapper is installed as `~/.local/bin/scm-toolkit-git`. If setting `git.
 
 Commit instructions are read from `~/.config/sweetiebot/commit-instructions.md`; the shared starter lives at `assets/commit-instructions.md`. They guide the title style without changing what was actually staged. The model can generate descriptions on the default branch; detailed descriptions on other branches are a separate opt-in setting.
 
-**Durable background Commit and Push is opt-in and off by default.** Direct mode commits normally. In durable mode, Sweetiebot saves the staged tree as a local temporary-title commit, finalizes the title in order, and pushes only after finalization. A macOS login agent can recover unfinished work while VS Code is closed if the Mac is awake and the user remains logged in. Do not amend, reset, or push a branch with unresolved placeholder jobs; use the recorded recovery information. The former legacy provisional mode is retired; its saved `scm-toolkit.ai-commit-async` setting no longer affects new commits. Recovery safeguards remain for unfinished legacy jobs.
+**Commit and Commit & Push save locally before title generation.** Sweetiebot uses a temporary title for blank messages, finalizes titles in order, and pushes only after finalization when requested. A macOS login agent can recover unfinished work while VS Code is closed if the Mac is awake and the user remains logged in. Use the recorded recovery information before modifying a branch with unresolved placeholder jobs. Recovery safeguards also cover unfinished legacy jobs.
 
 Git hooks, GPG signing, staged/unstaged selection, and remote branch rules still apply. A preflight checks GitHub size limits for automatically generated commits. An oversized individual file requires explicit action; GitHub's diff-view limits are warnings rather than evidence that a commit is safe to split. **Normalize staged whitespace** controls eligible added-line trailing whitespace and final newlines independently of title generation.
 
@@ -127,7 +131,7 @@ Spellcheck features have independent controls:
 
 - **Draft commit-title correction** can suggest conservative spelling/grammar changes after an idle delay, with a preview or automatic handling.
 - **Sweetiebot: Spellcheck Filenames** previews name corrections from the Command Palette or a file context menu; it does not stage or commit a rename automatically.
-- **Case-only filename renames** appear in a separate Source Control group even when Git ignores capitalization changes. Select the entry and confirm **Stage rename** to record the exact new spelling in Git; scanning never changes the index, and ambiguous names are skipped. The `sweetiebot.caseOnlyRenameDetection` setting defaults to `true`; turn it off in VS Code Settings globally or set `"sweetiebot.caseOnlyRenameDetection": false` in a repository's `.vscode/settings.json` to opt out there. The group disappears when disabled and returns when enabled.
+- **Case-only filename renames** appear in a separate Source Control group even when Git ignores capitalization changes. Select the entry and confirm **Stage rename** to record the exact new spelling in Git; scanning never changes the index, and ambiguous names are skipped. The `sweetiebot.caseOnlyRenameDetection` setting defaults to `true`; turn it off in Magic Settings globally or set `"sweetiebot.caseOnlyRenameDetection": false` in a repository's `.vscode/settings.json` to opt out there. The group disappears when disabled and returns when enabled.
 - **Post-commit Markdown spellcheck** is **off by default**. When enabled, it proposes changed Markdown prose as unstaged edits for review in **Spellchecks Performed**. Keep or discard reviewed changes before a follow-up commit.
 - **Spellcheck Only** is a separate manual action. The native ChatGPT browser session follows `sweetiebot.chatgptReviewProjectUrl` if configured, otherwise it inherits `sweetiebot.chatgptProjectUrl` (or uses regular chats when neither is set). An inaccessible Project fails rather than silently submitting outside it.
 
@@ -212,7 +216,7 @@ Workspace Search is a **local file index**, not a complete historical archive of
 **Codex → Time → Show cannon** (off by default) enables Flawless-GPT’s cannon and minute counter beside active **Working for** and completed **Worked for** durations in the Codex sidebar. Precise elapsed times remain available, and the cannon takes priority over the Hide chat timestamps activity-label substitution.
 
 ```sh
-git config --global scm-toolkit.codex-show-cannon true
+git config --global sweetiebot.codex-show-cannon true
 python3 scripts/install.py --codex-only
 ```
 

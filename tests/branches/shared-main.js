@@ -5,9 +5,10 @@ const path = require('node:path');
 const os = require('node:os');
 const { execFileSync } = require('node:child_process');
 const { openIndependentWorkspace } = require('../../extension/branches/new-workspace');
+const { maintain } = require('../../extension/branches/prepared-worktrees');
 const { routeBranch, mainRoot, originalRepository, reconnectManagedMain, recordDeletedBranchReturn, reconnectDeletedBranch } = require('../../extension/branches/shared-main');
 const { registerManagedWindowActivity, stopManagedWindowActivity } =
-  require('../../extension/branches/workspace-activity');
+  require('../../extension/branches/workspace/activity');
 
 const git = (...args) => execFileSync('git', args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
 const editor = root => ({
@@ -32,7 +33,9 @@ async function openedRoot(result) {
     git('-C', root, 'config', 'user.email', 'test@example.invalid');
     await fs.writeFile(path.join(root, 'file.txt'), 'committed main\n');
     await fs.writeFile(path.join(root, 'mixed.txt'), 'committed mixed\n');
-    git('-C', root, 'add', 'file.txt', 'mixed.txt');
+    const document = Buffer.from([0x25, 0x50, 0x44, 0x46, 0x0a, 0xff, 0x0a]);
+    await fs.writeFile(path.join(root, 'old.pdf'), document);
+    git('-C', root, 'add', 'file.txt', 'mixed.txt', 'old.pdf');
     git('-C', root, 'commit', '-m', 'Fixture');
     git('-C', root, 'remote', 'add', 'origin', 'https://github.com/owner/repo.git');
 
@@ -47,8 +50,11 @@ async function openedRoot(result) {
     await fs.writeFile(path.join(root, 'file.txt'), 'pending shared main\n');
     assert.equal(await fs.readFile(path.join(await openedRoot(second), 'file.txt'), 'utf8'), 'pending shared main\n');
     await fs.writeFile(path.join(root, 'staged.txt'), 'staged addition\n');
+    await fs.writeFile(path.join(root, 'staged.pdf'), document);
     await fs.writeFile(path.join(root, 'mixed.txt'), 'staged mixed\n');
-    git('-C', root, 'add', 'staged.txt', 'mixed.txt');
+    git('-C', root, 'add', 'staged.txt', 'staged.pdf', 'mixed.txt');
+    await fs.rename(path.join(root, 'old.pdf'), path.join(root, 'new.pdf'));
+    assert.equal(git('-C', root, 'diff', '--numstat', '--', 'old.pdf'), '0\t2\told.pdf');
     await fs.appendFile(path.join(root, 'mixed.txt'), 'unstaged mixed\n');
     await fs.writeFile(path.join(root, 'untracked.txt'), 'untracked addition\n');
     const initialStatus = git('-C', root, 'status', '--porcelain');
@@ -65,6 +71,30 @@ async function openedRoot(result) {
     await assert.rejects(routeBranch(unsaved, { rootUri: { fsPath: root } },
       { ...options, branch: 'unsaved-refused', create: true }), /Save the repository/);
     assert(!git('-C', root, 'branch', '--list', 'unsaved-refused'), 'A refused save must not create a branch');
+    // Other windows must settle overlapping buffers before the source can
+    // be cleaned. A late edit must also stop cleanup after the copy.
+    const peerMarker = path.join(root, '.git',
+      'sweetiebot-dirty-editors-' + process.ppid + '-00000000-0000-0000-0000-000000000001');
+    await fs.writeFile(peerMarker, JSON.stringify(['file.txt']));
+    await assert.rejects(routeBranch(editor(root), { rootUri: { fsPath: root } },
+      { ...options, branch: 'peer-unsaved', create: true }), /Another VS Code window has unsaved edits/);
+    assert.equal(git('-C', root, 'branch', '--list', 'peer-unsaved'), '');
+    assert.equal(git('-C', root, 'status', '--porcelain'), initialStatus);
+    await fs.writeFile(peerMarker, JSON.stringify(['unrelated.txt']));
+    await assert.rejects(routeBranch(editor(root), { rootUri: { fsPath: root } }, {
+      ...options, branch: 'peer-edited-during-transfer', create: true,
+      run: async args => {
+        const result = git(...args);
+        if (args.includes('worktree') && args.includes('add'))
+          await fs.writeFile(peerMarker, JSON.stringify(['untracked.txt']));
+        return result;
+      }
+    }), /Another VS Code window has unsaved edits.*A recovery copy is saved/);
+    assert.equal(git('-C', root, 'status', '--porcelain'), initialStatus);
+    assert.equal(git('-C', root, 'diff', '--cached', '--binary'), initialIndex);
+    assert.equal(await fs.readFile(path.join(root, 'untracked.txt'), 'utf8'), 'untracked addition\n');
+    await fs.writeFile(peerMarker, JSON.stringify(['unrelated.txt']));
+
     const topicEditor = editor(root);
     const sourceTab = { input: { uri: { scheme: 'file', fsPath: path.join(root, 'file.txt') } }, isActive: true };
     let closedSourceTab = false;
@@ -107,7 +137,11 @@ async function openedRoot(result) {
       'New Branch transfers staged, unstaged, partially staged and untracked changes without Codex');
     assert.equal(git('-C', topic, 'diff', '--cached', '--binary'), initialIndex);
     assert.equal(git('-C', topic, 'diff', '--binary'), savedWorktree);
+    assert.deepEqual(await fs.readFile(path.join(topic, 'new.pdf')), document);
+    assert.deepEqual(execFileSync('git', ['-C', topic, 'show', ':staged.pdf']), document);
     assert.equal(git('-C', root, 'status', '--porcelain'), '', 'Verified transfer cleans main');
+    await fs.unlink(peerMarker);
+    await fs.access(path.join(root, '.git', 'sweetiebot-worktree-transfer'));
     const recovery = path.join(path.dirname(topic), '.sweetiebot-handoff-backup');
     assert.equal((await fs.readFile(path.join(recovery, 'index.patch'), 'utf8')).trim(), initialIndex);
     assert.equal(await fs.readFile(path.join(recovery, 'files/untracked.txt'), 'utf8'), 'untracked addition\n');
@@ -190,7 +224,14 @@ async function openedRoot(result) {
       if (id === 'sweetiebot.codex.prepareWorkspaceHandoff') return { threadId: 'fixture', relative: '', wasActive: true };
       return ordinaryExecute.call(this, id, ...args);
     };
+    // Exercise the warm fast path with staged and untracked edits and an
+    // active Codex thread, not merely an empty worktree.
+    await maintain(root, { base: baseDirectory, count: 1 });
+    const warmSlots = async () => (await fs.readdir(path.join(baseDirectory, 'repo')))
+      .filter(name => name.startsWith('.prepared-'));
+    assert.equal((await warmSlots()).length, 1);
     await routeBranch(moving, { rootUri: { fsPath: root } }, { ...options, branch: 'moving-task', create: true });
+    assert.equal((await warmSlots()).length, 0, 'New Branch adopts the prepared checkout');
     const moved = await openedRoot({ target: moving.commands.calls.at(-1)[1].fsPath });
     assert.equal(await fs.readFile(path.join(moved, 'file.txt'), 'utf8'), 'pending shared main\n');
     assert.equal(await fs.readFile(path.join(moved, 'draft.txt'), 'utf8'), 'untracked task work\n');
@@ -218,6 +259,20 @@ async function openedRoot(result) {
     await routeBranch(moving, { rootUri: { fsPath: root } }, { ...options, branch: 'topic' });
     assert.deepEqual(folderUpdate, [0, 1, { uri: { fsPath: topic }, name: 'Repo' }],
       'Reuse this saved workspace even while another VS Code window owns the target');
+    // A later root can switch without removing the first root or restarting
+    // the host solely because unrelated roots were included in the splice.
+    const multi = editor(root);
+    const other = path.join(temporary, 'other');
+    const trailing = path.join(temporary, 'trailing');
+    await fs.mkdir(other);
+    await fs.mkdir(trailing);
+    multi.workspace.workspaceFile = { scheme: 'file', fsPath: first.target };
+    multi.workspace.workspaceFolders.unshift({ uri: { scheme: 'file', fsPath: other }, name: 'Other' });
+    multi.workspace.workspaceFolders.push({ uri: { scheme: 'file', fsPath: trailing }, name: 'Trailing' });
+    let multiUpdate;
+    multi.workspace.updateWorkspaceFolders = (...args) => { multiUpdate = args; return true; };
+    assert.equal(await routeBranch(multi, { rootUri: { fsPath: root } }, { ...options, branch: 'topic' }), true);
+    assert.deepEqual(multiUpdate, [1, 1, { uri: { fsPath: topic }, name: 'Repo' }]);
     assert(moving.commands.calls.some(call => call[0] === 'sweetiebot.codexHandoff.save'),
       'Preserve the Codex handoff in the initiating window');
     assert(!moving.commands.calls.some(call => ['vscode.openFolder', 'workbench.action.closeWindow'].includes(call[0])),
@@ -390,13 +445,21 @@ async function openedRoot(result) {
     await fs.writeFile(path.join(root, 'file.txt'), 'additional unstaged topic edits\n');
     const originalStatus = git('-C', root, 'status', '--porcelain');
     const originalIndex = git('-C', root, 'diff', '--cached');
-    const fallbackEditor = editor(root);
-    await assert.rejects(openIndependentWorkspace(fallbackEditor, options),
+    await assert.rejects(mainRoot(root, options),
       error => error.code === 'SWEETIEBOT_ORIGINAL_ON_TOPIC');
-    assert.equal(fallbackEditor.commands.calls.length, 0, 'Never create a substitute main window');
-    const oldMain = path.join(baseDirectory, 'repo', 'old-main', 'repo');
-    await fs.mkdir(path.dirname(oldMain), {recursive: true});
-    git('-C', root, 'worktree', 'add', oldMain, 'main');
+    const homeWithoutMain = editor(root);
+    const [firstMain, secondMain] = await Promise.all([
+      openIndependentWorkspace(editor(root), options),
+      openIndependentWorkspace(editor(root), options),
+      routeBranch(homeWithoutMain, { rootUri: { fsPath: root } }, { ...options, branch: 'main' })
+    ]);
+    const oldMain = await openedRoot(firstMain);
+    assert.equal(await openedRoot(secondMain), oldMain, 'Concurrent new windows share one main checkout');
+    assert.equal(await openedRoot({ target: homeWithoutMain.commands.calls.at(-1)[1].fsPath }), oldMain,
+      'Home also works when main was free');
+    assert.equal(git('-C', root, 'worktree', 'list', '--porcelain').split('\n')
+      .filter(line => line === 'branch refs/heads/main').length, 1);
+    assert.notEqual(oldMain, root);
     await fs.writeFile(path.join(oldMain, 'pending.txt'), 'keep pending main edits');
     const home = editor(root);
     home.workspace.workspaceFile = { scheme: 'file', fsPath: first.target };
@@ -430,6 +493,16 @@ async function openedRoot(result) {
     assert.equal(git('-C', root, 'diff', '--cached'), '');
     assert.equal(git('-C', newFromOriginal, 'status', '--porcelain'), originalStatus);
     assert.equal(git('-C', newFromOriginal, 'diff', '--cached'), originalIndex);
+    // Deleting from the source folder can detach it at the fetched upstream
+    // tip while the checked-out local main still points to an older commit.
+    git('-C', root, 'switch', '--detach', 'topic-only-files');
+    const privateHead = git('-C', root, 'rev-parse', 'HEAD');
+    const detachedHome = editor(root);
+    assert.equal(await routeBranch(detachedHome, { rootUri: { fsPath: root } },
+      { ...options, branch: 'main' }), true);
+    assert.equal(await openedRoot({ target: detachedHome.commands.calls.at(-1)[1].fsPath }), oldMain);
+    assert.equal(git('-C', root, 'rev-parse', 'HEAD'), privateHead);
+    assert.equal(git('-C', root, 'branch', '--show-current'), '');
     // Reclaim an old managed main without changing files, commits, or staging.
     git('-C', root, 'switch', '--detach', 'main');
     assert.equal(await originalRepository(oldMain, options), root);

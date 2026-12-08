@@ -1,0 +1,396 @@
+'use strict';
+
+const fs = require('node:fs/promises');
+const os = require('node:os');
+const path = require('node:path');
+const { execFile } = require('node:child_process');
+const { promisify } = require('node:util');
+
+const execute = promisify(execFile);
+const providerId = 'sweetiebot.stagingGroups';
+
+async function git(root, args, index) {
+  const env = { ...process.env, GIT_OPTIONAL_LOCKS: '0' };
+  delete env.GIT_INDEX_FILE;
+  if (index) env.GIT_INDEX_FILE = index;
+  return (await execute('git', ['-C', root, '--literal-pathspecs', ...args], {
+    env, encoding: 'buffer', maxBuffer: 64 * 1024 * 1024, timeout: 120000
+  })).stdout;
+}
+
+const split = buffer => buffer.toString('utf8').split('\0').filter(Boolean);
+const equalPaths = (left, right) =>
+  JSON.stringify([...left].sort()) === JSON.stringify([...right].sort());
+
+function parseEntries(raw) {
+  const fields = split(raw);
+  const entries = [];
+  while (fields.length) {
+    const metadata = fields.shift();
+    const status = metadata.split(' ').pop();
+    const paths = [fields.shift()];
+    if (/^[RC]/.test(status)) paths.push(fields.shift());
+    if (!metadata.startsWith(':') || paths.some(file => !file)) {
+      throw new Error('Could not interpret the staged Git entries.');
+    }
+    entries.push({ paths, status, key: paths.join('\0') });
+  }
+  return entries;
+}
+
+async function snapshot(root) {
+  const head = (await git(root, ['rev-parse', '--verify', 'HEAD'])).toString().trim();
+  const branch = (await git(root, ['symbolic-ref', '--quiet', 'HEAD'])).toString().trim();
+  const raw = await git(root, ['diff', '--cached', '--raw', '-z', '--abbrev=64',
+    '--find-renames', '--no-relative', '--']);
+  return { head, branch, raw, entries: parseEntries(raw) };
+}
+
+function sameSnapshot(a, b) {
+  return a.head === b.head && a.branch === b.branch && a.raw.equals(b.raw);
+}
+
+async function ensureOrdinaryCommit(root) {
+  for (const marker of ['MERGE_HEAD', 'CHERRY_PICK_HEAD', 'REVERT_HEAD',
+    'rebase-merge', 'rebase-apply', 'sequencer', 'BISECT_LOG']) {
+    const location = (await git(root, ['rev-parse', '--path-format=absolute',
+      '--git-path', marker])).toString().trim();
+    try {
+      await fs.access(location);
+    } catch (error) {
+      if (error.code === 'ENOENT') continue;
+      throw error;
+    }
+    throw new Error('Finish the current Git operation before committing a staging group.');
+  }
+  if ((await git(root, ['ls-files', '--unmerged', '-z'])).length) {
+    throw new Error('Resolve index conflicts before committing a staging group.');
+  }
+}
+
+// Build a temporary index from HEAD and the selected staged patch, not from
+// working-tree files. The ordinary index already contains all staged blobs;
+// after HEAD advances, the other groups remain staged without resetting it.
+async function commitGroup(root, expected, files, message) {
+  if (!files.length || !message.trim()) throw new Error('Select staged files and enter a message.');
+  const selected = new Set(files);
+  const expectedPaths = expected.entries.flatMap(entry => entry.paths);
+  if (selected.size !== files.length || files.some(file => !expectedPaths.includes(file)) ||
+      expected.entries.some(entry => entry.paths.some(file => selected.has(file)) &&
+        !entry.paths.every(file => selected.has(file)))) {
+    throw new Error('Select complete staged entries, including both sides of a rename.');
+  }
+  const index = (await git(root, ['rev-parse', '--path-format=absolute',
+    '--git-path', 'index'])).toString().trim();
+  const lockPath = index + '.lock';
+  let lock;
+  let temporary;
+  try {
+    try {
+      lock = await fs.open(lockPath, 'wx');
+    } catch (error) {
+      if (error.code === 'EEXIST') throw new Error('Git is busy; retry when its index is unlocked.');
+      throw error;
+    }
+    await ensureOrdinaryCommit(root);
+    if (!sameSnapshot(expected, await snapshot(root))) {
+      throw new Error('The branch or staged content changed; refresh and retry.');
+    }
+    temporary = await fs.mkdtemp(path.join(os.tmpdir(), 'sweetiebot-stage-'));
+    const alternate = path.join(temporary, 'index');
+    const patchFile = path.join(temporary, 'staged.patch');
+    const patch = await git(root, ['diff', '--cached', '--binary', '--full-index',
+      '--no-renames', '--no-ext-diff', '--no-textconv', '--no-color',
+      '--no-relative', '--src-prefix=a/', '--dst-prefix=b/', '--', ...files]);
+    await fs.writeFile(patchFile, patch);
+    await git(root, ['read-tree', expected.head], alternate);
+    await git(root, ['apply', '--cached', '--binary', '--whitespace=nowarn', patchFile], alternate);
+    const included = split(await git(root, ['diff', '--cached', '--name-only',
+      '--no-renames', '--no-relative', '-z', '--'], alternate));
+    if (!equalPaths(included, files)) {
+      throw new Error('The temporary index does not contain exactly the selected files.');
+    }
+    const intendedTree = (await git(root, ['write-tree'], alternate)).toString().trim();
+    if (!sameSnapshot(expected, await snapshot(root))) {
+      throw new Error('The branch or staged content changed; refresh and retry.');
+    }
+    await git(root, ['commit', '-m', message], alternate);
+    const sha = (await git(root, ['rev-parse', '--verify', 'HEAD'])).toString().trim();
+    const committedTree = (await git(root, ['rev-parse', 'HEAD^{tree}'])).toString().trim();
+    return { sha, treeChanged: committedTree !== intendedTree };
+  } finally {
+    try {
+      if (temporary) await fs.rm(temporary, { recursive: true, force: true });
+    } finally {
+      if (lock) {
+        try { await lock.close(); }
+        finally { await fs.unlink(lockPath); }
+      }
+    }
+  }
+}
+
+const stageNumber = (assignments, key) => {
+  const number = assignments.get(key);
+  return Number.isInteger(number) && number >= 1 && number <= 3 ? number : 1;
+};
+
+function compactAssignments(entries, assignments) {
+  const occupied = [...new Set(entries.map(entry => stageNumber(assignments, entry.key)))]
+    .sort((a, b) => a - b);
+  const compacted = new Map();
+  for (const entry of entries) {
+    const number = occupied.indexOf(stageNumber(assignments, entry.key)) + 1;
+    if (number > 1) compacted.set(entry.key, number);
+  }
+  return compacted;
+}
+
+function orderedEntries(entries, assignments) {
+  return [...entries].sort((a, b) =>
+    stageNumber(assignments, a.key) - stageNumber(assignments, b.key) ||
+    a.paths.at(-1).localeCompare(b.paths.at(-1), undefined, { numeric: true }) ||
+    a.key.localeCompare(b.key));
+}
+
+function shiftStage(entries, assignments, keys, direction = 1) {
+  if (direction !== 1 && direction !== -1) throw new Error('Invalid stage direction.');
+  const current = compactAssignments(entries, assignments);
+  const ordered = orderedEntries(entries, current);
+  const selected = new Set(keys);
+  if (!selected.size || [...selected].some(key => !ordered.some(entry => entry.key === key))) {
+    throw new Error('Select existing staged files.');
+  }
+  // The very first file anchors the stack. Promoting it inserts a boundary
+  // after that file and advances all files below it, preserving their order.
+  const anchor = direction === 1 && selected.size === 1 && selected.has(ordered[0].key);
+  const targets = anchor ? ordered.slice(1) : ordered.filter(entry => selected.has(entry.key));
+  if (targets.some(entry => stageNumber(current, entry.key) + direction > 3)) {
+    throw new Error('The staging stack is already at its three-stage limit.');
+  }
+  if (targets.some(entry => stageNumber(current, entry.key) + direction < 1)) {
+    throw new Error('The selected file is already in the first stage.');
+  }
+  const next = new Map(current);
+  for (const entry of targets) {
+    const number = stageNumber(current, entry.key) + direction;
+    if (number === 1) next.delete(entry.key);
+    else next.set(entry.key, number);
+  }
+  return compactAssignments(entries, next);
+}
+
+function firstNonemptyGroup(entries, assignments) {
+  return [1, 2, 3].find(number =>
+    entries.some(entry => (assignments.get(entry.key) || 1) === number));
+}
+
+function enabled(vscode, uri) {
+  return vscode.workspace.getConfiguration('sweetiebot', uri).get('stagingGroups', false) === true;
+}
+
+async function registerStagingGroups(vscode, context) {
+  const extension = vscode.extensions.getExtension('vscode.git');
+  if (!extension || !vscode.scm?.createSourceControl) return;
+  const api = (await extension.activate()).getAPI(1);
+  const repositories = new Map();
+  let disposed = false;
+
+  const keyFor = state => 'sweetiebot.stagingGroups.v1:' +
+    JSON.stringify([state.repo.rootUri.fsPath, state.snapshot.branch]);
+  const report = error => vscode.window.showErrorMessage('Sweetiebot staging groups: ' + error.message);
+
+  async function refresh(state) {
+    if (disposed || state.closed || !state.provider) return;
+    const revision = ++state.revision;
+    let next;
+    try {
+      next = await snapshot(state.repo.rootUri.fsPath);
+    } catch {
+      if (revision !== state.revision || state.closed || !state.provider) return;
+      state.snapshot = undefined;
+      state.resources.clear();
+      for (const group of state.groups) group.resourceStates = [];
+      return;
+    }
+    if (revision !== state.revision || state.closed || !state.provider) return;
+    if (state.snapshot?.branch !== next.branch) {
+      state.snapshot = next;
+      state.assignments = new Map(context.workspaceState.get(keyFor(state), []));
+    }
+    state.snapshot = next;
+    const compacted = compactAssignments(next.entries, state.assignments);
+    const changed = compacted.size !== state.assignments.size ||
+      [...compacted].some(([key, number]) => state.assignments.get(key) !== number);
+    state.assignments = compacted;
+    state.resources.clear();
+    const groups = [[], [], []];
+    for (const entry of orderedEntries(next.entries, state.assignments)) {
+      const uri = vscode.Uri.joinPath(state.repo.rootUri, ...entry.paths.at(-1).split('/'));
+      const number = state.assignments.get(entry.key) || 1;
+      state.resources.set(uri.toString(), entry);
+      groups[number - 1].push({
+        resourceUri: uri,
+        decorations: { tooltip: entry.paths.join(' → ') + ' (staged)' }
+      });
+    }
+    state.groups.forEach((group, i) => { group.resourceStates = groups[i]; });
+    // The native Git provider already supplies the staged-file badge.
+    state.provider.count = 0;
+    if (changed) await context.workspaceState.update(keyFor(state), [...state.assignments]);
+  }
+
+  function removeProvider(state) {
+    state.revision++;
+    state.provider?.dispose();
+    state.provider = undefined;
+    state.groups = [];
+    state.snapshot = undefined;
+    state.resources.clear();
+  }
+
+  function synchronize(state) {
+    if (disposed || state.closed) return;
+    if (!enabled(vscode, state.repo.rootUri)) {
+      removeProvider(state);
+      return;
+    }
+    if (!state.provider) {
+      state.provider = vscode.scm.createSourceControl(providerId,
+        'Sweetiebot Staging Groups (native Git commits all)', state.repo.rootUri);
+      state.provider.inputBox.visible = false;
+      state.groups = [1, 2, 3].map(number => {
+        const group = state.provider.createResourceGroup('stage' + number, 'Staged Changes ' + number);
+        group.hideWhenEmpty = true;
+        return group;
+      });
+    }
+    void refresh(state).catch(report);
+  }
+
+  function open(repo) {
+    if (repo.rootUri?.scheme !== 'file' || repositories.has(repo)) return;
+    const state = { repo, revision: 0, groups: [], assignments: new Map(),
+      resources: new Map(), closed: false, busy: false };
+    state.listener = repo.state.onDidChange(() => synchronize(state));
+    repositories.set(repo, state);
+    synchronize(state);
+  }
+
+  function close(repo) {
+    const state = repositories.get(repo);
+    if (!state) return;
+    state.closed = true;
+    state.listener.dispose();
+    removeProvider(state);
+    repositories.delete(repo);
+  }
+
+  async function move(direction, ...resources) {
+    const uris = resources.flat().map(resource => resource?.resourceUri?.toString()).filter(Boolean);
+    const state = [...repositories.values()].find(candidate =>
+      uris.length && uris.every(uri => candidate.resources.has(uri)));
+    if (!state?.snapshot || state.busy) return;
+    const expected = state.snapshot;
+    const keys = uris.map(uri => state.resources.get(uri).key);
+    state.busy = true;
+    try {
+      const current = await snapshot(state.repo.rootUri.fsPath);
+      if (state.closed || !enabled(vscode, state.repo.rootUri) ||
+          !state.snapshot || !sameSnapshot(expected, current) || !sameSnapshot(expected, state.snapshot)) {
+        throw new Error('The staged content changed; select the files again.');
+      }
+      const next = shiftStage(current.entries, state.assignments, keys, direction);
+      if (next.size === state.assignments.size &&
+          [...next].every(([key, number]) => state.assignments.get(key) === number)) return;
+      state.assignments = next;
+      await context.workspaceState.update(keyFor(state), [...next]);
+    } finally {
+      state.busy = false;
+      await refresh(state);
+    }
+  }
+
+  async function commit(group, codex = false) {
+    const state = [...repositories.values()].find(candidate => candidate.groups.includes(group));
+    if (!state?.snapshot || state.busy) return;
+    const number = state.groups.indexOf(group) + 1;
+    const expected = state.snapshot;
+    const entries = expected.entries.filter(entry => (state.assignments.get(entry.key) || 1) === number);
+    if (!entries.length) return;
+    state.busy = true;
+    try {
+      const root = state.repo.rootUri;
+      const draft = state.repo.inputBox?.value ?? '';
+      await ensureOrdinaryCommit(root.fsPath);
+      const fullTree = (await git(root.fsPath, ['write-tree'])).toString().trim();
+      if (state.closed || !enabled(vscode, root) ||
+          !sameSnapshot(expected, await snapshot(root.fsPath))) {
+        throw new Error('The branch or staged content changed; refresh and retry.');
+      }
+      const groupSelection = {
+        paths: entries.flatMap(entry => entry.paths), parent: expected.head, fullTree
+      };
+      const result = await vscode.commands.executeCommand(
+        codex ? 'sweetiebot.commitWithCodex' : 'sweetiebot.queueCommit', root, {
+          message: draft, groupSelection, expectedBranch: expected.branch.replace(/^refs\/heads\//, ''),
+          followPushCheckbox: true
+        });
+      if (result?.cancelled) return;
+      if (result?.queued !== true) {
+        throw new Error('The selected group could not be queued; no all-index fallback is allowed.');
+      }
+      if (draft && state.repo.inputBox?.value === draft &&
+          state.snapshot?.branch === expected.branch) state.repo.inputBox.value = '';
+      if (state.snapshot?.branch === expected.branch) {
+        for (const entry of entries) state.assignments.delete(entry.key);
+        await context.workspaceState.update(keyFor(state), [...state.assignments]);
+      }
+    } finally {
+      state.busy = false;
+      try { await state.repo.status(); }
+      finally { await refresh(state); }
+    }
+  }
+
+  async function commitFirst(uri) {
+    const state = [...repositories.values()].find(candidate =>
+      candidate.repo.rootUri.toString() === uri?.toString());
+    if (!state || !state.provider || !enabled(vscode, state.repo.rootUri)) {
+      throw new Error('Staging groups are unavailable; refresh Source Control and retry.');
+    }
+    if (state.busy) return;
+    await refresh(state);
+    if (!state.snapshot || state.closed || !enabled(vscode, state.repo.rootUri)) {
+      throw new Error('Cannot read staging groups; refresh Source Control and retry.');
+    }
+    const number = firstNonemptyGroup(state.snapshot.entries, state.assignments);
+    if (number === undefined) {
+      vscode.window.showInformationMessage('No staged changes in Sweetiebot staging groups.');
+      return;
+    }
+    return commit(state.groups[number - 1]);
+  }
+
+  context.subscriptions.push(
+    vscode.commands.registerCommand('sweetiebot.commitFirstStagingGroup', uri => commitFirst(uri).catch(report)),
+    vscode.commands.registerCommand('sweetiebot.moveStagingGroup', (...args) => move(1, ...args).catch(report)),
+    vscode.commands.registerCommand('sweetiebot.demoteStagingGroup', (...args) => move(-1, ...args).catch(report)),
+    vscode.commands.registerCommand('sweetiebot.commitStagingGroup', group => commit(group).catch(report)),
+    vscode.commands.registerCommand('sweetiebot.commitStagingGroupWithCodex', group => commit(group, true).catch(report)),
+    api.onDidOpenRepository(open),
+    api.onDidCloseRepository(close),
+    vscode.workspace.onDidChangeConfiguration(event => {
+      if (event.affectsConfiguration('sweetiebot.stagingGroups')) {
+        for (const state of repositories.values()) synchronize(state);
+      }
+    }),
+    { dispose() {
+      disposed = true;
+      for (const repo of [...repositories.keys()]) close(repo);
+    } }
+  );
+  for (const repo of api.repositories) open(repo);
+}
+
+module.exports = { commitGroup, snapshot, firstNonemptyGroup, compactAssignments, orderedEntries, shiftStage, registerStagingGroups };

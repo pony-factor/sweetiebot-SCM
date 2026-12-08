@@ -24,6 +24,7 @@ function scmToolkitUserQueuePause(coordinator, threadId, paused) {
 function scmToolkitRegisterCodexWorkspaceHandoff(provider, vscode, queueSupported = false) {
     const { randomUUID } = require('node:crypto');
     const fs = require('node:fs/promises');
+    const { existsSync, realpathSync } = require('node:fs');
     const path = require('node:path');
     const connection = provider.codexMcpConnection;
     const pending = new Map();
@@ -90,6 +91,29 @@ function scmToolkitRegisterCodexWorkspaceHandoff(provider, vscode, queueSupporte
     });
     const canonical = value => typeof value === 'string' && path.isAbsolute(value)
         ? fs.realpath(value) : Promise.reject(new Error('Codex did not report an absolute checkout path.'));
+    const existingPath = value => {
+        if (typeof value !== 'string' || !path.isAbsolute(value)) return undefined;
+        try { return realpathSync.native(value); } catch { return undefined; }
+    };
+    const inside = (root, location) => location && (location === root || location.startsWith(root + path.sep));
+    const selectedCheckout = () => {
+        if (!vscode.workspace.getConfiguration?.('sweetiebot').get('singleRepositoryPerWindow', true)) return undefined;
+        const folders = (vscode.workspace.workspaceFolders || []).filter(folder => folder.uri.scheme === 'file');
+        const git = vscode.extensions?.getExtension('vscode.git');
+        const repo = git?.exports?.getAPI(1).repositories[0]?.rootUri?.fsPath;
+        const selected = existingPath(repo);
+        for (const folder of folders) {
+            let location = existingPath(folder.uri.fsPath);
+            if (!location) continue;
+            if (selected && (inside(selected, location) || inside(location, selected))) return selected;
+            // The first request can precede Git extension activation.
+            while (location !== path.dirname(location)) {
+                if (existsSync(path.join(location, '.git'))) return location;
+                location = path.dirname(location);
+            }
+        }
+        return undefined;
+    };
     const read = async threadId => {
         const result = await send('thread/read', { threadId, includeTurns: false });
         if (result?.thread?.id !== threadId) throw new Error('Codex returned a different chat during checkout handoff.');
@@ -111,14 +135,22 @@ function scmToolkitRegisterCodexWorkspaceHandoff(provider, vscode, queueSupporte
         const cwd = await chatCheckoutPath(threadId);
         return { threadId, needsNewWindow: !(await checkoutAlreadyOpen(cwd)) };
     }));
-    // A frontend cache must not override the verified destination on its next
-    // resume or user turn. Only this explicitly handed-off thread is affected.
+    // Native and queued turns use the window checkout even when the frontend
+    // cached an old cwd. Explicit handoffs still verify their destination.
     const guardedSend = typeof originalSend === 'function' ? function (name, id, method, params, ...rest) {
         const handoff = handoffs.get(params?.threadId);
         if (handoff && name !== providerName && method === 'turn/interrupt'
             && (!handoff.turnId || handoff.turnId === params.turnId)) handoff.userStopped = true;
-        const cwd = bindings.get(params?.threadId);
-        if (cwd && ['thread/resume', 'turn/start', 'turn/addUserMessage'].includes(method)) params = { ...params, cwd };
+        const bound = bindings.get(params?.threadId);
+        const threadRequest = ['thread/resume', 'turn/start', 'turn/addUserMessage'].includes(method);
+        if (threadRequest || method === 'thread/start' ||
+            (method === 'thread/settings/update' && params?.cwd != null)) {
+            const root = name === providerName ? undefined : selectedCheckout();
+            const requested = threadRequest ? bound ?? params?.cwd : params?.cwd;
+            const cwd = root ? (inside(root, existingPath(requested)) ? requested : root)
+                : threadRequest ? bound : undefined;
+            if (cwd && cwd !== params?.cwd) params = { ...params, cwd };
+        }
         return originalSend.call(this, name, id, method, params, ...rest);
     } : undefined;
     if (guardedSend) connection.sendProviderRequest = guardedSend;
@@ -178,27 +210,7 @@ function scmToolkitRegisterCodexWorkspaceHandoff(provider, vscode, queueSupporte
         if (sandbox === original || sandbox.startsWith(original + path.sep)) {
             throw new Error('The experiment must be outside the original checkout.');
         }
-        const direction = 'A separate, disposable Sweetiebot experiment is now open in another VS Code window.\n' +
-            'Original checkout: ' + JSON.stringify(original) + '\n' +
-            'Original branch: ' + JSON.stringify(sourceBranch || null) + '\n' +
-            'Experimental checkout: ' + JSON.stringify(sandbox) + '\n' +
-            'Copied branch: ' + JSON.stringify(branch) + '\n\n' +
-            'Run tests, builds, destructive resets, trial edits, and other experimental commands ONLY in the experimental checkout. ' +
-            'Use that exact directory as the working directory and check pwd before running destructive commands. ' +
-            'When the task requires window-specific or interactive testing, use the already-open experimental VS Code window and its experimental checkout for live UI, webview, focus, reload, restart, and window-lifecycle checks as applicable; do not use the original window as the test target. ' +
-            'Exercise the actual behavior there when needed, not just shell tests or static inspection. Verify the test window and checkout identity first; if testing requires installing or patching shared application files, use an isolated test instance or profile with isolated application files as appropriate, not changes that would affect the original window. ' +
-            'If live window testing is unavailable, report the specific blocker and any remaining manual checks rather than claiming they passed. ' +
-            'During experimentation, preserve the original checkout, its index, working files, and current Codex conversation. ' +
-            'The experiment contains a snapshot of committed, staged, unstaged, and non-ignored untracked files. ' +
-            'Do not run git reset/clean/checkout against the original repository. ' +
-            'After validating the solution in the experimental checkout, apply the final intended code changes to the original checkout and original branch above as part of this task; no additional request to copy them back is needed. ' +
-            'Before applying them, verify the original checkout and branch identity and inspect its current changes. ' +
-            'Transfer only the changes made for this task relative to the initial experiment snapshot, including intended new files and deletions; do not replay copied pre-existing edits or unrelated trial changes. ' +
-            'Preserve existing user edits and staging, and reconcile overlapping edits without overwriting user work. Do not stage, commit, push, or rewrite history unless separately requested. ' +
-            'Verify that the final changes are present in the original checkout before reporting completion. Work left only in the trial checkout is not completion. ' +
-            'Keep the experimental checkout and its work intact until the transfer is verified; if access or a conflict prevents transfer, preserve the work and report the exact blocker. ' +
-            'Do not publish experimental commits. ' +
-            'The separate window is available for its own Codex session if sandbox permissions prevent access from this one.';
+        const direction = scmToolkitExperimentDirection({ source: original, sourceBranch, destination: sandbox, branch });
         const input = [{ type: 'text', text: direction, text_elements: [] }];
         if (thread.status?.type === 'active') {
             const turns = await send('thread/turns/list', {
@@ -338,7 +350,7 @@ function scmToolkitRegisterCodexWorkspaceHandoff(provider, vscode, queueSupporte
                     if (admitted && !handoff?.userStopped) {
                         await send('turn/start', {
                             threadId: plan.threadId, cwd, clientUserMessageId: plan.id,
-                            input: [{ type: 'text', text: plan.continuationText || 'The user moved this same chat to the selected Git checkout. Continue the existing task here. Working directory: ' + cwd + '. Use this checkout for subsequent file operations; preserve the user’s existing commit and staging instructions.', text_elements: [] }]
+                            input: [{ type: 'text', text: plan.continuationText || 'Continue this task in the selected Git checkout: ' + cwd + '. Use it for file operations; preserve existing commit and staging instructions.', text_elements: [] }]
                         });
                     }
                 }

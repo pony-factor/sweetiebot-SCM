@@ -4,8 +4,8 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const {
   finishSpellcheckPreview, saveSpellcheckEdit, undoSpellcheckChange, closeSpellcheckPopup, takeSpellcheckPopup, parseNotice, coauthor, spellcheckMessage, takeNotice, showNotice, registerPostCommitSpellcheckNotice
-} = require('../../../extension/commits/post-commit-spellcheck-notice');
-const { renderSpellcheckDiff, parseUnifiedDiff, highlightChange, spellcheckChangeSpans } = require('../../../extension/commits/spellcheck-diff');
+} = require('../../../extension/commits/spellcheck/post-commit-notice');
+const { renderSpellcheckDiff, parseUnifiedDiff, highlightChange, spellcheckChangeSpans } = require('../../../extension/commits/spellcheck/diff');
 
 const head = 'a'.repeat(40);
 const notice = JSON.stringify({ version: 1, head, paths: ['notes/report.md'] });
@@ -355,10 +355,11 @@ test('individual Undo restores only the selected correction and invalidates stal
       }
     }
   };
+  const repository = {inputBox: {value: ''}};
   let preview;
   try {
     await fs.writeFile(target, content);
-    await showNotice(vscode, {inputBox: {value: ''}}, {root, paths: ['note.md']}, readDiff);
+    await showNotice(vscode, repository, {root, paths: ['note.md']}, readDiff);
     preview = takeSpellcheckPopup();
     const add = preview.files[0].rows.find(row => row.kind === 'add');
     assert.equal(add.changes.length, 2);
@@ -377,6 +378,8 @@ test('individual Undo restores only the selected correction and invalidates stal
     assert.equal(line(), baseline);
     assert.deepEqual(afterLast.files, []);
     assert.equal(await fs.readFile(target, 'utf8'), 'unchanged\n' + baseline + '\nending\n');
+    await closeSpellcheckPopup(preview.sessionId, 'An optional description');
+    assert.equal(repository.inputBox.value, '');
   } finally {
     if (preview) closeSpellcheckPopup(preview.sessionId);
     await fs.rm(root, {recursive: true, force: true});
@@ -416,27 +419,38 @@ test('descriptive titles appear in the proposed commit message without changing 
 });
 
 
-test('dismissing spellcheck review carries the edited message into an empty SCM draft only', async () => {
+test('dismissing spellcheck review prefills an empty SCM draft with the remaining corrections’ coauthor', async () => {
   const f = fixture();
-  await showNotice({}, f.repo, {head, root: '/repo', paths: ['notes/report.md']}, async () => patch, f.git);
-  const preview = takeSpellcheckPopup();
+  const data = {head, root: '/repo', paths: ['notes/report.md'], model: 'qwen:3b'};
+  const trailer = 'Co-authored-by: Spellchecker (Ollama qwen:3b) <123456+ollama-bot@users.noreply.github.com>';
+  let remaining = patch;
+  const show = async () => {
+    await showNotice({}, f.repo, data, async () => remaining, f.git);
+    return takeSpellcheckPopup();
+  };
+  const preview = await show();
   assert.equal(f.repo.inputBox.value, '');
+  await closeSpellcheckPopup(preview.sessionId, preview.message);
+  assert.equal(f.repo.inputBox.value, '🤖 Spellcheck Changes\n\n' + trailer);
+
+  f.repo.inputBox.value = '';
   const editedMessage = '🖊️ Fix typos in citations\n\nPreserve this edited body.';
-  closeSpellcheckPopup(preview.sessionId, editedMessage);
-  assert.equal(f.repo.inputBox.value, editedMessage);
-  closeSpellcheckPopup(preview.sessionId, 'Should not replace');
-  assert.equal(f.repo.inputBox.value, editedMessage);
+  const edited = await show();
+  await closeSpellcheckPopup(edited.sessionId, editedMessage);
+  assert.equal(f.repo.inputBox.value, editedMessage + '\n\n' + trailer);
 
-  const existing = fixture({draft: 'My unrelated commit message'});
-  await showNotice({}, existing.repo, {head, root: '/repo', paths: ['notes/report.md']}, async () => patch, existing.git);
-  const otherPreview = takeSpellcheckPopup();
-  closeSpellcheckPopup(otherPreview.sessionId, otherPreview.message);
-  assert.equal(existing.repo.inputBox.value, 'My unrelated commit message');
+  f.repo.inputBox.value = 'My unrelated commit message';
+  await closeSpellcheckPopup((await show()).sessionId, '');
+  assert.equal(f.repo.inputBox.value, 'My unrelated commit message');
 
-  const cancelled = fixture();
-  await showNotice({}, cancelled.repo, {head, root: '/repo', paths: ['notes/report.md']}, async () => patch, cancelled.git);
-  closeSpellcheckPopup(takeSpellcheckPopup().sessionId);
-  assert.equal(cancelled.repo.inputBox.value, '');
+  f.repo.inputBox.value = '';
+  await closeSpellcheckPopup((await show()).sessionId);
+  assert.equal(f.repo.inputBox.value, '');
+
+  const reverted = await show();
+  remaining = '';
+  await closeSpellcheckPopup(reverted.sessionId, editedMessage);
+  assert.equal(f.repo.inputBox.value, '');
 });
 
 test('in-place edits save only the intended unstaged line and reject stale or unsaved content', async () => {

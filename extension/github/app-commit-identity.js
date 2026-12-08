@@ -54,4 +54,4 @@ function commitIdentityArgs(author, committer = author) {
     '-c', 'committer.name=' + committer.name, '-c', 'committer.email=' + committer.email];
 }
 
-module.exports = { appCommitIdentity, configuredMergeActor, commitIdentityArgs };
+module.exports = { LINDSEY_COMMIT_IDENTITY, appCommitIdentity, configuredMergeActor, commitIdentityArgs };

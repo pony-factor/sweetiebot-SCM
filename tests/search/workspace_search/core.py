@@ -41,7 +41,7 @@ class WorkspaceSearchInstallerTests(unittest.TestCase):
     def test_pony_publisher_is_bundled_beside_background_worker(self):
         files = workspace_search.source_files()
         self.assertEqual(files[Path('pony-git-publish.js')].read_bytes(),
-                         (Path(__file__).resolve().parent.parent.parent.parent / 'extension/commits/pony-git-publish.js').read_bytes())
+                         (Path(__file__).resolve().parent.parent.parent.parent / 'extension/commits/pony/publish.js').read_bytes())
 
     def test_bundled_git_wrapper_can_switch_branches(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -94,6 +94,12 @@ class WorkspaceSearchInstallerTests(unittest.TestCase):
         self.assertEqual(properties["sweetiebot.workspaceSearch.placeholder"]["default"], "SATS")
         self.assertEqual(properties["sweetiebot.workspaceSearch.resultLimit"]["default"], 35)
         self.assertEqual(properties["sweetiebot.workspaceSearch.maxFileSizeMB"]["default"], 2.5)
+
+    def test_review_model_selection_reaches_installed_manifest(self):
+        settings = dict(DEFAULTS, aiReviewModel="custom:review", workspaceSearchChatModel="custom:search")
+        properties = workspace_search.render_package(settings)["contributes"]["configuration"]["properties"]
+        self.assertEqual(properties["sweetiebot.aiReviewModel"]["default"], "custom:review")
+        self.assertEqual(properties["sweetiebot.workspaceSearch.chatModel"]["default"], "custom:search")
 
     def test_embedding_selection_reaches_installed_manifest(self):
         package = workspace_search.render_package(dict(DEFAULTS, workspaceSearchEmbeddingModel="custom:embed"))

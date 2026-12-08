@@ -22,7 +22,7 @@ import install
 import repair
 import toolkit_settings
 import workspace_search
-from tests.installation.install import workbench_fixture
+from tests.installation.install import GIT_MODEL_FIXTURE, workbench_fixture
 
 
 class RepairTests(unittest.TestCase):
@@ -82,6 +82,8 @@ class RepairTests(unittest.TestCase):
                 'await this.status(),await pause(5e3)}}'
                 'decorate([debounce(1e3)],Repository.prototype,'
                 '"eventuallyUpdateWhenIdleAndWait",1)'
+                '\nfunction command(e,a){return telemetry.sendTelemetryEvent("git.command",{command:e}),a.catch(c=>{let l={modal:!0};throw c})}'
+                + GIT_MODEL_FIXTURE
             )
             stack.enter_context(patch('sys.argv', ['install.py', '--repair', '--app', str(app)]))
             stack.enter_context(patch.object(install, 'application_paths', side_effect=lambda _app: ('test', [js, css])))
@@ -110,9 +112,11 @@ class RepairTests(unittest.TestCase):
             self.assertIn(install.START, js.read_text())
             self.assertIn(install.START, css.read_text())
             self.assertIn(install.BACKGROUND_GIT_START, git_extension.read_text())
+            self.assertIn('/* sweetiebot-git-offline:start */', git_extension.read_text())
+            self.assertIn('/* sweetiebot-repository-limit:start */', git_extension.read_text())
             destination = workspace_search.extension_destination(extensions)
             helper = wrapper_path.with_name(wrapper_path.name + '-spellcheck.py')
-            notice = destination / 'commits' / 'post-commit-spellcheck-notice.js'
+            notice = destination / 'commits' / 'spellcheck' / 'post-commit-notice.js'
             # A later startup must repair these even when the app patch is current.
             helper.write_text('stale helper')
             notice.write_text('stale notice')
@@ -120,14 +124,14 @@ class RepairTests(unittest.TestCase):
                 install.main()
                 write.assert_not_called()
             self.assertEqual(helper.read_bytes(), (install.HERE / 'post-commit-spellcheck.py').read_bytes())
-            self.assertEqual(notice.read_bytes(), (workspace_search.SOURCE / 'commits' / notice.name).read_bytes())
+            self.assertEqual(notice.read_bytes(), (workspace_search.SOURCE / 'commits' / 'spellcheck' / notice.name).read_bytes())
             self.assertFalse(install.sync_ai_wrapper(check=True, destination=wrapper_path))
             self.assertFalse(workspace_search.sync_extension(check=True, settings=dict(toolkit_settings.DEFAULT_SETTINGS)))
             picker.assert_not_called()
 
     def test_bundled_repair_has_workbench_assets(self):
         sources = workspace_search.source_files()
-        for name in ('picker.js', 'picker.css', 'hide-progress.css', 'outlined-buttons.css'):
+        for name in ('picker.js', 'picker.css', 'hide-progress.css', 'outlined-buttons.css', 'file-icon-color.css'):
             self.assertIn(Path('codex-customizations/assets/workbench') / name, sources)
         self.assertIn(Path('codex-customizations/scripts/repair.py'), sources)
         self.assertIn(Path('codex-customizations/scripts/update.py'), sources)

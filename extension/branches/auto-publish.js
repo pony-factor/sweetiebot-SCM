@@ -1,6 +1,6 @@
 'use strict';
 
-const { deferExperimentPublish } = require('./experiment-policy');
+const { deferExperimentPublish } = require('./experiment/policy');
 const { isPullRequestReviewBranch } = require('./publish-policy');
 
 // Git events survive SCM widget replacement and opening a branch in a new window.
@@ -13,8 +13,18 @@ async function registerAutoPublish(vscode, context) {
   const attach = repository => {
     if (disposed || watchers.has(repository)) return;
     let timer, busy = false, lastAttempt = 0, lastBranch, reported, closed = false;
+    let networkDelay = 0, retryAt = 0;
+    const retry = delay => {
+      if (disposed || closed) return;
+      clearTimeout(timer);
+      timer = setTimeout(() => { void check(); }, delay);
+    };
     const check = async () => {
       if (disposed || closed || busy) return;
+      if (Date.now() < retryAt) {
+        retry(retryAt - Date.now());
+        return;
+      }
       const root = repository.rootUri;
       const config = vscode.workspace.getConfiguration('sweetiebot', root);
       const pushAfterCommit = vscode.workspace.getConfiguration('git', root).get('postCommitCommand') === 'push';
@@ -25,17 +35,17 @@ async function registerAutoPublish(vscode, context) {
       // GitHub PR review checkouts (pr/<contributor>/<number>) are local snapshots,
       // not new work branches. Never publish them simply because they became active.
       if (!branch || !head.commit || isPullRequestReviewBranch(branch)) return;
-      const remote = await require('../commits/codex-commit').readCommitGitSetting(root.fsPath, 'scm-toolkit.remote', 'origin');
+      const remote = await require('../commits/codex/manual').readCommitGitSetting(root.fsPath, 'sweetiebot.remote', 'origin');
       if (!repository.state.remotes?.some(item => item.name === remote)) return;
       const tracked = head.upstream?.remote === remote && head.upstream.name === branch;
       if (tracked ? !pushAfterCommit || !(head.ahead > 0) || head.behind !== 0
         : !config.get('autoPublishNewBranches', false)) return;
       if (lastBranch === branch && Date.now() - lastAttempt < 15000) return;
       busy = true;
+      const { resolveDefaultBranch, isTransientNetworkFailure } = require('./actions');
       try {
         if (await deferExperimentPublish(root.fsPath)) return;
         lastBranch = branch; lastAttempt = Date.now();
-        const { resolveDefaultBranch } = require('./actions');
         if (branch === await resolveDefaultBranch(repository, remote)) return;
         // A merged PR head is retired even if its remote tracking ref was pruned.
         // Preserve manual push warnings, but never show them from this watcher.
@@ -43,20 +53,24 @@ async function registerAutoPublish(vscode, context) {
           branch, remote, expectedHead: head.commit, silentMerged: true, automatic: true
         });
         reported = undefined;
-        if (!published && !disposed && !closed) {
-          clearTimeout(timer); timer = setTimeout(() => { void check(); }, 15000);
-        }
+        networkDelay = retryAt = 0;
+        if (!published) retry(15000);
       } catch (error) {
+        if (isTransientNetworkFailure(error)) {
+          networkDelay = Math.min(300000, (networkDelay || 15000) * 2);
+          retryAt = Date.now() + networkDelay;
+          retry(networkDelay);
+          return;
+        }
         const message = `Could not automatically publish ${branch}: ${error.message}`;
         if (reported !== message) void vscode.window.showWarningMessage(message);
         reported = message;
       } finally { busy = false; }
     };
     const schedule = () => {
-      clearTimeout(timer);
       const delay = lastBranch === repository.state.HEAD?.name
         ? Math.max(500, 15000 - (Date.now() - lastAttempt)) : 500;
-      timer = setTimeout(() => { void check(); }, delay);
+      retry(Math.max(delay, retryAt - Date.now()));
     };
     const listener = repository.state.onDidChange(schedule);
     watchers.set(repository, { dispose() { closed = true; clearTimeout(timer); listener.dispose(); } });

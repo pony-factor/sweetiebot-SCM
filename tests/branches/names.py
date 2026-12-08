@@ -137,13 +137,14 @@ class BranchNamePackTests(unittest.TestCase):
             "security-guardlockdown": "lockdown",
             "snide-bullyscore": "score",
             "train-conductorsteamer": "steamer",
+            "conductorall-aboard": "all-aboard",
             "clever-schoolponyboysenberry": "boysenberry",
             "rookie-archaeologistgentiana": "gentiana",
             "the-great-and-powerfultwily": "twily",
         }
         self.assertTrue(expected.items() <= aliases.items())
-        self.assertEqual(len(expected), 34)
-        self.assertEqual(len(set(expected.values())), 34)
+        self.assertEqual(len(expected), 35)
+        self.assertEqual(len(set(expected.values())), 35)
         for old, target in expected.items():
             self.assertNotIn(old, names)
             self.assertEqual(

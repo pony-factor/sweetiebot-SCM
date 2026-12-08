@@ -17,7 +17,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { execFileSync } = require('node:child_process');
 const { launchPRSession, launchMergeSession, resumePRSession, sessionDirectory, closePRSession,
-  publishOptionalMergeSummaries, launchBlockerCodexSession,
+  publishOptionalMergeSummaries, launchBlockerCodexSession, hasActivePRDraft, trackPRDraft,
   launchSyncPullRequestRepair } = require('../../extension/github/pr-session');
 const { openCodexBranch, launchBlockerAction, blockerOptions, manualBlockerActions } = require('../../extension/merge/blocker-actions');
 
@@ -61,6 +61,15 @@ const { openCodexBranch, launchBlockerAction, blockerOptions, manualBlockerActio
     const root = file(path.join(storage, 'repository'));
     await fs.mkdir(root.fsPath);
     execFileSync('git', ['init', '--quiet', root.fsPath]);
+    const draftRepository = 'https://github.com/owner/repo';
+    const marker = await trackPRDraft(root.fsPath, draftRepository, { branch: 'draft' });
+    assert.equal(await hasActivePRDraft(root.fsPath, draftRepository, 'draft'), true);
+    assert.equal(await hasActivePRDraft(root.fsPath, draftRepository, 'draft', marker.id), false);
+    assert.equal(await hasActivePRDraft(root.fsPath, draftRepository, 'other'), false);
+    marker.handoff();
+    const resumedMarker = await trackPRDraft(root.fsPath, draftRepository, { branch: 'draft', draftMarker: marker.id });
+    await resumedMarker.dispose();
+    assert.equal(await hasActivePRDraft(root.fsPath, draftRepository, 'draft'), false);
     const sessions = path.join(root.fsPath, '.git', 'sweetiebot-pr-sessions');
     const context = { globalStorageUri: file(storage) };
     const source = {
@@ -158,8 +167,9 @@ const { openCodexBranch, launchBlockerAction, blockerOptions, manualBlockerActio
     const syncCalls = [];
     const syncContext = { ...context, subscriptions: [] };
     const project = 'https://chatgpt.com/g/g-p-fixture/project';
-    const syncHost = { ...source, ProgressLocation: { Notification: 15 },
+    const syncHost = { ...source, ViewColumn: { One: 1, Two: 2 }, ProgressLocation: { Notification: 15 },
       window: {
+        tabGroups: { all: [] },
         withProgress: (_options, task) => task({ report() {} }),
         async showTextDocument() { assert.fail('Sync must not open a second review'); },
         async showInformationMessage() { assert.fail('Sync must not ask for another approval'); }
@@ -193,8 +203,12 @@ const { openCodexBranch, launchBlockerAction, blockerOptions, manualBlockerActio
       assert.equal(await launchSyncPullRequestRepair(syncHost, syncContext, root,
         { repository: syncRepository, pullRequests: [syncPR] }, { publishingRemote: 'origin' }), true);
       assert.deepEqual(await fs.readdir(sessions), beforeSync, 'Sync repair creates no workspace');
-      assert.deepEqual(syncCalls.map(([command]) => command), ['workbench.action.browser.open']);
-      const [, { url: syncUrl, openToSide }] = syncCalls[0];
+      assert.deepEqual(syncCalls.slice(0, 2), [
+        ['vscode.setEditorLayout', { orientation: 0, groups: [{ size: 800 }, { size: 200 }] }],
+        ['workbench.action.focusLastEditorGroup']
+      ]);
+      const [open, { url: syncUrl, openToSide }] = syncCalls[2];
+      assert.equal(open, 'workbench.action.browser.open');
       assert.equal(openToSide, false);
       const destination = new URL(syncUrl);
       assert.equal(destination.origin + destination.pathname, project);

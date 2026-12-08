@@ -5,14 +5,14 @@ const { promisify } = require('node:util');
 const { existsSync } = require('node:fs');
 const { githubRepository } = require('../merge/sync-review');
 const { separateAppsEnabled } = require('../github/app-identity');
-const { appCommitIdentity: syncIdentity } = require('../github/app-commit-identity');
+const { LINDSEY_COMMIT_IDENTITY, appCommitIdentity: syncIdentity } = require('../github/app-commit-identity');
 const { createLindseyTransport } = require('../merge/lindsey-transport');
 const { gitFailure } = require('../commits/git-failure');
 const exec = promisify(execFile);
 
 // Refresh the shared main without switching the topic checkout or disturbing
 // another window's edits. Divergence requires an explicit main-branch sync.
-async function refreshMain(repository, { defaultBranch, remote, checkBranch }) {
+async function refreshMain(repository, { defaultBranch, remote, checkBranch, useRemoteBase = false }) {
   const root = repository.rootUri?.fsPath;
   if (!root || !existsSync(require('node:path').join(root, '.git'))) return null;
   const git = async (args, cwd = root) => (await exec('git', args, {
@@ -30,6 +30,8 @@ async function refreshMain(repository, { defaultBranch, remote, checkBranch }) {
   await checkBranch();
   const incoming = `refs/remotes/${remote}/${sourceBranch}`;
   const tip = await git(['rev-parse', '--verify', incoming]);
+  // A topic can incorporate the fetched base while a separate local main job owns the checkout.
+  if (useRemoteBase) return incoming;
   const local = `refs/heads/${defaultBranch}`;
   const before = await git(['rev-parse', '--verify', local]).catch(() => null);
   if (before === tip) return local;
@@ -57,8 +59,8 @@ async function refreshMain(repository, { defaultBranch, remote, checkBranch }) {
   return local;
 }
 
-// Use the verified Lindsey App for authenticated publication and the separate
-// Lindsey Pony identity for Git commits. Preserve local signing and user config.
+// Prefer the Lindsey App for pushes. A repository without an installation
+// uses its normal Git transport while retaining Lindsey Pony commit attribution.
 async function syncPublisher(root, remote, { enabled = separateAppsEnabled, transport = createLindseyTransport,
   run = exec, identity = syncIdentity } = {}) {
   if (!enabled()) return null;
@@ -66,21 +68,30 @@ async function syncPublisher(root, remote, { enabled = separateAppsEnabled, tran
   const repo = githubRepository(url);
   if (!repo) throw Error('Lindsey sync requires a GitHub publishing remote.');
   const auth = transport(repo);
-  const token = await auth.gitToken(); // Fail before creating a commit when App setup is invalid.
-  const author = await identity({ token });
+  const token = await auth.gitToken().catch(error => {
+    if (error.code !== 'SWEETIEBOT_APP_REPOSITORY_ACCESS') throw error;
+    return null;
+  });
+  const author = token ? await identity({ token }) : LINDSEY_COMMIT_IDENTITY;
   const publish = async (branch, sha) => {
-    const token = await auth.gitToken();
-    const gh = ['/opt/homebrew/bin/gh', '/usr/local/bin/gh'].find(existsSync) || 'gh';
-    const args = ['-c', 'credential.helper=', '-c', `credential.helper=!${gh} auth git-credential`,
-      'push', `https://github.com/${repo}.git`, `${sha}:refs/heads/${branch}`];
+    const refspec = `${sha}:refs/heads/${branch}`;
+    const env = { ...process.env, GIT_TERMINAL_PROMPT: '0' };
+    let args = ['push', remote, refspec];
+    if (token) {
+      const credential = await auth.gitToken();
+      const gh = ['/opt/homebrew/bin/gh', '/usr/local/bin/gh'].find(existsSync) || 'gh';
+      args = ['-c', 'credential.helper=', '-c', `credential.helper=!${gh} auth git-credential`,
+        'push', `https://github.com/${repo}.git`, refspec];
+      Object.assign(env, { GH_TOKEN: credential, GITHUB_TOKEN: credential,
+        GH_PROMPT_DISABLED: '1', GIT_ASKPASS: '', SSH_ASKPASS: '' });
+    }
     try {
-      await run('git', args, { cwd: root, timeout: 120000,
-        env: { ...process.env, GH_TOKEN: token, GITHUB_TOKEN: token,
-          GIT_TERMINAL_PROMPT: '0', GH_PROMPT_DISABLED: '1', GIT_ASKPASS: '', SSH_ASKPASS: '' } });
+      await run('git', args, { cwd: root, timeout: 120000, env });
     } catch (error) { throw gitFailure(error, ['push']); }
   };
   publish.repository = repo;
   publish.author = author;
+  publish.usesApp = Boolean(token);
   publish.commit = async message => {
     try {
       await run('git', ['commit', '-m', message], { cwd: root, timeout: 120000,

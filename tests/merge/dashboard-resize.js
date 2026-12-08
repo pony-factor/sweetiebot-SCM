@@ -157,3 +157,38 @@ workerContext.model.workers = [];
 vm.runInNewContext(workerScript, { ...workerContext });
 assert.equal(workerList.hidden, true, 'Ordinary sequential batches keep the existing sidebar');
 console.log('GPT review session status and tab-focus controls passed.');
+
+const blockerScript = dashboardHtml.slice(dashboardHtml.indexOf("    const blockerNotice = byId('blocker-notice');"),
+  dashboardHtml.indexOf("    const events = byId('events');"));
+assert.match(dashboardHtml, /\.blocker-notice\{[^}]*flex-wrap:wrap;gap:6px;/);
+assert.match(dashboardHtml, /\.blocker-notice\[hidden\]\{display:none\}/);
+const blockerNotice = { children: [], replaceChildren() { this.children = []; } };
+const blockerActions = [];
+const blockerContext = {
+  blockers: [{ number: 174 }, { number: 176, blockerOptions: [{}] }],
+  selected: 174,
+  byId: () => blockerNotice,
+  show(tag, cls, text, parent) {
+    const node = { tag, cls, text, attributes: {}, setAttribute(key, value) { this.attributes[key] = value; },
+      addEventListener(type, callback) { this[type] = callback; } };
+    parent.children.push(node); return node;
+  },
+  dispatch: (...args) => blockerActions.push(args),
+  render: () => {}
+};
+vm.runInNewContext(blockerScript, blockerContext);
+assert.equal(blockerNotice.hidden, false);
+assert.deepEqual(blockerNotice.children.map(node => node.text), ['Needs attention', '#174', '#176']);
+const [, integration, options] = blockerNotice.children;
+assert.equal(integration.title, 'View #174 integration');
+assert.equal(integration.attributes['aria-label'], integration.title);
+assert.equal(integration.attributes['aria-current'], 'true');
+assert.equal(options.title, 'Review #176 options');
+assert.equal(options.attributes['aria-label'], options.title);
+options.click();
+assert.deepEqual(blockerActions, [['select-pr', 176]]);
+assert.equal(blockerContext.selected, 176);
+vm.runInNewContext(blockerScript, { ...blockerContext, blockers: [] });
+assert.equal(blockerNotice.hidden, true);
+assert.equal(blockerNotice.children.length, 0);
+console.log('Dashboard blocker shortcuts retain accessible actions and compact wrapping.');

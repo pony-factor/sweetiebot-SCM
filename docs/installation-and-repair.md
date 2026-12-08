@@ -35,7 +35,7 @@ Automatic repair first restores the installed SCM controls, Explorer layout, and
 
 For the same local recovery without a remote update or changes to companion extensions and Git tools, run `python3 scripts/install.py --core-only`. Add `--check` to validate without writing. The SCM repair can proceed even when the browser lifecycle is unsupported; the output identifies that skipped repair. Keep the original app files in the printed backup directories until verification is complete.
 
-The full installer and automatic repair plan Codex customizations independently. If Codex compatibility validation fails, its pending edits are discarded and its installed files are preserved; compatible SCM and Integrated Browser repairs still proceed. The output identifies the skipped Codex customizations. Explicit Codex-only operations and uninstall continue to stop on compatibility failures. Browser session-sharing changes require fully quitting and reopening VS Code; Reload Window does not restart the main process that owns browser profiles.
+The full installer and automatic repair plan Codex customizations independently. If Codex compatibility validation fails, its installed files are preserved and compatible SCM and Integrated Browser repairs still proceed. Explicit Codex-only operations and uninstall continue to stop on compatibility failures. If a workbench or native Git compatibility error stops the full installer, it still restores a compatible shared browser profile and reports the error. Browser session-sharing changes require fully quitting and reopening VS Code because Reload Window keeps the browser process running.
 
 To restore only the SCM workbench without checking optional extension patches:
 
@@ -45,6 +45,10 @@ python3 scripts/install.py --workbench-only
 ```
 
 This uses the existing customization settings and guarded workbench transforms, saves the previous workbench files in the printed backup directory, and refreshes the live workbench components. Reload the affected VS Code window afterward. This option excludes browser profile repairs; use the full installer to restore shared browser sessions. Codex assets, companion extensions, Git configuration, and repository files are untouched. An unsupported or externally modified workbench patch still stops the repair before writing.
+
+### Local workbench CSS
+
+In **Magic Settings → Window → Custom workbench CSS file**, enter an absolute path or a path starting with `~/`, then use **Rebuild app**. Sweetiebot reads the current contents on each rebuild or repair and appends the rules after its built-in styles. Reload the VS Code window to see the result. The default path is `~/Library/Application Support/Sweetiebot/workbench.css`. Clear the setting to remove custom rules on the next rebuild or repair. Uninstall removes the applied rules and keeps your source file.
 
 ## Codex queue compatibility checks
 

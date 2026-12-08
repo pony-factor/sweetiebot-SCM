@@ -1,7 +1,7 @@
 'use strict';
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const {postCommitSpellcheck} = require('../../../extension/commits/post-commit-spellcheck-notice');
+const {postCommitSpellcheck} = require('../../../extension/commits/spellcheck/post-commit-notice');
 
 test('post-commit spellcheck toolbar reads and persists the same global Git opt-in', async () => {
   let value;
@@ -20,8 +20,8 @@ test('post-commit spellcheck toolbar reads and persists the same global Git opt-
   assert.equal(await postCommitSpellcheck('get', git), true);
   assert.equal(await postCommitSpellcheck('toggle', git), false);
   assert.deepEqual(calls.filter(args => !args.includes('--get')), [
-    ['config', '--global', 'scm-toolkit.post-commit-spellcheck', 'true'],
-    ['config', '--global', 'scm-toolkit.post-commit-spellcheck', 'false']
+    ['config', '--global', 'sweetiebot.post-commit-spellcheck', 'true'],
+    ['config', '--global', 'sweetiebot.post-commit-spellcheck', 'false']
   ]);
 });
 test('post-commit spellcheck toolbar does not mask Git config errors', async () => {

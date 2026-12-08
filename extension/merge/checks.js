@@ -11,7 +11,7 @@ async function checkPages(api, endpoint, field) {
   throw Error('GitHub check history is incomplete.');
 }
 
-async function readMergeChecks(api, repository, sha, { expectChecks = false, collectEvidence = false } = {}) {
+async function readMergeChecks(api, repository, sha, { expectChecks = false, collectEvidence = false, collectFailedRuns = false } = {}) {
   const root = 'repos/' + repository + '/commits/' + sha;
   // These three independent GitHub endpoints need no serial round trips.
   const [runs, suites, statuses] = await Promise.all([
@@ -47,8 +47,8 @@ async function readMergeChecks(api, repository, sha, { expectChecks = false, col
   });
   const activeStatuses = latest(statuses, status => status.context);
   const passing = new Set(['success', 'neutral', 'skipped']);
-  const failed = activeRuns.filter(run => run.status === 'completed' && !passing.has(run.conclusion))
-    .map(run => String(run.name || 'GitHub check'));
+  const failedRuns = activeRuns.filter(run => run.status === 'completed' && !passing.has(run.conclusion));
+  const failed = failedRuns.map(run => String(run.name || 'GitHub check'));
   failed.push(...activeStatuses.filter(status => ['failure', 'error'].includes(status.state)).map(status => String(status.context)));
   failed.push(...suites.filter(suite => suite.status === 'completed' && suite.conclusion && !passing.has(suite.conclusion) &&
     !runs.some(run => suite.id && run.check_suite?.id === suite.id)).map(suite => String(suite.app?.name || 'GitHub check suite')));
@@ -56,7 +56,8 @@ async function readMergeChecks(api, repository, sha, { expectChecks = false, col
     ...activeRuns.map(run => ({ name: String(run.name || 'GitHub check'), result: run.status === 'completed' ? String(run.conclusion) : String(run.status) })),
     ...activeStatuses.map(status => ({ name: String(status.context), result: String(status.state) }))
   ] } : {};
-  if (failed.length) return { state: 'failed', names: [...new Set(failed)], hasChecks: true, ...evidence };
+  if (failed.length) return { state: 'failed', names: [...new Set(failed)], hasChecks: true, ...evidence,
+    ...(collectFailedRuns && failed.length === failedRuns.length ? { failedRuns } : {}) };
   const hasChecks = Boolean(runs.length || activeSuites.length || statuses.length);
   const pending = activeRuns.some(run => run.status !== 'completed') ||
     activeSuites.some(suite => suite.status !== 'completed') ||
@@ -88,19 +89,23 @@ async function waitForMergeChecks(api, repository, sha, { expectChecks = false,
   }
 }
 
-function describeMergeChecks(checks) {
+function mergeCheckNames(checks) {
+  const names = checks.state === 'failed' ? checks.names : checks.state === 'pending'
+    ? (checks.evidence || []).filter(check =>
+      ['queued', 'in_progress', 'pending', 'waiting', 'requested'].includes(check.result)).map(check => check.name)
+    : [];
+  return [...new Set(names)];
+}
+
+function describeMergeChecks(checks, { includeNames = true } = {}) {
   const label = {
     failed: 'CI checks failed',
     pending: 'CI checks are still running or queued',
     passed: checks.hasChecks ? 'CI checks passed' : 'GitHub has reported no CI checks'
   }[checks.state];
-  const names = checks.state === 'failed' ? checks.names : checks.state === 'pending'
-    ? (checks.evidence || []).filter(check =>
-      ['queued', 'in_progress', 'pending', 'waiting', 'requested'].includes(check.result)).map(check => check.name)
-    : [];
-  const unique = [...new Set(names)];
+  const unique = includeNames ? mergeCheckNames(checks) : [];
   return unique.length ? `${label} — ${unique.slice(0, 4).join(', ')}${unique.length > 4 ? ` and ${unique.length - 4} more` : ''}.`
     : label + '.';
 }
 
-module.exports = { readMergeChecks, waitForMergeChecks, describeMergeChecks };
+module.exports = { readMergeChecks, waitForMergeChecks, describeMergeChecks, mergeCheckNames };

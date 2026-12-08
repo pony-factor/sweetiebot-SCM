@@ -272,8 +272,17 @@ const { squashMergePullRequest } = require('../../extension/merge/pull-request')
   }), /No verified original human Git author/);
   assert.equal(blockedCalls.filter(([,options]) => options?.method === 'PUT').length, 0,
     'A human PR opener without a linked human original author is not mergeable');
+  const mergedElsewhere = { ...pr, state: 'closed', merged: true, merged_at: '2026-12-04T05:00:00Z',
+    merge_commit_sha: 'b'.repeat(40) };
+  const mergeReads = [];
+  assert.deepEqual(await squashMergePullRequest(input, async (...args) => {
+    mergeReads.push(args);
+    return mergedElsewhere;
+  }), { merged: true, alreadyMerged: true, sha: mergedElsewhere.merge_commit_sha,
+    url: input.result.url, number: input.result.number, base: input.base });
+  assert.deepEqual(mergeReads, [['repos/owner/repo/pulls/12']], 'An external merge requires only a PR read');
   for(const [update,message] of [
-    [{state:'closed'},'no longer open'],
+    [{state:'closed', merged:false, merge_commit_sha: 'b'.repeat(40)},'no longer open'],
     [{draft:true},'ready for review'],
     [{head:{...pr.head,ref:'different'}},'changed'],
     [{base:{...pr.base,ref:'develop'}},'changed'],

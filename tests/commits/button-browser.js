@@ -266,6 +266,40 @@ const css = name => fs.readFileSync(path.join(__dirname, '../../assets/workbench
     assert.equal(await page.locator('#actions').evaluate(node => getComputedStyle(node).borderTopColor), 'rgb(180, 90, 220)');
     await page.mouse.up();
 
+    await page.addStyleTag({content: `
+      .scm-view .scm-input { display: flex; padding-left: 11px; }
+      .scm-view .scm-editor { display: flex; box-sizing: border-box; width: 100%; border: 1px solid transparent; }
+      .modern-ui.monaco-workbench .scm-view .monaco-list-row[aria-level="1"] .monaco-tl-contents > :is(.scm-input, .button-container) {
+        padding-left: 0;
+        padding-right: var(--vscode-spacing-size80);
+      }
+    `});
+    await page.evaluate(() => {
+      document.body.classList.add('modern-ui', 'monaco-workbench');
+      document.body.style.setProperty('--vscode-spacing-size80', '8px');
+      const action = document.getElementById('actions');
+      action.outerHTML = `
+        <div class="monaco-list-row" aria-level="1"><div class="monaco-tl-contents">
+          <div class="scm-input"><div class="scm-editor">
+            <button class="scm-toolkit-branch">flower</button>
+          </div></div>
+        </div></div>
+        <div class="monaco-list-row" aria-level="1"><div class="monaco-tl-contents">
+          ${action.outerHTML}
+        </div></div>
+      `;
+    });
+    for (const width of [320, 900]) {
+      await page.locator('.scm-view').evaluate((node, width) => { node.style.width = width + 'px'; }, width);
+      const branch = await page.locator('.scm-toolkit-branch').boundingBox();
+      const editor = await page.locator('.scm-editor').boundingBox();
+      const action = await page.locator('#actions').boundingBox();
+      const settings = await page.locator('#actions > .scm-toolkit-settings').boundingBox();
+      assert.equal(action.x, branch.x, 'Modern UI Sync starts directly below the branch picker');
+      assert.equal(action.x + action.width, editor.x + editor.width, 'Modern UI Sync ends at the Message row edge');
+      assert.equal(settings.x + settings.width, action.x + action.width - 1, 'Settings sits against the outline border');
+    }
+
     await setup(true);
     for (let i = 0; i < 20; i++) {
       await press();
@@ -341,6 +375,68 @@ const css = name => fs.readFileSync(path.join(__dirname, '../../assets/workbench
           'Message retains usable space beside the branch picker');
       }
     }
+    // Custom SCM icons resolve the user's icon color, not secondary text or link colors.
+    await page.goto('about:blank');
+    const iconControls = [
+      'home', 'delete-branch', 'autocomplete', 'spellcheck', 'post-spellcheck',
+      'codex-coauthor', 'pull-request', 'sync-branch', 'pony-branch',
+      'stacked-branch', 'auto-publish', 'auto-commit'
+    ];
+    await page.setContent(`<div class="scm-view"><div class="scm-editor">
+      ${iconControls.map(name => `<button class="scm-toolkit-${name}"></button>`).join('')}
+      <label class="scm-toolkit-push"><input type="checkbox" class="scm-toolkit-push-checkbox" checked><span class="scm-toolkit-push-mark"></span></label>
+      </div><div class="monaco-action-bar"><div class="action-item"><a class="action-label codicon" style="display:inline-block;width:24px;height:24px;color:var(--vscode-icon-foreground)">x</a></div></div></div>`);
+    await page.addStyleTag({content: `:root {
+      --vscode-icon-foreground: rgb(20, 180, 40);
+      --vscode-foreground: rgb(225, 225, 225);
+      --vscode-descriptionForeground: rgb(100, 100, 100);
+      --vscode-textLink-foreground: rgb(50, 100, 220);
+      --vscode-disabledForeground: rgb(90, 80, 70);
+      --vscode-editorWarning-foreground: rgb(220, 140, 40);
+      --vscode-checkbox-border: rgb(25, 50, 75);
+      --vscode-checkbox-foreground: rgb(75, 50, 25);
+    }` + css('picker.css')});
+    const controlColor = name => page.locator('.scm-toolkit-' + name).evaluate(node => getComputedStyle(node).color);
+    for (const name of iconControls) {
+      assert.equal(await controlColor(name), 'rgb(20, 180, 40)', name);
+    }
+    const clock = page.locator('.scm-toolkit-auto-commit');
+    await clock.evaluate(node => node.setAttribute('aria-pressed', 'false'));
+    assert.equal(await controlColor('auto-commit'), await controlColor('home'));
+    assert.equal(await clock.evaluate(node => getComputedStyle(node, '::after').content), 'none');
+    await clock.evaluate(node => {
+      node.setAttribute('aria-pressed', 'true');
+      node.classList.add('scm-toolkit-auto-commit-active');
+    });
+    assert.equal(await clock.evaluate(node => getComputedStyle(node, '::after').content), '"✓"');
+    assert.equal(await controlColor('auto-commit'), 'rgb(50, 100, 220)');
+    await page.locator('.scm-toolkit-post-spellcheck').evaluate(node => node.classList.add('scm-toolkit-post-spellcheck-active'));
+    assert.equal(await controlColor('post-spellcheck'), 'rgb(50, 100, 220)');
+    const prButton = page.locator('.scm-toolkit-pull-request');
+    await prButton.evaluate(node => {
+      node.classList.add('scm-toolkit-pr-needs-attention');
+      const tooltip = document.createElement('span');
+      tooltip.className = 'scm-toolkit-tooltip';
+      node.append(tooltip);
+    });
+    assert.equal(await controlColor('pull-request'), 'rgb(20, 180, 40)', 'New PR icon remains neutral during warnings');
+    assert.equal(await prButton.locator('.scm-toolkit-tooltip').evaluate(node => getComputedStyle(node).color),
+      'rgb(220, 140, 40)', 'Only the warning tooltip changes color');
+    await page.evaluate(() => document.documentElement.style.setProperty('--vscode-icon-foreground', 'rgb(170, 30, 80)'));
+    assert.equal(await controlColor('home'), 'rgb(170, 30, 80)', 'Live theme changes propagate');
+    for (const name of iconControls) {
+      await page.locator('.scm-toolkit-' + name).evaluate(node => { node.disabled = true; });
+      assert.equal(await controlColor(name), name === 'pull-request' ? 'rgb(170, 30, 80)' : 'rgb(90, 80, 70)', name + ' disabled');
+    }
+    const mark = page.locator('.scm-toolkit-push-mark');
+    assert.equal(await mark.evaluate(node => getComputedStyle(node).borderTopColor), 'rgb(25, 50, 75)');
+    assert.equal(await mark.evaluate(node => getComputedStyle(node, '::after').borderRightColor), 'rgb(75, 50, 25)');
+    await page.locator('.scm-toolkit-push-checkbox').evaluate(node => { node.disabled = true; });
+    assert.equal(await mark.evaluate(node => getComputedStyle(node).borderTopColor), 'rgb(90, 80, 70)');
+    const nativeIcon = page.locator('.action-label.codicon');
+    await nativeIcon.hover();
+    assert.equal(await nativeIcon.evaluate(node => getComputedStyle(node).color), 'rgb(255, 255, 255)', 'Intentional white hover stays intact');
+
     assert.deepEqual(errors, []);
     console.log('Commit button browser tests passed');
   } finally {

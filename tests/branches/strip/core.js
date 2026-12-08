@@ -5,8 +5,10 @@ const fs = require('node:fs/promises');
 const os = require('node:os');
 const path = require('node:path');
 const { execFileSync } = require('node:child_process');
-const { groupBranchRefs, parseGitHubRemote, checkoutBranchStrip, pullRequestCacheKey } = require('../../../extension/branches/strip');
+const { groupBranchRefs, parseGitHubRemote, checkoutBranchStrip, pullRequestCacheKey,
+  omitMergedBranches } = require('../../../extension/branches/strip');
 const { worktreeLocations } = require('../../../extension/branches/worktree-registry');
+const { preparePullRequestBranch } = require('../../../extension/branches/pr-checkout');
 
 assert.equal(parseGitHubRemote('git@github.com:pony-factor/sweetiebot-SCM.git'),
   'github.com/pony-factor/sweetiebot-SCM');
@@ -78,6 +80,30 @@ assert(unknown.branches.every(item => item.hasPr === null));
     git('-C', root, '-c', 'user.name=Test', '-c', 'user.email=test@example.invalid',
       'commit', '--allow-empty', '-m', 'Initial commit');
     git('-C', root, 'worktree', 'add', '-b', 'occupied', topic);
+    const baseTip = git('-C', root, 'rev-parse', 'main');
+    git('-C', topic, '-c', 'user.name=Test', '-c', 'user.email=test@example.invalid',
+      'commit', '--allow-empty', '-m', 'Merged PR head');
+    const mergedTip = git('-C', topic, 'rev-parse', 'HEAD');
+    git('-C', topic, '-c', 'user.name=Test', '-c', 'user.email=test@example.invalid',
+      'commit', '--allow-empty', '-m', 'Post-merge work');
+    const extraTip = git('-C', topic, 'rev-parse', 'HEAD');
+    const mergedPr = { mergedHeads: [{ oid: mergedTip, base: 'main' }] };
+    const sample = [
+      { name: 'main', tip: baseTip, pr: mergedPr },
+      { name: 'current', tip: mergedTip, pr: mergedPr },
+      { name: 'squash-merged', tip: mergedTip, pr: mergedPr },
+      { name: 'older-local-tip', tip: baseTip, pr: mergedPr },
+      { name: 'new-work', tip: extraTip, pr: mergedPr },
+      { name: 'open-pr', tip: mergedTip, pr: { ...mergedPr, hasOpenPr: true } },
+      { name: 'fresh-branch', tip: baseTip },
+      { name: 'updated-remote', tip: mergedTip, origin: true, pr: mergedPr }
+    ].map(item => ({ ...item, local: true }));
+    const sampleRefs = sample.map(item => `refs/heads/${item.name}\t0\t${item.tip}`);
+    sampleRefs.push(`refs/remotes/origin/updated-remote\t0\t${extraTip}`);
+    const visible = await omitMergedBranches(root, sample, sampleRefs.join('\n'), '',
+      'current', 'main', 'origin');
+    assert.deepEqual(visible.map(item => item.name),
+      ['main', 'current', 'new-work', 'open-pr', 'fresh-branch', 'updated-remote']);
     const registry = worktreeLocations(git('-C', root, 'worktree', 'list', '--porcelain'));
     assert.equal(await fs.realpath(registry.get('occupied')), await fs.realpath(topic),
       'Map branch to its real checkout across macOS /var aliases');
@@ -127,6 +153,32 @@ assert(unknown.branches.every(item => item.hasPr === null));
     assert.equal(await checkoutBranchStrip(repository, { branch: 'main' }), 'main',
       'Normal checkout remains available for a branch owned by this worktree');
     assert.equal(checkoutCalls, 1);
+    // Prepare a previously unseen PR using a real remote and a dirty main.
+    const bare = path.join(temporary, 'remote.git');
+    git('init', '--bare', bare);
+    git('-C', root, 'push', bare, mergedTip + ':refs/heads/new-pr');
+    git('-C', root, 'push', bare, mergedTip + ':refs/pull/43/head');
+    git('-C', root, 'remote', 'add', 'origin', 'https://github.com/example/repo.git');
+    git('-C', root, 'config', 'url.' + bare + '.insteadOf', 'https://github.com/example/repo.git');
+    await fs.writeFile(path.join(root, 'main-draft.txt'), 'untouched\n');
+    git('-C', root, 'add', 'main-draft.txt');
+    const before = git('-C', root, 'status', '--porcelain');
+    const index = git('-C', root, 'write-tree');
+    const base = { ref: 'main', repositoryCloneUrl: { host: 'github.com', owner: 'example', repositoryName: 'repo' } };
+    const pr = { number: 42, base, head: { ...base, ref: 'new-pr', sha: mergedTip } };
+    assert.equal(await preparePullRequestBranch(root, pr), 'new-pr');
+    assert.equal(git('-C', root, 'rev-parse', 'new-pr'), mergedTip);
+    assert.equal(git('-C', root, 'config', 'branch.new-pr.remote'), 'origin');
+    assert.equal(await preparePullRequestBranch(root, pr), 'new-pr');
+    const fork = { number: 43, base, head: { ref: 'main', sha: mergedTip,
+      repositoryCloneUrl: { host: 'github.com', owner: 'contributor', repositoryName: 'repo' } } };
+    assert.equal(await preparePullRequestBranch(root, fork), 'pr/contributor/43');
+    assert.equal(git('-C', root, 'rev-parse', 'pr/contributor/43'), mergedTip);
+    assert.equal(git('-C', root, 'branch', '--show-current'), 'main');
+    assert.equal(git('-C', root, 'rev-parse', 'HEAD'), baseTip);
+    assert.equal(git('-C', root, 'write-tree'), index);
+    assert.equal(git('-C', root, 'status', '--porcelain'), before);
+
   } finally {
     await fs.rm(temporary, { recursive: true, force: true });
   }

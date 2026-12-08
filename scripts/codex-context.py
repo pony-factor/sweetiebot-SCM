@@ -90,7 +90,12 @@ def transform(source, kind, enabled=True):
             f'scmToolkitRegisterCodexWorkspaceHandoff({match["provider"]},{match["vscode"]}{",true" if queue else ""}),'
             f'scmToolkitRegisterCodexPermissions({match["provider"]},{match["vscode"]}),', 1)
     else:
-        replacement = f'({original},scmToolkitRegisterCodexSnapshot({match["api"]}),scmToolkitRegisterCodexPermissionsMenu({match["api"]}))'
+        # The API acquisition may initialize a variable declaration. Keep the
+        # binding intact and wrap the initializer, returning the original API.
+        replacement = (f'{match["api"]}=(sweetiebotApi=>{{'
+                       'scmToolkitRegisterCodexSnapshot(sweetiebotApi);'
+                       'scmToolkitRegisterCodexPermissionsMenu(sweetiebotApi);'
+                       'return sweetiebotApi})(acquireVsCodeApi())')
     edits = [(original, replacement), *queue]
     for old, new in edits:
         source = source.replace(old, new, 1)
@@ -98,6 +103,8 @@ def transform(source, kind, enabled=True):
     if kind == 'webview':
         helper = (ASSETS / 'composer/focus.js').read_text() + '\n' + (ASSETS / 'rate-limit-continuation.js').read_text() + '\n' + helper
     if kind == 'host':
+        direction = HERE.parent / 'extension/branches/experiment/direction.js'
+        helper += '\n' + direction.read_text().split('module.exports = ', 1)[1]
         helper += '\n' + (ASSETS / 'workspace-handoff-host.js').read_text()
     helper += '\n' + (ASSETS / f'permissions-{kind}.js').read_text()
     result = (source + START + '/* edit:' + json.dumps(edits) + ' */\n'
