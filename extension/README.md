@@ -12,6 +12,10 @@ The command also requires an installed Ollama chat model, reuses the local serve
 
 Text and filename checks cover common credentials (including Stellar seeds), contact information, personal identifiers, confidential content, and metadata. Checksum checks distinguish structurally valid Stellar seeds and payment-card candidates from simple patterns. Bounded in-memory ZIP/Office extraction examines document XML, member names, and embedded pictures. Optional locally installed Tesseract, pdftotext, pdfinfo, pdftoppm, and ExifTool inspect supported images, PDF pages, and metadata over stdin; they are not downloaded automatically. Nested or unsupported archives, encrypted members, and PDF pages beyond the rendering limit remain explicit coverage gaps. Other binary formats, encrypted or oversized objects, missing history, and documents needing additional inspection are explicitly identified as coverage gaps. An audit with no findings is not a guarantee that the repository is safe. Review historical access, rotate exposed credentials, and separately authorize and coordinate any history cleanup.
 
+### Test Data Detection
+
+Choose whether to enable Test Data Detection when starting the audit. This adds a separate report section for likely synthetic data, reserved example email domains, and test or fixture paths. AI can independently flag likely generated test data. Neither path names nor AI classifications whitelist files or suppress credential, email, physical address, or other privacy findings. Email addresses (including common obfuscation) and physical addresses have dedicated deterministic and AI categories; physical address patterns cover common street abbreviations, labeled address fields, post office boxes, and several international formats, with local AI supplementing the patterns.
+
 ## Credits
 
 ### EFS Activity Bar icon

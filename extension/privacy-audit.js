@@ -17,15 +17,23 @@ const rules = [
   ["credential-assignment", /\b(?:password|passwd|api[_ -]?key|client[_ -]?secret|access[_ -]?token|secret[_ -]?key)\s*["']?\s*[:=]\s*["']?[^\s"'<>]{8,}/i],
   ["credential-url", /[a-z][a-z0-9+.-]*:\/\/[^/\s:@]+:[^/\s@]+@/i],
   ["session-credential", /\b(?:authorization\s*:\s*(?:bearer|basic)\s+[A-Za-z0-9+/=_-]{12,}|(?:session[_-]?id|refresh[_-]?token|cookie[_-]?secret|webhook[_-]?secret)\s*["']?\s*[:=]\s*["']?[A-Za-z0-9+/=_-]{12,})/i],
-  ["email-address", /\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b/i],
+  ["email-address", /[\p{L}\p{N}.!#$%&'*+/=?^_\x60{|}~-]+@(?:[\p{L}\p{N}](?:[\p{L}\p{N}-]*[\p{L}\p{N}])?\.)+(?:[\p{L}]{2,63}|xn--[a-z0-9-]{2,59})\b/iu],
+  ["obfuscated-email-address", /\b[A-Z0-9._%+-]+\s*(?:\[\s*at\s*\]|\(\s*at\s*\)|\s+at\s+)\s*[A-Z0-9-]+(?:\s*(?:\[\s*dot\s*\]|\(\s*dot\s*\)|\s+dot\s+|\.)\s*[A-Z0-9-]+)+\b/i],
   ["personal-identifier", /\b\d{3}-\d{2}-\d{4}\b|\b(?:passport|social security|national id|driver.?s licen[cs]e|date of birth|taxpayer id)\s*[:=]\s*\S+/i],
-  ["phone-or-address", /\b(?:\+1[-. ]?)?\(?\d{3}\)?[-. ]\d{3}[-. ]\d{4}\b|\b\d{1,6}\s+[A-Z0-9 .'-]{2,45}\s+(?:street|avenue|road|drive|lane|boulevard|court|way)\b/i],
+  ["phone-number", /(?:\b(?:\+?1[-. ]?)?\(?\d{3}\)?[-. ]\d{3}[-. ]\d{4}\b|\+\d{1,3}(?:[ .()-]+\d{1,5}){2,5}\b)/],
+  ["physical-address", /(?:\b\d{1,6}[A-Z]?(?:[-/]\d{1,6})?[ \t]+(?:[\p{L}\p{N}.'’#-]+[ \t]+){1,7}(?:street|st|avenue|ave|road|rd|drive|dr|lane|ln|boulevard|blvd|court|ct|way|place|pl|terrace|ter|circle|cir|parkway|pkwy|highway|hwy|trail|trl|square|sq|close|crescent|cres|rue|strasse|straße)\b|\b(?:p\.?[ \t]*o\.?[ \t]*box|post office box|apartado postal|case postale)[ \t]+\d+\b|\b(?:rue|avenue|boulevard|chemin|calle|avenida|via|viale|rua|estrada|strada|straat|straße|strasse)[ \t]+(?:[\p{L}.'’-]+[ \t]+){1,6}\d{1,6}[A-Z]?\b|\b[\p{L}.'’-]+(?:straße|strasse|weg|gasse|platz|straat|laan|plein)[ \t]+\d{1,6}[A-Z]?\b)/iu],
+  ["physical-address", /(?:\b(?:street[_ -]?address|address[_ -]?line[_ -]?[12]|residential[_ -]?address|home[_ -]?address|mailing[_ -]?address|physical[_ -]?address|postal[_ -]?address|billing[_ -]?address|shipping[_ -]?address)\b["']?\s*[:=]\s*["']?\s*\d{1,6}[A-Z]?[ \t]+[\p{L}\p{N}.'’# -]{3,80}|\b\d{1,6}[ \t]+(?:rue|avenue|boulevard|chemin|calle|avenida|via|rua)[ \t]+[\p{L}.'’ -]{3,80})/iu],
   ["financial-or-medical-data", /\b(?:bank account|routing number|credit card|medical record|patient id|account number)\s*[:=]\s*\S+/i],
   ["confidential-content", /\b(?:strictly confidential|attorney.client privileged|internal use only|non.disclosure agreement|confidential and proprietary|protected health information)\b/i],
   ["sensitive-metadata", /\b(?:GPSLatitude|GPSLongitude|GPSPosition|GPSCoordinates|GPSInfo|exif:GPS|locationCreated|xmp:CreatorTool|dc:creator|document author|device serial number)\b/i]
 ];
 const remediation = {
   "ai-credential": "Verify the candidate privately, revoke and rotate exposed credentials, and review access logs.",
+  "ai-email-address": "Review the email address privately and assess access, retention, and notification obligations.",
+  "ai-physical-address": "Review the suspected residential, mailing, or other physical address privately and assess disclosure risk.",
+  "ai-test-data": "Verify that the data is truly synthetic and was not derived from real people, credentials, or confidential records.",
+  "test-data-marker": "Verify the apparent sample or synthetic data privately; all independent exposure findings still require review.",
+  "test-fixture-path": "Review the test or fixture file for real data copied into tests; the path alone does not establish that the contents are synthetic.",
   "ai-personal-information": "Review the personal information privately and assess access, retention, and notification obligations.",
   "ai-identification-photo": "Review the suspected identity photograph privately, restrict access, and assess incident-response obligations.",
   "ai-confidential-document": "Confirm the classification privately, restrict access, and assess disclosure obligations.",
@@ -42,7 +50,9 @@ const remediation = {
   "credential-file": "Review locally and rotate any credentials contained in the file.",
   "email-address": "Review personal contact information and assess access, retention, and notification obligations.",
   "personal-identifier": "Restrict access and review incident-response and notification obligations.",
-  "phone-or-address": "Review personal contact or location information privately.",
+  "phone-number": "Review the telephone number privately and assess disclosure risk.",
+  "physical-address": "Review the physical or mailing address privately and assess disclosure risk.",
+  "obfuscated-email-address": "Review the potentially obfuscated email address privately and assess disclosure risk.",
   "financial-or-medical-data": "Restrict access and consult the applicable privacy and incident-response process.",
   "confidential-content": "Confirm classification, restrict access, and assess disclosure obligations.",
   "confidential-document-review": "Review the document locally; this format has not been fully decoded.",
@@ -52,8 +62,15 @@ const remediation = {
   "uninspected-object": "Inspect the object locally using a trusted format-specific tool; this audit did not fully scan it."
 };
 
+const testCategories = new Set(["test-data-marker", "test-fixture-path", "ai-test-data"]);
+
 function scanText(text) {
-  const results = rules.filter(([, pattern]) => pattern.test(text)).map(([name]) => name);
+  const normalized = text.normalize("NFKC");
+  const results = [...new Set(rules.filter(([, pattern]) => pattern.test(normalized)).map(([name]) => name))];
+  if (/\b(?:synthetic[ _-]+(?:data|record|identity|fixture)|(?:dummy|mock|fake|sample|test)[ _-]+(?:data|record|fixture|identity|credentials)|generated[ _-]+test[ _-]+data)\b/i.test(normalized) ||
+      /@(?:[a-z0-9-]+\.)*(?:example\.(?:com|net|org)|[a-z0-9-]+\.(?:test|invalid|example))\b/i.test(normalized)) {
+    results.push("test-data-marker");
+  }
   if (validStellarSeed(text)) results.push("stellar-secret-validated");
   if (validCard(text)) results.push("payment-card-candidate");
   return results;
@@ -61,6 +78,7 @@ function scanText(text) {
 
 function scanPath(path) {
   const results = scanText(path);
+  if (/(?:^|\/)(?:tests?|__tests__|fixtures?|__fixtures__|testdata|test[-_ ]data|mocks?|__mocks__|specs?|snapshots?|__snapshots__)(?:\/|$)|(?:^|[._-])(?:test|spec|fixture|mock)\.[^/]+$/i.test(path)) results.push("test-fixture-path");
   if (/(?:^|\/)(?:\.env(?:\.[^/]+)?|id_rsa|id_ed25519|credentials(?:\.[^/]+)?|secrets(?:\.[^/]+)?|[^/]+\.(?:pem|p12|pfx|key|kdbx))$/i.test(path)) results.push("credential-file");
   if (/(?:passport|identity|identification|driver[-_ ]?licen[cs]e|id[-_ ]?(?:card|photo)|selfie|kyc|ssn|tax[-_ ]?return|medical[-_ ]?record)/i.test(path)) results.push("personal-identifier");
   if (/(?:confidential|nda|private|payroll|personnel|bank[-_ ]?statement|investor[-_ ]?list)/i.test(path)) results.push("confidential-content");
@@ -205,17 +223,19 @@ async function git(root, args, signal) {
   }
 }
 
-async function auditRepository(root, { signal, progress = () => {}, inspect = inspectLocalFormats, classifier } = {}) {
+async function auditRepository(root, { signal, progress = () => {}, inspect = inspectLocalFormats, classifier, detectTestData = false } = {}) {
   const check = () => { if (signal?.aborted) throw new Error("Privacy audit cancelled."); };
   const read = args => { check(); return git(root, args, signal); };
   const report = {
     version: 1, scope: "Locally available Git history at captured ref tips and HEAD",
     complete: true, commitsScanned: 0, blobsScanned: 0, uninspectedBlobs: 0,
     refs: [], findings: [], gaps: [],
+    testDataDetection: { enabled: detectTestData, findings: [], refFindings: [] },
     ai: { enabled: Boolean(classifier), vision: Boolean(classifier?.vision), requestsCompleted: 0, requestsFailed: 0 },
     limitations: [
       "No network fetch; remote refs may be stale. Reflog-only, dangling, inaccessible, and submodule histories are excluded.",
       "Pattern and local AI matches are candidates, not verified secrets or personal data; absence of findings is not proof of safety.",
+      "Test data detection is an optional independent review category. Test paths, reserved domains, or AI test-data labels never suppress potential privacy exposures.",
       "AI classification uses bounded overlapping text chunks and locally supported image formats. Truncation or failed classification is reported as a coverage gap.",
       "Bounded in-memory ZIP/Office extraction, optional local OCR, PDF rendering/text, and metadata tools inspect supported documents and images. Nested, encrypted, oversized, or unsupported members remain review candidates. No identification of individuals.",
       "Nonstandard ref names and all file paths are fingerprinted; use their Git tip, commit, and blob IDs to locate them privately.",
@@ -225,6 +245,7 @@ async function auditRepository(root, { signal, progress = () => {}, inspect = in
   };
   const gap = name => { report.complete = false; if (!report.gaps.includes(name)) report.gaps.push(name); };
   if (!classifier) gap("AI classification unavailable");
+  const includeCategory = kind => detectTestData || !testCategories.has(kind);
   let consecutiveAiFailures = 0;
   let aiStopped = false;
   async function classify(text, image) {
@@ -240,7 +261,7 @@ async function auditRepository(root, { signal, progress = () => {}, inspect = in
       try {
         const output = await classifier.classify({ text: bounded.slice(offset, offset + 6000), image: offset === 0 ? image : undefined, signal });
         if (!Array.isArray(output) || output.some(kind => !aiCategories.includes(kind))) throw new Error("Invalid category");
-        for (const kind of output) results.add(kind);
+        for (const kind of output) if (includeCategory(kind)) results.add(kind);
         report.ai.requestsCompleted++;
         consecutiveAiFailures = 0;
       } catch {
@@ -275,7 +296,12 @@ async function auditRepository(root, { signal, progress = () => {}, inspect = in
   for (const [ref, tip] of roots) {
     check();
     const label = ref === "HEAD" ? "HEAD" : refLabel(ref);
-    report.refs.push({ ref: label, tip, kind: ref.startsWith("refs/heads/") ? "local-branch" : ref.startsWith("refs/remotes/") ? "remote-tracking" : ref.startsWith("refs/tags/") ? "tag" : "other", nameExposure: [...new Set([...scanText(ref), ...await classify(ref)])].map(category => ({ category, remediation: remediation[category] })) });
+    const refCategories = [...new Set([...scanText(ref), ...await classify(ref)])].filter(includeCategory);
+    const nameExposure = refCategories.filter(kind => !testCategories.has(kind)).map(category => ({ category, remediation: remediation[category] }));
+    if (detectTestData) for (const category of refCategories.filter(kind => testCategories.has(kind))) {
+      report.testDataDetection.refFindings.push({ ref: label, tip, category, remediation: remediation[category] });
+    }
+    report.refs.push({ ref: label, tip, kind: ref.startsWith("refs/heads/") ? "local-branch" : ref.startsWith("refs/remotes/") ? "remote-tracking" : ref.startsWith("refs/tags/") ? "tag" : "other", nameExposure });
     try {
       const commits = (await read(["rev-list", tip])).toString().trim().split("\n");
       for (const commit of commits) {
@@ -289,6 +315,7 @@ async function auditRepository(root, { signal, progress = () => {}, inspect = in
   const pathClassifications = new Map();
   const findings = new Map();
   function record(kind, source, commit, blob, pathId) {
+    if (!includeCategory(kind)) return;
     const id = [kind, source, blob || "", pathId || "", source === "commit-metadata" ? commit : ""].join(":");
     if (!findings.has(id)) findings.set(id, { category: kind, source, ...(blob ? { blob } : {}), ...(pathId ? { pathId } : {}), commits: [], refs: [], remediation: remediation[kind] });
     const entry = findings.get(id);
@@ -364,7 +391,8 @@ async function auditRepository(root, { signal, progress = () => {}, inspect = in
     } catch { check(); gap("One or more commit snapshots could not be fully read"); }
     progress(report.commitsScanned, memberships.size);
   }
-  report.findings = [...findings.values()];
+  report.findings = [...findings.values()].filter(item => !testCategories.has(item.category));
+  report.testDataDetection.findings = [...findings.values()].filter(item => testCategories.has(item.category));
   check();
   return report;
 }
@@ -393,6 +421,12 @@ function registerPrivacyAudit(vscode, context) {
       if (!selected) return;
       const consent = await vscode.window.showWarningMessage("Scan locally available Git history with local AI and deterministic checks? Historical data will be sent only to the local Ollama server with cloud features disabled. No files or refs will be modified.", { modal: true }, "Audit");
       if (consent !== "Audit") return;
+      const testDataOption = await vscode.window.showQuickPick([
+        { label: "Detect test data", description: "Identify synthetic data and test fixtures in a separate report section", enabled: true },
+        { label: "Do not detect test data", description: "Run all privacy exposure checks without separate fixture classification", enabled: false }
+      ], { title: "Test Data Detection", placeHolder: "Test and fixture files are always scanned for real exposures" });
+      if (!testDataOption) return;
+      const detectTestData = testDataOption.enabled;
       let models;
       try { models = await availableModels(); }
       catch { await vscode.window.showWarningMessage("Privacy audit requires local Ollama with cloud features disabled and a verifiable cloud status. Set OLLAMA_NO_CLOUD=1, restart Ollama, and retry."); return; }
@@ -403,14 +437,14 @@ function registerPrivacyAudit(vscode, context) {
       const visionChoices = modelChoices.filter(item => item.model.vision);
       const visionChoice = !choice.model.vision && visionChoices.length ? await vscode.window.showQuickPick(visionChoices, { placeHolder: "Choose a local vision model for photographs and document pages" }) : choice;
       if (!visionChoice && visionChoices.length) return;
-      const classifier = createClassifier(choice.model, { visionModel: visionChoice?.model.vision ? visionChoice.model : undefined });
+      const classifier = createClassifier(choice.model, { visionModel: visionChoice?.model.vision ? visionChoice.model : undefined, detectTestData });
       const report = await vscode.window.withProgress({ location: vscode.ProgressLocation.Notification, title: "Repository privacy audit", cancellable: true }, async (progress, token) => {
         const controller = new AbortController();
         const subscription = token.onCancellationRequested(() => controller.abort());
         if (token.isCancellationRequested) controller.abort();
         try {
           return await auditRepository(repositories[selected.index].rootUri.fsPath, {
-            classifier, signal: controller.signal, progress: (done, total) => progress.report({ message: done + " / " + total + " commits" })
+            classifier, detectTestData, signal: controller.signal, progress: (done, total) => progress.report({ message: done + " / " + total + " commits" })
           });
         } finally { subscription.dispose(); }
       });

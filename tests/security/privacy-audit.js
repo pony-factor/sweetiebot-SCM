@@ -6,7 +6,7 @@ const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 const { inspectZip, validStellarSeed, validCard, textFromXml } = require("../../extension/privacy-audit-formats");
-const { auditRepository, scanBlob } = require("../../extension/privacy-audit");
+const { auditRepository, scanBlob, scanPath } = require("../../extension/privacy-audit");
 const { availableModels, createClassifier, parseCategories } = require("../../extension/privacy-audit-ai");
 
 async function main() {
@@ -19,7 +19,8 @@ async function main() {
     const seed = "S" + "A".repeat(55);
     const email = "private.person@example.test";
     const filename = "passport-" + email + ".jpg";
-    fs.writeFileSync(path.join(root, "fixture.txt"), seed + "\n" + email);
+    const street = "123 Example Ave., Apt 4";
+    fs.writeFileSync(path.join(root, "fixture.txt"), seed + "\n" + email + "\n" + street + "\nsynthetic test data");
     fs.writeFileSync(path.join(root, filename), Buffer.from([255, 216, 0, 255, 217]));
     fs.writeFileSync(path.join(root, "contract.pdf"), "%PDF-1.7\nstrictly confidential");
     git("add", ".");
@@ -38,16 +39,36 @@ async function main() {
       assert.equal(endpoint, "/api/chat");
       calls.push(payload);
       const input = payload.messages[1];
-      return { message: { content: JSON.stringify({ categories: input.images ? ["ai-identification-photo"] : input.content.includes(email) ? ["ai-personal-information"] : [] }) } };
+      return { message: { content: JSON.stringify({ categories: input.images ? ["ai-identification-photo"] : input.content.includes(email) ? ["ai-personal-information", "ai-email-address", ...(payload.format.properties.categories.items.enum.includes("ai-test-data") ? ["ai-test-data"] : [])] : [] }) } };
     };
     const models = await availableModels({ request });
     assert.deepEqual(models, [{ name: "fixture:7b", vision: true }]);
-    const classifier = createClassifier(models[0], { request });
-    const report = await auditRepository(root, { classifier, inspect: async (buffer, kinds) => ({ categories: kinds.includes("image-review") ? ["identification-photo-review"] : [], text: "" }) });
+    const classifier = createClassifier(models[0], { request, detectTestData: true });
+    const report = await auditRepository(root, { classifier, detectTestData: true, inspect: async (buffer, kinds) => ({ categories: kinds.includes("image-review") ? ["identification-photo-review"] : [], text: "" }) });
     assert.ok(report.ai.requestsCompleted > 0);
     assert.ok(calls.some(payload => payload.messages[1].images));
     assert.ok(report.findings.some(item => item.category === "ai-identification-photo" && item.source === "blob"));
     assert.ok(report.findings.some(item => item.category === "ai-personal-information"));
+    assert.ok(report.findings.some(item => item.category === "ai-email-address"));
+    assert.ok(report.findings.some(item => item.category === "physical-address"));
+    assert.ok(report.testDataDetection.enabled);
+    assert.ok(report.testDataDetection.findings.some(item => item.category === "test-data-marker" && item.source === "blob"));
+    assert.ok(report.testDataDetection.findings.some(item => item.category === "ai-test-data"));
+    assert.ok(report.testDataDetection.refFindings.some(item => item.category === "test-data-marker"));
+    assert.ok(!report.findings.some(item => /^(?:test-|ai-test-data)/.test(item.category)));
+    assert.ok(scanPath("tests/fixtures/customer.json").includes("test-fixture-path"));
+    for (const value of ["123 Example Ave.", "10 Downing St", "12 rue Exemple", "Musterstraße 12", "PO Box 123", "address_line_1: 123 Example Building"]) {
+      assert.ok(scanBlob(Buffer.from(value)).includes("physical-address"), "Missing physical address category");
+    }
+    assert.ok(scanBlob(Buffer.from("user [at] example [dot] test")).includes("obfuscated-email-address"));
+    const withoutTests = await auditRepository(root, {
+      classifier: createClassifier(models[0], { request }),
+      inspect: async () => ({ categories: [], text: "" })
+    });
+    assert.deepEqual(withoutTests.testDataDetection, { enabled: false, findings: [], refFindings: [] });
+    for (const category of ["stellar-secret", "email-address", "physical-address", "ai-email-address"]) {
+      assert.ok(withoutTests.findings.some(item => item.category === category));
+    }
     assert.throws(() => parseCategories({ message: { content: JSON.stringify({ categories: [email] }) } }));
     let sent = false;
     const blocked = createClassifier(models[0], { request: async endpoint => {
@@ -67,7 +88,7 @@ async function main() {
     assert.ok(report.findings.some(item => item.category === "identification-photo-review" && item.source === "blob"));
     assert.ok(report.findings.some(item => item.category === "confidential-document-review"));
     assert.equal(report.complete, false);
-    for (const raw of [seed, email, filename, "fixture@example.test", "strictly confidential", root]) assert.ok(!json.includes(raw));
+    for (const raw of [seed, email, filename, street, "fixture@example.test", "strictly confidential", root]) assert.ok(!json.includes(raw));
     assert.equal(git("show-ref"), beforeRefs);
     assert.equal(git("status", "--porcelain"), beforeStatus);
     const controller = new AbortController();
