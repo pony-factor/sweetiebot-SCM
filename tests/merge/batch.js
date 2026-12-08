@@ -455,6 +455,26 @@ const item = (number, baseSha, patch = null, headSha = number === 1 ? a : b) => 
   assert.equal((await readMergeChecks(checkApi, 'owner/repo', a)).state, 'failed');
   checks.check_runs.push({ id: 2, name: 'test', status: 'completed', conclusion: 'success' });
   assert.equal((await readMergeChecks(checkApi, 'owner/repo', a)).state, 'passed', 'A successful rerun supersedes an old failure');
+  const cancelled = { id: 10, name: 'Smoke', status: 'completed', conclusion: 'cancelled',
+    check_suite: { id: 20 }, updated_at: '2026-12-07T19:38:00Z' };
+  const rerun = { ...cancelled, id: 11, conclusion: 'success', updated_at: '2026-12-07T19:37:00Z' };
+  const interrupted = { ...cancelled, id: 12, name: 'Resources', check_suite: { id: 21 } };
+  const interruptedChecks = await readMergeChecks(async endpoint => {
+    if (endpoint.includes('/check-runs?')) {
+      assert.match(endpoint, /[?&]filter=all(?:&|$)/);
+      return { check_runs: [rerun, interrupted, cancelled] };
+    }
+    if (endpoint.includes('/check-suites?')) return { check_suites: [20, 21].map(id => ({
+      id, status: 'completed', conclusion: 'startup_failure', app: { name: 'GitHub Actions' }
+    })) };
+    return { statuses: [] };
+  }, 'owner/repo', a, { collectEvidence: true, collectFailedRuns: true });
+  assert.equal(interruptedChecks.state, 'failed');
+  assert.deepEqual(interruptedChecks.names, ['Resources']);
+  assert.deepEqual(interruptedChecks.failedRuns, [interrupted]);
+  assert.deepEqual(interruptedChecks.evidence, [
+    { name: 'Smoke', result: 'success' }, { name: 'Resources', result: 'cancelled' }
+  ]);
   checks.check_runs = [];
   assert.equal((await readMergeChecks(checkApi, 'owner/repo', a, { expectChecks: true })).state, 'pending');
   assert.equal((await waitForMergeChecks(checkApi, 'owner/repo', a, { expectChecks: true, timeoutMs: 0 })).state, 'pending');
@@ -487,8 +507,10 @@ const item = (number, baseSha, patch = null, headSha = number === 1 ? a : b) => 
   checks.check_runs[0] = { name: 'test', status: 'completed', conclusion: 'success' };
   checks.check_suites = [{ status: 'in_progress' }];
   assert.equal((await readMergeChecks(checkApi, 'owner/repo', a)).state, 'pending', 'Wait for the full suite, not only its first finished job');
-  checks.check_suites = [{ status: 'completed', conclusion: 'failure' }];
-  assert.equal((await readMergeChecks(checkApi, 'owner/repo', a)).state, 'failed', 'A failed suite cannot pass just because its jobs are absent');
+  checks.check_suites = [{ status: 'completed', conclusion: 'startup_failure' }];
+  const failedSuite = await readMergeChecks(checkApi, 'owner/repo', a, { collectEvidence: true });
+  assert.equal(failedSuite.state, 'failed', 'A failed suite cannot pass just because its jobs are absent');
+  assert.deepEqual(failedSuite.evidence.at(-1), { name: 'GitHub check suite', result: 'startup_failure' });
   checks.check_runs = [{ id: 1, name: 'test', check_suite: { id: 10 }, status: 'completed', conclusion: 'failure' },
     { id: 2, name: 'test', check_suite: { id: 11 }, status: 'completed', conclusion: 'success' }];
   checks.check_suites = [{ id: 10, status: 'completed', conclusion: 'failure' },
