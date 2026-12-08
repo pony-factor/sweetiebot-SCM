@@ -5,6 +5,7 @@ const path = require('node:path');
 const { execFile } = require('node:child_process');
 const { promisify, isDeepStrictEqual } = require('node:util');
 const { independentWorkspaceParent } = require('./trust');
+const { withCheckoutMaintenance } = require('./ownership');
 const { isWorkspaceDirectory, workspaceFileName } = require('./layout');
 
 const execFileAsync = promisify(execFile);
@@ -254,7 +255,12 @@ async function cleanClone(group, name, io, run) {
 
 // A linked worktree shares its Git objects with the original repository. Never
 // recursively remove the checkout: Git must detach it from the shared database.
-async function cleanWorktree(group, name, io, run, dryRun, {
+async function cleanWorktree(group, name, io, run, dryRun, { maintain = withCheckoutMaintenance, ...options } = {}) {
+  return maintain(path.join(group, name),
+    () => cleanUnownedWorktree(group, name, io, run, dryRun, options));
+}
+
+async function cleanUnownedWorktree(group, name, io, run, dryRun, {
   baseDirectory = path.dirname(path.dirname(group)), alive = isAlive
 } = {}) {
   const cwd = path.join(group, name);
@@ -408,7 +414,8 @@ async function hasSavedWorkspaceReference(io, groups, worktree) {
 
 async function pruneManagedWorkspaces({
   baseDirectory = independentWorkspaceParent(), io = fs, run = command,
-  now = Date.now(), alive = isAlive, dryRun = false, log = () => {}, groups
+  now = Date.now(), alive = isAlive, dryRun = false, log = () => {}, groups,
+  maintain = withCheckoutMaintenance
 } = {}) {
   if (!await isPlainDirectory(io, baseDirectory)) return [];
   // Multiple VS Code windows run this extension. An exclusive file lease
@@ -451,20 +458,24 @@ async function pruneManagedWorkspaces({
         const names = await eligibleGroup(io, group, baseDirectory, now, alive);
         if (!names) continue;
         const kind = kinds.get(group);
-        let safe = true;
         if (kind === 'independent-clone') {
-          for (const name of names) if (!await cleanClone(group, name, io, run)) {
-            safe = false; break;
-          }
-          if (!safe || !await eligibleGroup(io, group, baseDirectory, Date.now(), alive)) continue;
-          // Recheck the clones immediately before the destructive operation.
-          for (const name of names) {
-            const dirty = await run('git',
-              ['status', '--porcelain', '--ignored', '--untracked-files=all'], path.join(group, name));
-            if (dirty !== '') { safe = false; break; }
-          }
-          if (!safe) continue;
-          if (!dryRun) await io.rm(group, { recursive: true, force: false });
+          const removed = await maintain(names.map(name => path.join(group, name)), async () => {
+            let safe = true;
+            for (const name of names) if (!await cleanClone(group, name, io, run)) {
+              safe = false; break;
+            }
+            if (!safe || !await eligibleGroup(io, group, baseDirectory, Date.now(), alive)) return false;
+            // Recheck the clones immediately before the destructive operation.
+            for (const name of names) {
+              const dirty = await run('git',
+                ['status', '--porcelain', '--ignored', '--untracked-files=all'], path.join(group, name));
+              if (dirty !== '') { safe = false; break; }
+            }
+            if (!safe) return false;
+            if (!dryRun) await io.rm(group, { recursive: true, force: false });
+            return true;
+          });
+          if (!removed) continue;
         } else if (kind === 'shared-main') {
           if (!await eligibleGroup(io, group, baseDirectory, Date.now(), alive)) continue;
           if (!dryRun) {
@@ -480,7 +491,7 @@ async function pruneManagedWorkspaces({
             candidate !== group && !pruned.includes(candidate)),
           path.join(group, names[0]))) continue;
           if (!await cleanWorktree(group, names[0], io, run, dryRun,
-            { baseDirectory, alive })) continue;
+            { baseDirectory, alive, maintain })) continue;
         } else continue;
         pruned.push(group);
         log((dryRun ? 'Would prune ' : 'Pruned ') + group);
@@ -515,61 +526,63 @@ async function releaseClosedWorktree(group, {
     const manifest = await jsonFile(io, path.join(group, MANIFEST));
     if (!['topic-worktree', 'main-worktree'].includes(manifest?.kind)) return false;
     const cwd = path.join(group, names[0]);
-    const siblings = [];
-    // Saved workspaces, including multi-root ones, can refer to this checkout.
-    // Search the full managed parent instead of assuming same-repository files.
-    for (const entry of await io.readdir(baseDirectory, { withFileTypes: true })) {
-      if (!entry.isDirectory() || entry.isSymbolicLink()) continue;
-      const parent = path.join(baseDirectory, entry.name);
-      siblings.push(parent);
-      if (await jsonFile(io, path.join(parent, MANIFEST))) continue;
-      for (const child of await io.readdir(parent, { withFileTypes: true })) {
-        if (child.isDirectory() && !child.isSymbolicLink()) siblings.push(path.join(parent, child.name));
+    return await withCheckoutMaintenance(cwd, async () => {
+      const siblings = [];
+      // Saved workspaces, including multi-root ones, can refer to this checkout.
+      // Search the full managed parent instead of assuming same-repository files.
+      for (const entry of await io.readdir(baseDirectory, { withFileTypes: true })) {
+        if (!entry.isDirectory() || entry.isSymbolicLink()) continue;
+        const parent = path.join(baseDirectory, entry.name);
+        siblings.push(parent);
+        if (await jsonFile(io, path.join(parent, MANIFEST))) continue;
+        for (const child of await io.readdir(parent, { withFileTypes: true })) {
+          if (child.isDirectory() && !child.isSymbolicLink()) siblings.push(path.join(parent, child.name));
+        }
       }
-    }
-    const referenced = () => hasSavedWorkspaceReference(io,
-      siblings.filter(candidate => candidate !== group), cwd);
-    if (await referenced()) return false;
-    if (await run('git', ['rev-parse', '--show-toplevel'], cwd) !== cwd) return false;
-    const common = await run('git', ['rev-parse', '--path-format=absolute', '--git-common-dir'], cwd);
-    if (!common || path.basename(common) !== '.git') return false;
-    const original = path.dirname(common);
-    if (path.resolve(original) === path.resolve(cwd) ||
-        !await isPlainDirectory(io, original)) return false;
-    const branch = await run('git', ['symbolic-ref', '--quiet', '--short', 'HEAD'], cwd);
-    if (!branch || (manifest.kind === 'main-worktree' ? branch !== 'main' : branch === 'main') ||
-        (manifest.branch && manifest.branch !== branch)) return false;
-    const head = await run('git', ['rev-parse', 'HEAD'], cwd);
-    if (!head || await run('git', ['rev-parse', 'refs/heads/' + branch], original) !== head) return false;
-    const status = () => run('git', ['status', '--porcelain', '--ignored', '--untracked-files=all'], cwd);
-    if (await status() !== '') return false;
-    // Preserve every stash and any staged, unstaged, untracked or ignored file.
-    if (await run('git', ['rev-parse', '--verify', '--quiet', 'refs/stash'], cwd) !== null) return false;
-    const list = await run('git', ['worktree', 'list', '--porcelain'], original);
-    if (!list || !list.split('\n\n').some(block => {
-      const lines = block.split('\n');
-      return lines.includes('worktree ' + cwd) && lines.includes('branch refs/heads/' + branch);
-    })) return false;
+      const referenced = () => hasSavedWorkspaceReference(io,
+        siblings.filter(candidate => candidate !== group), cwd);
+      if (await referenced()) return false;
+      if (await run('git', ['rev-parse', '--show-toplevel'], cwd) !== cwd) return false;
+      const common = await run('git', ['rev-parse', '--path-format=absolute', '--git-common-dir'], cwd);
+      if (!common || path.basename(common) !== '.git') return false;
+      const original = path.dirname(common);
+      if (path.resolve(original) === path.resolve(cwd) ||
+          !await isPlainDirectory(io, original)) return false;
+      const branch = await run('git', ['symbolic-ref', '--quiet', '--short', 'HEAD'], cwd);
+      if (!branch || (manifest.kind === 'main-worktree' ? branch !== 'main' : branch === 'main') ||
+          (manifest.branch && manifest.branch !== branch)) return false;
+      const head = await run('git', ['rev-parse', 'HEAD'], cwd);
+      if (!head || await run('git', ['rev-parse', 'refs/heads/' + branch], original) !== head) return false;
+      const status = () => run('git', ['status', '--porcelain', '--ignored', '--untracked-files=all'], cwd);
+      if (await status() !== '') return false;
+      // Preserve every stash and any staged, unstaged, untracked or ignored file.
+      if (await run('git', ['rev-parse', '--verify', '--quiet', 'refs/stash'], cwd) !== null) return false;
+      const list = await run('git', ['worktree', 'list', '--porcelain'], original);
+      if (!list || !list.split('\n\n').some(block => {
+        const lines = block.split('\n');
+        return lines.includes('worktree ' + cwd) && lines.includes('branch refs/heads/' + branch);
+      })) return false;
 
-    // The source may have reopened while Git was being inspected. No force
-    // removal: changes written during this check make Git refuse to detach.
-    if (!await eligible() || await referenced() || await status() !== '' ||
-        await run('git', ['symbolic-ref', '--quiet', '--short', 'HEAD'], cwd) !== branch ||
-        await run('git', ['rev-parse', 'HEAD'], cwd) !== head ||
-        await run('git', ['rev-parse', 'refs/heads/' + branch], original) !== head) return false;
-    if (await run('git', ['worktree', 'remove', '--', cwd], original) === null) return false;
-    // Only known Sweetiebot metadata is removed; an unexpected new file
-    // prevents rmdir and remains untouched for inspection.
-    await io.rm(path.join(group, MANIFEST), { force: true });
-    await io.rm(path.join(group, ACTIVATED), { force: true });
-    for (const entry of await io.readdir(group, { withFileTypes: true })) {
-      if (!entry.isFile() || !entry.name.startsWith(SESSION_PREFIX) ||
-          !entry.name.endsWith('.json')) continue;
-      const record = await jsonFile(io, path.join(group, entry.name));
-      if (record && !alive(record.pid)) await io.rm(path.join(group, entry.name), { force: true });
-    }
-    await io.rmdir(group).catch(() => {});
-    return true;
+      // The source may have reopened while Git was being inspected. No force
+      // removal: changes written during this check make Git refuse to detach.
+      if (!await eligible() || await referenced() || await status() !== '' ||
+          await run('git', ['symbolic-ref', '--quiet', '--short', 'HEAD'], cwd) !== branch ||
+          await run('git', ['rev-parse', 'HEAD'], cwd) !== head ||
+          await run('git', ['rev-parse', 'refs/heads/' + branch], original) !== head) return false;
+      if (await run('git', ['worktree', 'remove', '--', cwd], original) === null) return false;
+      // Only known Sweetiebot metadata is removed; an unexpected new file
+      // prevents rmdir and remains untouched for inspection.
+      await io.rm(path.join(group, MANIFEST), { force: true });
+      await io.rm(path.join(group, ACTIVATED), { force: true });
+      for (const entry of await io.readdir(group, { withFileTypes: true })) {
+        if (!entry.isFile() || !entry.name.startsWith(SESSION_PREFIX) ||
+            !entry.name.endsWith('.json')) continue;
+        const record = await jsonFile(io, path.join(group, entry.name));
+        if (record && !alive(record.pid)) await io.rm(path.join(group, entry.name), { force: true });
+      }
+      await io.rmdir(group).catch(() => {});
+      return true;
+    });
   } finally {
     await lease.close();
     await io.rm(lock, { force: true });

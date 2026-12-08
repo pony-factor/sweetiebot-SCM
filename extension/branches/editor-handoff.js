@@ -114,7 +114,7 @@ function assertSavedRepositoryDocuments(vscode, root) {
   }
 }
 
-async function moveRepositoryEditors(vscode, root, destination, { existingOnly = false, isCurrent = () => true } = {}) {
+async function moveRepositoryEditors(vscode, root, destination, { existingOnly = false, isCurrent = () => true, transition } = {}) {
   const groups = vscode.window?.tabGroups;
   if (!groups?.all || typeof groups.close !== 'function') return [];
   if (!existingOnly) assertSavedRepositoryDocuments(vscode, root);
@@ -182,21 +182,42 @@ async function moveRepositoryEditors(vscode, root, destination, { existingOnly =
   }
   assertSavedTabs();
   const editors = plans.map(({ tab, targets, ...editor }) => editor);
+  const originalTabs = new Set(groups.all.flatMap(group => group.tabs));
+  const closeSource = async () => {
+    if (transition) assertSavedRepositoryDocuments(vscode, root);
+    assertSavedTabs();
+    const remaining = plans.map(plan => plan.tab).filter(tab => groups.all.some(group => group.tabs.includes(tab)));
+    if (remaining.length && !await groups.close(remaining, true))
+      throw new Error('Could not close the original file editors; the workspace was preserved.');
+  };
+  if (transition) {
+    const destinationFiles = new Set(plans.flatMap(plan => plan.targets.map(uri => localFile(uri)?.fsPath)));
+    transition.commit = closeSource;
+    transition.cancel = async () => {
+      const opened = groups.all.flatMap(group => group.tabs).filter(tab =>
+        !originalTabs.has(tab) && !tab.isDirty &&
+        [tab.input?.uri, tab.input?.original, tab.input?.modified]
+          .some(uri => destinationFiles.has(localFile(uri)?.fsPath) && localFile(uri)));
+      if (opened.length) await groups.close(opened, true);
+    };
+  }
   try {
     for (const editor of editors) {
       const resources = [editor.uri, editor.original, editor.modified].map(localFile).filter(Boolean);
       openingHandoffEditors.set(vscode, new Set(resources.map(uri => uri.fsPath)));
-      await openEditor(vscode, editor);
+      // Keep the original preview alive until VS Code accepts the switch.
+      const replacement = transition ? { ...editor, options: { ...editor.options, preview: false } } : editor;
+      await openEditor(vscode, replacement);
     }
+    assertSavedRepositoryDocuments(vscode, root);
+    assertSavedTabs();
+    if (!transition) await closeSource();
+  } catch (error) {
+    await transition?.cancel().catch(() => {});
+    throw error;
   } finally {
     openingHandoffEditors.delete(vscode);
   }
-  assertSavedRepositoryDocuments(vscode, root);
-  assertSavedTabs();
-  // Opening a preview can already have replaced its original preview tab.
-  const remaining = plans.map(plan => plan.tab).filter(tab => groups.all.some(group => group.tabs.includes(tab)));
-  if (remaining.length && !await groups.close(remaining, true))
-    throw new Error('Could not close the original file editors; the workspace was preserved.');
   return editors;
 }
 

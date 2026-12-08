@@ -31,6 +31,7 @@ function fixture(tracked = false, version = '0.3.0') {
   };
   const dependencies = {
     execute,
+    maintainCheckout: async (root, work) => { assert.equal(root, repository.rootUri.fsPath); return work(); },
     withName: async (_repository, getAvailable, randomInt, create) => {
       const available = await getAvailable();
       return create(available[randomInt(available.length)]);

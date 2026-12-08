@@ -8,6 +8,7 @@ const { promisify } = require('node:util');
 const { independentWorkspaceParent } = require('./workspace/trust');
 const { createWorkspaceDirectory, workspaceFileName } = require('./workspace/layout');
 const { workspaceLease, isAlive } = require('./workspace/prune');
+const { assertWindowOwnership, withWindowOpening, waitForWindowActivation, withCheckoutMaintenance } = require('./workspace/ownership');
 const { worktreeLocations } = require('./worktree-registry');
 const { resolvePythonExecutable } = require('../ui/python-runtime');
 const { prepareCodexHandoff } = require('../codex/workspace-handoff');
@@ -130,6 +131,7 @@ async function mainRoot(root, options = {}) {
   const io = options.io || fs;
   const baseDirectory = options.baseDirectory || independentWorkspaceParent();
   const original = await originalRepository(root, options);
+  const maintenance = { vscode: options.vscode, throwOnBusy: false };
   const branch = await run(['-C', original, 'branch', '--show-current']);
   if (branch === 'main') return original;
   if (branch) {
@@ -145,103 +147,105 @@ async function mainRoot(root, options = {}) {
     return openMainAlongsideTopic(original, baseDirectory, run, io);
   }
   const existing = checkedOutMain(await run(['-C', original, 'worktree', 'list', '--porcelain', '-z']));
-  let released = false, receipt;
   if (existing && await io.realpath(existing) !== original) {
     if (!inside(baseDirectory, existing)) throw new Error('Main is checked out in another source folder; its checkout was preserved.');
-    if (await run(['-C', existing, 'status', '--porcelain']))
-      throw new Error('The managed main checkout has pending edits. Preserve them before reconnecting main to the original source folder.');
-    const head = await run(['-C', existing, 'rev-parse', 'HEAD']);
-    const directory = await run(['-C', existing, 'rev-parse', '--absolute-git-dir']);
-    receipt = path.join(directory, MAIN_RETURN);
-    // Revalidate immediately before releasing branch ownership. No ref or
-    // commit is rewritten, and the retired checkout keeps its files.
-    if (await run(['-C', existing, 'branch', '--show-current']) !== 'main' ||
-        await run(['-C', existing, 'status', '--porcelain']))
-      throw new Error('Main changed while preparing its return; retry the operation.');
-    await run(['-C', existing, 'switch', '--detach']);
-    released = true;
-    try {
-      const headStamp = (await io.stat(path.join(directory, 'HEAD'))).mtimeMs;
-      await io.writeFile(receipt, JSON.stringify({version: 1, root: await io.realpath(existing),
-        destination: original, head, headStamp}) + '\n', {mode: 0o600});
-      await run(['-C', original, 'switch', 'main']);
-    } catch (error) {
-      // A refused checkout (including overlapping original edits) must leave
-      // the old main owner available. Never force a checkout or stage edits.
-      await run(['-C', existing, 'switch', 'main']).catch(() => {});
-      await io.rm(receipt, {force: true}).catch(() => {});
-      throw error;
-    }
+    const moved = await withCheckoutMaintenance([existing, original], async () => {
+      if (await run(['-C', existing, 'status', '--porcelain']))
+        throw new Error('The managed main checkout has pending edits. Preserve them before reconnecting main to the original source folder.');
+      const head = await run(['-C', existing, 'rev-parse', 'HEAD']);
+      const directory = await run(['-C', existing, 'rev-parse', '--absolute-git-dir']);
+      const receipt = path.join(directory, MAIN_RETURN);
+      if (await run(['-C', existing, 'branch', '--show-current']) !== 'main' ||
+          await run(['-C', existing, 'status', '--porcelain']))
+        throw new Error('Main changed while preparing its return; retry the operation.');
+      await run(['-C', existing, 'switch', '--detach']);
+      try {
+        const headStamp = (await io.stat(path.join(directory, 'HEAD'))).mtimeMs;
+        await io.writeFile(receipt, JSON.stringify({version: 1, root: await io.realpath(existing),
+          destination: original, head, headStamp}) + '\n', {mode: 0o600});
+        await run(['-C', original, 'switch', 'main']);
+        return true;
+      } catch (error) {
+        await run(['-C', existing, 'switch', 'main']).catch(() => {});
+        await io.rm(receipt, {force: true}).catch(() => {});
+        throw error;
+      }
+    }, maintenance);
+    if (moved) return original;
+    const stillShared = await registeredMain(original, run, io);
+    if (stillShared) return stillShared;
+    throw new Error('Main moved while opening the checkout. Retry opening shared main.');
   }
-  if (!released) await run(['-C', original, 'switch', 'main']);
+  if (!await withCheckoutMaintenance(original, async () => {
+    await run(['-C', original, 'switch', 'main']);
+    return true;
+  }, maintenance)) throw new Error('The original checkout is in use. Close its window before returning it to main.');
   return original;
 }
 
 async function openFolders(vscode, folders, { forceNewWindow = false,
   baseDirectory = independentWorkspaceParent(), io = fs, kind = 'shared-main',
-  handoff, branch = 'main', editors = [] } = {}) {
+  branch = 'main', prepare = async () => ({}) } = {}) {
   const workspace = vscode.workspace.workspaceFile;
-  if (!forceNewWindow && workspace?.scheme === 'file') {
-    // Keep the existing workbench and workspace identity. Opening a different
-    // workspace file reloads the entire renderer, making a branch switch look
-    // like closing and reopening VS Code. Persist the handoff before updating
-    // folders because changing the first root can restart the extension host.
-    if (handoff) await vscode.commands.executeCommand('sweetiebot.codexHandoff.save', {
-      workspace: workspace.fsPath, plan: handoff
-    });
-    try {
-      // Preserve unchanged leading/trailing roots. In a multi-root window,
-      // replacing an unrelated first folder would unnecessarily restart the
-      // extension host even when only a later repository is changing.
-      const current = vscode.workspace.workspaceFolders;
-      const same = (before, after) => before?.uri.scheme === 'file' &&
-        before.uri.fsPath === after.path && before.name === after.name;
-      let first = 0, last = 0;
-      while (first < current.length && first < folders.length && same(current[first], folders[first])) first++;
-      while (last < current.length - first && last < folders.length - first &&
-          same(current[current.length - last - 1], folders[folders.length - last - 1])) last++;
-      const accepted = vscode.workspace.updateWorkspaceFolders(first,
-        current.length - first - last,
-        ...folders.slice(first, folders.length - last).map(folder => ({ uri: vscode.Uri.file(folder.path), name: folder.name })));
-      if (!accepted) throw new Error('VS Code could not update this workspace’s folders.');
-      return { directory: path.dirname(workspace.fsPath), target: workspace.fsPath, folders };
-    } catch (error) {
-      if (handoff) await vscode.commands.executeCommand('sweetiebot.codexHandoff.clear', workspace.fsPath).catch(() => {});
-      throw error;
-    }
-  }
-  const directory = await createWorkspaceDirectory(baseDirectory, path.basename(folders[0].path), io, { branch });
-  const target = path.join(directory, workspaceFileName(directory));
+  const reuse = !forceNewWindow && workspace?.scheme === 'file';
+  const directory = reuse ? path.dirname(workspace.fsPath)
+    : await createWorkspaceDirectory(baseDirectory, path.basename(folders[0].path), io, { branch });
+  const target = reuse ? workspace.fsPath : path.join(directory, workspaceFileName(directory));
+  let handoff, editors, editorTransition;
   try {
-    // A unique workspace file permits separate windows on the SAME main
-    // folder. It does not introduce another Git checkout or another main ref.
-    const contents = JSON.stringify({ folders }, null, 2) + '\n';
-    await io.writeFile(target, contents);
-    await io.writeFile(path.join(directory, '.sweetiebot-workspace.json'), JSON.stringify({
-      version: 1, kind, repositories: [], workspaceFileContents: contents
-    }, null, 2) + '\n');
-    // A bare folder must reload into a workspace file and gets new editor storage.
-    if (editors.length) await vscode.commands.executeCommand('sweetiebot.editorHandoff.save', target, editors);
-    if (handoff) await vscode.commands.executeCommand('sweetiebot.codexHandoff.save', { workspace: target, plan: handoff });
-    await vscode.commands.executeCommand('vscode.openFolder', vscode.Uri.file(target),
-      forceNewWindow ? { forceNewWindow: true } : { forceReuseWindow: true });
-    return { directory, target, folders };
+    return await withWindowOpening(vscode, folders.map(folder => folder.path), target, async dispatch => {
+      ({ handoff, editors, editorTransition } = await prepare());
+      if (!reuse) {
+        const contents = JSON.stringify({ folders }, null, 2) + '\n';
+        await io.writeFile(target, contents);
+        await io.writeFile(path.join(directory, '.sweetiebot-workspace.json'), JSON.stringify({
+          version: 1, kind, repositories: [], workspaceFileContents: contents
+        }, null, 2) + '\n');
+        if (editors?.length) await vscode.commands.executeCommand('sweetiebot.editorHandoff.save', target, editors);
+      }
+      if (handoff) await vscode.commands.executeCommand('sweetiebot.codexHandoff.save', { workspace: target, plan: handoff });
+      if (reuse) {
+        // Leave unchanged leading/trailing roots in place to avoid unnecessary
+        // extension-host restarts when replacing a later root.
+        const current = vscode.workspace.workspaceFolders;
+        const same = (before, after) => before?.uri.scheme === 'file' &&
+          before.uri.fsPath === after.path && before.name === after.name;
+        let first = 0, last = 0;
+        while (first < current.length && first < folders.length && same(current[first], folders[first])) first++;
+        while (last < current.length - first && last < folders.length - first &&
+            same(current[current.length - last - 1], folders[folders.length - last - 1])) last++;
+        const accepted = await dispatch(() => vscode.workspace.updateWorkspaceFolders(first,
+          current.length - first - last,
+          ...folders.slice(first, folders.length - last).map(folder => ({ uri: vscode.Uri.file(folder.path), name: folder.name }))));
+        if (!accepted) throw new Error('VS Code could not update this workspace’s folders.');
+      } else {
+        await dispatch(() => vscode.commands.executeCommand('vscode.openFolder', vscode.Uri.file(target),
+          forceNewWindow ? { forceNewWindow: true } : { forceReuseWindow: true }));
+      }
+      await editorTransition?.commit?.().catch(error =>
+        console.warn('Sweetiebot could not close the original editors:', error.message));
+      return { directory, target, folders };
+    }, { newWindow: forceNewWindow });
   } catch (error) {
+    await editorTransition?.cancel?.().catch(() => {});
     if (handoff) await vscode.commands.executeCommand('sweetiebot.codexHandoff.clear', target).catch(() => {});
-    if (editors.length) await vscode.commands.executeCommand('sweetiebot.editorHandoff.save', target).catch(() => {});
-    await io.rm(directory, { recursive: true, force: true }).catch(() => {});
+    if (!reuse) {
+      if (editors?.length) await vscode.commands.executeCommand('sweetiebot.editorHandoff.save', target).catch(() => {});
+      await io.rm(directory, { recursive: true, force: true }).catch(() => {});
+    }
     throw error;
   }
 }
 
 async function openSharedMainWorkspace(vscode, options = {}) {
+  await assertWindowOwnership(vscode);
   const run = options.run || git;
   const folders = [];
   for (const folder of vscode.workspace.workspaceFolders || []) {
     if (folder.uri.scheme !== 'file') throw new Error('Shared main requires local Git folders.');
     const location = await fs.realpath(folder.uri.fsPath);
     const root = await fs.realpath(await run(['-C', location, 'rev-parse', '--show-toplevel']));
-    const main = await mainRoot(root, { ...options, allowLinkedMain: true });
+    const main = await mainRoot(root, { ...options, allowLinkedMain: true, vscode });
     folders.push({ path: path.join(main, path.relative(root, location)), name: folder.name });
   }
   if (!folders.length) throw new Error('Open a local Git workspace first.');
@@ -249,20 +253,27 @@ async function openSharedMainWorkspace(vscode, options = {}) {
 }
 
 async function replaceRepository(vscode, root, destination, options) {
-  await require('./commit-drafts').preserveCommitDraft(vscode, root, destination, options.commitDraftValue);
   const run = options.run || git;
+  let replaced = false;
   const folders = await Promise.all((vscode.workspace.workspaceFolders || []).map(async folder => {
     const folderRoot = folder.uri.scheme === 'file'
       ? await run(['-C', folder.uri.fsPath, 'rev-parse', '--show-toplevel']).catch(() => '') : '';
     const [location, canonicalRoot] = folderRoot ? await Promise.all([
       fs.realpath(folder.uri.fsPath), fs.realpath(folderRoot)
     ]) : [folder.uri.fsPath, ''];
-    return { path: canonicalRoot === root
-      ? path.join(destination, path.relative(root, location)) : folder.uri.fsPath, name: folder.name };
+    if (canonicalRoot !== root) return { path: folder.uri.fsPath, name: folder.name };
+    replaced = true;
+    return { path: path.join(destination, path.relative(root, location)), name: folder.name };
   }));
+  if (!replaced) throw new Error('Open the selected repository as a workspace folder before switching worktrees.');
   return duringEditorCheckoutSwitch(vscode, async () => {
-    const editors = await moveRepositoryEditors(vscode, root, destination);
-    return openFolders(vscode, folders, { ...options, editors });
+    return openFolders(vscode, folders, { ...options, async prepare() {
+      await require('./commit-drafts').preserveCommitDraft(vscode, root, destination, options.commitDraftValue);
+      const handoff = await options.prepare?.();
+      const editorTransition = {};
+      const editors = await moveRepositoryEditors(vscode, root, destination, { transition: editorTransition });
+      return { handoff, editors, editorTransition };
+    } });
   });
 }
 
@@ -415,11 +426,15 @@ async function removeTransferredFiles(root, destination, directory, snapshot, ru
 }
 
 async function switchRepository(vscode, root, destination, options) {
-  await saveRepositoryDocuments(vscode, root);
-  const handoff = await prepareCodexHandoff(vscode, root);
+  let handoff;
   try {
     return await replaceRepository(vscode, root, destination, {
-      ...options, forceNewWindow: false, handoff: handoff && { ...handoff, destination }
+      ...options, forceNewWindow: false,
+      async prepare() {
+        await saveRepositoryDocuments(vscode, root);
+        handoff = await prepareCodexHandoff(vscode, root);
+        return handoff && { ...handoff, destination };
+      }
     });
   } catch (error) {
     if (handoff) await vscode.commands.executeCommand('sweetiebot.codex.resumeWorkspaceHandoff',
@@ -432,6 +447,7 @@ async function switchRepository(vscode, root, destination, options) {
 // shows an occupied worktree. Never call ordinary checkout in that case.
 async function routeExistingBranchWorktree(vscode, repository, destination, options = {}) {
   if (!repository.rootUri?.fsPath) return false;
+  await assertWindowOwnership(vscode);
   const root = await fs.realpath(repository.rootUri.fsPath);
   const existing = await fs.realpath(destination).catch(() => null);
   if (!existing) return false;
@@ -457,6 +473,7 @@ async function routeBranch(vscode, repository, { branch, create = false, adoptEx
   const started = performance.now();
   const run = options.run || git;
   if (!repository.rootUri?.fsPath || !branch || !vscode.workspace?.workspaceFolders?.length) return false;
+  await assertWindowOwnership(vscode);
   const root = await fs.realpath(repository.rootUri.fsPath);
   if (!Object.hasOwn(options, 'commitDraftValue') && typeof repository.inputBox?.value === 'string')
     options.commitDraftValue = repository.inputBox.value;
@@ -464,7 +481,7 @@ async function routeBranch(vscode, repository, { branch, create = false, adoptEx
   let original = await originalRepository(root, options);
   const current = await run(['-C', root, 'branch', '--show-current']);
   if (branch === 'main') {
-    const main = await mainRoot(root, { ...options, allowLinkedMain: true });
+    const main = await mainRoot(root, { ...options, allowLinkedMain: true, vscode });
     if (root === main && current === 'main') return true;
     await switchRepository(vscode, root, main, options);
     return true;
@@ -482,8 +499,7 @@ async function routeBranch(vscode, repository, { branch, create = false, adoptEx
     const common = await Promise.all([root, original].map(directory =>
       run(['-C', directory, 'rev-parse', '--path-format=absolute', '--git-common-dir'])));
     // Legacy independent clones have their own refs and pending title jobs.
-    // Keep their existing branch flow instead of routing into another Git DB.
-    if (common[0] !== common[1]) return false;
+    if (common[0] !== common[1]) original = root;
   }
   await run(['-C', original, 'check-ref-format', '--branch', branch]);
   // Reopening an existing topic must use its existing files, including edits.
@@ -494,22 +510,23 @@ async function routeBranch(vscode, repository, { branch, create = false, adoptEx
   if (options.existingOnly && !registeredDestination) return false;
   if (registeredDestination && adoptExisting) throw new Error('The new stacked branch already has a worktree.');
   if (registeredDestination && !create) {
-    // Repoint the current window even when another live VS Code window
-    // already owns the registered worktree.
     return routeExistingBranchWorktree(vscode, repository, registeredDestination, { ...options, branch });
+  }
+  let tracking;
+  if (!create && !await run(['-C', original, 'show-ref', '--verify', '--hash', 'refs/heads/' + branch]).catch(() => '')) {
+    tracking = 'refs/remotes/' + (options.remote || 'origin') + '/' + branch;
+    if (!await run(['-C', original, 'show-ref', '--verify', '--hash', tracking]).catch(() => '')) return false;
   }
   const baseDirectory = options.baseDirectory || independentWorkspaceParent();
   const directory = await createWorkspaceDirectory(baseDirectory, path.basename(original), fs, { branch });
   const destination = path.join(directory, path.basename(original));
   let added = false;
   let transferred = false;
+  let opened = false;
   let handoff;
   let recovery;
   try {
     let phase = performance.now();
-    handoff = await prepareCodexHandoff(vscode, root);
-    prepared.timing('Codex handoff preparation', phase);
-    phase = performance.now();
     // File ownership follows New Branch even when no Codex chat is open.
     await saveRepositoryDocuments(vscode, root);
     const pendingFiles = create ? await capturePendingFiles(root, run) : null;
@@ -530,7 +547,8 @@ async function routeBranch(vscode, repository, { branch, create = false, adoptEx
     phase = performance.now();
     const args = ['-C', original, 'worktree', 'add'];
     if (create && !adoptExisting) args.push('-b', branch);
-    args.push('--', destination, create && !adoptExisting ? (start || 'main') : branch);
+    if (tracking) args.push('--track', '-b', branch);
+    args.push('--', destination, tracking || (create && !adoptExisting ? (start || 'main') : branch));
     if (create && forkScript) {
       if (expectedHead && await run(['-C', root, 'symbolic-ref', 'HEAD']) !== expectedHead) {
         throw new Error('The active branch changed while preparing the new branch.');
@@ -558,33 +576,35 @@ async function routeBranch(vscode, repository, { branch, create = false, adoptEx
       throw new Error('The stacked branch changed before pending edits could be transferred.');
     }
     phase = performance.now();
-    if (pendingFiles) await copyPendingFiles(root, destination, directory, pendingFiles);
-    // The old independent-clone pruner intentionally ignores linked worktrees.
-    await fs.writeFile(path.join(directory, '.sweetiebot-workspace.json'), JSON.stringify({
-      version: 1, kind: 'topic-worktree', repositories: [path.basename(original)]
-    }, null, 2) + '\n');
-    if (pendingFiles) {
+    const openedWorkspace = await replaceRepository(vscode, root, destination, {
+      ...options, branch, forceNewWindow: false,
+      async prepare() {
+        handoff = await prepareCodexHandoff(vscode, root);
+        if (pendingFiles) await copyPendingFiles(root, destination, directory, pendingFiles);
+        await fs.writeFile(path.join(directory, '.sweetiebot-workspace.json'), JSON.stringify({
+          version: 1, kind: 'topic-worktree', repositories: [path.basename(original)]
+        }, null, 2) + '\n');
+        return handoff && { ...handoff, destination };
+      }
+    });
+    opened = true;
+    // Keep the source files and index until VS Code accepts the handoff.
+    // If the source host restarts before cleanup, both copies survive.
+    if (pendingFiles && await waitForWindowActivation(vscode, destination, openedWorkspace.target)) {
       await removeTransferredFiles(root, destination, directory, pendingFiles, run, assertEditorsSaved);
       transferred = true;
       if (gitDirectory) await notifyTransferredWorktree(gitDirectory, paths)
         .catch(error => console.warn('Sweetiebot could not notify shared worktree windows:', error.message));
     }
-    prepared.timing('Transfer and verify pending edits', phase);
-    phase = performance.now();
-    // The user wants this same chat and window to follow the selected branch.
-    // Its turn was stopped before creating the checkout; the destination host
-    // resumes the same thread only after verifying its execution directory.
-    await replaceRepository(vscode, root, destination,
-      { ...options, branch, forceNewWindow: false, handoff: handoff && { ...handoff, destination } });
     prepared.timing('Workspace handoff request', phase);
     prepared.timing('Branch routing total', started);
     return true;
   } catch (error) {
-    if (handoff) {
+    if (handoff && !opened) {
       await vscode.commands.executeCommand('sweetiebot.codex.resumeWorkspaceHandoff',
         { ...handoff, destination: transferred ? destination : root }).catch(() => {});
     }
-    if (!added && !recovery && !error.preservePrepared) await fs.rm(directory, { recursive: true, force: true }).catch(() => {});
+    if (!added && !recovery && !error.preservePrepared) await fs.rmdir(directory).catch(() => {});
     // Once added, retain the checkout and any edits even if opening fails.
     if (transferred) error.message += ' Transferred edits remain in ' + destination + '; the source checkout was cleaned.';
     if (recovery) error.message += ' A recovery copy is saved in ' + recovery + '.';
@@ -611,7 +631,7 @@ async function reconnectManagedMain(vscode, options = {}) {
         receipt.destination !== await originalRepository(root, options)) return false;
   }
   let main;
-  try { main = await mainRoot(root, options); }
+  try { main = await mainRoot(root, { ...options, vscode }); }
   catch (error) {
     if (error.code === 'SWEETIEBOT_ORIGINAL_ON_TOPIC') return false;
     throw error;

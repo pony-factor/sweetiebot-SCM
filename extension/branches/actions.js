@@ -5,7 +5,7 @@ const { readRepositoryGitSetting } = require('../ui/git-settings');
 const { execFile } = require('node:child_process');
 const { randomUUID, createHash } = require('node:crypto');
 const { existsSync } = require('node:fs');
-const { mkdtemp, rm, readFile, writeFile, rename, lstat } = require('node:fs/promises');
+const { mkdtemp, rm, rmdir, readFile, writeFile, rename, lstat } = require('node:fs/promises');
 const os = require('node:os');
 const path = require('node:path');
 const { promisify } = require('node:util');
@@ -22,6 +22,7 @@ const { recoveryPlan } = require('../commits/recovery/finalized');
 const { mergedBranchAction, mergedBranchStatus, warnMergedBranch } = require('./merged-branch');
 const { routeBranch, routeExistingBranchWorktree, recordDeletedBranchReturn } = require('./shared-main');
 const { createStackedBranch } = require('./stacked-branch');
+const { assertWindowOwnership, withCheckoutMaintenance } = require('./workspace/ownership');
 const { worktreeLocations } = require('./worktree-registry');
 const prepared = require('./prepared-worktrees');
 const { isPullRequestReviewBranch } = require('./publish-policy');
@@ -718,23 +719,13 @@ async function syncDefaultBranchInBackground(repository, defaultBranch, remote) 
   const existing = occupied?.split('\0').find(line => line.startsWith('worktree '))?.slice(9);
   const temporary = existing ? null : await mkdtemp(path.join(os.tmpdir(), 'sweetiebot-branch-'));
   const worktree = existing || path.join(temporary, 'worktree');
-  let added = false;
   const checkMain = async () => {
     if (await git(worktree, ['branch', '--show-current']) !== defaultBranch) {
       throw new Error(`The ${defaultBranch} worktree changed branches while preparing the new branch.`);
     }
     return await git(worktree, ['status', '--porcelain', '--untracked-files=all']) === '';
   };
-  try {
-    await checkBranch();
-    // A shared main window already reserves this branch. Reuse that checkout
-    // only while clean; pending edits must never be merged or carried away.
-    if (existing) {
-      if (!await checkMain()) return await git(root, ['rev-parse', `refs/heads/${defaultBranch}`]);
-    } else {
-      await git(root, ['worktree', 'add', '--quiet', worktree, defaultBranch]);
-      added = true;
-    }
+  const synchronize = async () => {
     for (let attempt = 0; ; attempt++) {
       await retryFetch(() => git(worktree, ['fetch', remote, `+refs/heads/${upstream.slice(prefix.length)}:${upstream}`]));
       await checkBranch();
@@ -742,6 +733,9 @@ async function syncDefaultBranchInBackground(repository, defaultBranch, remote) 
       try {
         await git(worktree, ['merge', existing ? '--ff-only' : '--no-edit', upstream]);
       } catch (error) {
+        // This private checkout started clean and remains under our claim.
+        // Abort only the merge we started so Git can remove it without force.
+        if (!existing) await git(worktree, ['merge', '--abort']).catch(() => {});
         throw new Error(`Could not sync ${defaultBranch} in the background. ${errorText(error).includes('CONFLICT') ? 'Its local and remote changes conflict; sync and resolve them before creating a new branch.' : error.stderr?.trim() || error.message} Your current branch was preserved.`, { cause: error });
       }
       const tip = await git(worktree, ['rev-parse', 'HEAD']);
@@ -755,13 +749,32 @@ async function syncDefaultBranchInBackground(repository, defaultBranch, remote) 
         if (attempt >= 2 || !/non-fast-forward|fetch first/i.test(errorText(error))) throw error;
       }
     }
+  };
+  try {
+    await checkBranch();
+    if (existing) {
+      // Shared main can be updated only while clean and by fast-forward.
+      if (!await checkMain()) return await git(root, ['rev-parse', `refs/heads/${defaultBranch}`]);
+      if (defaultBranch === 'main') return await synchronize();
+      return await withCheckoutMaintenance(worktree, synchronize) ||
+        await git(root, ['rev-parse', `refs/heads/${defaultBranch}`]);
+    }
+    await git(root, ['worktree', 'add', '--quiet', worktree, defaultBranch]);
+    const tip = await withCheckoutMaintenance(worktree, async () => {
+      try { return await synchronize(); }
+      finally {
+        await git(root, ['worktree', 'remove', '--', worktree])
+          .catch(error => console.warn('Sweetiebot retained the temporary base checkout:', error.message));
+      }
+    });
+    if (!tip) throw new Error('Another window opened the temporary base checkout. Its files were preserved.');
+    return tip;
   } finally {
-    if (added) await git(root, ['worktree', 'remove', '--force', worktree]);
-    if (temporary) await rm(temporary, { recursive: true, force: true });
+    if (temporary) await rmdir(temporary).catch(() => {});
   }
 }
 
-async function createBranch(repository, { defaultBranch, remote, names, isolateBranch, continueFromBranch, onOfflineMain, usePreparedBase = false }, secureRandomInt) {
+async function createBranch(repository, { defaultBranch, remote, names, isolateBranch, continueFromBranch, onOfflineMain, usePreparedBase = false, mutateCheckout = work => work() }, secureRandomInt) {
   if (!names?.length) throw new Error('No pony branch names are configured.');
   await repository.status();
   if (repository.state.mergeChanges?.length) {
@@ -824,7 +837,7 @@ async function createBranch(repository, { defaultBranch, remote, names, isolateB
   if (merged) {
     return withReservedBranchName(repository, () => availableBranchNames(repository, names, remote),
       secureRandomInt, async branch => {
-        await mergedBranchAction(repository, '--new-branch', branch, remote);
+        await mutateCheckout(() => mergedBranchAction(repository, '--new-branch', branch, remote));
         await repository.status();
         return branch;
       });
@@ -886,12 +899,12 @@ async function createBranch(repository, { defaultBranch, remote, names, isolateB
       if (isolated) {
         // The shared main checkout stays on main even while its title jobs finish.
       } else if (forkScript) {
-        await promisify(execFile)(resolvePythonExecutable(), [
+        await mutateCheckout(() => promisify(execFile)(resolvePythonExecutable(), [
           forkScript, '--fork-branch', `refs/heads/${defaultBranch}`, branch, `refs/heads/${original}`
-        ], { cwd: repository.rootUri.fsPath, timeout: 120000 });
+        ], { cwd: repository.rootUri.fsPath, timeout: 120000 }));
         await repository.status();
       } else {
-        await repository.createBranch(branch, true, start);
+        await mutateCheckout(() => repository.createBranch(branch, true, start));
       }
       if (offlineReason) {
         try { onOfflineMain?.({ branch, defaultBranch, reason: offlineReason }); }
@@ -1681,6 +1694,7 @@ function registerBranchCommands(vscode, context) {
     }
   }));
   const resolveRepository = async uri => {
+    await assertWindowOwnership(vscode);
     const extension = vscode.extensions.getExtension('vscode.git');
     if (!extension) throw new Error('The VS Code Git extension is unavailable.');
     const git = await extension.activate();
@@ -1732,6 +1746,7 @@ function registerBranchCommands(vscode, context) {
         if (command === 'sweetiebot.createBranch' && repository.rootUri?.fsPath)
           await require('./commit-drafts').preserveCommitDraft(vscode, repository.rootUri.fsPath, undefined, commitDraftValue);
         const attempt = async () => {
+          await assertWindowOwnership(vscode);
           const remote = options?.remote || 'origin';
           const defaultBranch = needsDefaultBranch.has(command)
             && !(command === 'sweetiebot.createBranch' && options.continueFromBranch)
@@ -1786,18 +1801,19 @@ function registerBranchCommands(vscode, context) {
               return result;
             }
           }
-          const result = await action(repository, {
+          const actionOptions = {
             ...options, defaultBranch,
             ...(command === 'sweetiebot.createBranch' ? {
               usePreparedBase: vscode.workspace?.isTrusted === true && prepared.config(vscode).enabled,
+              mutateCheckout: work => repository.rootUri?.fsPath
+                ? withCheckoutMaintenance(repository.rootUri.fsPath, work, { vscode }) : work(),
               onOfflineMain: ({ branch, defaultBranch: base }) => {
                 void vscode.window?.showWarningMessage?.(
                   `Created "${branch}" from local ${base}. GitHub was unreachable during branch preparation; the remote may have newer commits. Sync ${base} when connectivity returns.`
                 );
               },
-              ...(defaultBranch === 'main' ? {
-                isolateBranch: (branch, start, fork) => routeBranch(vscode, repository, { branch, start, create: true, ...fork, commitDraftValue })
-              } : {})
+              isolateBranch: (branch, start, fork) =>
+                routeBranch(vscode, repository, { branch, start, create: true, ...fork, commitDraftValue })
             } : {}),
             ...(command === 'sweetiebot.syncBranch' && vscode.window ? {
               reviewConflicts: (repo, details) => reviewSyncConflicts(vscode, repo, details, {
@@ -1819,7 +1835,11 @@ function registerBranchCommands(vscode, context) {
                 branch: options?.branch, defaultBranch, remote, detachedTip
               })
             } : {})
-          });
+          };
+          const runAction = () => action(repository, actionOptions);
+          const result = command === 'sweetiebot.returnHome' && repository.rootUri?.fsPath
+            ? await withCheckoutMaintenance(repository.rootUri.fsPath, runAction, { vscode })
+            : await runAction();
           if (command === 'sweetiebot.deleteBranch' && result && defaultBranch === 'main') {
             await recordDeletedBranchReturn(repository, options.branch, defaultBranch);
             await routeBranch(vscode, repository, { branch: defaultBranch });
@@ -1872,6 +1892,7 @@ function registerBranchCommands(vscode, context) {
           if (options.existingOnly) return false;
           return checkoutBranchStrip(repository, {
             ...options,
+            checkoutInPlace: work => withCheckoutMaintenance(repository.rootUri.fsPath, work, { vscode }),
             onOccupiedWorktree: destination =>
               routeExistingBranchWorktree(vscode, repository, destination, options)
           });
