@@ -147,8 +147,27 @@ async function run() {
     const diff3 = Buffer.from('<<<<<<< HEAD\nours\n||||||| ancestor\ncommon behavior\n=======\ntheirs\n>>>>>>> main\n');
     fs.writeFileSync(path.join(root, 'file.txt'), untouched + diff3);
     const repository = 'pony-factor/example';
-    const details = { branch: 'topic', head: base, target: 'a'.repeat(40), defaultBranch: 'main' };
+    const target = git('commit-tree', base + '^{tree}', '-p', base, '-m', 'Incoming fixture');
+    const details = { branch: 'topic', head: base, target, defaultBranch: 'main' };
     let cancel;
+    async function secondPass(firstResponse, proposal) {
+      assert.equal(firstResponse.status, 200);
+      const first = await firstResponse.json();
+      assert.equal(first.syncReviewPending, true, 'First pass cannot release a candidate');
+      const callback = new URLSearchParams(new URL(first.continueUrl).hash.slice(1)).get('return_to');
+      const { prompt } = await (await fetch(callback + '/prompt')).json();
+      assert.match(prompt, /INDEPENDENT SECOND PASS/);
+      const evidence = JSON.parse(prompt.slice(prompt.lastIndexOf('\n\n') + 2));
+      assert.deepEqual(evidence.firstProposal, JSON.parse(JSON.stringify(proposal)));
+      const post = result => fetch(callback, { method: 'POST',
+        headers: { Origin: new URL(callback).origin, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ version: 1, repository, results: [result] }) });
+      assert.equal((await post(proposal)).status, 400, 'Replaying first pass cannot bypass independent review');
+      const reviewed = { ...proposal, reviewOf: evidence.reviewOf, reviewedChangeIds: evidence.reviewedChangeIds };
+      assert.equal((await post({ ...reviewed, reviewOf: '0'.repeat(64) })).status, 400);
+      assert.equal((await post({ ...reviewed, reviewedChangeIds: [...reviewed.reviewedChangeIds, 'invented'] })).status, 400);
+      assert.deepEqual(await (await post(reviewed)).json(), { syncPreview: true });
+    }
     const webUI = {
       ...syncUI, ProgressLocation: { Notification: 15 },
       window: { ...syncUI.window, withProgress: async (options, task) => {
@@ -191,7 +210,7 @@ async function run() {
           assert.equal(oneSide.status, 400);
           assert.match((await oneSide.json()).error, /before choosing one side/);
         }
-        assert.deepEqual(await (await post(proposal)).json(), { syncPreview: true });
+        await secondPass(await post(proposal), proposal);
       } }
     };
     approve = false;
@@ -199,11 +218,14 @@ async function run() {
       prepareChatGPTSyncPreview(webUI, repository, details, checkout, output, setReceipt) });
     onReview = async (html, receive) => {
       assert.match(html, /Keep both changes/);
+      assert.match(html, /Discarded changes/);
+      assert.match(html, /No source changes were discarded\./);
       assert.match(html, /Download patch notes/);
       assert.equal(savedNotes, undefined);
       assert.equal(openedNotes, undefined);
       await receive({ action: 'download' });
       assert.match(savedNotes, /Keep both changes/);
+      assert.match(savedNotes, /Discarded changes\nNo source changes were discarded\./);
       assert.deepEqual(openedNotes, ['/tmp/lindsey-notes.txt', 2]);
     };
     assert.equal(await webPreview(), undefined);
@@ -271,7 +293,7 @@ async function run() {
       });
       assert.equal((await post({ ...proposal, resolutionHunks: proposal.resolutionHunks.slice(1) })).status, 400);
       assert.equal((await post({ ...proposal, decisions: proposal.decisions.slice(1) })).status, 400);
-      assert.deepEqual(await (await post(proposal)).json(), { syncPreview: true });
+      await secondPass(await post(proposal), proposal);
     };
     approve = true;
     onReview = async (_html, receive) => {
@@ -322,7 +344,7 @@ async function run() {
       assert.equal(command, 'workbench.action.browser.open');
       const callback = new URLSearchParams(new URL(value.url).hash.slice(1)).get('return_to');
       const { prompt } = await (await fetch(callback + '/prompt')).json();
-      const { files } = JSON.parse(prompt.slice(prompt.lastIndexOf('\n\n') + 2));
+      const { files, changeInventory } = JSON.parse(prompt.slice(prompt.lastIndexOf('\n\n') + 2));
       const resolutionHunks = files.map(({ path: name, hunks, missingSide }) => {
         const conflict = deleteConflicts.find(item => item.name === name);
         if (!conflict) return { path: name, hunks: [{ index: 0, choice: 'custom', resolved: 'combined\n' }] };
@@ -333,20 +355,37 @@ async function run() {
         return { path: name, hunks: [{ index: 0, choice: conflict.choice, resolved: conflict.resolved,
           reason: 'The replacement documentation determines whether the edited path survives.' }] };
       });
-      const post = () => fetch(callback, {
-        method: 'POST', headers: { Origin: new URL(callback).origin, 'Content-Type': 'application/json' },
-        body: JSON.stringify({ version: 1, repository, results: [{
+      const proposal = () => ({
           headSha: base, baseSha: details.target, resolutionHunks,
+          changeAudit: changeInventory.files.flatMap(file => file.changes.map(change => ({
+            id: change.id, disposition: 'superseded',
+            reason: 'The fixture selects the surviving document or explicitly deletes the superseded path. <not markup>'
+          }))),
           decisions: files.map(file => ({ path: file.path, title: '🛠️ Reconcile the document changes',
             description: 'Retain the documentation where it belongs and remove superseded paths.' }))
-        }] })
+      });
+      const post = () => fetch(callback, {
+        method: 'POST', headers: { Origin: new URL(callback).origin, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ version: 1, repository, results: [proposal()] })
       });
       resolutionHunks.find(file => file.path === 'delete.txt').hunks[0].choice = 'both-theirs-first';
       assert.equal((await post()).status, 400);
       resolutionHunks.find(file => file.path === 'delete.txt').hunks[0].choice = 'theirs';
-      assert.deepEqual(await (await post()).json(), { syncPreview: true });
+      await secondPass(await post(), proposal());
     };
-    onReview = html => { assert.match(html, /Delete file/); };
+    onReview = html => {
+      assert.match(html, /Delete file/);
+      const section = html.slice(html.indexOf('<h2>Discarded changes</h2>'), html.indexOf('</section>', html.indexOf('<h2>Discarded changes</h2>')));
+      assert.match(section, /<ul class="audit-list">/);
+      assert.match(section, /Incoming branch · empty\.txt/);
+      assert.match(section, /Topic branch · delete\.txt/);
+      assert.match(section, /Why: The fixture selects the surviving document/);
+      assert.match(section, /&lt;not markup&gt;/);
+      assert(!section.includes('<not markup>'));
+      assert(!section.includes('Incoming branch · delete.txt'), 'Retained deletion must not be reported as discarded');
+      assert(!section.includes('Incoming branch · keep.txt'), 'Retained incoming edit must not be reported as discarded');
+      assert(html.indexOf('<h2>Discarded changes</h2>') > html.indexOf('aria-label="Proposed file changes"'));
+    };
     approve = false;
     assert.equal(await webPreview(), undefined);
     assert.equal(fs.readFileSync(path.join(root, 'delete.txt'), 'utf8'), survivor);
@@ -358,13 +397,14 @@ async function run() {
     assert.equal(fs.readFileSync(path.join(root, 'empty.txt'), 'utf8'), '');
     for (const { name } of deleteConflicts) assert(git('ls-files', '-u', '--', name));
 
-    // Reproduce an oversized generated-document sync with valid individual files.
+    // Reproduce a multi-run audited sync with individually transportable files.
+    // Source snapshots and token inventories now count toward the prompt budget.
     const generated = Array.from({ length: 12 }, (_, i) => 'generated-' + i + '.mdx');
     const hash = text => execFileSync('git', ['hash-object', '-w', '--stdin'], {
       cwd: root, input: text, encoding: 'utf8'
     }).trim();
-    const oldDoc = hash('{"generated":"base"}\n'.repeat(1200));
-    const topicDoc = '📝 {"generated":"topic"}\n'.repeat(1200);
+    const oldDoc = hash('{"generated":"base"}\n'.repeat(80));
+    const topicDoc = '📝 {"generated":"topic"}\n'.repeat(80);
     const editedDoc = hash(topicDoc);
     for (const name of generated) {
       fs.writeFileSync(path.join(root, name), topicDoc);
@@ -383,7 +423,7 @@ async function run() {
       const raw = await (await fetch(callback + '/prompt')).text();
       assert(Buffer.byteLength(raw) <= 96 * 1024);
       const { prompt } = JSON.parse(raw);
-      const { files } = JSON.parse(prompt.slice(prompt.lastIndexOf('\n\n') + 2));
+      const { files, changeInventory } = JSON.parse(prompt.slice(prompt.lastIndexOf('\n\n') + 2));
       batches.push(files.map(file => file.path));
       assert.deepEqual(fs.readdirSync(batchOutput), [], 'Candidates wait for every run');
       if (abortSecondRun && batches.length === 2) return cancel();
@@ -393,6 +433,10 @@ async function run() {
           index: 0, choice: file.missingSide ? file.missingSide : 'custom',
           ...(file.missingSide ? { reason: 'Upstream replaced the generated document.' } : { resolved: 'Combined.\n' })
         }] })),
+        changeAudit: changeInventory.files.flatMap(file => file.changes.map(change => ({
+          id: change.id, disposition: 'superseded',
+          reason: 'The generated fixture explicitly selects deletion of the superseded document.'
+        }))),
         decisions: files.map((file, i) => ({ path: file.path, title: '🛠️ Reconcile docs',
           description: 'Preserve the intended document changes.',
           ...(i === 0 ? { groupDescription: 'Reconcile documents in run ' + batches.length + '.' } : {}) }))
@@ -407,7 +451,7 @@ async function run() {
           { ...hunks[0], path: batches[0][0] }, ...hunks.slice(1)
         ] })).status, 400, 'A run cannot resolve paths assigned to another run');
       }
-      assert.equal((await post(result)).status, 200);
+      await secondPass(await post(result), result);
     };
     const batchPreview = () => prepareChatGPTSyncPreview(webUI, repository, details, root, batchOutput);
     assert.equal(await batchPreview(), undefined);

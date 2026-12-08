@@ -7,11 +7,38 @@ const { join } = require('node:path');
 
 const escapeHtml = value => value.replace(/[&<>]/g, char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[char]));
 
-function syncConfirmation(vscode, column, files, decisions) {
+// Display the precise branch edit, including otherwise invisible whitespace.
+// An adapted edit retains intent; a superseded edit is explicitly discarded.
+const editValue = value => value === null ? '(absent)' : JSON.stringify(value);
+const sourceLabel = side => side === 'incoming' ? 'Incoming branch' : 'Topic branch';
+const auditLine = item => sourceLabel(item.side) + ' · ' + item.path + ': ' +
+  editValue(item.before) + ' → ' + editValue(item.after) + '\n  Why: ' + item.reason +
+  (item.evidence ? '\n  Retained in ' + (item.evidencePath || item.path) + ': ' + editValue(item.evidence) : '');
+function auditSummary(nonVerbatim) {
+  if (!Array.isArray(nonVerbatim)) return {
+    html: '<section class="audit"><h2>Discarded changes</h2><p>Change audit unavailable. This proposal has not established that no changes were discarded.</p></section>',
+    notes: 'Discarded changes\nChange audit unavailable.'
+  };
+  const adapted = nonVerbatim.filter(item => item.disposition === 'adapted');
+  const discarded = nonVerbatim.filter(item => item.disposition === 'superseded');
+  const list = items => '<ul class="audit-list">' + items.map(item =>
+    '<li>' + escapeHtml(auditLine(item)) + '</li>').join('') + '</ul>';
+  const empty = 'No source changes were discarded.';
+  return {
+    html: '<section class="audit">' + (adapted.length ? '<h2>Adapted changes</h2>' + list(adapted) : '') +
+      '<h2>Discarded changes</h2>' + (discarded.length ? list(discarded) : '<p>' + empty + '</p>') + '</section>',
+    notes: (adapted.length ? 'Adapted changes\n' + adapted.map(item => '- ' + auditLine(item)).join('\n') + '\n\n' : '') +
+      'Discarded changes\n' + (discarded.length ? discarded.map(item => '- ' + auditLine(item)).join('\n') : empty)
+  };
+}
+
+function syncConfirmation(vscode, column, files, decisions, nonVerbatim) {
   const panel = vscode.window.createWebviewPanel('sweetiebot.syncConfirmation', 'Confirm branch sync', column,
     { enableScripts: true, localResourceRoots: [] });
   const nonce = randomBytes(16).toString('hex');
-  const notes = decisions?.map(({ path, title, description }) => [path, title, description].join('\n\n')).join('\n\n---\n\n');
+  const audit = auditSummary(nonVerbatim);
+  const decisionNotes = decisions?.map(({ path, title, description }) => [path, title, description].join('\n\n')).join('\n\n---\n\n');
+  const notes = [decisionNotes, audit.notes].filter(Boolean).join('\n\n---\n\n');
   const changes = files.map((file, index) => {
     const decision = decisions?.find(item => item.path === file.path);
     return `<li class="merge-result-card"><button class="file" data-index="${index}" type="button">${escapeHtml(file.path)}</button>${file.deleted
@@ -34,6 +61,10 @@ body{margin:0;padding:0;background:var(--vscode-editor-background);color:var(--v
 #apply{font-weight:700}
 ul{display:grid;gap:10px;list-style:none;margin:16px 0 0;padding:0}
 strong{display:block;margin-top:6px}li p{margin:8px 0 0;white-space:pre-wrap}
+.audit{margin-top:24px;border-top:1px solid var(--vscode-panel-border);padding-top:12px}
+.audit h2{font-size:1.1em;margin:12px 0 8px}
+.audit-list{display:block;list-style:disc;padding-inline-start:1.5em;margin:8px 0 16px}
+.audit-list li{margin:8px 0;white-space:pre-wrap}
 .file{padding:0;border:0;text-align:left;color:var(--vscode-textLink-foreground);background:none;font:inherit;cursor:pointer}
 .file:hover{text-decoration:underline}
 .file:focus-visible{outline:2px solid var(--vscode-focusBorder,currentColor);outline-offset:2px}
@@ -51,6 +82,7 @@ strong{display:block;margin-top:6px}li p{margin:8px 0 0;white-space:pre-wrap}
     <div class="actions"><button class="merge-button" id="apply" type="button">Apply and sync with Lindsey</button>
     <button class="merge-button" id="cancel" type="button">Cancel</button>${notes ? '<button class="merge-button" id="download" type="button">Download patch notes</button>' : ''}</div>
     <ul aria-label="Proposed file changes">${changes}</ul>
+    ${audit.html}
   </div>
 </main>
 <script nonce="${nonce}">
@@ -63,8 +95,8 @@ document.addEventListener('click', event => {
   return { panel, notes };
 }
 
-async function confirmSync(vscode, column, files, decisions, showDiff, closeBrowser) {
-  const { panel, notes } = syncConfirmation(vscode, column, files, decisions);
+async function confirmSync(vscode, column, files, decisions, showDiff, closeBrowser, nonVerbatim) {
+  const { panel, notes } = syncConfirmation(vscode, column, files, decisions, nonVerbatim);
   let messages, disposal, finish, saving = false, closed = false;
   try {
     const approval = new Promise(resolve => {
