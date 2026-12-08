@@ -282,34 +282,37 @@ def assess(real_git, roots, excluded, env):
                                    path_targets=path_targets)
     binary = git_config_string('sweetiebot.sensitive-scan-gitleaks', '')
     if binary:
-        sources_by_path = {}
-        paths = {}
-        for parent, entry in path_targets.items():
-            paths.setdefault(entry['pathId'], (parent, entry))
-        sources_by_id = {entry['pathId']: index for index, entry in locations.items()
-                         if entry['kind'] == 'blob' and entry['pathId']}
+        tree_by_commit = {oid: data.split(b'\n', 1)[0][5:] for oid, kind, data in objects
+                          if kind == b'commit' and data.startswith(b'tree ')}
+        trees = {}
+        blobs = {oid for oid, kind, _ in objects if kind == b'blob'}
         for oid, kind, data in objects:
-            if kind != b'commit':
-                continue
-            tree = data.split(b'\n', 1)[0][5:]
-            pending = [(tree, b'')]
-            while pending:
-                tree, prefix = pending.pop()
-                for (parent, name), entry in path_targets.items():
-                    if parent != tree:
-                        continue
-                    path = prefix + name
-                    if entry['pathId'] != hashlib.sha256(path).hexdigest():
-                        continue
-                    source = sources_by_id.get(entry['pathId'])
-                    if source:
-                        sources_by_path.setdefault(path, source)
-                    elif (tree, name) in paths.get(entry['pathId'], ()):
-                        pending.append((entry['oid'].encode('ascii'), path + b'/'))
+            if kind == b'tree':
+                trees[oid] = {name: child for _, name, child in tree_entries(oid, data)}
+        source_by_revision = {}
+        next_source = max(locations, default=0) + 1
+
+        def locate(commit, path):
+            key = (commit, path)
+            if key in source_by_revision:
+                return source_by_revision[key]
+            node = tree_by_commit.get(commit)
+            for part in path.split(b'/'):
+                node = trees.get(node, {}).get(part)
+                if node is None:
+                    break
+            if node not in blobs:
+                return 0
+            source = next_source + len(source_by_revision)
+            locations[source] = {'commit': commit.decode('ascii'), 'oid': node.decode('ascii'), 'kind': 'blob',
+                                 'pathId': hashlib.sha256(path).hexdigest()}
+            source_by_revision[key] = source
+            return source
+
         scan_gitleaks(binary, git_config_string('sweetiebot.sensitive-scan-gitleaks-config', ''),
                       os.getcwd(), roots[0].decode('ascii'), [], env, report,
                       revisions=[oid.decode('ascii') for oid in roots]
-                      + ['^' + oid.decode('ascii') for oid in excluded], sources=sources_by_path)
+                      + ['^' + oid.decode('ascii') for oid in excluded], locate=locate)
     rows = []
     for finding in report.findings:
         row = asdict(finding)

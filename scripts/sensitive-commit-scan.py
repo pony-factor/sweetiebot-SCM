@@ -24,6 +24,7 @@ MAX_FILES = 1000
 MAX_TOTAL_BYTES = 40 * 1024 * 1024
 MAX_GITLEAKS_REPORT = 4 * 1024 * 1024
 GITLEAKS_TEMPLATE = r'{{range .}}{{printf "%x\t%x\t%d\t%d\n" .RuleID .File .StartLine .StartColumn}}{{end}}'
+GITLEAKS_HISTORY_TEMPLATE = r'{{range .}}{{printf "%x\t%x\t%d\t%d\t%x\n" .RuleID .File .StartLine .StartColumn .Commit}}{{end}}'
 OID = re.compile(r'(?:[0-9a-f]{40}|[0-9a-f]{64})\Z')
 SAFE_ENV = {'GIT_NO_LAZY_FETCH': '1', 'GIT_NO_REPLACE_OBJECTS': '1',
             'GIT_TERMINAL_PROMPT': '0', 'GIT_ALLOW_PROTOCOL': ''}
@@ -95,7 +96,7 @@ def read_rules(filename):
     return custom_rules(json.loads(data))
 
 
-def scan_gitleaks(binary, config, root, sha, entries, env, report, *, revisions=None, sources=None):
+def scan_gitleaks(binary, config, root, sha, entries, env, report, *, revisions=None, locate=None):
     """Delegate Gitleaks config, default rules and allowlists to the native CLI."""
     executable = Path(binary).expanduser()
     if not executable.is_absolute():
@@ -116,7 +117,7 @@ def scan_gitleaks(binary, config, root, sha, entries, env, report, *, revisions=
         with tempfile.TemporaryDirectory(prefix='sweetiebot-gitleaks-') as directory:
             gitleaks_env['HOME'] = directory
             template = Path(directory) / 'metadata.template'
-            template.write_text(GITLEAKS_TEMPLATE, encoding='ascii')
+            template.write_text(GITLEAKS_HISTORY_TEMPLATE if locate else GITLEAKS_TEMPLATE, encoding='ascii')
             output = Path(directory) / 'metadata.tsv'
             args.extend(('--report-template', str(template), '--report-path', str(output)))
             result = subprocess.run(args, cwd=directory, env=gitleaks_env, stdout=subprocess.DEVNULL,
@@ -132,15 +133,16 @@ def scan_gitleaks(binary, config, root, sha, entries, env, report, *, revisions=
                 contents = stream.read(MAX_GITLEAKS_REPORT + 1)
         if not contents or len(contents) > MAX_GITLEAKS_REPORT:
             raise ValueError
-        paths = sources if sources is not None else {path: index for index, (path, _) in enumerate(entries, 1)}
+        paths = {path: index for index, (path, _) in enumerate(entries, 1)}
         for row in contents.decode('ascii').splitlines():
-            rule_hex, path_hex, line_text, column_text = row.split('\t')
+            rule_hex, path_hex, line_text, column_text, *revision = row.split('\t')
             rule = bytes.fromhex(rule_hex).decode('ascii')
             path = bytes.fromhex(path_hex)
             line, column = int(line_text), int(column_text)
             if RULE_ID.fullmatch(rule) and (path in paths or revisions is not None) and line > 0 and column >= 0:
+                source = locate(bytes.fromhex(revision[0]), path) if locate and revision else paths.get(path, 0)
                 report.add(Finding('gitleaks.' + rule, 'secret', 'medium',
-                                   Location(paths.get(path, 0), line, max(column, 1)), 'gitleaks'))
+                                   Location(source, line, max(column, 1)), 'gitleaks'))
             else:
                 report.issues.add('gitleaks-location-unavailable')
     except (OSError, ValueError, subprocess.TimeoutExpired):
