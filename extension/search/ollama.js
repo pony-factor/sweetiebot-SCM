@@ -1,7 +1,6 @@
 'use strict';
 
 const http = require('http');
-const https = require('https');
 const { execFile } = require('child_process');
 const { promisify } = require('util');
 const { normalizeVector } = require('./core');
@@ -14,13 +13,11 @@ function normalizeBaseUrl(raw) {
   if (!['127.0.0.1', 'localhost', '::1', '[::1]'].includes(host)) {
     throw new Error('Workspace Search only connects to a local Ollama server.');
   }
-  if (!['http:', 'https:'].includes(url.protocol)) throw new Error('Ollama URL must use http or https.');
-  url.pathname = url.pathname.replace(/\/$/, '');
-  return url;
-}
-
-function clientFor(url) {
-  return url.protocol === 'https:' ? https : http;
+  if (url.protocol !== 'http:' || url.username || url.password ||
+      url.pathname !== '/' || url.search || url.hash) {
+    throw new Error('Ollama URL must be a local HTTP origin without credentials, path, or query.');
+  }
+  return new URL('http://127.0.0.1:11434');
 }
 
 function requestJson(baseUrl, endpoint, payload, timeoutMs = 120000) {
@@ -28,7 +25,7 @@ function requestJson(baseUrl, endpoint, payload, timeoutMs = 120000) {
   const url = new URL(endpoint, `${base.toString().replace(/\/$/, '')}/`);
   const body = Buffer.from(JSON.stringify(payload));
   return new Promise((resolve, reject) => {
-    const request = clientFor(url).request({
+    const request = http.request({
       protocol: url.protocol,
       hostname: url.hostname,
       port: url.port,
@@ -58,7 +55,7 @@ function getJson(baseUrl, endpoint, timeoutMs = 5000) {
   const base = normalizeBaseUrl(baseUrl);
   const url = new URL(endpoint, `${base.toString().replace(/\/$/, '')}/`);
   return new Promise((resolve, reject) => {
-    const request = clientFor(url).get(url, { timeout: timeoutMs }, response => {
+    const request = http.get(url, { timeout: timeoutMs }, response => {
       const chunks = [];
       response.on('data', chunk => chunks.push(chunk));
       response.on('end', () => {

@@ -12,6 +12,7 @@ from urllib.parse import urlsplit
 from sensitive_cache import key_for
 from sensitive_scan import Finding, Location
 
+OLLAMA_PORT = 11434
 WINDOW_CHARS = 5500
 MAX_WINDOWS = 12
 TOTAL_SECONDS = 120
@@ -70,16 +71,16 @@ class LocalOllama:
     def __init__(self, endpoint):
         try:
             parsed = urlsplit(endpoint)
-            self.port = parsed.port or 80
+            parsed.port  # Reject malformed legacy endpoint values.
         except ValueError:
             raise ContextUnavailable('contextual-endpoint-invalid') from None
         if (parsed.scheme != 'http' or parsed.hostname not in ('localhost', '127.0.0.1', '::1')
                 or parsed.username is not None or parsed.password is not None
                 or parsed.path not in ('', '/') or parsed.query or parsed.fragment):
             raise ContextUnavailable('contextual-endpoint-invalid')
-        self.host = '127.0.0.1' if parsed.hostname == 'localhost' else parsed.hostname
-        address = '[::1]' if self.host == '::1' else self.host
-        self.endpoint = f'http://{address}:{self.port}'
+        self.host = '127.0.0.1'
+        self.port = OLLAMA_PORT
+        self.endpoint = f'http://{self.host}:{self.port}'
         self.digests = {}
 
     def request(self, path, payload=None, timeout=3):

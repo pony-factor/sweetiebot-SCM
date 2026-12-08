@@ -91,11 +91,13 @@ async function run() {
     get: (key, fallback) => {
       if (section === 'sweetiebot' && key === 'aiReviewModel') return model;
       if (section === 'sweetiebot.workspaceSearch' && key === 'chatModel') return 'custom:search';
+      if (section === 'sweetiebot.workspaceSearch' && key === 'ollamaUrl') return 'http://localhost:11435';
       return fallback;
     }
   }) } });
   try {
-    globalThis.fetch = async (_url, options) => {
+    globalThis.fetch = async (url, options) => {
+      assert.equal(String(url), 'http://127.0.0.1:11434/api/generate');
       const { model } = JSON.parse(options.body);
       attemptedModels.push(model);
       if (model === 'slow-model') throw new DOMException('Simulated timeout', 'TimeoutError');

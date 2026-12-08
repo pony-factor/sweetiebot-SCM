@@ -143,15 +143,15 @@ class WorkerTests(unittest.TestCase):
                 worker.recover(worker.LEGACY_URL, 2, Path(folder))
             spawn.assert_not_called()
 
-    def test_recovery_starts_the_cli_on_the_configured_port(self):
+    def test_recovery_starts_the_cli_on_the_shared_port(self):
         with tempfile.TemporaryDirectory() as folder:
             with patch.object(worker.sys, 'platform', 'linux'), \
                     patch.object(worker.shutil, 'which', return_value='/bin/echo'), \
                     patch.object(worker, 'ready', side_effect=[False, True]), \
                     patch.object(worker.subprocess, 'Popen') as spawn:
-                worker.recover('http://127.0.0.1:35434', 2, Path(folder))
+                worker.recover(worker.URL, 2, Path(folder))
             self.assertEqual(spawn.call_args.args[0], ['/bin/echo', 'serve'])
-            self.assertEqual(spawn.call_args.kwargs['env']['OLLAMA_HOST'], '127.0.0.1:35434')
+            self.assertEqual(spawn.call_args.kwargs['env']['OLLAMA_HOST'], '127.0.0.1:11434')
 
     def test_recovery_reports_missing_ollama(self):
         with tempfile.TemporaryDirectory() as folder:

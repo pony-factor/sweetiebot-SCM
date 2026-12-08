@@ -22,5 +22,11 @@ assert(chunkText('alpha '.repeat(600)).length > 1);
 const unit = normalizeVector([3, 4]);
 assert(Math.abs(cosine(unit, unit) - 1) < 1e-9);
 assert.strictEqual(normalizeBaseUrl('http://127.0.0.1:11434').hostname, '127.0.0.1');
+for (const address of ['http://localhost:11435', 'http://127.0.0.1:35434', 'http://[::1]', 'http://localhost']) {
+  assert.strictEqual(normalizeBaseUrl(address).origin, 'http://127.0.0.1:11434');
+}
 assert.throws(() => normalizeBaseUrl('https://example.com'), /local Ollama/);
+for (const address of ['https://localhost:11434', 'http://user:pass@localhost:11434', 'http://localhost:11434/path']) {
+  assert.throws(() => normalizeBaseUrl(address), /local HTTP/);
+}
 console.log('Workspace Search core checks passed.');

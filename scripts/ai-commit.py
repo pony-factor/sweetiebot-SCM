@@ -55,7 +55,12 @@ except ImportError as exc:
 REAL_GIT = os.environ.get("SCM_TOOLKIT_REAL_GIT", "/usr/bin/git")
 GIT_GLOBAL_ARGS: list[str] = []
 OLLAMA_BASE = "http://127.0.0.1:11434"
-OLLAMA_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+class NoOllamaRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+OLLAMA_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoOllamaRedirect())
 DEFAULT_MODEL = "qwen2.5-coder:7b"
 DEFAULT_LOW_MEMORY_MODEL = "qwen2.5-coder:3b"
 DEFAULT_SPELLCHECK_MODEL = "qwen2.5:3b"
@@ -1571,7 +1576,14 @@ def ollama_json(path: str, payload: dict | None = None, timeout: int | None = No
             or parsed.username or parsed.password or parsed.query or parsed.fragment
             or parsed.path not in {"", "/"}):
         raise ValueError("The commit Ollama endpoint must be a local HTTP address.")
-    url = f"{base.rstrip('/')}{path}"
+    # Legacy loopback overrides are accepted for compatibility, but no
+    # feature may select a different Ollama server or port.
+    try:
+        parsed.port
+    except ValueError:
+        raise ValueError("The commit Ollama endpoint must be a local HTTP address.") from None
+    base = OLLAMA_BASE
+    url = f"{base}{path}"
     data = None
     headers = {}
     method = "GET"

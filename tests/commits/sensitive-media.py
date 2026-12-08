@@ -25,7 +25,7 @@ from tests.fixtures.background_commit_support import BackgroundCommitFixture
 
 PREVIEW = 'ZmFrZS1pbWFnZS1maXh0dXJl'
 MODEL = 'local-reader:3b'
-ENDPOINT = 'http://127.0.0.1:11435'
+ENDPOINT = 'http://127.0.0.1:11434'
 TOKEN = 'Fixture-Password_49!'
 GPS_COORDINATES = '23.452, -82.137'
 

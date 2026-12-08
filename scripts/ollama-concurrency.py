@@ -32,7 +32,12 @@ LABEL = "dev.ponyfactor.sweetiebot-ollama"
 LEGACY_URL = "http://127.0.0.1:11435"
 URL = "http://127.0.0.1:11434"
 CONFIG_KEY = "sweetiebot.ai-ollama-url"
-OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+class NoOllamaRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoOllamaRedirect())
 
 
 class OllamaUnavailable(RuntimeError):
@@ -62,10 +67,13 @@ def installed_binary(home):
 def recover(url, timeout, state_directory):
     """Start the configured loopback server after a refused connection."""
     deadline = time.monotonic() + timeout
-    endpoint = urlsplit(url)
-    port = endpoint.port or 80
+    if url.rstrip("/") != URL:
+        raise OllamaUnavailable(
+            "ollama_unreachable",
+            "The dedicated worker is retired; recovery requires the shared Ollama endpoint on port 11434.",
+        )
+    port = 11434
     home = Path.home()
-    agent = home / "Library/LaunchAgents" / (LABEL + ".plist")
     state_directory.mkdir(mode=0o700, parents=True, exist_ok=True)
     lock = state_directory / f".ollama-start-{port}.lock"
     fd = os.open(lock, os.O_CREAT | os.O_RDWR | getattr(os, "O_NOFOLLOW", 0), 0o600)
@@ -81,21 +89,13 @@ def recover(url, timeout, state_directory):
         if ready(url, min(0.5, remaining)):
             return
 
-        # A retired worker must never be recreated by connection recovery.
-        if sys.platform == "darwin" and port == 11435 and (
-            url == LEGACY_URL or agent.exists() or agent.is_symlink()
-        ):
-            raise OllamaUnavailable(
-                "ollama_unreachable",
-                "The dedicated Sweetiebot Ollama worker is retired. Start the shared Ollama service on port 11434 and rerun Sweetiebot installation or repair.",
-            )
         binary = installed_binary(home)
         if not binary:
             raise OllamaUnavailable(
                 "ollama_missing", "Ollama is not installed or its executable is missing. Install Ollama to generate commit titles."
             )
         environment = os.environ.copy()
-        environment["OLLAMA_HOST"] = endpoint.netloc if endpoint.port else f"{endpoint.netloc}:{port}"
+        environment["OLLAMA_HOST"] = "127.0.0.1:11434"
         process = subprocess.Popen([binary, "serve"], cwd=home, env=environment,
                                    stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                                    stderr=subprocess.DEVNULL, start_new_session=True)

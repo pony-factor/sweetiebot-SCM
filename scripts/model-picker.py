@@ -22,7 +22,12 @@ import urllib.request
 
 REAL_GIT = os.environ.get("SCM_TOOLKIT_REAL_GIT", "/usr/bin/git")
 OLLAMA_BASE = "http://127.0.0.1:11434"
-OLLAMA_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+class NoOllamaRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+OLLAMA_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoOllamaRedirect())
 COMMON_MODELS = (
     "qwen2.5-coder:0.5b",
     "qwen2.5-coder:1.5b",

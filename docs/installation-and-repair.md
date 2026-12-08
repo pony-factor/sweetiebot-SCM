@@ -4,7 +4,7 @@ Sweetiebot augments **VS Code on macOS** by installing a companion extension plu
 
 ## Retiring the dedicated Ollama worker
 
-Sweetiebot uses the standard local Ollama endpoint on port 11434 for commit generation instead of installing a separate worker on port 11435. Full installation and repair automatically attempt to retire the former Sweetiebot LaunchAgent. The migration preserves model files, custom endpoints, and unrelated services. It checks that the shared service is responding and, if the dedicated worker is running, that its models are visible on the shared service and no models are still loaded.
+All Sweetiebot Ollama inference, discovery, and model downloads use the standard local HTTP endpoint `http://127.0.0.1:11434`. Valid legacy loopback URL overrides are normalized at the transport boundary rather than opening another port. Non-Ollama backends such as Core ML are unchanged. The former dedicated worker on port 11435 is contacted only for retirement safety checks. Full installation and repair automatically attempt to retire the former Sweetiebot LaunchAgent. The migration preserves model files, stored custom settings, and unrelated services. It checks that the shared service is responding and, if the dedicated worker is running, that its models are visible on the shared service and no models are still loaded.
 
 If retirement is deferred, start Ollama normally, let pending legacy jobs and model keep-alive finish, and rerun repair. For a customized LaunchAgent or explicit port-11435 override, review the configuration manually first. You can also retry just the migration with `python3 scripts/ollama-concurrency.py`; the old `--uninstall` option performs the same safe retirement. Validation with `--check` never performs migration.
 

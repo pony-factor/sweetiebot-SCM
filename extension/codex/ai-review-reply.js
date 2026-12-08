@@ -5,6 +5,7 @@
 const { execFile } = require('node:child_process');
 const { promisify } = require('node:util');
 const { resolveCommitRepository } = require('../commits/codex/manual');
+const { normalizeBaseUrl } = require('../search/ollama');
 const { gitCredentialIdentity, reviewerIdentity } = require('../github/reviewer-account');
 const runFile = promisify(execFile);
 const STATE_KEY = 'sweetiebot.aiReviewReplyPending.v1';
@@ -154,11 +155,7 @@ function parseAssessment(value) {
 async function assessWithOllama(vscode, job, patch) {
   const config = vscode.workspace.getConfiguration('sweetiebot.workspaceSearch');
   const raw = config.get('ollamaUrl', 'http://127.0.0.1:11434');
-  const endpoint = new URL(raw);
-  if (!['127.0.0.1', 'localhost', '[::1]'].includes(endpoint.hostname) ||
-      endpoint.protocol !== 'http:' || endpoint.username || endpoint.password) {
-    throw new Error('Review assessment requires a loopback-only Ollama server.');
-  }
+  const endpoint = normalizeBaseUrl(raw);
   const configuredModel = vscode.workspace.getConfiguration('sweetiebot').get('aiReviewModel', '').trim() || REVIEW_FALLBACK_MODEL;
   const prompt = [
     'Compare an inline code-review concern with the exact changed-file patch.',

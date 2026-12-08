@@ -163,16 +163,20 @@ class TitleTests(unittest.TestCase):
             self.assertEqual(logs.call_args_list[-1].kwargs['reason'], 'deadline_exceeded')
             self.assertIsNone(ai_commit.GENERATION_DEADLINE.get())
 
-    def test_commit_endpoint_routes_locally_and_rejects_remote_addresses(self):
+    def test_commit_endpoint_normalizes_legacy_ports_and_rejects_remote_addresses(self):
         with patch.dict(ai_commit.os.environ, {"SCM_TOOLKIT_AI_OLLAMA_URL": "http://127.0.0.1:35434"}), patch.object(ai_commit.OLLAMA_OPENER, "open") as request:
             request.return_value.__enter__.return_value.read.return_value = b'{}'
             ai_commit.ollama_json("/api/tags")
-            self.assertEqual(request.call_args.args[0].full_url, "http://127.0.0.1:35434/api/tags")
+            self.assertEqual(request.call_args.args[0].full_url, "http://127.0.0.1:11434/api/tags")
         for url in ["https://example.com", "http://example.com", "http://user:password@localhost:35434", "http://localhost:35434/path"]:
             with self.subTest(url=url), patch.dict(ai_commit.os.environ, {"SCM_TOOLKIT_AI_OLLAMA_URL": url}), patch.object(ai_commit.OLLAMA_OPENER, "open") as request:
                 with self.assertRaisesRegex(ValueError, "local HTTP"):
                     ai_commit.ollama_json("/api/tags")
                 request.assert_not_called()
+
+    def test_commit_endpoint_rejects_redirects(self):
+        handler = ai_commit.NoOllamaRedirect()
+        self.assertIsNone(handler.redirect_request(None, None, 302, "", {}, "http://localhost:11435"))
 
     def test_refused_model_discovery_starts_ollama_and_retries(self):
         refused = ai_commit.urllib.error.URLError(ConnectionRefusedError())
@@ -220,11 +224,11 @@ class TitleTests(unittest.TestCase):
             ai_commit.ollama_json("/api/tags")
             self.assertEqual(request.call_args.args[0].full_url, "http://127.0.0.1:11434/api/tags")
 
-    def test_commit_endpoint_uses_git_setting_without_environment_override(self):
+    def test_commit_endpoint_normalizes_git_setting_without_environment_override(self):
         with patch.dict(ai_commit.os.environ, {"SCM_TOOLKIT_AI_OLLAMA_URL": ""}), patch.object(ai_commit, "git_config_string", return_value="http://127.0.0.1:35434"), patch.object(ai_commit.OLLAMA_OPENER, "open") as request:
             request.return_value.__enter__.return_value.read.return_value = b'{}'
             ai_commit.ollama_json("/api/tags")
-            self.assertEqual(request.call_args.args[0].full_url, "http://127.0.0.1:35434/api/tags")
+            self.assertEqual(request.call_args.args[0].full_url, "http://127.0.0.1:11434/api/tags")
 
 if __name__ == "__main__":
     unittest.main()

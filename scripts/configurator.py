@@ -66,6 +66,11 @@ from sensitive_policy import POLICY_KEY, parse_policies
 from sensitive_policy_settings import render_policy_settings
 
 
+class NoOllamaRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
 OLLAMA_URL = "http://127.0.0.1:11434"
 MAX_FORM_BYTES = 512 * 1024
 GITHUB_LOGIN = re.compile(r"[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,37}[a-zA-Z0-9])?")
@@ -394,7 +399,7 @@ SETTINGS = (
     Setting("workspaceSearchEmbeddingModel", "sweetiebot.workspace-search-embedding-model", "Search embedding model", "Turns workspace passages into searchable meaning. Choose an embedding model, separate from chat models.", "Search", "model"),
     Setting("workspaceSearchAskOllama", "sweetiebot.workspace-search-ask-ollama", "Ask Ollama", "Show the Ask Ollama action in EFS search results.", "Search"),
     Setting("workspaceSearchChatModel", "sweetiebot.workspace-search-chat-model", "Ask Ollama chat model", "Ollama chat model used by Ask Ollama. Required when Ask Ollama is enabled.", "Search", "optional_model"),
-    Setting("workspaceSearchOllamaUrl", "sweetiebot.workspace-search-ollama-url", "Search Ollama server", "Loopback URL of the Ollama server used for workspace search.", "Search", "url"),
+    Setting("workspaceSearchOllamaUrl", "sweetiebot.workspace-search-ollama-url", "Shared Ollama server", "All Sweetiebot Ollama requests use http://127.0.0.1:11434. Legacy loopback URLs are normalized when saved.", "Search", "url"),
     Setting("workspaceSearchMode", "sweetiebot.workspace-search-mode", "Search ranking", "Default ranking mode for search results.", "Search", "select", ("hybrid", "semantic", "exact")),
     Setting("workspaceSearchAutoReindex", "sweetiebot.workspace-search-auto-reindex", "Automatically refresh search index", "Refresh the workspace search index every two minutes.", "Search"),
     Setting("workspaceSearchResultLimit", "sweetiebot.workspace-search-result-limit", "Search result limit", "Maximum number of result passages shown.", "Search", "integer", minimum=1, maximum=100),
@@ -503,7 +508,7 @@ SETTINGS = (
 
 
 def fetch_ollama_models() -> tuple[list[str], str]:
-    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoOllamaRedirect())
     try:
         with opener.open(f"{OLLAMA_URL}/api/tags", timeout=2) as response:
             payload = json.loads(response.read().decode("utf-8"))
@@ -534,7 +539,7 @@ def ollama_request(endpoint: str, payload: dict, timeout: int = 30):
         OLLAMA_URL + endpoint, data=json.dumps(payload).encode(),
         headers={"Content-Type": "application/json"}, method="POST",
     )
-    return urllib.request.build_opener(urllib.request.ProxyHandler({})).open(request, timeout=timeout)
+    return urllib.request.build_opener(urllib.request.ProxyHandler({}), NoOllamaRedirect()).open(request, timeout=timeout)
 
 
 def validate_models(settings: dict) -> None:
@@ -706,8 +711,13 @@ def parse_submission(values: dict[str, list[str]]) -> dict[str, bool | str]:
                 raise ValueError(f"{setting.label} must be between {setting.minimum} and {setting.maximum}.")
         if setting.kind == "url":
             url = urllib.parse.urlparse(value)
-            if url.scheme not in {"http", "https"} or url.hostname not in {"localhost", "127.0.0.1", "::1"} or url.username or url.password:
+            if (url.scheme != "http" or url.hostname not in {"localhost", "127.0.0.1", "::1"}
+                    or url.username is not None or url.password is not None
+                    or url.path not in ("", "/") or url.query or url.fragment):
                 raise ValueError(f"{setting.label} must be a loopback HTTP URL.")
+            if setting.name == "workspaceSearchOllamaUrl":
+                url.port  # Reject malformed ports before normalizing.
+                value = OLLAMA_URL
         parsed[setting.name] = value
     layout = parse_message_bar_layout(parsed["messageBarLayout"])
     active = set(layout["before"] + layout["after"])
