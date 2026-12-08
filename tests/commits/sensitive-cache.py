@@ -378,7 +378,12 @@ sys.exit(0)
         # Build the bundled source first so compiler errors appear before the
         # scanner translates operational failures into redacted issue codes.
         media_cache = self.root / 'media-runtime'
-        NativeMedia(media_cache, time.monotonic() + MEDIA_SECONDS, False, build_stderr=None).executable()
+        native = NativeMedia(media_cache, time.monotonic() + MEDIA_SECONDS, False, build_stderr=None)
+        binary = native.executable()
+        text_only = native.run_extractor([str(binary), 'pdf', '--pdf-text-only'], bytes(mock_passport_pdf()))
+        self.assertTrue(text_only['visionIncomplete'])
+        self.assertTrue(text_only['author'])
+        self.assertIn('Passport', text_only['pages'][0]['text'])
         result = scan_snapshot('/usr/bin/git', sha, '', media_cache=media_cache,
                                evidence_cache=self.root / 'jobs' / 'sensitive-cache')
         self.assertTrue({'passport', 'document-author-metadata'} <= {item['rule'] for item in result['findings']},
