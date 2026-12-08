@@ -259,6 +259,8 @@ def scan_native(scanner, report, documents, visuals, native, source, kind, data,
         report.issues.add('media-content-limit')
     if extracted.get('incomplete'):
         report.issues.add('media-extraction-incomplete')
+    if extracted.get('visionIncomplete'):
+        report.issues.add('media-vision-incomplete')
     metadata_location = Location(source, 1, 1, 'embedded-metadata' if embedded else 'metadata', embedded)
     if extracted.get('author'):
         report.add(Finding('document-author-metadata', 'pii', 'medium', metadata_location))

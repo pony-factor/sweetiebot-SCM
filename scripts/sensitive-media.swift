@@ -20,6 +20,7 @@ struct Extraction: Encodable {
     var gps = false
     var limited = false
     var incomplete = false
+    var visionIncomplete = false
 }
 
 let mode = CommandLine.arguments.dropFirst().first ?? ""
@@ -57,21 +58,33 @@ func hasText(_ value: Any?) -> Bool {
     return false
 }
 
+func recognize(_ request: VNRequest, in image: CGImage) -> Bool {
+    do {
+        try VNImageRequestHandler(cgImage: image, options: [:]).perform([request])
+        return true
+    } catch {
+        // Some macOS guests lack the accelerators selected by Vision.
+        request.usesCPUOnly = true
+        do {
+            try VNImageRequestHandler(cgImage: image, options: [:]).perform([request])
+            return true
+        } catch {
+            extraction.visionIncomplete = true
+            return false
+        }
+    }
+}
+
 func analyze(_ image: CGImage, page: inout Page) {
     let text = VNRecognizeTextRequest()
     text.recognitionLevel = .accurate
     if #available(macOS 13.0, *) { text.automaticallyDetectsLanguage = true }
     let codes = VNDetectBarcodesRequest()
-    let handler = VNImageRequestHandler(cgImage: image, options: [:])
-    do {
-        try handler.perform([text])
+    if recognize(text, in: image) {
         page.ocr = bounded((text.results ?? []).compactMap { $0.topCandidates(1).first?.string }
             .joined(separator: "\n"))
-    } catch {
-        extraction.incomplete = true
     }
-    do {
-        try handler.perform([codes])
+    if recognize(codes, in: image) {
         let results = codes.results ?? []
         if results.count > 20 { extraction.limited = true }
         for code in results.prefix(20) {
@@ -81,8 +94,6 @@ func analyze(_ image: CGImage, page: inout Page) {
                 extraction.incomplete = true
             }
         }
-    } catch {
-        extraction.incomplete = true
     }
     if includeImage {
         let bytes = NSMutableData()
@@ -95,6 +106,21 @@ func analyze(_ image: CGImage, page: inout Page) {
             }
         }
     }
+}
+
+func rasterize(_ page: CGPDFPage, size: CGSize) -> CGImage? {
+    // Draw offscreen so PDF extraction can run without an AppKit graphics session.
+    let width = max(1, Int(size.width))
+    let height = max(1, Int(size.height))
+    let bounds = CGRect(x: 0, y: 0, width: width, height: height)
+    guard let context = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8,
+                                  bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
+                                  bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue) else { return nil }
+    context.setFillColor(CGColor(gray: 1, alpha: 1))
+    context.fill(bounds)
+    context.concatenate(page.getDrawingTransform(.cropBox, rect: bounds, rotate: 0, preserveAspectRatio: true))
+    context.drawPDFPage(page)
+    return context.makeImage()
 }
 
 func readImageMetadata(_ properties: [String: Any]) {
@@ -225,9 +251,7 @@ if mode == "image", let source = CGImageSourceCreateWithData(input as CFData, ni
             if bounds.width.isFinite, bounds.height.isFinite, min(bounds.width, bounds.height) > 0 {
                 let scale = CGFloat(previewSize) / max(bounds.width, bounds.height)
                 let size = CGSize(width: max(1, bounds.width * scale), height: max(1, bounds.height * scale))
-                let thumbnail = pdfPage.thumbnail(of: size, for: .cropBox)
-                var rect = CGRect(origin: .zero, size: thumbnail.size)
-                if let image = thumbnail.cgImage(forProposedRect: &rect, context: nil, hints: nil) {
+                if let pageRef = pdfPage.pageRef, let image = rasterize(pageRef, size: size) {
                     analyze(image, page: &page)
                 } else {
                     extraction.incomplete = true

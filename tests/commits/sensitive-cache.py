@@ -376,8 +376,11 @@ sys.exit(0)
         sha = self.git('rev-parse', 'HEAD')
         result = scan_snapshot('/usr/bin/git', sha, '', media_cache=self.root / 'media-runtime',
                                evidence_cache=self.root / 'jobs' / 'sensitive-cache')
-        self.assertFalse(result['issues'])
-        self.assertTrue({'passport', 'document-author-metadata'} <= {item['rule'] for item in result['findings']})
+        self.assertTrue({'passport', 'document-author-metadata'} <= {item['rule'] for item in result['findings']},
+                        result)
+        # PDF text and metadata must work even on a runner where both Vision
+        # compute paths fail. That failure must still make coverage incomplete.
+        self.assertTrue(set(result['issues']) <= {'media-vision-incomplete'}, result['issues'])
         self.assertNotIn('Fictional Document Office', json.dumps(result))
 
 
