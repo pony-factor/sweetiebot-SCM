@@ -22,6 +22,8 @@ def render_policy_settings(raw):
             '<p>Set global defaults and override them for a host-qualified organization or repository. '
             'The public policy can only add checks or raise enforcement. It also applies when visibility is unknown.</p>'
             '<p>Use exact public addresses and contributor identities. These allowlists apply to built-in email findings.</p>'
+            '<p>File restrictions block publication. Policies can add prohibited extensions and directories or lower the '
+            'default limits of 12 MiB per file and 260 bytes per repository-relative path.</p>'
             + invalid +
             '<input type="hidden" name="sensitiveContentPolicies">'
             '<div id="sensitive-policy-rows"></div>'
@@ -49,7 +51,9 @@ _SCRIPT = """
     background: 'Advisory scans after local commits'
   };
   const modelKeys = ['textModel', 'visionModel'];
-  const listKeys = ['publicEmails', 'contributorIdentities'];
+  const listKeys = ['publicEmails', 'contributorIdentities', 'prohibitedExtensions', 'prohibitedDirectories'];
+  const fileLimits = {maxFileBytes: ['Maximum file size (bytes)', 12582912],
+    maxPathBytes: ['Maximum path length (bytes)', 260]};
 
   function field(row, key, label, control) {
     const item = document.createElement('label');
@@ -101,6 +105,16 @@ _SCRIPT = """
     }
     select(row, 'enforcement', 'Publication enforcement', scope === 'public'
       ? modes.filter(([id]) => id !== 'audit') : modes, policy.enforcement);
+    for (const [name, [label, maximum]] of Object.entries(fileLimits)) {
+      const input = document.createElement('input');
+      input.type = 'number';
+      input.min = '1';
+      input.max = String(maximum);
+      input.step = '1';
+      input.value = policy[name] ?? '';
+      input.placeholder = 'Inherit';
+      field(row, name, label, input);
+    }
     for (const [index, name] of modelKeys.entries()) {
       const type = index === 0 ? 'text' : 'vision';
       const choices = [['', 'Inherit'], ['model', 'Choose model']];
@@ -121,7 +135,9 @@ _SCRIPT = """
     for (const [name, label, placeholder] of [
       ['customPatterns', 'Custom patterns (JSON)', '[{"id":"internal-key","regex":"..."}]'],
       ['publicEmails', 'Public email addresses (one per line)', 'support@your-company.com'],
-      ['contributorIdentities', 'Approved contributor identities (one per line)', 'Name <contributor@your-company.com>']
+      ['contributorIdentities', 'Approved contributor identities (one per line)', 'Name <contributor@your-company.com>'],
+      ['prohibitedExtensions', 'Additional prohibited extensions (one per line)', '.backup'],
+      ['prohibitedDirectories', 'Additional prohibited directories (one per line)', 'private-exports']
     ]) {
       const input = document.createElement('textarea');
       input.rows = 2;
@@ -173,6 +189,11 @@ _SCRIPT = """
         }
       }
       for (const name of ['enforcement', 'visibility']) if (fields[name]) policy[name] = fields[name];
+      for (const name of Object.keys(fileLimits)) {
+        const input = row.querySelector('[data-field="' + name + '"]');
+        if (!input.validity.valid) throw new Error('Enter a whole-number file or path limit within the allowed range.');
+        if (fields[name]) policy[name] = Number(fields[name]);
+      }
       if (fields.customPatterns) {
         try { policy.customPatterns = JSON.parse(fields.customPatterns); }
         catch { throw new Error('Custom patterns must be a JSON array.'); }

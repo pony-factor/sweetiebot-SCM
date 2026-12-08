@@ -14,7 +14,7 @@ const escape = value => String(value).replace(/[&<>"']/g, character => ({
 function groupRows(rows) {
   const commits = new Map();
   for (const [index, finding] of rows.entries()) {
-    const { target, location, category, origin, rule, confidence } = finding;
+    const { target, location, category, origin, rule, confidence, actualBytes, limitBytes } = finding;
     const commit = HEX_ID.test(target?.commit || '') ? target.commit : '';
     const byFile = commits.get(commit) || new Map();
     commits.set(commit, byFile);
@@ -25,19 +25,20 @@ function groupRows(rows) {
     const categories = byFile.get(file) || new Map();
     categories.pathId = target?.pathId;
     byFile.set(file, categories);
-    const sensitivity = ({ secret: 'Secrets', pii: 'Personal information', financial: 'Financial information',
+    const sensitivity = ({ secret: 'Secrets', pii: 'Personal information', financial: 'Financial information', 'file-policy': 'File restrictions',
       confidential: 'Confidential material' })[category] || 'Sensitive content';
     const methods = categories.get(sensitivity) || new Map();
     categories.set(sensitivity, methods);
     const signal = location.encoding || 'plain';
-    const method = origin === 'gitleaks' ? 'Gitleaks'
+    const method = origin === 'file-policy' ? 'Git paths and file sizes'
+      : origin === 'gitleaks' ? 'Gitleaks'
       : origin === 'contextual' ? (signal.includes('vision') ? 'Local vision model' : 'Local text model')
       : signal.includes('ocr') ? 'Local OCR and rules'
       : signal.includes('barcode') ? 'Barcode decoding and rules'
       : signal.includes('metadata') ? 'Metadata inspection' : 'Deterministic rules';
     const details = methods.get(method) || [];
     methods.set(method, details);
-    details.push({ index, target, location, rule, confidence });
+    details.push({ index, target, location, rule, confidence, actualBytes, limitBytes, origin });
   }
   return commits;
 }
@@ -53,12 +54,16 @@ function reportHtml(record, message = '') {
       [...files].map(([file, categories]) => `<details open><summary>${escape(file)}</summary>${
         [...categories].map(([sensitivity, methods]) => `<section><h3>${escape(sensitivity)}</h3>${
           [...methods].map(([method, rows]) => `<h4>${escape(method)}</h4><ul>${
-            rows.map(({ index, target, location, rule, confidence }) => {
+            rows.map(({ index, target, location, rule, confidence, actualBytes, limitBytes, origin }) => {
               const parts = [];
               if (Number.isSafeInteger(location.page) && location.page > 0) parts.push(`Page or image ${location.page}`);
-              if (Number.isSafeInteger(location.line) && location.line > 0) parts.push(`Line ${location.line}`);
-              if (LABEL.test(confidence || '')) parts.push(`${confidence} confidence`);
-              return `<li><strong>${escape(LABEL.test(rule || '') ? rule : 'Sensitive finding')}</strong>
+              if (origin !== 'file-policy' && Number.isSafeInteger(location.line) && location.line > 0) parts.push(`Line ${location.line}`);
+              if (origin !== 'file-policy' && LABEL.test(confidence || '')) parts.push(`${confidence} confidence`);
+              if (Number.isSafeInteger(actualBytes) && Number.isSafeInteger(limitBytes)) parts.push(`${actualBytes} bytes · Limit ${limitBytes}`);
+              const label = ({ 'prohibited-file-extension': 'Prohibited file extension',
+                'prohibited-directory': 'Prohibited directory', 'maximum-file-size': 'File exceeds size limit',
+                'maximum-file-path-length': 'Path exceeds length limit' })[rule];
+              return `<li><strong>${escape(label || (LABEL.test(rule || '') ? rule : 'Sensitive finding'))}</strong>
                   <span>${escape(parts.join(' · '))}</span>
                   ${target && target.kind !== 'directory' && HEX_ID.test(target.oid || '') ? `<button data-action="open" data-index="${index}">Open snapshot</button>` : ''}
                   ${target?.pathId && target.kind !== 'directory' ? `<button data-action="edit" data-index="${index}">Open working file</button>` : ''}</li>`;

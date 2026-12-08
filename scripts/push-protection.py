@@ -181,11 +181,12 @@ def outgoing_paths(real_git, roots, objects, env):
             if not revision or not entry.startswith(b':') or len(fields) != 5 or not name:
                 raise ProtectionIncomplete('Git returned an invalid outgoing path')
             yield revision, fields[1], fields[3], name
-    peeled = git_read(real_git, ['rev-parse', '--verify', roots[0].decode('ascii') + '^{}'], env).splitlines() if len(roots) == 1 else (
-        git_read(real_git, ['rev-parse', *(oid.decode('ascii') + '^{}' for oid in roots)], env).splitlines())
-    if len(peeled) != len(roots) or any(not OID.fullmatch(oid) for oid in peeled):
+    tag_roots = [oid for oid in roots if objects.get(oid, (None,))[0] == b'tag']
+    peeled = (git_read(real_git, ['rev-parse', *(oid.decode('ascii') + '^{}' for oid in tag_roots)], env).splitlines()
+              if tag_roots else [])
+    if len(peeled) != len(tag_roots) or any(not OID.fullmatch(oid) for oid in peeled):
         raise ProtectionIncomplete('Git returned an invalid publication root')
-    for tree in dict.fromkeys(peeled):
+    for tree in dict.fromkeys((*roots, *peeled)):
         if objects.get(tree, (None,))[0] != b'tree':
             continue
         for entry in git_paths(real_git, ['ls-tree', '-r', '-t', '-z', tree.decode('ascii')], env):
