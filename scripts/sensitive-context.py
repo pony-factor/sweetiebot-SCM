@@ -230,8 +230,8 @@ def classify(documents, model, endpoint, recover=None):
                     {'role': 'user', 'content': json.dumps({'lines': lines}, ensure_ascii=True)},
                 ],
             }
-            response = client.request('/api/chat', payload, timeout=remaining)
             try:
+                response = client.request('/api/chat', payload, timeout=remaining)
                 findings.extend(model_findings(response, locations))
             except ContextUnavailable as error:
                 if str(error) != 'contextual-response-invalid':
