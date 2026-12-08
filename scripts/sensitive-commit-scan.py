@@ -14,7 +14,7 @@ import sys
 import tempfile
 
 from sensitive_context import TOTAL_SECONDS, classify
-from sensitive_cache import ObjectScanner, ScanCache, object_fingerprint
+from sensitive_cache import ObjectScanner, ScanCache, object_fingerprint, path_fingerprint
 from sensitive_local import detector_command
 from sensitive_media import MEDIA_BYTES, MEDIA_SECONDS, VISION_SECONDS, media_extension, media_kind, scan_media, scan_visuals
 from sensitive_scan import Finding, Location, MAX_BYTES, Report, RULE_ID, binary_key, custom_rules, text_content
@@ -59,11 +59,14 @@ def read_blob_batch(executable, env, entries, report):
         return {}
     checked = scan_git(executable, env, 'cat-file', '--batch-check',
                        input=b'\n'.join(oids) + b'\n')
+    rows = checked.splitlines()
+    if len(rows) != len(oids):
+        raise RuntimeError('Git blob inventory was incomplete.')
     sizes = {}
     total = 0
-    for row in checked.splitlines():
+    for expected, row in zip(oids, rows):
         fields = row.split()
-        if len(fields) != 3 or fields[1] != b'blob':
+        if len(fields) != 3 or fields[0] != expected or fields[1] != b'blob':
             report.issues.add('missing-blob')
             continue
         oid, _, size = fields
@@ -190,7 +193,8 @@ def scan_snapshot(executable, sha, parent, *, rules_path='', gitleaks='', gitlea
         if report.issues or (gitleaks and policy.credentials):
             return collect()
         signature = [sha, parent, policy.fingerprint, scanner.signature, policy.images, policy.documents,
-                     [item.decode('ascii') for item in fingerprints.values()]]
+                     [(path_fingerprint(path).decode('ascii'), fingerprints[oid].decode('ascii'))
+                      for path, oid in entries]]
         return evidence.reuse_plan('snapshot', signature, collect, (contextual_model, vision_model), endpoint)
 
 

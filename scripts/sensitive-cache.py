@@ -33,6 +33,10 @@ def object_fingerprint(oid, data):
     return oid + b':' + hashlib.sha256(data).hexdigest().encode('ascii')
 
 
+def path_fingerprint(path):
+    return b'path-' + hashlib.sha256(path).hexdigest().encode('ascii')
+
+
 @lru_cache(maxsize=1)
 def engine_revision():
     root = Path(__file__).resolve().parent
@@ -232,8 +236,7 @@ class ObjectScanner:
         return report
 
     def scan_path(self, path, source):
-        identifier = b'path-' + hashlib.sha256(path).hexdigest().encode('ascii')
-        return self.scan(path, source, identifier)
+        return self.scan(path, source, path_fingerprint(path))
 
     def _scan(self, data):
         report = self.scanner.scan(data, 0)
