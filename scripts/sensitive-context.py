@@ -231,7 +231,12 @@ def classify(documents, model, endpoint, recover=None):
                 ],
             }
             response = client.request('/api/chat', payload, timeout=remaining)
-            findings.extend(model_findings(response, locations))
+            try:
+                findings.extend(model_findings(response, locations))
+            except ContextUnavailable as error:
+                if str(error) != 'contextual-response-invalid':
+                    raise
+                issues.add('contextual-response-invalid')
             excerpt = next(work, None)
             if excerpt is None:
                 break

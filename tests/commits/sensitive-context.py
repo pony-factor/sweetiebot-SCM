@@ -116,6 +116,18 @@ class ContextTests(unittest.TestCase):
             findings, issues = classify([(1, EXCERPT)], MODEL, ENDPOINT)
         self.assertEqual((findings, issues), ([], {'contextual-ollama-unavailable'}))
 
+    def test_malformed_response_in_one_file_preserves_findings_in_another(self):
+        with patch('sensitive_context.LocalOllama.request', side_effect=[
+            {'models': [{'name': MODEL}]},
+            {'model_info': {'fixture': True}, 'capabilities': ['completion']},
+            reply([{'line': 42, 'kind': 'customer-record'}]),
+            reply([{'line': 1, 'kind': 'employee-information'}]),
+        ]):
+            findings, issues = classify([(1, 'fictional record'), (2, 'fictional payroll')], MODEL, ENDPOINT)
+        self.assertEqual(issues, {'contextual-response-invalid'})
+        self.assertEqual([(finding.location.source, finding.rule) for finding in findings],
+                         [(2, 'employee-information')])
+
     def test_rejects_redirect_from_inference_without_replaying_the_body(self):
         def response(status, payload=None):
             result = MagicMock(status=status)
