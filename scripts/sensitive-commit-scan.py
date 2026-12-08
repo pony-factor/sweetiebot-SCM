@@ -95,7 +95,7 @@ def read_rules(filename):
     return custom_rules(json.loads(data))
 
 
-def scan_gitleaks(binary, config, root, sha, entries, env, report, *, revisions=None):
+def scan_gitleaks(binary, config, root, sha, entries, env, report, *, revisions=None, sources=None):
     """Delegate Gitleaks config, default rules and allowlists to the native CLI."""
     executable = Path(binary).expanduser()
     if not executable.is_absolute():
@@ -132,7 +132,7 @@ def scan_gitleaks(binary, config, root, sha, entries, env, report, *, revisions=
                 contents = stream.read(MAX_GITLEAKS_REPORT + 1)
         if not contents or len(contents) > MAX_GITLEAKS_REPORT:
             raise ValueError
-        paths = {path: index for index, (path, _) in enumerate(entries, 1)}
+        paths = sources if sources is not None else {path: index for index, (path, _) in enumerate(entries, 1)}
         for row in contents.decode('ascii').splitlines():
             rule_hex, path_hex, line_text, column_text = row.split('\t')
             rule = bytes.fromhex(rule_hex).decode('ascii')

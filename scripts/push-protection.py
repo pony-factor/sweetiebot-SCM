@@ -282,10 +282,34 @@ def assess(real_git, roots, excluded, env):
                                    path_targets=path_targets)
     binary = git_config_string('sweetiebot.sensitive-scan-gitleaks', '')
     if binary:
+        sources_by_path = {}
+        paths = {}
+        for parent, entry in path_targets.items():
+            paths.setdefault(entry['pathId'], (parent, entry))
+        sources_by_id = {entry['pathId']: index for index, entry in locations.items()
+                         if entry['kind'] == 'blob' and entry['pathId']}
+        for oid, kind, data in objects:
+            if kind != b'commit':
+                continue
+            tree = data.split(b'\n', 1)[0][5:]
+            pending = [(tree, b'')]
+            while pending:
+                tree, prefix = pending.pop()
+                for (parent, name), entry in path_targets.items():
+                    if parent != tree:
+                        continue
+                    path = prefix + name
+                    if entry['pathId'] != hashlib.sha256(path).hexdigest():
+                        continue
+                    source = sources_by_id.get(entry['pathId'])
+                    if source:
+                        sources_by_path.setdefault(path, source)
+                    elif (tree, name) in paths.get(entry['pathId'], ()):
+                        pending.append((entry['oid'].encode('ascii'), path + b'/'))
         scan_gitleaks(binary, git_config_string('sweetiebot.sensitive-scan-gitleaks-config', ''),
                       os.getcwd(), roots[0].decode('ascii'), [], env, report,
                       revisions=[oid.decode('ascii') for oid in roots]
-                      + ['^' + oid.decode('ascii') for oid in excluded])
+                      + ['^' + oid.decode('ascii') for oid in excluded], sources=sources_by_path)
     rows = []
     for finding in report.findings:
         row = asdict(finding)
