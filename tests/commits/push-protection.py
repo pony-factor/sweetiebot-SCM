@@ -12,7 +12,8 @@ sys.path[:0] = [str(ROOT / 'scripts'), str(ROOT)]
 import importaliases
 importaliases.install()
 
-from push_protection import BLOCK_PREFIX, run_git_push
+from push_protection import BLOCK_PREFIX, navigate_review, read_review, review_action, review_path, run_git_push
+import background_commit as worker
 from tests.fixtures.background_commit_support import BackgroundCommitFixture
 
 SYNTHETIC = 'Fixture-Password_49!'
@@ -88,6 +89,61 @@ class PublicationTests(BackgroundCommitFixture):
             result = self.push('origin', 'main')
         self.assert_blocked(result)
         self.assertIn('contextual-model-invalid', result.stderr)
+
+    def test_review_historical_navigation_and_exact_one_use_authorization(self):
+        self.git('commit', '-qm', 'Public initial commit')
+        self.assertEqual(self.push('origin', 'main').returncode, 0)
+        demo = self.repo / 'fixture-review.txt'
+        demo.write_text('password=' + SYNTHETIC + '\n')
+        self.git('add', demo.name)
+        self.git('commit', '-qm', 'Synthetic sensitive change')
+        introduced = self.git('rev-parse', 'HEAD')
+        demo.unlink()
+        self.git('add', '-u')
+        self.git('commit', '-qm', 'Remove synthetic change')
+        self.assert_blocked(self.push('origin', 'main'))
+        storage = review_path('/usr/bin/git')
+        raw = storage.read_text()  # This temporary fixture record must contain metadata only.
+        self.assertNotIn(demo.name, raw)
+        self.assertNotIn(SYNTHETIC, raw)
+        self.assertEqual(storage.stat().st_mode & 0o777, 0o600)
+        review = read_review(storage)
+        self.assertFalse(review['issues'])
+        index = next(i for i, item in enumerate(review['findings']) if item['rule'] == 'password')
+        target = navigate_review('/usr/bin/git', review['id'], index)
+        self.assertEqual((target['commit'], target['path']), (introduced, demo.name))
+        rescanned = review_action('/usr/bin/git', 'rescan', review['id'])
+        self.assertEqual(rescanned['id'], review['id'])
+        review_action('/usr/bin/git', 'authorize', review['id'])
+        self.assertEqual(self.push('origin', 'main').returncode, 0)
+        self.assertFalse(storage.exists())
+        self.git('init', '--bare', '-q', str(self.root / 'different-remote'))
+        self.git('remote', 'add', 'other', str(self.root / 'different-remote'))
+        self.assert_blocked(self.push('other', 'main'))
+
+    def test_incomplete_review_cannot_be_authorized(self):
+        (self.repo / 'unknown.bin').write_bytes(b'\0opaque synthetic input')
+        self.git('add', 'unknown.bin')
+        self.git('commit', '-qm', 'Synthetic incomplete scan')
+        self.assert_blocked(self.push('origin', 'main'))
+        review = read_review(review_path('/usr/bin/git'))
+        self.assertIn('unsupported-binary', review['issues'])
+        with self.assertRaisesRegex(RuntimeError, 'only complete scans'):
+            review_action('/usr/bin/git', 'authorize', review['id'])
+
+    def test_non_commit_ref_outgoing_blob_and_background_publication(self):
+        self.git('commit', '-qm', 'Public initial commit')
+        self.assertEqual(self.push('origin', 'main').returncode, 0)
+        blob = self.git('hash-object', '-w', '--stdin', input='password=' + SYNTHETIC)
+        self.assert_blocked(self.push('origin', blob + ':refs/tags/fixture-blob'))
+        (self.repo / 'story.txt').write_text('password=' + SYNTHETIC + '\n')
+        self.git('add', 'story.txt')
+        directory = self.queue(push=True)
+        worker.work(directory)
+        job = self.job(directory)
+        self.assertEqual(job['phase'], 'blocked')
+        self.assertIn(BLOCK_PREFIX, job['error'])
+        self.assertNotIn(SYNTHETIC, job['error'])
 
 
 if __name__ == '__main__':
