@@ -16,7 +16,10 @@ importaliases.install()
 import background_commit as worker
 from configurator import SETTINGS, _setting_control
 from sensitive_commit_scan import scan_in_subprocess, scan_snapshot
-from sensitive_context import ContextUnavailable, LABELS, LocalOllama, classify, model_findings, numbered_lines, windows
+from sensitive_context import (
+    ContextUnavailable, LABELS, LocalOllama, TOTAL_SECONDS,
+    classify, model_findings, numbered_lines, windows,
+)
 from tests.fixtures.background_commit_support import BackgroundCommitFixture
 
 
@@ -127,6 +130,18 @@ class ContextTests(unittest.TestCase):
         self.assertEqual(issues, {'contextual-response-invalid'})
         self.assertEqual([(finding.location.source, finding.rule) for finding in findings],
                          [(2, 'employee-information')])
+
+    def test_inference_budget_preserves_completed_contextual_findings(self):
+        with patch('sensitive_context.time.monotonic', side_effect=[0, 1, TOTAL_SECONDS + 1]), \
+             patch('sensitive_context.LocalOllama.request', side_effect=[
+                 {'models': [{'name': MODEL}]},
+                 {'model_info': {'fixture': True}, 'capabilities': ['completion']},
+                 reply([{'line': 1, 'kind': 'customer-record'}]),
+             ]) as request:
+            findings, issues = classify([(1, 'fictional customer'), (2, 'fictional payroll')], MODEL, ENDPOINT)
+        self.assertEqual([finding.rule for finding in findings], ['customer-record'])
+        self.assertEqual(issues, {'contextual-time-limit'})
+        self.assertEqual(request.call_count, 3)
 
     def test_rejects_redirect_from_inference_without_replaying_the_body(self):
         def response(status, payload=None):
