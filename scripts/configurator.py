@@ -604,6 +604,8 @@ def parse_submission(values: dict[str, list[str]]) -> dict[str, bool | str]:
 
         raw_value = values.get(setting.name, [""])[0]
         if setting.kind == "sensitive_policies":
+            if setting.name not in values:
+                raw_value = read_git_string(POLICY_KEY, "{}")
             parsed[setting.name] = json.dumps(parse_policies(raw_value), separators=(",", ":"), sort_keys=True)
             continue
         if setting.kind in {"color", "color_picker"}:
