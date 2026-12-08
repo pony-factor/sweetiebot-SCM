@@ -168,16 +168,14 @@ class SettingsControlsTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             configurator.parse_submission(values)
 
-    def test_spellcheck_line_break_preference_can_be_toggled(self):
+    def test_inkwell_checkout_can_be_configured(self):
         values = form_values()
-        values["spellcheckPreserveLineBreaks"] = ["true"]
-        self.assertTrue(configurator.parse_submission(values)["spellcheckPreserveLineBreaks"])
-        page = configurator.render_form(configurator.parse_submission(values), [], "Ready", "test-token", "Save")
-        self.assertIn('name="spellcheckPreserveLineBreaks"', page)
-        self.assertIn("Preserve intentional line breaks", page)
-        values.pop("spellcheckPreserveLineBreaks")
-        self.assertFalse(configurator.parse_submission(values)["spellcheckPreserveLineBreaks"])
-        self.assertFalse(toolkit_settings.DEFAULT_SETTINGS["spellcheckPreserveLineBreaks"])
+        values["inkwellCheckout"] = ["/Users/example/Projects/inkwell-SO"]
+        settings = configurator.parse_submission(values)
+        self.assertEqual(settings["inkwellCheckout"], values["inkwellCheckout"][0])
+        page = configurator.render_form(settings, [], "Ready", "test-token", "Save")
+        self.assertIn('name="inkwellCheckout"', page)
+        self.assertIn("Inkwell SO checkout", page)
 
     def test_commit_coauthor_identity_can_be_changed_safely(self):
         values = form_values()

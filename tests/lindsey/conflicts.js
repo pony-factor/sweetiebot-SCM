@@ -357,6 +357,73 @@ async function run() {
     assert.equal(fs.readFileSync(path.join(root, 'keep.txt'), 'utf8'), survivor);
     assert.equal(fs.readFileSync(path.join(root, 'empty.txt'), 'utf8'), '');
     for (const { name } of deleteConflicts) assert(git('ls-files', '-u', '--', name));
+
+    // Reproduce an oversized generated-document sync with valid individual files.
+    const generated = Array.from({ length: 12 }, (_, i) => 'generated-' + i + '.mdx');
+    const hash = text => execFileSync('git', ['hash-object', '-w', '--stdin'], {
+      cwd: root, input: text, encoding: 'utf8'
+    }).trim();
+    const oldDoc = hash('{"generated":"base"}\n'.repeat(1200));
+    const topicDoc = '📝 {"generated":"topic"}\n'.repeat(1200);
+    const editedDoc = hash(topicDoc);
+    for (const name of generated) {
+      fs.writeFileSync(path.join(root, name), topicDoc);
+      execFileSync('git', ['update-index', '--index-info'], { cwd: root,
+        input: `100644 ${oldDoc} 1\t${name}\n100644 ${editedDoc} 2\t${name}\n` });
+    }
+    for (const { name } of deleteConflicts) fs.writeFileSync(path.join(root, name), survivor);
+    for (const name of names) fs.writeFileSync(path.join(root, name), untouched + diff3);
+    const batches = [];
+    let abortSecondRun = true;
+    const batchOutput = fs.mkdtempSync(path.join(folder, 'batches-'));
+    webUI.commands.executeCommand = async (command, value) => {
+      if (['vscode.setEditorLayout', 'workbench.action.focusLastEditorGroup'].includes(command)) return;
+      assert.equal(command, 'workbench.action.browser.open');
+      const callback = new URLSearchParams(new URL(value.url).hash.slice(1)).get('return_to');
+      const raw = await (await fetch(callback + '/prompt')).text();
+      assert(Buffer.byteLength(raw) <= 96 * 1024);
+      const { prompt } = JSON.parse(raw);
+      const { files } = JSON.parse(prompt.slice(prompt.lastIndexOf('\n\n') + 2));
+      batches.push(files.map(file => file.path));
+      assert.deepEqual(fs.readdirSync(batchOutput), [], 'Candidates wait for every run');
+      if (abortSecondRun && batches.length === 2) return cancel();
+      const result = {
+        headSha: base, baseSha: details.target,
+        resolutionHunks: files.map(file => ({ path: file.path, hunks: [{
+          index: 0, choice: file.missingSide ? file.missingSide : 'custom',
+          ...(file.missingSide ? { reason: 'Upstream replaced the generated document.' } : { resolved: 'Combined.\n' })
+        }] })),
+        decisions: files.map((file, i) => ({ path: file.path, title: '🛠️ Reconcile docs',
+          description: 'Preserve the intended document changes.',
+          ...(i === 0 ? { groupDescription: 'Reconcile documents in run ' + batches.length + '.' } : {}) }))
+      };
+      const post = proposal => fetch(callback, {
+        method: 'POST', headers: { Origin: new URL(callback).origin, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ version: 1, repository, results: [proposal] })
+      });
+      if (batches.length === 2) {
+        const hunks = result.resolutionHunks;
+        assert.equal((await post({ ...result, resolutionHunks: [
+          { ...hunks[0], path: batches[0][0] }, ...hunks.slice(1)
+        ] })).status, 400, 'A run cannot resolve paths assigned to another run');
+      }
+      assert.equal((await post(result)).status, 200);
+    };
+    const batchPreview = () => prepareChatGPTSyncPreview(webUI, repository, details, root, batchOutput);
+    assert.equal(await batchPreview(), undefined);
+    assert.deepEqual(fs.readdirSync(batchOutput), []);
+    abortSecondRun = false;
+    batches.length = 0;
+    const batched = await batchPreview();
+    assert(batches.length > 1);
+    const expected = [...names, ...deleteConflicts.map(({ name }) => name), ...generated].sort();
+    assert.deepEqual(batches.flat().sort(), expected);
+    assert.deepEqual(batched.files.map(file => file.path).sort(), expected);
+    assert.equal(batched.decisions.length, expected.length);
+    assert.equal(batched.decisions.filter(decision => decision.groupDescription).length, 1);
+    assert.match(batched.decisions.find(decision => decision.groupDescription).groupDescription, /run 2/);
+    assert.equal(fs.readFileSync(path.join(root, generated[0]), 'utf8'), topicDoc);
+    assert(git('ls-files', '-u', '--', generated[0]), 'No partial proposal stages changes');
     const failedPreview = stderr => generatePreview(syncUI, mockRepo, {
       ...previewOptions, run: async () => { throw Object.assign(new Error('Command failed'), { stderr }); }
     });
@@ -379,5 +446,6 @@ async function run() {
   } finally {
     fs.rmSync(folder, { recursive: true, force: true });
   }
+  console.log('Lindsey conflict preview, batching, cancellation, and apply checks passed.');
 }
 run().catch(error => { console.error(error); process.exitCode = 1; });

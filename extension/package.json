@@ -743,10 +743,17 @@
           "default": "Send",
           "description": "Text shown on the primary Source Control commit action."
         },
+        "sweetiebot.repositoryPushPreferences": {
+          "type": "object",
+          "default": {},
+          "scope": "application",
+          "additionalProperties": { "type": "boolean" },
+          "description": "Remember the Commit and Push checkbox independently for each Git checkout. Unlisted repositories default to unchecked."
+        },
         "sweetiebot.commitAndSendButtonLabel": {
           "type": "string",
           "default": "Send",
-          "description": "Text shown on the primary commit action when git.postCommitCommand is push."
+          "description": "Text shown on the primary commit action when the repository Push checkbox is checked."
         },
         "sweetiebot.hideIncomingSyncCount": {
           "type": "boolean",

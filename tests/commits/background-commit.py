@@ -341,6 +341,32 @@ class BackgroundCommitRecoveryTests(BackgroundCommitFixture):
         self.assertEqual(self.job(directory)['tree'], prepared)
         self.assertEqual(self.git('rev-parse', 'HEAD^{tree}'), prepared)
 
+    def test_spellcheck_review_preflight_preserves_approved_whitespace(self):
+        path = self.repo / 'story.txt'
+        path.write_text('Preserve this approved text  \n\n')
+        self.git('add', 'story.txt')
+        original = self.git('write-tree')
+        with patch.object(worker.core, 'normalize_staged_final_newlines',
+                          side_effect=AssertionError('Inkwell owns the reviewed formatting')):
+            prepared = worker.prepare_staged_preflight(preserve_whitespace=True)['stagedTree']
+        self.assertEqual(prepared, original)
+        self.assertEqual(path.read_text(), 'Preserve this approved text  \n\n')
+
+    def test_group_review_preflight_preserves_approved_whitespace(self):
+        self.git('commit', '-qm', 'Base')
+        self.git('config', 'sweetiebot.normalize-staged-whitespace', 'true')
+        path = self.repo / 'story.txt'
+        path.write_text('Preserve this approved text  \n\n')
+        self.git('add', 'story.txt')
+        full = self.git('write-tree')
+        selection = {'paths': ['story.txt'], 'parent': self.git('rev-parse', 'HEAD'),
+                     'fullTree': full, 'preserveWhitespace': True}
+        with patch.object(worker.core, 'normalize_staged_final_newlines',
+                          side_effect=AssertionError('Inkwell owns the reviewed formatting')):
+            group = worker.prepare_group_preflight(selection)
+        self.assertEqual(group['fullTree'], full)
+        self.assertEqual(path.read_text(), 'Preserve this approved text  \n\n')
+
     def test_normalized_stage_approval_rejects_concurrent_changes(self):
         prepared = worker.prepare_staged_preflight()['stagedTree']
         snapshot = self.approved_snapshot()
