@@ -280,9 +280,18 @@ PEM = rx(r'-----BEGIN ((?:[A-Z0-9]+ )*PRIVATE KEY(?: BLOCK)?)-----[ \t\r\n]+'
          r'[\s\S]{20,131072}?-----END \1-----')
 VALUE = r'[^\s"\x27`;,<>]{4,256}'
 PHONE = r'(?:\+\d{1,3}[ .-]?)?(?:\(\d{2,4}\)|\d{2,4})[ .-]?\d{2,4}[ .-]?\d{3,5}(?![\d.+-])'
-STREET = (r'\b\d{1,6}[ \t]+(?:[A-Za-z0-9.\x27-]+[ \t]+){1,6}'
-          r'(?:Street|St|Road|Rd|Avenue|Ave|Boulevard|Blvd|Lane|Ln|Drive|Dr|Court|Ct|'
-          r'Way|Terrace|Pl|Place|Crescent|Close)\b\.?')
+STREET = (
+    r'(?:\b\d{1,6}[A-Z]?(?:[-/]\d{1,6})?[ \t]+(?:[\w.\x27’#-]+[ \t]+){1,7}'
+    r'(?:Street|St|Road|Rd|Avenue|Ave|Boulevard|Blvd|Lane|Ln|Drive|Dr|Court|Ct|Way|'
+    r'Terrace|Ter|Pl|Place|Crescent|Cres|Close|Circle|Cir|Parkway|Pkwy|Highway|Hwy|'
+    r'Trail|Trl|Square|Sq|Rue|Strasse|Straße)\b\.?'
+    r'|\b(?:p\.?[ \t]*o\.?[ \t]*box|post office box|apartado postal|case postale)[ \t]+\d+\b'
+    r'|\b(?:rue|avenue|boulevard|chemin|calle|avenida|via|viale|rua|estrada|strada|straat)'
+    r'[ \t]+(?:[^\W\d_][\w.\x27’-]*[ \t]+){1,6}\d{1,6}[A-Z]?\b'
+    r'|\b\d{1,6}[ \t]+(?:rue|avenue|boulevard|chemin|calle|avenida|via|rua)'
+    r'[ \t]+[^\W\d_][\w.\x27’-]*(?:[ \t]+[^\W\d_][\w.\x27’-]*){0,5}'
+    r'|\b[\w.\x27’-]+(?:straße|strasse|weg|gasse|platz|straat|laan|plein)[ \t]+\d{1,6}[A-Z]?\b)'
+)
 SEPARATOR = r'[ _-]*'
 
 RULES = (
@@ -354,9 +363,9 @@ RULES = (
     Rule('international-telephone', rx(r'(?<![\w+])\+[1-9]\d{0,2}(?:[ .-]?\d){7,14}(?![\d.+-])'),
          'pii', 'medium', phone),
     Rule('residential-address', rx(STREET, re.I), 'pii', 'medium'),
-    field_rule('residential-address', r'(?:home|residential|street|mailing)[_-]?address',
+    field_rule('residential-address', r'(?:home|residential|street|mailing|physical|postal|billing|shipping)[ _-]?address|address[ _-]?line[ _-]?[12]',
                r'[^\r\n"\x27;}]{8,180}', category='pii', confidence='medium',
-               validate=lambda value: bool(re.search(r'\d', value) and re.search(r'[a-z]', value, re.I))),
+               validate=lambda value: any(char.isdigit() for char in value) and any(char.isalpha() for char in value)),
     Rule('us-ssn', rx(r'(?<![\d-])\d{3}-\d{2}-\d{4}(?![\d-])'), 'pii', 'high', ssn),
     field_rule('us-ssn', r'ssn|social[ _-]?security(?:[ _-]?number)?', r'\d{9}(?!\d)',
                category='pii', validate=ssn),

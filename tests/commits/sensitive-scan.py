@@ -182,6 +182,12 @@ class ScannerTests(unittest.TestCase):
         self.assertFalse(self.scan('123456+fixture@users.noreply.github.com').findings)
         self.assert_rules('noreply@mailbox.dev', 'private-email')
 
+    def test_international_postal_addresses(self):
+        for address in ('123 Fictional Ave.', '12 rue Fictionnelle', 'Musterstraße 12',
+                        'PO Box 123', 'address_line_1: 123 Fictional Building'):
+            with self.subTest(address=address):
+                self.assert_rules(address, 'residential-address')
+
     def test_encoded_content_and_origin_locations(self):
         blob = ('API_TOKEN=' + TOKEN_BODY).encode()
         for encoding, text in (
