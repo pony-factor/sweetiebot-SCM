@@ -136,6 +136,8 @@ def b64url(value):
 
 def jose(value):
     parts = value.split('.')
+    if len(parts) not in (3, 5):
+        return False
     try:
         header = json.loads(b64url(parts[0]))
         return isinstance(header, dict) and header.get('alg', 'none') != 'none' and all(
@@ -333,15 +335,15 @@ RULES = (
                r'\d{3,4}(?!\d)', category='financial', confidence='medium'),
 )
 PUBLIC_LABEL = rx(r'(?i)\b(?:public|support|office|business)[ _-]?(?:email|phone|address|contact)'
-                  r'["\x27]?\s*[:=]')
+                  r'["\x27]?\s*[:=][ \t]*["\x27]?$')
 ENCODED = rx(r'(?<![A-Za-z0-9_+/-])(?:[A-Za-z0-9_+/-]{20,262144}={0,2})(?![A-Za-z0-9_+/-])')
 ESCAPED = rx(r'\\(?:[nrt/"\\]|x[0-9a-fA-F]{2}|u[0-9a-fA-F]{4})')
 PERCENT = rx(r'%[0-9a-fA-F]{2}')
-WORD = rx(r'[a-z]{3,8}(?:[ \t\r\n,;"\x27\[\]-]+[a-z]{3,8}){11,}', re.I)
+WORD = rx(r'(?<!\w)[a-z]{3,8}(?:[ \t\r\n,;"\x27\[\]-]+[a-z]{3,8}){11,}(?!\w)', re.I)
 WORD_PART = rx(r'[a-z]{3,8}', re.I)
 
 
-def pin_match(rule, value, prefix):
+def rule_matches(rule, value, prefix):
     if rule.ignore_placeholders and placeholder(value):
         return False
     if rule.category == 'pii' and rule.id in {
@@ -399,10 +401,13 @@ def decoded_escape(match):
 
 
 def decoded_variants(text):
-    if PERCENT.search(text):
-        yield unquote(text), 'url', 0
-    if ESCAPED.search(text):
-        yield ESCAPED.sub(decoded_escape, text), 'escaped', 0
+    if PERCENT.search(text) or ESCAPED.search(text):
+        for line in re.finditer(r'[^\n]+', text):
+            value = line[0]
+            if PERCENT.search(value):
+                yield unquote(value), 'url', line.start()
+            if ESCAPED.search(value):
+                yield ESCAPED.sub(decoded_escape, value), 'escaped', line.start()
     for match in ENCODED.finditer(text):
         value = match[0]
         if len(value) > 262144:
@@ -526,7 +531,7 @@ class Scanner:
                         continue
                     offset = match.start(rule.group)
                     prefix = text[max(text.rfind('\n', max(0, offset - 120), offset) + 1, offset - 120, 0):offset]
-                    if pin_match(rule, value, prefix):
+                    if rule_matches(rule, value, prefix):
                         emit(rule.id, rule.category, rule.confidence, offset, value)
                     if 'finding-limit' in report.issues:
                         return
@@ -562,19 +567,22 @@ class Scanner:
             for decoded, encoding, offset in decoded_variants(text):
                 if decoded == text:
                     continue
+                codec = encoding if depth == 0 else enc + '+' + encoding
+                loc = offset if anchor is None else anchor
                 if isinstance(decoded, bytes):
                     if binary_key(decoded):
-                        emit('binary-private-key', 'secret', 'high', offset, decoded)
+                        line = bisect_right(line_starts, loc)
+                        report.add(Finding('binary-private-key', 'secret', 'high',
+                                           Location(source, line, loc - line_starts[line - 1] + 1, codec)))
                         continue
                     decoded = text_content(decoded)
                     if decoded is None or len(decoded) < 8 or '\ufffd' in decoded:
                         continue
-                loc = offset if anchor is None else anchor
                 decoded_count += 1
                 remaining -= len(decoded)
                 if decoded_count > 1024 or remaining < 0:
                     report.issues.add('decode-limit')
                     break
-                inspect(decoded, encoding if depth == 0 else enc + '+' + encoding, loc, depth + 1)
+                inspect(decoded, codec, loc, depth + 1)
 
         inspect(plain)
