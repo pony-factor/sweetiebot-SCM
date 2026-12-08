@@ -12,6 +12,7 @@ const { splitSquashTrailers, squashMessage, readCommits } = require('./squash-at
 const { inspectResolutionPatch, safePatchPath } = require('./patch');
 const { discoverReferenceMigrations, migrationPaths, migrationSummary, verifyReferenceMigrations } = require('./semantic-sync');
 const { validateResolutionHunks, applyResolutionHunks } = require('./conflict-hunks');
+const { collectChangeInventory, verifyChangeInventory, validateChangeAudit } = require('./sync-audit');
 const { readMergeChecks, waitForMergeChecks, describeMergeChecks } = require('./checks');
 const { readPushedPR } = require('../github/pushed-pr');
 
@@ -32,7 +33,7 @@ function localSquashReceiptDirectory(platform = process.platform, home = os.home
 }
 
 async function humanSquashMerge(repository, number, {
-  api, nativeAPI, git, gitToken, expected, resolutionPatch = null, resolutionHunks = [], repairChecks = false, checkOptions = {}, decisions = [], operation = 'merge', onProgress = () => {},
+  api, nativeAPI, git, gitToken, expected, resolutionPatch = null, resolutionHunks = [], repairChecks = false, checkOptions = {}, decisions = [], changeAudit = [], operation = 'merge', onProgress = () => {},
   localGitMerge = false, allowHistoryRewrite = false, rewriteReason = '', offerAuthorChoice = false, requireSignedCommit = false, commitProposal,
   directLocal = false, repositoryPath,
   publicationDirectory = localSquashReceiptDirectory(),
@@ -90,6 +91,7 @@ async function humanSquashMerge(repository, number, {
     throw Error('Selected PR head, base or title changed; prepare a fresh handoff.');
   }
   resolutionHunks = validateResolutionHunks(resolutionHunks);
+  changeAudit = validateChangeAudit(changeAudit);
   decisions = require('./resolution-commits').validateDecisions(decisions);
   const compactResolution = resolutionHunks.length > 0;
   const keepsBase = decisions.some(item => item.keepBase);
@@ -592,7 +594,8 @@ async function humanSquashMerge(repository, number, {
         if (!conflicts.length) throw error;
         if (conflicts.some(name => !safePatchPath(name))) throw Error('Conflict involves an unsafe or secret-bearing path.');
         return { merged: false, status: 'needs_resolution', number, headSha: originalSha, baseSha,
-          conflictPaths: conflicts, reason: 'Resolve overlapping edits in the temporary merge tree, preserving both intentions without synchronizing the PR branch.' + semanticReason };
+          conflictPaths: conflicts, changeInventory: await collectChangeInventory(temp, { head: liveHead, incoming: liveBase, paths: conflicts }),
+          reason: 'Resolve overlapping edits in the temporary merge tree, preserving both intentions without synchronizing the PR branch.' + semanticReason };
       }
     }
     // A clean integration is not a conflict resolution. Do not append main-only
@@ -600,6 +603,19 @@ async function humanSquashMerge(repository, number, {
     if (migrations.length && !needsResolution) return { merged: false, status: 'needs_resolution', number,
       headSha: originalSha, baseSha, conflictPaths: [], reason: semanticReason.trim() };
     if (migrations.length) await verifyReferenceMigrations(inRepo, migrations, liveHead, liveBase, await inRepo('write-tree'));
+    if (conflicts.length || migrations.length) {
+      // The actual staged tree, not the model's patch summary, must account
+      // for every original edit in every file that the model can overwrite.
+      const paths = [...new Set([...conflicts, ...supportingDecisionFiles])];
+      const inventory = await collectChangeInventory(temp, { head: liveHead, incoming: liveBase, paths });
+      try {
+        await verifyChangeInventory(temp, inventory, await inRepo('write-tree'), changeAudit);
+      } catch (error) {
+        if (!error.auditFindings) throw error;
+        return { merged: false, status: 'needs_resolution', number, headSha: originalSha, baseSha,
+          conflictPaths: conflicts, auditFindings: error.auditFindings, reason: error.message };
+      }
+    }
     if (operation === 'sync' && !needsResolution && !conflicts.length) {
       return { merged: false, status: 'synced', unchanged: true, number,
         sha: originalSha, previousHeadSha: originalSha, base, baseSha,

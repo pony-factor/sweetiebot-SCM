@@ -4,6 +4,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { execFileSync } = require('node:child_process');
+const { collectChangeInventory, verifyChangeInventory, tokenEdits } = require('../../../extension/merge/sync-audit');
 const { discoverReferenceMigrations, verifyReferenceMigrations, compatibleChanges,
   keyedMigrationEvidence, applyKeyedJsonEdits } = require('../../../extension/merge/semantic-sync');
 const {
@@ -57,6 +58,48 @@ async function run() {
     assert.equal(git('rev-parse', 'HEAD'), evidenceHead);
     assert.equal(git('status', '--porcelain'), '');
     assert.equal((await collectSyncEvidence(root, { headSha: '0'.repeat(40), baseSha: incoming })).status, 'unavailable');
+    // Regression: two branches edit different tokens of the same Markdown line.
+    // The old resolver accepted a clean-looking paragraph with the obsolete URL.
+    git('switch', '-c', 'audit-base', ancestor);
+    const reference = 'reference.mdx';
+    const original = 'The source of truth should always be the XDR defined in the protocol. LedgerKey is defined in [Stellar-ledger-entries.x](https://github.com/stellar/stellar-xdr/blob/v25.0/Stellar-ledger-entries.x#L588). There are 10 types.\n';
+    const topicText = original.replace('LedgerKey is', 'LedgerKeys are').replace(' There are 10 types.', '');
+    const incomingText = original.replace('v25.0', 'v30.0');
+    fs.writeFileSync(path.join(root, reference), original);
+    git('add', reference); git('commit', '-m', 'XDR audit baseline');
+    const auditBase = git('rev-parse', 'HEAD');
+    git('switch', '-c', 'audit-topic');
+    fs.writeFileSync(path.join(root, reference), topicText);
+    // A change beyond the old 10 kB transport cap must remain visible.
+    fs.writeFileSync(path.join(root, 'long-diff.txt'), 'x'.repeat(14000) + ' END-OF-TOPIC\n');
+    git('add', '.'); git('commit', '-m', 'Rewrite ledger explanation');
+    const auditHead = git('rev-parse', 'HEAD');
+    git('switch', '-c', 'audit-incoming', auditBase);
+    fs.writeFileSync(path.join(root, reference), incomingText);
+    git('commit', '-am', 'Refresh XDR URL');
+    const auditIncoming = git('rev-parse', 'HEAD');
+    const fullEvidence = await collectSyncEvidence(root, { headSha: auditHead, baseSha: auditIncoming });
+    assert.equal(fullEvidence.ancestorToHead.truncated, false);
+    assert.match(fullEvidence.ancestorToHead.text, /END-OF-TOPIC/);
+    assert(fullEvidence.changeInventory.files.some(file => file.path === reference));
+    const inventory = await collectChangeInventory(root, { head: auditHead, incoming: auditIncoming, paths: [reference] });
+    fs.writeFileSync(path.join(root, reference), topicText);
+    git('add', reference);
+    const staleTree = git('write-tree');
+    const missing = inventory.files[0].changes.find(change => change.side === 'incoming' && change.after === 'v30');
+    assert(missing, 'Inventory isolates the version token from the surrounding prose');
+    await assert.rejects(verifyChangeInventory(root, inventory, staleTree), error =>
+      error.auditFindings.some(change => change.id === missing.id && /Independent edit was omitted/.test(change.reason)));
+    await assert.rejects(verifyChangeInventory(root, inventory, staleTree, [{
+      id: missing.id, disposition: 'superseded', reason: 'Keep the topic text.'
+    }]), /unaccounted change/, 'A stale compatible token cannot be excused by a generic decision');
+    fs.writeFileSync(path.join(root, reference), topicText.replace('v25.0', 'v30.0'));
+    git('add', reference);
+    assert.equal((await verifyChangeInventory(root, inventory, git('write-tree'))).explained, 0);
+    assert.deepEqual(await tokenEdits('abc\r\n', 'abc\n'), [{
+      start: 1, end: 2, newStart: 1, newEnd: 2, before: '\r\n', after: '\n'
+    }]);
+    git('reset', '--hard', auditIncoming);
     // A clean textual integration must not hide a redirected dependency.
     git('switch', '-c', 'semantic-base', ancestor);
     const write = (name, value) => fs.writeFileSync(path.join(root, name), JSON.stringify(value) + '\n');
@@ -261,15 +304,12 @@ async function run() {
     assert.equal(localReview.browser, true);
     assert.equal(await localReview.lindsey(root, 'preview'), missingApp);
     choices = ['lindsey'];
-    const prepare = () => {};
-    assert.deepEqual(await reviewSyncConflicts(vscode, repository, lindsey, {
-      connect: async (host, checkout, targetRepo) => {
-        assert.equal(host, vscode);
-        assert.equal(checkout, root);
-        assert.equal(targetRepo, 'owner/publishing-fork');
-        return prepare;
-      }
-    }), { lindsey: prepare });
+    const audited = await reviewSyncConflicts(vscode, repository, lindsey, {
+      connect: async () => assert.fail('Branch sync must not bypass the exhaustive browser review'),
+      prepareInChatGPT: async (_host, _repo, details) => details
+    });
+    assert.equal(audited.browser, true);
+    assert.equal(await audited.lindsey(root, 'preview'), lindsey);
     await assert.rejects(reviewSyncConflicts(vscode, repository, { ...review, head: before }),
       /revisions or working files changed/);
   } finally {

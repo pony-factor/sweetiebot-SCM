@@ -4,9 +4,9 @@ const { promisify } = require('node:util');
 const { existsSync } = require('node:fs');
 const fs = require('node:fs/promises');
 const path = require('node:path');
-const { checkLindseyResolver } = require('./lindsey-conflicts');
 const { prepareChatGPTSyncPreview } = require('./sync-chatgpt');
-const { discoverReferenceMigrations, migrationSummary } = require('./semantic-sync');
+const { discoverReferenceMigrations, migrationSummary, migrationReviewPaths } = require('./semantic-sync');
+const { collectBranchEvidence, collectChangeInventory } = require('./sync-audit');
 const exec = promisify(execFile);
 const SHA = /^[a-f0-9]{40}(?:[a-f0-9]{24})?$/i;
 const gh = ['/opt/homebrew/bin/gh', '/usr/local/bin/gh'].find(existsSync) || 'gh';
@@ -27,8 +27,7 @@ async function collectSyncEvidence(root, { headSha, baseSha }) {
   if (!root || !SHA.test(headSha || '') || !SHA.test(baseSha || '')) return evidence;
   const read = async (...args) => {
     const { stdout } = await exec('git', args, { cwd: root, encoding: 'buffer',
-      timeout: 20000, maxBuffer: 2 * 1024 * 1024,
-      env: { ...process.env, GIT_TERMINAL_PROMPT: '0' } });
+      maxBuffer: 64 * 1024 * 1024, env: { ...process.env, GIT_TERMINAL_PROMPT: '0' } });
     if (!require('node:buffer').isUtf8(stdout)) throw Error('Non-UTF-8 Git output');
     return stdout.toString('utf8');
   };
@@ -50,41 +49,20 @@ async function collectSyncEvidence(root, { headSha, baseSha }) {
     if (!SHA.test(records.shift() || '') || (evidence.status === 'conflicts' && !records.includes(''))) {
       throw Error('Invalid merge-tree output');
     }
-    const paths = [...new Set(records.slice(0, records.indexOf('')).filter(Boolean))];
-    // Retain exact filenames, not quoted Git display strings. Bound the prompt
-    // transport independently of Git's output buffer and disclose omissions.
-    evidence.conflictPaths = [];
-    for (const file of paths) {
-      const next = [...evidence.conflictPaths, file];
-      if (Buffer.byteLength(JSON.stringify(next)) > 12000) break;
-      evidence.conflictPaths = next;
-    }
-    evidence.omittedConflictPaths = paths.length - evidence.conflictPaths.length;
+    evidence.conflictPaths = [...new Set(records.slice(0, records.indexOf('')).filter(Boolean))];
+    evidence.omittedConflictPaths = 0;
     evidence.migrations = await discoverReferenceMigrations(read, headSha, baseSha);
-    if (evidence.status === 'clean') return evidence;
-    if (!evidence.mergeBaseSha || !evidence.conflictPaths.length) {
-      evidence.diffNote = 'No single ancestor or usable conflict path list; inspect the exact revisions directly.';
-      return evidence;
-    }
-    const diff = async revision => {
-      try {
-        const patch = await read('--literal-pathspecs', 'diff', '--no-ext-diff', '--no-textconv',
-          '--no-color', '--no-renames', evidence.mergeBaseSha, revision, '--', ...evidence.conflictPaths);
-        let text = patch;
-        while (Buffer.byteLength(JSON.stringify(text)) > 10000) text = text.slice(0, Math.floor(text.length / 2));
-        if (text !== patch) text = text.slice(0, text.lastIndexOf('\n') + 1);
-        return { text, truncated: text !== patch };
-      } catch {
-        return { unavailable: true };
-      }
-    };
-    evidence.ancestorToHead = await diff(headSha);
-    evidence.ancestorToIncoming = await diff(baseSha);
+    if (!evidence.mergeBaseSha) throw Error('No unique common ancestor');
+    const branch = await collectBranchEvidence(root, { head: headSha, incoming: baseSha, ancestor: evidence.mergeBaseSha });
+    evidence.ancestorToHead = branch.ancestorToHead;
+    evidence.ancestorToIncoming = branch.ancestorToIncoming;
+    const related = await migrationReviewPaths(read, evidence.migrations);
+    const paths = [...new Set([...evidence.conflictPaths, ...related])];
+    if (paths.length) evidence.changeInventory = await collectChangeInventory(root, { head: headSha, incoming: baseSha, paths });
     return evidence;
   } catch {
-    // A refreshed remote revision may not yet exist in this local checkout.
-    // Never pass stale conflict information off as a successful preflight.
-    return { ...evidence, status: 'unavailable', reason: 'Local Git could not inspect these exact revisions.' };
+    // Never treat a clipped or unavailable inspection as a complete review.
+    return { ...evidence, status: 'unavailable', reason: 'Local Git could not inspect these exact revisions completely. No partial evidence may authorize integration.' };
   }
 }
 
@@ -109,7 +87,7 @@ async function findSyncPullRequest(details, api = githubApi) {
 }
 
 async function reviewSyncConflicts(vscode, repository, details, {
-  connect = checkLindseyResolver, prepareInChatGPT = prepareChatGPTSyncPreview,
+  prepareInChatGPT = prepareChatGPTSyncPreview,
   launchPullRequestRepair, findPullRequest = findSyncPullRequest
 } = {}) {
   const { branch, defaultBranch, remote, head, target, strategy, migrations = [] } = details;
@@ -147,13 +125,9 @@ async function reviewSyncConflicts(vscode, repository, details, {
       }
       const browserReview = () => ({ browser: true, lindsey: (checkout, output, setReceipt) =>
         prepareInChatGPT(vscode, details.publishingRepository, details, checkout, output, setReceipt) });
-      if (migrations.length || details.usesApp === false) return browserReview();
-      try {
-        return { lindsey: await connect(vscode, root, details.publishingRepository) };
-      } catch {
-        await unchanged();
-        return browserReview();
-      }
+      // Branch synchronization requires the complete change inventory and the
+      // audited proposal protocol, not the legacy stage-only resolver service.
+      return browserReview();
     }
     if (choice.id === 'own') {
       const suggested = '🛠️ Prepare ' + branch + ' for synchronization with ' + defaultBranch;

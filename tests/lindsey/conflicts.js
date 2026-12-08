@@ -147,7 +147,8 @@ async function run() {
     const diff3 = Buffer.from('<<<<<<< HEAD\nours\n||||||| ancestor\ncommon behavior\n=======\ntheirs\n>>>>>>> main\n');
     fs.writeFileSync(path.join(root, 'file.txt'), untouched + diff3);
     const repository = 'pony-factor/example';
-    const details = { branch: 'topic', head: base, target: 'a'.repeat(40), defaultBranch: 'main' };
+    const target = git('commit-tree', base + '^{tree}', '-p', base, '-m', 'Incoming fixture');
+    const details = { branch: 'topic', head: base, target, defaultBranch: 'main' };
     let cancel;
     const webUI = {
       ...syncUI, ProgressLocation: { Notification: 15 },
@@ -322,7 +323,7 @@ async function run() {
       assert.equal(command, 'workbench.action.browser.open');
       const callback = new URLSearchParams(new URL(value.url).hash.slice(1)).get('return_to');
       const { prompt } = await (await fetch(callback + '/prompt')).json();
-      const { files } = JSON.parse(prompt.slice(prompt.lastIndexOf('\n\n') + 2));
+      const { files, changeInventory } = JSON.parse(prompt.slice(prompt.lastIndexOf('\n\n') + 2));
       const resolutionHunks = files.map(({ path: name, hunks, missingSide }) => {
         const conflict = deleteConflicts.find(item => item.name === name);
         if (!conflict) return { path: name, hunks: [{ index: 0, choice: 'custom', resolved: 'combined\n' }] };
@@ -337,6 +338,10 @@ async function run() {
         method: 'POST', headers: { Origin: new URL(callback).origin, 'Content-Type': 'application/json' },
         body: JSON.stringify({ version: 1, repository, results: [{
           headSha: base, baseSha: details.target, resolutionHunks,
+          changeAudit: changeInventory.files.flatMap(file => file.changes.map(change => ({
+            id: change.id, disposition: 'superseded',
+            reason: 'The fixture selects the surviving document or explicitly deletes the superseded path.'
+          }))),
           decisions: files.map(file => ({ path: file.path, title: '🛠️ Reconcile the document changes',
             description: 'Retain the documentation where it belongs and remove superseded paths.' }))
         }] })

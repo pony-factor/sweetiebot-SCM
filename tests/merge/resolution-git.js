@@ -8,6 +8,7 @@ const path = require('node:path');
 const { execFile } = require('node:child_process');
 const { promisify } = require('node:util');
 const { humanSquashMerge } = require('../../extension/merge/local-human-squash');
+const { collectChangeInventory } = require('../../extension/merge/sync-audit');
 const run = promisify(execFile);
 
 (async () => {
@@ -123,9 +124,15 @@ const run = promisify(execFile);
     const decisions = resolving ? [{ path: 'file.txt', title: '🛠️ Preserve the feature and base update',
       description: 'Keep the updated base behavior and the feature continuation together rather than discarding either side.' }] : [];
     const expected = { headSha, baseSha, base: 'main', head: 'feature', title: '🐛 Resolve feature' };
+    const fixtureInventory = resolving ? await collectChangeInventory(working, { head: headSha, incoming: baseSha, paths: ['file.txt'] }) : { files: [] };
+    const changeAudit = fixtureInventory.files.flatMap(file => file.changes.map(change => ({
+      id: change.id, disposition: 'adapted',
+      reason: 'The fixture combines both replacement strings in the one resolved line.',
+      evidence: 'feature and base update'
+    })));
     const webModelNumber = '7.2';
     const attempt = (overrides = {}) => humanSquashMerge('owner/repo', 12, {
-      api, git: localGit, getAppActor: async () => null, expected, operation: 'sync', resolutionPatch, decisions, assistantModelNumber: webModelNumber,
+      api, git: localGit, getAppActor: async () => null, expected, operation: 'sync', resolutionPatch, decisions, changeAudit, assistantModelNumber: webModelNumber,
       publicationDirectory:path.join(root,'receipts'),
       temporaryDirectory: () => fs.mkdtemp(path.join(root, 'executor-')), ...overrides
     });
@@ -209,7 +216,9 @@ const run = promisify(execFile);
       assert.deepEqual(incomplete.conflictPaths, ['file.txt']);
       assert.match(incomplete.reason, /Resolve every conflicted file/);
       assert.equal(pushed, false, 'An incomplete proposal cannot update the PR branch');
-      const keep = await attempt({ resolutionPatch: null, decisions: [{
+      const keep = await attempt({ resolutionPatch: null, changeAudit: changeAudit.map(({ id }) => ({
+        id, disposition: 'superseded', reason: 'The incoming fixture is the explicitly selected replacement.'
+      })), decisions: [{
         path: 'file.txt', title: '🛠️ Keep the complete incoming behavior',
         description: 'The incoming implementation already includes this PR behavior.', keepBase: true
       }] });
@@ -416,13 +425,21 @@ async function successiveMerges(checkState, appMode = false, keepBaseMode) {
          git: localGit, publicationDirectory:path.join(root,'receipts'), checkOptions: { timeoutMs: 0 },
          temporaryDirectory: () => fs.mkdtemp(path.join(root, 'executor-')) }) }) });
    const submit = async (url, number, patch = null, keepPath) => {
+     const inventory = patch || keepPath ? await collectChangeInventory(remote, {
+       head: heads[number], incoming: await branch('main'),
+       paths: [...new Set([...(patch ? ['price.js'] : []), ...(keepPath ? [keepPath] : [])])]
+     }) : { files: [] };
+     const changeAudit = inventory.files.flatMap(file => file.changes.map(change => file.path === keepPath
+       ? { id: change.id, disposition: 'superseded', reason: 'The incoming fixture is explicitly selected.' }
+       : { id: change.id, disposition: 'adapted', reason: 'Combine the multiplier and tax edits.',
+         evidence: 'function price(n, tax = 0) { return n * 3 + tax; }' }));
      const launch = new URLSearchParams(new URL(url).hash.slice(1));
      const callback = launch.get('return_to');
      const response = await fetch(callback, { method: 'POST', headers: {
        Origin: new URL(callback).origin, 'Content-Type': 'application/json' }, body: JSON.stringify({
        version: 1, repository: 'owner/repo', results: [{ number, headSha: heads[number], baseSha: await branch('main'),
          assistantModelNumber: '6.1',
-         patch, decisions: [
+         patch, changeAudit, decisions: [
            ...(patch ? [{ path: 'price.js', title: '🛠️ Retain multiplier three while adding tax',
              description: 'Main corrected the multiplier. Preserve that correction while adding the PR’s optional tax argument.' }] : []),
            ...(keepPath ? [{ path: keepPath, keepBase: true, title: '🛠️ Keep the incoming behavior',
