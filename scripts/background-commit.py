@@ -987,6 +987,7 @@ def enqueue(request, start=True):
                check=False).stdout.strip() == 'true':
             job['sensitive_scan'] = True
             job['sensitive_scan_model'] = core.git_config_string('sweetiebot.sensitive-scan-model', '')
+            job['sensitive_vision_model'] = core.git_config_string('sweetiebot.sensitive-scan-vision-model', '')
         if push_policy:
             job['push_policy'] = push_policy
         if window_policy:
@@ -1501,7 +1502,8 @@ def record_sensitive_scan(job, journal, meta):
     if 'sensitiveScan' in job:
         return job
     model = job.get('sensitive_scan_model', '')
-    report = scan_in_subprocess(Path(__file__).resolve(), job['sha'], job['parent'], model)
+    vision_model = job.get('sensitive_vision_model', '')
+    report = scan_in_subprocess(Path(__file__).resolve(), job['sha'], job['parent'], model, vision_model)
     with repository_lock(meta):
         recover_finalization(meta)
         job = read_journal(journal)
@@ -1621,7 +1623,9 @@ def work(directory, commit_only=False):
                 if job['phase'] == 'cancelled':
                     return
             scan_report = job.get('sensitiveScan', {})
-            protect_scan_content = bool(scan_report.get('findings') or scan_report.get('contextualEnabled'))
+            protect_scan_content = bool(scan_report.get('findings') or scan_report.get('contextualEnabled')
+                                        or scan_report.get('mediaDetected')
+                                        or 'scanner-unavailable' in scan_report.get('issues', []))
             if job.get('defer_diff_inspection') and not job.get('diff_inspection_approved'):
                 warnings = captured_diff_warnings(job)
                 with repository_lock(job['gitdir']):
@@ -2249,7 +2253,7 @@ def pr_commit_status(branch):
 
 if __name__ == '__main__':
     try:
-        if len(sys.argv) == 5 and sys.argv[1] == '--scan-sensitive-snapshot':
+        if len(sys.argv) == 6 and sys.argv[1] == '--scan-sensitive-snapshot':
             # Scanner configuration comes from the user's Git configuration.
             def recover_scan_ollama(endpoint):
                 if core.ollama_concurrency is not None:
@@ -2264,7 +2268,8 @@ if __name__ == '__main__':
                 gitleaks_config=core.git_config_string('sweetiebot.sensitive-scan-gitleaks-config', ''),
                 contextual_model=sys.argv[4], endpoint=core.configured_ollama_endpoint(),
                 recover=recover_scan_ollama, checkpoint=emit_scan_report,
-                inference_slot=core.title_generation_slot))
+                inference_slot=core.title_generation_slot, vision_model=sys.argv[5],
+                media_cache=jobs_home() / 'media-runtime'))
         elif len(sys.argv) == 3 and sys.argv[1] == '--branch-base':
             print(completed_branch_base(core.REAL_GIT, [], sys.argv[2]))
         elif len(sys.argv) == 5 and sys.argv[1] == '--fork-branch':

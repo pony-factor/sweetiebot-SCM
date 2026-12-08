@@ -14,13 +14,14 @@ import sys
 import tempfile
 
 from sensitive_context import TOTAL_SECONDS, classify
+from sensitive_media import MEDIA_BYTES, MEDIA_SECONDS, VISION_SECONDS, media_extension, media_kind, scan_media, scan_visuals
 from sensitive_scan import Finding, Location, MAX_BYTES, Report, RULE_ID, Scanner, custom_rules, text_content
 
 
 REPORT_FILE = 'sweetiebot-sensitive-scan.json'
 SCAN_TIMEOUT = 60
 MAX_FILES = 1000
-MAX_TOTAL_BYTES = 16 * 1024 * 1024
+MAX_TOTAL_BYTES = 40 * 1024 * 1024
 MAX_GITLEAKS_REPORT = 4 * 1024 * 1024
 GITLEAKS_TEMPLATE = r'{{range .}}{{printf "%x\t%x\t%d\t%d\n" .RuleID .File .StartLine .StartColumn}}{{end}}'
 OID = re.compile(r'(?:[0-9a-f]{40}|[0-9a-f]{64})\Z')
@@ -49,6 +50,7 @@ def snapshot_entries(executable, env, parent, sha):
 
 def read_blob_batch(executable, env, entries, report):
     oids = list(dict.fromkeys(oid for _, oid in entries))
+    media_oids = {oid for path, oid in entries if media_extension(path)}
     if not oids:
         return {}
     checked = scan_git(executable, env, 'cat-file', '--batch-check',
@@ -62,7 +64,7 @@ def read_blob_batch(executable, env, entries, report):
             continue
         oid, _, size = fields
         size = int(size)
-        if size > MAX_BYTES:
+        if size > (MEDIA_BYTES if oid in media_oids else MAX_BYTES):
             report.issues.add('file-size-limit')
         elif total + size > MAX_TOTAL_BYTES:
             report.issues.add('snapshot-size-limit')
@@ -146,7 +148,7 @@ def scan_gitleaks(binary, config, root, sha, entries, env, report):
 
 def scan_snapshot(executable, sha, parent, *, rules_path='', gitleaks='', gitleaks_config='',
                   contextual_model='', endpoint='', recover=None, checkpoint=None,
-                  inference_slot=nullcontext):
+                  inference_slot=nullcontext, vision_model='', media_cache=None):
     if not OID.fullmatch(sha) or (parent and not OID.fullmatch(parent)):
         raise ValueError('Invalid snapshot revision.')
     report = Report()
@@ -159,11 +161,14 @@ def scan_snapshot(executable, sha, parent, *, rules_path='', gitleaks='', gitlea
     scanner = Scanner(rules)
     scanned = 0
     documents = []
+    media = []
+    media_detected = False
     try:
         entries = list(snapshot_entries(executable, env, parent, sha))
         if len(entries) > MAX_FILES:
             entries = entries[:MAX_FILES]
             report.issues.add('file-count-limit')
+        media_detected = any(media_extension(path) for path, _ in entries)
         blobs = read_blob_batch(executable, env, entries, report)
         for source, (path, oid) in enumerate(entries, 1):
             path_report = scanner.scan(path, source)
@@ -175,6 +180,11 @@ def scan_snapshot(executable, sha, parent, *, rules_path='', gitleaks='', gitlea
                     report.issues.add('unsupported-lfs')
                     continue
                 scanned += 1
+                kind = media_kind(path, blob)
+                if kind:
+                    media_detected = True
+                    media.append((source, kind, blob))
+                    continue
                 report.extend(scanner.scan(blob, source))
                 if contextual_model:
                     content = text_content(blob)
@@ -185,44 +195,66 @@ def scan_snapshot(executable, sha, parent, *, rules_path='', gitleaks='', gitlea
     except (OSError, RuntimeError, ValueError, RecursionError, subprocess.TimeoutExpired):
         report.issues.add('snapshot-unavailable')
 
-    if contextual_model:
+    def save_progress(stage):
         if checkpoint is not None:
-            checkpoint(serialize_report(sha, scanned, report, contextual=True))
+            snapshot = serialize_report(sha, scanned, report, bool(contextual_model), media_detected)
+            checkpoint({**snapshot, 'scanStage': stage})
+
+    extracted_text, visuals = [], []
+    if media:
+        save_progress('media')
+        extracted_text, visuals = scan_media(media, scanner, report, vision=bool(vision_model), cache=media_cache)
+    if contextual_model:
+        save_progress('contextual')
+        locations = {MAX_FILES + index: item.location for index, item in enumerate(extracted_text, 1)}
+        documents.extend((MAX_FILES + index, item.text) for index, item in enumerate(extracted_text, 1))
         with inference_slot():
             findings, issues = classify(documents, contextual_model, endpoint, recover)
-        report = report.with_contextual_findings(findings)
+        corrected = []
+        for finding in findings:
+            location = locations.get(finding.location.source)
+            if location is not None:
+                finding = replace(finding, location=replace(location, line=finding.location.line))
+            corrected.append(finding)
+        report = report.with_contextual_findings(corrected)
         report.issues.update(issues)
-    return serialize_report(sha, scanned, report, contextual=bool(contextual_model))
+    if vision_model and visuals:
+        save_progress('vision')
+        with inference_slot():
+            scan_visuals(visuals, vision_model, endpoint, recover, report)
+    return serialize_report(sha, scanned, report, bool(contextual_model), media_detected)
 
 
-def serialize_report(sha, scanned, report, contextual):
+def serialize_report(sha, scanned, report, contextual, media_detected):
     findings = sorted(report.findings, key=lambda item: (
-        item.location.source, item.location.line, item.location.column, item.rule))
+        item.location.source, item.location.page or 0, item.location.line, item.location.column, item.rule))
     return {'commit': sha, 'filesScanned': scanned, 'findings': [asdict(item) for item in findings],
-            'issues': sorted(report.issues), 'contextualEnabled': contextual}
+            'issues': sorted(report.issues), 'contextualEnabled': contextual, 'mediaDetected': media_detected}
 
 
-def scan_in_subprocess(script, sha, parent, model=''):
+def scan_in_subprocess(script, sha, parent, model='', vision_model=''):
     output = b''
     issue = 'scanner-unavailable'
     try:
-        result = subprocess.run([sys.executable, str(script), '--scan-sensitive-snapshot', sha, parent, model],
+        result = subprocess.run([sys.executable, str(script), '--scan-sensitive-snapshot', sha, parent, model, vision_model],
                                 stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                                timeout=SCAN_TIMEOUT + (TOTAL_SECONDS + 5 if model else 0), check=False)
+                                timeout=SCAN_TIMEOUT + MEDIA_SECONDS + (TOTAL_SECONDS if model else 0)
+                                + (VISION_SECONDS if vision_model else 0), check=False)
         if result.returncode == 0:
             return json.loads(result.stdout.splitlines()[-1])
         output = result.stdout
     except subprocess.TimeoutExpired as error:
         output = error.stdout or b''
-        issue = 'contextual-time-limit' if model else issue
+        issue = 'time-limit'
     except (OSError, ValueError, IndexError):
         pass
-    if model and b'\n' in output:
+    for line in reversed(output.split(b'\n')[:-1]):
         try:
-            deterministic = json.loads(output.split(b'\n', 1)[0])
-            deterministic['issues'].append('contextual-ollama-unavailable' if issue == 'scanner-unavailable' else issue)
-            return deterministic
+            snapshot = json.loads(line)
+            stage = snapshot.pop('scanStage', 'contextual' if model else 'media')
+            snapshot['issues'].append(f'{stage}-time-limit' if issue == 'time-limit' else f'{stage}-unavailable')
+            return snapshot
         except (TypeError, KeyError, ValueError):
-            pass
-    return {'commit': sha, 'filesScanned': 0, 'findings': [], 'issues': [issue],
+            continue
+    return {'commit': sha, 'filesScanned': 0, 'findings': [], 'issues': ['scanner-unavailable'],
             'contextualEnabled': bool(model)}

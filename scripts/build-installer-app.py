@@ -31,7 +31,7 @@ ROOT = Path(__file__).resolve().parent.parent
 APP_NAME = "Sweetiebot Installer.app"
 SIGNING_IDENTITY = "Sweetiebot Installer Local Signing"
 FORMATS = (
-    ("scripts", {".py", ".json"}),
+    ("scripts", {".py", ".json", ".swift"}),
     ("assets/workbench", {".js", ".css"}),
     ("assets/codex", {".js", ".css"}),
     ("assets/imgs", {".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg", ".avif", ".ico", ".md"}),
