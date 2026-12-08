@@ -257,7 +257,7 @@ exit 42
 ''')
         executable.chmod(0o700)
         report = scan_snapshot(worker.core.REAL_GIT, sha, '', gitleaks=str(executable))
-        self.assertFalse(report['issues'])
+        self.assertEqual(report['issues'], ['gitleaks-incomplete'])
         self.assertEqual(report['findings'][0]['rule'], 'gitleaks.fixture-key')
         self.assertNotIn(TOKEN_BODY, json.dumps(report))
         executable.write_text(f'#!/bin/sh\necho {TOKEN_BODY} >&2\nexit 1\n')

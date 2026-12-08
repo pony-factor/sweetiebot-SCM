@@ -97,7 +97,7 @@ def scan_gitleaks(binary, config, root, sha, entries, env, report):
     if not executable.is_absolute():
         report.issues.add('gitleaks-unavailable')
         return
-    args = [str(executable), 'git', '--redact=100', '--no-banner', '--log-level=error',
+    args = [str(executable), 'git', '--redact=100', '--no-banner', '--no-color', '--log-level=error',
             '--exit-code=42', '--report-format=template',
             '--max-target-megabytes=2', '--max-decode-depth=2',
             f'--log-opts=--no-ext-diff --no-textconv -1 {sha}', root]
@@ -115,7 +115,10 @@ def scan_gitleaks(binary, config, root, sha, entries, env, report):
             output = Path(directory) / 'metadata.tsv'
             args.extend(('--report-template', str(template), '--report-path', str(output)))
             result = subprocess.run(args, cwd=directory, env=gitleaks_env, stdout=subprocess.DEVNULL,
-                                    stderr=subprocess.DEVNULL, timeout=20, check=False)
+                                    stderr=subprocess.PIPE, timeout=20, check=False)
+            if result.stderr and result.returncode in (0, 42):
+                # Some Gitleaks versions exit successfully after a Git source error.
+                report.issues.add('gitleaks-incomplete')
             if result.returncode == 0:
                 return
             if result.returncode != 42:
