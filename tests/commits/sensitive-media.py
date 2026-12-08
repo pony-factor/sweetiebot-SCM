@@ -1,5 +1,6 @@
 """Media regressions use synthetic document records, barcodes, and metadata."""
 
+import base64
 from io import BytesIO
 import json
 from pathlib import Path
@@ -117,6 +118,18 @@ class MediaTests(BackgroundCommitFixture):
         report = scan_snapshot(worker.core.REAL_GIT, self.git('rev-parse', 'HEAD'), '')
         self.assertEqual(report['issues'], ['media-extraction-incomplete'])
         self.assertFalse(report['findings'])
+
+    def test_media_does_not_shadow_text_secrets_or_cryptographic_key_extensions(self):
+        pem = base64.b64encode(bytes(range(1, 65))).decode()
+        (self.repo / 'synthetic.key').write_text(
+            f'-----BEGIN PRIVATE KEY-----\n{pem}\n-----END PRIVATE KEY-----\n')
+        (self.repo / 'mislabeled.jpg').write_text('password=' + TOKEN + '\n')
+        self.git('add', 'synthetic.key', 'mislabeled.jpg')
+        self.git('commit', '-qm', 'Capture synthetic key and mislabeled data')
+        with patch('sensitive_media.NativeMedia.extract', return_value={'incomplete': True}):
+            report = scan_snapshot(worker.core.REAL_GIT, self.git('rev-parse', 'HEAD'), '')
+        self.assertEqual({item['rule'] for item in report['findings']}, {'private-key', 'password'})
+        self.assertEqual(report['issues'], ['media-extraction-incomplete'])
 
     def test_background_captures_vision_model_and_keeps_other_ai_off_media(self):
         self.git('config', 'sweetiebot.sensitive-scan', 'true')

@@ -31,7 +31,7 @@ MAX_ARCHIVE_MEMBERS = 128
 IMAGE_EXTENSIONS = {'.png', '.jpg', '.jpeg', '.jp2', '.tif', '.tiff', '.heic', '.heif',
                     '.webp', '.gif', '.bmp', '.avif', '.icns', '.dng'}
 OFFICE_EXTENSIONS = {'.docx', '.docm', '.pptx', '.pptm', '.xlsx', '.xlsm', '.odt', '.ods', '.odp'}
-UNSUPPORTED_EXTENSIONS = {'.doc', '.xls', '.ppt', '.pages', '.numbers', '.key', '.rtf'}
+UNSUPPORTED_EXTENSIONS = {'.doc', '.xls', '.ppt', '.pages', '.numbers', '.rtf'}
 OFFICE_TEXT = re.compile(
     r'(?:word/(?:document|header\d+|footer\d+|comments\d*|footnotes|endnotes)|'
     r'ppt/(?:slides/slide\d+|notesSlides/notesSlide\d+)|'
@@ -106,7 +106,7 @@ def media_kind(path, data):
         return 'image'
     if extension in OFFICE_EXTENSIONS:
         return 'office'
-    if extension in UNSUPPORTED_EXTENSIONS:
+    if extension in UNSUPPORTED_EXTENSIONS or (extension == '.key' and data.startswith(b'PK\x03\x04')):
         return 'unsupported'
     return ''
 

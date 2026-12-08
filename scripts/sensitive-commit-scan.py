@@ -184,6 +184,8 @@ def scan_snapshot(executable, sha, parent, *, rules_path='', gitleaks='', gitlea
                 if kind:
                     media_detected = True
                     media.append((source, kind, blob))
+                    if len(blob) <= MAX_BYTES and text_content(blob) is not None:
+                        report.extend(scanner.scan(blob, source))
                     continue
                 report.extend(scanner.scan(blob, source))
                 if contextual_model:
