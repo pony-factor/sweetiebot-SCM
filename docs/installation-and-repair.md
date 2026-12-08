@@ -2,6 +2,12 @@
 
 Sweetiebot augments **VS Code on macOS** by installing a companion extension plus guarded workbench/Codex patches. It is not solely a Marketplace extension.
 
+## Retiring the dedicated Ollama worker
+
+Sweetiebot uses the standard local Ollama endpoint on port 11434 for commit generation instead of installing a separate worker on port 11435. Full installation and repair automatically attempt to retire the former Sweetiebot LaunchAgent. The migration preserves model files, custom endpoints, and unrelated services. It checks that the shared service is responding and, if the dedicated worker is running, that its models are visible on the shared service and no models are still loaded.
+
+If retirement is deferred, start Ollama normally, let pending legacy jobs and model keep-alive finish, and rerun repair. For a customized LaunchAgent or explicit port-11435 override, review the configuration manually first. You can also retry just the migration with `python3 scripts/ollama-concurrency.py`; the old `--uninstall` option performs the same safe retirement. Validation with `--check` never performs migration.
+
 ## Requirements and initial check
 
 Install Git and Python 3; optional Ollama supplies local AI commit titles, spellcheck and semantic search. Optional `gh`, Kefania, Lindsey and `gh-stack` are needed only for their workflows. Review App Management permissions before patching VS Code.

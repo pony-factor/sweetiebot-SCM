@@ -26,6 +26,7 @@ import subprocess
 import sys
 import workspace_search
 import wrapper_dependencies
+import ollama_concurrency
 import codex_colors
 import codex_label
 import codex_composer
@@ -2532,6 +2533,8 @@ def install_toolkit(args, settings):
         and not legacy_changed
         and not components_changed
     ):
+        if not args.check and not args.uninstall and not args.codex_only:
+            ollama_concurrency.migrate_if_needed()
         if not args.check and not args.repair:
             invalidate_extension_cache(args.app)
         action = "not installed" if args.uninstall else "already up to date"
@@ -2551,6 +2554,8 @@ def install_toolkit(args, settings):
             sync_live_components(workbench_paths[0].parent, remove=args.uninstall)
             sync_ai_wrapper(remove=args.uninstall, destination=wrapper_path)
             workspace_search.sync_extension(remove=args.uninstall, settings=settings)
+            if not args.uninstall:
+                ollama_concurrency.migrate_if_needed()
             if not args.uninstall and resume_stalled_background_jobs():
                 print("Refreshed and resumed unfinished Sweetiebot background commits.")
         if not args.codex_only and not args.repair:

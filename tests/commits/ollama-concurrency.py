@@ -22,69 +22,126 @@ import ollama_concurrency as worker
 
 
 class WorkerTests(unittest.TestCase):
-    def test_worker_is_isolated_with_shared_weights_and_bounded_memory(self):
-        definition = worker.service_definition("/opt/homebrew/bin/ollama", Path("/Users/test"))
-        env = definition["EnvironmentVariables"]
-        self.assertEqual(env["OLLAMA_HOST"], "127.0.0.1:11435")
-        self.assertEqual(env["OLLAMA_MODELS"], "/Users/test/.ollama/models")
-        self.assertEqual(env["OLLAMA_MAX_LOADED_MODELS"], "1")
-        self.assertEqual(env["OLLAMA_NUM_PARALLEL"], "6")
-        self.assertEqual(env["OLLAMA_KV_CACHE_TYPE"], "q8_0")
-        self.assertEqual(definition["ProgramArguments"], ["/opt/homebrew/bin/ollama", "serve"])
+    def agent(self, home, **changes):
+        agent = home / "Library/LaunchAgents" / (worker.LABEL + ".plist")
+        agent.parent.mkdir(parents=True)
+        definition = {
+            "Label": worker.LABEL,
+            "ProgramArguments": ["/opt/homebrew/bin/ollama", "serve"],
+            "EnvironmentVariables": {
+                "OLLAMA_HOST": "127.0.0.1:11435",
+                "OLLAMA_MODELS": str(home / ".ollama/models"),
+            },
+        }
+        definition.update(changes)
+        agent.write_bytes(plistlib.dumps(definition))
+        return agent
 
-    def test_existing_worker_is_not_restarted_and_endpoint_changes_only_when_ready(self):
-        with patch.object(worker.sys, "platform", "darwin"), patch.object(worker.subprocess, "run", return_value=SimpleNamespace(returncode=0)) as run, patch.object(worker, "ready", return_value=True):
-            worker.install(Path("/Users/test"), "/opt/homebrew/bin/ollama")
-        self.assertEqual(len(run.call_args_list), 2)
-        self.assertEqual(run.call_args_list[0].args[0][1], "print")
-        self.assertEqual(run.call_args_list[1].args[0], ["/usr/bin/git", "config", "--global", worker.CONFIG_KEY, worker.URL])
+    def result(self, code=0, stdout=""):
+        return SimpleNamespace(returncode=code, stdout=stdout)
 
-    def test_failed_worker_does_not_change_commit_endpoint(self):
-        with patch.object(worker.sys, "platform", "darwin"), patch.object(worker.subprocess, "run", return_value=SimpleNamespace(returncode=0)) as run, patch.object(worker, "ready", return_value=False), patch.object(worker.time, "sleep"):
-            with self.assertRaisesRegex(RuntimeError, "endpoint was not changed"):
-                worker.install(Path("/Users/test"), "/opt/homebrew/bin/ollama")
-        self.assertEqual(len(run.call_args_list), 1)
-
-    def test_existing_four_slot_commit_service_is_upgraded_once(self):
+    def test_migrates_only_owned_idle_worker_and_preserves_model_files(self):
         with tempfile.TemporaryDirectory() as folder:
             home = Path(folder)
-            agent = home / 'Library/LaunchAgents' / (worker.LABEL + '.plist')
-            agent.parent.mkdir(parents=True)
-            previous = worker.service_definition('/opt/homebrew/bin/ollama', home)
-            previous['EnvironmentVariables']['OLLAMA_NUM_PARALLEL'] = '4'
-            agent.write_bytes(plistlib.dumps(previous))
-            with patch.object(worker.sys, 'platform', 'darwin'), patch.object(worker.subprocess, 'run', return_value=SimpleNamespace(returncode=0)) as run, patch.object(worker, 'ready', return_value=True):
-                worker.install(home, '/opt/homebrew/bin/ollama')
-                calls = [call.args[0] for call in run.call_args_list]
-                self.assertEqual(calls[1], ['/bin/launchctl', 'bootout', f'gui/{worker.os.getuid()}/{worker.LABEL}'])
-                self.assertEqual(calls[2][-1], str(agent))
-                self.assertEqual(plistlib.loads(agent.read_bytes())['EnvironmentVariables']['OLLAMA_NUM_PARALLEL'], '6')
-                run.reset_mock()
-                worker.install(home, '/opt/homebrew/bin/ollama')
-                self.assertEqual(len(run.call_args_list), 2, 'unchanged parallel settings do not restart the service')
-
-    def test_bootstrap_retries_while_launchd_finishes_removing_the_old_service(self):
-        with patch.object(worker.subprocess, 'run', side_effect=[SimpleNamespace(returncode=5), SimpleNamespace(returncode=0)]) as run, patch.object(worker.time, 'sleep') as sleep:
-            worker.bootstrap(Path('/test/worker.plist'))
-        self.assertEqual(run.call_count, 2)
-        sleep.assert_called_once_with(.25)
-
-    def test_recovery_bootstraps_an_installed_but_unloaded_commit_agent(self):
-        with tempfile.TemporaryDirectory() as folder:
-            home = Path(folder)
-            agent = home / 'Library/LaunchAgents' / (worker.LABEL + '.plist')
-            agent.parent.mkdir(parents=True)
-            agent.touch()
-            with patch.object(worker.sys, 'platform', 'darwin'), patch.object(Path, 'home', return_value=home), \
-                    patch.object(worker, 'ready', side_effect=[False, True]), \
-                    patch.object(worker.subprocess, 'Popen') as spawn, \
-                    patch.object(worker.subprocess, 'run', side_effect=[
-                        SimpleNamespace(returncode=1), SimpleNamespace(returncode=0),
+            agent = self.agent(home)
+            model = home / ".ollama/models/blobs/model"
+            model.parent.mkdir(parents=True)
+            model.write_text("weights")
+            with patch.object(worker.sys, "platform", "darwin"), \
+                    patch.dict(worker.os.environ, {"SCM_TOOLKIT_AI_OLLAMA_URL": ""}), \
+                    patch.object(worker, "ready", return_value=True), \
+                    patch.object(worker, "api_models", side_effect=[{"local": "digest"}, {"local": "digest"}, {}]), \
+                    patch.object(worker.subprocess, "run", side_effect=[
+                        self.result(stdout=worker.LEGACY_URL + "\nhttp://127.0.0.1:35434\n"),
+                        self.result(stdout=f"  path = {agent}\n"),
+                        self.result(), self.result(), self.result(113),
                     ]) as run:
-                worker.recover(worker.URL, 2, home / 'jobs')
+                self.assertTrue(worker.migrate(home))
+            calls = [call.args[0] for call in run.call_args_list]
+            self.assertEqual(calls[2][-4:], ["--fixed-value", "--unset-all", worker.CONFIG_KEY, worker.LEGACY_URL])
+            self.assertEqual(calls[3][1:3], ["bootout", f"gui/{worker.os.getuid()}/{worker.LABEL}"])
+            self.assertFalse(agent.exists())
+            self.assertEqual(model.read_text(), "weights")
+
+    def test_defers_if_shared_service_unavailable_or_models_missing_or_loaded(self):
+        for shared_ready, inventories in [
+            (False, []),
+            (True, [{}, {"local": "digest"}]),
+            (True, [{"local": "digest"}, {"local": "digest"}, {"local": "digest"}]),
+        ]:
+            with self.subTest(shared_ready=shared_ready, inventories=inventories), tempfile.TemporaryDirectory() as folder:
+                home = Path(folder)
+                agent = self.agent(home)
+                with patch.object(worker.sys, "platform", "darwin"), \
+                        patch.dict(worker.os.environ, {"SCM_TOOLKIT_AI_OLLAMA_URL": ""}), \
+                        patch.object(worker, "ready", return_value=shared_ready), \
+                        patch.object(worker, "api_models", side_effect=inventories), \
+                        patch.object(worker.subprocess, "run", side_effect=[
+                            self.result(stdout=worker.LEGACY_URL), self.result(stdout=f"path = {agent}"),
+                        ]) as run:
+                    with self.assertRaises(RuntimeError):
+                        worker.migrate(home)
+                self.assertEqual(run.call_count, 2)
+                self.assertTrue(agent.exists())
+
+    def test_fresh_install_is_noop(self):
+        with tempfile.TemporaryDirectory() as folder, patch.object(worker.sys, "platform", "darwin"), \
+                patch.object(worker.subprocess, "run", side_effect=[self.result(1), self.result(113)]) as run, \
+                patch.object(worker, "ready") as ready:
+            self.assertFalse(worker.migrate(Path(folder)))
+            self.assertEqual(run.call_count, 2)
+            ready.assert_not_called()
+
+    def test_customized_and_symlinked_agents_are_preserved(self):
+        for symlink in (False, True):
+            with self.subTest(symlink=symlink), tempfile.TemporaryDirectory() as folder:
+                home = Path(folder)
+                agent = self.agent(home, ProgramArguments=["/bin/other", "serve"])
+                if symlink:
+                    target = home / "other.plist"
+                    agent.rename(target)
+                    agent.symlink_to(target)
+                with patch.object(worker.sys, "platform", "darwin"), \
+                        patch.object(worker.subprocess, "run", side_effect=[self.result(1), self.result(113)]) as run:
+                    with self.assertRaisesRegex(RuntimeError, "preserved"):
+                        worker.migrate(home)
+                self.assertEqual(run.call_count, 2)
+                self.assertTrue(agent.exists())
+
+    def test_explicit_legacy_port_override_is_preserved(self):
+        with tempfile.TemporaryDirectory() as folder:
+            home = Path(folder)
+            agent = self.agent(home)
+            with patch.object(worker.sys, "platform", "darwin"), \
+                    patch.dict(worker.os.environ, {"SCM_TOOLKIT_AI_OLLAMA_URL": "http://localhost:11435"}), \
+                    patch.object(worker.subprocess, "run", side_effect=[self.result(1), self.result(113)]) as run:
+                with self.assertRaisesRegex(RuntimeError, "explicit"):
+                    worker.migrate(home)
+            self.assertTrue(agent.exists())
+            self.assertEqual(run.call_count, 2)
+
+    def test_unloaded_agent_and_stale_setting_are_retired_without_starting_worker(self):
+        with tempfile.TemporaryDirectory() as folder:
+            home = Path(folder)
+            agent = self.agent(home)
+            with patch.object(worker.sys, "platform", "darwin"), \
+                    patch.dict(worker.os.environ, {"SCM_TOOLKIT_AI_OLLAMA_URL": ""}), \
+                    patch.object(worker, "ready", return_value=True), \
+                    patch.object(worker, "api_models", return_value={}), \
+                    patch.object(worker.subprocess, "run", side_effect=[
+                        self.result(stdout=worker.LEGACY_URL), self.result(113), self.result(),
+                    ]) as run:
+                self.assertTrue(worker.migrate(home))
+            self.assertFalse(agent.exists())
+            self.assertEqual(run.call_count, 3)
+
+    def test_recovery_never_recreates_retired_worker(self):
+        with tempfile.TemporaryDirectory() as folder, patch.object(worker.sys, "platform", "darwin"), \
+                patch.object(worker, "ready", return_value=False), \
+                patch.object(worker.subprocess, "Popen") as spawn:
+            with self.assertRaisesRegex(worker.OllamaUnavailable, "retired"):
+                worker.recover(worker.LEGACY_URL, 2, Path(folder))
             spawn.assert_not_called()
-            self.assertEqual(run.call_args.args[0],
-                             ['/bin/launchctl', 'bootstrap', f'gui/{worker.os.getuid()}', str(agent)])
 
     def test_recovery_starts_the_cli_on_the_configured_port(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -103,19 +160,6 @@ class WorkerTests(unittest.TestCase):
                     patch.object(worker, 'ready', return_value=False), \
                     self.assertRaisesRegex(worker.OllamaUnavailable, 'Install Ollama'):
                 worker.recover(worker.URL, 2, Path(folder))
-
-    def test_recovery_reports_missing_ollama_with_a_leftover_launch_agent(self):
-        with tempfile.TemporaryDirectory() as folder:
-            home = Path(folder)
-            agent = home / 'Library/LaunchAgents' / (worker.LABEL + '.plist')
-            agent.parent.mkdir(parents=True)
-            agent.touch()
-            with patch.object(worker.sys, 'platform', 'darwin'), patch.object(Path, 'home', return_value=home), \
-                    patch.object(worker, 'installed_binary', return_value=None), \
-                    patch.object(worker, 'ready', return_value=False), \
-                    patch.object(worker.subprocess, 'run', return_value=SimpleNamespace(returncode=0)), \
-                    self.assertRaisesRegex(worker.OllamaUnavailable, 'Install Ollama'):
-                worker.recover(worker.URL, 0.1, home / 'jobs')
 
 
 if __name__ == "__main__":
