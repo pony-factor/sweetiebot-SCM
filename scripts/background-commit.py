@@ -35,7 +35,7 @@ from sweetiebot_async_commit import (write_journal as _write_journal, read_journ
 from sweetiebot_diagnostics import log_event
 from wrapper_dependencies import runtime_sources
 from sensitive_commit_scan import REPORT_FILE, scan_in_subprocess, scan_snapshot
-from push_protection import BLOCK_PREFIX, ProtectionIncomplete, git_adapter, run_git_push
+from push_protection import BLOCK_PREFIX, REVIEW_NAME, ProtectionIncomplete, git_adapter, read_review, run_git_push
 
 MARKER = 'sweetiebot-background-commit.json'
 OLLAMA_WARNING = 'sweetiebot-ollama-warning.json'
@@ -2335,6 +2335,9 @@ if __name__ == '__main__':
             recoverable = status.get('recoverable', False)
             status['titleJobs'] = []
             status['sensitiveScans'] = (read_journal(marker.with_name(REPORT_FILE)) or {}).get('reports', [])
+            push_review = read_review(marker.with_name(REVIEW_NAME))
+            if push_review and (push_review.get('findings') or push_review.get('issues')):
+                status['sensitivePushReview'] = push_review.get('id')
             warning = read_journal(marker.with_name(OLLAMA_WARNING))
             if warning and time.time() - warning.get('time', 0) < 60:
                 status['ollamaWarning'] = warning.get('message')

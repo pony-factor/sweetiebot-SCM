@@ -1,7 +1,7 @@
 'use strict';
 
 const { randomBytes } = require('node:crypto');
-const { stat } = require('node:fs/promises');
+const { realpath, stat } = require('node:fs/promises');
 const path = require('node:path');
 
 const HEX_ID = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/;
@@ -102,8 +102,10 @@ function reportHtml(record, message = '') {
 function registerSensitiveReview(vscode, context, access) {
   const panels = new Map();
   const documents = new Map();
+  const changes = new vscode.EventEmitter();
+  context.subscriptions.push(changes);
   context.subscriptions.push(vscode.workspace.registerFileSystemProvider('sweetiebot-review-content', {
-    onDidChangeFile: new vscode.EventEmitter().event,
+    onDidChangeFile: changes.event,
     watch() { return { dispose() {} }; },
     stat(uri) {
       const document = documents.get(uri.path);
@@ -135,14 +137,15 @@ function registerSensitiveReview(vscode, context, access) {
     prior?.panel.dispose();
     const panel = vscode.window.createWebviewPanel('sweetiebot.sensitiveReview', 'Sensitive content review',
       vscode.ViewColumn.Active, { enableScripts: true, localResourceRoots: [] });
-    let current = record, busy = false;
+    let current = record, busy = false, closed = false;
     const entries = new Set();
     panels.set(key, { panel, id: current?.id });
     panel.onDidDispose(() => {
+      closed = true;
       if (panels.get(key)?.panel === panel) panels.delete(key);
       for (const name of entries) documents.delete(name);
     });
-    const render = (message = '') => { panel.webview.html = reportHtml(current, message); };
+    const render = (message = '') => { if (!closed) panel.webview.html = reportHtml(current, message); };
     render();
     panel.webview.onDidReceiveMessage(async ({ action, index } = {}) => {
       if (busy || !root || !REVIEW_ID.test(current?.id || '')) return;
@@ -151,7 +154,7 @@ function registerSensitiveReview(vscode, context, access) {
         if (action === 'rescan') {
           render('Scanning the recorded Git objects…');
           current = await access.rescan(root, current.id);
-          panels.get(key).id = current.id;
+          if (!closed) panels.get(key).id = current.id;
           render('Rescan complete.');
         } else if (action === 'authorize' && !current.issues.length && current.findings.length) {
           const choice = await vscode.window.showWarningMessage('Authorize publication of the reviewed sensitive Git objects?',
@@ -168,14 +171,16 @@ function registerSensitiveReview(vscode, context, access) {
           let destination;
           if (action === 'edit') {
             if (!target.path) throw new Error('Working file unavailable.');
-            const file = path.resolve(root, target.path);
-            if (!file.startsWith(path.resolve(root) + path.sep) || !(await stat(file)).isFile()) {
+            const base = await realpath(root);
+            const file = await realpath(path.resolve(base, target.path));
+            if (!file.startsWith(base + path.sep) || !(await stat(file)).isFile()) {
               throw new Error('Working file unavailable.');
             }
             destination = vscode.Uri.file(file);
           } else {
             const suffix = path.extname(target.path || '').toLowerCase();
-            const extension = /^\.[a-z0-9]{1,8}$/.test(suffix) ? suffix : '.txt';
+            const extension = new Set(['.png', '.jpg', '.jpeg', '.gif', '.webp', '.bmp', '.ico', '.pdf']).has(suffix)
+              ? suffix : '.txt';
             const name = `/${randomBytes(16).toString('hex')}/review-file-${index + 1}${extension}`;
             const kind = target.kind === 'commit' || target.kind === 'tag' ? target.kind : 'blob';
             const size = await access.size(root, target.oid, kind);

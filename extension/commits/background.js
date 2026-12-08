@@ -187,6 +187,7 @@ function registerBackgroundCommit(vscode, context) {
   const seen = new Map();
   const ollamaWarnings = new Map();
   const sensitiveReports = new Map();
+  const pushReviews = new Map();
   let output;
   let scanOutput;
   const generation = new Map();
@@ -239,12 +240,21 @@ function registerBackgroundCommit(vscode, context) {
       for (const root of sensitiveReports.keys()) {
         if (!roots.has(root)) sensitiveReports.delete(root);
       }
+      for (const root of pushReviews.keys()) {
+        if (!roots.has(root)) pushReviews.delete(root);
+      }
       for (const repository of repositories) {
         const root = repository.rootUri.fsPath;
         if (!policyRoots.has(root)) refreshPushPolicy(repository.rootUri);
         const revision = generationRevision.get(root);
         const status = await readStatus(script, root);
         if (!status) continue;
+        if (status.sensitivePushReview && pushReviews.get(root) !== status.sensitivePushReview) {
+          pushReviews.set(root, status.sensitivePushReview);
+          void vscode.commands.executeCommand('sweetiebot.reviewSensitivePush', repository.rootUri).catch(() => {});
+        } else if (!status.sensitivePushReview) {
+          pushReviews.delete(root);
+        }
         const reports = status.sensitiveScans ?? [];
         const knownReports = sensitiveReports.get(root);
         sensitiveReports.set(root, new Set(reports.map(report => report.id)));
@@ -305,6 +315,10 @@ function registerBackgroundCommit(vscode, context) {
           void vscode.window.showErrorMessage(notice.message,
             notice.action, notice.retryAction, notice.stopAction).then(choice => {
               if (choice === notice.action) {
+                if (status.sensitivePushReview) {
+                  void vscode.commands.executeCommand('sweetiebot.reviewSensitivePush', repository.rootUri);
+                  return;
+                }
                 if (!output) {
                   output = vscode.window.createOutputChannel('Commit & Push problems');
                   context.subscriptions.push(output);

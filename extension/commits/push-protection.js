@@ -23,13 +23,20 @@ function pythonExecutable() {
 
 const defaultGit = () => process.env.SCM_TOOLKIT_REAL_GIT || (existsSync('/usr/bin/git') ? '/usr/bin/git' : 'git');
 const blockPrefix = 'Sweetiebot sensitive content protection blocked publication';
+let showBlocked;
 
 async function protectedGitPush(run, args, options, git = defaultGit()) {
   try {
     return await run(pythonExecutable(), [scanner(), '--push', git, ...args], { ...options, timeout: 540000 });
   } catch (error) {
     const detail = String(error.stderr || '').split(/\r?\n/).find(line => line.startsWith(blockPrefix));
-    if (detail) throw Object.assign(new Error(detail), { code: 'SWEETIEBOT_SENSITIVE_CONTENT' });
+    if (detail) {
+      const directory = args.lastIndexOf('-C');
+      const root = directory < 0 ? options.cwd : args[directory + 1];
+      const review = root ? await createReviewAccess(run).read(root).catch(() => null) : null;
+      if (showBlocked) await showBlocked(root, review || { unavailable: true }).catch(() => {});
+      throw Object.assign(new Error(detail), { code: 'SWEETIEBOT_SENSITIVE_CONTENT', reviewRoot: review ? root : undefined });
+    }
     throw error;
   }
 }
@@ -41,12 +48,41 @@ function guardRemotePublication(endpoint, method, body) {
   const publishesGraphQL = route === 'graphql' &&
     /\b(?:mergePullRequest|enqueuePullRequest|createCommitOnBranch|createRef|updateRef)\b/.test(body?.query || '');
   if (createsObjects.test(route) || publishesGraphQL) {
+    if (showBlocked) void showBlocked(undefined, { unavailable: true }).catch(() => {});
     throw Object.assign(new Error(blockPrefix + ': GitHub generates or publishes objects without a locally inspectable push.'),
       { code: 'SWEETIEBOT_SENSITIVE_CONTENT' });
   }
 }
 
+function createReviewAccess(run) {
+  const call = async (root, action, ...args) => {
+    const result = await run(pythonExecutable(), [scanner(), action, defaultGit(), ...args.map(String)],
+      { cwd: root, timeout: 540000, maxBuffer: 2 * 1024 * 1024 });
+    return JSON.parse(result.stdout);
+  };
+  const object = async (root, oid, kind, size) => {
+    if (!/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(oid) || !['blob', 'commit', 'tag'].includes(kind)) {
+      throw new Error('Invalid review snapshot object.');
+    }
+    const options = { cwd: root, timeout: 15000, maxBuffer: 12 * 1024 * 1024,
+      env: { ...process.env, GIT_NO_REPLACE_OBJECTS: '1', GIT_NO_LAZY_FETCH: '1', GIT_ALLOW_PROTOCOL: '' } };
+    const args = size ? ['cat-file', '-s', oid] : ['cat-file', kind, oid];
+    const { stdout } = await run(defaultGit(), args, { ...options, ...(!size && { encoding: 'buffer' }) });
+    return size ? Number(stdout) : Buffer.from(stdout);
+  };
+  return {
+    read: root => call(root, '--review'),
+    rescan: (root, id) => call(root, '--rescan', id),
+    authorize: (root, id) => call(root, '--authorize', id),
+    navigate: (root, id, index) => call(root, '--navigate', id, index),
+    size: (root, oid, kind) => object(root, oid, kind, true),
+    content: (root, oid, kind) => object(root, oid, kind, false)
+  };
+}
+
 function registerNativePushProtection(vscode, context, run) {
+  const show = require('./sensitive-review').registerSensitiveReview(vscode, context, createReviewAccess(run));
+  showBlocked = (root, review) => show(root ? vscode.Uri.file(root) : undefined, review);
   const leases = new Map();
   const remove = directory => fs.rm(directory, { recursive: true, force: true });
   context.subscriptions.push(vscode.commands.registerCommand('sweetiebot.prepareProtectedPush',
@@ -65,6 +101,9 @@ function registerNativePushProtection(vscode, context, run) {
         return { directory, args: protectedArgs };
       } catch (error) {
         await remove(directory);
+        if (String(error.stderr || '').includes(blockPrefix)) {
+          await show(root, { unavailable: true });
+        }
         throw error;
       }
     }));
@@ -73,4 +112,4 @@ function registerNativePushProtection(vscode, context, run) {
   }));
 }
 
-module.exports = { guardRemotePublication, protectedGitPush, registerNativePushProtection };
+module.exports = { createReviewAccess, guardRemotePublication, protectedGitPush, registerNativePushProtection };

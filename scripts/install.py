@@ -1544,7 +1544,12 @@ def transform_git_background(source, remove=False):
                  f'{argv}.splice(0,{argv}.length,...sweetiebotLease.args);try{{'
                  '/* sweetiebot-protected-push:end */')
         end = ('/* sweetiebot-protected-push-finally:start */'
-               f'}}finally{{await {vscode}.commands.executeCommand("sweetiebot.releaseProtectedPush",'
+               '}catch(sweetiebotPushError){'
+               'if(String(sweetiebotPushError.stderr||"").includes("Sweetiebot sensitive content protection blocked publication")){'
+               f'await {vscode}.commands.executeCommand("sweetiebot.reviewSensitivePush",{vscode}.Uri.file(this.root)).then(()=>{{}},()=>{{}});'
+               'throw new Error("Sweetiebot sensitive content protection blocked publication.");}'
+               'throw sweetiebotPushError}'
+               f'finally{{await {vscode}.commands.executeCommand("sweetiebot.releaseProtectedPush",'
                'sweetiebotLease.directory).then(()=>{},()=>{})}'
                '/* sweetiebot-protected-push-finally:end */')
         offset = native_push.end()
