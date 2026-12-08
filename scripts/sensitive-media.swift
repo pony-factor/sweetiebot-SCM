@@ -21,11 +21,17 @@ struct Extraction: Encodable {
     var limited = false
     var incomplete = false
     var visionIncomplete = false
+    var nextOffset: Int?
 }
 
 let mode = CommandLine.arguments.dropFirst().first ?? ""
 let includeImage = CommandLine.arguments.contains("--render")
 let pdfTextOnly = CommandLine.arguments.contains("--pdf-text-only")
+let offsetIndex = CommandLine.arguments.firstIndex(of: "--offset")
+let offset = offsetIndex.flatMap { index in
+    index + 1 < CommandLine.arguments.count ? Int(CommandLine.arguments[index + 1]) : nil
+} ?? 0
+let batchSize = 4
 let input = FileHandle.standardInput.readDataToEndOfFile()
 let previewSize = 1800
 let textLimit = 48_000
@@ -204,9 +210,11 @@ func readEmbeddedPDFImageMetadata(_ page: CGPDFPage) {
 
 if mode == "image", let source = CGImageSourceCreateWithData(input as CFData, nil) {
     let frames = CGImageSourceGetCount(source)
-    if frames > 3 { extraction.limited = true }
-    if frames == 0 { extraction.incomplete = true }
-    for index in 0..<min(frames, 3) {
+    let start = min(max(0, offset), frames)
+    let end = start + min(batchSize, frames - start)
+    if frames == 0 || start != offset || start == frames { extraction.incomplete = true }
+    if end < frames { extraction.nextOffset = end }
+    for index in start..<end {
         autoreleasepool {
             if let properties = CGImageSourceCopyPropertiesAtIndex(source, index, nil) as? [String: Any] {
                 readImageMetadata(properties)
@@ -232,15 +240,18 @@ if mode == "image", let source = CGImageSourceCreateWithData(input as CFData, ni
         }
     }
 } else if mode == "pdf", let document = PDFDocument(data: input), !document.isLocked {
-    if document.pageCount > 6 { extraction.limited = true }
-    if document.pageCount == 0 { extraction.incomplete = true }
-    if let attributes = document.documentAttributes {
+    let count = document.pageCount
+    let start = min(max(0, offset), count)
+    let end = start + min(batchSize, count - start)
+    if count == 0 || start != offset || start == count { extraction.incomplete = true }
+    if end < count { extraction.nextOffset = end }
+    if start == 0, let attributes = document.documentAttributes {
         extraction.author = hasText(attributes[PDFDocumentAttribute.authorAttribute])
         for key in [PDFDocumentAttribute.titleAttribute, .subjectAttribute, .keywordsAttribute] {
             appendMetadata(attributes[key])
         }
     }
-    for index in 0..<min(document.pageCount, 6) {
+    for index in start..<end {
         autoreleasepool {
             guard let pdfPage = document.page(at: index) else {
                 extraction.incomplete = true

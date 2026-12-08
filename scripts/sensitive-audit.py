@@ -15,11 +15,11 @@ import importaliases
 importaliases.install()
 
 from ai_commit import commit_jobs_directory, configured_ollama_endpoint, title_generation_slot
-from sensitive_cache import ObjectScanner, ScanCache, evidence_rows, object_fingerprint, path_fingerprint
+from sensitive_cache import ObjectScanner, ScanCache, object_fingerprint, path_fingerprint
 from sensitive_context import ContextUnavailable, LocalOllama, classify
 from sensitive_media import MEDIA_BYTES, media_kind, scan_media, scan_visuals
 from sensitive_policy import configured_policy
-from sensitive_scan import MAX_BYTES, Report, text_content
+from sensitive_scan import MAX_BYTES, Report, binary_key, text_content
 
 
 def require_local_only(endpoint):
@@ -55,36 +55,40 @@ def audit_object(data, path, kind, model, vision_model, endpoint, cache, media_c
                    else path_fingerprint(data))
     fmt = media_kind(os.fsencode(path), data) if kind == 'blob' else ''
     plain = text_content(data) if len(data) <= MAX_BYTES else None
-    documents, visuals = [], []
+    def classify_batch(documents, visuals):
+        try:
+            require_local_only(endpoint)
+            with title_generation_slot():
+                if documents:
+                    findings, issues = classify(documents, model, endpoint, evidence=cache)
+                    for finding in findings:
+                        report.add(finding)
+                    report.issues.update(issues)
+                if visuals:
+                    scan_visuals(visuals, vision_model, endpoint, None, report, evidence=cache)
+        except (ContextUnavailable, OSError, RuntimeError, ValueError, TypeError):
+            report.issues.add('audit-local-ai-unavailable')
+
+    def consume(extracted, previews):
+        classify_batch([(index, item.text) for index, item in enumerate(extracted, 1)], previews)
+
     if kind == 'blob' and data.startswith(b'version https://git-lfs.github.com/spec/v1\n'):
         report.issues.add('unsupported-lfs')
-    elif fmt:
-        if len(data) > MEDIA_BYTES:
-            report.issues.add('media-size-limit')
+    else:
+        # Media extensions cannot hide a text or binary signing key.
+        if not fmt or plain is not None or binary_key(data):
+            report.extend(scanner.scan(data, 1, fingerprint))
+        if fmt:
+            if len(data) > MEDIA_BYTES:
+                report.issues.add('media-size-limit')
+            else:
+                scan_media([(1, fmt, data, fingerprint)], scanner, report,
+                           vision=bool(vision_model), contextual=True,
+                           cache=media_cache, evidence=cache, exhaustive=True, consume=consume)
+                if not vision_model and fmt in ('image', 'pdf', 'office'):
+                    report.issues.add('audit-vision-model-unavailable')
         else:
-            documents, visuals = scan_media([(1, fmt, data, fingerprint)], scanner, report,
-                                            vision=bool(vision_model), contextual=True,
-                                            cache=media_cache, evidence=cache)
-            if not vision_model and fmt in ('image', 'pdf', 'office'):
-                report.issues.add('audit-vision-model-unavailable')
-    else:
-        report.extend(scanner.scan(data, 1, fingerprint))
-    if plain is not None and not fmt:
-        documents = [(1, plain)]
-    else:
-        documents = [(index, item.text) for index, item in enumerate(documents, 1)]
-    try:
-        require_local_only(endpoint)
-        with title_generation_slot():
-            if documents:
-                findings, issues = classify(documents, model, endpoint, evidence=cache)
-                for finding in findings:
-                    report.add(finding)
-                report.issues.update(issues)
-            if visuals:
-                scan_visuals(visuals, vision_model, endpoint, None, report, evidence=cache)
-    except (ContextUnavailable, OSError, RuntimeError, ValueError, TypeError):
-        report.issues.add('audit-local-ai-unavailable')
+            classify_batch([(1, plain)] if plain is not None else [], [])
     return {'rules': sorted({item.rule for item in report.findings}),
             'issues': sorted(report.issues)}
 
