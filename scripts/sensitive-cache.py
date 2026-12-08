@@ -152,6 +152,35 @@ class ScanCache:
         result = self.read(key)
         if result is not None:
             return result
+
+    def reuse_plan(self, lane, inputs, compute, models, endpoint):
+        if self.db is None:
+            return compute()
+        from sensitive_context import ContextUnavailable, LocalOllama
+
+        identities = []
+        if any(models):
+            try:
+                client = LocalOllama(endpoint)
+                for model, capability in zip(models, ('completion', 'vision')):
+                    if model:
+                        reference = client.verified_model(model, capability)
+                        digest = client.model_digest(reference)
+                        if not digest:
+                            return compute()
+                        identities.append((client.endpoint, reference, digest))
+            except (ContextUnavailable, OSError, ValueError, TypeError):
+                return compute()
+
+        def complete(result):
+            if result['issues']:
+                return None
+            for index, (_, reference, digest) in enumerate(identities):
+                if client.model_digest(reference, refresh=index == 0) != digest:
+                    return None
+            return result
+
+        return self.reuse(lane, (inputs, identities), compute, save=complete)
         with self.lock(lane, key) as acquired:
             if not acquired:
                 return compute()

@@ -9,6 +9,7 @@ import re
 import time
 from urllib.parse import urlsplit
 
+from sensitive_cache import key_for
 from sensitive_scan import Finding, Location
 
 WINDOW_CHARS = 5500
@@ -79,6 +80,7 @@ class LocalOllama:
         self.host = '127.0.0.1' if parsed.hostname == 'localhost' else parsed.hostname
         address = '[::1]' if self.host == '::1' else self.host
         self.endpoint = f'http://{address}:{self.port}'
+        self.digests = {}
 
     def request(self, path, payload=None, timeout=3):
         # A direct TCP connection to a numeric loopback address bypasses DNS,
@@ -109,16 +111,25 @@ class LocalOllama:
     def models(self, capability=None):
         result = self.request('/api/tags')
         names = set()
+        self.digests = {}
         for item in result.get('models', []):
             if not isinstance(item, dict) or item.get('remote_host') or item.get('remote_model'):
                 continue
             name = item.get('model') or item.get('name')
             if isinstance(name, str):
                 try:
-                    local_model_tag(name)
+                    reference = local_model_tag(name) + ':local'
                 except ValueError:
                     continue
                 names.add(name)
+                digest = item.get('digest')
+                if not isinstance(digest, str) or not re.fullmatch(r'(?:sha256:)?[a-f0-9]{64}', digest):
+                    digest = None
+                else:
+                    digest = digest.removeprefix('sha256:')
+                if reference in self.digests and self.digests[reference] != digest:
+                    digest = None
+                self.digests[reference] = digest
         if capability is None:
             return sorted(names)
         supported = []
@@ -160,6 +171,14 @@ class LocalOllama:
         if not self.has_capability(metadata, capability):
             raise ContextUnavailable('contextual-model-not-local')
         return reference
+
+    def model_digest(self, reference, *, refresh=False):
+        if refresh:
+            try:
+                self.models()
+            except (ContextUnavailable, OSError, TypeError, ValueError):
+                return None
+        return self.digests.get(reference)
 
 
 def document_windows(source, text, issues):
@@ -227,7 +246,7 @@ def model_findings(response, locations):
         raise ContextUnavailable('contextual-response-invalid') from None
 
 
-def classify(documents, model, endpoint, recover=None):
+def classify(documents, model, endpoint, recover=None, *, evidence=None):
     findings, issues = [], set()
     try:
         client = LocalOllama(endpoint)
@@ -254,8 +273,17 @@ def classify(documents, model, endpoint, recover=None):
                 ],
             }
             try:
-                response = client.request('/api/chat', payload, timeout=remaining)
-                findings.extend(model_findings(response, locations))
+                def infer():
+                    response = client.request('/api/chat', payload, timeout=remaining)
+                    normalized = {number: Location(0, number, 1) for number in locations}
+                    return [(item.rule, item.location.line) for item in model_findings(response, normalized)]
+
+                digest = client.model_digest(reference)
+                labels = (evidence.reuse('text', (client.endpoint, digest, key_for(payload)), infer,
+                          save=lambda result: result if client.model_digest(reference, refresh=True) == digest else None)
+                          if evidence is not None and digest else infer())
+                findings.extend(Finding(rule, KINDS[rule], 'medium', locations[line], 'contextual')
+                                for rule, line in labels)
             except ContextUnavailable as error:
                 if str(error) != 'contextual-response-invalid':
                     raise
