@@ -286,7 +286,7 @@ class SearchIndex {
       try {
         for (let offset = 0; offset < chunks.length; offset += 16) {
           const batch = chunks.slice(offset, offset + 16).map(chunk => chunk.text);
-          const vectors = await embedTexts(settings, batch);
+          const vectors = await embedTexts(settings, batch, 'background');
           for (let i = 0; i < vectors.length; i += 1) indexed[offset + i].vector = vectors[i];
         }
         this.embeddingWarning = '';
@@ -421,7 +421,7 @@ class SearchIndex {
     let queryVector = null;
     if (selectedMode !== 'exact') {
       try {
-        [queryVector] = await embedTexts(settings, [query]);
+        [queryVector] = await embedTexts(settings, [query], 'interactive');
         this.embeddingAvailable = true;
         this.embeddingWarning = '';
       } catch (error) {

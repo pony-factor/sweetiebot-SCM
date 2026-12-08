@@ -2,7 +2,7 @@
 
 const assert = require('assert');
 const { keywordScore, bestMatchingLine, chunkText, normalizeVector, cosine } = require('../../../extension/search/core');
-const { normalizeBaseUrl, resolveChatModel } = require('../../../extension/search/ollama');
+const { normalizeBaseUrl, resolveChatModel, embedTexts } = require('../../../extension/search/ollama');
 
 assert(keywordScore('DTC federal reserve', 'DTC applied for Federal Reserve membership') > 0.7);
 assert.strictEqual(keywordScore('fedaral resreve', 'Federal Reserve membership'), 0);
@@ -70,8 +70,23 @@ async function verifyModelReuse() {
   }), /No compatible local chat model/);
 }
 
+async function verifyEmbeddingPriority() {
+  const priorities = [];
+  const request = async (_base, endpoint, payload, _timeout, priority) => {
+    assert.strictEqual(endpoint, '/api/embed');
+    assert.strictEqual(payload.model, 'shared:embed');
+    priorities.push(priority);
+    return { embeddings: payload.input.map(() => [3, 4]) };
+  };
+  const settings = { embeddingModel: 'shared:embed' };
+  await embedTexts(settings, ['index passage'], undefined, request);
+  await embedTexts(settings, ['user query'], 'interactive', request);
+  assert.deepStrictEqual(priorities, ['background', 'interactive']);
+}
+
 async function verifySharedLease() {
   await verifyModelReuse();
+  await verifyEmbeddingPriority();
   let active = 0;
   let completed = 0;
   const request = () => withOllamaLease('interactive', async signal => {

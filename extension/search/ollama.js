@@ -21,12 +21,12 @@ function normalizeBaseUrl(raw) {
   return new URL('http://127.0.0.1:11434');
 }
 
-function requestJson(baseUrl, endpoint, payload, timeoutMs = 120000) {
+function requestJson(baseUrl, endpoint, payload, timeoutMs = 120000, priority = 'interactive') {
   const base = normalizeBaseUrl(baseUrl);
   const url = new URL(endpoint, base);
   if (url.origin !== base.origin) throw new Error('Ollama requests must use the shared local origin.');
   const body = Buffer.from(JSON.stringify(inferencePayload(url.pathname, payload)));
-  return withOllamaLease(endpoint === '/api/embed' ? 'background' : 'interactive', signal => new Promise((resolve, reject) => {
+  return withOllamaLease(priority, signal => new Promise((resolve, reject) => {
     const request = http.request({
       protocol: url.protocol,
       hostname: url.hostname,
@@ -76,12 +76,14 @@ function getJson(baseUrl, endpoint, timeoutMs = 5000) {
   }));
 }
 
-async function embedTexts(settings, texts) {
-  const response = await requestJson(settings.ollamaUrl, '/api/embed', {
+// Query embeddings are interactive even though they use the same endpoint as
+// maintenance batches. Classify the caller's work, not the HTTP endpoint.
+async function embedTexts(settings, texts, priority = 'background', request = requestJson) {
+  const response = await request(settings.ollamaUrl, '/api/embed', {
     model: settings.embeddingModel,
     input: texts,
     truncate: true
-  });
+  }, undefined, priority);
   if (!Array.isArray(response.embeddings) || response.embeddings.length !== texts.length) {
     throw new Error(`Ollama model ${settings.embeddingModel} did not return one embedding per input.`);
   }

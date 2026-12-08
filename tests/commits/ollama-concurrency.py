@@ -253,6 +253,36 @@ class SharedSchedulerTests(unittest.TestCase):
         self.assertIsNone(scheduler.inference_payload("/api/ps", None))
 
 
+    def test_priority_fifo_and_aging_across_workloads(self):
+        with tempfile.TemporaryDirectory() as folder, ExitStack() as stack:
+            directory = Path(folder)
+            # Hold real ticket locks while controlling only the clock, so the
+            # queue sees independent live requests with deterministic ages.
+            now = 100 * 10**9
+            def ticket(rank, arrival, suffix):
+                path = directory / f"ticket-{rank}-{arrival}-{suffix:032x}"
+                fd = scheduler.open_lock(path, exclusive=True)
+                stack.callback(scheduler.os.close, fd)
+                self.assertTrue(scheduler.try_lock(fd))
+                return path
+
+            background = ticket(1, now - 10 * 10**9, 1)
+            foreground = ticket(0, now - 2 * 10**9, 2)
+            later_foreground = ticket(0, now - 10**9, 3)
+            with patch.object(scheduler.time, "monotonic_ns", return_value=now):
+                self.assertEqual(scheduler.next_ticket(directory, background), foreground)
+                self.assertEqual(scheduler.next_ticket(directory, later_foreground), foreground)
+            # Older background work becomes eligible rather than starving
+            # under a continuous sequence of newer interactive requests.
+            with patch.object(scheduler.time, "monotonic_ns", return_value=now + scheduler.AGING_NS):
+                self.assertEqual(scheduler.next_ticket(directory, later_foreground), background)
+
+    def test_detached_commit_work_is_background_and_direct_work_is_interactive(self):
+        with patch.dict(scheduler.os.environ, clear=True):
+            self.assertEqual(scheduler.workload_priority(), "interactive")
+            scheduler.os.environ["SWEETIEBOT_BACKGROUND_JOB"] = "queued-job"
+            self.assertEqual(scheduler.workload_priority(), "background")
+
     def test_queue_uses_one_slot_across_processes_and_recovers_abandoned_tickets(self):
         code = (
             "import importlib.util, sys; from pathlib import Path; "
