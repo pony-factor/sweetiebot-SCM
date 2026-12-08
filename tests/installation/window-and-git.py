@@ -520,7 +520,7 @@ let result = {queued: true};
 const api = {
     Uri: {file: path => path},
     extensions: {getExtension: id => hasCompanion && id === 'pony-factor.sweetiebot-scm'},
-    workspace: {isTrusted: true, getConfiguration() {}},
+    workspace: {isTrusted: true, getConfiguration: section => section === 'sweetiebot' ? {get: () => ({'/test': true})} : undefined},
     commands: {async executeCommand(id, root, options) {
         requests.push(options);
         return result;
@@ -559,6 +559,12 @@ assert.equal(repo.nativePostCommitCommand, null);
 result = {queued: false, pushAfterCommit: true};
 assert.equal(await repo.commit('Push fallback',{postCommitCommand:null}), 'native');
 assert.equal(repo.nativePostCommitCommand, 'git.push');
+result = {queued: false};
+assert.equal(await repo.commit('Remembered checkout', {postCommitCommand:'push'}), 'native');
+assert.equal(repo.nativePostCommitCommand, 'git.push');
+repo.root = '/new-checkout';
+assert.equal(await repo.commit('Unchecked checkout', {postCommitCommand:'push'}), 'native');
+assert.equal(repo.nativePostCommitCommand, null);
 })().catch(e=>{console.error(e);process.exitCode=1});
 """.replace('SOURCE', installed)
         subprocess.run(['node', '-e', script], check=True, capture_output=True)

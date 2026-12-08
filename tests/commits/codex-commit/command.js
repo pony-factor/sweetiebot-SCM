@@ -134,6 +134,7 @@ async function run() {
         return snapshot;
       } },
     workspace: { getConfiguration(section, root) {
+      if (section === 'sweetiebot') return { get: () => ({ '/selected': gitSettings.postCommitCommand === 'push' }) };
       assert.equal(section, 'git');
       assert.equal(root.fsPath, '/selected');
       return { get: key => gitSettings[key] };

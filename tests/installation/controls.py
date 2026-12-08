@@ -215,7 +215,7 @@ class ControlTransformTests(unittest.TestCase):
         self.assertIn("'commitAndSendButtonLabel'", js)
         self.assertIn("event.affectsConfiguration('sweetiebot.messagePlaceholder')", js)
         self.assertIn("event.affectsConfiguration('sweetiebot.commitButtonLabel')", js)
-        self.assertIn("configuration.getValue('git.postCommitCommand') === 'push'", js)
+        self.assertIn("configuration.getValue('sweetiebot.repositoryPushPreferences')", js)
         self.assertIn("'.button-container > .monaco-button:first-child'", js)
         self.assertIn("'sweetiebot.publishBranch'", js)
         self.assertIn("sweetiebot.autoPublishNewBranches", js)

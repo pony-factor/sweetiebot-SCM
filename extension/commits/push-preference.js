@@ -13,12 +13,19 @@ function pushPolicyDirectory(vscode, context) {
     ?? vscode.workspace.workspaceFolders?.[0]?.uri.fsPath ?? randomUUID();
   const key = createHash('sha256').update(workspace).digest('hex');
   const directory = path.join(context.globalStorageUri.fsPath, 'push-checkbox', key);
-  windowPolicies.set(vscode, path.join(directory, 'window.json'));
+  windowPolicies.set(vscode, directory);
   return directory;
 }
 
-function getWindowPushAfterCommit(vscode) {
-  const policy = windowPolicies.get(vscode);
+function windowPushPolicyPath(vscode, root) {
+  const directory = windowPolicies.get(vscode);
+  if (!directory || !root?.fsPath) return undefined;
+  const name = createHash('sha256').update(root.fsPath).digest('hex');
+  return path.join(directory, 'window-' + name + '.json');
+}
+
+function getWindowPushAfterCommit(vscode, root) {
+  const policy = windowPushPolicyPath(vscode, root);
   if (policy) {
     try { return JSON.parse(fs.readFileSync(policy, 'utf8')).enabled === true; }
     catch (error) {
@@ -27,9 +34,13 @@ function getWindowPushAfterCommit(vscode) {
   }
 }
 
+function getRepositoryPushAfterCommit(vscode, root) {
+  return Boolean(root?.fsPath)
+    && vscode.workspace?.getConfiguration?.('sweetiebot')?.get('repositoryPushPreferences', {})?.[root.fsPath] === true;
+}
+
 function getPushAfterCommit(vscode, root) {
-  return getWindowPushAfterCommit(vscode)
-    ?? (vscode.workspace?.getConfiguration?.('git', root)?.get('postCommitCommand', 'none') === 'push');
+  return getWindowPushAfterCommit(vscode, root) ?? getRepositoryPushAfterCommit(vscode, root);
 }
 
 function writePushPolicy(target, enabled) {
@@ -43,4 +54,4 @@ function writePushPolicy(target, enabled) {
   }
 }
 
-module.exports = { getPushAfterCommit, getWindowPushAfterCommit, pushPolicyDirectory, writePushPolicy };
+module.exports = { getPushAfterCommit, getRepositoryPushAfterCommit, getWindowPushAfterCommit, windowPushPolicyPath, pushPolicyDirectory, writePushPolicy };

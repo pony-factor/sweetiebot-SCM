@@ -261,6 +261,16 @@ async function run() {
     assert.equal(localReview.browser, true);
     assert.equal(await localReview.lindsey(root, 'preview'), missingApp);
     choices = ['lindsey'];
+    const largeSync = { ...lindsey, batchConflictReview: true };
+    const batchedReview = await reviewSyncConflicts(vscode, repository, largeSync, {
+      connect: async () => assert.fail('Large sync must use the batched preview'),
+      findPullRequest: async () => assert.fail('A PR would receive the whole sync in one request'),
+      launchPullRequestRepair: async () => assert.fail('Large sync must stay in the local review'),
+      prepareInChatGPT: async (_host, _repo, details) => details
+    });
+    assert.equal(batchedReview.browser, true);
+    assert.equal(await batchedReview.lindsey(root, 'preview'), largeSync);
+    choices = ['lindsey'];
     const prepare = () => {};
     assert.deepEqual(await reviewSyncConflicts(vscode, repository, lindsey, {
       connect: async (host, checkout, targetRepo) => {

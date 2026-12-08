@@ -1,8 +1,20 @@
-// Preserve branch order and featured membership when searching by name.
-function scmToolkitFilterBranchStrip(branches, featuredCount, query) {
+function scmToolkitBranchStripSearchName(query) {
     const search = String(query || '').trim();
     const qualifiedBranch = search.match(/^[a-z0-9-]+:([^/:\s][^:\s]*)$/i);
-    const needle = (qualifiedBranch?.[1] ?? search).toLowerCase();
+    return qualifiedBranch?.[1] ?? search;
+}
+
+// Git refs are case-sensitive; a substring or a case-insensitive match is not
+// enough to automatically navigate away from the current worktree.
+function scmToolkitPastedBranchMatch(branches, query) {
+    const name = scmToolkitBranchStripSearchName(query);
+    const matches = name ? branches.filter(item => item.name === name) : [];
+    return matches.length === 1 ? matches[0] : undefined;
+}
+
+// Preserve branch order and featured membership when searching by name.
+function scmToolkitFilterBranchStrip(branches, featuredCount, query) {
+    const needle = scmToolkitBranchStripSearchName(query).toLowerCase();
     if (!needle) return { branches, featuredCount };
     const matching = [];
     let matchingFeatured = 0;
@@ -89,7 +101,7 @@ function scmToolkitCreateBranchStrip(widget, commands, notifications, settings, 
     let generation = 0, refreshedAt = 0, refreshedRepository = '';
     let refreshTimer, pending = false, knownBranches = [], lastFeaturedCount = 0;
     let lastPrStatus = 'unavailable', lastRemoteStatus = 'available', lastScrolledBranch, showingLoading = false;
-    let renderedLocalPreview = false;
+    let renderedLocalPreview = false, pendingPaste = null;
     let recentKey = '', recentBranches = Object.create(null), lastRecordedBranch = '';
     const rememberBranch = repositoryId => {
         if (!repositoryId) return;
@@ -121,6 +133,7 @@ function scmToolkitCreateBranchStrip(widget, commands, notifications, settings, 
         showingLoading = false;
         renderedLocalPreview = false;
         filterInput.value = '';
+        pendingPaste = null;
         generation++; // Reject refresh results arriving after close.
         bar.remove();
         trigger.setAttribute('aria-expanded', 'false');
@@ -234,19 +247,38 @@ function scmToolkitCreateBranchStrip(widget, commands, notifications, settings, 
         } else {
             scroll.scrollTop = previousScroll;
         }
+        if (opened && !pending && pendingPaste !== null && pendingPaste === filterInput.value) {
+            const loading = remoteStatus === 'loading' || renderedLocalPreview;
+            const match = scmToolkitPastedBranchMatch(list, pendingPaste);
+            // A cached remote-only ref must be verified before automatic checkout.
+            if (match && (!loading || match.local)) {
+                pendingPaste = null;
+                if (match.name === branch) close(true);
+                else void checkout(match.name);
+            } else if (!loading) pendingPaste = null;
+        }
     };
 
-    filterInput.addEventListener('input', () => {
-        if (!showingLoading) render(knownBranches, lastFeaturedCount, lastPrStatus);
+    const renderSearch = () => {
+        if (showingLoading) return;
+        if (renderedLocalPreview) {
+            render(knownBranches.filter(item => item.local).map(item => ({ ...item, origin: false })),
+                0, 'loading', 'loading');
+        } else render(knownBranches, lastFeaturedCount, lastPrStatus);
+    };
+    filterInput.addEventListener('input', event => {
+        pendingPaste = event.inputType === 'insertFromPaste' ? filterInput.value : null;
+        renderSearch();
     });
     // Typing continues to search after keyboard focus moves into the branch buttons.
     bar.addEventListener('keydown', event => {
         if (!opened || event.target === filterInput || event.ctrlKey || event.metaKey
             || event.altKey || event.isComposing || event.key.length !== 1
             || event.key === ' ') return;
+        pendingPaste = null;
         filterInput.value += event.key;
         filterInput.focus();
-        if (!showingLoading) render(knownBranches, lastFeaturedCount, lastPrStatus);
+        renderSearch();
         event.preventDefault();
     });
 
@@ -300,10 +332,11 @@ function scmToolkitCreateBranchStrip(widget, commands, notifications, settings, 
             lastRemoteStatus = result?.remoteStatus ?? 'unavailable';
             // A reopened popup first shows a local-only preview for safety;
             // repaint the verified snapshot even if its data is unchanged.
-            if (!unchanged || renderedLocalPreview) {
+            const repaint = !unchanged || renderedLocalPreview || pendingPaste !== null;
+            renderedLocalPreview = false;
+            if (repaint) {
                 render(knownBranches, lastFeaturedCount, lastPrStatus, lastRemoteStatus);
             }
-            renderedLocalPreview = false;
         } catch (error) {
             if (!active()) return;
             refreshedAt = 0;
@@ -429,8 +462,8 @@ function scmToolkitCreateBranchStrip(widget, commands, notifications, settings, 
                 if (knownBranches.length) {
                     const cachedLocal = knownBranches.filter(item => item.local)
                         .map(item => ({ ...item, origin: false }));
-                    render(cachedLocal, 0, 'loading', 'loading');
                     renderedLocalPreview = true;
+                    render(cachedLocal, 0, 'loading', 'loading');
                 } else scroll.textContent = 'Loading local branches…';
                 position();
                 void refresh(true);
