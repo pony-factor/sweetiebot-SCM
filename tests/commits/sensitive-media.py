@@ -15,6 +15,7 @@ import importaliases
 importaliases.install()
 
 import background_commit as worker
+from push_protection import ProtectionIncomplete, read_review, review_path, verify_outgoing
 from sensitive_commit_scan import MAX_FILES, scan_snapshot, scan_in_subprocess
 from sensitive_media import Visual, scan_visuals
 from sensitive_scan import Finding, Location, Report
@@ -40,6 +41,25 @@ def vision_reply(labels):
 
 
 class MediaTests(BackgroundCommitFixture):
+    def test_partial_native_vision_preserves_ocr_email_findings_and_blocks_publication(self):
+        address = 'records@fictional-office.org'
+        path = self.repo / 'fictional-photo.jpg'
+        path.write_bytes(b'\xff\xd8\xffFictional image without embedded text')
+        self.git('add', path.name)
+        self.git('commit', '-qm', 'Capture a fictional photo')
+        sha = self.git('rev-parse', 'HEAD')
+        payload = f"refs/heads/main {sha} refs/heads/main {'0' * len(sha)}\n".encode()
+        extraction = {'pages': [{'number': 1, 'ocr': 'Private contact ' + address}],
+                      'visionIncomplete': True}
+        with patch('sensitive_media.NativeMedia.extract', return_value=extraction):
+            with self.assertRaisesRegex(ProtectionIncomplete, 'media-vision-incomplete'):
+                verify_outgoing('/usr/bin/git', str(self.root / 'remote'), payload)
+        report = read_review(review_path('/usr/bin/git'))
+        self.assertEqual(report['issues'], ['media-vision-incomplete'])
+        finding = next(item for item in report['findings'] if item['rule'] == 'private-email')
+        self.assertEqual(finding['location']['encoding'], 'image-ocr')
+        self.assertNotIn(address, json.dumps(report))
+
     def test_pdf_images_and_metadata_are_scanned_from_captured_commit(self):
         pdf = self.repo / 'record.pdf'
         jpg = self.repo / 'photo.jpg'
