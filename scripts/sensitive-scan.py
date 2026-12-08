@@ -348,12 +348,12 @@ RULES = (
     field_rule('generic-secret', r'(?:[\w-]+[_-])?(?:api[_-]?key|(?:access|refresh|session|auth)[_-]?token|'
                r'auth[_-]?key|secret[_-]?key|signing[_-]?secret|token|secret)', VALUE,
                confidence='medium', validate=generic_token),
-    Rule('private-email', rx(r"(?i)(?<![\w.!#$%&'*+/=?^\x60{|}~@-])"
+    Rule('private-email', re.compile(r"(?i)(?<![\w.!#$%&'*+/=?^\x60{|}~@-])"
                               r"[\w.!#$%&'*+/=?^\x60{|}~-]{1,64}@"
                               r"(?:[^\W_](?:[\w-]{0,61}[^\W_])?\.){1,8}"
                               r"(?:[^\W\d_]{2,63}|xn--[a-z0-9-]{2,59})(?![\w@-])"),
          'pii', 'medium', email),
-    Rule('obfuscated-email', rx(r'(?i)\b[\w.%+-]{1,64}\s*(?:\[\s*at\s*\]|\(\s*at\s*\)|\s+at\s+)'
+    Rule('obfuscated-email', re.compile(r'(?i)\b[\w.%+-]{1,64}\s*(?:\[\s*at\s*\]|\(\s*at\s*\)|\s+at\s+)'
                                  r'\s*[\w-]{1,63}(?:\s*(?:\[\s*dot\s*\]|\(\s*dot\s*\)|\s+dot\s+|\.)'
                                  r'\s*[\w-]{1,63})+\b'), 'pii', 'medium'),
     Rule('telephone', rx(r'(?<![\w.])(?:\+\d{1,3}[ .-]?)?(?:\([2-9]\d{2}\)|[2-9]\d{2})'
@@ -362,7 +362,7 @@ RULES = (
                PHONE, category='pii', confidence='medium', validate=phone),
     Rule('international-telephone', rx(r'(?<![\w+])\+[1-9]\d{0,2}(?:[ .-]?\d){7,14}(?![\d.+-])'),
          'pii', 'medium', phone),
-    Rule('residential-address', rx(STREET, re.I), 'pii', 'medium'),
+    Rule('residential-address', re.compile(STREET, re.I), 'pii', 'medium'),
     field_rule('residential-address', r'(?:home|residential|street|mailing|physical|postal|billing|shipping)[ _-]?address|address[ _-]?line[ _-]?[12]',
                r'[^\r\n"\x27;}]{8,180}', category='pii', confidence='medium',
                validate=lambda value: any(char.isdigit() for char in value) and any(char.isalpha() for char in value)),

@@ -198,7 +198,8 @@ class ContextCommitTests(BackgroundCommitFixture):
         ]):
             report = scan_snapshot(worker.core.REAL_GIT, sha, '', contextual_model=MODEL, endpoint=ENDPOINT)
         self.assertEqual(report['issues'], [])
-        self.assertEqual({f['rule'] for f in report['findings']}, {'password', 'customer-record'})
+        self.assertEqual({f['rule'] for f in report['findings']},
+                         {'password', 'customer-record', 'private-email', 'residential-address'})
         self.assertNotIn(marker, json.dumps(report))
         self.assertNotIn('Lantern Workshop', json.dumps(report))
 

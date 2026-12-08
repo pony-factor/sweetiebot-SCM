@@ -176,6 +176,8 @@ class ScannerTests(unittest.TestCase):
 
     def test_unicode_and_obfuscated_email_detection(self):
         self.assert_rules('fixture@例子.公司', 'private-email')
+        self.assert_rules('用户@例子.公司', 'private-email')
+        self.assert_rules('kontakt@büro.公司', 'private-email')
         self.assert_rules('fictional [at] mailbox [dot] dev', 'obfuscated-email')
         self.assert_rules('ｆｉｃｔｉｏｎａｌ＠ｍａｉｌｂｏｘ．ｄｅｖ', 'private-email')
         self.assertFalse(self.scan('noreply@github.com').findings)
