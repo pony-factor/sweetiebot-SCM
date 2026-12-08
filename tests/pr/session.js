@@ -17,7 +17,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { execFileSync } = require('node:child_process');
 const { launchPRSession, launchMergeSession, resumePRSession, sessionDirectory, closePRSession,
-  publishOptionalMergeSummaries, launchBlockerCodexSession,
+  publishOptionalMergeSummaries, launchBlockerCodexSession, hasActivePRDraft, trackPRDraft,
   launchSyncPullRequestRepair } = require('../../extension/github/pr-session');
 const { openCodexBranch, launchBlockerAction, blockerOptions, manualBlockerActions } = require('../../extension/merge/blocker-actions');
 
@@ -61,6 +61,15 @@ const { openCodexBranch, launchBlockerAction, blockerOptions, manualBlockerActio
     const root = file(path.join(storage, 'repository'));
     await fs.mkdir(root.fsPath);
     execFileSync('git', ['init', '--quiet', root.fsPath]);
+    const draftRepository = 'https://github.com/owner/repo';
+    const marker = await trackPRDraft(root.fsPath, draftRepository, { branch: 'draft' });
+    assert.equal(await hasActivePRDraft(root.fsPath, draftRepository, 'draft'), true);
+    assert.equal(await hasActivePRDraft(root.fsPath, draftRepository, 'draft', marker.id), false);
+    assert.equal(await hasActivePRDraft(root.fsPath, draftRepository, 'other'), false);
+    marker.handoff();
+    const resumedMarker = await trackPRDraft(root.fsPath, draftRepository, { branch: 'draft', draftMarker: marker.id });
+    await resumedMarker.dispose();
+    assert.equal(await hasActivePRDraft(root.fsPath, draftRepository, 'draft'), false);
     const sessions = path.join(root.fsPath, '.git', 'sweetiebot-pr-sessions');
     const context = { globalStorageUri: file(storage) };
     const source = {

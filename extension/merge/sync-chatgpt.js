@@ -10,6 +10,7 @@ const { chatgptMergeUrl } = require('../codex/chatgpt-project');
 const { applyResolutionHunks, describeConflictHunks, validateResolutionHunks, UNRESOLVED } = require('./conflict-hunks');
 const { createHandoff } = require('./handoff');
 const { safePatchPath } = require('./patch');
+const { migrationReviewPaths, keyedMigrationEvidence, applyKeyedJsonEdits } = require('./semantic-sync');
 const { validateDecisions } = require('./resolution-commits');
 const { openSyncWorkflow } = require('./sync-layout');
 
@@ -24,7 +25,7 @@ function conflictText(bytes) {
   return bytes.toString('utf8');
 }
 
-async function readConflicts(root) {
+async function readConflicts(root, { head, target, migrations = [] }) {
   const { stdout } = await exec('git', ['ls-files', '-u', '-z'], {
     cwd: root, encoding: 'buffer', timeout: 15000, maxBuffer: 1024 * 1024
   });
@@ -37,7 +38,7 @@ async function readConflicts(root) {
     if (!stages.has(name)) stages.set(name, new Map());
     stages.get(name).set(stage, oid);
   }
-  if (!stages.size) throw Error('ChatGPT conflict review requires unresolved files.');
+  if (!stages.size && !migrations.length) throw Error('ChatGPT conflict review requires unresolved files.');
   // Match the shared resolution-hunk and decision validators.
   if (stages.size > 512) throw Error('ChatGPT conflict review exceeds the 512-file resolution protocol limit.');
   const realRoot = await fs.realpath(root);
@@ -76,20 +77,82 @@ async function readConflicts(root) {
     applyResolutionHunks(text, hunks.map(({ index }) => ({ index, choice: 'ours' })));
     files.set(name, { text, hunks, originalSha });
   }
-  return files;
+  const git = async (...args) => (await exec('git', args, {
+    cwd: root, encoding: 'utf8', timeout: 15000, maxBuffer: 2 * 1024 * 1024
+  })).stdout.trim();
+  const related = await migrationReviewPaths(git, migrations);
+  const readRevision = async (revision, name) => {
+    const entry = await git('--literal-pathspecs', 'ls-tree', '-z', revision, '--', name);
+    if (!entry) return null;
+    const match = /^100(?:644|755) blob ([a-f0-9]{40,64})\t([^\0]+)\0?$/.exec(entry);
+    if (!match || match[2] !== name) throw Error('Semantic review requires regular text files.');
+    return conflictText((await exec('git', ['cat-file', 'blob', match[1]], {
+      cwd: root, encoding: 'buffer', timeout: 15000, maxBuffer: maxFileBytes + 1
+    })).stdout);
+  };
+  for (const name of related) {
+    if (files.has(name)) continue;
+    const filename = path.join(realRoot, name);
+    const stat = await fs.lstat(filename);
+    if (!stat.isFile() || stat.size > maxFileBytes || await fs.realpath(filename) !== filename) {
+      throw Error('Semantic review requires regular text files up to 256 KiB.');
+    }
+    const bytes = await fs.readFile(filename);
+    const text = conflictText(bytes);
+    const [base, ours, theirs] = await Promise.all([
+      readRevision(migrations[0].ancestor, name), readRevision(head, name), readRevision(target, name)
+    ]);
+    files.set(name, { text, wholeFile: true, originalSha: createHash('sha256').update(bytes).digest('hex'),
+      hunks: [{ index: 0, base, ours, theirs, merged: text }] });
+  }
+  if (!files.size || files.size > 512) throw Error('Semantic review exceeds the resolution protocol limits.');
+  const keyedMigrations = [];
+  for (const migration of migrations) {
+    const source = files.get(migration.source), destination = files.get(migration.destination);
+    // Use the compact representation only for verified clean supporting files.
+    // Actual textual conflicts retain their existing hunk protocol.
+    if (!source?.wholeFile || !destination?.wholeFile) continue;
+    try {
+      const { base, ours } = source.hunks[0];
+      const { theirs } = destination.hunks[0];
+      const evidence = keyedMigrationEvidence(base === null ? null : JSON.parse(base),
+        JSON.parse(ours), JSON.parse(theirs), JSON.parse(destination.text));
+      if (!evidence) continue;
+      source.keyedMigration = true;
+      destination.keyedMigration = true;
+      destination.keyedDestination = true;
+      keyedMigrations.push({ source: migration.source, destination: migration.destination, ...evidence });
+    } catch { /* Non-JSON supporting files still use the full text protocol. */ }
+  }
+  return { files, keyedMigrations };
 }
 
-async function prepareChatGPTSyncPreview(vscode, repository, { branch, head, target, defaultBranch },
+async function prepareChatGPTSyncPreview(vscode, repository, { branch, head, target, defaultBranch, migrations = [] },
   root, output, setReceipt) {
   const project = vscode.workspace.getConfiguration('sweetiebot').get('chatgptProjectUrl', '');
-  const files = await readConflicts(root);
+  const { files, keyedMigrations } = await readConflicts(root, { head, target, migrations });
   const validate = input => {
     const result = input?.results?.[0];
     if (input?.version !== 1 || input.repository !== repository || !Array.isArray(input.results) ||
         input.results.length !== 1 || result?.headSha !== head || result.baseSha !== target) {
       throw Error('ChatGPT returned a proposal for a different sync snapshot.');
     }
-    const resolutions = validateResolutionHunks(result.resolutionHunks);
+    // Translate a compact semantic row edit into exact local replacement text
+    // before using the shared validator. This capability is restricted to the
+    // locally discovered active destination, never an arbitrary file.
+    const requested = Array.isArray(result.resolutionHunks) ? result.resolutionHunks.map(file => {
+      const snapshot = files.get(file?.path);
+      if (!Array.isArray(file?.hunks)) return file;
+      return { ...file, hunks: file.hunks.map(hunk => {
+        if (hunk?.choice !== 'json-edits') return hunk;
+        if (!snapshot?.keyedDestination || !snapshot.wholeFile || file.hunks.length !== 1 ||
+            hunk.index !== 0 || hunk.resolved !== undefined || hunk.text !== undefined) {
+          throw Error('JSON row edits require a verified clean semantic destination.');
+        }
+        return { ...hunk, choice: 'custom', resolved: applyKeyedJsonEdits(snapshot.text, hunk.edits) };
+      }) };
+    }) : result.resolutionHunks;
+    const resolutions = validateResolutionHunks(requested);
     if (resolutions.length !== files.size || resolutions.some(file => !files.has(file.path))) {
       throw Error('The ChatGPT proposal must resolve every conflicted file exactly once.');
     }
@@ -113,7 +176,20 @@ async function prepareChatGPTSyncPreview(vscode, repository, { branch, head, tar
         }
       }
       let contents, deleted = false;
-      if (snapshot.missingSide) {
+      if (snapshot.wholeFile) {
+        const [hunk] = file.hunks;
+        if (file.hunks.length !== 1 || hunk.index !== 0 || !['ours', 'theirs', 'custom'].includes(hunk.choice)) {
+          throw Error('A semantic supporting file requires one whole-file choice.');
+        }
+        const original = snapshot.hunks[0];
+        if (['ours', 'theirs'].some(side => hunk[side] !== undefined && hunk[side] !== original[side])) {
+          throw Error('Semantic proposal does not match the verified revisions.');
+        }
+        const value = hunk.choice === 'custom' ? hunk.resolved : original[hunk.choice];
+        deleted = value === null;
+        contents = deleted ? '' : value;
+        if (UNRESOLVED.test(contents)) throw Error('Semantic resolution cannot introduce conflict markers.');
+      } else if (snapshot.missingSide) {
         const [hunk] = file.hunks;
         if (file.hunks.length !== 1 || !['ours', 'theirs', 'custom'].includes(hunk.choice)) {
           throw Error('A modify/delete conflict needs one whole-file choice: ours, theirs, or custom.');
@@ -159,15 +235,29 @@ async function prepareChatGPTSyncPreview(vscode, repository, { branch, head, tar
           'For each file, compare the common ancestor (base) with the topic branch (ours) and the incoming branch (theirs). Use the neighboring merged code to understand callers, state, and data flow. Identify the behavior each side changed, including dependencies between hunks and files. Resolve for the resulting behavior, even when that requires writing new code. Preserve both compatible changes without duplicating definitions or resurrecting superseded code.',
           'Return exactly one fenced json block with this shape: ' + JSON.stringify({
             version: 1, repository, results: [{ headSha: head, baseSha: target,
-              resolutionHunks: [{ path: '<exact path>', hunks: [{ index: 0, choice: '<choice>' }] }],
+              resolutionHunks: [{ path: '<exact path>', hunks: [
+                { index: 0, choice: 'custom', resolved: '<complete replacement text>' }
+              ] }],
               decisions: [{ path: '<exact path>', groupTitle: '🛠️ Integrate the related behavior', groupDescription: 'Describe the combined change and why it matters.', title: '🛠️ Describe the behavior preserved',
                 description: 'Explain what each side intended and why the chosen resolution preserves that behavior.' }] }]
           }),
-          'Return every file and hunk in index order. Use custom with complete replacement text when integrating overlapping changes. Use both-ours-first or both-theirs-first only when both snippets can be kept verbatim without duplication or changing execution order incorrectly. Use ours or theirs only when that side alone implements the intended behavior. If both sides differ from base and the result exactly picks one side, include a reason on that hunk naming the other change and explaining where it is already preserved or why it should be superseded. Include a final newline when appropriate. Do not include conflict markers.',
+          'Return every file and hunk in index order. For choice "custom", put the complete replacement text in the "resolved" field. Omit "resolved" for all other choices. Use both-ours-first or both-theirs-first only when both snippets can be kept verbatim without duplication or changing execution order incorrectly. Use ours or theirs only when that side alone implements the intended behavior. If both sides differ from base and the result exactly picks one side, include a reason on that hunk naming the other change and explaining where it is already preserved or why it should be superseded. Include a final newline when appropriate. Do not include conflict markers.',
           'For a modify/delete conflict, missingSide names the side that deleted the file, and its content is null. Review the full base and surviving file as one hunk. Choose the missing side to delete the path, the surviving side to keep its exact bytes, or custom to keep a file with replacement text. Explain the disposition of the edits and the deletion in the per-file decision.',
-          'Give one decision per conflicted file. Write a specific emoji-led commit title and explain the changes from each side, the resulting behavior, and any tradeoff, including any reason for keeping one side. Do not claim that checks ran. Assign the same emoji-led groupTitle to related files so each cohesive repair category becomes one local commit before any remaining substantive upstream sync; unchanged groups and empty sync markers produce no commit. Set groupDescription on the first decision of each group. Write one cohesive Git commit body in plain prose and keep per-file headings and rationale in the individual decisions.',
+          'Configuration migrations in the evidence are semantic conflicts even when Git merged cleanly. Carry topic edits into the incoming active target while preserving unrelated incoming changes and the active reference. Review the superseded source for redundancy; delete it only if no remaining consumer needs it. When no common JSON ancestor exists, inspect both histories rather than assuming every difference is a topic edit. A wholeFile entry supplies complete base, ours, theirs and merged text: choose ours or theirs for an exact version (null deletes), or custom for complete replacement text. Give a decision for every supporting file, even if unchanged.',
+          'For a keyedMigrations entry, rows contain every differing source-keyed record across the old topic file, incoming replacement and merged destination; null means absent, omitted merged means it equals theirs, and omitted base means there is no comparable ancestor. Identical shared records are deliberately omitted and must remain untouched. A supporting file marked keyedMigration has its complete text retained locally; availableSides says which exact versions exist. For a keyedDestination, prefer {index:0,choice:"json-edits",edits:[{operation:"upsert",source:"/old",row:{source:"/old",destination:"/new"}},{operation:"remove",source:"/obsolete"}]} to change only the necessary rows of the verified merged destination. An empty edits array keeps that destination unchanged. Do not migrate unrelated old-only rows merely because upstream no longer has them. Inspect history for genuinely ambiguous differences.',
+          'Give one decision per conflicted or supporting file. Write a specific emoji-led commit title and explain the changes from each side, the resulting behavior, and any tradeoff, including any reason for keeping one side. Do not claim that checks ran. Assign the same emoji-led groupTitle to related files so each cohesive repair category becomes one local commit before any remaining substantive upstream sync; unchanged groups and empty sync markers produce no commit. Set groupDescription on the first decision of each group. Write one cohesive Git commit body in plain prose and keep per-file headings and rationale in the individual decisions.',
           JSON.stringify({ branch, incomingBranch: defaultBranch,
-            files: [...files].map(([name, { hunks, missingSide }]) => ({ path: name, hunks, missingSide })) })
+            migrations, keyedMigrations, files: [...files].map(([name, snapshot]) => {
+              const { hunks, missingSide, wholeFile, keyedMigration, keyedDestination } = snapshot;
+              if (keyedMigration) return { path: name, wholeFile, keyedMigration, keyedDestination,
+                hunks: [{ index: 0, availableSides: Object.fromEntries(
+                  ['base', 'ours', 'theirs'].map(side => [side, hunks[0][side] !== null])) }] };
+              // Avoid duplicating a clean merged version when it is an exact side.
+              const evidence = wholeFile && [hunks[0].base, hunks[0].ours, hunks[0].theirs].includes(hunks[0].merged)
+                ? [{ index: 0, base: hunks[0].base, ours: hunks[0].ours, theirs: hunks[0].theirs,
+                  mergedEquals: ['base', 'ours', 'theirs'].find(side => hunks[0][side] === hunks[0].merged) }] : hunks;
+              return { path: name, hunks: evidence, missingSide, wholeFile };
+            }) })
         ].join('\n\n'));
         const url = new URL(chatgptMergeUrl('', project));
         url.hash = new URLSearchParams({

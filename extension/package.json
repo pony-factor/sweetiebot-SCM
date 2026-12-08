@@ -25,7 +25,9 @@
     "onCommand:sweetiebot.launchDevelopment",
     "onCommand:sweetiebot.resolveDefaultBranch",
     "onCommand:sweetiebot.openPullRequestChat",
+    "onCommand:sweetiebot.capturePullRequestSource",
     "onCommand:sweetiebot.pullRequestEligibility",
+    "onCommand:sweetiebot.warnAboutDuplicatePullRequest",
     "onCommand:sweetiebot.createLocalPullRequest",
     "onCommand:sweetiebot.setCodexSharedConversationUrl",
     "onCommand:sweetiebot.openPullRequestBatchChat",
@@ -498,6 +500,12 @@
           "default": true,
           "description": "Show the compact-window sizing button in the title bar."
         },
+        "sweetiebot.hideBottomPanelControls": {
+          "type": "boolean",
+          "default": false,
+          "scope": "application",
+          "description": "Hide the Close (X) and Maximize buttons on the bottom panel's top-right title bar. Apply through app repair and reload VS Code."
+        },
         "sweetiebot.newWorkspaceWindowButton": {
           "type": "boolean",
           "default": true,
@@ -622,7 +630,7 @@
         "sweetiebot.prWarningHighlights": {
           "type": "boolean",
           "default": false,
-          "description": "Opt in to highlighting the PR icon when eligibility verification fails. Off keeps its normal muted gray appearance; PR safeguards and tooltip details remain available."
+          "description": "Opt in to highlighting the PR warning tooltip when eligibility verification fails. The PR icon stays neutral."
         },
         "sweetiebot.pullRequestQuickMerge": {
           "type": "boolean",

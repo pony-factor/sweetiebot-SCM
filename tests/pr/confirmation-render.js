@@ -564,6 +564,19 @@ console.log('Confirmation Markdown, lightbox, image fallback, and close action c
   assert.equal(getElementById('draft-status').textContent,layoutState.errors.publish,'Show the specific error');
   assert.equal(getElementById('draft-status').hidden,false);
   assert.equal(getElementById('pr-number').hidden,true,'An unsuccessful publication has no PR badge');
+  layoutState={...layoutState,errors:{},waitingForCommits:true};
+  await context.refresh();
+  assert.equal(getElementById('title').textContent,'Waiting for queued commits');
+  assert.equal(getElementById('publish').hidden,true);
+  layoutState={...layoutState,waitingForCommits:false,draftStopped:'No published commits ahead of main.'};
+  await context.refresh();
+  assert.equal(getElementById('title').textContent,'No draft needed');
+  assert.equal(getElementById('draft-status').textContent,layoutState.draftStopped);
+  assert.equal(getElementById('publish').hidden,true);
+  layoutState={...layoutState,draftStopped:undefined,result:{number:439},mergeResult:{merged:true,alreadyMerged:true}};
+  await context.refresh();
+  assert.equal(getElementById('title').textContent,'Already merged');
+  assert.equal(getElementById('merge-buttons').hidden,true);
   console.log('Kefania title, number badge and publication status checks passed.');
 
   let merges=0, prompts=0;
@@ -686,6 +699,14 @@ console.log('Confirmation Markdown, lightbox, image fallback, and close action c
   context.refresh=async()=>state;
   await getElementById('merge').onclick();
   assert.equal(closes,2,'Confirmed merge closes after pony profile and cache finish');
+  state={result:{number:2},closeAfterMerge:false,pony:{slug:'maud-pie'}};
+  context.refresh=async()=>assert.fail('An externally merged PR closes without refreshing the status');
+  context.fetch=async (_url,options)=>options?.method==='POST'
+    ? {ok:true,json:async()=>({merged:true,alreadyMerged:true})}
+    : {ok:true,json:async()=>state};
+  await getElementById('merge').onclick();
+  assert.equal(closes,3,'An externally merged PR closes on click even with automatic closing disabled');
+  context.refresh=async()=>state;
   getElementById('close-confirmation').onclick=originalClose;
   let nativeCloses=0;
   mockWindow.close=()=>{nativeCloses++;};

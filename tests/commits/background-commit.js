@@ -7,7 +7,9 @@ const { PassThrough } = require('node:stream');
 
 async function run() {
   const commands = new Map(), preparations = [], jobs = [], events = [];
-  let poll;
+  let poll, configurationChanged;
+  let pushEnabled = false;
+  const policyFiles = new Map();
   let status = {};
   let limitsAllowed = true, declineEnqueue = false;
   let staleEnqueueCount = 0, validatedTree = 'a'.repeat(40);
@@ -50,6 +52,13 @@ async function run() {
           mergedWarnings.push(info);
           return 'follow-up';
         }
+      };
+      if (name === 'node:path' || name === 'node:crypto') return require(name);
+      if (name === 'node:fs') return {
+        mkdirSync() {},
+        writeFileSync(file, value) { policyFiles.set(file, value); },
+        renameSync(from, to) { policyFiles.set(to, policyFiles.get(from)); policyFiles.delete(from); },
+        unlinkSync(file) { policyFiles.delete(file); }
       };
       assert.equal(name, 'node:child_process');
       return { execFile(_exe, args, _options, callback) {
@@ -110,7 +119,10 @@ async function run() {
   const vscode = {
     Uri: { from: uri => uri, joinPath: (_uri, name) => ({ fsPath: '/extension/' + name }) },
     extensions: { getExtension: () => ({ async activate() { return { getAPI: () => ({ repositories: [repository], getRepository: () => repository }) }; } }) },
-    workspace: { getConfiguration: () => ({ get: (_key, fallback) => fallback }) },
+    workspace: {
+      getConfiguration: () => ({ get: (key, fallback) => key === 'postCommitCommand' ? (pushEnabled ? 'push' : 'none') : fallback }),
+      onDidChangeConfiguration(handler) { configurationChanged = handler; return { dispose() {} }; }
+    },
     ProgressLocation: { Notification: 15 },
     window: {
       showInformationMessage(message) { notices.push(message); },
@@ -153,7 +165,7 @@ async function run() {
       }
     }
   };
-  sandbox.module.exports.registerBackgroundCommit(vscode, { extensionUri: root, subscriptions: [] });
+  sandbox.module.exports.registerBackgroundCommit(vscode, { extensionUri: root, globalStorageUri: { fsPath: '/storage' }, subscriptions: [] });
   await new Promise(setImmediate);
   status = { ollamaWarning: 'Ollama is not installed. Install Ollama to generate commit titles.' };
   poll();
@@ -212,6 +224,14 @@ async function run() {
     'queue refreshes once before preflight and once after the local commit');
   assert.equal(preparations[0].statusFresh, true,
     'preparation reuses the verified Git state');
+  const policy = jobs[0].pushPolicy;
+  assert.equal(JSON.parse(policyFiles.get(policy)).enabled, false);
+  pushEnabled = true;
+  configurationChanged({ affectsConfiguration: key => key === 'git.postCommitCommand' });
+  assert.equal(JSON.parse(policyFiles.get(policy)).enabled, true, 'enabling Push updates an already queued job');
+  pushEnabled = false;
+  configurationChanged({ affectsConfiguration: key => key === 'git.postCommitCommand' });
+  assert.equal(JSON.parse(policyFiles.get(policy)).enabled, false, 'disabling Push updates an already queued job');
   assert.equal(jobs[0].expectedTree, 'a'.repeat(40),
     'the approved staged tree must reach the Python commit worker');
   assert.deepEqual(jobs[0].validatedSnapshot, snapshotFor('a'.repeat(40)),
@@ -266,6 +286,7 @@ async function run() {
   repository.state.mergeChanges = [];
   await commit(root, { push: true });
   assert.equal(titleContexts.at(-1), true, 'Commit & Push sets the title before the next status poll');
+  assert.equal(jobs.at(-1).pushPolicy, undefined, 'explicit pushes do not follow the checkbox');
   await commit(root);
   assert.equal(progress.length, 1, 'parallel title jobs share the original generation box');
   assert.equal(progress[0].title, 'Generating commit message asynchronously');

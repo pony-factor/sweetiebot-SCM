@@ -230,6 +230,40 @@ class WorkbenchFixture(unittest.TestCase):
 
 
 class WorkbenchRepairTests(WorkbenchFixture):
+    def test_bottom_panel_controls_follow_the_setting(self):
+        _, default_css = install.transform(*self.original, settings=dict(SETTINGS, hideBottomPanelControls=False))
+        self.assertNotIn("hide-bottom-panel-controls", default_css)
+        self.assertNotIn("codicon-panel-close", default_css)
+
+        _, hidden_css = install.transform(*self.original, settings=dict(SETTINGS, hideBottomPanelControls=True))
+        self.assertIn(".part.panel.bottom", hidden_css)
+        self.assertIn("codicon-panel-close", hidden_css)
+        self.assertIn("codicon-panel-maximize", hidden_css)
+        self.assertIn("codicon-panel-restore", hidden_css)
+
+    def test_mounts_scm_controls_after_native_resize_observer(self):
+        legacy_mount = "this.disposables.add(this.toolbar)}static{this.ValidationTimeouts="
+        observer = ('this.disposables.add(this.toolbar);let observer=this.disposables.add('
+                    'new Observer("SCMInputWidget",()=>{this.layout()},window));'
+                    'this.disposables.add(observer.observe(this.element))')
+        js, css = self.original
+        js = js.replace(legacy_mount, observer + "}static{this.ValidationTimeouts=")
+        patched_js, patched_css = install.transform(js, css, settings=SETTINGS)
+        self.assertIn(observer + ";this.scmToolkitControls=i.invokeFunction(", patched_js)
+        self.assertEqual(install.transform(patched_js, patched_css, remove=True), (js, css))
+
+    def test_explorer_tree_input_supports_native_single_folder_helper(self):
+        legacy_condition = "this.contextService.getWorkbenchState()!==WorkbenchState.FOLDER"
+        for native_condition in (legacy_condition, "!this.showsSingleFolder(roots)"):
+            with self.subTest(native_condition=native_condition):
+                js = pr_explorer_fixture().replace(legacy_condition, native_condition)
+                input_edit, _ = install.pr_workspace_explorer_edits(js)
+                self.assertEqual(input_edit, (
+                    f"{native_condition}||roots[0].error",
+                    f"({native_condition}&&!scmToolkitIsSingleRoot("
+                    "this.contextService.getWorkspace(),roots))||roots[0].error",
+                ))
+
     def test_cli_repairs_scm_without_touching_optional_extensions(self):
         with patch("sys.argv", ["install.py", "--app", str(self.app), "--workbench-only", "--repair"]), \
                 patch.object(install, "load_settings", return_value=SETTINGS), \
@@ -419,6 +453,7 @@ class IndependentRepairTests(WorkbenchFixture):
                 (install.codex_label, 'patch_file', (self.manifest, 'original manifest', 'planned manifest')),
                 (install.codex_colors, 'stylesheet_path', self.styles),
                 (install.codex_colors, 'transform', 'planned CSS'),
+                (install, 'registered_codex_extension', self.codex.parent),
                 (install, 'codex_bundle_paths', [self.codex])):
             mock = patch.object(target, name, return_value=value)
             mock.start()
@@ -528,13 +563,45 @@ class IndependentRepairTests(WorkbenchFixture):
                 self.run_installer(flag)
             self.assertEqual([p.read_bytes() for p in self.files], before)
 
-    def test_unsupported_native_workbench_still_fails_closed(self):
+    def test_full_installer_repairs_browser_even_if_workbench_is_unsupported(self):
         self.paths[0].write_text('unsupported native workbench')
+        browser_files = (self.preload, self.native_main)
+        browser_originals = [path.read_bytes() for path in browser_files]
+        before = {path: path.read_bytes() for path in self.files if path not in browser_files}
+        for flags in ((), ('--repair',)):
+            with self.subTest(flags=flags):
+                for path, original in zip(browser_files, browser_originals):
+                    path.write_bytes(original)
+                with self.assertRaisesRegex(ValueError, 'Unsupported VS Code build'):
+                    self.run_installer(*flags)
+                self.assertIn(install.browser_pr.STORAGE_START, self.native_main.read_text())
+                self.assertIn(install.browser_pr.START, self.preload.read_text())
+                self.assertEqual({path: path.read_bytes() for path in before}, before)
+        self.assertEqual(self.codex_transform.call_count, 2)
+        self.assertIn("independent Codex repair failed", self.output.getvalue())
+        self.assertIn('full VS Code quit and restart', self.output.getvalue())
+
+    def test_full_installer_repairs_browser_and_codex_even_if_native_git_is_unsupported(self):
+        self.git_extension.write_text('unsupported native Git lifecycle')
+        self.codex_transform.side_effect = None
+        self.codex_transform.return_value = 'supported Codex patch'
+        with self.assertRaisesRegex(ValueError, 'Unsupported native Git staged commit lifecycle'):
+            self.run_installer()
+        self.assertIn(install.browser_pr.STORAGE_START, self.native_main.read_text())
+        self.assertIn(install.browser_pr.START, self.preload.read_text())
+        self.assertEqual(self.git_extension.read_text(), 'unsupported native Git lifecycle')
+        self.assertEqual(self.codex.read_text(), 'supported Codex patch')
+        self.assertIn('Installed Codex customizations', self.output.getvalue())
+        self.assertIn('full VS Code quit and restart', self.output.getvalue())
+
+    def test_full_check_and_uninstall_leave_browser_untouched_when_workbench_is_incomplete(self):
+        self.paths[0].write_text(self.paths[0].read_text() + install.START)
         before = [p.read_bytes() for p in self.files]
-        with self.assertRaisesRegex(ValueError, 'Unsupported VS Code build'):
-            self.run_installer('--repair')
+        for flag in ('--check', '--uninstall'):
+            with self.subTest(flag=flag), self.assertRaisesRegex(ValueError, 'Incomplete toolkit installation'):
+                self.run_installer(flag)
+            self.assertEqual([p.read_bytes() for p in self.files], before)
         self.codex_transform.assert_not_called()
-        self.assertEqual([p.read_bytes() for p in self.files], before)
 
     def test_supported_codex_plan_is_installed_with_native_repairs(self):
         self.codex_transform.side_effect = None

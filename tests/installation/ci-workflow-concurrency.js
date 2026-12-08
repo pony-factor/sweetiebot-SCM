@@ -26,7 +26,21 @@ assert.equal(cancellation, "${{ github.event_name == 'pull_request' }}", 'Only o
 assert.doesNotMatch(workflow, /^  codex-queue-release-compatibility:\s*$/m, 'External Codex release checks must not run for every PR');
 assert.match(codexCompatibility, /^  workflow_call:\s*$/m, 'Release compatibility must remain callable');
 assert.match(codexCompatibility, /^  workflow_dispatch:\s*$/m, 'Release compatibility must remain manually runnable');
-assert.match(codexCompatibility, /^    - cron: ['"]23 10 \* \* 1['"]$/m, 'Release compatibility must run weekly on Monday');
+assert.match(codexCompatibility, /^  pull_request:\n    paths:\n((?:      - .+\n)+)/m, 'Release compatibility PR runs must be path-scoped');
+const compatibilityPaths = codexCompatibility.match(/^  pull_request:\n    paths:\n((?:      - .+\n)+)/m)[1];
+assert.deepEqual(
+  [...compatibilityPaths.matchAll(/^      - ['"]([^'"]+)['"]$/gm)].map(match => match[1]).sort(),
+  [
+    '.github/workflows/codex-queue-compatibility.yml',
+    'scripts/ci/check-codex-queue-compatibility.py',
+    'scripts/importaliases.py',
+    'scripts/codex-*.py',
+    'assets/codex/**',
+    'tests/codex/**',
+  ].sort(),
+  'Only Codex compatibility-related changes should trigger release checks'
+);
+assert.match(codexCompatibility, /^    - cron: ['"]23 10 \* \* \*['"]$/m, 'Release compatibility must run daily');
 
 const requiredJobs = [
   'python-compatibility',
@@ -56,4 +70,4 @@ assert.deepEqual(actualJobs.sort(), [...requiredJobs].sort(), 'All required jobs
 assert.ok(gate.includes('JOB_RESULTS: ${{ toJSON(needs) }}'), 'The gate must inspect every dependency result');
 assert.match(gate, /result != "success"/, 'Skipped, cancelled, and failed dependencies must fail the gate');
 
-console.log('PR-only Checks, weekly Codex compatibility, and aggregate CI gate regression checks passed.');
+console.log('PR-only Checks, daily and path-scoped Codex compatibility, and aggregate CI gate regression checks passed.');

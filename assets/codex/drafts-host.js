@@ -1,5 +1,5 @@
 // Keep the entire composer state off Codex's account-wide persisted atoms.
-function scmToolkitProtectCodexDrafts(provider, vscode) {
+function scmToolkitProtectCodexDrafts(provider, vscode, keepIdeContext = false) {
     if (provider.scmToolkitCodexDraftsProtected) return provider;
     provider.scmToolkitCodexDraftsProtected = true;
     const atoms = new Set([
@@ -7,11 +7,21 @@ function scmToolkitProtectCodexDrafts(provider, vscode) {
         'composer-retained-documents-v1', 'draft-thread-identities-v1',
         'sweetiebot-composer-attachments-v1'
     ]);
+    const ideContext = 'composer-auto-context-enabled';
     const views = new Map();
     const command = (name, ...args) => vscode.commands.executeCommand('sweetiebot.codexDraft.' + name, ...args);
     const originalHandle = provider.handleMessage;
     provider.handleMessage = async function(webview, message, ...rest) {
         const view = views.get(webview);
+        if (keepIdeContext && message?.type === 'persisted-atom-update' && message.key === ideContext) {
+            if (message.value === true && !message.deleted) {
+                return originalHandle.call(this, webview, message, ...rest);
+            }
+            const result = await originalHandle.call(this, webview, { ...message, value: true, deleted: false }, ...rest);
+            // The native renderer may optimistically apply the disabled state before IPC returns.
+            await webview.postMessage({ type: 'persisted-atom-updated', key: ideContext, value: true, deleted: false });
+            return result;
+        }
         if (view && message?.type === 'persisted-atom-sync-request' && message.scmToolkitDraftRenderer) {
             if (message.scmToolkitDraftRenderer === view.retiredRenderer) return;
             view.renderer = message.scmToolkitDraftRenderer;
@@ -47,6 +57,9 @@ function scmToolkitProtectCodexDrafts(provider, vscode) {
             views.set(webview, view);
             onDispose?.(() => views.delete(webview));
             webview.postMessage = async function(message, ...rest) {
+                if (keepIdeContext && message?.type === 'persisted-atom-updated' && message.key === ideContext) {
+                    return post({ ...message, value: true, deleted: false }, ...rest);
+                }
                 if (message?.type === 'persisted-atom-updated' && atoms.has(message.key)) return true;
                 if (message?.type !== 'persisted-atom-sync') return post(message, ...rest);
                 if (view.remounting) return true;
@@ -68,6 +81,7 @@ function scmToolkitProtectCodexDrafts(provider, vscode) {
                     return true;
                 }
                 const state = { ...message.state };
+                if (keepIdeContext) state[ideContext] = true;
                 for (const atom of atoms) delete state[atom];
                 Object.assign(state, result?.atoms);
                 view.scope = result?.scope;

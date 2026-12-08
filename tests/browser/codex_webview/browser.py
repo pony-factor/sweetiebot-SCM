@@ -765,6 +765,33 @@ def run():
         assert editor.evaluate('el => el.matches(":placeholder-shown") && document.activeElement === el')
         editor.press_sequentially('New chat draft')
         assert editor.input_value() == 'New chat draft'
+        # Existing threads can use a full-width, end-aligned trailing group
+        # with an ordinary model button instead of the measured home control.
+        layout_page.eval_on_selector('.ComposerLayoutFooter_fixture', '''footer => {
+            footer.style.width = '210px';
+            footer.innerHTML = `
+                <div><div class="native-contents"><div data-composer-input>
+                    <textarea>Existing chat draft</textarea>
+                </div></div></div>
+                <button data-composer-navigation-target="attachments">+</button>
+                <button data-composer-navigation-target="run-location">U</button>
+                <div data-composer-trailing-controls style="width:100%;display:flex;justify-content:flex-end">
+                    <div style="display:flex;flex:1;justify-content:flex-end">
+                        <button data-composer-navigation-target="reasoning" style="width:112px">6.2 Sol Med</button>
+                    </div>
+                </div>`;
+        }''')
+        layout_page.wait_for_function('document.querySelector(".scm-toolkit-model-left")')
+        assert layout_page.evaluate('''() => {
+            const footer = document.querySelector('.ComposerLayoutFooter_fixture');
+            const input = document.querySelector('textarea').getBoundingClientRect();
+            const pie = document.querySelector('[data-composer-navigation-target="run-location"]').getBoundingClientRect();
+            const model = document.querySelector('[data-composer-navigation-target="reasoning"]').getBoundingClientRect();
+            return pie.top >= input.bottom && model.top === pie.top
+                && Math.abs(model.left - pie.right - 4) < 1
+                && footer.scrollWidth <= footer.clientWidth;
+        }''')
+        assert layout_page.locator('textarea').input_value() == 'Existing chat draft'
         layout_page.close()
         # Native action groups share one wrapper across left/right controls.
         # Saved alignment must work without reparenting those React nodes.

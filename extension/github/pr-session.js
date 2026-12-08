@@ -3,6 +3,7 @@
 const fs = require('node:fs/promises');
 const path = require('node:path');
 const os = require('node:os');
+const { createHash, randomUUID } = require('node:crypto');
 const { execFile } = require('node:child_process');
 const { promisify } = require('node:util');
 const { displayName } = require('../codex/pony-profile');
@@ -11,6 +12,56 @@ const run = promisify(execFile);
 async function repositorySessions(root) {
   const { stdout } = await run('git', ['rev-parse', '--absolute-git-dir'], { cwd: root, timeout: 10000 });
   return path.join(stdout.trim(), 'sweetiebot-pr-sessions');
+}
+
+// Only empty status files are shared between hosts. Draft content stays in its
+// owning session. An expired marker cannot block retries after a host crashes.
+const DRAFT_MARKER_LIFETIME = 120000;
+async function draftMarkerDirectory(root, repositoryUrl, branch) {
+  const key = createHash('sha256').update(JSON.stringify([repositoryUrl.toLowerCase(), branch])).digest('hex');
+  return path.join(await repositorySessions(root), 'drafting', key);
+}
+
+const markerId = /^[0-9a-f-]{36}$/;
+async function hasActivePRDraft(root, repositoryUrl, branch, ownId) {
+  const directory = await draftMarkerDirectory(root, repositoryUrl, branch);
+  const entries = await fs.readdir(directory).catch(error => {
+    if (error.code === 'ENOENT') return [];
+    throw error;
+  });
+  for (const id of entries) {
+    if (id === ownId || !markerId.test(id)) continue;
+    const modified = await fs.stat(path.join(directory, id)).then(stat => stat.mtimeMs, error => {
+      if (error.code === 'ENOENT') return 0;
+      throw error;
+    });
+    if (Date.now() - modified < DRAFT_MARKER_LIFETIME) return true;
+  }
+  return false;
+}
+
+async function trackPRDraft(root, repositoryUrl, { branch, draftMarker }, active = () => true) {
+  const id = markerId.test(draftMarker || '') ? draftMarker : randomUUID();
+  const directory = await draftMarkerDirectory(root, repositoryUrl, branch);
+  const file = path.join(directory, id);
+  await fs.mkdir(directory, { recursive: true, mode: 0o700 });
+  await fs.writeFile(file, '', { mode: 0o600 });
+  const dispose = async () => {
+    clearInterval(timer);
+    await fs.rm(file, { force: true }).catch(() => {});
+  };
+  const timer = setInterval(() => {
+    if (!active()) { void dispose(); return; }
+    const now = new Date();
+    void fs.utimes(file, now, now).catch(() => {});
+  }, 30000);
+  timer.unref();
+  return {
+    id,
+    // Once handed off, leave the marker for the receiving host to renew.
+    handoff() { clearInterval(timer); },
+    dispose,
+  };
 }
 
 async function sessionDirectory(vscode, context) {
@@ -640,5 +691,5 @@ async function closePRSession(vscode, context) {
   return true;
 }
 
-module.exports = { sessionDirectory, launchPRSession, launchMergeSession, launchBlockerWebSession,
+module.exports = { sessionDirectory, launchPRSession, hasActivePRDraft, trackPRDraft, launchMergeSession, launchBlockerWebSession,
   launchBlockerCodexSession, launchSyncPullRequestRepair, resumePRSession, closePRSession, publishOptionalMergeSummaries };

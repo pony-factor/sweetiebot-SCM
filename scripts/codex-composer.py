@@ -57,6 +57,26 @@ def runtime_payload(name: str, payload: str) -> str:
             "})();\n")
 
 
+def modern_composer_bundle(extension_path: Path) -> Path | None:
+    """Find the composer in builds that load it as a Webpack async chunk."""
+    chunks = extension_path / 'webview/assets/async'
+    matches = []
+    for path in chunks.glob('*.js'):
+        source = path.read_text()
+        if ('data-composer-navigation-target' in source
+                and 'composer.placeholder.localFollowUp.locally' in source
+                and 'data-selected-reasoning-effort' in source):
+            matches.append(path)
+    if len(matches) > 1:
+        raise ValueError('Codex async composer bundle could not be identified uniquely.')
+    return next(iter(matches), None)
+
+
+def has_follow_up_placeholder(source: str) -> bool:
+    return any(f'id:{quote}composer.placeholder.localFollowUp.locally{quote}' in source
+               for quote in ('`', '"'))
+
+
 def transform_placeholders(source: str, settings: dict) -> str:
     """Replace native placeholder expressions with reversible plain text literals."""
     if source.count(PLACEHOLDER_DISPLAY_START) != source.count(PLACEHOLDER_DISPLAY_END) or source.count(PLACEHOLDER_DISPLAY_START) > 1:
@@ -83,8 +103,9 @@ def transform_placeholders(source: str, settings: dict) -> str:
         value = str(settings.get(name, "")).strip()
         if not value:
             continue
-        pattern = (r'(?<![\w$])[\w$]+\.formatMessage\(\{id:`' + re.escape(key)
-                   + r'`,defaultMessage:`(?:\\.|[^`])*`,description:`(?:\\.|[^`])*`\}\)')
+        pattern = (r'(?<![\w$])[\w$]+\.formatMessage\(\{id:(?P<quote>[`"])' + re.escape(key)
+                   + r'(?P=quote),defaultMessage:(?P=quote)(?:\\.|(?!(?P=quote))[^\\])*(?P=quote)'
+                   + r',description:(?P=quote)(?:\\.|(?!(?P=quote))[^\\])*(?P=quote)\}\)')
         matches = list(re.finditer(pattern, source))
         if len(matches) != 1:
             raise ValueError(f"Codex placeholder {key} could not be identified uniquely.")
@@ -136,6 +157,40 @@ def clipboard_module(bundle_path: Path) -> str | None:
     return './' + matches[0].name
 
 
+EDITOR_ANCHOR = r'this\.dictation=new [\w$]+(?:\.[\w$]+)*\([\w$]+,\(\)=>this\.isInputActive\)(?P<delimiter>[},;])'
+# The native editor registers Queue alongside its submit shortcut override.
+# Webpack may emit qualified imported callees and comma-separated cache
+# assignments between the cleanup callback and its layout effect.
+QUEUE_SHORTCUT = re.compile(
+    r'(?P<editor>[\w$]+)\.setSubmitShortcutOverride\(null\)\).{0,600}?'
+    r'\b(?P<react>[\w$]+)\.useLayoutEffect\)\([\w$]+,[\w$]+\)[;,].{0,12000}?'
+    r'(?P<registration>(?:\(0,[\w$]+\.[\w$]+\)|[\w$]+(?:\.[\w$]+)?)'
+    r'\((?P<quote>[`\"])composer\.queue(?P=quote),(?P<queue>[\w$]+),(?P<options>[\w$]+)\))'
+)
+
+
+def clipboard_queue_edit(source: str) -> tuple[str, str] | None:
+    if 'composer.queue' not in source or 'setSubmitShortcutOverride(null)' not in source:
+        return None
+    matches = list(QUEUE_SHORTCUT.finditer(source))
+    if len(matches) != 1:
+        return None
+    match = matches[0]
+    react, editor, queue, options = (match[name] for name in ('react', 'editor', 'queue', 'options'))
+    original = match['registration']
+    if source.count(original) != 1:
+        return None
+    # Publish the committed shortcut on its own editor and clean up on remount.
+    replacement = (
+        f'{original},(0,{react}.useLayoutEffect)(()=>{{'
+        f'const editor={editor}.view.dom;'
+        f'editor.__scmToolkitQueueClipboard={options}.enabled?{queue}:null;'
+        'return()=>{delete editor.__scmToolkitQueueClipboard}'
+        f'}},[{editor},{queue},{options}.enabled])'
+    )
+    return original, replacement
+
+
 def transform_layout(source: str, inline: bool = True, paste_button: bool = False,
                      native_clipboard_module: str | None = None, wing_button: bool = False,
                      interrupt_send: bool = False, composer_layout: str | None = None) -> str:
@@ -179,8 +234,8 @@ def transform_layout(source: str, inline: bool = True, paste_button: bool = Fals
         before, rest = source.split(INTERRUPT_START, 1)
         _, after = rest.split(INTERRUPT_END, 1)
         source = before + after
-    editor_anchor = r'this\.dictation=new [\w$]+\([\w$]+,\(\)=>this\.isInputActive\)\}'
-    if is_composer or re.search(editor_anchor, source):
+    queue_edit = clipboard_queue_edit(source) if paste_button and 'composer.queue' in source else None
+    if is_composer or re.search(EDITOR_ANCHOR, source) or queue_edit:
         if wing_button and is_composer:
             source += WING_START + ';\n' + runtime_payload('send wing', WING_ASSET.read_text()) + WING_END
         if interrupt_send and is_composer:
@@ -194,12 +249,21 @@ def transform_layout(source: str, inline: bool = True, paste_button: bool = Fals
             source += CUSTOM_START + ";\n" + runtime_payload("composer custom layout", payload) + CUSTOM_END
         if paste_button:
             edits = []
-            anchors = list(re.finditer(editor_anchor, source))
+            anchors = list(re.finditer(EDITOR_ANCHOR, source))
             if len(anchors) > 1:
                 raise ValueError('Codex native clipboard editor could not be identified uniquely.')
             if anchors:
                 original = anchors[0][0]
-                replacement = original[:-1] + ';try{this.view.dom.__scmToolkitComposer=this}catch{}}'
+                delimiter = anchors[0]['delimiter']
+                # Preserve constructor comma sequences and the value of later assignments.
+                if delimiter == ',':
+                    replacement = original[:-1] + ',(()=>{try{this.view.dom.__scmToolkitComposer=this}catch{}})(),'
+                else:
+                    replacement = original[:-1] + ';try{this.view.dom.__scmToolkitComposer=this}catch{}' + delimiter
+                source = source.replace(original, replacement, 1)
+                edits.append([original, replacement])
+            if queue_edit:
+                original, replacement = queue_edit
                 source = source.replace(original, replacement, 1)
                 edits.append([original, replacement])
             payload = PASTE_ASSET.read_text().replace(
@@ -211,20 +275,27 @@ def transform_layout(source: str, inline: bool = True, paste_button: bool = Fals
     return source
 
 
-def patch_files(extension_path: Path | None = None, inline: bool | None = None, paste_button: bool = False, wing_button: bool = False, interrupt_send: bool = False, composer_layout: str | None = None):
-    """Yield only Codex webview bundles that still contain the retired patch."""
+def patch_files(extension_path: Path | None = None, inline: bool | None = None, paste_button: bool = False, wing_button: bool = False, interrupt_send: bool = False, composer_layout: str | None = None, *, async_composer: Path | None = None):
+    """Plan edits for the composer and its native clipboard modules."""
     candidates = (
         [Path(extension_path)]
         if extension_path is not None
         else sorted((Path.home() / ".vscode/extensions").glob("openai.chatgpt-*"), reverse=True)
     )
     for candidate in candidates:
-        for path in (candidate / "webview/assets").glob("*.js"):
+        for path in sorted((candidate / "webview/assets").rglob("*.js")):
             original = path.read_text()
             if inline is None:
                 if START in original:
                     yield path, original, transform(original)
-            elif START in original or LAYOUT_START in original or PASTE_START in original or WING_START in original or INTERRUPT_START in original or CUSTOM_START in original or 'id:`composer.placeholder.localFollowUp.locally`' in original or (paste_button and 'this.dictation=new ' in original and re.search(r'this\.dictation=new [\w$]+\([\w$]+,\(\)=>this\.isInputActive\)\}', original)):
+            elif (
+                any(marker in original for marker in (
+                    START, LAYOUT_START, PASTE_START, WING_START, INTERRUPT_START, CUSTOM_START,
+                ))
+                or path == async_composer
+                or async_composer is None and has_follow_up_placeholder(original)
+                or paste_button and (clipboard_queue_edit(original) is not None or re.search(EDITOR_ANCHOR, original))
+            ):
                 module = clipboard_module(path) if paste_button else None
                 yield path, original, transform_layout(original, inline, paste_button, module, wing_button, interrupt_send, composer_layout)
 

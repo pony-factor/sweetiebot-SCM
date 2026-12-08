@@ -44,7 +44,7 @@ assert.equal(hooks.classify(queue), 'queue');
 assert.equal(hooks.classify(stop), '');
 assert.equal(hooks.chooseAction([send, stop], false), send);
 assert.equal(hooks.chooseAction([send, stop, queue], true), queue);
-assert.equal(hooks.chooseAction([send, stop], true), send, 'native default queues active follow-ups');
+assert.equal(hooks.chooseAction([send, stop], true), null, 'an ambiguous Send must not steer an active turn');
 assert.equal(hooks.chooseAction([send, queue], false, true), queue, 'FIFO queue goes first');
 assert.equal(hooks.chooseAction([send], false, true), null, 'never leapfrog a pending queue');
 assert.equal(hooks.chooseAction([send, queue], false, false), send, 'idle clipboard submits');
@@ -258,6 +258,46 @@ async function runClipboardChecks() {
     assert.equal(queued, 3);
     delete submit.__reactFiber$fixture;
     root.querySelector = () => null;
+    submit.getAttribute = key => key === 'aria-label' ? 'Send message' : null;
+    submit.click = () => { nativeClicks++; liveText = ''; };
+
+    // Current Codex puts running state on the footer turn. Its click handler
+    // always chooses the primary action, while the editor's shortcut queues.
+    submit.getAttribute = key => key === 'aria-label' ? 'Steer' : null;
+    submit.__reactFiber$fixture = {memoizedProps: {
+        turn: {serverInProgress: true},
+        onStop() { throw Error('clipboard must never stop the response'); },
+        handleSubmit() { throw Error('modern footer submit would steer'); },
+    }};
+    submit.click = () => { throw Error('primary click would steer'); };
+    editor.__scmToolkitQueueClipboard = null;
+    timeoutTicks = 0;
+    onTimeout = () => {
+        if (timeoutTicks === 4) {
+            editor.__scmToolkitQueueClipboard = () => {
+                queued++;
+                liveText = '';
+            };
+        }
+    };
+    clipboardText = 'queue on the current composer';
+    await hooks.sendClipboard(clipboardButton);
+    assert.equal(timeoutTicks, 4, 'waits for the committed Queue shortcut to become enabled');
+    assert.equal(queued, 4, 'queues while the modern footer exposes Steer');
+    assert.equal(liveText, '');
+    submit.getAttribute = key => key === 'aria-label' ? 'Stop response' : null;
+    await hooks.sendClipboard(clipboardButton);
+    assert.equal(queued, 5, 'queues when Stop is the only visible action');
+    assert.equal(liveText, '');
+    submit.getAttribute = key => key === 'aria-label' ? 'Send message' : null;
+    submit.__reactFiber$fixture.memoizedProps.turn.serverInProgress = false;
+    root.querySelector = selector => selector.includes('queue-id') ? {} : null;
+    await hooks.sendClipboard(clipboardButton);
+    assert.equal(queued, 6, 'joins the existing queue while the current composer is idle');
+    assert.equal(liveText, '');
+    root.querySelector = () => null;
+    delete editor.__scmToolkitQueueClipboard;
+    delete submit.__reactFiber$fixture;
     submit.getAttribute = key => key === 'aria-label' ? 'Send message' : null;
     submit.click = () => { nativeClicks++; liveText = ''; };
 

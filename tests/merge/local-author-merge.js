@@ -5,8 +5,16 @@ const path=require('node:path');
 const os=require('node:os');
 const {execFile}=require('node:child_process');
 const run=require('node:util').promisify(execFile);
-const {humanSquashMerge}=require('../../extension/merge/local-human-squash');
+const {humanSquashMerge,localSquashReceiptDirectory}=require('../../extension/merge/local-human-squash');
 const {squashMessage}=require('../../extension/merge/squash-attribution');
+const testHome=path.join(os.tmpdir(),'sweetiebot-receipt-home');
+assert.equal(localSquashReceiptDirectory('darwin',testHome),
+  path.join(testHome,'Library','Application Support','Sweetiebot','local-squash-receipts'));
+for(const platform of ['linux','win32']) {
+  assert.equal(localSquashReceiptDirectory(platform,testHome),
+    path.join(testHome,'.config','sweetiebot','local-squash-receipts'));
+}
+assert.equal(localSquashReceiptDirectory(),localSquashReceiptDirectory(process.platform,os.homedir()));
 async function fixture({protectedBase=false,rules=[],failed=false,pending=false,race=false,advanceBase=false,humanOpener=false,kefaniaOpener=false,starlightOpener=false,otherOpenerType,failedOriginalOnly=false,lostAck=false,privateRepository=false,rulesUnavailable=false,rulesForbidden=false,requireSignedCommit=false,conflict=false,remainingIncoming=false,missingSigningKey=false,githubCannotVerifySignature=false,appMode=false,syncOnly=false,protectedHead=false,dependentPR=false,closeRetry=false,localSigningEnabled=false,userGraphQL=false,squashSetting=true,directLocal=false}={}) {
   const root=await fs.mkdtemp(path.join(os.tmpdir(),'lindsey-local-author-'));
   const remote=path.join(root,'remote.git'),work=path.join(root,'work');

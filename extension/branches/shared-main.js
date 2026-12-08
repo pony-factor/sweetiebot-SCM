@@ -453,7 +453,7 @@ async function routeExistingBranchWorktree(vscode, repository, destination, opti
 }
 
 async function routeBranch(vscode, repository, { branch, create = false, adoptExisting = false, start,
-  forkScript, source, expectedHead, ...options } = {}) {
+  forkScript, source, expectedHead, expectedTip, ...options } = {}) {
   const started = performance.now();
   const run = options.run || git;
   if (!repository.rootUri?.fsPath || !branch || !vscode.workspace?.workspaceFolders?.length) return false;
@@ -513,6 +513,9 @@ async function routeBranch(vscode, repository, { branch, create = false, adoptEx
     // File ownership follows New Branch even when no Codex chat is open.
     await saveRepositoryDocuments(vscode, root);
     const pendingFiles = create ? await capturePendingFiles(root, run) : null;
+    if (expectedTip && (pendingFiles?.head !== expectedTip || pendingFiles?.ref !== expectedHead)) {
+      throw new Error('The parent branch changed while preparing the stacked checkout.');
+    }
     const paths = new Set(pendingFiles ? [...pendingFiles.tracked, ...pendingFiles.files.map(file => file.name)] : []);
     const gitDirectory = paths.size ? await run(['-C', root, 'rev-parse', '--absolute-git-dir']) : null;
     const assertEditorsSaved = () => {
@@ -551,6 +554,9 @@ async function routeBranch(vscode, repository, { branch, create = false, adoptEx
       prepared.timing(reused ? 'Warm worktree adoption' : 'Cold worktree creation', phase);
     }
     added = true;
+    if (expectedTip && await run(['-C', destination, 'rev-parse', 'HEAD']) !== expectedTip) {
+      throw new Error('The stacked branch changed before pending edits could be transferred.');
+    }
     phase = performance.now();
     if (pendingFiles) await copyPendingFiles(root, destination, directory, pendingFiles);
     // The old independent-clone pruner intentionally ignores linked worktrees.
