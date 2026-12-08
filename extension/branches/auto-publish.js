@@ -2,6 +2,7 @@
 
 const { deferExperimentPublish } = require('./experiment/policy');
 const { isPullRequestReviewBranch } = require('./publish-policy');
+const { getPushAfterCommit } = require('../commits/push-preference');
 
 // Git events survive SCM widget replacement and opening a branch in a new window.
 async function registerAutoPublish(vscode, context) {
@@ -27,7 +28,7 @@ async function registerAutoPublish(vscode, context) {
       }
       const root = repository.rootUri;
       const config = vscode.workspace.getConfiguration('sweetiebot', root);
-      const pushAfterCommit = vscode.workspace.getConfiguration('git', root).get('postCommitCommand') === 'push';
+      const pushAfterCommit = getPushAfterCommit(vscode, root);
       const head = repository.state.HEAD;
       const branch = head?.name;
       // An unborn branch has nothing to publish. Local-only repositories also

@@ -25,6 +25,7 @@ async function run(allowed, failCommit = false) {
   const commands = {
     async executeCommand(command) {
       if (command === 'sweetiebot.queueCommit') return undefined;
+      if (command === 'sweetiebot.pushAfterCommit') return undefined;
       calls.push(command);
       if (command === 'sweetiebot.checkCommitLimits') return allowed;
       if (command === 'sweetiebot.beginCommit' || command === 'sweetiebot.endCommit') return undefined;
@@ -142,6 +143,7 @@ async function run(allowed, failCommit = false) {
       }
     };
     const commands = { async executeCommand(command) {
+      if (command === 'sweetiebot.pushAfterCommit') return undefined;
       events.push(command);
       if (command === 'sweetiebot.checkCommitLimits') {
         return new Promise(resolve => { allowPreflight = resolve; });

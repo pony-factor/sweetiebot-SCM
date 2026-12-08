@@ -102,6 +102,14 @@ def requested_push(job):
     if not policy:
         return job.get('push') is True
     try:
+        window_policy = job.get('window_push_policy')
+        if window_policy:
+            try:
+                window_value = json.loads(Path(window_policy).read_text(encoding='utf-8'))
+            except FileNotFoundError:
+                pass  # The window still inherits its Git setting.
+            else:
+                return isinstance(window_value, dict) and window_value.get('enabled') is True
         value = read_journal(Path(policy))
         return isinstance(value, dict) and value.get('enabled') is True
     except (OSError, ValueError):
@@ -879,6 +887,10 @@ def enqueue(request, start=True):
         if push_policy is not None and (not isinstance(push_policy, str)
                                         or not Path(push_policy).is_absolute()):
             raise ValueError('Invalid background push policy path.')
+        window_policy = request.get('windowPushPolicy') if push_policy else None
+        if window_policy is not None and (not isinstance(window_policy, str)
+                                          or not Path(window_policy).is_absolute()):
+            raise ValueError('Invalid window push policy path.')
         push = request.get('push') is True and has_remote
         if push and not push_policy and (not isinstance(remote, str) or remote.startswith('-')
                      or git('remote', 'get-url', remote, check=False).returncode != 0):
@@ -898,6 +910,8 @@ def enqueue(request, start=True):
                    phase='preparing', enqueue_pid=os.getpid())
         if push_policy:
             job['push_policy'] = push_policy
+        if window_policy:
+            job['window_push_policy'] = window_policy
         write_journal(directory / 'job.json', job)
         git('update-ref', 'refs/sweetiebot/jobs/' + job['id'], job['tree'])
         entries.append({'id': job['id'], 'directory': str(directory)})

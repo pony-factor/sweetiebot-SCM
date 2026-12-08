@@ -10,6 +10,20 @@ async function run() {
   let poll, configurationChanged;
   let pushEnabled = false;
   const policyFiles = new Map();
+  const policyFs = {
+    mkdirSync() {},
+    readFileSync(file) {
+      if (!policyFiles.has(file)) throw Object.assign(new Error('Missing policy'), { code: 'ENOENT' });
+      return policyFiles.get(file);
+    },
+    writeFileSync(file, value) { policyFiles.set(file, value); },
+    renameSync(from, to) { policyFiles.set(to, policyFiles.get(from)); policyFiles.delete(from); },
+    unlinkSync(file) { policyFiles.delete(file); }
+  };
+  const policyModule = { exports: {} };
+  vm.runInNewContext(fs.readFileSync(require.resolve('../../extension/commits/push-preference'), 'utf8'), {
+    module: policyModule, require: name => name === 'node:fs' ? policyFs : require(name)
+  });
   let status = {};
   let limitsAllowed = true, declineEnqueue = false;
   let staleEnqueueCount = 0, validatedTree = 'a'.repeat(40);
@@ -54,13 +68,8 @@ async function run() {
         }
       };
       if (['node:path', 'node:crypto', 'node:os', 'node:util'].includes(name)) return require(name);
-      if (name === 'node:fs') return {
-        mkdirSync() {},
-        writeFileSync(file, value) { policyFiles.set(file, value); },
-        renameSync(from, to) { policyFiles.set(to, policyFiles.get(from)); policyFiles.delete(from); },
-        unlinkSync(file) { policyFiles.delete(file); }
-      };
-      assert.equal(name, 'node:child_process');
+      if (name === 'node:fs') return policyFs;
+      if (name === './push-preference') return policyModule.exports;      assert.equal(name, 'node:child_process');
       return { execFile(_exe, args, _options, callback) {
         if (args.includes('--prepare-stage')) {
           events.push('normalize');
@@ -144,6 +153,7 @@ async function run() {
       registerCommand(id, handler) { commands.set(id, handler); return { dispose() {} }; },
       async executeCommand(id, uri, options) {
         if (id === 'setContext') {
+          if (uri === 'sweetiebot.pushAfterCommit') return;
           assert.equal(uri, 'sweetiebot.pushPending');
           titleContexts.push(options);
           return;
@@ -165,7 +175,11 @@ async function run() {
       }
     }
   };
-  sandbox.module.exports.registerBackgroundCommit(vscode, { extensionUri: root, globalStorageUri: { fsPath: '/storage' }, subscriptions: [] });
+  const context = {
+    extensionUri: root, globalStorageUri: { fsPath: '/storage' },
+    storageUri: { fsPath: '/workspace-storage/first' }, subscriptions: []
+  };
+  sandbox.module.exports.registerBackgroundCommit(vscode, context);
   await new Promise(setImmediate);
   status = { ollamaWarning: 'Ollama is not installed. Install Ollama to generate commit titles.' };
   poll();
@@ -371,6 +385,36 @@ async function run() {
   assert.equal(progress.length, 2, 'a separate generation batch gets a new notification');
   assert.equal(completed.length, 2, 'jobs finishing early close their notification immediately');
   assert.equal(noticeTimers[1].cancelled, true, 'early completion cancels the one-second timer');
+
+  // Independent windows can both show the exact same repository.
+  status = {};
+  const otherCommands = new Map();
+  const otherVscode = { ...vscode, commands: { ...vscode.commands,
+    registerCommand(id, handler) { otherCommands.set(id, handler); return { dispose() {} }; }
+  } };
+  sandbox.module.exports.registerBackgroundCommit(otherVscode, {
+    ...context, storageUri: { fsPath: '/workspace-storage/second' }, subscriptions: []
+  });
+  const firstPreference = commands.get('sweetiebot.pushAfterCommit');
+  const secondPreference = otherCommands.get('sweetiebot.pushAfterCommit');
+  await firstPreference(root, true);
+  await secondPreference(root, false);
+  assert.equal(await firstPreference(root), true);
+  assert.equal(await secondPreference(root), false);
+  await commit(root, { message: 'In the first window' });
+  const firstJob = jobs.at(-1);
+  await otherCommands.get('sweetiebot.queueCommit')(root, { message: 'In the second window' });
+  const secondJob = jobs.at(-1);
+  assert.equal(firstJob.push, true);
+  assert.equal(secondJob.push, false);
+  assert.notEqual(firstJob.pushPolicy, secondJob.pushPolicy);
+  assert.notEqual(firstJob.windowPushPolicy, secondJob.windowPushPolicy);
+  await secondPreference(root, true);
+  await firstPreference(root, false);
+  assert.equal(JSON.parse(policyFiles.get(firstJob.windowPushPolicy)).enabled, false);
+  assert.equal(JSON.parse(policyFiles.get(secondJob.windowPushPolicy)).enabled, true);
+  sandbox.module.exports.registerBackgroundCommit(vscode, context);
+  assert.equal(await commands.get('sweetiebot.pushAfterCommit')(root), false, 'window choice survives reload');
   console.log('Background smart commit and notification lifecycle checks passed.');
 }
 run().catch(error => { console.error(error); process.exitCode = 1; });
