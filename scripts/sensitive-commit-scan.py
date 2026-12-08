@@ -19,6 +19,8 @@ REPORT_FILE = 'sweetiebot-sensitive-scan.json'
 SCAN_TIMEOUT = 60
 MAX_FILES = 1000
 MAX_TOTAL_BYTES = 16 * 1024 * 1024
+MAX_GITLEAKS_REPORT = 4 * 1024 * 1024
+GITLEAKS_TEMPLATE = r'{{range .}}{{printf "%x\t%x\t%d\t%d\n" .RuleID .File .StartLine .StartColumn}}{{end}}'
 OID = re.compile(r'(?:[0-9a-f]{40}|[0-9a-f]{64})\Z')
 SAFE_ENV = {'GIT_NO_LAZY_FETCH': '1', 'GIT_NO_REPLACE_OBJECTS': '1',
             'GIT_TERMINAL_PROMPT': '0', 'GIT_ALLOW_PROTOCOL': ''}
@@ -96,7 +98,7 @@ def scan_gitleaks(binary, config, root, sha, entries, env, report):
         report.issues.add('gitleaks-unavailable')
         return
     args = [str(executable), 'git', '--redact=100', '--no-banner', '--log-level=error',
-            '--exit-code=42', '--report-format=json', '--report-path=/dev/stdout',
+            '--exit-code=42', '--report-format=template',
             '--max-target-megabytes=2', '--max-decode-depth=2',
             f'--log-opts=--no-ext-diff --no-textconv -1 {sha}', root]
     try:
@@ -108,27 +110,32 @@ def scan_gitleaks(binary, config, root, sha, entries, env, report):
             args.extend(('--config', str(Path(config).expanduser().resolve())))
         with tempfile.TemporaryDirectory(prefix='sweetiebot-gitleaks-') as directory:
             gitleaks_env['HOME'] = directory
-            result = subprocess.run(args, cwd=directory, env=gitleaks_env, stdout=subprocess.PIPE,
+            template = Path(directory) / 'metadata.template'
+            template.write_text(GITLEAKS_TEMPLATE, encoding='ascii')
+            output = Path(directory) / 'metadata.tsv'
+            args.extend(('--report-template', str(template), '--report-path', str(output)))
+            result = subprocess.run(args, cwd=directory, env=gitleaks_env, stdout=subprocess.DEVNULL,
                                     stderr=subprocess.DEVNULL, timeout=20, check=False)
-        if result.returncode not in (0, 42):
+            if result.returncode == 0:
+                return
+            if result.returncode != 42:
+                raise ValueError
+            with output.open('rb') as stream:
+                contents = stream.read(MAX_GITLEAKS_REPORT + 1)
+        if not contents or len(contents) > MAX_GITLEAKS_REPORT:
             raise ValueError
-        records = json.loads(result.stdout or b'[]')
-        if not isinstance(records, list) or (result.returncode == 42 and not records):
-            raise ValueError
-        paths = {path.decode('utf-8', errors='replace'): index
-                 for index, (path, _) in enumerate(entries, 1)}
-        for item in records:
-            rule = item.get('RuleID')
-            line, column = item.get('StartLine'), item.get('StartColumn')
-            path = item.get('File')
-            if (isinstance(rule, str) and RULE_ID.fullmatch(rule)
-                    and isinstance(path, str) and path in paths
-                    and type(line) is int and line > 0 and type(column) is int and column >= 0):
+        paths = {path: index for index, (path, _) in enumerate(entries, 1)}
+        for row in contents.decode('ascii').splitlines():
+            rule_hex, path_hex, line_text, column_text = row.split('\t')
+            rule = bytes.fromhex(rule_hex).decode('ascii')
+            path = bytes.fromhex(path_hex)
+            line, column = int(line_text), int(column_text)
+            if RULE_ID.fullmatch(rule) and path in paths and line > 0 and column >= 0:
                 report.add(Finding('gitleaks.' + rule, 'secret', 'medium',
                                    Location(paths[path], line, max(column, 1)), 'gitleaks'))
             else:
                 report.issues.add('gitleaks-location-unavailable')
-    except (OSError, ValueError, AttributeError, RecursionError, subprocess.TimeoutExpired):
+    except (OSError, ValueError, subprocess.TimeoutExpired):
         report.issues.add('gitleaks-unavailable')
 
 

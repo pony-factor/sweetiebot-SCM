@@ -247,9 +247,14 @@ class CommitScanTests(BackgroundCommitFixture):
         self.git('commit', '-qm', 'Synthetic first commit')
         sha = self.git('rev-parse', 'HEAD')
         executable = self.root / 'gitleaks-test'
-        record = {'RuleID': 'fixture-key', 'StartLine': 1, 'StartColumn': 4, 'File': 'story.txt',
-                  'Secret': TOKEN_BODY, 'Match': TOKEN_BODY, 'Description': TOKEN_BODY}
-        executable.write_text(f'#!/bin/sh\nprintf "%s" \'{json.dumps([record])}\'\nexit 42\n')
+        metadata = f'{b"fixture-key".hex()}\t{b"story.txt".hex()}\t1\t4'
+        executable.write_text(f'''#!/bin/sh
+while [ "$1" != "--report-path" ]; do shift; done
+printf "%s\\n" '{metadata}' > "$2"
+echo {TOKEN_BODY}
+echo {TOKEN_BODY} >&2
+exit 42
+''')
         executable.chmod(0o700)
         report = scan_snapshot(worker.core.REAL_GIT, sha, '', gitleaks=str(executable))
         self.assertFalse(report['issues'])
