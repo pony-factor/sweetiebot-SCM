@@ -6,6 +6,7 @@ import json
 import re
 from urllib.parse import urlsplit
 
+from sensitive_context import local_model_tag
 from sensitive_scan import Scanner, custom_rules
 from toolkit_settings import read_git_string
 
@@ -17,7 +18,6 @@ SEGMENT = r'[a-z0-9_][a-z0-9_.-]{0,79}'
 HOST = r'[a-z0-9][a-z0-9.-]{0,252}(?::[0-9]{1,5})?'
 EMAIL = r"[A-Za-z0-9.!#$%&'+/=?^_`{|}~-]{1,64}@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+"
 IDENTITY = re.compile(r'([^<>\r\n]{1,100}) <(' + EMAIL + r')>')
-MODEL = re.compile(r'[a-zA-Z0-9][a-zA-Z0-9_./-]{0,159}(?::[a-zA-Z0-9][a-zA-Z0-9_.-]{0,79})?')
 MAX_POLICY_BYTES = 64 * 1024
 SCOPES = ('organization', 'repository')
 
@@ -74,11 +74,15 @@ def validate_layer(raw, *, public=False, repository=False):
     if not isinstance(raw, dict) or raw.keys() - allowed:
         raise ValueError('A sensitive content policy has an unsupported field.')
     for key, value in raw.items():
-        if key in SWITCHES and (type(value) is not bool or (public and not value)):
+        if key in SWITCHES and type(value) is not bool:
+            raise ValueError('Choose On, Off, or Inherit for this detector.')
+        if key in SWITCHES and public and not value:
             raise ValueError('The public policy can enable detectors. Choose Inherit to leave a detector unchanged.')
-        if key in MODELS and (not isinstance(value, str) or (value and not MODEL.fullmatch(value)) or
-                              (public and not value)):
-            raise ValueError('Choose an installed local model, Off, or Inherit. The public policy cannot disable a model.')
+        if key in MODELS:
+            if not isinstance(value, str) or (public and not value):
+                raise ValueError('Choose an installed local model, Off, or Inherit. The public policy cannot disable a model.')
+            if value:
+                local_model_tag(value)
         if key == 'enforcement' and (value not in ENFORCEMENT or (public and value == 'audit')):
             raise ValueError('Select a valid sensitive content enforcement mode.')
         if key == 'visibility' and value not in ('private', 'public'):

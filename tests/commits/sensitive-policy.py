@@ -75,6 +75,7 @@ class PolicyTests(unittest.TestCase):
     def test_settings_validation_and_rendering(self):
         for invalid in [
             {'global': {'publicEmails': ['*@fictional-office.org']}},
+            {'global': {'textModel': 'fixture:cloud'}},
             {'public': {'credentials': False}},
             {'public': {'textModel': ''}},
             {'public': {'enforcement': 'audit'}},
