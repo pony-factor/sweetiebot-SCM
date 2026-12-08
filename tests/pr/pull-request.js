@@ -169,11 +169,12 @@ async function run() {
     'officerquick-trim': 'quick-trim',
     'shopkeeperburlap': 'burlap',
     'soldierneon-brush': 'neon-brush',
+    'purpletastic-purpleskies': 'purpleskies',
   };
-  assert.equal(Object.keys(legacyNames).length + 1, 40); // Celena is tested above.
+  assert.equal(Object.keys(legacyNames).length + 1, 41); // Celena is tested above.
   const allSelectableNames = ponyCatalog.packs.flatMap(pack => pack.names);
   const correctedNames = new Set([...Object.values(legacyNames), 'celena']);
-  assert.equal(correctedNames.size, 40);
+  assert.equal(correctedNames.size, 41);
   for (const name of correctedNames) {
     assert.equal(allSelectableNames.filter(candidate => candidate === name).length, 1,
       `${name} must be offered in exactly one built-in pony pack`);
