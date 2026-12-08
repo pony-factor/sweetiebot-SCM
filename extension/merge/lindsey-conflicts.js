@@ -15,6 +15,8 @@ const { prepareSyncLayout } = require('./sync-layout');
 
 const exec = promisify(execFile);
 const sha256 = data => createHash('sha256').update(data).digest('hex');
+const maxBlobBytes = 32 * 1024 * 1024;
+const missing = error => { if (error.code !== 'ENOENT') throw error; return null; };
 const git = async (cwd, args) => (await exec('git', args, {
   cwd, timeout: 15000, maxBuffer: 1024 * 1024
 })).stdout.trim();
@@ -73,41 +75,72 @@ async function inspectPreview(repository, temporary, manifest, semanticPaths = [
     throw new Error('The active branch advanced during conflict resolution. No changes were made.');
   }
   const seen = new Set(), files = [];
+  let totalBytes = 0;
   for (const entry of manifest.files) {
     if (!safeRelative(entry?.path) || seen.has(entry.path)
         || !safeRelative(entry?.candidate) || entry.candidate.includes('/')
         || (entry.deleted !== undefined && typeof entry.deleted !== 'boolean')
-        || !/^[a-f0-9]{64}$/i.test(entry.originalSha || '')) {
+        || (entry.stageChoice !== undefined && !['ours', 'theirs'].includes(entry.stageChoice))
+        || (entry.originalSha !== null || !entry.stageChoice) && !/^[a-f0-9]{64}$/i.test(entry.originalSha || '')) {
       throw new Error('Lindsey returned an invalid or duplicate conflict file.');
     }
     seen.add(entry.path);
     const target = inside(root, entry.path);
     const candidate = inside(temporary, entry.candidate);
-    const stat = await fs.lstat(target);
+    const stat = await fs.lstat(target).catch(missing);
     const proposalStat = await fs.lstat(candidate);
-    if (!stat.isFile() || !proposalStat.isFile() || proposalStat.size > 256 * 1024 ||
+    const limit = entry.stageChoice ? maxBlobBytes : 256 * 1024;
+    if ((stat ? !stat.isFile() || stat.size > limit : !entry.stageChoice || entry.originalSha !== null) ||
+        !proposalStat.isFile() || proposalStat.size > limit ||
         (entry.deleted && proposalStat.size !== 0)) {
-      throw new Error('Conflict resolution only supports regular text files up to 256 KiB.');
+      throw new Error('Conflict resolution requires safe regular files within its size limit: ' + entry.path);
     }
-    if (!(await git(root, ['--literal-pathspecs', 'ls-files', '-u', '--', entry.path]))) {
+    totalBytes += (stat?.size || 0) + proposalStat.size;
+    if (totalBytes > 64 * 1024 * 1024) throw Error('Conflict preview exceeds 64 MiB.');
+    const unmerged = await git(root, ['--literal-pathspecs', 'ls-files', '-u', '--', entry.path]);
+    if (!unmerged) {
+      if (entry.stageChoice) throw Error('Git-stage choices require an unresolved path.');
       const staged = semanticPaths.includes(entry.path) &&
         await git(root, ['--literal-pathspecs', 'ls-files', '--stage', '-z', '--', entry.path]);
       if (!staged || !/^100(?:644|755) [a-f0-9]{40,64} 0\t[^\0]+\0?$/.test(staged)) {
         throw new Error(entry.path + ' is not an unresolved conflict or approved semantic supporting file.');
       }
     }
-    if (await fs.realpath(target) !== path.join(await fs.realpath(root), entry.path)) {
+    const realRoot = await fs.realpath(root);
+    if (stat ? await fs.realpath(target) !== path.join(realRoot, entry.path) :
+        !entry.deleted && await fs.realpath(path.dirname(target)) !== path.join(realRoot, path.dirname(entry.path))) {
       throw Error('Proposal target must not traverse symlinks.');
     }
-    const original = await fs.readFile(target);
-    if (sha256(original) !== entry.originalSha) {
+    const original = stat ? await fs.readFile(target) : null;
+    if ((original === null ? null : sha256(original)) !== entry.originalSha) {
       throw new Error(entry.path + ' changed while Lindsey was preparing its proposal.');
     }
     const proposed = await fs.readFile(candidate);
-    if (proposed.includes(0) || proposed.toString('utf8').includes('\uFFFD')) {
+    let proposedMode = stat?.mode;
+    if (entry.stageChoice) {
+      const records = (await git(root, ['--literal-pathspecs', 'ls-files', '-u', '-z', '--', entry.path]))
+        .split('\0').filter(Boolean);
+      const stage = entry.stageChoice === 'ours' ? '2' : '3';
+      const entries = records.map(record => /^(100644|100755) ([a-f0-9]{40,64}) ([123])\t([^\0]+)$/.exec(record));
+      if (!entries.length || entries.some(item => !item || item[4] !== entry.path)) {
+        throw Error('Invalid Git-stage evidence for ' + entry.path);
+      }
+      const selected = entries.find(item => item[3] === stage);
+      if ((selected?.[2] || null) !== entry.stageOid || Boolean(entry.deleted) !== !selected) {
+        throw Error('Git-stage choice no longer matches the index: ' + entry.path);
+      }
+      if (selected) {
+        const { stdout } = await exec('git', ['cat-file', 'blob', selected[2]], {
+          cwd: root, encoding: 'buffer', timeout: 15000, maxBuffer: maxBlobBytes
+        });
+        if (!proposed.equals(stdout)) throw Error('Candidate does not match the selected Git blob: ' + entry.path);
+        proposedMode = selected[1] === '100755' ? 0o755 : 0o644;
+      }
+    } else if (proposed.includes(0) || proposed.toString('utf8').includes('\uFFFD')) {
       throw new Error('Lindsey returned invalid text for ' + entry.path);
     }
-    files.push({ path: entry.path, target, candidate, original, proposed, mode: stat.mode, deleted: entry.deleted });
+    files.push({ path: entry.path, target, candidate, original, proposed, mode: stat?.mode,
+      proposedMode, deleted: entry.deleted, stageChoice: entry.stageChoice });
   }
   return files;
 }
@@ -117,17 +150,29 @@ async function applyPreview(repository, temporary, manifest, semanticPaths = [])
   const applied = [];
   try {
     for (const file of files) {
-      if (sha256(await fs.readFile(file.target)) !== sha256(file.original)) {
+      const currentStat = await fs.lstat(file.target).catch(missing);
+      const current = currentStat?.isFile() ? await fs.readFile(file.target) : null;
+      if (currentStat && !currentStat.isFile() || (current === null ? file.original !== null :
+          file.original === null || !current.equals(file.original))) {
         throw new Error(file.path + ' was edited during approval. No further proposals were applied.');
       }
-      if (file.deleted) await fs.unlink(file.target);
-      else await fs.writeFile(file.target, file.proposed);
+      if (file.deleted) {
+        if (currentStat) await fs.unlink(file.target);
+        else continue;
+      } else {
+        await fs.writeFile(file.target, file.proposed, currentStat ? {} : { flag: 'wx', mode: file.proposedMode });
+      }
       applied.push(file);
+      if (!file.deleted && file.stageChoice) await fs.chmod(file.target, file.proposedMode);
     }
   } catch (error) {
     for (const file of applied.reverse()) {
-      if (file.deleted) await fs.writeFile(file.target, file.original, { flag: 'wx', mode: file.mode & 0o777 });
-      else await fs.writeFile(file.target, file.original);
+      if (file.original === null) await fs.unlink(file.target);
+      else if (file.deleted) await fs.writeFile(file.target, file.original, { flag: 'wx', mode: file.mode & 0o777 });
+      else {
+        await fs.writeFile(file.target, file.original);
+        if (file.stageChoice) await fs.chmod(file.target, file.mode & 0o777);
+      }
     }
     throw error;
   }
@@ -167,13 +212,21 @@ async function generatePreview(vscode, repository, { sync = false, lindsey, run 
     if (decisions && (decisions.length !== files.length || decisions.some(decision => !files.some(file => file.path === decision.path)))) {
       throw Error('Each proposed conflict resolution needs its own decision.');
     }
-    const showDiff = (file, options) => vscode.commands.executeCommand('vscode.diff',
-      vscode.Uri.file(file.target), vscode.Uri.file(file.candidate),
-      (file.deleted ? 'Lindsey proposes deleting: ' : 'Lindsey proposal: ') + file.path, options);
+    const showDiff = async (file, options) => {
+      if (file.original === null && file.deleted) return;
+      // A missing path has no working-tree URI to compare. Use the verified
+      // candidate directly when restoring it; binary assets keep their suffix.
+      if (file.original === null) return vscode.commands.executeCommand('vscode.open',
+        vscode.Uri.file(file.candidate), options);
+      return vscode.commands.executeCommand('vscode.diff',
+        vscode.Uri.file(file.target), vscode.Uri.file(file.candidate),
+        (file.deleted ? 'Lindsey proposes deleting: ' : 'Lindsey proposal: ') + file.path, options);
+    };
     if (sync) {
       const { left, right } = await prepareSyncLayout(vscode);
       if (!await confirmSync(vscode, right, files, decisions,
-        file => showDiff(file, { viewColumn: left, preserveFocus: true, preview: true }), receipt?.closeBrowser)) return undefined;
+        file => showDiff(file, { viewColumn: left, preserveFocus: true, preview: true }), receipt?.closeBrowser,
+        manifest.nonVerbatim)) return undefined;
     } else {
       for (const file of files) await showDiff(file);
       const action = 'Apply proposed resolutions';

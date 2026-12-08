@@ -7,6 +7,7 @@ const {execFile}=require('node:child_process');
 const run=require('node:util').promisify(execFile);
 const {humanSquashMerge,localSquashReceiptDirectory}=require('../../extension/merge/local-human-squash');
 const {squashMessage}=require('../../extension/merge/squash-attribution');
+const {collectChangeInventory}=require('../../extension/merge/sync-audit');
 const testHome=path.join(os.tmpdir(),'sweetiebot-receipt-home');
 assert.equal(localSquashReceiptDirectory('darwin',testHome),
   path.join(testHome,'Library','Application Support','Sweetiebot','local-squash-receipts'));
@@ -223,10 +224,16 @@ async function fixture({protectedBase=false,rules=[],failed=false,pending=false,
       }
       const resolutionPatch=conflict?
         'diff --git a/file.txt b/file.txt\n--- a/file.txt\n+++ b/file.txt\n@@ -1 +1 @@\n-main behavior\n+combined feature and main\n':null;
+      const inventory=conflict?await collectChangeInventory(work,{head:headSha,incoming:baseSha,paths:['file.txt']}):{files:[]};
+      const changeAudit=inventory.files.flatMap(file=>file.changes.map(change=>({
+        id:change.id,disposition:'adapted',
+        reason:'The fixture combines the topic feature and incoming behavior in one resolved line.',
+        evidence:'combined feature and main'
+      })));
       if(closeRetry) await assert.rejects(action(),/Close temporarily unavailable/);
       const result=await action({...(syncOnly?{operation:'sync'}:{}),...(conflict?{resolutionPatch,decisions:[{path:'file.txt',
         title:'🛠️ Preserve both behaviors',description:'Combine main behavior and the PR feature.'}],
-        assistantModelNumber:'6'}:{})});
+        changeAudit,assistantModelNumber:'6'}:{})});
       if(syncOnly) {
         assert.equal(result.status,'synced');
         assert.equal(await branch('main'),baseSha);

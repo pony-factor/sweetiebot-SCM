@@ -79,6 +79,7 @@
         "branches/strip/refresh.js",
         "branches/strip/prs.js",
         "branches/window.js",
+        "branches/worktree-ownership.js",
         "branches/stacked-branch.js",
         "branches/stack-pr-base.js",
         "branches/cloud-repo-sync.py",
@@ -108,6 +109,8 @@
       "syntax": [
         "extension/merge/sync-review.js",
         "extension/branches/window.js",
+        "extension/branches/workspace/ownership.js",
+        "extension/branches/workspace/ownership.py",
         "extension/branches/graph-refresh.js",
         "extension/branches/auto-publish.js",
         "extension/branches/prepared-worktrees.js"

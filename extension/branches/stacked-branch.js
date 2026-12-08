@@ -5,6 +5,7 @@ const { existsSync } = require('node:fs');
 const path = require('node:path');
 const { promisify } = require('node:util');
 const { withReservedBranchName, availableBranchNames } = require('./name-selection');
+const { withCheckoutMaintenance } = require('./workspace/ownership');
 const { routeBranch } = require('./shared-main');
 const { ghExecutable } = require('./strip');
 
@@ -23,6 +24,7 @@ async function createStackedBranch(vscode, repository, options, dependencies = {
   }
   if (!names.length) throw new Error('No pony branch names are configured.');
   const execute = dependencies.execute || executeFile;
+  const maintain = dependencies.maintainCheckout || withCheckoutMaintenance;
   const run = (program, args) => execute(program, args, { cwd: root, timeout: 120000, env: environment });
   const gh = ghExecutable();
 
@@ -72,13 +74,16 @@ async function createStackedBranch(vscode, repository, options, dependencies = {
 
       // gh stack add checks that parent is the current top layer. It creates
       // a branch from HEAD and registers it without pushing or publishing any PR.
-      try {
-        await run(gh, ['stack', 'add', branch]);
-      } finally {
-        if (output(await run('git', ['branch', '--show-current'])) === branch) {
-          await run('git', ['switch', parent]);
+      const register = async () => {
+        try {
+          await run(gh, ['stack', 'add', branch]);
+        } finally {
+          if (output(await run('git', ['branch', '--show-current'])) === branch) {
+            await run('git', ['switch', parent]);
+          }
         }
-      }
+      };
+      await maintain(root, register, { vscode });
       await run('git', ['config', '--local', '--replace-all',
         `branch.${branch}.sweetiebot-stack-parent`, parent]);
       await repository.status();
@@ -89,7 +94,7 @@ async function createStackedBranch(vscode, repository, options, dependencies = {
   const routed = await openBranch(vscode, repository, {
     branch, create: true, adoptExisting: true, expectedHead: `refs/heads/${parent}`, expectedTip: startingSha
   });
-  if (!routed) await repository.checkout(branch);
+  if (!routed) await maintain(root, () => repository.checkout(branch), { vscode });
   return branch;
 }
 

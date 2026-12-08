@@ -132,15 +132,19 @@ const item = (number, baseSha, patch = null, headSha = number === 1 ? a : b) => 
     assert.equal(second.value.continueUrl,undefined,'Successful synchronization finishes the repair loop');
   } finally {repair.dispose();}
 
+  let fullRepairExecutions = 0;
   const fullRepair = await createMergeBatch(repairSelection, { api, destination: 'https://chatgpt.com/',
     branchOnly: true, fullSyncRepair: true,
     collectSyncEvidence: async pr => ({ headSha: pr.headSha, baseSha: pr.baseSha,
       mergeBaseSha: 'f'.repeat(40), status: 'conflicts', conflictPaths: ['first-attempt.js'],
-      ancestorToHead: { text: '+topic evidence' }, ancestorToIncoming: { text: '+incoming evidence' } }),
-    execute: async () => ({ repository: selection.repository,
-      results: [{ number: 1, status: 'needs_resolution', conflictPaths: ['options.html'],
-        reason: 'Resolve every conflicted file in the patch or explicitly keep the incoming file unchanged.' }]
-    }) });
+      ancestorToHead: { text: '+topic evidence' }, ancestorToIncoming: { text: '+incoming evidence' },
+      changeInventory: { files: [{ changes: [{ id: 'incoming:fixture:0' }] }] } }),
+    execute: async () => {
+      fullRepairExecutions++;
+      return { repository: selection.repository,
+        results: [{ number: 1, status: 'needs_resolution', conflictPaths: ['options.html'],
+          reason: 'Resolve every conflicted file in the patch or explicitly keep the incoming file unchanged.' }] };
+    } });
   try {
     const prompt = await readPrompt(fullRepair.url);
     assert.match(prompt, /Choose the design yourself/);
@@ -158,8 +162,21 @@ const item = (number, baseSha, patch = null, headSha = number === 1 ? a : b) => 
     assert(prompt.includes('[Apply with Lindsey](<' + flags.get('return_to') + '#result_gz='));
     assert.match(prompt, /Never return a raw diff by itself/);
     assert.equal(flags.has('sweetiebot_sync_preview'), false, 'Full PR repair can recover an incomplete result');
-    const incomplete = await submit(fullRepair.url, [{ ...item(1, base, 'partial patch'), operation: 'sync' }]);
+    const proposed = { ...item(1, base, 'partial patch'), operation: 'sync' };
+    const first = await submit(fullRepair.url, [proposed]);
+    assert.equal(first.status, 200);
+    assert.equal(fullRepairExecutions, 0, 'First proposal may not execute Git');
+    assert(first.value.continueUrl);
+    const secondPrompt = await readPrompt(first.value.continueUrl);
+    assert.match(secondPrompt, /INDEPENDENT SECOND PASS/);
+    const review = JSON.parse(secondPrompt.slice(secondPrompt.lastIndexOf('\n\n') + 2));
+    assert.deepEqual(review.firstProposal, proposed);
+    assert.equal((await submit(first.value.continueUrl, [proposed])).status, 400);
+    assert.equal((await submit(first.value.continueUrl, [{ ...proposed, reviewOf: review.reviewOf, reviewedChangeIds: [] }])).status, 400);
+    const incomplete = await submit(first.value.continueUrl, [{ ...proposed,
+      reviewOf: review.reviewOf, reviewedChangeIds: review.reviewedChangeIds }]);
     assert.equal(incomplete.status, 200);
+    assert.equal(fullRepairExecutions, 1);
     assert.equal(incomplete.value.batch.deferred.length, 0);
     const retryPrompt = await readPrompt(incomplete.value.continueUrl);
     assert.match(retryPrompt, /options\.html/);

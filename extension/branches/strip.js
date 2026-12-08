@@ -209,7 +209,7 @@ async function listBranchStrip(repository, { defaultBranch, remote = 'origin', l
     remoteStatus: localOnly ? 'loading' : remoteAvailable ? 'available' : 'unavailable' };
 }
 
-async function checkoutBranchStrip(repository, { branch, remote = 'origin', onOccupiedWorktree } = {}) {
+async function checkoutBranchStrip(repository, { branch, remote = 'origin', onOccupiedWorktree, checkoutInPlace = work => work() } = {}) {
   if (!branch || typeof branch !== 'string') throw new Error('Choose a branch.');
   const root = repository.rootUri.fsPath;
   await git(root, ['check-ref-format', '--branch', branch]);
@@ -226,22 +226,24 @@ async function checkoutBranchStrip(repository, { branch, remote = 'origin', onOc
       throw new Error(`Branch "${branch}" is already checked out in worktree "${destination}". Open that worktree or recover its stale Git registration; checkout was not attempted.`);
     }
   }
-  const local = await git(root, ['show-ref', '--verify', '--hash',
-    `refs/heads/${branch}`]).catch(() => '');
-  if (local) {
-    await repository.checkout(branch);
-  } else {
-    const tracking = await git(root, ['show-ref', '--verify', '--hash',
-      `refs/remotes/${remote}/${branch}`]).catch(() => '');
-    if (!tracking) throw new Error(`Branch "${branch}" is no longer available. Refresh the branch bar.`);
-    // Create a tracking branch; never checkout origin/name in detached HEAD.
-    await git(root, ['switch', '--track', '-c', branch, `${remote}/${branch}`]);
-  }
-  await repository.status();
-  if (repository.state.HEAD?.name !== branch) {
-    throw new Error(`Could not switch to "${branch}".`);
-  }
-  return branch;
+  return checkoutInPlace(async () => {
+    const local = await git(root, ['show-ref', '--verify', '--hash',
+      `refs/heads/${branch}`]).catch(() => '');
+    if (local) {
+      await repository.checkout(branch);
+    } else {
+      const tracking = await git(root, ['show-ref', '--verify', '--hash',
+        `refs/remotes/${remote}/${branch}`]).catch(() => '');
+      if (!tracking) throw new Error(`Branch "${branch}" is no longer available. Refresh the branch bar.`);
+      // Create a tracking branch; never checkout origin/name in detached HEAD.
+      await git(root, ['switch', '--track', '-c', branch, `${remote}/${branch}`]);
+    }
+    await repository.status();
+    if (repository.state.HEAD?.name !== branch) {
+      throw new Error(`Could not switch to "${branch}".`);
+    }
+    return branch;
+  });
 }
 
 module.exports = { groupBranchRefs, parseGitHubRemote, pullRequestCacheKey,

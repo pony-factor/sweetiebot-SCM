@@ -77,16 +77,6 @@ async function findLiveBranchWindow(destination, {
   return newest;
 }
 
-async function focusExistingBranchWindow(vscode, destination, options = {}) {
-  const window = await findLiveBranchWindow(destination, options);
-  if (!window) return false;
-  // VS Code handles focus/open-window routing for an existing workspace URI.
-  // Never reuse the caller's window here: it would destroy the target window's
-  // separate editor/terminal/Codex state. Only close after opening succeeds.
-  await vscode.commands.executeCommand('vscode.openFolder',
-    vscode.Uri.file(window.target), { forceNewWindow: true });
-  await vscode.commands.executeCommand('workbench.action.closeWindow');
-  return true;
-}
-
-module.exports = { findLiveBranchWindow, focusExistingBranchWindow, SESSION_MAX_AGE_MS };
+// Session timestamps are for navigation diagnostics only. Ownership is
+// decided by the workspace admission transaction.
+module.exports = { findLiveBranchWindow, SESSION_MAX_AGE_MS };

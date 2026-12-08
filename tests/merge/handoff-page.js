@@ -43,6 +43,11 @@ async function page({raw, compressedRaw, stagedId, state, result, syncPreview = 
   assert.match(pendingSync.status,/Confirm branch sync in VS Code/);
   assert.deepEqual(pendingSync.cards,[],'The browser receipt exposes no second approval button');
   assert.deepEqual(pendingSync.posts,[]);
+  const secondUrl = 'https://chatgpt.com/?sweetiebot_launch=second#sweetiebot_merge=1&sweetiebot_sync_preview=1';
+  const firstReview = await page({syncPreview:true,state:{phase:'finished',result:{syncReviewPending:true,continueUrl:secondUrl}}});
+  assert.equal(firstReview.summary,'Independent second review');
+  assert.deepEqual(firstReview.navigations,[secondUrl]);
+  assert.deepEqual(firstReview.posts,[]);
   const blocked = await page({state:{phase:'finished',result:{results:[{number:544,status:'blocked',
     reason:'Selected PR changed',url:'javascript:alert(1)'}],batch:{merged:[],deferred:[544]}}}});
   assert.equal(blocked.summary,'0 merged · 1 need attention');
