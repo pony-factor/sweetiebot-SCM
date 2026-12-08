@@ -59,7 +59,7 @@ function reportHtml(record, message = '') {
               return `<li><strong>${escape(LABEL.test(rule || '') ? rule : 'Sensitive finding')}</strong>
                   <span>${escape(parts.join(' · '))}</span>
                   ${target && target.kind !== 'directory' && HEX_ID.test(target.oid || '') ? `<button data-action="open" data-index="${index}">Open snapshot</button>` : ''}
-                  ${target?.pathId ? `<button data-action="edit" data-index="${index}">Open working file</button>` : ''}</li>`;
+                  ${target?.pathId && target.kind !== 'directory' ? `<button data-action="edit" data-index="${index}">Open working file</button>` : ''}</li>`;
             }).join('')}</ul>`).join('')}</section>`).join('')}</details>`).join('')}</details>`).join('');
   return `<!doctype html><html lang="en"><meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
