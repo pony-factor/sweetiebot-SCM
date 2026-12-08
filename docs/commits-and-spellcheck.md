@@ -40,6 +40,16 @@ With sensitive content scanning enabled, choose **Sensitive content scan model**
 The contextual pass reviews up to 12 excerpts, one file at a time, using an installed Ollama model through a direct loopback connection and Ollama's local-only model reference. Its report contains predefined labels and source locations. A public or uncertain classification leaves deterministic evidence intact. If the model is unavailable or reaches a coverage limit, the report retains deterministic findings and flags the incomplete contextual pass.
 
 When a contextual model is selected, Sweetiebot uses a generic automatic title and skips post-commit spellcheck. That keeps the captured content out of those separate AI workflows. Explicit commit messages are preserved.
+
+### Photo, screenshot, and document scanning
+
+With sensitive content scanning enabled, Sweetiebot uses macOS Vision to read text and decode barcodes in images and PDF pages. It also reads PDF text and author attributes, inspects available image GPS and author metadata, and reads text, author metadata, and embedded images from Word, Excel, PowerPoint, and OpenDocument packages. Visible PDF images are inspected in the rendered page. The scanner also checks metadata retained in supported JPEG and JPEG 2000 images embedded in PDFs.
+
+In **Commits**, choose **Sensitive content vision model** to add classification by an installed local Ollama vision model. It can flag licenses, passports, identification cards, financial statements, screenshots of private conversations, medical records, and other confidential material. OCR, barcode decoding, and metadata inspection run with this field empty. This model is independent of the text scan model.
+
+QR and barcode payloads are scanned as data, including supported authentication, Wi-Fi, location, and identification payloads. Reports show categories, file numbers, and available page, frame, or embedded-image numbers. They omit OCR text, decoded payloads, author names, and GPS coordinates. Commits with media use a generic automatic title and skip post-commit spellcheck, while explicit commit messages are preserved.
+
+Native extraction requires the macOS Swift toolchain on first use. Coverage is bounded to 12 MiB per media file, 24 media files per commit, six pages per PDF, and three frames per image. The report flags locked PDFs, unsupported legacy documents, extraction failures, and coverage limits. Visual classification uses up to 12 previews.
 To use [Gitleaks](https://github.com/gitleaks/gitleaks) alongside the built-in scanner, configure a trusted local Gitleaks executable. Optionally set `sweetiebot.sensitive-scan-gitleaks-config` globally to the path of a Gitleaks TOML configuration. Sweetiebot invokes Gitleaks locally against the commit patch and retains only rule and location metadata.
 
 ```sh

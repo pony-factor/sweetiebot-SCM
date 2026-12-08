@@ -65,6 +65,10 @@ class ServerTests(unittest.TestCase):
                 with urllib.request.urlopen(base + "/sensitive-scan-models?" + parsed.query, timeout=5) as response:
                     self.assertEqual(json.load(response), {"models": ["fictional-inspector:3b"]})
                 client.assert_called_once_with("http://127.0.0.1:11435")
+                client.return_value.models.return_value = ["fictional-vision:3b"]
+                with urllib.request.urlopen(base + "/sensitive-scan-vision-models?" + parsed.query, timeout=5) as response:
+                    self.assertEqual(json.load(response), {"models": ["fictional-vision:3b"]})
+                client.return_value.models.assert_called_with("vision")
                 with urllib.request.urlopen(base + "/models?" + parsed.query, timeout=5) as response:
                     self.assertEqual(json.load(response)["models"], [])
             finally:
