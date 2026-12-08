@@ -655,20 +655,6 @@
         "princess-skystar",
         "yigrid"
       ],
-      "aliases": {
-        "athletic-dancerflashdancer": "flashdancer",
-        "builder-ponyambrosia": "ambrosia",
-        "clerkraspberry-vinaigrette": "raspberry-vinaigrette",
-        "inquisitive-shopperrainbowshine": "rainbowshine",
-        "librarianamethyst-maresbury": "amethyst-maresbury",
-        "masseuse-ponyquake": "quake-masseuse",
-        "posh-ponycayenne": "cayenne-canterlot",
-        "pushy-ponyturf": "turf",
-        "salesponyjasmine-leaf": "jasmine-leaf",
-        "serene-dignitaryimmemoria": "immemoria",
-        "clever-schoolponyboysenberry": "boysenberry",
-        "dr-fauna": "doctor-fauna"
-      },
       "displayNames": {
         "quake-masseuse": "Quake",
         "cayenne-canterlot": "Cayenne"
@@ -1187,34 +1173,6 @@
         "grampa-gruff",
         "gustave-le-grand"
       ],
-      "aliases": {
-        "announcer-ponymadden": "madden",
-        "astro-ponyneptunio": "neptunio",
-        "caballerons-bandolerobiff": "biff",
-        "caballerons-brigandrogue": "rogue",
-        "caballerons-thugwithers": "withers",
-        "clumsy-clownsponypratfall": "pratfall",
-        "coloraturas-stylistlimelight": "limelight",
-        "dancing-clownsponycaramel": "caramel",
-        "elite-ponyponet": "ponet",
-        "emt-ponyhermes": "hermes",
-        "eyeshade-ponykarat": "karat",
-        "henchponypickpocket": "pickpocket",
-        "horticultural-pegasusevergreen": "evergreen",
-        "messy-stallionpigpen": "pigpen",
-        "pegasus-dadnightjar": "nightjar",
-        "sandbars-dadbeachcomber": "beachcomber",
-        "security-guardlockdown": "lockdown",
-        "train-conductorsteamer": "steamer",
-        "conductorall-aboard": "all-aboard",
-        "hoofar": "hoo-far",
-        "dr-caballeron": "doctor-caballeron",
-        "dr-hooves": "doctor-hooves",
-        "dr-horse": "doc-top",
-        "dr-steth": "doctor-steth",
-        "dr-whooves": "doctor-whooves",
-        "doctor-horse-doc-top": "doc-top"
-      },
       "displayNames": {
         "hoo-far": "Hoo'Far"
       }
@@ -1357,9 +1315,6 @@
             "kind": "show screenshot"
           }
         ]
-      },
-      "aliases": {
-        "rookie-archaeologistgentiana": "gentiana"
       }
     },
     {
@@ -1423,11 +1378,7 @@
         "waltzer",
         "water-spout",
         "frosty-quartz"
-      ],
-      "aliases": {
-        "snide-bullyscore": "score",
-        "teachers-pettruffle": "truffle-shuffle"
-      }
+      ]
     },
     {
       "id": "g4-creatures",
@@ -1886,13 +1837,7 @@
         "princess-amore",
         "queen-cleopatrot",
         "accord"
-      ],
-      "aliases": {
-        "magical-ponycelena": "celena",
-        "the-great-and-powerfultwily": "twily",
-        "dr-philly": "doctor-philly",
-        "dr-greymare": "doctor-greymare"
-      }
+      ]
     },
     {
       "id": "pony-life",

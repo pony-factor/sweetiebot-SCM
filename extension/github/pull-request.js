@@ -108,11 +108,7 @@ function matchSweetiebotPonyCatalog(branch, catalog) {
   const slug = String(branch || '').trim();
   if (!slug || !catalog || !Array.isArray(catalog.packs)) return undefined;
   for (const pack of catalog.packs) {
-    // Corrected names remain recognizable for already-created Git branches.
-    const canonical = pack?.aliases && Object.prototype.hasOwnProperty.call(pack.aliases, slug)
-      ? pack.aliases[slug]
-      : undefined;
-    const lookupSlug = typeof canonical === 'string' ? canonical.trim() : slug;
+    const lookupSlug = slug;
     if (!Array.isArray(pack?.names) || !pack.names.includes(lookupSlug)) continue;
     const match = {
       slug,
@@ -123,7 +119,6 @@ function matchSweetiebotPonyCatalog(branch, catalog) {
     };
     const label = pack?.displayNames?.[lookupSlug];
     if (typeof label === 'string' && label.trim()) match.name = label.trim();
-    else if (lookupSlug !== slug) match.name = displayName(lookupSlug);
     const source = typeof pack?.sources?.[lookupSlug] === 'string' ? pack.sources[lookupSlug].trim() : '';
     if (source) match.source = source;
     const images = Array.isArray(pack?.images?.[lookupSlug])
