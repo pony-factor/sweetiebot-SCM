@@ -18,8 +18,10 @@ const { collectBranchEvidence, inventoryFromSnapshots, readSnapshot, verifyChang
 const exec = promisify(execFile);
 const timeout = 20 * 60 * 1000;
 const maxFileBytes = 256 * 1024;
-// Leave room for model reasoning and a complete reply, including custom replacements.
-const targetPromptBytes = 96 * 1024;
+const maxBlobBytes = 32 * 1024 * 1024;
+const isText = bytes => bytes.length <= maxFileBytes && isUtf8(bytes) && !bytes.includes(0);
+// Leave room for model reasoning, complete replies, and structural evidence.
+const targetPromptBytes = 96 * 1024 - 8 * 1024;
 const targetFilesPerRun = 16;
 
 function conflictText(bytes) {
@@ -49,27 +51,43 @@ async function readConflicts(root, { head, target, migrations = [] }) {
   const files = new Map(), auditSnapshots = [];
   for (const [name, entries] of stages) {
     const missingSide = !entries.has('2') ? 'ours' : !entries.has('3') ? 'theirs' : undefined;
-    if (missingSide && (!entries.has('1') || entries.size !== 2)) {
-      throw Error('ChatGPT conflict review requires content conflicts or modify/delete conflicts.');
-    }
     const filename = path.join(realRoot, name);
-    const stat = await fs.lstat(filename);
-    if (!stat.isFile() || stat.size > maxFileBytes || await fs.realpath(filename) !== filename) {
-      throw Error('ChatGPT conflict review requires regular text files up to 256 KiB.');
+    const stat = await fs.lstat(filename).catch(error => {
+      if (error.code !== 'ENOENT') throw error;
+      return null;
+    });
+    if (stat && (!stat.isFile() || stat.size > maxBlobBytes || await fs.realpath(filename) !== filename)) {
+      throw Error('ChatGPT conflict review requires safe regular files up to 32 MiB: ' + name);
     }
-    const bytes = await fs.readFile(filename);
-    const text = conflictText(bytes);
-    const originalSha = createHash('sha256').update(bytes).digest('hex');
-    const candidateMode = stat.mode & 0o111 ? '100755' : '100644';
+    const bytes = stat ? await fs.readFile(filename) : null;
+    const originalSha = bytes === null ? null : createHash('sha256').update(bytes).digest('hex');
+    const text = bytes !== null && isText(bytes) ? bytes.toString('utf8') : null;
+    const candidateMode = stat ? (stat.mode & 0o111 ? '100755' : '100644') : null;
+    const ordinaryDeletion = missingSide && entries.has('1') && entries.size === 2;
+    // Structural and binary conflicts use exact object identities, including
+    // absent sides. The independent audit tracks those same mode/blob IDs.
+    const readBlob = async stage => entries.has(stage) ? (await exec('git',
+      ['cat-file', 'blob', entries.get(stage).sha], { cwd: root, encoding: 'buffer',
+        timeout: 15000, maxBuffer: maxBlobBytes })).stdout : null;
+    const stageEntries = Object.fromEntries(['base', 'ours', 'theirs'].map((side, index) =>
+      [side, entries.get(String(index + 1)) || null]));
+    const hunks = text !== null && !missingSide ? describeConflictHunks(text) : [];
+    const structural = text === null || (missingSide ? !ordinaryDeletion : !hunks.length);
     const readStage = async stage => {
       const entry = entries.get(stage);
       if (!entry) return null;
-      const bytes = (await exec('git', ['cat-file', 'blob', entry.sha], {
-        cwd: root, encoding: 'buffer', maxBuffer: maxFileBytes + 1
-      })).stdout;
-      return { ...entry, text: conflictText(bytes) };
+      const blob = await readBlob(stage);
+      return isText(blob) ? { ...entry, text: blob.toString('utf8') } : entry;
     };
-    const [base, topic, incoming] = await Promise.all(['1', '2', '3'].map(readStage));
+    const [base, topic, incoming] = structural ? [stageEntries.base, stageEntries.ours, stageEntries.theirs]
+      : await Promise.all(['1', '2', '3'].map(readStage));
+    const blobChoice = structural || [base, topic, incoming].some(entry => entry && typeof entry.text !== 'string');
+    if (blobChoice) {
+      const stageOids = Object.fromEntries(Object.entries(stageEntries).map(([side, entry]) => [side, entry?.sha ?? null]));
+      auditSnapshots.push({ path: name, base: stageEntries.base, topic: stageEntries.ours, incoming: stageEntries.theirs });
+      files.set(name, { originalSha, stageOids, stageEntries, readBlob, hunks: [{ index: 0, ...stageOids }] });
+      continue;
+    }
     auditSnapshots.push({ path: name, base, topic, incoming });
     if (missingSide) {
       files.set(name, { text, originalSha, candidateMode, missingSide, hunks: [{
@@ -77,7 +95,6 @@ async function readConflicts(root, { head, target, migrations = [] }) {
       }] });
       continue;
     }
-    const hunks = describeConflictHunks(text);
     // Verify that the recognized blocks account for all conflict markers before sharing them.
     applyResolutionHunks(text, hunks.map(({ index }) => ({ index, choice: 'ours' })));
     files.set(name, { text, hunks, originalSha, candidateMode });
@@ -134,7 +151,8 @@ async function readConflicts(root, { head, target, migrations = [] }) {
 }
 
 function fileEvidence(name, snapshot) {
-  const { hunks, missingSide, wholeFile, keyedMigration, keyedDestination } = snapshot;
+  const { hunks, missingSide, wholeFile, keyedMigration, keyedDestination, stageOids } = snapshot;
+  if (stageOids) return { path: name, hunks, stageOids };
   if (keyedMigration) return { path: name, wholeFile, keyedMigration, keyedDestination,
     hunks: [{ index: 0, availableSides: Object.fromEntries(
       ['base', 'ours', 'theirs'].map(side => [side, hunks[0][side] !== null])) }] };
@@ -250,6 +268,7 @@ async function prepareChatGPTSyncPreview(vscode, repository, { branch, head, tar
     const evidence = JSON.parse(standard.slice(boundary + 2));
     const makePrompt = patches => [
       standard.slice(0, boundary),
+      'For a stageOids entry, base, ours, and theirs are Git blob IDs, not text; null means that side has no file at this path. Choose exactly ours or theirs for the one hunk. Review related paths together for renames and directory moves, inspect exact revisions when needed, and explain retention or deletion and any non-retained blob changes in changeAudit. Return decisions only for paths assigned to this run. Never return custom binary text, concatenate blobs, or invent new paths. A stage-1-only path must be deleted. The local executor reads and verifies the selected object.',
       'Exhaustively inspect the ancestor-to-topic and ancestor-to-incoming changes, full source snapshots, and token-level changes in changeInventory. Review every change ID assigned to this run individually, including formatting, URLs, deletions, and changes outside conflict regions. Git preserves unedited clean files; inspect their dependencies in the available branch evidence. Do not stop at conflict markers or summarize away small edits. If the evidence is scoped to this run, do not assume omitted patches are absent from the integration. If a required dependency cannot be verified or resolved within this preview, stop rather than silently discard behavior.',
       'After drafting the candidate, perform a separate review against both original branches. The local executor independently reconstructs and audits every original token edit. Include a changeAudit array on the result for every change not preserved verbatim: {id,disposition:"adapted",reason:"specific rationale",evidence:"exact excerpt of the final candidate",evidencePath:"optional other audited path"} or {id,disposition:"superseded",reason:"specific competing behavior and why it must replace this change"}. Copy IDs exactly from this run’s changeInventory. Do not explain away a compatible edit that remains unchanged from the ancestor. Include intentional tradeoffs in the file decisions; use an empty array only when every edit is retained verbatim.',
       JSON.stringify({ ...evidence, branchEvidence: patches, changeInventory: inventory })
@@ -353,7 +372,14 @@ async function prepareChatGPTSyncPreview(vscode, repository, { branch, head, tar
         }
       }
       let contents, deleted = false;
-      if (snapshot.wholeFile) {
+      if (snapshot.stageOids) {
+        const [hunk] = file.hunks;
+        if (file.hunks.length !== 1 || hunk.index !== 0 || !['ours', 'theirs'].includes(hunk.choice) ||
+            ['ours', 'theirs'].some(side => hunk[side] !== undefined && hunk[side] !== snapshot.stageOids[side])) {
+          throw Error('A structural or binary conflict requires one exact Git-stage choice: ours or theirs.');
+        }
+        return { path: file.path, stageChoice: hunk.choice, deleted: snapshot.stageOids[hunk.choice] === null };
+      } else if (snapshot.wholeFile) {
         const [hunk] = file.hunks;
         if (file.hunks.length !== 1 || hunk.index !== 0 || !['ours', 'theirs', 'custom'].includes(hunk.choice)) {
           throw Error('A semantic supporting file requires one whole-file choice.');
@@ -390,9 +416,12 @@ async function prepareChatGPTSyncPreview(vscode, repository, { branch, head, tar
   let bridge, closeBrowser, originalPrompt;
   const disposeBridges = () => { for (const item of bridges.splice(0)) item.dispose(); };
   const reviewIds = changeInventory.files.flatMap(file => file.changes.map(change => change.id)).sort();
-  const candidateSnapshot = proposal => new Map(proposal.candidates.map(file => [file.path, file.deleted ? null : {
-    mode: files.get(file.path).candidateMode, type: 'blob', text: file.contents
-  }]));
+  const candidateSnapshot = proposal => new Map(proposal.candidates.map(file => {
+    const snapshot = files.get(file.path);
+    return [file.path, file.deleted ? null : file.stageChoice ? snapshot.stageEntries[file.stageChoice] : {
+      mode: snapshot.candidateMode, type: 'blob', text: file.contents
+    }];
+  }));
   try {
     const proposal = await vscode.window.withProgress({
       location: vscode.ProgressLocation.Notification, title: 'Lindsey · Resolve and independently re-review conflicts', cancellable: true
@@ -540,10 +569,16 @@ async function prepareChatGPTSyncPreview(vscode, repository, { branch, head, tar
     });
     if (!proposal) return undefined;
     const candidates = [];
-    for (const { path: name, contents, deleted } of proposal.candidates) {
-      const candidate = 'candidate-' + candidates.length + '.txt';
-      await fs.writeFile(path.join(output, candidate), contents, { flag: 'wx', mode: 0o600 });
-      candidates.push({ path: name, candidate, originalSha: files.get(name).originalSha,
+    for (const { path: name, contents, deleted, stageChoice } of proposal.candidates) {
+      const snapshot = files.get(name);
+      const extension = path.extname(name);
+      const candidate = 'candidate-' + candidates.length +
+        (stageChoice && /^\.[a-zA-Z0-9]{1,12}$/.test(extension) ? extension : '.txt');
+      const bytes = stageChoice ? (deleted ? Buffer.alloc(0) :
+        await snapshot.readBlob(stageChoice === 'ours' ? '2' : '3')) : contents;
+      await fs.writeFile(path.join(output, candidate), bytes, { flag: 'wx', mode: 0o600 });
+      candidates.push({ path: name, candidate, originalSha: snapshot.originalSha,
+        ...(stageChoice ? { stageChoice, stageOid: snapshot.stageOids[stageChoice] } : {}),
         ...(deleted ? { deleted: true } : {}) });
     }
     if (setReceipt) {

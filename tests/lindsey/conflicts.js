@@ -468,6 +468,74 @@ async function run() {
     assert.match(batched.decisions.find(decision => decision.groupDescription).groupDescription, /run 2/);
     assert.equal(fs.readFileSync(path.join(root, generated[0]), 'utf8'), topicDoc);
     assert(git('ls-files', '-u', '--', generated[0]), 'No partial proposal stages changes');
+    // Reproduce Git's rename/rename stage layout, including an absent old
+    // path and a binary destination. Only exact locally verified blobs may
+    // cross the preview/apply boundary; the model cannot supply binary bytes.
+    const image = Buffer.from([137, 80, 78, 71, 0, 255]);
+    const imageOid = execFileSync('git', ['hash-object', '-w', '--stdin'], {
+      cwd: root, input: image, encoding: 'utf8'
+    }).trim();
+    const structural = [
+      { name: 'old.png', stage: 1, choice: 'ours' },
+      { name: 'new.png', stage: 2, choice: 'ours' },
+      { name: 'other.png', stage: 3, choice: 'ours' }
+    ];
+    // Isolate structural conflicts after all text-batching assertions.
+    for (const name of expected) git('update-index', '--force-remove', '--', name);
+    for (const { name, stage } of structural) {
+      if (stage !== 1) fs.writeFileSync(path.join(root, name), image);
+      execFileSync('git', ['update-index', '--index-info'], { cwd: root,
+        input: `100644 ${imageOid} ${stage}\t${name}\n` });
+    }
+    webUI.commands.executeCommand = async (command, value) => {
+      if (['vscode.setEditorLayout', 'workbench.action.focusLastEditorGroup', 'vscode.diff'].includes(command)) return;
+      assert.equal(command, 'workbench.action.browser.open');
+      const callback = new URLSearchParams(new URL(value.url).hash.slice(1)).get('return_to');
+      const { prompt } = await (await fetch(callback + '/prompt')).json();
+      assert.match(prompt, /For a stageOids entry/);
+      assert.match(prompt, /Choose exactly ours or theirs/);
+      const { files, changeInventory } = JSON.parse(prompt.slice(prompt.lastIndexOf('\n\n') + 2));
+      assert.equal(files.length, 3);
+      for (const file of files) {
+        const { stage } = structural.find(item => item.name === file.path);
+        assert.deepEqual(file.stageOids, Object.fromEntries(
+          ['base', 'ours', 'theirs'].map((side, i) => [side, i === stage - 1 ? imageOid : null])));
+      }
+      const proposal = {
+        headSha: base, baseSha: details.target,
+        resolutionHunks: files.map(file => ({ path: file.path, hunks: [{
+          index: 0, choice: structural.find(item => item.name === file.path).choice,
+          reason: 'The renamed image is retained at new.png.'
+        }] })),
+        changeAudit: changeInventory.files.flatMap(file => file.changes.map(change => ({
+          id: change.id, disposition: 'superseded',
+          reason: 'Retain the selected image at new.png and remove its competing rename destination.'
+        }))),
+        decisions: files.map(file => ({ path: file.path, title: '🛠️ Reconcile image renames',
+          description: 'Keep the verified image at its selected destination and remove the other paths.' }))
+      };
+      const post = () => fetch(callback, {
+        method: 'POST', headers: { Origin: new URL(callback).origin, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ version: 1, repository, results: [proposal] })
+      });
+      const first = proposal.resolutionHunks[0];
+      first.hunks[0].choice = 'custom';
+      first.hunks[0].resolved = 'not an image';
+      assert.equal((await post()).status, 400);
+      first.hunks[0].choice = 'ours';
+      delete first.hunks[0].resolved;
+      await secondPass(await post(), proposal);
+    };
+    onReview = undefined;
+    approve = true;
+    const renamed = await webPreview();
+    assert.deepEqual(renamed.files.find(file => file.path === 'old.png'), { path: 'old.png', deleted: true });
+    assert.deepEqual(renamed.files.find(file => file.path === 'other.png'), { path: 'other.png', deleted: true });
+    assert.deepEqual(fs.readFileSync(path.join(root, 'new.png')), image);
+    assert(!fs.existsSync(path.join(root, 'old.png')));
+    assert(!fs.existsSync(path.join(root, 'other.png')));
+    assert(git('ls-files', '-u', '--', 'new.png'), 'Image review must not stage the conflict');
+
     const failedPreview = stderr => generatePreview(syncUI, mockRepo, {
       ...previewOptions, run: async () => { throw Object.assign(new Error('Command failed'), { stderr }); }
     });
