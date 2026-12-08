@@ -28,7 +28,7 @@ async function main() {
     git("commit", "-m", "remove fixtures");
     const beforeRefs = git("show-ref");
     const beforeStatus = git("status", "--porcelain");
-    const report = await auditRepository(root);
+    const report = await auditRepository(root, { inspect: async (buffer, kinds) => kinds.includes("image-review") ? ["identification-photo-review"] : [] });
     const json = JSON.stringify(report);
     assert.equal(report.commitsScanned, 2);
     assert.equal(report.blobsScanned, 3);
@@ -36,7 +36,8 @@ async function main() {
     assert.deepEqual(credential.commits, [first]);
     assert.ok(credential.refs.includes("refs/heads/main"));
     assert.ok(credential.refs.some(ref => ref.startsWith("ref-")));
-    assert.ok(report.findings.some(item => item.category === "identification-photo-review"));
+    assert.ok(report.refs.some(ref => ref.nameExposure.some(item => item.category === "email-address")));
+    assert.ok(report.findings.some(item => item.category === "identification-photo-review" && item.source === "blob"));
     assert.ok(report.findings.some(item => item.category === "confidential-document-review"));
     assert.equal(report.complete, false);
     for (const raw of [seed, email, filename, "fixture@example.test", "strictly confidential", root]) assert.ok(!json.includes(raw));

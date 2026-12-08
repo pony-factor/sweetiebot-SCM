@@ -1,6 +1,6 @@
 "use strict";
 
-const { execFile } = require("node:child_process");
+const { execFile, spawn } = require("node:child_process");
 const { promisify } = require("node:util");
 const { createHash } = require("node:crypto");
 const run = promisify(execFile);
@@ -79,6 +79,46 @@ function scanBlob(buffer) {
   return [...results];
 }
 
+// Optional local format readers receive historical bytes over stdin. Never
+// materialize them in the checkout or send them to a model or network service.
+function localText(command, args, buffer, signal) {
+  return new Promise(resolve => {
+    if (signal?.aborted) return resolve("");
+    const child = spawn(command, args, { stdio: ["pipe", "pipe", "ignore"], windowsHide: true, signal });
+    const chunks = [];
+    let length = 0;
+    let failed = false;
+    const timer = setTimeout(() => { failed = true; child.kill(); }, 20000);
+    child.stdout.on("data", chunk => {
+      length += chunk.length;
+      if (length > 2 * 1024 * 1024) { failed = true; child.kill(); }
+      else chunks.push(chunk);
+    });
+    child.stdin.on("error", () => {});
+    child.on("error", () => { failed = true; clearTimeout(timer); resolve(""); });
+    child.on("close", code => {
+      clearTimeout(timer);
+      resolve(!failed && code === 0 ? Buffer.concat(chunks).toString("utf8") : "");
+    });
+    child.stdin.end(buffer);
+  });
+}
+
+async function inspectLocalFormats(buffer, kinds, signal) {
+  let text = "";
+  if (buffer.subarray(0, 5).toString() === "%PDF-") {
+    text = await localText("pdftotext", ["-enc", "UTF-8", "-", "-"], buffer, signal);
+  } else if (kinds.includes("image-review")) {
+    text = await localText("tesseract", ["stdin", "stdout"], buffer, signal);
+  }
+  const detected = scanText(text);
+  if (kinds.includes("image-review") &&
+      /\b(?:passport|driver.?s licen[cs]e|identity card|identification card|national id|date of birth|document number|issuing authority)\b/i.test(text)) {
+    detected.push("identification-photo-review");
+  }
+  return detected;
+}
+
 function refLabel(ref) {
   // Arbitrary branch names can themselves contain PII. Only fixed conventional
   // names are emitted; other refs are located by their tip and fingerprint.
@@ -90,7 +130,7 @@ async function git(root, args, signal) {
   const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^GIT_/i.test(key)));
   Object.assign(env, { GIT_OPTIONAL_LOCKS: "0", GIT_NO_LAZY_FETCH: "1", GIT_TERMINAL_PROMPT: "0", GIT_NO_REPLACE_OBJECTS: "1" });
   try {
-    const { stdout } = await run("git", ["-c", "core.fsmonitor=false", ...args], {
+    const { stdout } = await run("git", ["-c", "core.fsmonitor=false", "-c", "protocol.allow=never", ...args], {
       cwd: root, env, signal, encoding: "buffer", maxBuffer: 64 * 1024 * 1024, timeout: 120000, windowsHide: true
     });
     return stdout;
@@ -100,7 +140,7 @@ async function git(root, args, signal) {
   }
 }
 
-async function auditRepository(root, { signal, progress = () => {} } = {}) {
+async function auditRepository(root, { signal, progress = () => {}, inspect = inspectLocalFormats } = {}) {
   const check = () => { if (signal?.aborted) throw new Error("Privacy audit cancelled."); };
   const read = args => { check(); return git(root, args, signal); };
   const report = {
@@ -110,7 +150,7 @@ async function auditRepository(root, { signal, progress = () => {} } = {}) {
     limitations: [
       "No network fetch; remote refs may be stale. Reflog-only, dangling, inaccessible, and submodule histories are excluded.",
       "Pattern matches are candidates, not verified secrets or personal data; absence of findings is not proof of safety.",
-      "No OCR, image recognition, archive expansion, or full document decoding. Images, documents, and unsupported objects are review candidates.",
+      "Optional local Tesseract OCR and pdftotext inspect supported images and PDFs when installed. No face recognition, archive expansion, or full office-document decoding. Images, documents, and unsupported objects remain review candidates.",
       "Nonstandard ref names and all file paths are fingerprinted; use their Git tip, commit, and blob IDs to locate them privately.",
       "To resolve a ref, run git for-each-ref --format='%(objectname) %(refname)' locally and match its tip. To locate a blob, use git ls-tree -r <commit> locally. Do not paste raw output into a shared report.",
       "No remediation is performed. Separately authorize any history cleanup and coordinate with repository hosts and clone owners."
@@ -136,7 +176,7 @@ async function auditRepository(root, { signal, progress = () => {} } = {}) {
   for (const [ref, tip] of roots) {
     check();
     const label = ref === "HEAD" ? "HEAD" : refLabel(ref);
-    report.refs.push({ ref: label, tip, kind: ref.startsWith("refs/heads/") ? "local-branch" : ref.startsWith("refs/remotes/") ? "remote-tracking" : ref.startsWith("refs/tags/") ? "tag" : "other" });
+    report.refs.push({ ref: label, tip, kind: ref.startsWith("refs/heads/") ? "local-branch" : ref.startsWith("refs/remotes/") ? "remote-tracking" : ref.startsWith("refs/tags/") ? "tag" : "other", nameExposure: scanText(ref).map(category => ({ category, remediation: remediation[category] })) });
     try {
       const commits = (await read(["rev-list", tip])).toString().trim().split("\n");
       for (const commit of commits) {
@@ -172,13 +212,19 @@ async function auditRepository(root, { signal, progress = () => {} } = {}) {
         if (type !== "blob") { if (type === "commit") gap("Submodule history excluded"); continue; }
         const pathId = fingerprint(path);
         const pathKinds = scanPath(path);
+        if (pathKinds.some(kind => ["image-review", "identification-photo-review", "confidential-document-review"].includes(kind))) gap("Objects require additional local inspection");
         for (const kind of pathKinds) record(kind, "path", commit, blob, pathId);
         if (!blobs.has(blob)) {
           let kinds;
           if (Number(size) > maxBlob || size === "-") kinds = ["uninspected-object"];
           else {
             try {
-              kinds = scanBlob(await read(["cat-file", "blob", blob]));
+              const buffer = await read(["cat-file", "blob", blob]);
+              kinds = scanBlob(buffer);
+              if (kinds.includes("image-review") || kinds.includes("confidential-document-review")) {
+                kinds = [...new Set([...kinds, ...await inspect(buffer, kinds, signal)])];
+                check();
+              }
               report.blobsScanned++;
             } catch { check(); kinds = ["uninspected-object"]; }
           }

@@ -2,6 +2,14 @@
 
 The `extension/` directory contains Sweetiebot's VS Code companion extension. It powers Source Control actions, Git worktrees, commit flows, GitHub integration, merge dashboards, Codex handoffs, and workspace search.
 
+## Repository privacy audit
+
+Run **Sweetiebot: Audit Repository Privacy** from the Command Palette in a trusted workspace and select the repository if more than one is open. The audit is cancellable and runs against locally available historical Git objects, including files removed from the current checkout. It does not fetch, modify the worktree or index, change refs, rewrite history, publish reports, or perform remediation.
+
+The read-only report lists candidate exposures with commit IDs, blob IDs, affected ref identifiers and captured tips, and category-specific remediation. Raw matched values, filenames, nonstandard ref names, commit messages, and document contents are intentionally excluded. Use the Git identifiers to investigate locally and privately. Normal Git author emails may be flagged for review.
+
+Text and filename checks cover common credentials (including Stellar seeds), contact information, personal identifiers, confidential content, and metadata. Optional locally installed Tesseract and pdftotext inspect supported image and PDF content over stdin; they are not downloaded automatically. Other binary formats, encrypted or oversized objects, missing history, and documents needing additional inspection are explicitly identified as coverage gaps. An audit with no findings is not a guarantee that the repository is safe. Review historical access, rotate exposed credentials, and separately authorize and coordinate any history cleanup.
+
 ## Credits
 
 ### EFS Activity Bar icon
