@@ -202,6 +202,7 @@ def source_files(root: Path | None = None) -> dict[Path, Path]:
     files[Path("ollama-concurrency.py")] = here / "ollama-concurrency.py"
     files[Path("background-commit.py")] = here / "background-commit.py"
     files[Path("sensitive-commit-scan.py")] = here / "sensitive-commit-scan.py"
+    files[Path("sensitive-context.py")] = here / "sensitive-context.py"
     files[Path("sensitive-scan.py")] = here / "sensitive-scan.py"
     files[Path("bip39-english.json")] = here / "bip39-english.json"
     files[Path("wrapper-dependencies.py")] = here / "wrapper-dependencies.py"

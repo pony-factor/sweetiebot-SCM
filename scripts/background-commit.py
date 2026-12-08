@@ -1498,7 +1498,8 @@ def start_spellcheck(job, journal):
 def record_sensitive_scan(job, journal, meta):
     if 'sensitiveScan' in job:
         return job
-    report = scan_in_subprocess(Path(__file__).resolve(), job['sha'], job['parent'])
+    model = core.git_config_string('sweetiebot.sensitive-scan-model', '')
+    report = scan_in_subprocess(Path(__file__).resolve(), job['sha'], job['parent'], model)
     with repository_lock(meta):
         recover_finalization(meta)
         job = read_journal(journal)
@@ -1618,7 +1619,7 @@ def work(directory, commit_only=False):
                 if job['phase'] == 'cancelled':
                     return
             scan_report = job.get('sensitiveScan', {})
-            sensitive_findings = bool(scan_report.get('findings'))
+            protect_scan_content = bool(scan_report.get('findings') or scan_report.get('contextualEnabled'))
             if job.get('defer_diff_inspection') and not job.get('diff_inspection_approved'):
                 warnings = captured_diff_warnings(job)
                 with repository_lock(job['gitdir']):
@@ -1632,7 +1633,7 @@ def work(directory, commit_only=False):
                     job['diff_inspection_approved'] = True
                     write_journal(file, job)
             try:
-                if not sensitive_findings:
+                if not protect_scan_content:
                     start_spellcheck(job, file)
             except (OSError, RuntimeError) as error:
                 log_event('background_commit', 'spellcheck_start_pending', error_type=type(error).__name__, outcome='retry')
@@ -1659,7 +1660,7 @@ def work(directory, commit_only=False):
                                           {'message': message, 'time': time.time()})
                         except OSError:
                             pass  # Warning delivery must not hold a local commit.
-                    if sensitive_findings:
+                    if protect_scan_content:
                         title, description = '📝 Record staged changes', ''
                     else:
                         stat, diff, files = captured_diff(job)
@@ -2246,12 +2247,21 @@ def pr_commit_status(branch):
 
 if __name__ == '__main__':
     try:
-        if len(sys.argv) == 4 and sys.argv[1] == '--scan-sensitive-snapshot':
+        if len(sys.argv) == 5 and sys.argv[1] == '--scan-sensitive-snapshot':
             # Scanner configuration comes from the user's Git configuration.
-            print(json.dumps(scan_snapshot(core.REAL_GIT, *sys.argv[2:],
+            def recover_scan_ollama(endpoint):
+                if core.ollama_concurrency is not None:
+                    core.ollama_concurrency.recover(endpoint, 15, jobs_home())
+
+            def emit_scan_report(report):
+                print(json.dumps(report), flush=True)
+
+            emit_scan_report(scan_snapshot(core.REAL_GIT, *sys.argv[2:4],
                 rules_path=core.git_config_string('sweetiebot.sensitive-scan-rules', ''),
                 gitleaks=core.git_config_string('sweetiebot.sensitive-scan-gitleaks', ''),
-                gitleaks_config=core.git_config_string('sweetiebot.sensitive-scan-gitleaks-config', ''))))
+                gitleaks_config=core.git_config_string('sweetiebot.sensitive-scan-gitleaks-config', ''),
+                contextual_model=sys.argv[4], endpoint=core.configured_ollama_endpoint(),
+                recover=recover_scan_ollama, checkpoint=emit_scan_report))
         elif len(sys.argv) == 3 and sys.argv[1] == '--branch-base':
             print(completed_branch_base(core.REAL_GIT, [], sys.argv[2]))
         elif len(sys.argv) == 5 and sys.argv[1] == '--fork-branch':

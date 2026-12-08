@@ -1543,6 +1543,12 @@ def coreml_command() -> str:
         "~/Library/Application Support/Sweetiebot/ANE/sweetiebot-ane")
 
 
+def configured_ollama_endpoint():
+    return os.environ.get("SCM_TOOLKIT_AI_OLLAMA_URL") or git_config_string(
+        "sweetiebot.ai-ollama-url", OLLAMA_BASE
+    )
+
+
 def ollama_json(path: str, payload: dict | None = None, timeout: int | None = None) -> dict:
     remaining = remaining_generation_time()
     if timeout is None:
@@ -1559,9 +1565,7 @@ def ollama_json(path: str, payload: dict | None = None, timeout: int | None = No
         if path == "/api/generate" and isinstance(payload, dict):
             return coreml_backend.generate(coreml_command(), payload, timeout)
         raise ValueError("Core ML commit backend does not support " + path)
-    base = os.environ.get("SCM_TOOLKIT_AI_OLLAMA_URL") or git_config_string(
-        "sweetiebot.ai-ollama-url", OLLAMA_BASE
-    )
+    base = configured_ollama_endpoint()
     parsed = urlsplit(base)
     if (parsed.scheme != "http" or parsed.hostname not in {"127.0.0.1", "localhost", "::1"}
             or parsed.username or parsed.password or parsed.query or parsed.fragment

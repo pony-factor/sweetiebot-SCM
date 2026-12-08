@@ -12,7 +12,8 @@ import subprocess
 import sys
 import tempfile
 
-from sensitive_scan import Finding, Location, MAX_BYTES, Report, RULE_ID, Scanner, custom_rules
+from sensitive_context import TOTAL_SECONDS, classify
+from sensitive_scan import Finding, Location, MAX_BYTES, Report, RULE_ID, Scanner, custom_rules, text_content
 
 
 REPORT_FILE = 'sweetiebot-sensitive-scan.json'
@@ -142,7 +143,8 @@ def scan_gitleaks(binary, config, root, sha, entries, env, report):
         report.issues.add('gitleaks-unavailable')
 
 
-def scan_snapshot(executable, sha, parent, *, rules_path='', gitleaks='', gitleaks_config=''):
+def scan_snapshot(executable, sha, parent, *, rules_path='', gitleaks='', gitleaks_config='',
+                  contextual_model='', endpoint='', recover=None, checkpoint=None):
     if not OID.fullmatch(sha) or (parent and not OID.fullmatch(parent)):
         raise ValueError('Invalid snapshot revision.')
     report = Report()
@@ -154,6 +156,7 @@ def scan_snapshot(executable, sha, parent, *, rules_path='', gitleaks='', gitlea
         report.issues.add('custom-rules-unavailable')
     scanner = Scanner(rules)
     scanned = 0
+    documents = []
     try:
         entries = list(snapshot_entries(executable, env, parent, sha))
         if len(entries) > MAX_FILES:
@@ -171,23 +174,52 @@ def scan_snapshot(executable, sha, parent, *, rules_path='', gitleaks='', gitlea
                     continue
                 scanned += 1
                 report.extend(scanner.scan(blob, source))
+                if contextual_model:
+                    content = text_content(blob)
+                    if content:
+                        documents.append((source, content))
         if gitleaks:
             scan_gitleaks(gitleaks, gitleaks_config, os.getcwd(), sha, entries, env, report)
     except (OSError, RuntimeError, ValueError, RecursionError, subprocess.TimeoutExpired):
         report.issues.add('snapshot-unavailable')
+
+    if contextual_model:
+        if checkpoint is not None:
+            checkpoint(serialize_report(sha, scanned, report, contextual=True))
+        findings, issues = classify(documents, contextual_model, endpoint, recover)
+        report = report.with_contextual_findings(findings)
+        report.issues.update(issues)
+    return serialize_report(sha, scanned, report, contextual=bool(contextual_model))
+
+
+def serialize_report(sha, scanned, report, contextual):
     findings = sorted(report.findings, key=lambda item: (
         item.location.source, item.location.line, item.location.column, item.rule))
     return {'commit': sha, 'filesScanned': scanned, 'findings': [asdict(item) for item in findings],
-            'issues': sorted(report.issues)}
+            'issues': sorted(report.issues), 'contextualEnabled': contextual}
 
 
-def scan_in_subprocess(script, sha, parent):
+def scan_in_subprocess(script, sha, parent, model=''):
+    output = b''
+    issue = 'scanner-unavailable'
     try:
-        result = subprocess.run([sys.executable, str(script), '--scan-sensitive-snapshot', sha, parent],
+        result = subprocess.run([sys.executable, str(script), '--scan-sensitive-snapshot', sha, parent, model],
                                 stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                                timeout=SCAN_TIMEOUT, check=False)
+                                timeout=SCAN_TIMEOUT + (TOTAL_SECONDS + 5 if model else 0), check=False)
         if result.returncode == 0:
-            return json.loads(result.stdout)
-    except (OSError, ValueError, subprocess.TimeoutExpired):
+            return json.loads(result.stdout.splitlines()[-1])
+        output = result.stdout
+    except subprocess.TimeoutExpired as error:
+        output = error.stdout or b''
+        issue = 'contextual-time-limit' if model else issue
+    except (OSError, ValueError, IndexError):
         pass
-    return {'commit': sha, 'filesScanned': 0, 'findings': [], 'issues': ['scanner-unavailable']}
+    if model and b'\n' in output:
+        try:
+            deterministic = json.loads(output.split(b'\n', 1)[0])
+            deterministic['issues'].append(issue)
+            return deterministic
+        except (TypeError, KeyError, ValueError):
+            pass
+    return {'commit': sha, 'filesScanned': 0, 'findings': [], 'issues': [issue],
+            'contextualEnabled': bool(model)}
