@@ -727,14 +727,8 @@ function registerPullRequestCommand(vscode, context, dependencies = {}) {
       ? await resolveTarget(vscode, sourceRepositoryUrl, options.base)
       : { repository: sourceRepositoryUrl.slice('https://github.com/'.length),
         repositoryUrl: sourceRepositoryUrl, base: options.base };
-    // Cached SCM eligibility can predate a new PR. Check before any fork
-    // selection prompts or conversation sharing.
-    if (options.explicitNewPullRequest === true && target.fork) {
-      const existing = await findBranchPR(target, sourceRepositoryUrl, branch);
-      if (existing && !await allowDuplicate({ reason: 'open-pr', pullRequest: existing })) {
-        return { ...existing, existing: true, repositoryUrl: existing.url.replace(/\/pull\/\d+$/, '') };
-      }
-    }
+    // Check for existing PRs after the destination is chosen, so a PR on
+    // upstream does not block opening a PR against the fork (or vice versa).
     const checkCommitQueue = () => (dependencies.pendingPRCommits || pendingPRCommits)(vscode, context, root, branch);
     let waitForCommits = await checkCommitQueue();
     if (!waitForCommits) await verifyPublished(repository.rootUri.fsPath, branch, options.remote);
@@ -769,24 +763,26 @@ function registerPullRequestCommand(vscode, context, dependencies = {}) {
     // Never invoke native Share or reuse cached public links without opt-in.
     const autoShareCodexChat = vscode.workspace.getConfiguration('sweetiebot')
       .get('kefaniaAutoShareCodexChat', false) === true;
-    if (autoShareCodexChat) source = sourceWithSharedConversationUrl(context, source);
     // Capture a fresh native Share snapshot in the originating window before
-    // opening the independent Kefania session. Do not share a different chat.
-    if (autoShareCodexChat && options.explicitNewPullRequest === true
-        && source?.kind === 'codex' && !options.source) {
+    // opening the independent Kefania session. The picker may already have
+    // captured the originating thread without a share link.
+    if (autoShareCodexChat && options.explicitNewPullRequest === true && !options.draftMarker
+        && source?.kind === 'codex' && !source.sharedUrl) {
       try {
-      const shared = await vscode.window.withProgress({
-        location: vscode.ProgressLocation.Notification, title: 'Sharing the active Codex chat for Kefania', cancellable: false,
-      }, () => vscode.commands.executeCommand('sweetiebot.shareCodexConversation', source.uuid,
-        { explicitNewPullRequest: true }));
-      if (!validSharedConversationUrl(shared?.sharedUrl) || shared.uuid !== source.uuid) {
-        throw new Error('Kefania could not verify publication of the active Codex chat.');
-      }
-      source = { ...source, sharedUrl: shared.sharedUrl };
+        const shared = await vscode.window.withProgress({
+          location: vscode.ProgressLocation.Notification, title: 'Sharing the active Codex chat for Kefania', cancellable: false,
+        }, () => vscode.commands.executeCommand('sweetiebot.shareCodexConversation', source.uuid,
+          { explicitNewPullRequest: true }));
+        const sharedUrl = validSharedConversationUrl(shared?.sharedUrl);
+        if (!sharedUrl || shared.uuid !== source.uuid) {
+          throw new Error('Kefania could not verify publication of the active Codex chat.');
+        }
+        source = { ...source, sharedUrl };
       } catch (error) {
-        void vscode.window.showWarningMessage('The chat could not be shared. Kefania will continue with the captured conversation and local chat link. ' + error.message);
+        void vscode.window.showWarningMessage('The chat could not be shared. Kefania will continue with the captured conversation and available source links. ' + error.message);
       }
     }
+    if (autoShareCodexChat) source = sourceWithSharedConversationUrl(context, source);
 
     if (!repositoryUrl) throw new Error('The selected remote must identify a GitHub repository.');
     const launchSession = dependencies.launchPRSession || launchPRSession;
@@ -834,19 +830,21 @@ function registerPullRequestCommand(vscode, context, dependencies = {}) {
         // A queued commit may finish after the original click-time probe.
         // Still require a fresh, explicit choice before changing the base.
         if (target.fork && !selected.fallbackToFork && upstreamAccessFailure(error)) {
+          const forkBase = target.forkBase || 'main';
           const choice = await vscode.window.showWarningMessage(
-            `Upstream access failed for ${target.repository}: ${error.message}. Open the PR against your fork ${target.headRepository}:main instead? No upstream PR will be created.`,
-            { modal: true }, 'Open PR on fork main');
-          if (choice === 'Open PR on fork main') {
+            `Upstream access failed for ${target.repository}: ${error.message}. Open the PR against your fork ${target.headRepository}:${forkBase} instead? No upstream PR will be created.`,
+            { modal: true }, 'Open PR in my fork');
+          if (choice === 'Open PR in my fork') {
             input.repository = target.headRepository;
             delete input.headRepository;
-            input.base = 'main';
-            options.base = 'main';
+            input.base = forkBase;
+            options.base = forkBase;
+            options.forkTargetDecision = 'fork-main';
             repositoryUrl = sourceRepositoryUrl;
             try {
               evidence = await comparePublished();
             } catch (fallbackError) { evidenceError = fallbackError; }
-          } else evidenceError = new Error('Upstream access failed and fork/main was not approved.');
+          } else evidenceError = new Error('Upstream access failed and publishing to the fork was not approved.');
         } else evidenceError = error;
       }
       // Kefania identifies PRs by their head branch, even when they target another base.

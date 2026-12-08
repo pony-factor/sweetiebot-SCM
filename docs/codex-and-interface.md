@@ -2,6 +2,10 @@
 
 Sweetiebot patches selected **VS Code workbench** components and supported **Codex** webview/composer elements. A setting can exist even when a particular VS Code/Codex release lacks a compatible patch anchor; the installer must reject unsupported changes safely.
 
+## GitHub history avatars
+
+Sweetiebot repairs the built-in GitHub history provider's numeric noreply avatar shortcut. GitHub App bots can use an App avatar URL rather than a user avatar URL. The repair looks up the numeric public account ID via GitHub, caches verified bot avatars, preserves requested image sizes, and leaves ordinary user avatars and unavailable lookups unchanged. It uses the existing silent GitHub session when available, never asks for sign-in, and falls back to public account metadata. No commit contents or email addresses are sent by the additional lookup. The change applies to native Source Control Graph and Timeline avatars and is removed with Sweetiebot's installer. Unsupported native extension builds are skipped; a VS Code reload is required after installation.
+
 ## Codex controls
 
 [Codex assets](../assets/codex/) cover optional composer layouts, queued prompts/edits, attachment drop handling, permissions icon, usage/reset displays and countdowns, chat labels/timestamps, dictation/promotions, Send-wing icon, and macOS **Keep awake while Codex works**. The latter is `sweetiebot.codexKeepAwake=true` by default; it releases wake protection when relevant tasks finish. This is not a promise an offline Mac or remote service will keep working.

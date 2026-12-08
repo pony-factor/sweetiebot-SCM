@@ -79,6 +79,22 @@ for (const query of ['agent/refresh-operations-list-style',
     assert.deepEqual(Array.from(filter(qualifiedBranches, 3, query).branches),
         [qualifiedBranches.at(-1)], 'Search by branch name with or without a GitHub owner prefix');
 }
+// A paste may select one exact Git ref, even when fuzzy filtering returns more.
+const pastedMatch = context.scmToolkitPastedBranchMatch;
+const pasteBranches = [
+    ...qualifiedBranches, { name: 'feature/Blue-extra' }, { name: 'feature/blue' }
+];
+assert.equal(pastedMatch(pasteBranches, 'feature/Blue'), branches[2]);
+assert.equal(pastedMatch(pasteBranches, '  john-stellar:feature/Blue  '), branches[2]);
+assert.equal(pastedMatch(pasteBranches, 'john-stellar:agent/refresh-operations-list-style'),
+    qualifiedBranches.at(-1), 'Remote-only names also support qualified pastes');
+assert.equal(pastedMatch(pasteBranches, 'feature/blue').name, 'feature/blue');
+for (const query of ['Blue', 'feature/BLUE', 'feature/green-extra', '', 'john-stellar:',
+    'https://github.com/john-stellar/feature/Blue']) {
+    assert.equal(pastedMatch(pasteBranches, query), undefined, 'Never auto-select a partial or invalid ref');
+}
+assert.equal(pastedMatch([...pasteBranches, branches[2]], 'feature/Blue'), undefined,
+    'Require exactly one exact match');
 assert.equal(filter(branches, 3, 'john-stellar:').branches.length, 0);
 assert.equal(filter(branches, 3, 'https://github.com/john-stellar/feature/Blue').branches.length, 0);
 assert.equal(filter(branches, 3, 'missing').branches.length, 0);

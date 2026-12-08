@@ -45,7 +45,7 @@ async function run() {
   const target = await resolveForkPullRequestTarget({}, 'https://github.com/owner/fork', 'main', readRepository);
   assert.deepEqual(target, { repository: 'upstream/project',
     repositoryUrl: 'https://github.com/upstream/project', headRepository: 'owner/fork',
-    base: 'main', fork: true });
+    base: 'main', forkBase: 'main', fork: true });
   const unreadable = await resolveForkPullRequestTarget({}, 'https://github.com/owner/fork', 'main',
     async endpoint => {
       if (endpoint === 'repos/owner/fork') return { full_name: 'owner/fork', fork: true,
@@ -56,7 +56,7 @@ async function run() {
   const ordinary = await resolveForkPullRequestTarget({}, 'https://github.com/owner/fork', 'main',
     async () => ({ full_name: 'owner/fork', fork: false }));
   assert.equal(ordinary.headRepository, undefined);
-  let choices = ['Try upstream', 'Open PR on fork main'];
+  let choices = ['Try upstream', 'Open PR in my fork'];
   const prompts = [];
   const fakeVscode = { window: { async showWarningMessage(message, _options, ...actions) {
     prompts.push({ message, actions });
@@ -71,7 +71,7 @@ async function run() {
   assert.equal(fallback.repository, 'owner/fork');
   assert.equal(fallback.base, 'main');
   assert.equal(fallback.fallbackToFork, true);
-  choices = ['Open PR on fork main'];
+  choices = ['Open PR in my fork'];
   const unreadableChoice = await chooseForkPullRequestTarget(fakeVscode, '/workspace/fork',
     unreadable, 'topic', { checkApp: async () => false });
   assert.equal(unreadableChoice.repository, 'owner/fork');
@@ -88,6 +88,22 @@ async function run() {
     { checkApp: async () => false, run: async () => { probes++; } });
   assert.equal(selected.repository, 'upstream/project');
   assert.equal(probes, 1);
+  assert.deepEqual(prompts[0].actions, ['Try upstream', 'Open PR in my fork'],
+    'Upstream must remain the first (default) modal action');
+  const nonMainFork = await resolveForkPullRequestTarget({}, 'https://github.com/owner/fork', 'main',
+    async endpoint => endpoint === 'repos/owner/fork'
+      ? { full_name: 'owner/fork', fork: true, default_branch: 'develop', parent: { full_name: 'upstream/project' } }
+      : { full_name: 'upstream/project', default_branch: 'main' });
+  choices = ['Open PR in my fork'];
+  const directFork = await chooseForkPullRequestTarget(fakeVscode, '/workspace/fork', nonMainFork, 'topic',
+    { checkApp: async () => false, run: async () => { assert.fail('Direct fork choice must not probe upstream'); } });
+  assert.deepEqual(directFork, { repository: 'owner/fork', repositoryUrl: 'https://github.com/owner/fork',
+    base: 'develop', fallbackToFork: true });
+  choices = [undefined];
+  assert.equal(await chooseForkPullRequestTarget(fakeVscode, '/workspace/fork', target, 'topic',
+    { checkApp: async () => false, run: async () => { assert.fail('Cancellation must not probe upstream'); } }), undefined);
+  assert.deepEqual(await chooseForkPullRequestTarget(fakeVscode, '/workspace/fork', nonMainFork, 'topic',
+    { priorDecision: 'fork-main', checkApp: async () => { assert.fail('Handoff must not recheck upstream'); } }), directFork);
 
   assert.equal(
     kefaniaRulesPath('/workspace/project'),
@@ -468,7 +484,11 @@ async function run() {
         if (id === 'sweetiebot.readCodexConversation' || id === 'sweetiebot.readCodexMarkdown') return codexSnapshot;
         if (id === 'sweetiebot.readCodexIdentity') return { threadId: codexSnapshot?.source?.uuid };
         if (id === 'sweetiebot.readCodexDeeplink') return { source: codexSnapshot?.source };
-        if (id === 'sweetiebot.shareCodexConversation') { nativeShareCalls++; return { ...codexSnapshot.source, sharedUrl: share }; }
+        if (id === 'sweetiebot.shareCodexConversation') {
+          assert.deepEqual(args, [codexSource.uuid, { explicitNewPullRequest: true }]);
+          nativeShareCalls++;
+          return { ...codexSnapshot.source, sharedUrl: share };
+        }
         calls.push({ id, args });
       }
     }
@@ -684,6 +704,24 @@ async function run() {
   assert.match(captureWarnings[2], /active Codex chat changed during capture/);
   vscode.window.showWarningMessage = originalShowWarning;
   vscode.commands.executeCommand = regularExecute;
+
+  const queuedOptions = { branch: 'draft', remote: 'origin', base: 'main',
+    explicitNewPullRequest: true, source: captured.source, conversationContext: captured.text };
+  const beforeQueuedShare = nativeShareCalls;
+  const queuedDraft = await callback(uri, queuedOptions);
+  assert.equal(queuedDraft.launched, true);
+  assert.equal(nativeShareCalls, beforeQueuedShare + 1,
+    'New PR must still invoke native Share after the picker captures source metadata');
+  const queuedSource = sessionLaunches.at(-1).options.source;
+  assert.equal(queuedSource.sharedUrl, share);
+  assert.equal(conversationSourceLinks(queuedSource).online, share);
+  assert.equal(sessionLaunches.at(-1).options.conversationContext, captured.text);
+
+  const previouslyCopied = share.replace(/e$/, 'f');
+  await callback(uri, { ...queuedOptions, source: { ...queuedSource, sharedUrl: previouslyCopied } });
+  assert.equal(nativeShareCalls, beforeQueuedShare + 1, 'Reuse an already captured share link');
+  assert.equal(conversationSourceLinks(sessionLaunches.at(-1).options.source).online, previouslyCopied);
+
   autoShareCodexChat = false;
   codexSnapshot = undefined;
   launchInSeparateWorkspace = false;

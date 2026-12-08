@@ -27,6 +27,20 @@ const { pendingPRCommits } = require('../../extension/github/pr-commit-wait');
   assert.equal(pauses, 2, 'Wait for publication as well as finalized local titles');
   assert.equal(progress[0].location, vscode.ProgressLocation.Window,
     'Background commit wait stays in the status bar and does not pause the integrated browser');
+  current = { id: 'job', phase: 'pushing' };
+  let reads = 0;
+  dependencies.status = async () => {
+    reads++;
+    if (reads === 1) return current;
+    if (reads === 2) return null;
+    return {};
+  };
+  dependencies.pause = async () => {};
+  dependencies.statusRetryPause = async () => {};
+  const recoveredWait = await pending();
+  await recoveredWait();
+  assert.equal(reads, 3, 'A transient status failure does not stop an active PR wait');
+  dependencies.status = async () => current;
   current = { id: 'job', phase: 'blocked', error: 'Push failed' };
   await assert.rejects((await pending())(), /Push failed/);
   current = null;

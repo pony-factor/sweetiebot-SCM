@@ -1,13 +1,25 @@
-function scmToolkitRemainingUsage(usage) {
-    const windows = usage?.rate_limit;
+function scmToolkitUsageWindows(usage, selectedModel) {
+    const additional = Array.isArray(usage?.additional_rate_limits)
+        ? usage.additional_rate_limits.filter(limit => limit?.rate_limit) : [];
+    const normalize = name => String(name || '').trim().toLowerCase().replace(/[_.\s]+/g, '-');
+    const active = normalize(selectedModel || usage?.rate_limit_name);
+    const named = active && additional.find(limit => normalize(limit.limit_name) === active);
+    // Codex can expose the selected model's allowance only in
+    // additional_rate_limits while leaving the general rate_limit empty.
+    return named?.rate_limit || usage?.rate_limit
+        || (additional.length === 1 ? additional[0].rate_limit : null);
+}
+
+function scmToolkitRemainingUsage(usage, selectedModel) {
+    const windows = scmToolkitUsageWindows(usage, selectedModel);
     const bucket = [windows?.primary_window, windows?.secondary_window]
         .find(bucket => bucket?.limit_window_seconds === 300 * 60
             && Number.isFinite(bucket.used_percent));
     return bucket ? Math.round(Math.max(0, Math.min(100, 100 - bucket.used_percent))) : null;
 }
 
-function scmToolkitWeeklyRemainingUsage(usage) {
-    const windows = usage?.rate_limit;
+function scmToolkitWeeklyRemainingUsage(usage, selectedModel) {
+    const windows = scmToolkitUsageWindows(usage, selectedModel);
     const bucket = [windows?.primary_window, windows?.secondary_window]
         .find(bucket => bucket?.limit_window_seconds === 7 * 24 * 60 * 60
             && Number.isFinite(bucket.used_percent));
