@@ -126,13 +126,13 @@ function registerSensitiveReview(vscode, context, access) {
     rename() { throw vscode.FileSystemError.NoPermissions(); }
   }, { isReadonly: true }));
 
-  const show = async (uri, supplied) => {
+  const show = async (uri, supplied, retry) => {
     const root = uri?.fsPath || vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
     const publicationUnavailable = supplied?.unavailable === true;
     const record = publicationUnavailable ? null : supplied ?? (root ? await access.read(root) : null);
     const key = publicationUnavailable ? 'unavailable' : root || 'unavailable';
     const prior = panels.get(key);
-    if (prior && prior.id === record?.id) {
+    if (prior && prior.id === record?.id && !retry) {
       prior.panel.reveal();
       return;
     }
@@ -144,6 +144,7 @@ function registerSensitiveReview(vscode, context, access) {
     panels.set(key, { panel, id: current?.id });
     panel.onDidDispose(() => {
       closed = true;
+      retry?.(false);
       if (panels.get(key)?.panel === panel) panels.delete(key);
       for (const name of entries) documents.delete(name);
     });
@@ -160,11 +161,17 @@ function registerSensitiveReview(vscode, context, access) {
           render('Rescan complete.');
         } else if (action === 'authorize' && !current.issues.length && current.findings.length) {
           const choice = await vscode.window.showWarningMessage('Authorize publication of the reviewed sensitive Git objects?',
-            { modal: true, detail: 'This permits one matching push within 15 minutes. Review the destination and findings before proceeding.' },
+            { modal: true, detail: retry
+              ? 'Sweetiebot will retry the original push once if the destination, objects, and findings still match.'
+              : 'This permits one matching push within 15 minutes. Review the original destination and findings before proceeding.' },
             'Authorize exact push');
           if (choice === 'Authorize exact push') {
             await access.authorize(root, current.id);
-            render('One exact push is authorized. Retry the original push to use it.');
+            if (retry) {
+              retry(true);
+              render('One exact push is authorized. Sweetiebot will recheck the original operation.');
+              retry = undefined;
+            } else render('One exact push is authorized. Retry the original push to use it.');
           }
         } else if ((action === 'open' || action === 'edit') && Number.isSafeInteger(index)
                    && index >= 0 && index < current.findings.length) {

@@ -26,16 +26,33 @@ const blockPrefix = 'Sweetiebot sensitive content protection blocked publication
 let showBlocked;
 
 async function protectedGitPush(run, args, options, git = defaultGit()) {
+  const { beforeReviewRetry, ...execution } = options;
   try {
-    return await run(pythonExecutable(), [scanner(), '--push', git, ...args], { ...options, timeout: 540000 });
+    return await run(pythonExecutable(), [scanner(), '--push', git, ...args], { ...execution, timeout: 540000 });
   } catch (error) {
     const detail = String(error.stderr || '').split(/\r?\n/).find(line => line.startsWith(blockPrefix));
     if (detail) {
       const directory = args.lastIndexOf('-C');
       const root = directory < 0 ? options.cwd : args[directory + 1];
       const review = root ? await createReviewAccess(run).read(root).catch(() => null) : null;
-      if (showBlocked) await showBlocked(root, review || { unavailable: true }).catch(() => {});
-      throw Object.assign(new Error(detail), { code: 'SWEETIEBOT_SENSITIVE_CONTENT', reviewRoot: review ? root : undefined });
+      const blocked = Object.assign(new Error(detail),
+        { code: 'SWEETIEBOT_SENSITIVE_CONTENT', reviewRoot: review ? root : undefined });
+      if (showBlocked && beforeReviewRetry && review?.findings.length && !review.issues.length) {
+        let timer;
+        const authorized = await new Promise(resolve => {
+          timer = setTimeout(resolve, 10 * 60 * 1000, false);
+          timer.unref();
+          void showBlocked(root, review, resolve).catch(() => resolve(false));
+        });
+        clearTimeout(timer);
+        if (authorized) {
+          try { await beforeReviewRetry(); } catch { throw blocked; }
+          return protectedGitPush(run, args, execution, git);
+        }
+      } else if (showBlocked) {
+        await showBlocked(root, review || { unavailable: true }).catch(() => {});
+      }
+      throw blocked;
     }
     throw error;
   }
@@ -86,7 +103,7 @@ function createReviewAccess(run) {
 
 function registerNativePushProtection(vscode, context, run) {
   const show = require('./sensitive-review').registerSensitiveReview(vscode, context, createReviewAccess(run));
-  showBlocked = (root, review) => show(root ? vscode.Uri.file(root) : undefined, review);
+  showBlocked = (root, review, resolve) => show(root ? vscode.Uri.file(root) : undefined, review, resolve);
   const leases = new Map();
   const remove = directory => fs.rm(directory, { recursive: true, force: true });
   context.subscriptions.push(vscode.commands.registerCommand('sweetiebot.prepareProtectedPush',
