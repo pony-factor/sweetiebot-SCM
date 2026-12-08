@@ -12,6 +12,8 @@ for _sb_parent in _sb_path(__file__).resolve().parents:
         break
 
 import unittest
+import shutil
+import subprocess
 from pathlib import Path
 import sys
 import install
@@ -50,6 +52,10 @@ class GraphCommitActionTests(unittest.TestCase):
         self.assertIn('group:"navigation",order:900', replacement)
         self.assertIn('accessor.get(commandService).executeCommand("sweetiebot.auditRepositoryPrivacy")', replacement)
         self.assertTrue(replacement.endswith(original))
+        node = shutil.which('node')
+        if node:
+            subprocess.run([node, '--check'], input=self.graph_header.replace(original, replacement, 1),
+                           text=True, check=True, capture_output=True)
         self.assertEqual(install.graph_privacy_audit_edits(self.graph_header * 2, "commandService"), [])
         self.assertEqual(install.graph_privacy_audit_edits(self.graph_header.replace('C.has("scm.providerCount")', 'true'), "commandService"), [])
 

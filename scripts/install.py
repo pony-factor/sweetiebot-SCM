@@ -293,7 +293,7 @@ def graph_privacy_audit_edits(js, command):
         f'viewId:{match["view"]},f1:!1,icon:{match["icons"]}.shield,'
         f'precondition:{factory}.has("isWorkspaceTrusted"),'
         f'menu:{{id:{match["menu"]},when:{factory}.has("isWorkspaceTrusted"),'
-        'group:"navigation",order:900}}})}'
+        'group:"navigation",order:900}})}'
         f'async runInView(accessor){{await accessor.get({command}).executeCommand("sweetiebot.auditRepositoryPrivacy")}}'
         '});'
     )
