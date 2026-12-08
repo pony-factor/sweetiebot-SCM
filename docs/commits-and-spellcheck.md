@@ -51,6 +51,19 @@ Use the **Public and unknown visibility** policy to enable additional detectors 
 
 Add exact public email addresses or exact `Name <email>` contributor identities at the narrowest applicable scope. Entries inherit from broader scopes. A contributor entry matches the exact name and address together. These allowlists apply to the built-in email detector. Credential rules, custom patterns, and contextual classifiers can still report the surrounding content.
 
+### File restrictions
+
+Every Sweetiebot push checks the paths introduced or changed in outgoing history. This includes merges, renames, copies, and files removed in a later commit. These restrictions block publication even in audit mode, and one-time authorization cannot bypass them.
+
+| Rule | Built-in restriction |
+| --- | --- |
+| Prohibited file extensions | `.key`, `.p12`, `.pfx`, `.jks`, `.keystore`, `.kdbx`, `.ppk`, and `.pvk`. Environment files such as `.env` and `.env.production` are also blocked. Example, sample, template, and dist variants still go through content scanning. |
+| Prohibited directories | `.ssh`, `.gnupg`, `.aws`, and `.kube` at any depth. |
+| Maximum file size | 12 MiB per Git blob. Individual detectors may impose smaller scan limits. |
+| Maximum file path length | 260 bytes for the entire repository-relative path, including directory separators. |
+
+**Sensitive Content Protection** policies can add prohibited extensions or directory names, or lower either maximum. Extension and directory matching is case-insensitive. The review shows the rule and measured size or length when applicable, with raw paths omitted from records and diagnostics.
+
 ### Shared scan results
 
 The opt-in background scan populates a private cache after the local commit or placeholder is created. Sweetiebot shares completed evidence across worktrees and VS Code windows. A push still verifies the full outgoing Git object inventory, including unpublished history. It can reuse evidence for unchanged objects and complete scans whose detector version, rules, policy, and installed model revisions still match. Concurrent workers share completed results. Incomplete scans are retried, and **Rescan snapshot** runs the detectors fresh. Configured Gitleaks rules are evaluated on each scan.

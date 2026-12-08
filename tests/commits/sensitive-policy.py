@@ -81,6 +81,10 @@ class PolicyTests(unittest.TestCase):
             {'public': {'enforcement': 'audit'}},
             {'repository': {'https://github.com/owner/repo': {}}},
             {'organization': {'github.com/owner': {'visibility': 'private'}}},
+            {'global': {'prohibitedExtensions': ['*.fixture']}},
+            {'global': {'prohibitedDirectories': ['exports/internal']}},
+            {'global': {'maxFileBytes': True}},
+            {'public': {'maxPathBytes': 261}},
         ]:
             with self.subTest(invalid=invalid), self.assertRaises(ValueError):
                 parse_policies(json.dumps(invalid))
@@ -93,6 +97,8 @@ class PolicyTests(unittest.TestCase):
         rendered = render_policy_settings(saved['sensitiveContentPolicies'])
         self.assertIn('Add organization policy', rendered)
         self.assertIn('Add repository policy', rendered)
+        self.assertIn('Maximum file size (bytes)', rendered)
+        self.assertIn('Additional prohibited directories', rendered)
         self.assertIn('&lt;contributor@', rendered)
         self.assertNotIn(CONTRIBUTOR, rendered)
         self.assertNotIn('untrusted-garbage', render_policy_settings('untrusted-garbage'))
@@ -100,6 +106,16 @@ class PolicyTests(unittest.TestCase):
         with patch.object(configurator, 'read_git_string', return_value=raw):
             older_form = configurator.parse_submission(values)
         self.assertEqual(older_form['sensitiveContentPolicies'], saved['sensitiveContentPolicies'])
+
+    def test_file_policy_scopes_only_add_restrictions_or_lower_limits(self):
+        config = {'global': {'prohibitedExtensions': ['.BACKUP'], 'maxPathBytes': 180},
+                  'organization': {'github.com/fictional': {'prohibitedDirectories': ['exports']}},
+                  'repository': {REPO: {'maxPathBytes': 220, 'maxFileBytes': 2048}},
+                  'public': {'maxFileBytes': 1024}}
+        policy = self.resolve(config)
+        self.assertEqual((policy.maxPathBytes, policy.maxFileBytes), (180, 1024))
+        self.assertTrue({'.key', '.backup'} <= set(policy.prohibitedExtensions))
+        self.assertTrue({'.ssh', 'exports'} <= set(policy.prohibitedDirectories))
 
 
 class PolicyPublicationTests(BackgroundCommitFixture):

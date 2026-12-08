@@ -134,6 +134,22 @@ class PublicationTests(BackgroundCommitFixture):
         review = read_review(review_path('/usr/bin/git'))
         self.assertIn('prohibited-file-extension', {item['rule'] for item in review['findings']})
 
+    def test_file_rules_check_merge_paths_even_when_other_parent_is_already_remote(self):
+        self.git('commit', '-qm', 'Clean baseline')
+        self.assertEqual(self.push('origin', 'main').returncode, 0)
+        baseline = self.git('rev-parse', 'HEAD')
+        self.git('switch', '-qc', 'published-fixture')
+        (self.repo / 'fixture.p12').write_text('Fictional certificate bundle')
+        self.git('add', 'fixture.p12')
+        self.git('commit', '-qm', 'Introduce a fixture on the other branch')
+        self.git('push', '-q', 'origin', 'published-fixture')  # Seed prior remote history in the disposable repo.
+        self.git('switch', '-q', 'main')
+        self.git('merge', '--no-ff', '-qm', 'Bring the fixture into main', 'published-fixture')
+        self.assert_blocked(self.push('origin', 'main'))
+        review = read_review(review_path('/usr/bin/git'))
+        self.assertIn('prohibited-file-extension', {item['rule'] for item in review['findings']})
+        self.assertEqual(self.git('ls-remote', 'origin', 'refs/heads/main').split()[0], baseline)
+
     def test_scans_annotated_tag_messages_and_commit_messages(self):
         self.git('commit', '-qm', 'Clean initial commit')
         self.assertEqual(self.push('origin', 'main').returncode, 0)
