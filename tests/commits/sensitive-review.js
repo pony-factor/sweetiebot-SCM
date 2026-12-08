@@ -23,6 +23,14 @@ assert.match(html, /Authorize this push once/);
 assert.match(html, /Open working file/);
 assert.doesNotMatch(html, /untrusted-fixture-photo|redacted-fixture-value|<img/i);
 assert.doesNotMatch(reportHtml({ findings: [row], issues: ['unsupported-binary'] }), /Authorize this push once/);
+const filePolicy = reportHtml({ enforcement: 'block', issues: [], findings: [{
+  ...row, rule: 'maximum-file-path-length', category: 'file-policy', origin: 'file-policy',
+  actualBytes: 278, limitBytes: 260
+}] });
+assert.match(filePolicy, /File restrictions/);
+assert.match(filePolicy, /Path exceeds length limit/);
+assert.match(filePolicy, /278 bytes · Limit 260/);
+assert.doesNotMatch(filePolicy, /Authorize this push once|untrusted-fixture-photo/);
 assert.throws(() => guardRemotePublication('repos/owner/repo/pulls/1/merge-async', 'PUT'),
   { code: 'SWEETIEBOT_SENSITIVE_CONTENT' });
 assert.throws(() => guardRemotePublication('graphql', 'POST', { query: 'mutation { mergePullRequest }' }),
