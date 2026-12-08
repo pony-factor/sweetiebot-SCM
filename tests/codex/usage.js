@@ -64,6 +64,24 @@ assert.equal(weeklyRemaining(usage(bucket(10080, 25), bucket(300, 0))), 75);
 assert.equal(weeklyRemaining(usage(bucket(300, 0), null)), null);
 assert.equal(weeklyRemaining(undefined), null);
 
+const modelLimits = {
+    rate_limit: null,
+    rate_limit_name: 'gpt-6.2-sol',
+    additional_rate_limits: [
+        { limit_name: 'gpt-6.2-sol', rate_limit: {
+            primary_window: bucket(300, 7), secondary_window: bucket(10080, 29),
+        } },
+        { limit_name: 'gpt-6.2-astra', rate_limit: {
+            primary_window: bucket(300, 30), secondary_window: bucket(10080, 40),
+        } },
+    ],
+};
+assert.equal(remaining(modelLimits, 'gpt-6.2-sol'), 93);
+assert.equal(weeklyRemaining(modelLimits, 'gpt-6.2-sol'), 71);
+assert.equal(remaining(modelLimits, 'gpt-6.2-astra'), 70);
+assert.equal(weeklyRemaining(modelLimits, 'gpt-6.2-astra'), 60);
+assert.equal(remaining(modelLimits), 93);
+
 const piePercent = context.scmToolkitUsagePiePercent;
 assert.equal(piePercent(100), 100);
 assert.equal(piePercent(42.4), 42);

@@ -3,6 +3,7 @@
 const fs = require('node:fs/promises');
 const path = require('node:path');
 const os = require('node:os');
+const { createHash, randomUUID } = require('node:crypto');
 const { execFile } = require('node:child_process');
 const { promisify } = require('node:util');
 const { displayName } = require('../codex/pony-profile');
@@ -11,6 +12,56 @@ const run = promisify(execFile);
 async function repositorySessions(root) {
   const { stdout } = await run('git', ['rev-parse', '--absolute-git-dir'], { cwd: root, timeout: 10000 });
   return path.join(stdout.trim(), 'sweetiebot-pr-sessions');
+}
+
+// Only empty status files are shared between hosts. Draft content stays in its
+// owning session. An expired marker cannot block retries after a host crashes.
+const DRAFT_MARKER_LIFETIME = 120000;
+async function draftMarkerDirectory(root, repositoryUrl, branch) {
+  const key = createHash('sha256').update(JSON.stringify([repositoryUrl.toLowerCase(), branch])).digest('hex');
+  return path.join(await repositorySessions(root), 'drafting', key);
+}
+
+const markerId = /^[0-9a-f-]{36}$/;
+async function hasActivePRDraft(root, repositoryUrl, branch, ownId) {
+  const directory = await draftMarkerDirectory(root, repositoryUrl, branch);
+  const entries = await fs.readdir(directory).catch(error => {
+    if (error.code === 'ENOENT') return [];
+    throw error;
+  });
+  for (const id of entries) {
+    if (id === ownId || !markerId.test(id)) continue;
+    const modified = await fs.stat(path.join(directory, id)).then(stat => stat.mtimeMs, error => {
+      if (error.code === 'ENOENT') return 0;
+      throw error;
+    });
+    if (Date.now() - modified < DRAFT_MARKER_LIFETIME) return true;
+  }
+  return false;
+}
+
+async function trackPRDraft(root, repositoryUrl, { branch, draftMarker }, active = () => true) {
+  const id = markerId.test(draftMarker || '') ? draftMarker : randomUUID();
+  const directory = await draftMarkerDirectory(root, repositoryUrl, branch);
+  const file = path.join(directory, id);
+  await fs.mkdir(directory, { recursive: true, mode: 0o700 });
+  await fs.writeFile(file, '', { mode: 0o600 });
+  const dispose = async () => {
+    clearInterval(timer);
+    await fs.rm(file, { force: true }).catch(() => {});
+  };
+  const timer = setInterval(() => {
+    if (!active()) { void dispose(); return; }
+    const now = new Date();
+    void fs.utimes(file, now, now).catch(() => {});
+  }, 30000);
+  timer.unref();
+  return {
+    id,
+    // Once handed off, leave the marker for the receiving host to renew.
+    handoff() { clearInterval(timer); },
+    dispose,
+  };
 }
 
 async function sessionDirectory(vscode, context) {
@@ -37,10 +88,11 @@ async function launchMergeSession(vscode, context, root, url, selection) {
   return launchSession(vscode, context, root, { expandedOnStartup: true }, url, selection);
 }
 
-async function launchBlockerWebSession(vscode, context, root, url, number, selection) {
+async function launchBlockerWebSession(vscode, context, root, url, number, selection, { automatic = false } = {}) {
   if (selection && activeRepairRuntime?.repository === selection.repository &&
       activeRepairRuntime.root === root.fsPath && activeRepairRuntime.accepts(selection))
-    return activeRepairRuntime.open(url,number,selection);
+    return activeRepairRuntime.open(url,number,selection,automatic);
+  if (automatic) throw Error('The original Bulk Merge session is inactive. Start a current-base review to resume automatic repair.');
   return launchSession(vscode, context, root,
     { sessionTitle: `Resolve #${number} [${path.basename(root.fsPath)}]`, ...(selection ? { syncOnly: true } : {}) }, url, selection);
 }
@@ -67,7 +119,7 @@ async function launchSyncPullRequestRepair(vscode, context, root, selection, syn
       const state = handoff.state();
       throw Error(state.rateLimit?.message || state.deferred[0]?.reason || 'Lindsey could not prepare the PR repair.');
     }
-    await require('./pr-workflows').openWorkflow(vscode, handoff.url);
+    await require('../merge/sync-layout').openSyncWorkflow(vscode, handoff.url);
     context.subscriptions?.push(handoff);
     return true;
   } catch (error) { handoff.dispose(); throw error; }
@@ -255,6 +307,7 @@ async function openMergeWorker(vscode, launch) {
 function createBulkRepairRuntime(vscode, context, root, selection, api, execute) {
   const layout=require('../merge/runner-layout');
   const pool=layout.createRepairPool(1);
+  const activeLaunches = new Set();
   let disposed=false;
   const runtime={repository:selection.repository,root:root.fsPath,
     setRunnerCount(count) {pool.setRunnerCount(count);},
@@ -263,17 +316,19 @@ function createBulkRepairRuntime(vscode, context, root, selection, api, execute)
         selection.pullRequests.some(original=>original.number===pr.number && original.head===pr.head &&
           original.base===pr.base && original.url===pr.url));
     },
-    open(url,number,repairSelection) {
+    open(url,number,repairSelection,confirmPrompt) {
       return pool.run(selection.repository+'#'+number,async slot=>{
         if (disposed) throw Error('The bulk repair queue was closed.');
         const initialPrompt=new URLSearchParams(new URL(url).hash.slice(1)).get('q') || '';
-        let finish, batch, close, tabListener, repaired=false;
+        let finish, batch, close, tabListener, promptTimer, submitted=false, repaired=false;
         const completion=new Promise(resolve=>{finish=resolve;});
+        activeLaunches.add(finish);
         const done=completion.then(async()=>{
-          batch?.dispose(); tabListener?.dispose();
+          activeLaunches.delete(finish);
+          batch?.dispose(); tabListener?.dispose(); clearTimeout(promptTimer);
           // Only this repair's task-owned tab is closed. Its conversation
           // remains in ChatGPT history; review tabs and user editors are retained.
-          await close?.();
+          if (!confirmPrompt || submitted) await close?.();
           mergeWorkerTabs.delete(slot);
           mergeDashboardController?.recordRepairWorker?.(slot,null);
           if (repaired && !disposed) {
@@ -284,7 +339,7 @@ function createBulkRepairRuntime(vscode, context, root, selection, api, execute)
         });
         try {
           batch=await require('../merge/batch').createMergeBatch(repairSelection,{
-            branchOnly:true,persistentHandoffs:true,api,execute,destination:new URL(url).origin+new URL(url).pathname,
+            branchOnly:true,persistentHandoffs:true,confirmPrompt,api,execute,destination:new URL(url).origin+new URL(url).pathname,
             makePrompt:()=>initialPrompt+'\n\n'+require('../merge/review-policy').statusUpdateInstructions(
               vscode.workspace?.getConfiguration?.('sweetiebot')?.get('mergePostStatusUpdates',false)===true),
             onResult:async result=>mergeDashboardController?.recordLocalResult?.(result),
@@ -293,7 +348,7 @@ function createBulkRepairRuntime(vscode, context, root, selection, api, execute)
               const settled=repaired || state.deferred.length>0 || state.rateLimit;
               const activity=state.activities?.[number];
               mergeDashboardController?.recordRepairWorker?.(slot,{label:'Repair #'+number,
-                phase:settled?'Finished':activity?.phase==='applying'?'Applying':'Resolving',
+                phase:settled?'Finished':activity?.phase==='applying'?'Applying':confirmPrompt&&!submitted?'Sending prompt':'Resolving',
                 numbers:[number],merged:0,total:1});
               // Allow the callback's response to flush before retiring its tab.
               if (settled) setTimeout(finish,0);
@@ -311,11 +366,25 @@ function createBulkRepairRuntime(vscode, context, root, selection, api, execute)
           tabListener=vscode.window.tabGroups?.onDidChangeTabs?.(()=>{
             if (close.tab && !vscode.window.tabGroups.all.some(group=>group.tabs.includes(close.tab))) finish();
           });
+          if (confirmPrompt) {
+            const timeout=new Promise(resolve=>{promptTimer=setTimeout(()=>resolve(false),195000);});
+            submitted=await Promise.race([batch.promptResult,timeout,completion.then(()=>false)]);
+            clearTimeout(promptTimer);
+            if (!submitted) throw Object.assign(Error('ChatGPT did not confirm sending the repair prompt. The repair tab was kept for inspection.'),
+              { code: 'SWEETIEBOT_REPAIR_PROMPT_UNCONFIRMED' });
+            mergeDashboardController?.recordRepairWorker?.(slot,{label:'Repair #'+number,phase:'Resolving',
+              numbers:[number],merged:0,total:1});
+          }
           return {done,tab:close.tab,dispose:finish};
         } catch (error) {finish();await done.catch(()=>{});throw error;}
       });
     },
-    dispose(){disposed=true;pool.dispose();if(activeRepairRuntime===runtime)activeRepairRuntime=undefined;}
+    dispose(){
+      disposed=true;
+      pool.dispose();
+      for (const finish of activeLaunches) finish();
+      if(activeRepairRuntime===runtime)activeRepairRuntime=undefined;
+    }
   };
   context.subscriptions?.push(runtime);
   return runtime;
@@ -354,8 +423,8 @@ async function createMergeDashboard(vscode, directory, context) {
   let observedDashboardWidth;
   // A dedicated merge workspace owns this layout; no edits to the source window.
   mergeDashboardController = dashboard.startMergeDashboard(vscode, selection, auth.accessToken, {
-    onRefresh: async repairedNumbers => {
-      const next = await activeMergeBatch?.reconcile?.(repairedNumbers);
+    onRefresh: async (repairedNumbers, recoveredCi) => {
+      const next = await activeMergeBatch?.reconcile?.(repairedNumbers, { recoveredCi });
       for (const launch of next?.launches || (next?.url ? [{ url: next.url }] : [])) {
         await openMergeWorker(vscode,launch);
       }
@@ -622,5 +691,5 @@ async function closePRSession(vscode, context) {
   return true;
 }
 
-module.exports = { sessionDirectory, launchPRSession, launchMergeSession, launchBlockerWebSession,
+module.exports = { sessionDirectory, launchPRSession, hasActivePRDraft, trackPRDraft, launchMergeSession, launchBlockerWebSession,
   launchBlockerCodexSession, launchSyncPullRequestRepair, resumePRSession, closePRSession, publishOptionalMergeSummaries };

@@ -131,6 +131,33 @@ function editor(root) {
     assert.match(noticeFailure.warnings[0], /queued messages are preserved/);
     assert(noticeFailure.warnings[0].includes(preserved.destination));
 
+    const staleHost = editor(original);
+    const copied = [];
+    staleHost.commands.getCommands = async () => [];
+    staleHost.env = { clipboard: { async writeText(text) { copied.push(text); } } };
+    staleHost.window.showWarningMessage = async (message, action) => {
+      staleHost.warnings.push(message);
+      assert.equal(action, 'Copy Trial Instructions');
+      return action;
+    };
+    const staleTrial = await openExperimentWorkspace(staleHost, { baseDirectory: copies });
+    assert.equal(staleTrial.directionSent, false);
+    assert.deepEqual(staleHost.calls.map(call => call[0]), ['vscode.openFolder']);
+    assert.equal(copied.length, 1);
+    assert(copied[0].includes(staleTrial.destination));
+    assert(copied[0].includes('Run tests, builds, trial edits'));
+
+    const unreadyChat = editor(original);
+    const runUnready = unreadyChat.commands.executeCommand;
+    unreadyChat.commands.executeCommand = (id, ...args) => {
+      if (id === 'sweetiebot.readCodexIdentity') throw new Error('Codex view is starting');
+      return runUnready(id, ...args);
+    };
+    const unready = await openExperimentWorkspace(unreadyChat, { baseDirectory: copies });
+    assert.equal(unready.directionSent, false);
+    assert.deepEqual(unreadyChat.calls.map(call => call[0]), ['vscode.openFolder']);
+    assert(unreadyChat.warnings[0].includes(unready.destination));
+
     const noChat = editor(original);
     const withoutChat = noChat.commands.executeCommand;
     noChat.commands.executeCommand = async (id, ...args) => id === 'sweetiebot.readCodexIdentity'
@@ -169,8 +196,12 @@ function editor(root) {
     trialEditor.window.showWarningMessage = async () => 'Move to Trash';
     await assert.rejects(trashExperimentWorkspace(trialEditor, trial), /Trash unavailable/);
     assert.deepEqual(trialEditor.calls, [], 'A failed Trash move leaves the window open');
+    trialEditor.window.showWarningMessage = async () => { throw new Error('Unexpected confirmation'); };
+    await assert.rejects(trashExperimentWorkspace(trialEditor, trial, { ludicrousMode: true }), /Trash unavailable/);
+    assert.deepEqual(trialEditor.calls, [], 'A failed Trash move in Ludicrous mode leaves the window open');
     trialEditor.window.tabGroups = { all: [{ tabs: [{ isDirty: true }] }] };
     await assert.rejects(trashExperimentWorkspace(trialEditor, trial), /unsaved editor changes/);
+    await assert.rejects(trashExperimentWorkspace(trialEditor, trial, { ludicrousMode: true }), /unsaved editor changes/);
     trialEditor.window.tabGroups.all = [];
     trialEditor.workspace.fs.delete = async (uri, options) => {
       assert.equal(uri.fsPath, second.directory);
@@ -178,7 +209,7 @@ function editor(root) {
       await fs.rename(uri.fsPath, path.join(tmp, 'Trash'));
       trialEditor.calls.push('trashed');
     };
-    assert.deepEqual(await trashExperimentWorkspace(trialEditor, trial), { trialTrashed: true });
+    assert.deepEqual(await trashExperimentWorkspace(trialEditor, trial, { ludicrousMode: true }), { trialTrashed: true });
     assert.deepEqual(trialEditor.calls, ['trashed', 'workbench.action.closeWindow']);
     assert.equal(git('-C', original, 'status', '--short'), before.status);
 

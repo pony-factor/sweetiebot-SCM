@@ -10,6 +10,8 @@ const { promisify } = require('node:util');
 const { pathToFileURL } = require('node:url');
 const { connectLindseyResolver } = require('./lindsey-resolver-auth');
 const { validateDecisions } = require('./resolution-commits');
+const { confirmSync } = require('./sync-confirmation');
+const { prepareSyncLayout } = require('./sync-layout');
 
 const exec = promisify(execFile);
 const sha256 = data => createHash('sha256').update(data).digest('hex');
@@ -59,7 +61,7 @@ function inside(root, relative) {
   return resolved;
 }
 
-async function inspectPreview(repository, temporary, manifest) {
+async function inspectPreview(repository, temporary, manifest, semanticPaths = []) {
   const root = repository.rootUri?.fsPath;
   if (!root || manifest?.version !== 1 || !Array.isArray(manifest.files)
       || !manifest.files.length || manifest.files.length > 512
@@ -74,6 +76,7 @@ async function inspectPreview(repository, temporary, manifest) {
   for (const entry of manifest.files) {
     if (!safeRelative(entry?.path) || seen.has(entry.path)
         || !safeRelative(entry?.candidate) || entry.candidate.includes('/')
+        || (entry.deleted !== undefined && typeof entry.deleted !== 'boolean')
         || !/^[a-f0-9]{64}$/i.test(entry.originalSha || '')) {
       throw new Error('Lindsey returned an invalid or duplicate conflict file.');
     }
@@ -82,11 +85,19 @@ async function inspectPreview(repository, temporary, manifest) {
     const candidate = inside(temporary, entry.candidate);
     const stat = await fs.lstat(target);
     const proposalStat = await fs.lstat(candidate);
-    if (!stat.isFile() || !proposalStat.isFile() || proposalStat.size > 256 * 1024) {
+    if (!stat.isFile() || !proposalStat.isFile() || proposalStat.size > 256 * 1024 ||
+        (entry.deleted && proposalStat.size !== 0)) {
       throw new Error('Conflict resolution only supports regular text files up to 256 KiB.');
     }
-    if (!(await git(root, ['ls-files', '-u', '--', entry.path]))) {
-      throw new Error(entry.path + ' is no longer an unresolved conflict.');
+    if (!(await git(root, ['--literal-pathspecs', 'ls-files', '-u', '--', entry.path]))) {
+      const staged = semanticPaths.includes(entry.path) &&
+        await git(root, ['--literal-pathspecs', 'ls-files', '--stage', '-z', '--', entry.path]);
+      if (!staged || !/^100(?:644|755) [a-f0-9]{40,64} 0\t[^\0]+\0?$/.test(staged)) {
+        throw new Error(entry.path + ' is not an unresolved conflict or approved semantic supporting file.');
+      }
+    }
+    if (await fs.realpath(target) !== path.join(await fs.realpath(root), entry.path)) {
+      throw Error('Proposal target must not traverse symlinks.');
     }
     const original = await fs.readFile(target);
     if (sha256(original) !== entry.originalSha) {
@@ -96,38 +107,43 @@ async function inspectPreview(repository, temporary, manifest) {
     if (proposed.includes(0) || proposed.toString('utf8').includes('\uFFFD')) {
       throw new Error('Lindsey returned invalid text for ' + entry.path);
     }
-    files.push({ path: entry.path, target, candidate, original, proposed });
+    files.push({ path: entry.path, target, candidate, original, proposed, mode: stat.mode, deleted: entry.deleted });
   }
   return files;
 }
 
-async function applyPreview(repository, temporary, manifest) {
-  const files = await inspectPreview(repository, temporary, manifest);
+async function applyPreview(repository, temporary, manifest, semanticPaths = []) {
+  const files = await inspectPreview(repository, temporary, manifest, semanticPaths);
   const applied = [];
   try {
     for (const file of files) {
       if (sha256(await fs.readFile(file.target)) !== sha256(file.original)) {
         throw new Error(file.path + ' was edited during approval. No further proposals were applied.');
       }
-      await fs.writeFile(file.target, file.proposed);
+      if (file.deleted) await fs.unlink(file.target);
+      else await fs.writeFile(file.target, file.proposed);
       applied.push(file);
     }
   } catch (error) {
-    for (const file of applied.reverse()) await fs.writeFile(file.target, file.original);
+    for (const file of applied.reverse()) {
+      if (file.deleted) await fs.writeFile(file.target, file.original, { flag: 'wx', mode: file.mode & 0o777 });
+      else await fs.writeFile(file.target, file.original);
+    }
     throw error;
   }
   await repository.status();
   return files.length;
 }
 
-async function generatePreview(vscode, repository, { sync = false, lindsey, run = exec, findScript = lindseyScript } = {}) {
+async function generatePreview(vscode, repository, { sync = false, lindsey, run = exec, findScript = lindseyScript, semanticPaths = [] } = {}) {
   const root = repository.rootUri?.fsPath;
   if (!root) throw new Error('No local Git repository selected.');
   const temporary = await fs.mkdtemp(path.join(os.tmpdir(), 'sweetiebot-lindsey-'));
+  let receipt;
   try {
     let manifest;
     if (lindsey) {
-      manifest = await lindsey(root, temporary);
+      manifest = await lindsey(root, temporary, value => { receipt = value; });
     } else try {
       const script = findScript(root, vscode.workspace?.workspaceFolders || []);
       const { stdout } = await run(process.execPath,
@@ -146,34 +162,34 @@ async function generatePreview(vscode, repository, { sync = false, lindsey, run 
         : 'Lindsey could not prepare conflict proposals. Check the local resolution service and retry. No resolutions were applied.');
     }
     if (manifest === undefined) return undefined;
-    const files = await inspectPreview(repository, temporary, manifest);
+    const files = await inspectPreview(repository, temporary, manifest, semanticPaths);
     const decisions = sync && manifest.decisions !== undefined ? validateDecisions(manifest.decisions) : undefined;
-    if (decisions) {
-      if (decisions.length !== files.length || decisions.some(decision => !files.some(file => file.path === decision.path))) {
-        throw Error('Each proposed conflict resolution needs its own decision.');
-      }
-      const document = await vscode.workspace.openTextDocument({ language: 'plaintext',
-        content: decisions.map(({ path, title, description }) => [path, title, description].join('\n\n')).join('\n\n---\n\n') });
-      await vscode.window.showTextDocument(document, { preview: false });
+    if (decisions && (decisions.length !== files.length || decisions.some(decision => !files.some(file => file.path === decision.path)))) {
+      throw Error('Each proposed conflict resolution needs its own decision.');
     }
-    for (const file of files) {
-      await vscode.commands.executeCommand('vscode.diff',
-        vscode.Uri.file(file.target), vscode.Uri.file(file.candidate),
-        'Lindsey proposal: ' + file.path);
+    const showDiff = (file, options) => vscode.commands.executeCommand('vscode.diff',
+      vscode.Uri.file(file.target), vscode.Uri.file(file.candidate),
+      (file.deleted ? 'Lindsey proposes deleting: ' : 'Lindsey proposal: ') + file.path, options);
+    if (sync) {
+      const { left, right } = await prepareSyncLayout(vscode);
+      if (!await confirmSync(vscode, right, files, decisions,
+        file => showDiff(file, { viewColumn: left, preserveFocus: true, preview: true }), receipt?.closeBrowser)) return undefined;
+    } else {
+      for (const file of files) await showDiff(file);
+      const action = 'Apply proposed resolutions';
+      const approval = await vscode.window.showInformationMessage(
+        'Review the Lindsey diff editors, then choose Apply proposed resolutions to write ' + files.length + ' working-tree file(s). Nothing will be staged, committed or pushed.', action);
+      if (approval !== action) return undefined;
     }
-    const action = sync ? 'Apply and sync with Lindsey' : 'Apply proposed resolutions';
-    const approval = await vscode.window.showInformationMessage(sync
-      ? decisions ? 'Review the Lindsey diffs and decision explanations. Apply and sync with Lindsey will create the file-level decision commits, then commit the remaining sync and publish as the configured Lindsey App identity.'
-        : 'Review the Lindsey diff editors. Apply and sync with Lindsey will stage these ' + files.length + ' resolved file(s), commit the synchronization and publish using the configured Lindsey App identity.'
-      : 'Review the Lindsey diff editors, then choose Apply proposed resolutions to write ' + files.length + ' working-tree file(s). Nothing will be staged, committed or pushed.', action);
-    if (approval !== action) return undefined;
-    const applied = await applyPreview(repository, temporary, manifest);
-    if (sync) return { files: files.map(file => ({ path: file.path, sha256: sha256(file.proposed) })),
+    const applied = await applyPreview(repository, temporary, manifest, semanticPaths);
+    if (sync) return { files: files.map(file => file.deleted
+      ? { path: file.path, deleted: true } : { path: file.path, sha256: sha256(file.proposed) }),
       ...(decisions ? { decisions } : {}) };
     void vscode.window.showInformationMessage(
       'Applied Lindsey proposals to ' + applied + ' file(s). Review, stage and commit the results yourself.');
     return undefined;
   } finally {
+    receipt?.dispose();
     await fs.rm(temporary, { recursive: true, force: true });
   }
 }

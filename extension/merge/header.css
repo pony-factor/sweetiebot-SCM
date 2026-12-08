@@ -1,4 +1,4 @@
-/* Shared by the bulk dashboard and nonce-scoped local merge handoff. */
+/* Shared styles for the Lindsey dashboard, handoff, and sync confirmation. */
 :root {
   --merge-surface:var(--vscode-editorWidget-background,var(--vscode-sideBar-background,#171a22));
   --merge-border:var(--vscode-panel-border,var(--vscode-widget-border,#444));
@@ -18,5 +18,29 @@
   display:block;flex:0 0 32px;width:32px;height:32px;object-fit:contain;
   margin:0;border-radius:9px;border:1px solid var(--merge-border);background:var(--merge-surface)
 }
+.merge-header .owner-logo.handoff-mark{
+  display:grid;place-items:center;box-sizing:border-box;
+  color:var(--merge-complete-color,#ac11ff);font-size:19px;font-weight:700
+}
+.merge-content{max-width:900px;margin:32px auto;padding:0 22px 56px}
+.merge-card{
+  padding:24px;border:1px solid var(--merge-border);border-radius:16px;
+  background:var(--merge-surface);box-shadow:0 6px 24px rgba(0,0,0,.06)
+}
+.merge-result-card{
+  border:1px solid var(--merge-border);border-radius:12px;background:var(--vscode-editor-background);
+  padding:14px 16px;min-width:0
+}
+.merge-button{
+  padding:8px 14px;border:1px solid var(--merge-border);border-radius:8px;
+  color:var(--vscode-editor-foreground);background:var(--vscode-editor-background);font:inherit;cursor:pointer
+}
+.merge-button:hover:not(:disabled){background:var(--vscode-toolbar-hoverBackground,var(--merge-surface))}
+.merge-button:focus-visible{outline:2px solid var(--vscode-focusBorder,currentColor);outline-offset:2px}
+.merge-button:disabled{opacity:.65;cursor:default}
 @media(max-width:900px){.merge-header{padding:12px 14px}}
-@media(max-width:650px){.merge-header .dashboard-brand h1{font-size:15px}}
+@media(max-width:650px){
+  .merge-header .dashboard-brand h1{font-size:15px}
+  .merge-content{margin:18px auto;padding:0 12px 28px}
+  .merge-card{padding:17px;border-radius:12px}
+}

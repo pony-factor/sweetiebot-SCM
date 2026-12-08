@@ -233,8 +233,8 @@ async function main() {
     'Removing duplicate human credit preserves the assistant credit');
   assert.deepEqual(happy.calls.map(args => args[0]), ['pr', 'pr', 'api', 'api', 'api', 'api', 'pr']);
 
-  // A bot-created PR keeps its opener but must never enter GitHub's native
-  // squash endpoint (which would author its commit as codex-pony[bot]).
+  // Bot-opened PRs use the guarded squash path that can credit the original
+  // human author alongside the opener.
   const botOpened = mockMerge({ stackMetadata: {
     stack: null, user: { login: 'codex-pony[bot]', type: 'Bot' }
   } });
@@ -253,7 +253,7 @@ async function main() {
   assert.equal(handled, true);
   assert.equal(botResult.merged, true);
   assert.equal(botOpened.calls.some(args => args.includes('--method')), false,
-    'A bot opener must not reach the bot-authored squash merge endpoint');
+    'A bot opener must go through the guarded merge handler');
   const blockedRewrite = mockMerge({ stackMetadata: {
     stack: null, user: { login: 'codex-pony[bot]', type: 'Bot' }
   } });

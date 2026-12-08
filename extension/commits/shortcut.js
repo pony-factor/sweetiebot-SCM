@@ -11,6 +11,10 @@ function registerCommitShortcut(vscode, context) {
   context.subscriptions.push(vscode.commands.registerCommand('sweetiebot.commit', async uri => {
     const repository = await resolveCommitRepository(vscode, uri);
     if (!repository) return;
+    if (vscode.workspace.getConfiguration('sweetiebot', repository.rootUri).get('stagingGroups', false)) {
+      // Never fall through to an all-index commit if the group provider is unavailable.
+      return vscode.commands.executeCommand('sweetiebot.commitFirstStagingGroup', repository.rootUri);
+    }
     return vscode.commands.executeCommand('git.commit', repository.rootUri);
   }));
 }

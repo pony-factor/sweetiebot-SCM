@@ -1,6 +1,8 @@
 // Preserve branch order and featured membership when searching by name.
 function scmToolkitFilterBranchStrip(branches, featuredCount, query) {
-    const needle = String(query || '').trim().toLowerCase();
+    const search = String(query || '').trim();
+    const qualifiedBranch = search.match(/^[a-z0-9-]+:([^/:\s][^:\s]*)$/i);
+    const needle = (qualifiedBranch?.[1] ?? search).toLowerCase();
     if (!needle) return { branches, featuredCount };
     const matching = [];
     let matchingFeatured = 0;

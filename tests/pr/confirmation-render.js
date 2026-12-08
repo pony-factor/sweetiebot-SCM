@@ -285,6 +285,11 @@ lightbox.close();
 assert.equal(context.imageSourcePage('https://derpicdn.net/img/download/2022/9/26/2954957__safe.png'),'https://derpibooru.org/images/2954957');
 assert.equal(context.imageSourcePage('https://static.manebooru.art/img/2021/12/25/4017785/large.png'),'https://manebooru.art/images/4017785');
 assert.equal(context.imageSourcePage('https://example.com/img/2021/12/25/4017785/large.png'),'https://example.com/img/2021/12/25/4017785/large.png','Unknown hosts are not guessed');
+const duplicatePostStart=pendingImages.length;
+context.imageIndex('[![Large](https://derpicdn.net/large.png)](https://derpibooru.org/images/42)\n[![Medium](https://derpicdn.net/medium.png)](https://www.derpibooru.org/42?ref=gallery)\n[![Different](https://derpicdn.net/different.png)](https://derpibooru.org/images/43)');
+for(const item of pendingImages.slice(duplicatePostStart)){item.naturalWidth=400;item.onload();}
+assert.equal(images.children.length,2,'Different representations of one individual post collapse, but distinct posts remain');
+assert.equal(images.children[0].children[1].textContent,'Large');
 const orderingStart=pendingImages.length;
 context.imageIndex('![First](https://example.com/first.png)\n![Second](https://example.com/second.png)\n![Duplicate](https://example.com/first.png)');
 assert.equal(images.children.length,0,'Unverified image URLs never reserve empty card slots');
@@ -429,7 +434,12 @@ console.log('Confirmation Markdown, lightbox, image fallback, and close action c
   await context.refresh();
   assert.equal(getElementById('pony-section').hidden,true,'Switching back to PR-only removes the pony column');
   assert.equal(getElementById('subtitle').textContent,'Pull request published. Review the details.');
-  layoutState={...layoutState,ci:{state:'pending',message:'CI checks are still running or queued — Compile bridge.'}};
+  layoutState={...layoutState,mergeIssue:{kind:'access',message:'The Lindsey GitHub App does not have access.'},mergeHelpAvailable:true};
+  await context.refresh();
+  assert.equal(getElementById('merge-issue-title').textContent,'GitHub access required');
+  assert.equal(getElementById('pr-number').href,layoutState.result.url);
+  assert.equal(getElementById('merge-help').hidden,true);
+  layoutState={...layoutState,mergeIssue:undefined,ci:{state:'pending',message:'CI checks are still running or queued — Compile bridge.'}};
   await context.refresh();
   assert.equal(getElementById('ci-status').hidden,false,'CI is visible before a merge attempt');
   assert.match(getElementById('ci-status').textContent,/running or queued.*Compile bridge/);
@@ -554,6 +564,19 @@ console.log('Confirmation Markdown, lightbox, image fallback, and close action c
   assert.equal(getElementById('draft-status').textContent,layoutState.errors.publish,'Show the specific error');
   assert.equal(getElementById('draft-status').hidden,false);
   assert.equal(getElementById('pr-number').hidden,true,'An unsuccessful publication has no PR badge');
+  layoutState={...layoutState,errors:{},waitingForCommits:true};
+  await context.refresh();
+  assert.equal(getElementById('title').textContent,'Waiting for queued commits');
+  assert.equal(getElementById('publish').hidden,true);
+  layoutState={...layoutState,waitingForCommits:false,draftStopped:'No published commits ahead of main.'};
+  await context.refresh();
+  assert.equal(getElementById('title').textContent,'No draft needed');
+  assert.equal(getElementById('draft-status').textContent,layoutState.draftStopped);
+  assert.equal(getElementById('publish').hidden,true);
+  layoutState={...layoutState,draftStopped:undefined,result:{number:439},mergeResult:{merged:true,alreadyMerged:true}};
+  await context.refresh();
+  assert.equal(getElementById('title').textContent,'Already merged');
+  assert.equal(getElementById('merge-buttons').hidden,true);
   console.log('Kefania title, number badge and publication status checks passed.');
 
   let merges=0, prompts=0;
@@ -662,6 +685,10 @@ console.log('Confirmation Markdown, lightbox, image fallback, and close action c
   await getElementById('merge').onclick();
   assert.equal(closes,1,'Pending pony cache storage keeps the confirmation visible');
   state.ponyCachePending=false;
+  state.artworkRefreshPending=true;
+  await getElementById('merge').onclick();
+  assert.equal(closes,1,'Pending fan art enrichment keeps a merged confirmation visible');
+  state.artworkRefreshPending=false;
   state.errors={ponyCache:'Publication failed'};
   await getElementById('merge').onclick();
   assert.equal(closes,1,'Failed pony cache publication remains inspectable');
@@ -672,6 +699,14 @@ console.log('Confirmation Markdown, lightbox, image fallback, and close action c
   context.refresh=async()=>state;
   await getElementById('merge').onclick();
   assert.equal(closes,2,'Confirmed merge closes after pony profile and cache finish');
+  state={result:{number:2},closeAfterMerge:false,pony:{slug:'maud-pie'}};
+  context.refresh=async()=>assert.fail('An externally merged PR closes without refreshing the status');
+  context.fetch=async (_url,options)=>options?.method==='POST'
+    ? {ok:true,json:async()=>({merged:true,alreadyMerged:true})}
+    : {ok:true,json:async()=>state};
+  await getElementById('merge').onclick();
+  assert.equal(closes,3,'An externally merged PR closes on click even with automatic closing disabled');
+  context.refresh=async()=>state;
   getElementById('close-confirmation').onclick=originalClose;
   let nativeCloses=0;
   mockWindow.close=()=>{nativeCloses++;};

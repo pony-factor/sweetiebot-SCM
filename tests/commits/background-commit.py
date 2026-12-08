@@ -38,6 +38,152 @@ from tests.fixtures.background_commit_support import BackgroundCommitFixture
 
 
 class BackgroundCommitRecoveryTests(BackgroundCommitFixture):
+    def test_staging_group_uses_durable_title_and_preserves_other_staged_changes(self):
+        self.git('commit', '-qm', 'Base')
+        (self.repo / 'story.txt').write_text('Selected change\n')
+        (self.repo / 'other.txt').write_text('Other staged change\n')
+        self.git('add', 'story.txt', 'other.txt')
+        (self.repo / 'story.txt').write_text('Later working edit\n')
+        full = self.git('write-tree')
+        group = worker.prepare_group_preflight({
+            'paths': ['story.txt'], 'parent': self.git('rev-parse', 'HEAD'), 'fullTree': full})
+        with tempfile.TemporaryDirectory() as temporary:
+            env = {**os.environ, 'GIT_INDEX_FILE': str(Path(temporary) / 'index')}
+            self.git('read-tree', group['tree'], env=env)
+            with patch.dict(os.environ, env):
+                approved = self.approved_snapshot()
+        self.assertEqual([item['path'] for item in approved['files']], ['story.txt'])
+        directory = self.queue(message='', groupSelection=group, expectedTree=group['tree'],
+                               normalizedTree=group['tree'], validatedSnapshot=approved,
+                               trailer='Co-authored-by: Codex <noreply@openai.com>', push=True)
+        self.assertEqual(self.git('show', 'HEAD:story.txt'), 'Selected change')
+        self.assertEqual(self.git('diff', '--cached', '--name-only'), 'other.txt')
+        self.assertEqual(self.git('write-tree'), full)
+        self.assertEqual((self.repo / 'story.txt').read_text(), 'Later working edit\n')
+        with patch.object(worker.core, 'generate_message', return_value=('🧪 Group title', '')):
+            worker.work(directory)
+        self.assertEqual(self.git('log', '-1', '--format=%s'), '🧪 Group title')
+        self.assertIn('Co-authored-by: Codex <noreply@openai.com>', self.git('log', '-1', '--format=%B'))
+        self.assertEqual(self.git('ls-remote', 'origin', 'refs/heads/main').split()[0],
+                         self.git('rev-parse', 'HEAD'))
+        self.assertEqual(self.git('diff', '--cached', '--name-only'), 'other.txt')
+
+    def test_group_capture_rejects_changed_selection_and_preserves_other_whitespace(self):
+        self.git('commit', '-qm', 'Base')
+        self.git('config', 'sweetiebot.normalize-staged-whitespace', 'true')
+        (self.repo / 'story.txt').write_text('Selected trailing  ')
+        (self.repo / 'other.txt').write_text('Untouched trailing  ')
+        self.git('add', 'story.txt', 'other.txt')
+        selection = {'paths': ['story.txt'], 'parent': self.git('rev-parse', 'HEAD'),
+                     'fullTree': self.git('write-tree')}
+        other = self.git('rev-parse', ':other.txt')
+        group = worker.prepare_group_preflight(selection)
+        self.assertEqual(self.git('rev-parse', ':other.txt'), other)
+        self.assertEqual((self.repo / 'story.txt').read_text(), 'Selected trailing\n')
+        (self.repo / 'other.txt').write_text('Restaged\n')
+        self.git('add', 'other.txt')
+        with self.assertRaisesRegex(RuntimeError, 'staged content changed'):
+            self.queue(groupSelection=group, expectedTree=group['tree'])
+        self.assertEqual(self.git('rev-parse', 'HEAD'), selection['parent'])
+
+    def test_checkbox_disabled_during_generation_keeps_finalized_commit_local(self):
+        policy = self.root / 'push-policy.json'
+        policy.write_text(json.dumps({'enabled': True}))
+        directory = self.queue(message='', push=True, pushPolicy=str(policy))
+
+        def generate(*args, **kwargs):
+            policy.write_text(json.dumps({'enabled': False}))
+            return '🧪 Final local title', ''
+
+        with patch.object(worker.core, 'generate_message', side_effect=generate):
+            worker.work(directory)
+
+        self.assertEqual(self.job(directory)['phase'], 'done')
+        self.assertEqual(self.git('log', '-1', '--format=%s'), '🧪 Final local title')
+        self.assertFalse(self.job(directory)['push'])
+        self.assertEqual(self.git('ls-remote', 'origin', 'refs/heads/main'), '')
+
+    def test_checkbox_enabled_during_generation_publishes_finalized_commit(self):
+        policy = self.root / 'push-policy.json'
+        policy.write_text(json.dumps({'enabled': False}))
+        directory = self.queue(message='', push=False, pushPolicy=str(policy))
+
+        def generate(*args, **kwargs):
+            policy.write_text(json.dumps({'enabled': True}))
+            return '🧪 Final published title', ''
+
+        with patch.object(worker.core, 'generate_message', side_effect=generate):
+            worker.work(directory)
+
+        self.assertEqual(self.job(directory)['phase'], 'done')
+        self.assertEqual(self.git('ls-remote', 'origin', 'refs/heads/main').split()[0],
+                         self.git('rev-parse', 'HEAD'))
+
+    def test_checkbox_disabled_during_remote_guard_prevents_dispatch(self):
+        policy = self.root / 'push-policy.json'
+        policy.write_text(json.dumps({'enabled': True}))
+        directory = self.queue(push=True, pushPolicy=str(policy))
+
+        def guard(*args, **kwargs):
+            policy.write_text(json.dumps({'enabled': False}))
+
+        with patch.object(merged_branch, 'require_unmerged', side_effect=guard):
+            worker.work(directory)
+
+        self.assertEqual(self.job(directory)['phase'], 'done')
+        self.assertEqual(self.git('ls-remote', 'origin', 'refs/heads/main'), '')
+
+    def test_manual_push_overrides_disabled_checkbox(self):
+        policy = self.root / 'push-policy.json'
+        policy.write_text(json.dumps({'enabled': False}))
+        directory = self.queue(message='', push=False, pushPolicy=str(policy))
+        self.assertTrue(worker.request_push({}, start=False)['queued'])
+        with patch.object(worker.core, 'generate_message', return_value=('🧪 Manual push', '')):
+            worker.work(directory)
+        self.assertEqual(self.job(directory)['phase'], 'done')
+        self.assertEqual(self.git('ls-remote', 'origin', 'refs/heads/main').split()[0],
+                         self.git('rev-parse', 'HEAD'))
+
+    def test_undo_during_title_generation_releases_only_the_latest_commit(self):
+        first = self.queue(push=False)
+        self.git('push', '-q', 'origin', 'main')
+        (self.repo / 'story.txt').write_text('second change\n')
+        self.git('add', 'story.txt')
+        second = self.queue(message='', push=True)
+        original_tip = self.job(second)['sha']
+        (self.repo / 'story.txt').write_text('later unstaged edit\n')
+        (self.repo / 'extra.txt').write_text('later staged edit\n')
+        self.git('add', 'extra.txt')
+        index_tree = self.git('write-tree')
+
+        def generate(*args, **kwargs):
+            self.assertEqual(self.job(second)['phase'], 'generating')
+            self.assertTrue(worker.undo_pending_commit(original_tip))
+            return '🧪 Discard this title', ''
+
+        with patch.object(worker.core, 'generate_message', side_effect=generate):
+            worker.work(second)
+
+        self.assertEqual(self.git('rev-parse', 'HEAD'), self.job(first)['sha'])
+        self.assertEqual(self.git('rev-parse', 'ORIG_HEAD'), original_tip)
+        self.assertEqual(self.git('write-tree'), index_tree)
+        self.assertEqual((self.repo / 'story.txt').read_text(), 'later unstaged edit\n')
+        self.assertEqual(self.job(second)['phase'], 'cancelled')
+        self.assertFalse(self.job(second)['push'])
+        entries = worker.queue_entries(self.repo / '.git' / worker.MARKER)
+        self.assertEqual([entry['id'] for entry in entries], [first.name])
+        self.assertEqual(self.git('ls-remote', 'origin', 'refs/heads/main').split()[0],
+                         self.job(first)['sha'])
+
+    def test_undo_initial_pending_commit_keeps_the_staged_tree(self):
+        directory = self.queue(message='')
+        tip = self.job(directory)['sha']
+        tree = self.git('write-tree')
+        self.assertTrue(worker.undo_pending_commit(tip))
+        self.assertEqual(worker.state(), ('refs/heads/main', ''))
+        self.assertEqual(self.git('write-tree'), tree)
+        self.assertEqual(self.job(directory)['phase'], 'cancelled')
+
     def test_commit_and_push_without_remotes_commits_locally(self):
         self.git('remote', 'remove', 'origin')
         directory = self.queue(push=True)
@@ -421,6 +567,17 @@ class BackgroundCommitRecoveryTests(BackgroundCommitFixture):
         worker.wait_for_background('/usr/bin/git', [])
         self.assertEqual(self.job(directory)['phase'], 'done')
 
+    def test_pr_status_only_reports_jobs_related_to_the_requested_branch(self):
+        directory = self.queue(push=True)
+        job = self.job(directory)
+        job.update(phase='blocked', error='The branch advanced; background commit was paused.')
+        worker.write_journal(directory / 'job.json', job)
+        current = job['branch'].removeprefix('refs/heads/')
+        self.git('branch', 'ready-for-pr')
+        self.assertEqual(worker.pr_commit_status('ready-for-pr'), {})
+        self.assertEqual(worker.pr_commit_status(current)['error'], job['error'])
+        self.assertEqual(self.job(directory)['phase'], 'blocked')
+
     def test_superseded_job_is_archived_without_touching_history_or_work(self):
         directory = self.superseded_blocked_job()
         old = self.job(directory)['sha']
@@ -505,7 +662,31 @@ class BackgroundCommitRecoveryTests(BackgroundCommitFixture):
         worker.reconcile_published_jobs(self.repo / '.git')
         self.assertEqual(self.job(directory)['phase'], 'blocked')
 
-    def test_tls_guard_retries_three_times_before_blocking_or_continuing(self):
+    def test_offline_publication_check_leaves_title_finalization_pending(self):
+        directory = self.queue(message='', push=True)
+        original_head = self.git('rev-parse', 'HEAD')
+        git = worker.git
+
+        def offline(*args, **kwargs):
+            if args[0] == 'ls-remote':
+                return subprocess.CompletedProcess(
+                    args, 128, stdout='', stderr='fatal: Could not resolve host: github.com')
+            return git(*args, **kwargs)
+
+        with patch.object(worker, 'git', side_effect=offline), \
+                patch.object(worker.core, 'generate_message', return_value=('🧪 Generated title', '')) as generate:
+            worker.work(directory)
+            generate.assert_called_once()
+        self.assertEqual(self.job(directory)['phase'], 'finalizing')
+        self.assertFalse(self.job(directory).get('error'))
+        self.assertEqual(self.git('rev-parse', 'HEAD'), original_head)
+        with patch.object(worker.core, 'generate_message') as generate:
+            worker.work(directory)
+            generate.assert_not_called()
+        self.assertEqual(self.job(directory)['phase'], 'done')
+        self.assertEqual(self.git('log', '-1', '--format=%s'), '🧪 Generated title')
+
+    def test_tls_guard_retries_then_keeps_push_pending_until_connectivity_returns(self):
         error = 'Post "https://api.github.com/graphql": net/http: TLS handshake timeout'
         directory = self.queue(push=True)
         with patch.object(merged_branch, 'require_unmerged', side_effect=[RuntimeError(error), RuntimeError(error), RuntimeError(error), None]) as guard, patch.object(worker.time, 'sleep') as sleep:
@@ -519,10 +700,13 @@ class BackgroundCommitRecoveryTests(BackgroundCommitFixture):
         with patch.object(merged_branch, 'require_unmerged', side_effect=RuntimeError(error)) as guard, patch.object(worker.time, 'sleep') as sleep:
             worker.work(failed)
             self.assertEqual(guard.call_count, 4)
-            self.assertEqual(self.job(failed)['phase'], 'blocked')
-            self.assertTrue(self.job(failed)['network_retries_exhausted'])
+            self.assertEqual(self.job(failed)['phase'], 'pushing')
+            self.assertFalse(self.job(failed).get('error'))
+        original_head = self.git('rev-parse', 'HEAD')
+        with patch.object(merged_branch, 'require_unmerged', return_value=None):
             worker.work(failed)
-            self.assertEqual(guard.call_count, 4, 'Exhausted jobs stay paused until a manual retry')
+        self.assertEqual(self.job(failed)['phase'], 'done')
+        self.assertEqual(self.git('rev-parse', 'HEAD'), original_head)
 
     def test_non_network_guard_failure_is_not_retried(self):
         with patch.object(worker.time, 'sleep') as sleep:

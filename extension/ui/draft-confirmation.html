@@ -79,7 +79,7 @@ document.title = 'Kefania confirmation · ' + confirmationToken;
 const fragment = new URLSearchParams(location.hash.slice(1));
 history.replaceState(null, '', location.pathname);
 const el = id => document.getElementById(id);
-let lastProfile, lastBody;
+let lastProfile, lastPonyArt, lastBody;
 let imageSources=[],currentImage=-1,focusBeforeLightbox,imageGeneration=0;
 const lightbox=el('image-lightbox');
 // Round expanded artwork only, including when object-fit adds letterboxing.
@@ -249,6 +249,21 @@ async function recoverPonyImages(pony){
     return [{url,source:'https://derpibooru.org/images/'+image.id,label:'Show capture · Hasbro (via Derpibooru)'}];
   });
 }
+// Recognize individual artwork posts, not generic galleries or episode pages.
+function artworkPostKey(source){
+  try{
+    const url=new URL(source),host=url.hostname.toLowerCase().replace(/^www\./,'');
+    if(['derpibooru.org','manebooru.art','twibooru.org'].includes(host)){
+      const id=/^\/(?:images\/)?(\d+)\/?$/.exec(url.pathname)?.[1];
+      if(id)return host+':'+id;
+    }
+    if(host==='deviantart.com'){
+      const id=/^\/[^/]+\/art\/[^/]+-(\d+)\/?$/.exec(url.pathname)?.[1];
+      if(id)return host+':'+id;
+    }
+  }catch{}
+  return '';
+}
 function imageIndex(profile,pony,artwork=[],cacheEnabled=false){
   if(lightbox.open)lightbox.close();
   const generation=++imageGeneration;
@@ -269,7 +284,13 @@ function imageIndex(profile,pony,artwork=[],cacheEnabled=false){
   const displayLoaded=()=>{
     if(generation!==imageGeneration)return;
     const selected=imageSources[currentImage];
-    const loaded=candidates.filter(item=>item.loaded);
+    const displayedPosts=new Set();
+    const loaded=candidates.filter(item=>{
+      if(!item.loaded)return false;
+      if(item.postKey&&displayedPosts.has(item.postKey))return false;
+      if(item.postKey)displayedPosts.add(item.postKey);
+      return true;
+    });
     imageSources=loaded.map(item=>item.source);
     el('images').replaceChildren(...loaded.map(item=>item.figure));
     if(lightbox.open)fitLightboxToGallery();
@@ -291,7 +312,7 @@ function imageIndex(profile,pony,artwork=[],cacheEnabled=false){
     const sourceUrl=safeLink(page||'')||imageSourcePage(safe);
     const source={url:safe,source:sourceUrl,label:captionText};
     const figure=document.createElement('figure'),stage=document.createElement('div'),trigger=document.createElement('button'),img=document.createElement('img'),caption=document.createElement('figcaption');
-    const candidate={source,figure,loaded:false,failed:false};
+    const candidate={source,figure,postKey:artworkPostKey(sourceUrl),loaded:false,failed:false};
     candidates.push(candidate);
     stage.className='image-stage';
     trigger.type='button';
@@ -322,7 +343,7 @@ function imageIndex(profile,pony,artwork=[],cacheEnabled=false){
       source.width=img.naturalWidth;
       source.height=img.naturalHeight;
       displayLoaded();
-      if(cacheEnabled&&pony&&!known&&safe.startsWith('https:')&&sourceUrl.startsWith('https:')){
+      if(cacheEnabled&&pony&&!known&&imageSources.includes(source)&&safe.startsWith('https:')&&sourceUrl.startsWith('https:')){
         // Preserve only artwork actually displayed, including fallback show captures.
         void fetch(root+'/artwork',{method:'POST',headers:{'Content-Type':'application/json'},keepalive:true,
           body:JSON.stringify({url:safe,source:sourceUrl,alt:captionText,credit:source.plainLabel})}).catch(()=>{});
@@ -388,7 +409,7 @@ function applyAppearance(colors){
     else root.style.removeProperty('--kefania-'+key);
   }
 }
-function keepOpenForPony(state){return Boolean(state?.pony&&(!state.profile||state.ponyCachePending||state.errors?.ponyCache))}
+function keepOpenForPony(state){return Boolean(state?.pony&&(!state.profile||state.ponyCachePending||state.artworkRefreshPending||state.errors?.ponyCache))}
 const mergeStageLabels={
   starting:'Starting merge…',authenticating:'Authenticating with GitHub…',
   'reading-pr':'Checking pull request…','checking-base':'Checking the target branch…',
@@ -458,7 +479,7 @@ async function refresh(){try{const response=await fetch(root+'/state');const sta
 applyAppearance(state.appearance);
 if(state.draft){if(lastBody!==state.draft.body){lastBody=state.draft.body;renderMarkdown(el('body'),state.draft.body)}if(!state.result)el('draft-status').textContent='Draft ready for review.';el('draft-status').classList.add('ready')}else el('draft-status').textContent=state.errors.draft||'Drafting the pull request…';
 el('publish').disabled=!state.draft||state.attempted||state.publishing;
-el('publish').hidden=state.autoPublish||!!state.result;
+el('publish').hidden=state.autoPublish||!!state.result||!!state.draftStopped||state.waitingForCommits===true;
 const closeVisible=state.showKefaniaCloseButton!==false;
 const closePosition=['left','middle','right'].includes(state.kefaniaCloseButtonPosition)?state.kefaniaCloseButtonPosition:'left';
 el('close-confirmation').hidden=!closeVisible;
@@ -480,7 +501,7 @@ const mergeIssue=state.mergeResult||state.merging?null:state.mergeIssue;
 const ci=state.mergeResult?null:state.merging?state.mergeProgress?.ci:state.ci;
 renderCIStatus(ci);
 const issueHeadings={
-  conflict:'Merge conflicts need resolution',method:'Choose how to merge',
+  access:'GitHub access required',conflict:'Merge conflicts need resolution',method:'Choose how to merge',
   'ci-pending':'Waiting for CI checks','ci-failed':'CI checks failed'
 };
 const issueHeading=issueHeadings[mergeIssue?.kind];
@@ -488,7 +509,7 @@ el('merge-issue').hidden=!mergeIssue;
 el('merge-issue').setAttribute('data-kind',mergeIssue?.kind||'');
 el('merge-issue-title').textContent=issueHeading||'Merge blocked — attention required';
 el('merge-error').textContent=mergeIssue?.message||state.errors.merge||'';
-el('merge-help').hidden=!mergeIssue||['method','ci-pending'].includes(mergeIssue.kind)||state.mergeHelpAvailable===false;
+el('merge-help').hidden=!mergeIssue||['access','method','ci-pending'].includes(mergeIssue.kind)||state.mergeHelpAvailable===false;
 el('merge-help').disabled=Boolean(state.mergeHelpOpening);
 el('merge-help').textContent=state.mergeHelpOpening?'Opening Lindsey…':'Review resolution options in Lindsey ↗';
 el('merge-help-status').textContent=state.errors?.mergeHelp||(state.mergeHelpOpened?'Lindsey’s PR-specific resolution view is open. This pull request has not been merged.':'');
@@ -497,24 +518,34 @@ el('merge-history').disabled=Boolean(state.merging);
 el('merge-local-signed').hidden=!canOfferSignedSquash(state);
 el('merge-local-signed').disabled=Boolean(state.merging);
 el('publication').textContent='';
-const heading=state.draft?.title||state.result?.title||(state.result?'PR #'+state.result.number:'Ready when you are');
+const heading=state.draft?.title||state.result?.title||(state.result?'PR #'+state.result.number:state.draftStopped?'Pull request preparation ended':'Ready when you are');
 document.querySelector('h1').textContent=heading;
 document.title=heading+' · Kefania · '+confirmationToken;
 el('pr-number').hidden=!state.result?.number;
 if(state.result){el('pr-number').textContent='#'+state.result.number;el('pr-number').href=safeLink(state.result.url)||'#';el('pr-number').title='Open pull request #'+state.result.number;}
-const publicationError=state.errors.publish||(!state.draft?state.errors.draft:'');
-el('title').textContent=publicationError?(state.errors.publish?'Publication failed':'Draft failed'):state.mergeResult?(state.mergeResult.merged?'Successfully merged':'Squash published — PR unconfirmed'):mergeIssue?.kind==='method'?'Merge method required':mergeIssue?(issueHeading||'Merge blocked'):state.result?'Successfully published':state.publishing?'Publishing…':state.draft?'Ready to publish':'Preparing your draft';
-el('draft-status').textContent=publicationError||'';
-el('draft-status').hidden=!publicationError;
+const publicationError=!state.result&&!state.draftStopped&&(state.errors.publish||(!state.draft?state.errors.draft:''));
+el('title').textContent=state.mergeResult
+  ? (state.mergeResult.alreadyMerged?'Already merged':state.mergeResult.merged?'Successfully merged':'Squash published — PR unconfirmed')
+  : mergeIssue?.kind==='method'?'Merge method required'
+  : mergeIssue?(issueHeading||'Merge blocked')
+  : state.result?'Successfully published'
+  : state.waitingForCommits?'Waiting for queued commits'
+  : state.draftStopped?'No draft needed'
+  : publicationError?(state.errors.publish?'Publication failed':'Draft failed')
+  : state.publishing?'Publishing…':state.draft?'Ready to publish':'Preparing your draft';
+el('draft-status').textContent=publicationError||state.draftStopped||'';
+el('draft-status').hidden=!publicationError&&!state.draftStopped;
 el('pony-section').hidden=!state.pony;
-const subtitle=state.result?(state.mergeResult?(state.mergeResult.merged?'Pull request merged. Review the details':(state.mergeResult.reason||'Squash published. GitHub has not confirmed the PR as merged. Do not publish again')):mergeIssue&&mergeIssue.kind!=='ci-pending'?'Pull request published, but not merged. Review the problem and choose a recovery action':'Pull request published. Review the details'):'Review the pull request draft';
-document.querySelector('.subtitle').textContent=subtitle+(state.pony?' and supporting character research':'')+'.';
+const subtitle=state.result?(state.mergeResult?(state.mergeResult.merged?'Pull request merged. Review the details':(state.mergeResult.reason||'Squash published. GitHub has not confirmed the PR as merged. Do not publish again')):mergeIssue?.kind==='access'?'Pull request published. Open the PR on GitHub':mergeIssue&&mergeIssue.kind!=='ci-pending'?'Pull request published, but not merged. Review the problem and choose a recovery action':'Pull request published. Review the details'):'Review the pull request draft';
+document.querySelector('.subtitle').textContent=state.waitingForCommits?'Drafting starts after commit processing and push finish.':
+  state.draftStopped?(state.pony?'Review the character research.':'Pull request preparation ended.'):
+  subtitle+(state.pony?' and supporting character research':'')+'.';
 if(state.pony)el('pony-title').textContent=state.pony.name||String(state.pony.slug).split('-').map(part=>part.charAt(0).toUpperCase()+part.slice(1)).join(' ');
 const packLabel=state.pony?.packLabel||state.pony?.packId||'';
-el('pony-status').textContent=state.errors?.ponyCache?'Cache save failed: '+state.errors.ponyCache:state.ponyCachePending?'Saving pony profile to cache…':state.profile?packLabel:state.errors.pony||'Researching the pony…';
-el('pony-status').hidden=!!state.profile&&!packLabel&&!state.ponyCachePending&&!state.errors?.ponyCache;
-el('pony-status').classList.toggle('pack-tag',!!state.profile&&!!packLabel&&!state.ponyCachePending&&!state.errors?.ponyCache);
-if(state.profile&&state.profile!==lastProfile){lastProfile=state.profile;renderMarkdown(el('profile'),imageIndex(cleanProfileReferences(state.profile),state.pony,state.artwork,state.artworkEnabled))}
+el('pony-status').textContent=state.errors?.ponyCache?'Cache save failed: '+state.errors.ponyCache:state.ponyCachePending?'Saving pony profile to cache…':state.artworkRefreshPending?'Looking for more fan art…':state.profile?(state.errors?.pony?'Fan art refresh unavailable · '+packLabel:packLabel):state.errors.pony||'Researching the pony…';
+el('pony-status').hidden=!!state.profile&&!packLabel&&!state.ponyCachePending&&!state.artworkRefreshPending&&!state.errors?.ponyCache&&!state.errors?.pony;
+el('pony-status').classList.toggle('pack-tag',!!state.profile&&!!packLabel&&!state.ponyCachePending&&!state.artworkRefreshPending&&!state.errors?.ponyCache&&!state.errors?.pony);
+if(state.profile&&(state.profile!==lastProfile||state.ponyArt!==lastPonyArt)){lastProfile=state.profile;lastPonyArt=state.ponyArt;renderMarkdown(el('profile'),imageIndex(cleanProfileReferences(state.profile)+(state.ponyArt?'\n\n'+state.ponyArt:''),state.pony,state.artwork,state.artworkEnabled))}
 return state;
 }catch(error){el('title').textContent='Could not update status';el('draft-status').hidden=false;el('draft-status').textContent=error.message}}
 el('merge').onclick=async()=>{
@@ -523,7 +554,12 @@ el('merge').onclick=async()=>{
   if(state.ludicrousMode!==true&&!confirm('Squash and merge PR #'+state.result.number+' into '+(state.result.base||'its base branch')+'? This cannot be undone.'))return;
   showMergeStarting();el('merge').disabled=true;el('merge-error').textContent='';
   try{const response=await fetch(root+'/merge',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'});
-    const result=await response.json();if(!response.ok)throw new Error(result.error||'Merge failed.');const updated=await refresh();
+    const result=await response.json();if(!response.ok)throw new Error(result.error||'Merge failed.');
+    if(result.merged===true&&result.alreadyMerged===true){
+      await el('close-confirmation').onclick();
+      return;
+    }
+    const updated=await refresh();
     // A merge must not dispose the research chat or hide a result that has
     // not yet reached Kefania's durable pony cache publication queue.
     if(result.merged===true&&state.closeAfterMerge===true&&!keepOpenForPony(state)&&updated&&!keepOpenForPony(updated))await el('close-confirmation').onclick();

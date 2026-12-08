@@ -6,6 +6,7 @@ const fs = require('node:fs/promises');
 const path = require('node:path');
 const { checkLindseyResolver } = require('./lindsey-conflicts');
 const { prepareChatGPTSyncPreview } = require('./sync-chatgpt');
+const { discoverReferenceMigrations, migrationSummary } = require('./semantic-sync');
 const exec = promisify(execFile);
 const SHA = /^[a-f0-9]{40}(?:[a-f0-9]{24})?$/i;
 const gh = ['/opt/homebrew/bin/gh', '/usr/local/bin/gh'].find(existsSync) || 'gh';
@@ -59,6 +60,7 @@ async function collectSyncEvidence(root, { headSha, baseSha }) {
       evidence.conflictPaths = next;
     }
     evidence.omittedConflictPaths = paths.length - evidence.conflictPaths.length;
+    evidence.migrations = await discoverReferenceMigrations(read, headSha, baseSha);
     if (evidence.status === 'clean') return evidence;
     if (!evidence.mergeBaseSha || !evidence.conflictPaths.length) {
       evidence.diffNote = 'No single ancestor or usable conflict path list; inspect the exact revisions directly.';
@@ -110,7 +112,7 @@ async function reviewSyncConflicts(vscode, repository, details, {
   connect = checkLindseyResolver, prepareInChatGPT = prepareChatGPTSyncPreview,
   launchPullRequestRepair, findPullRequest = findSyncPullRequest
 } = {}) {
-  const { branch, defaultBranch, remote, head, target, strategy } = details;
+  const { branch, defaultBranch, remote, head, target, strategy, migrations = [] } = details;
   const root = repository.rootUri?.fsPath;
   if (!root || !SHA.test(head) || !SHA.test(target)) throw Error('Missing verified sync revisions.');
   const unchanged = async () => {
@@ -127,27 +129,30 @@ async function reviewSyncConflicts(vscode, repository, details, {
     const choice = await vscode.window.showQuickPick([
       ...(details.publishingRepository ? [{ id: 'lindsey', label: '$(sparkle) Resolve and sync with Lindsey', description: 'Resolve conflicts and sync the PR branch with the incoming base' }] : []),
       { id: 'inspect', label: '$(diff) Inspect conflict preview', description: 'Read Git conflict details; no files are changed' },
-      { id: 'resolve', label: '$(tools) Start conflict resolution', description: 'Proceed to Git merge editor without auto-committing' },
+      ...(migrations.length ? [] : [{ id: 'resolve', label: '$(tools) Start conflict resolution', description: 'Proceed to Git merge editor without auto-committing' }]),
       { id: 'own', label: '$(git-commit) Make my own commit first', description: 'Prefill an editable commit title and cancel this sync' },
       { id: 'cancel', label: '$(circle-slash) Cancel sync', description: 'Keep branch and working files unchanged' }
     ], { title: 'Review ' + defaultBranch + ' → ' + branch,
-      placeHolder: 'Git cannot automatically reconcile this ' + strategy + ' sync', ignoreFocusOut: true });
+      placeHolder: migrations.length ? 'Configuration references changed; review the related files before syncing' :
+        'Git cannot automatically reconcile this ' + strategy + ' sync', ignoreFocusOut: true });
     if (!choice || choice.id === 'cancel') return false;
     await unchanged();
     if (choice.id === 'lindsey') {
-      const selection = launchPullRequestRepair
+      const selection = !migrations.length && launchPullRequestRepair && details.usesApp !== false
         ? await findPullRequest(details).catch(() => undefined) : undefined;
       if (selection) {
         await unchanged();
         await launchPullRequestRepair(repository.rootUri, selection, details);
         return false;
       }
+      const browserReview = () => ({ browser: true, lindsey: (checkout, output, setReceipt) =>
+        prepareInChatGPT(vscode, details.publishingRepository, details, checkout, output, setReceipt) });
+      if (migrations.length || details.usesApp === false) return browserReview();
       try {
         return { lindsey: await connect(vscode, root, details.publishingRepository) };
       } catch {
         await unchanged();
-        return { browser: true, lindsey: (checkout, output) =>
-          prepareInChatGPT(vscode, details.publishingRepository, details, checkout, output) };
+        return browserReview();
       }
     }
     if (choice.id === 'own') {
@@ -164,9 +169,9 @@ async function reviewSyncConflicts(vscode, repository, details, {
       return false;
     }
     if (choice.id === 'inspect') {
-      let details = 'Git found conflicting changes.';
+      let details = migrations.length ? 'Configuration migrations requiring semantic review:\n' + migrationSummary(migrations) : 'Git found conflicting changes.';
       try { await git(root, ['merge-tree', '--write-tree', head, target]); }
-      catch (error) { details = String(error.stdout || error.stderr || error.message).slice(0, 30000); }
+      catch (error) { details += '\n' + String(error.stdout || error.stderr || error.message).slice(0, 30000); }
       const contents = ['Sync preflight review (no files changed)',
         'Branch: ' + branch + ' ' + head,
         'Incoming: ' + defaultBranch + ' ' + target,

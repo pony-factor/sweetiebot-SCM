@@ -15,6 +15,7 @@ for _sb_parent in _sb_path(__file__).resolve().parents:
 import json
 import os
 from pathlib import Path
+import signal
 import subprocess
 import sys
 import tempfile
@@ -28,19 +29,32 @@ from tests.pr.browser_pr.core import BrowserPullRequestPatchTests
 
 def main():
     with tempfile.TemporaryDirectory(prefix='sweetiebot-cookie-ci-') as directory:
-        root = Path(directory)
-        injections = []
-        for fixture in (BrowserPullRequestPatchTests.STORAGE_FIXTURE,
-                        BrowserPullRequestPatchTests.AFFINITY_STORAGE_FIXTURE):
-            patched = browser_pr.transform_storage(fixture)
-            injections.append(patched.split(browser_pr.STORAGE_START)[1].split(browser_pr.STORAGE_END)[0])
-        config = root / 'routing.json'
-        config.write_text(json.dumps({'root': str(root), 'injections': injections}))
         env = os.environ.copy()
         env.pop('ELECTRON_RUN_AS_NODE', None)
-        for phase in ('seed', 'restart'):
-            subprocess.run([sys.argv[1], str(Path(__file__).with_suffix('.cjs')), str(config), phase],
-                           cwd=ROOT, env=env, check=True, timeout=45)
+        git_config = Path(directory) / 'gitconfig'
+        git_config.write_text('[sweetiebot]\n\tbrowser-session-cookie-days = 180\n')
+        env['GIT_CONFIG_GLOBAL'] = str(git_config)
+        for name, fixture in (
+            ('legacy', BrowserPullRequestPatchTests.STORAGE_FIXTURE),
+            ('affinity', BrowserPullRequestPatchTests.AFFINITY_STORAGE_FIXTURE),
+        ):
+            root = Path(directory) / name
+            root.mkdir()
+            patched = browser_pr.transform_storage(fixture)
+            injection = patched.split(browser_pr.STORAGE_START)[1].split(browser_pr.STORAGE_END)[0]
+            config = root / 'routing.json'
+            config.write_text(json.dumps({'root': str(root), 'injection': injection}))
+            for phase in ('seed', 'restart', 'seed-abrupt', 'restart-abrupt'):
+                run = subprocess.run(
+                    [sys.argv[1], str(Path(__file__).with_suffix('.cjs')), str(config), phase],
+                    cwd=ROOT, env=env, timeout=45,
+                )
+                if phase == 'seed-abrupt':
+                    # The npm Electron launcher translates a child's signal into status 1.
+                    if run.returncode not in (-signal.SIGKILL, 1) or not (root / 'abrupt-ready').is_file():
+                        raise RuntimeError(f'{name} did not reach forced termination ({run.returncode})')
+                else:
+                    run.check_returncode()
 
 
 if __name__ == '__main__':

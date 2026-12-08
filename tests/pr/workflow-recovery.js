@@ -25,35 +25,86 @@ assert.equal(helpers.scmToolkitActivityMinutes('Ordinary user text 6m'), null);
     submit.indexOf('\n}\nscmToolkitStartPullRequestWorkflow();'));
   for (const edited of [false, true]) {
     let now = 100, clicks = 0, queued;
+    const messages = [];
     const composer = {value: 'Owned prompt', getClientRects: () => [1]};
     const button = {getClientRects: () => [1], getAttribute: () => null,
       click() { if (++clicks === 2) composer.value = ''; }};
     const window = {location: new URL('https://chatgpt.com/'), sessionStorage: {removeItem() {}}};
     const context = {window, URL, prompt: 'Owned prompt', fragmentLaunch: true,
-      composerIsolated: false, inserting: false, launch: window.location,
+      composerIsolated: false, inserting: false, launch: window.location, reportPrompt() {},
       initialSubmitted: false, Date: {now: () => now},
       setTimeout(fn) {queued = fn;}, clearTimeout() {},
       history: {replaceState() {}},
-      document: {addEventListener() {}, removeEventListener() {},
-        querySelector: selector => selector === '#prompt-textarea' ? composer : button}};
+      document: {readyState: 'complete', addEventListener() {}, removeEventListener() {},
+        querySelectorAll: () => messages, querySelector: selector => selector === '#prompt-textarea' ? composer : button}};
     context.sweetiebotEnsureMaximumThinking = () => true;
     vm.runInNewContext(loop, context);
+    now += 750; queued();
+    now += 750; queued();
     assert.equal(clicks, 1);
     assert.equal(context.initialSubmitted, false, 'A click is not submission confirmation');
     if (edited) composer.value = 'User changed this draft';
     now += 2100; queued();
     if (edited) assert.equal(clicks, 1, 'Never resend user-edited text');
     else {
+      now += 750; queued();
       assert.equal(clicks, 2, 'Retry an ignored Send for the exact owned prompt');
       queued();
-      assert.equal(context.initialSubmitted, true, 'Confirm only after the draft clears');
+      assert.equal(context.initialSubmitted, false, 'Draft clearance alone does not confirm submission');
+      messages.push({textContent: 'Owned prompt'});
+      queued();
+      assert.equal(context.initialSubmitted, true, 'Confirm only a matching user turn');
     }
   }
+  const messages = [{textContent: 'Owned prompt'}], reports = [];
+  let now = 100, clicks = 0, queued;
+  const composer = {value: 'Owned prompt', getClientRects: () => [1]};
+  let visibleComposer = composer, modelReady = false;
+  const send = () => ({getClientRects: () => [1], getAttribute: () => null,
+    click() { if (++clicks === 2) composer.value = ''; }});
+  let button = send();
+  const launch = new URL('https://chatgpt.com/');
+  const document = {readyState: 'loading', addEventListener() {}, removeEventListener() {},
+    querySelectorAll: () => messages, querySelector: selector => selector === '#prompt-textarea' ? visibleComposer
+      : selector.startsWith('[contenteditable') ? undefined : button};
+  vm.runInNewContext(loop, {URL, window: {location: launch}, launch,
+    prompt: 'Owned prompt', fragmentLaunch: true, composerIsolated: false,
+    initialSubmitted: false, reportPrompt: value => reports.push(value),
+    Date: {now: () => now}, setTimeout(fn) { queued = fn; }, clearTimeout() {},
+    history: {replaceState() {}}, sweetiebotEnsureMaximumThinking: () => modelReady, document});
+  const tick = (ms = 250) => { now += ms; queued(); };
+  tick(2000);
+  assert.equal(clicks, 0, 'Wait for the document to load');
+  document.readyState = 'interactive';
+  tick(1000);
+  assert.equal(clicks, 0, 'Wait for model confirmation');
+  modelReady = true;
+  tick();
+  button = send();
+  tick();
+  assert.equal(clicks, 0, 'Wait for the replacement Send button to settle');
+  tick(750);
+  assert.equal(clicks, 1);
+  visibleComposer = undefined;
+  tick();
+  visibleComposer = composer;
+  tick();
+  tick(2000);
+  assert.equal(clicks, 1, 'Wait for the same draft and the Send button to settle before retrying');
+  tick(750);
+  assert.equal(clicks, 2, 'Retry the ignored click after the original draft reappears');
+  messages.push({textContent: 'Unrelated draft'});
+  tick(5000);
+  assert.deepEqual(reports, [], 'A cleared editor and unrelated messages do not confirm Send');
+  assert.equal(clicks, 2, 'Do not retry once the composer clears');
+  messages.push({textContent: 'Owned prompt'});
+  tick();
+  assert.deepEqual(reports, [true], 'Confirm once a new matching user turn appears');
 }
 (async () => {
-  const bridge = await createMergeHandoff({ repository: 'owner/repo', pullRequests: [{number:1,title:'Test',head:'topic',base:'main',headSha:'a'.repeat(40),url:'https://github.com/owner/repo/pull/1'}] });
+  const bridge = await createMergeHandoff({ repository: 'owner/repo', pullRequests: [{number:1,title:'Test',head:'topic',base:'main',headSha:'a'.repeat(40),url:'https://github.com/owner/repo/pull/1'}] }, {confirmPrompt:true});
   try {
-    const prompt = 'Complete selected review. 🪄\n'.repeat(1800);
+    const prompt = 'Complete selected review. 🪄\n'.repeat(11000);
     bridge.setPrompt(prompt);
     const address = 'https://chatgpt.com/#' + new URLSearchParams({sweetiebot_merge:'1',return_to:bridge.url});
     assert(address.length < 250);
@@ -77,6 +128,8 @@ assert.equal(helpers.scmToolkitActivityMinutes('Ordinary user text 6m'), null);
     const conversation = 'https://chatgpt.com/g/g-p-example/c/merge-chat';
     navigate({}, conversation, false, true);
     frame.url = conversation;
+    await transportHandler({senderFrame:frame},{action:'prompt-result',submitted:true});
+    assert.equal(await bridge.promptResult,true,'The correct workflow receives the browser confirmation');
     assert.equal(await collectorHandler({senderFrame:frame}), bridge.url,
       'A conversation reload recovers the original callback without a prompt');
     navigate({}, conversation, false, true);
@@ -97,12 +150,13 @@ assert.equal(helpers.scmToolkitActivityMinutes('Ordinary user text 6m'), null);
 
     assert.equal((await fetch(bridge.url + '/prompt',{headers:{Origin:'https://evil.invalid'}})).status,403);
     assert.equal((await (await fetch(bridge.url+'/status')).json()).phase,'ready','Reading a prompt never executes a merge');
-    assert.throws(()=>bridge.setPrompt('x'.repeat(100001)),/transport budget/);
+    assert.throws(()=>bridge.setPrompt('x'.repeat(512 * 1024)),/transport budget/);
     const loader = fs.readFileSync(path.join(root,'assets/browser/pull-request-submit.js'),'utf8').split('// Keep prompt bodies out of navigation URLs and browser-generated metadata.')[1];
     let received;
     const window = {location:new URL(address)};window.top=window;
     const errors=[];
     vm.runInNewContext(loader,{window,URL,URLSearchParams,TextEncoder,AbortSignal,
+      document:{addEventListener(){},removeEventListener(){}},
       require(name){
         assert.equal(name,'electron','Sandbox uses only its supported Electron API');
         return {ipcRenderer:{async invoke(channel){
@@ -110,7 +164,7 @@ assert.equal(helpers.scmToolkitActivityMinutes('Ordinary user text 6m'), null);
           return await (await fetch(bridge.url+'/prompt')).text();
         }}};
       },
-      console:{error:(...args)=>errors.push(args)},
+      console:{error:(...args)=>errors.push(args)}, scmToolkitIsolateWorkflowDraft() {},
       history:{state:{},replaceState(_state,_title,url){window.location=new URL(url);}},
       scmToolkitStartPullRequestWorkflow(url){received=new URLSearchParams(new URL(url).hash.slice(1)).get('q');}});
     const deadline=Date.now()+5000;
@@ -136,5 +190,5 @@ assert.equal(helpers.scmToolkitActivityMinutes('Ordinary user text 6m'), null);
     assert.equal(resumedArgs.has('q'),false,'Recovery never resubmits the merge prompt');
     assert.equal(restoredWindow.location.href,conversation,'Recovery keeps transport out of the visible URL');
   } finally {bridge.dispose();}
-  console.log('Short prompt transport, authorization boundaries, reset parsing and active cannon regressions passed.');
+  console.log('Large prompt transport, authorization boundaries, reset parsing and active cannon regressions passed.');
 })().catch(error=>{console.error(error);process.exitCode=1;});

@@ -1,4 +1,41 @@
 /* Submit only the exact prompt launched by Sweetiebot's PR or merge action. */
+function scmToolkitIsolateWorkflowDraft() {
+  if (scmToolkitIsolateWorkflowDraft.isolated) return true;
+  const isolateComposerDraft = () => {
+    const storage = window.localStorage;
+    const keys = new Set(['oai/apps/lightweight-web/composerDraft/v1', 'oai/apps/conversationDrafts']);
+    const prototype = window.Storage.prototype;
+    const get = prototype.getItem, set = prototype.setItem, remove = prototype.removeItem;
+    const drafts = new Map();
+    prototype.getItem = function(name) { return this === storage && keys.has(String(name)) ? drafts.get(String(name)) ?? null : get.call(this, name); };
+    prototype.setItem = function(name, value) { if (this === storage && keys.has(String(name))) drafts.set(String(name), String(value)); else set.call(this, name, value); };
+    prototype.removeItem = function(name) { if (this === storage && keys.has(String(name))) drafts.delete(String(name)); else remove.call(this, name); };
+    // ChatGPT also reads named Storage properties rather than getItem.
+    // Keep those reads and writes in the same tab-local draft map.
+    const isolated = new Proxy(storage, {
+      get(target, name) {
+        if (keys.has(name)) return drafts.get(name);
+        const value = Reflect.get(target, name, target);
+        return typeof value === 'function' ? value.bind(target) : value;
+      },
+      set(target, name, value) {
+        if (keys.has(name)) { drafts.set(name, String(value)); return true; }
+        return Reflect.set(target, name, value, target);
+      },
+      deleteProperty(target, name) {
+        if (keys.has(name)) { drafts.delete(name); return true; }
+        return Reflect.deleteProperty(target, name);
+      }
+    });
+    Object.defineProperty(window, 'localStorage', { configurable: true, get: () => isolated });
+  };
+  try {
+    require('electron').contextBridge.executeInMainWorld({ func: isolateComposerDraft });
+    scmToolkitIsolateWorkflowDraft.isolated = true;
+  } catch { /* Composer guards still preserve unrelated drafts. */ }
+  return Boolean(scmToolkitIsolateWorkflowDraft.isolated);
+}
+
 function scmToolkitStartPullRequestWorkflow(launchAddress = window.location.href) {
   if (window.top !== window) return;
   const launch = new URL(launchAddress);
@@ -10,10 +47,11 @@ function scmToolkitStartPullRequestWorkflow(launchAddress = window.location.href
   const syncPreview = mergeLaunch && payload.get('sweetiebot_sync_preview') === '1';
   const collectOnly = mergeLaunch && fragment.get('sweetiebot_collect') === '1';
   const prompt = payload.get('q');
+  const confirmPrompt = mergeLaunch && payload.get('sweetiebot_confirm_prompt') === '1';
   const existingConversation = /^\/(?:g\/g-p-[A-Za-z0-9-]+\/)?c\/[A-Za-z0-9-]+\/?$/.test(launch.pathname);
   if (launch.origin !== 'https://chatgpt.com' || !(launch.pathname === '/' || /^\/g\/g-p-[A-Za-z0-9-]+\/project\/?$/.test(launch.pathname) || collectOnly && existingConversation)
       || prLaunch === mergeLaunch || (!prompt && !collectOnly) || collectOnly && prompt) return;
-  if (prompt && (prompt.length > 100000 || (launchAddress === window.location.href && encodeURIComponent(prompt).length > 70000))) return;
+  if (prompt && (prompt.length > 512 * 1024 || (launchAddress === window.location.href && encodeURIComponent(prompt).length > 70000))) return;
 
   let callback;
   try {
@@ -23,6 +61,22 @@ function scmToolkitStartPullRequestWorkflow(launchAddress = window.location.href
         && (prLaunch && /^\/kefania-draft\/[0-9a-f-]{36}\/(draft|pony)$/.test(candidate.pathname)
           || mergeLaunch && /^\/lindsey-merge\/[0-9a-f-]{36}$/.test(candidate.pathname))) callback = candidate;
   } catch { /* Older manual drafting links do not collect results automatically. */ }
+  const artworkLaunch = prLaunch && callback?.pathname.endsWith('/pony') && prompt?.includes('sweetiebot-pony-artwork-v1');
+  const artworkReturnUrl = value => {
+    if (typeof value !== 'string') return;
+    const empty = 'No additional verified fan art found';
+    const profile = value.trim();
+    const lines = profile.split(/\r?\n/).map(line => line.trim()).filter(Boolean);
+    const normalized = profile === empty + '.' ? empty : lines.join('\n');
+    if (normalized !== empty && (!lines.length || !lines.every(line =>
+      /^\[!\[[^\]\n]+\]\(https:\/\/[^\s)]+\)\]\(https:\/\/[^\s)]+\)$/.test(line)))) return;
+    if (new TextEncoder().encode(normalized).length > 60000) return;
+    try {
+      const url = callback.href + '#profile=' + encodeURIComponent(normalized)
+        .replace(/[!'()*]/g, c => '%' + c.charCodeAt(0).toString(16).toUpperCase());
+      if (url.length <= 80000) return url;
+    } catch { /* A malformed result cannot be encoded safely. */ }
+  };
   // Give this action's new tab a blank draft without deleting or replacing the
   // user's shared draft. ChatGPT reads storage in its page world, not preload.
   if (collectOnly && !callback) return;
@@ -31,39 +85,8 @@ function scmToolkitStartPullRequestWorkflow(launchAddress = window.location.href
     globalThis.__sweetiebotMergeCollectorCallback = callback.href;
   }
   let inserting = false;
-  let composerIsolated = false;
-  if (!collectOnly && fragmentLaunch && (callback || mergeLaunch)) {
-    const isolateComposerDraft = () => {
-      const storage = window.localStorage;
-      const keys = new Set(['oai/apps/lightweight-web/composerDraft/v1', 'oai/apps/conversationDrafts']);
-      const prototype = window.Storage.prototype;
-      const get = prototype.getItem, set = prototype.setItem, remove = prototype.removeItem;
-      const drafts = new Map();
-      prototype.getItem = function(name) { return this === storage && keys.has(String(name)) ? drafts.get(String(name)) ?? null : get.call(this, name); };
-      prototype.setItem = function(name, value) { if (this === storage && keys.has(String(name))) drafts.set(String(name), String(value)); else set.call(this, name, value); };
-      prototype.removeItem = function(name) { if (this === storage && keys.has(String(name))) drafts.delete(String(name)); else remove.call(this, name); };
-      // ChatGPT also reads named Storage properties rather than getItem.
-      // Keep those reads and writes in the same tab-local draft map.
-      const isolated = new Proxy(storage, {
-        get(target, name) {
-          if (keys.has(name)) return drafts.get(name);
-          const value = Reflect.get(target, name, target);
-          return typeof value === 'function' ? value.bind(target) : value;
-        },
-        set(target, name, value) {
-          if (keys.has(name)) { drafts.set(name, String(value)); return true; }
-          return Reflect.set(target, name, value, target);
-        },
-        deleteProperty(target, name) {
-          if (keys.has(name)) { drafts.delete(name); return true; }
-          return Reflect.deleteProperty(target, name);
-        }
-      });
-      Object.defineProperty(window, 'localStorage', { configurable: true, get: () => isolated });
-    };
-    try { require('electron').contextBridge.executeInMainWorld({ func: isolateComposerDraft }); composerIsolated = true; }
-    catch { /* Existing composer guards still prevent overwriting a user draft. */ }
-  }
+  const composerIsolated = !collectOnly && fragmentLaunch && (callback || mergeLaunch) &&
+    scmToolkitIsolateWorkflowDraft();
   // Remove transport metadata before ChatGPT hydrates or constructs requests.
   // The complete prompt remains in this isolated preload closure.
   if (fragmentLaunch) {
@@ -71,6 +94,11 @@ function scmToolkitStartPullRequestWorkflow(launchAddress = window.location.href
     history.replaceState(history.state, '', clean.href);
   }
   let initialSubmitted = false;
+  const reportPrompt = submitted => {
+    if (!confirmPrompt || !callback) return;
+    void require('electron').ipcRenderer.invoke('sweetiebot:merge-transport',
+      { action: 'prompt-result', submitted }).catch(error => console.error('Sweetiebot merge launch:', error.message));
+  };
   const collectResult = () => {
     if (!callback) return;
     const expires = Date.now() + (mergeLaunch ? 6 * 3600000 : 1200000);
@@ -197,7 +225,7 @@ function scmToolkitStartPullRequestWorkflow(launchAddress = window.location.href
             if (style?.display === 'none' || style?.visibility === 'hidden' || style?.visibility === 'collapse') return false;
           }
           return !button.hidden && !button.disabled && button.getAttribute?.('aria-disabled') !== 'true'
-            && (mergeLaunch || button.getClientRects().length > 0);
+            && (mergeLaunch || artworkLaunch || button.getClientRects().length > 0);
         });
       // The nonce-bearing callback validates ownership without depending on
       // ChatGPT's changing message-container markup.
@@ -213,6 +241,12 @@ function scmToolkitStartPullRequestWorkflow(launchAddress = window.location.href
         const expectedKeys = mergeLaunch ? ['result', 'result_gz', 'result_id'] : callback.pathname.endsWith('/pony') ? ['profile'] : ['title', 'body'];
         if ([...result.keys()].some(key => !expectedKeys.includes(key)) ||
             (mergeLaunch ? !expectedKeys.some(key => result.get(key)?.trim()) : !expectedKeys.every(key => result.get(key)?.trim()))) continue;
+        if (artworkLaunch) {
+          if (!generating && result.getAll('profile').length === 1) {
+            latest = artworkReturnUrl(result.get('profile')) || latest;
+          }
+          continue;
+        }
         if (mergeLaunch) {
           const values = ['result', 'result_gz', 'result_id'].filter(key => result.get(key)?.trim());
           if (values.length !== 1) continue;
@@ -309,6 +343,26 @@ function scmToolkitStartPullRequestWorkflow(launchAddress = window.location.href
             if (url.length <= 80000) latest = url;
             else if (stageAttemptRound !== formatPhase && !generating) stageCompressed(encoded, claimedStagingId);
           } catch { /* Incomplete code blocks remain in the chat until complete. */ }
+        }
+      }
+      if (artworkLaunch && !generating) {
+        // Prefer the complete structured artwork payload over a model-encoded
+        // link, which can lose Markdown delimiters, URL queries, or Unicode.
+        // The browser binds the result to the exact nonce-scoped pony route.
+        const messages = [...document.querySelectorAll('[data-message-author-role="assistant"]'),
+          ...document.querySelectorAll('[data-markdown-text-style="assistant-message"]'),
+          ...[...document.querySelectorAll('[data-conversation-role="assistant"]')]
+            .map(node => node.closest?.('[data-testid^="conversation-turn-"], article') || node.parentElement).filter(Boolean)];
+        const codes = new Set(messages.flatMap(node => [...node.querySelectorAll('pre code, pre, [data-testid="code-block"]')]));
+        for (const code of codes) {
+          try {
+            const text = code.textContent || '';
+            const start = text.indexOf('{'), end = text.lastIndexOf('}');
+            if (start < 0 || end < start) continue;
+            const input = JSON.parse(text.slice(start, end + 1));
+            if (input?.type !== 'sweetiebot-pony-artwork-v1' || input.callback !== callback.href) continue;
+            latest = artworkReturnUrl(input.profile) || latest;
+          } catch { /* Incomplete or malformed assistant results are not collected. */ }
         }
       }
       // A response can repeat its return link with a revised draft. Stabilize
@@ -427,8 +481,16 @@ function scmToolkitStartPullRequestWorkflow(launchAddress = window.location.href
   let stopped = false;
   let inserted = false;
   let sendAttemptedAt = null;
+  let previousUserMessages;
+  let readyComposer, composerReadyAt;
+  let readyButton, buttonReadyAt;
+  let awaitingUserTurn = false;
+  const settleMs = 750;
+  const userMessages = () => [...document.querySelectorAll('[data-message-author-role="user"]')];
+  const checkAgain = () => { timer = setTimeout(attempt, 250); };
   const stop = () => {
     stopped = true;
+    reportPrompt(initialSubmitted);
     clearTimeout(timer);
     try { window.sessionStorage?.removeItem('sweetiebot.merge.pendingLaunch'); } catch {}
     globalThis.sweetiebotEnsureMaximumThinking?.cancel?.();
@@ -445,20 +507,45 @@ function scmToolkitStartPullRequestWorkflow(launchAddress = window.location.href
   document.addEventListener('click', onClick, true);
   const attempt = () => {
     if (stopped) return;
-    if (Date.now() >= deadline || window.location.pathname !== launch.pathname) return stop();
-    const primaryComposer = document.querySelector('#prompt-textarea');
-    const composer = primaryComposer?.getClientRects().length ? primaryComposer
-      : document.querySelector('[contenteditable="true"][role="textbox"].ProseMirror');
-    const text = normalize(composer?.value ?? composer?.innerText ?? composer?.textContent);
+    // All launch types require a new matching user turn, not just a click.
     if (sendAttemptedAt !== null) {
-      // A click alone does not establish submission. Wait for the owned draft
-      // to clear before retiring its launch; never retry changed user text.
-      if (composer && !text) { initialSubmitted = true; return stop(); }
-      if (!samePreparedText(text)) return stop();
-      if (Date.now() - sendAttemptedAt < 2000) {
-        timer = setTimeout(attempt, 250);
-        return;
+      if (userMessages().slice(previousUserMessages).some(node =>
+        samePreparedText(normalize(node.innerText ?? node.textContent)))) {
+        initialSubmitted = true;
+        return stop();
       }
+    }
+    if (Date.now() >= deadline) return stop();
+    if (window.location.pathname !== launch.pathname) {
+      if (sendAttemptedAt !== null) {
+        // Navigation may replace the composer before the user turn arrives.
+        // Never send again after leaving the original launch page.
+        awaitingUserTurn = true;
+        return checkAgain();
+      }
+      return stop();
+    }
+    const primaryComposer = document.querySelector('#prompt-textarea');
+    const candidate = primaryComposer?.getClientRects().length ? primaryComposer
+      : document.querySelector('[contenteditable="true"][role="textbox"].ProseMirror');
+    const composer = candidate?.getClientRects().length ? candidate : undefined;
+    const text = normalize(composer?.value ?? composer?.innerText ?? composer?.textContent);
+    // Observe draft consumption even while replacement controls are settling.
+    if (sendAttemptedAt !== null && composer && !text) awaitingUserTurn = true;
+    if (awaitingUserTurn) return checkAgain();
+
+    if (composer !== readyComposer || document.readyState === 'loading') {
+      readyComposer = composer;
+      composerReadyAt = Date.now();
+      readyButton = undefined;
+      if (sendAttemptedAt === null) inserted = false;
+    }
+    // The editor can mount before ChatGPT attaches its input handlers.
+    if (!composer || Date.now() - composerReadyAt < settleMs) return checkAgain();
+
+    if (sendAttemptedAt !== null) {
+      if (!samePreparedText(text)) return stop();
+      if (Date.now() - sendAttemptedAt < 2000) return checkAgain();
     }
     if (composerIsolated && composer && text && !samePreparedText(text) && !inserted && composer.getClientRects().length) {
       // Hydration can read its saved draft before preload isolation runs.
@@ -473,8 +560,7 @@ function scmToolkitStartPullRequestWorkflow(launchAddress = window.location.href
         document.execCommand('delete', false, null);
       }
       inserting = false;
-      timer = setTimeout(attempt, 250);
-      return;
+      return checkAgain();
     }
     if (fragmentLaunch && composer && !text && !inserted && composer.getClientRects().length) {
       composer.focus();
@@ -489,8 +575,7 @@ function scmToolkitStartPullRequestWorkflow(launchAddress = window.location.href
         inserted = document.execCommand('insertText', false, prompt);
       }
       inserting = false;
-      timer = setTimeout(attempt, 250);
-      return;
+      return checkAgain();
     }
     const sendSelector='button#composer-submit-button, button[data-testid="send-button"], button[aria-label="Send prompt"], button[aria-label="Send"]';
     let button = document.querySelector(sendSelector);
@@ -504,9 +589,14 @@ function scmToolkitStartPullRequestWorkflow(launchAddress = window.location.href
       // Do not race Send against model/effort selection or silently submit at
       // Instant when a selector has not hydrated or could not be confirmed.
       if (!globalThis.sweetiebotEnsureMaximumThinking?.()) {
-        timer = setTimeout(attempt, 250);
-        return;
+        readyButton = undefined;
+        return checkAgain();
       }
+      if (readyButton !== button) {
+        readyButton = button;
+        buttonReadyAt = Date.now();
+      }
+      if (Date.now() - buttonReadyAt < settleMs) return checkAgain();
       // Remove the launch payload before sending so a reload cannot send it again.
       const clean = new URL(window.location.href);
       clean.searchParams.delete('q');
@@ -515,12 +605,14 @@ function scmToolkitStartPullRequestWorkflow(launchAddress = window.location.href
       clean.searchParams.delete('sweetiebot_launch');
       if (fragmentLaunch) clean.hash = '';
       history.replaceState(history.state, '', clean.href);
+      if (sendAttemptedAt === null) previousUserMessages = userMessages().length;
       sendAttemptedAt = Date.now();
+      readyButton = undefined;
       button.click();
-      timer = setTimeout(attempt, 250);
-      return;
+      return checkAgain();
     }
-    timer = setTimeout(attempt, 250);
+    readyButton = undefined;
+    checkAgain();
   };
   attempt();
 }
@@ -535,13 +627,35 @@ scmToolkitStartPullRequestWorkflow();
   if (address.origin !== 'https://chatgpt.com' || address.hash
       || !/^\/(?:g\/g-p-[A-Za-z0-9-]+\/)?c\/[A-Za-z0-9-]+\/?$/.test(address.pathname)) return;
   try {
-    require('electron').ipcRenderer.invoke('sweetiebot:merge-collector').then(callback => {
+    const ipc = require('electron').ipcRenderer;
+    ipc.invoke('sweetiebot:merge-collector', true).then(collector => {
       if (window.location.origin !== address.origin || window.location.pathname !== address.pathname) return;
+      const callback = typeof collector === 'string' ? collector : collector.callback;
       address.hash = new URLSearchParams({ sweetiebot_merge: '1', sweetiebot_collect: '1', return_to: callback }).toString();
       scmToolkitStartPullRequestWorkflow(address.href);
+      if (collector.confirmPrompt) void scmToolkitConfirmRecoveredPrompt(ipc, address.pathname);
     }).catch(() => {}); // Ordinary conversations have no merge capability.
   } catch { /* Older hosts cannot recover a collector automatically. */ }
 })();
+
+// Full navigation can replace the document after Send. Verify the same
+// nonce-bound prompt in the restored transcript without touching its composer.
+async function scmToolkitConfirmRecoveredPrompt(ipc, pathname) {
+  try {
+    const { prompt } = JSON.parse(await ipc.invoke('sweetiebot:merge-prompt'));
+    const normalize = text => String(text || '').replace(/\s+/g, ' ').trim();
+    const expected = normalize(prompt);
+    const deadline = Date.now() + 30000;
+    while (expected && window.location.pathname === pathname && Date.now() < deadline) {
+      if ([...document.querySelectorAll('[data-message-author-role="user"]')].some(node =>
+        normalize(node.innerText ?? node.textContent) === expected)) {
+        await ipc.invoke('sweetiebot:merge-transport', { action: 'prompt-result', submitted: true });
+        return;
+      }
+      await new Promise(resolve => setTimeout(resolve, 250));
+    }
+  } catch { /* The owning repair reports unconfirmed submission on timeout. */ }
+}
 
 // Keep prompt bodies out of navigation URLs and browser-generated metadata.
 (() => {
@@ -559,13 +673,23 @@ scmToolkitStartPullRequestWorkflow();
   } catch { return; }
   const clean = new URL(launch.href); clean.hash = ''; clean.searchParams.delete('sweetiebot_launch');
   history.replaceState(history.state, '', clean.href);
-  require('electron').ipcRenderer.invoke('sweetiebot:merge-prompt')
+  scmToolkitIsolateWorkflowDraft();
+  const ipc = require('electron').ipcRenderer;
+  let editedWhileLoading = false;
+  const watchInput = event => { if (event.isTrusted) editedWhileLoading = true; };
+  document.addEventListener('input', watchInput, true);
+  ipc.invoke('sweetiebot:merge-prompt')
     .then(raw => {
-      if (new TextEncoder().encode(raw).length > 100000) throw Error('Merge prompt exceeds transport limit.');
+      if (editedWhileLoading) throw Error('The repair composer was edited before its prompt arrived.');
+      if (new TextEncoder().encode(raw).length > 512 * 1024) throw Error('Merge prompt exceeds transport limit.');
       const { prompt } = JSON.parse(raw);
       if (typeof prompt !== 'string' || !prompt.trim()) throw Error('Empty merge prompt.');
       args.set('q', prompt);
       launch.hash = args.toString();
       scmToolkitStartPullRequestWorkflow(launch.href);
-    }).catch(error => console.error('Sweetiebot merge launch:', error.message));
+    }).catch(error => {
+      console.error('Sweetiebot merge launch:', error.message);
+      if (args.get('sweetiebot_confirm_prompt') === '1')
+        void ipc.invoke('sweetiebot:merge-transport', { action: 'prompt-result', submitted: false }).catch(() => {});
+    }).finally(() => document.removeEventListener('input', watchInput, true));
 })();

@@ -25,7 +25,9 @@
     "onCommand:sweetiebot.launchDevelopment",
     "onCommand:sweetiebot.resolveDefaultBranch",
     "onCommand:sweetiebot.openPullRequestChat",
+    "onCommand:sweetiebot.capturePullRequestSource",
     "onCommand:sweetiebot.pullRequestEligibility",
+    "onCommand:sweetiebot.warnAboutDuplicatePullRequest",
     "onCommand:sweetiebot.createLocalPullRequest",
     "onCommand:sweetiebot.setCodexSharedConversationUrl",
     "onCommand:sweetiebot.openPullRequestBatchChat",
@@ -41,6 +43,7 @@
     "onCommand:sweetiebot.commitWithCodex",
     "onCommand:sweetiebot.autoCommitForBranch",
     "onCommand:sweetiebot.prepareCodexCommit",
+    "onCommand:sweetiebot.queueCommit",
     "onCommand:sweetiebot.commitWithMessage",
     "onCommand:sweetiebot.generateCodexCommitMessage",
     "onCommand:sweetiebot.suggestCommitTitleWithChatGPT",
@@ -91,6 +94,7 @@
     "onCommand:sweetiebot.endCommit",
     "onCommand:scmToolkit.endCommit",
     "onCommand:sweetiebot.codexDraft.read",
+    "onCommand:sweetiebot.codexDraft.readAtoms",
     "onCommand:sweetiebot.codexDraft.write",
     "onCommand:sweetiebot.respondToAiReview"
   ],
@@ -107,6 +111,29 @@
       ]
     },
     "commands": [
+      {
+        "command": "sweetiebot.moveStagingGroup",
+        "title": "Increase Stage",
+        "category": "Sweetiebot",
+        "icon": "$(arrow-up)"
+      },
+      {
+        "command": "sweetiebot.demoteStagingGroup",
+        "title": "Decrease Stage",
+        "category": "Sweetiebot",
+        "icon": "$(arrow-down)"
+      },
+      {
+        "command": "sweetiebot.commitStagingGroup",
+        "title": "Commit This Staging Group",
+        "category": "Sweetiebot",
+        "icon": "$(check)"
+      },
+      {
+        "command": "sweetiebot.commitStagingGroupWithCodex",
+        "title": "Commit This Staging Group with Codex Co-author",
+        "category": "Sweetiebot"
+      },
       {
         "command": "sweetiebot.launchDevelopment",
         "title": "Launch Development Environment",
@@ -310,7 +337,29 @@
           "group": "navigation@80"
         }
       ],
+      "scm/resourceGroup/context": [
+        {
+          "command": "sweetiebot.commitStagingGroup",
+          "when": "scmProvider == sweetiebot.stagingGroups",
+          "group": "inline@1"
+        },
+        {
+          "command": "sweetiebot.commitStagingGroupWithCodex",
+          "when": "scmProvider == sweetiebot.stagingGroups",
+          "group": "navigation@1"
+        }
+      ],
       "scm/resourceState/context": [
+        {
+          "command": "sweetiebot.moveStagingGroup",
+          "when": "scmProvider == sweetiebot.stagingGroups",
+          "group": "navigation@1"
+        },
+        {
+          "command": "sweetiebot.demoteStagingGroup",
+          "when": "scmProvider == sweetiebot.stagingGroups",
+          "group": "navigation@2"
+        },
         {
           "command": "sweetiebot.openFileOnGitHub",
           "when": "resourceScheme == file",
@@ -327,11 +376,17 @@
     "configuration": {
       "title": "Sweetiebot SCM",
       "properties": {
+        "sweetiebot.stagingGroups": {
+          "type": "boolean",
+          "default": false,
+          "scope": "resource",
+          "description": "Opt in to three staged-file groups in a separate Source Control provider. Group commits are local and use the exact staged content; native Git commits still commit the whole index. Automatic all-file Codex commits are paused while enabled."
+        },
         "sweetiebot.caseOnlyRenameDetection": {
           "type": "boolean",
           "default": true,
           "scope": "resource",
-          "description": "Recognize filename capitalization-only renames and show them in a separate Source Control group. Turn off globally, for a workspace, or in a repository's .vscode/settings.json. Disabling removes that group's entries without modifying files or Git's index."
+          "description": "Recognize filename capitalization-only renames and show them in a separate Source Control group. Turn off globally in Magic Settings, or override it in a repository's .vscode/settings.json. Disabling removes that group's entries without modifying files or Git's index."
         },
         "sweetiebot.postCommitSpellcheck": {
           "type": "boolean",
@@ -355,12 +410,6 @@
           "default": false,
           "scope": "application",
           "description": "Sync existing local main checkouts every 15 minutes when upstream main has commits in the past seven days, even after VS Code closes. Skips local changes and divergence."
-        },
-        "sweetiebot.durableBackgroundCommits": {
-          "type": "boolean",
-          "default": false,
-          "scope": "application",
-          "description": "Commit staged changes locally at once with a placeholder, then apply the generated message and optionally push in the background, with restart recovery. Off uses the earlier direct commit workflow."
         },
         "sweetiebot.prewarmBranchWorktrees": {
           "type": "boolean",
@@ -502,6 +551,12 @@
           "default": true,
           "description": "Show the compact-window sizing button in the title bar."
         },
+        "sweetiebot.hideBottomPanelControls": {
+          "type": "boolean",
+          "default": false,
+          "scope": "application",
+          "description": "Hide the Close (X) and Maximize buttons on the bottom panel's top-right title bar. Apply through app repair and reload VS Code."
+        },
         "sweetiebot.newWorkspaceWindowButton": {
           "type": "boolean",
           "default": true,
@@ -554,6 +609,12 @@
           "type": "boolean",
           "default": false,
           "description": "Show the Ask Ollama action. Requires an explicit chat model."
+        },
+        "sweetiebot.aiReviewModel": {
+          "type": "string",
+          "default": "qwen2.5-coder:7b",
+          "scope": "application",
+          "description": "Local Ollama model for automatic replies to inline PR code reviews, independent of workspace search."
         },
         "sweetiebot.workspaceSearch.chatModel": {
           "type": "string",
@@ -620,7 +681,7 @@
         "sweetiebot.prWarningHighlights": {
           "type": "boolean",
           "default": false,
-          "description": "Opt in to highlighting the PR icon when eligibility verification fails. Off keeps its normal muted gray appearance; PR safeguards and tooltip details remain available."
+          "description": "Opt in to highlighting the PR warning tooltip when eligibility verification fails. The PR icon stays neutral."
         },
         "sweetiebot.pullRequestQuickMerge": {
           "type": "boolean",

@@ -18,7 +18,8 @@ function recordBatchActivity(activities, number, phase, message, round, now = ne
 
 async function createMergeBatch(rawSelection, { api, execute, makePrompt, destination,
   onResult = async () => {}, onState = async () => {}, onProgress = () => {}, reviewOrder = 'Oldest first', branchOnly = false, fullSyncRepair = false,
-  collectSyncEvidence, parallelConflicts = false, persistentHandoffs = false, maxRounds = rawSelection.pullRequests.length * 4 + 4 } = {}) {
+  collectSyncEvidence, parallelConflicts = false, persistentHandoffs = false, confirmPrompt = false,
+  maxRounds = rawSelection.pullRequests.length * 4 + 4 } = {}) {
   const original = validateSelection(rawSelection);
   const entries = new Map(original.pullRequests.map(pr => [pr.number, { ...pr, attempts: 0 }]));
   const merged = [], prepared = [], deferred = [], history = [], bridges = [];
@@ -143,6 +144,7 @@ async function createMergeBatch(rawSelection, { api, execute, makePrompt, destin
     let submitted;
     const bridge = await createMergeHandoff(selection, {
       persistent:persistentHandoffs,
+      confirmPrompt,
       validate: (input, selected) => {
         if (disposed || reconciling || currentGeneration !== generation) throw Error('This handoff is stale; use the refreshed merge review.');
         validateRound(input, selected);
@@ -259,21 +261,22 @@ async function createMergeBatch(rawSelection, { api, execute, makePrompt, destin
     const url = new URL(destination);
     bridge.setPrompt(prompt);
     url.searchParams.set('sweetiebot_launch', new URL(bridge.url).pathname.split('/').pop());
-    url.hash = new URLSearchParams({ sweetiebot_merge: '1', return_to: bridge.url }).toString();
+    url.hash = new URLSearchParams({ sweetiebot_merge: '1', return_to: bridge.url,
+      ...(confirmPrompt ? { sweetiebot_confirm_prompt: '1' } : {}) }).toString();
     await onState(state());
-    return { url: url.href, callback: bridge.url, instructions };
+    return { url: url.href, callback: bridge.url, instructions, promptResult: bridge.promptResult };
   }
 
   const first = await startRound();
-  function reconcile(repairedNumbers = [], { waitForIdle = false } = {}) {
+  function reconcile(repairedNumbers = [], { waitForIdle = false, recoveredCi = new Map() } = {}) {
     // Dashboard refreshes can run inside onResult. Waiting there would await
     // the very callback that called us. Completed repair tasks may opt in.
     if (!waitForIdle && (executing || reconciling)) return Promise.resolve(null);
-    const next = reconcileTail.then(() => reconcileWhenIdle(repairedNumbers));
+    const next = reconcileTail.then(() => reconcileWhenIdle(repairedNumbers, recoveredCi));
     reconcileTail = next.catch(() => {});
     return next;
   }
-  async function reconcileWhenIdle(repairedNumbers) {
+  async function reconcileWhenIdle(repairedNumbers, recoveredCi) {
     // Parallel repairs can finish during another result's application. Keep
     // their verified-head refresh rather than dropping a busy-lane request.
     await executionIdle;
@@ -285,9 +288,10 @@ async function createMergeBatch(rawSelection, { api, execute, makePrompt, destin
       for (const pr of entries.values()) {
         if (merged.some(item => item.number === pr.number) || prepared.some(item => item.number === pr.number)) continue;
         const blocked = deferred.find(item => item.number === pr.number);
+        const sameHeadCi = blocked?.kind === 'failed_checks' && recoveredCi.get(pr.number) === pr.headSha;
         // A completed parallel repair may also resume a CI/conflict deferral.
         // Human-review decisions remain deferred until explicitly resolved.
-        if (blocked && !(blocked.kind === 'snapshot_changed' ||
+        if (blocked && !(sameHeadCi || blocked.kind === 'snapshot_changed' ||
             (repairedNumbers.includes(pr.number) && ['conflict','failed_checks'].includes(blocked.kind)) ||
             (!blocked.kind && /selected PR (?:head, base or title changed|changed outside this batch)/i.test(blocked.reason)))) continue;
         const fresh = await api('repos/' + original.repository + '/pulls/' + pr.number);
@@ -297,12 +301,19 @@ async function createMergeBatch(rawSelection, { api, execute, makePrompt, destin
           updates.push({ pr, blocked, mergedSha: fresh.merge_commit_sha });
           continue;
         }
+        if (sameHeadCi && fresh.state === 'open' && !fresh.draft && fresh.head?.sha === pr.headSha) {
+          updates.push({ pr, blocked, recoveredChecks: true });
+          continue;
+        }
         if (!repairedNumbers.includes(pr.number) || fresh.state !== 'open' || fresh.draft ||
             !(await verifiedHeadAdvance(pr, fresh.head?.sha))) continue;
         updates.push({ pr, blocked, headSha: fresh.head.sha });
       }
-      for (const { pr, blocked, mergedSha, headSha } of updates) {
+      for (const { pr, blocked, mergedSha, headSha, recoveredChecks } of updates) {
         if (mergedSha) merged.push({ number: pr.number, title: pr.title, base: pr.base, status: 'merged', destinationSha: mergedSha });
+        else if (recoveredChecks) {
+          activity(pr.number, 'refreshing', 'CI passed on the same PR head · requesting a fresh merge review');
+        }
         else {
           adoptHead(pr, headSha);
           activity(pr.number, 'refreshing', 'New PR commit verified · retiring stale patches and requesting a fresh review');

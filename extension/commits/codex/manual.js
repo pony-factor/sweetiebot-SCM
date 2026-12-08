@@ -169,29 +169,12 @@ async function commitWithCodex(vscode, uri, options = {}) {
       throw new Error('Enter a commit message before committing with Codex attribution.');
     }
     const push = vscode.workspace.getConfiguration('git', root).get('postCommitCommand') === 'push';
-    if (vscode.workspace.getConfiguration('sweetiebot', root).get('durableBackgroundCommits', false) === true) {
-      const preparedMessage = originalMessage.trim()
-        ? withCoauthorTrailer(originalMessage, trailer) : '';
-      // The background worker appends a missing trailer verbatim. Once the
-      // message is consolidated, passing the old trailer would duplicate it.
-      return await vscode.commands.executeCommand('sweetiebot.queueCommit', root, {
-        message: preparedMessage, codex: true, codexCommitContext: useCodexContext,
-        trailer: preparedMessage ? '' : trailer, push
-      });
-    }
-    let message = originalMessage;
-    if (!message.trim()) {
-      message = await vscode.commands.executeCommand('sweetiebot.generateCodexCommitMessage', root);
-    }
-    if (typeof message !== 'string' || !message.trim()) {
-      throw new Error('Local commit generation did not return a message.');
-    }
-    const result = await vscode.commands.executeCommand(
-      'sweetiebot.commitWithMessage', root, withCoauthorTrailer(message, trailer)
-    );
-    if (result?.queued || result?.cancelled) return result;
-    if (input && input.value === originalMessage) input.value = '';
-    return { committed: true, queued: false };
+    const message = originalMessage.trim() ? withCoauthorTrailer(originalMessage, trailer) : '';
+    return await vscode.commands.executeCommand('sweetiebot.queueCommit', root, {
+      message, codex: true, codexCommitContext: useCodexContext,
+      trailer: message ? '' : trailer, push, followPushCheckbox: true,
+      ...(options.groupSelection ? { groupSelection: options.groupSelection, expectedBranch: options.expectedBranch } : {})
+    });
   } finally {
     activeCodexCommits.delete(lockKey);
   }

@@ -42,6 +42,67 @@ from tests.fixtures.installer_support import (
 )
 
 
+class RegisteredCodexExtensionTests(unittest.TestCase):
+    def test_patch_planner_uses_registered_build_over_stale_directory(self):
+        with tempfile.TemporaryDirectory() as home:
+            extensions = Path(home) / ".vscode/extensions"
+            stale = extensions / "openai.chatgpt-26.1123.92249-darwin-arm64"
+            active = extensions / "openai.chatgpt-26.1123.101703-darwin-arm64"
+            for candidate in (stale, active):
+                candidate.mkdir(parents=True)
+                (candidate / "package.json").write_text("{}")
+            (extensions / "extensions.json").write_text(json.dumps([{
+                "identifier": {"id": "openai.chatgpt"}, "relativeLocation": active.name,
+            }]))
+            args = types.SimpleNamespace(codex_extension=None, uninstall=False)
+            settings = {"codexWindowLabel": "Codex"}
+            with patch.object(Path, "home", return_value=Path(home)), \
+                 patch.object(install.codex_label, "patch_file", side_effect=ValueError("stop")) as label:
+                with self.assertRaisesRegex(ValueError, "stop"):
+                    install.plan_codex_patches(args, settings)
+                self.assertEqual(label.call_args.args[0], active)
+                args.codex_extension = stale
+                with self.assertRaisesRegex(ValueError, "stop"):
+                    install.plan_codex_patches(args, settings)
+                self.assertEqual(label.call_args.args[0], stale)
+
+    @patch.object(install.codex_context, "patch_files", return_value=[])
+    def test_repairs_async_composer_and_inline_appearance_without_native_stylesheet(self, _context):
+        with tempfile.TemporaryDirectory() as directory:
+            extension = Path(directory)
+            webview = extension / "webview"
+            chunks = webview / "assets/async"
+            chunks.mkdir(parents=True)
+            index = webview / "index.html"
+            index.write_text("<head></head>")
+            composer = chunks / "123.abc.js"
+            composer.write_text(
+                'const attrs={"data-composer-navigation-target":"reasoning","data-selected-reasoning-effort":"medium"};'
+                'function followUp(intl){return intl.formatMessage({id:"composer.placeholder.localFollowUp.locally",'
+                'defaultMessage:"Ask for changes",description:"Follow up"})}'
+            )
+            translation = chunks / "456.def.js"
+            translation.write_text('const messages={"composer.placeholder.localFollowUp.locally":"Ask for changes"};')
+            args = types.SimpleNamespace(codex_extension=extension, uninstall=False, codex_only=True)
+            settings = dict(toolkit_settings.DEFAULT_SETTINGS, codexShortModelLabels=True,
+                            codexFollowUpPlaceholder="Soar", codexFlatComposer=True,
+                            codexInlineQueuedEditing=False)
+            paths, old, new = install.plan_codex_patches(args, settings)
+            planned = dict(zip(paths, new))
+            self.assertEqual(set(planned), {index, composer})
+            self.assertIn(install.codex_colors.INLINE_START, planned[index])
+            self.assertIn(install.CODEX_LABELS_START, planned[composer])
+            self.assertIn('("Soar"/* scm-toolkit:codexFollowUpPlaceholder */)', planned[composer])
+            self.assertIn(install.codex_composer.WING_START, planned[composer])
+            for path, source in planned.items():
+                path.write_text(source)
+            _, before, after = install.plan_codex_patches(args, settings)
+            self.assertEqual(before, after)
+            args.uninstall = True
+            _, _, restored = install.plan_codex_patches(args, settings)
+            self.assertEqual(restored, old)
+
+
 class CodexCountdownTests(unittest.TestCase):
     def modern_fixture(self):
         return (
