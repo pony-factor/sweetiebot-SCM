@@ -1,6 +1,7 @@
 """Real Git publication tests use disposable repositories and synthetic findings."""
 
 from pathlib import Path
+import json
 import os
 import subprocess
 import sys
@@ -13,6 +14,7 @@ import importaliases
 importaliases.install()
 
 from push_protection import BLOCK_PREFIX, navigate_review, read_review, review_action, review_path, run_git_push
+from sensitive_policy import FILE_POLICY_LIMITS, POLICY_KEY
 import background_commit as worker
 from tests.fixtures.background_commit_support import BackgroundCommitFixture
 
@@ -62,6 +64,75 @@ class PublicationTests(BackgroundCommitFixture):
         self.git('commit', '-qm', 'Synthetic unsupported object')
         self.assert_blocked(self.push('origin', 'main'))
         self.assertEqual(self.git('ls-remote', 'origin', 'refs/heads/main'), '')
+
+    def test_file_defaults_block_deleted_paths_and_oversized_blobs_without_bypass(self):
+        (self.repo / '.env.example').write_text('PORT=8000\n')
+        (self.repo / 'public-cert.pem').write_text('Fictional public certificate documentation\n')
+        self.git('add', '.env.example', 'public-cert.pem')
+        self.git('commit', '-qm', 'Safe baseline and environment template')
+        self.assertEqual(self.push('origin', 'main').returncode, 0)
+        baseline = self.git('rev-parse', 'HEAD')
+        config = self.root / 'audit-policy'
+        names = ['fixture.PFX', 'samples/.SSH/fictional.txt', '.env.production',
+                 'a' * 130 + '/' + 'b' * 130 + '/fixture.txt', 'fixture-large.dat']
+        for name in names:
+            filename = self.repo / name
+            filename.parent.mkdir(parents=True, exist_ok=True)
+            filename.write_text('Fictional file contents\n')
+        with (self.repo / names[-1]).open('r+b') as oversized:
+            oversized.truncate(FILE_POLICY_LIMITS['maxFileBytes'] + 1)
+        self.git('add', *names)
+        self.git('commit', '-qm', 'Add synthetic restricted files')
+        bad_commit = self.git('rev-parse', 'HEAD')
+        self.git('rm', '-q', *names)
+        self.git('commit', '-qm', 'Remove the synthetic restricted files')
+        with patch.dict(os.environ, {'GIT_CONFIG_GLOBAL': str(config)}):
+            self.git('config', '--global', POLICY_KEY, json.dumps({'global': {'enforcement': 'audit'}}))
+            result = self.push('--no-verify', 'origin', 'main')
+            self.assert_blocked(result)
+            self.assertIn('file policy violation', result.stderr)
+            review = read_review(review_path('/usr/bin/git'))
+            self.assertEqual(review['enforcement'], 'block')
+            by_rule = {item['rule']: item for item in review['findings']}
+            self.assertEqual(set(by_rule), {'prohibited-file-extension', 'prohibited-directory',
+                                           'maximum-file-path-length', 'maximum-file-size'})
+            self.assertEqual(by_rule['maximum-file-size']['actualBytes'], FILE_POLICY_LIMITS['maxFileBytes'] + 1)
+            index = review['findings'].index(by_rule['maximum-file-size'])
+            target = navigate_review('/usr/bin/git', review['id'], index)
+            self.assertEqual((target['commit'], target['path']), (bad_commit, names[-1]))
+            for name in names:
+                self.assertNotIn(name, json.dumps(review) + result.stderr)
+            with self.assertRaisesRegex(RuntimeError, 'can be authorized'):
+                review_action('/usr/bin/git', 'authorize', review['id'])
+        self.assertEqual(self.git('ls-remote', 'origin', 'refs/heads/main').split()[0], baseline)
+
+    def test_custom_file_policy_checks_reused_blob_moved_into_new_path(self):
+        (self.repo / 'public.txt').write_text('Safe previously published fixture.\n')
+        self.git('add', 'public.txt')
+        self.git('commit', '-qm', 'Publish existing blob')
+        self.assertEqual(self.push('origin', 'main').returncode, 0)
+        baseline = self.git('rev-parse', 'HEAD')
+        (self.repo / 'exports').mkdir()
+        self.git('mv', 'public.txt', 'exports/reused.backup')
+        self.git('commit', '-qm', 'Reuse an existing blob at a restricted path')
+        with patch.dict(os.environ, {'GIT_CONFIG_GLOBAL': str(self.root / 'file-policy')}):
+            self.git('config', '--global', POLICY_KEY, json.dumps({'global': {
+                'prohibitedDirectories': ['exports'], 'prohibitedExtensions': ['.backup'],
+                'maxFileBytes': 10, 'maxPathBytes': 16}}))
+            self.assert_blocked(self.push('origin', 'main'))
+        review = read_review(review_path('/usr/bin/git'))
+        self.assertEqual({item['rule'] for item in review['findings']}, {
+            'prohibited-file-extension', 'prohibited-directory', 'maximum-file-size', 'maximum-file-path-length'})
+        self.assertEqual(self.git('ls-remote', 'origin', 'refs/heads/main').split()[0], baseline)
+
+    def test_file_rules_check_paths_in_annotated_tree_tags(self):
+        (self.repo / 'fixture.keystore').write_text('Fictional key store')
+        self.git('add', 'fixture.keystore')
+        tree = self.git('write-tree')
+        self.git('tag', '-a', 'fictional-tree', '-m', 'Synthetic tree tag', tree)
+        self.assert_blocked(self.push('origin', 'refs/tags/fictional-tree'))
+        review = read_review(review_path('/usr/bin/git'))
+        self.assertIn('prohibited-file-extension', {item['rule'] for item in review['findings']})
 
     def test_scans_annotated_tag_messages_and_commit_messages(self):
         self.git('commit', '-qm', 'Clean initial commit')

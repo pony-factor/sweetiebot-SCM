@@ -91,7 +91,7 @@ function reportHtml(record, message = '') {
     <p>${complete && !record.findings.length ? 'This snapshot has a clean scan.'
       : audited ? 'The audit policy logged these findings and allowed publication.'
       : 'Sweetiebot blocked publication.'}</p>
-    ${record ? '<p>Remove sensitive material from the unpublished history, then retry the push to scan the updated revisions.</p>' :
+    ${record ? '<p>Remediate the findings in unpublished history, then retry the push to scan the updated revisions.</p>' :
       '<p>An inspectable local Git publication plan is required.</p>'}
     ${record?.issues.length ? `<h2>Incomplete coverage</h2><ul>${record.issues.map(issue =>
       `<li>${escape(LABEL.test(issue) ? issue : 'Required scanning could not complete')}</li>`).join('')}</ul>` : ''}

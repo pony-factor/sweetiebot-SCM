@@ -170,7 +170,8 @@ def outgoing_paths(real_git, roots, objects, env):
     if commits:
         entries = iter(git_paths(real_git, ['diff-tree', '--stdin', '--root', '-r', '-t', '--raw',
                            '--no-abbrev', '--no-renames', '--no-ext-diff', '--no-textconv',
-                           '--diff-filter=AMT', '--diff-merges=first-parent', '-z'], env, commits))
+                           '--no-color', '--no-relative', '--diff-filter=AMT',
+                           '--diff-merges=first-parent', '-z'], env, commits))
         revision = None
         for entry in entries:
             if OID.fullmatch(entry):
@@ -189,7 +190,7 @@ def outgoing_paths(real_git, roots, objects, env):
     for tree in dict.fromkeys((*roots, *peeled)):
         if objects.get(tree, (None,))[0] != b'tree':
             continue
-        for entry in git_paths(real_git, ['ls-tree', '-r', '-t', '-z', tree.decode('ascii')], env):
+        for entry in git_paths(real_git, ['ls-tree', '-r', '-t', '-z', '--full-tree', tree.decode('ascii')], env):
             header, separator, name = entry.partition(b'\t')
             fields = header.split()
             if not separator or not name or len(fields) != 3:
@@ -582,6 +583,8 @@ def verify_outgoing(real_git, url, payload):
         raise ProtectionIncomplete('required scanning could not complete (' + ', '.join(result['issues']) + ')')
     if result['enforcement'] == 'audit':
         return
+    if any(finding['origin'] == 'file-policy' for finding in result['findings']):
+        raise ProtectionIncomplete(f"{len(result['findings'])} file policy violation(s) in outgoing Git history")
     raise ProtectionIncomplete(f"{len(result['findings'])} sensitive-content finding(s) in outgoing Git objects")
 
 
