@@ -249,8 +249,9 @@ if mode == "image", let source = CGImageSourceCreateWithData(input as CFData, ni
             var page = Page(number: index + 1, text: bounded(pdfPage.string ?? ""))
             let bounds = pdfPage.bounds(for: .cropBox)
             if bounds.width.isFinite, bounds.height.isFinite, min(bounds.width, bounds.height) > 0 {
-                let scale = CGFloat(previewSize) / max(bounds.width, bounds.height)
-                let size = CGSize(width: max(1, bounds.width * scale), height: max(1, bounds.height * scale))
+                let longestSide = max(bounds.width, bounds.height)
+                let size = CGSize(width: max(1, (bounds.width / longestSide) * CGFloat(previewSize)),
+                                  height: max(1, (bounds.height / longestSide) * CGFloat(previewSize)))
                 if let pageRef = pdfPage.pageRef, let image = rasterize(pageRef, size: size) {
                     analyze(image, page: &page)
                 } else {
