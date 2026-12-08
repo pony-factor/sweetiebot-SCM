@@ -341,7 +341,9 @@ def read_review(path):
         with os.fdopen(descriptor, encoding='utf-8') as stream:
             data = stream.read(2 * 1024 * 1024 + 1)
         if len(data) <= 2 * 1024 * 1024:
-            return json.loads(data)
+            record = json.loads(data)
+            if isinstance(record, dict):
+                return record
     except (OSError, ValueError):
         pass
     return None

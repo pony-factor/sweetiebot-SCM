@@ -39,7 +39,7 @@ Sweetiebot checks outgoing Git objects before manual pushes, Commit & Push, back
 
 **Sensitive content review** opens when Sweetiebot blocks publication. It groups findings by commit, numbered file, category, and detection method. Open the affected revision in the editor or open the corresponding working file to make changes. The review stores only redacted findings and Git identifiers. It contains no matched values, filenames, excerpts, or image previews.
 
-**Rescan snapshot** rechecks the recorded objects. After remediation, retry the push to check the updated history. Clearing a finding introduced in an unpublished commit may require removing it from that commit as well as the current file. For a completed scan with findings, **Authorize this push once** requires a separate confirmation and expires after 15 minutes. It applies only to the same destination, ref updates, outgoing objects, and findings. Incomplete scans remain blocked.
+**Rescan snapshot** rechecks the recorded objects. After remediation, retry the push to check the updated history. Clearing a finding introduced in an unpublished commit may require removing it from that commit as well as the current file. For a completed scan with findings, **Authorize this push once** requires a separate confirmation and expires after 15 minutes. It applies only to the same destination, ref updates, outgoing objects, and findings. A paused Lindsey operation can resume from the review after it rechecks the PR and destination. Incomplete scans remain blocked.
 
 ### Local Ollama contextual scanning
 

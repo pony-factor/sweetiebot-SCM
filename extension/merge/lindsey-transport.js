@@ -3,6 +3,7 @@
 const { separateAppsEnabled, getRoleInstallationToken } = require('../github/app-identity');
 const { createLindseyReadFetch, safeBranchReadPath } = require('../github/read-api');
 const { githubUserAPI, legacyAPI } = require('../github/user-api');
+const { guardRemotePublication } = require('../commits/push-protection');
 
 // Lindsey is the actual authenticated actor for pushes and merge writes.
 // Commit builders choose authorship separately. Never borrow user credentials.
@@ -32,6 +33,7 @@ function createLindseyTransport(repository, { env = process.env, fetchImpl = glo
         || endpoint.split('?')[0].split('/').some(part => part === '..' || part === '.'))
       throw Error('Lindsey handoff request is outside the selected repository.');
     if ((options.method || 'GET') === 'GET') return read(endpoint, options);
+    guardRemotePublication(endpoint, options.method, options.body);
     return githubUserAPI(await getGitToken(), fetchImpl)(endpoint, options);
   };
   return { api: legacyAPI(request), request, gitToken: getGitToken };
