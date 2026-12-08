@@ -116,7 +116,25 @@ def api_location_component(js, composer_start, composer, native_icon, jsx, query
     )
 
 
-def async_usage_edits(js, pie_indicator, reset_countdown, reset_time_pie, hide_reset_times, auth_signal):
+def model_location_component(jsx, model_hook):
+    return (
+        'function SweetiebotModelRunLocation({nativeTrigger,conversationId,baseTrigger,...props}){'
+        f'const scmToolkitActiveMode=(0,{model_hook[1]}.c)(conversationId)?.activeMode;'
+        'const scmToolkitSettings=scmToolkitActiveMode?.settings;'
+        'const scmToolkitModels=globalThis.scmToolkitActiveCodexModels'
+        '??(globalThis.scmToolkitActiveCodexModels=Object.create(null));'
+        'if(typeof conversationId==="string")scmToolkitModels[conversationId]={'
+        'model:scmToolkitSettings?.model,'
+        'effort:scmToolkitSettings?.reasoningEffort??scmToolkitSettings?.reasoning_effort??scmToolkitSettings?.effort};'
+        'if(typeof conversationId==="string")globalThis.scmToolkitActiveCodexModel='
+        '{conversationId,model:scmToolkitSettings?.model,effort:scmToolkitSettings?.reasoningEffort'
+        '??scmToolkitSettings?.reasoning_effort??scmToolkitSettings?.effort};'
+        f'return (0,{jsx}.jsx)(nativeTrigger,baseTrigger?{{...props,nativeTrigger:baseTrigger}}:props);}}'
+    )
+
+
+def async_usage_edits(js, pie_indicator, reset_countdown, reset_time_pie, hide_reset_times,
+                      auth_signal, model_bridge=False):
     """Use the native query and render inside the native run-location trigger."""
     trigger = re.search(
         rf'\(0,({IDENTIFIER})\.jsx\)\(({IDENTIFIER}\.{IDENTIFIER}),\{{'
@@ -126,7 +144,7 @@ def async_usage_edits(js, pie_indicator, reset_countdown, reset_time_pie, hide_r
         raise ValueError('Unsupported Codex build: async usage menu trigger could not be identified.')
     jsx, native_trigger, native_icon = trigger.groups()
     edits = []
-    if pie_indicator or auth_signal:
+    if pie_indicator or auth_signal or model_bridge:
         model_hook = re.search(
             rf'\{{activeMode:{IDENTIFIER}\}}=\(0,({IDENTIFIER})\.c\)\({IDENTIFIER}\)', js)
         composer_starts = list(re.finditer(
@@ -154,6 +172,7 @@ def async_usage_edits(js, pie_indicator, reset_countdown, reset_time_pie, hide_r
             '}'
         ) if pie_indicator else ''
         patched_trigger = trigger[0]
+        api_wrapped = False
         if pie_indicator:
             icon = f'(0,{jsx}.jsx)(SweetiebotUsage,{{fallback:{native_icon},conversationId:{conversation[1]}}})'
             patched_trigger = patched_trigger.replace(f'icon:{native_icon},', f'icon:{icon},', 1)
@@ -162,10 +181,27 @@ def async_usage_edits(js, pie_indicator, reset_countdown, reset_time_pie, hide_r
                 js, composer_start.start(), composer, native_icon, jsx, query[2], auth_signal)
             if api_location:
                 component += api_location
+                api_wrapped = True
                 patched_trigger = patched_trigger.replace(
                     f'({native_trigger},{{', f'(SweetiebotRunLocation,{{nativeTrigger:{native_trigger},nativeIcon:{native_icon},', 1)
+        model_location = bool(model_bridge and model_hook and conversation)
+        if model_location:
+            component = model_location_component(jsx, model_hook) + component
         if component:
             edits.append((composer_start[0], component + composer_start[0]))
+            if model_location:
+                wrapper = 'SweetiebotRunLocation' if api_wrapped else native_trigger
+                if api_wrapped:
+                    needle = f'({wrapper},{{nativeTrigger:{native_trigger},'
+                    replacement = (
+                        f'(SweetiebotModelRunLocation,{{nativeTrigger:{wrapper},'
+                        f'conversationId:{conversation[1]},baseTrigger:{native_trigger},')
+                else:
+                    needle = f'({wrapper},{{'
+                    replacement = (
+                        f'(SweetiebotModelRunLocation,{{nativeTrigger:{wrapper},'
+                        f'conversationId:{conversation[1]},')
+                patched_trigger = patched_trigger.replace(needle, replacement, 1)
             edits.append((trigger[0], patched_trigger))
     if reset_countdown or reset_time_pie or hide_reset_times:
         reset = re.search(
@@ -189,7 +225,7 @@ def hide_reset_runtime():
 
 
 def transform(js, enabled=True, hide_reset_times=False, pie_indicator=False, reset_countdown=True,
-              reset_time_pie=False, cloud_tasks=False, auth_signal=None):
+              reset_time_pie=False, cloud_tasks=False, auth_signal=None, model_bridge=False):
     # The explicit hide-time preference wins over time visualizations.
     reset_time_pie = bool(reset_time_pie and not hide_reset_times)
     if js.count(START) != js.count(END) or js.count(START) > 1:
@@ -209,9 +245,13 @@ def transform(js, enabled=True, hide_reset_times=False, pie_indicator=False, res
         return js
 
     if is_async_usage_bundle(js):
-        if not (pie_indicator or reset_countdown or reset_time_pie or hide_reset_times or auth_signal):
+        if not (pie_indicator or reset_countdown or reset_time_pie or hide_reset_times or auth_signal
+                or model_bridge):
             return js
-        edits = async_usage_edits(js, pie_indicator, reset_countdown, reset_time_pie, hide_reset_times, auth_signal)
+        edits = async_usage_edits(
+            js, pie_indicator, reset_countdown, reset_time_pie, hide_reset_times, auth_signal,
+            model_bridge,
+        )
         if not edits:
             return js
         for original, replacement in edits:
@@ -309,7 +349,8 @@ def transform(js, enabled=True, hide_reset_times=False, pie_indicator=False, res
 
 
 def patch_files(extension_path=None, enabled=True, hide_reset_times=False, pie_indicator=False,
-                reset_countdown=True, reset_time_pie=False, cloud_tasks=False):
+                reset_countdown=True, reset_time_pie=False, cloud_tasks=False,
+                model_bridge=True):
     candidates = ([Path(extension_path)] if extension_path else
                   sorted((Path.home() / '.vscode/extensions').glob('openai.chatgpt-*'), reverse=True))
     for candidate in candidates:
@@ -326,11 +367,12 @@ def patch_files(extension_path=None, enabled=True, hide_reset_times=False, pie_i
         for path, original in async_bundles:
             yield path, original, transform(
                 original, enabled, hide_reset_times, pie_indicator, reset_countdown, reset_time_pie,
-                cloud_tasks, auth_signal,
+                cloud_tasks, auth_signal, model_bridge,
             )
         for path in assets.glob('composer-utility-bar-*.js'):
             original = path.read_text()
             if START in original or 'id:`composer.mode.local`' in original:
                 yield path, original, transform(
-                    original, enabled, hide_reset_times, pie_indicator, reset_countdown, reset_time_pie, cloud_tasks
+                    original, enabled, hide_reset_times, pie_indicator, reset_countdown, reset_time_pie,
+                    cloud_tasks, model_bridge=model_bridge,
                 )
