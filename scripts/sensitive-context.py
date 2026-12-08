@@ -11,8 +11,8 @@ from urllib.parse import urlsplit
 
 from sensitive_scan import Finding, Location
 
-BATCH_CHARS = 5500
-MAX_BATCHES = 12
+WINDOW_CHARS = 5500
+MAX_WINDOWS = 12
 TOTAL_SECONDS = 75
 MAX_RESPONSE_BYTES = 1024 * 1024
 KINDS = {
@@ -125,14 +125,14 @@ def document_windows(source, text, issues):
     start, excerpt, size = 1, [], 0
     for number, line in enumerate(text.split('\n'), 1):
         line_size = len(json.dumps(line, ensure_ascii=True)) + 10
-        if line_size > BATCH_CHARS:
+        if line_size > WINDOW_CHARS:
             issues.add('contextual-content-limit')
-            line = line[:BATCH_CHARS // 8]
+            line = line[:WINDOW_CHARS // 8]
             line_size = len(json.dumps(line, ensure_ascii=True)) + 10
-            if line_size > BATCH_CHARS:
-                line = line[:BATCH_CHARS // 16]
+            if line_size > WINDOW_CHARS:
+                line = line[:WINDOW_CHARS // 16]
                 line_size = len(json.dumps(line, ensure_ascii=True)) + 10
-        if excerpt and size + line_size > BATCH_CHARS:
+        if excerpt and size + line_size > WINDOW_CHARS:
             if any(item.strip() for item in excerpt):
                 yield source, start, excerpt
             start, excerpt, size = number, [], 0
@@ -216,12 +216,12 @@ def classify(documents, model, endpoint, recover=None):
                 or not metadata.get('model_info')):
             raise ContextUnavailable('contextual-model-not-local')
 
-        batch = first
-        for _ in range(MAX_BATCHES):
+        excerpt = first
+        for _ in range(MAX_WINDOWS):
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 raise ContextUnavailable('contextual-time-limit')
-            lines, locations = numbered_lines(batch)
+            lines, locations = numbered_lines(excerpt)
             payload = {
                 'model': reference, 'stream': False, 'format': SCHEMA, 'think': False,
                 'options': {'temperature': 0, 'num_ctx': 8192, 'num_predict': 1024},
@@ -232,10 +232,10 @@ def classify(documents, model, endpoint, recover=None):
             }
             response = client.request('/api/chat', payload, timeout=remaining)
             findings.extend(model_findings(response, locations))
-            batch = next(work, None)
-            if batch is None:
+            excerpt = next(work, None)
+            if excerpt is None:
                 break
-        if batch is not None:
+        if excerpt is not None:
             issues.add('contextual-content-limit')
     except ContextUnavailable as error:
         issues.add(str(error))
