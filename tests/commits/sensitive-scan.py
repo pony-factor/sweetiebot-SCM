@@ -72,6 +72,7 @@ class ScannerTests(unittest.TestCase):
             'stripe-secret-key': 'sk_live_' + TOKEN_BODY,
             'stripe-test-key': 'sk_test_' + TOKEN_BODY,
             'openai-key': 'sk-proj-' + TOKEN_BODY,
+            'anthropic-key': 'sk-ant-api03-' + TOKEN_BODY * 2,
             'google-api-key': 'AIza' + TOKEN_BODY[:35],
             'google-oauth-secret': 'GOCSPX-' + TOKEN_BODY[:28],
             'google-oauth-token': 'ya29.' + TOKEN_BODY,
@@ -98,8 +99,11 @@ class ScannerTests(unittest.TestCase):
             'Authorization: Bearer ' + TOKEN_BODY,
             'proxy-authorization: Bearer ' + jwt,
             'DB_URL=postgresql://fictional:' + quote(PASSWORD) + '@db.invalid/private',
+            '<key>client_secret</key><string>' + TOKEN_BODY + '</string>',
         ])
-        self.assert_rules(text, 'oauth-credential', 'password', 'basic-auth', 'bearer-token', 'jwt', 'database-uri')
+        self.assert_rules(text, 'oauth-credential', 'password', 'basic-auth', 'bearer-token', 'jwt',
+                          'database-uri', 'serialized-credential')
+        self.assert_rules('password="sun on fictional hill"', 'password')
         self.assertFalse(self.scan('postgresql://localhost/demo').findings)
         self.assertFalse(self.scan('postgresql://test:${DB_PASSWORD}@db.invalid/db').findings)
 

@@ -261,7 +261,7 @@ SEPARATOR = r'[ _-]*'
 RULES = (
     Rule('private-key', PEM, validate=encrypted_or_armored_key),
     Rule('stellar-secret-seed', rx(r'(?<!\w)S[A-Z2-7]{55}(?!\w)'), validate=stellar_seed),
-    Rule('wallet-private-key', rx(r'(?<!\w)(?:(?:xprv|tprv)[1-9A-HJ-NP-Za-km-z]{107}|'
+    Rule('wallet-private-key', rx(r'(?<!\w)(?:[xtyYzZuUvV]prv[1-9A-HJ-NP-Za-km-z]{107}|'
                                  r'[5KL9c][1-9A-HJ-NP-Za-km-z]{50,51})(?!\w)'), validate=wallet_import),
     field_rule('raw-signing-key', r'(?:[\w-]+[_-])?(?:private[_-]?key|signing[_-]?key|secret[_-]?seed)',
                r'(?:0x)?[0-9a-f]{64}(?![\da-f])', validate=lambda value: len(set(value.removeprefix('0x'))) > 4),
@@ -301,6 +301,13 @@ RULES = (
                              r'[^\s"\x27:@/]{0,256}:([^\s"\x27@/]{1,512})@[^\s"\x27,;<>]+'),
          validate=lambda value: not placeholder(unquote(value)) and not re.search(r'\$[\w{]|[<>]', unquote(value)), group=1),
     field_rule('password', r'(?:[\w-]+[_-])?(?:password|passwd|passphrase|pwd)', VALUE, validate=literal_password),
+    Rule('password', rx(r'(?i)(?<![\w.-])(?:[\w-]+[_-])?(?:password|passwd|passphrase|pwd)'
+                        r'["\x27]?[ \t]*[:=][ \t]*(["\x27])([^\r\n]{4,256}?)\1'),
+         validate=literal_password, group=2),
+    Rule('serialized-credential', rx(r'(?i)(?:<(password|passwd|client[_-]?secret|api[_-]?key)>|'
+                                     r'<key>(?:password|passwd|client[_-]?secret|api[_-]?key)</key>'
+                                     r'\s*<string>)([^\r\n<]{4,256})(?:</\1>|</string>)'),
+         validate=literal_password, group=2),
     field_rule('oauth-credential', r'(?:[\w-]+[_-])?(?:client|consumer)[_-]?secret', VALUE, validate=literal_password),
     field_rule('generic-secret', r'(?:[\w-]+[_-])?(?:api[_-]?key|(?:access|refresh|session|auth)[_-]?token|'
                r'auth[_-]?key|secret[_-]?key|signing[_-]?secret|token|secret)', VALUE,
@@ -320,8 +327,9 @@ RULES = (
     Rule('us-ssn', rx(r'(?<![\d-])\d{3}-\d{2}-\d{4}(?![\d-])'), 'pii', 'high', ssn),
     field_rule('us-ssn', r'ssn|social[ _-]?security(?:[ _-]?number)?', r'\d{9}(?!\d)',
                category='pii', validate=ssn),
-    field_rule('government-id', rf'(?:passport|(?:driver{SEPARATOR}(?:s{SEPARATOR})?)?licen[cs]e|'
-               rf'national{SEPARATOR}id|government{SEPARATOR}id|tax{SEPARATOR}id|itin|ein)'
+    field_rule('government-id', rf'(?:passport|(?:driver{SEPARATOR}(?:\x27?s{SEPARATOR})?)?licen[cs]e|'
+               rf'national{SEPARATOR}id|government{SEPARATOR}id|tax{SEPARATOR}id|itin|ein|aadhaar|'
+               rf'(?:national|social){SEPARATOR}insurance)'
                rf'(?:{SEPARATOR}(?:number|no|id))?', r'[a-z0-9][a-z0-9 -]{3,24}',
                category='pii', confidence='medium', validate=lambda value: any(char.isdigit() for char in value)),
     field_rule('date-of-birth', r'dob|birth[_-]?date|date[_-]?of[_-]?birth',
