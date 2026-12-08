@@ -13,7 +13,7 @@ from sensitive_scan import Finding, Location
 
 WINDOW_CHARS = 5500
 MAX_WINDOWS = 12
-TOTAL_SECONDS = 75
+TOTAL_SECONDS = 120
 MAX_RESPONSE_BYTES = 1024 * 1024
 KINDS = {
     'private-correspondence': 'pii',
@@ -223,7 +223,7 @@ def classify(documents, model, endpoint, recover=None):
                 raise ContextUnavailable('contextual-time-limit')
             lines, locations = numbered_lines(excerpt)
             payload = {
-                'model': reference, 'stream': False, 'format': SCHEMA, 'think': False,
+                'model': reference, 'stream': False, 'format': SCHEMA, 'think': False, 'keep_alive': '2m',
                 'options': {'temperature': 0, 'num_ctx': 8192, 'num_predict': 1024},
                 'messages': [
                     {'role': 'system', 'content': INSTRUCTIONS},
