@@ -33,6 +33,7 @@
     "onCommand:sweetiebot.openPullRequestBatchChat",
     "onCommand:sweetiebot.postPullRequestChangeSummary",
     "onCommand:sweetiebot.mergeAllPullRequests",
+    "onCommand:sweetiebot.syncAllPullRequests",
     "onCommand:sweetiebot.openIndependentWorkspace",
     "onCommand:sweetiebot.openExperimentWorkspace",
     "onCommand:sweetiebot.isTrialWorkspace",
@@ -218,6 +219,12 @@
         "title": "Post Change Summary to Existing Pull Request",
         "category": "Sweetiebot",
         "icon": "$(comment-discussion)"
+      },
+      {
+        "command": "sweetiebot.syncAllPullRequests",
+        "title": "Sync All Open PRs with Lindsey",
+        "category": "Sweetiebot",
+        "icon": "$(sync)"
       },
       {
         "command": "sweetiebot.mergeAllPullRequests",

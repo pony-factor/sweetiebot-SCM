@@ -9,7 +9,7 @@ async function main() {
   if (option !== '--input' || !file || extra.length) throw Error('Usage: merge_resolution-cli.js --input handoff.json');
   const stat = await fs.lstat(file);
   if (!stat.isFile() || stat.size > 80 * 1024 * 1024) throw Error('Invalid or oversized merge handoff.');
-  const { input, selection } = JSON.parse(await fs.readFile(file, 'utf8'));
+  const { input, selection, explicitSync } = JSON.parse(await fs.readFile(file, 'utf8'));
   const result = await executeResolution(input, validateSelection(selection), {
     ...require('./lindsey-transport').createLindseyTransport(selection.repository),
     // Use the already-granted human session for native merge finalization.
@@ -17,6 +17,7 @@ async function main() {
     nativeAPI: process.env.GH_TOKEN ? require('../github/user-api').legacyAPI(
       require('../github/user-api').githubUserAPI(process.env.GH_TOKEN)) : undefined,
     authorHandoff: true,
+    explicitSync: explicitSync === true,
     onProgress: event => process.stderr.write('LINDSEY_PROGRESS ' + JSON.stringify(event) + '\n')
   });
   process.stdout.write(JSON.stringify(result) + '\n');
