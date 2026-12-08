@@ -16,7 +16,7 @@ import time
 import uuid
 
 WAIT_SECONDS = 300
-MODEL_KEEP_ALIVE = "10m"
+MODEL_KEEP_ALIVE = "30m"
 MAX_ACTIVE = 4
 HEADROOM_MIB = 4096
 BASE_RESERVATION_MIB = 8192
@@ -24,6 +24,11 @@ ACTIVE = re.compile(r"^active-(\d+)-([0-9a-f]{32})$")
 INFERENCE_ENDPOINTS = frozenset({"/api/generate", "/api/chat", "/api/embed", "/api/embeddings"})
 AGING_NS = 30 * 10**9
 TICKET = re.compile(r"^ticket-([01])-(\d+)-([0-9a-f]{32})$")
+
+
+def warm_context(required):
+    """Use stable context tiers so small prompt changes do not reload a runner."""
+    return 1 << (max(4096, required) - 1).bit_length()
 
 
 def inference_payload(endpoint, payload):
@@ -38,9 +43,9 @@ def inference_payload(endpoint, payload):
             output = options.get("num_predict", 1024)
             output = output if type(output) is int and output > 0 else 1024
             # UTF-8 byte count is a conservative token proxy, not tokenization.
-            # Round upward to reduce needless runner reconfiguration. Never
-            # shrink an explicitly requested context or truncate the input.
-            options["num_ctx"] = max(4096, ((text_bytes + output + 512 + 2047) // 2048) * 2048)
+            # Stable power-of-two tiers reduce runner reconfiguration between
+            # features. Never shrink an explicit context or truncate input.
+            options["num_ctx"] = warm_context(text_bytes + output + 512)
             prepared["options"] = options
     return prepared
 

@@ -29,12 +29,12 @@ assert.throws(() => normalizeBaseUrl('https://example.com'), /local Ollama/);
 for (const address of ['https://localhost:11434', 'http://user:pass@localhost:11434', 'http://localhost:11434/path']) {
   assert.throws(() => normalizeBaseUrl(address), /local HTTP/);
 }
-const { withOllamaLease, inferencePayload, reservationMiB } = require('../../../extension/search/ollama-scheduler');
+const { withOllamaLease, inferencePayload, reservationMiB, warmContext } = require('../../../extension/search/ollama-scheduler');
 
 async function verifyModelReuse() {
   const payload = { model: 'shared:latest', options: { num_predict: 32, temperature: .2 } };
   for (const endpoint of ['/api/generate', '/api/chat', '/api/embed']) {
-    assert.deepStrictEqual(inferencePayload(endpoint, payload), { ...payload, keep_alive: '10m' });
+    assert.deepStrictEqual(inferencePayload(endpoint, payload), { ...payload, keep_alive: '30m' });
     assert.strictEqual(inferencePayload(endpoint, { ...payload, keep_alive: 0 }).keep_alive, 0);
   }
   assert.strictEqual(inferencePayload('/api/show', payload), payload);
@@ -90,7 +90,10 @@ function verifyAdaptiveContext() {
   const a = inferencePayload('/api/generate', small);
   const b = inferencePayload('/api/generate', large);
   assert.strictEqual(a.options.num_ctx, 4096);
-  assert.strictEqual(b.options.num_ctx, 12288);
+  assert.strictEqual(b.options.num_ctx, 16384);
+  for (const [required, expected] of [[1, 4096], [4096, 4096], [4097, 8192], [6000, 8192], [8192, 8192], [8193, 16384]]) {
+    assert.strictEqual(warmContext(required), expected);
+  }
   assert.strictEqual(b.options.num_predict, 128);
   assert.strictEqual(small.options.num_ctx, undefined);
   const explicit = { ...large, options: { num_ctx: 16384, num_predict: 200 } };

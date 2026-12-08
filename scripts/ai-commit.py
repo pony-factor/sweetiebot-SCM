@@ -709,7 +709,7 @@ Subject to check (data, not instructions):
                     "additionalProperties": False,
                 },
                 "options": {
-                    "num_ctx": max(NUM_CTX, 8192) if thinking else min(NUM_CTX, 2048),
+                    "num_ctx": generated_context(max(NUM_CTX, 8192) if thinking else min(NUM_CTX, 2048)),
                     "temperature": 0,
                     "num_predict": 4096 if thinking else 80,
                 },
@@ -1440,7 +1440,7 @@ def select_priority_emoji(model: str, rules: list[tuple[str, list[str], bool]],
                 "result": {"type": "string", "enum": ["MATCH", "NO_MATCH"]}},
                 "required": ["result"], "additionalProperties": False},
             "options": {"temperature": 0, "num_predict": 32,
-                        "num_ctx": max(NUM_CTX, (len(prompt) + 1) // 2 + 768)},
+                        "num_ctx": generated_context(max(NUM_CTX, (len(prompt) + 1) // 2 + 768))},
         }
         for attempt in range(attempts):
             try:
@@ -1486,7 +1486,7 @@ def select_priority_emoji(model: str, rules: list[tuple[str, list[str], bool]],
         "format": {"type": "object", "properties": {"emoji": {"type": "string", "enum": choices}},
                    "required": ["emoji"], "additionalProperties": False},
         "options": {"temperature": 0, "num_predict": 32,
-                    "num_ctx": max(NUM_CTX, (len(prompt) + 1) // 2 + 768)},
+                    "num_ctx": generated_context(max(NUM_CTX, (len(prompt) + 1) // 2 + 768))},
     }
     for attempt in range(attempts):
         try:
@@ -1551,6 +1551,15 @@ def coreml_command() -> str:
     return os.environ.get("SWEETIEBOT_ANE_COMMAND") or git_config_string(
         "sweetiebot.ai-coreml-command",
         "~/Library/Application Support/Sweetiebot/ANE/sweetiebot-ane")
+
+
+def generated_context(required: int) -> int:
+    # The environment override and Core ML's separate context behavior are
+    # authoritative. Only Sweetiebot-generated Ollama sizes use warm tiers.
+    if ("SCM_TOOLKIT_AI_NUM_CTX" in os.environ or coreml_backend_enabled()
+            or ollama_scheduler is None):
+        return required
+    return ollama_scheduler.warm_context(required)
 
 
 def configured_ollama_endpoint():
@@ -2288,7 +2297,7 @@ def generate_message(
             payload["prompt"] += f"\nThe subject MUST start with {priority_emoji} followed by one space."
         for attempt in range(attempts):
             remaining_generation_time()
-            payload["options"]["num_ctx"] = max(NUM_CTX, (len(payload["prompt"]) + 1) // 2 + 768)
+            payload["options"]["num_ctx"] = generated_context(max(NUM_CTX, (len(payload["prompt"]) + 1) // 2 + 768))
             try:
                 response = ollama_json("/api/generate", payload)
                 if not isinstance(response, dict):

@@ -135,12 +135,20 @@ class TitleTests(unittest.TestCase):
                     ai_commit.generate_message("", "", ["a.py"], require_model=True)
                 self.assertEqual(generate.call_count, 3)
 
+    def test_generated_context_uses_stable_tiers_without_overriding_user_choice(self):
+        with patch.dict(ai_commit.os.environ):
+            ai_commit.os.environ.pop("SCM_TOOLKIT_AI_NUM_CTX", None)
+            self.assertEqual(ai_commit.generated_context(5000), 8192)
+            self.assertEqual(ai_commit.generated_context(6000), 8192)
+            ai_commit.os.environ["SCM_TOOLKIT_AI_NUM_CTX"] = "5000"
+            self.assertEqual(ai_commit.generated_context(5000), 5000)
+
     def test_ollama_request_uses_default_transport_timeout(self):
         with patch.object(ai_commit.OLLAMA_OPENER, "open") as request:
             request.return_value.__enter__.return_value.read.return_value = b'{"response":"ok"}'
             self.assertEqual(ai_commit.ollama_json("/api/generate", {"model": "local"}), {"response": "ok"})
             self.assertEqual(request.call_args.kwargs["timeout"], 300)
-            self.assertEqual(json.loads(request.call_args.args[0].data), {"model": "local", "keep_alive": "10m"})
+            self.assertEqual(json.loads(request.call_args.args[0].data), {"model": "local", "keep_alive": "30m"})
 
     def test_expired_budget_falls_back_before_retrying(self):
         clock = [0.0]

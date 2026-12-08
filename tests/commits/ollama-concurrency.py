@@ -244,7 +244,7 @@ class SharedSchedulerTests(unittest.TestCase):
             options = {"num_ctx": 8192, "num_predict": 32, "temperature": .2}
             payload = {"model": "shared:local", "options": options, "stream": False}
             prepared = scheduler.inference_payload(endpoint, payload)
-            self.assertEqual(prepared, {**payload, "keep_alive": "10m"})
+            self.assertEqual(prepared, {**payload, "keep_alive": "30m"})
             self.assertIs(prepared["options"], options)
             self.assertNotIn("keep_alive", payload)
             self.assertEqual(scheduler.inference_payload(endpoint, {**payload, "keep_alive": 0})["keep_alive"], 0)
@@ -259,7 +259,7 @@ class SharedSchedulerTests(unittest.TestCase):
         a = scheduler.inference_payload("/api/generate", small)
         b = scheduler.inference_payload("/api/generate", large)
         self.assertEqual(a["options"]["num_ctx"], 4096)
-        self.assertEqual(b["options"]["num_ctx"], 12288)
+        self.assertEqual(b["options"]["num_ctx"], 16384)
         self.assertEqual(b["options"]["num_predict"], 128)
         self.assertNotIn("num_ctx", small["options"])
         explicit = {**large, "options": {"num_ctx": 16384, "num_predict": 200}}
@@ -269,6 +269,17 @@ class SharedSchedulerTests(unittest.TestCase):
         embed = {"model": "vectors", "input": ["one", "two"]}
         self.assertNotIn("options", scheduler.inference_payload("/api/embed", embed))
         self.assertEqual(scheduler.reservation_mib("/api/pull", embed), 0)
+
+    def test_warm_context_tiers_and_retention(self):
+        for required, expected in ((1, 4096), (4096, 4096), (4097, 8192),
+                                   (6000, 8192), (8192, 8192), (8193, 16384)):
+            self.assertEqual(scheduler.warm_context(required), expected)
+        for endpoint in ("/api/generate", "/api/chat", "/api/embed"):
+            payload = {"model": "warm:latest"}
+            self.assertEqual(scheduler.inference_payload(endpoint, payload)["keep_alive"], "30m")
+            for lifetime in (0, -1, "2m"):
+                explicit = {**payload, "keep_alive": lifetime}
+                self.assertEqual(scheduler.inference_payload(endpoint, explicit)["keep_alive"], lifetime)
 
     def test_memory_pressure_probe_validates_real_readings(self):
         result = SimpleNamespace(returncode=0, stdout="The system has 51539607552 bytes.\nSystem-wide memory free percentage: 50%\n", stderr="")

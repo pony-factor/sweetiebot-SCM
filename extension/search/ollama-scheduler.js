@@ -5,11 +5,15 @@ const path = require('node:path');
 const { spawn } = require('node:child_process');
 const { resolvePythonExecutable, pythonLaunchError } = require('../ui/python-runtime');
 
-const MODEL_KEEP_ALIVE = '10m';
+const MODEL_KEEP_ALIVE = '30m';
 const INFERENCE_ENDPOINTS = new Set(['/api/generate', '/api/chat', '/api/embed', '/api/embeddings']);
 
 // Same residency policy as the Python transport, without altering explicit
 // lifetimes, model identity, or independent request options.
+function warmContext(required) {
+  return 2 ** Math.ceil(Math.log2(Math.max(4096, required)));
+}
+
 function inferencePayload(endpoint, payload) {
   if (!INFERENCE_ENDPOINTS.has(endpoint) || !payload?.model) return payload;
   const prepared = { keep_alive: MODEL_KEEP_ALIVE, ...payload };
@@ -17,7 +21,7 @@ function inferencePayload(endpoint, payload) {
     const options = { ...payload.options };
     if (!Object.hasOwn(options, 'num_ctx')) {
       const output = Number.isInteger(options.num_predict) && options.num_predict > 0 ? options.num_predict : 1024;
-      options.num_ctx = Math.max(4096, Math.ceil((inputBytes(payload) + output + 512) / 2048) * 2048);
+      options.num_ctx = warmContext(inputBytes(payload) + output + 512);
       prepared.options = options;
     }
   }
@@ -88,4 +92,4 @@ function withOllamaLease(priority, task, reserveMiB = 0) {
   });
 }
 
-module.exports = { withOllamaLease, inferencePayload, reservationMiB, MODEL_KEEP_ALIVE };
+module.exports = { withOllamaLease, inferencePayload, reservationMiB, warmContext, MODEL_KEEP_ALIVE };
