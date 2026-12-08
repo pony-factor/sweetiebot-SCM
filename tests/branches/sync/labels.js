@@ -148,6 +148,7 @@ const progressAction = {
 };
 const progressRoot = {querySelectorAll: () => [progressAction]};
 const progressWidget = {
+  scmToolkitPushRoot: { fsPath: '/repo' },
   element: {closest: () => progressRoot, ownerDocument: doc},
   disposables: {add(item) { this.item = item; }}
 };
