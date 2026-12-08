@@ -29,6 +29,10 @@ def key_for(*values):
     return hashlib.sha256(json.dumps(values, ensure_ascii=True, separators=(',', ':')).encode()).hexdigest()
 
 
+def object_fingerprint(oid, data):
+    return oid + b':' + hashlib.sha256(data).hexdigest().encode('ascii')
+
+
 @lru_cache(maxsize=1)
 def engine_revision():
     root = Path(__file__).resolve().parent
@@ -152,6 +156,14 @@ class ScanCache:
         result = self.read(key)
         if result is not None:
             return result
+        with self.lock(lane, key) as acquired:
+            if not acquired:
+                return compute()
+            result = self.read(key)
+            if result is None:
+                result = compute()
+                self.write(key, save(result))
+            return result
 
     def reuse_plan(self, lane, inputs, compute, models, endpoint):
         if self.db is None:
@@ -181,14 +193,6 @@ class ScanCache:
             return result
 
         return self.reuse(lane, (inputs, identities), compute, save=complete)
-        with self.lock(lane, key) as acquired:
-            if not acquired:
-                return compute()
-            result = self.read(key)
-            if result is None:
-                result = compute()
-                self.write(key, save(result))
-            return result
 
 
 class ObjectScanner:

@@ -23,6 +23,7 @@ import importaliases
 importaliases.install()
 
 from sensitive_commit_scan import SAFE_ENV, read_rules, scan_gitleaks
+from sensitive_cache import ObjectScanner, ScanCache, object_fingerprint
 from sensitive_context import classify
 from sensitive_media import MEDIA_BYTES, media_kind, scan_media, scan_visuals
 from sensitive_scan import MAX_BYTES, Report, binary_key, text_content
@@ -190,7 +191,7 @@ def review_targets(objects):
     return targets, path_targets
 
 
-def scan_graph(objects, *, scanner, policy, endpoint, cache, targets, path_targets):
+def scan_graph(objects, *, scanner, policy, endpoint, cache, targets, path_targets, fingerprints):
     from contextlib import nullcontext
 
     report = Report(accept=policy.accepts)
@@ -207,7 +208,7 @@ def scan_graph(objects, *, scanner, policy, endpoint, cache, targets, path_targe
         if kind == b'tree':
             for mode, name, child in tree_entries(oid, data):
                 path_number += 1
-                path_result = scanner.scan(name, path_number)
+                path_result = scanner.scan_path(name, path_number)
                 if path_result.findings:
                     object_locations[path_number] = path_targets.get((oid, name), object_locations[index])
                 report.extend(path_result)
@@ -226,10 +227,10 @@ def scan_graph(objects, *, scanner, policy, endpoint, cache, targets, path_targe
                 formats = {media_kind(b'', data)}
             if formats - {''}:
                 for media_type in sorted(kind for kind in formats if kind and policy.scans_media(kind)):
-                    media.append((index, media_type, data))
+                    media.append((index, media_type, data, fingerprints[oid]))
                 if '' not in formats and not binary_key(data) and (text_content(data) is None or len(data) > MAX_BYTES):
                     continue
-        result = scanner.scan(data, index)
+        result = scanner.scan(data, index, fingerprints[oid])
         if kind in (b'commit', b'tag') and not policy.strict_public:
             attributed = attribution_lines(data)
             result.findings[:] = [finding for finding in result.findings
@@ -244,7 +245,7 @@ def scan_graph(objects, *, scanner, policy, endpoint, cache, targets, path_targe
                     documents.append((index, text))
 
     extracted, previews = scan_media(media, scanner, report, vision=bool(vision_model),
-                                     contextual=bool(text_model), cache=cache)
+                                     contextual=bool(text_model), cache=cache, evidence=scanner.cache)
     if (text_model and (documents or extracted)) or (vision_model and previews):
         import ai_commit as core
         recover = (lambda address: core.ollama_concurrency.recover(address, 15, core.commit_jobs_directory())
@@ -254,14 +255,14 @@ def scan_graph(objects, *, scanner, policy, endpoint, cache, targets, path_targe
             if text_model:
                 media_locations = {path_number + i: item.location for i, item in enumerate(extracted, 1)}
                 documents.extend((path_number + i, item.text) for i, item in enumerate(extracted, 1))
-                findings, issues = classify(documents, text_model, endpoint, recover)
+                findings, issues = classify(documents, text_model, endpoint, recover, evidence=scanner.cache)
                 for finding in findings:
                     location = media_locations.get(finding.location.source)
                     report.add(replace(finding, location=replace(location, line=finding.location.line))
                                if location is not None else finding)
                 report.issues.update(issues)
             if vision_model and previews:
-                scan_visuals(previews, vision_model, endpoint, recover, report)
+                scan_visuals(previews, vision_model, endpoint, recover, report, evidence=scanner.cache)
     return report, object_locations
 
 
@@ -278,7 +279,7 @@ def publication_policy(scopes):
         vision_model=git_config_string('sweetiebot.sensitive-scan-vision-model', ''))
 
 
-def assess(real_git, roots, excluded, env, scopes=()):
+def assess(real_git, roots, excluded, env, scopes=(), *, reuse=True):
     from ai_commit import commit_jobs_directory, configured_ollama_endpoint, git_config_string
 
     policy = publication_policy(scopes)
@@ -288,11 +289,39 @@ def assess(real_git, roots, excluded, env, scopes=()):
         return {'inventory': hashlib.sha256(b'').hexdigest(), 'findings': [], 'issues': [], **details}
     inventory = hashlib.sha256(b'\n'.join(sorted(oid for oid, _, _ in objects))).hexdigest()
     rules = read_rules(git_config_string('sweetiebot.sensitive-scan-rules', ''))
-    targets, path_targets = review_targets(objects)
-    report, locations = scan_graph(objects, scanner=policy.scanner(rules), policy=policy, endpoint=configured_ollama_endpoint(),
-                                   cache=commit_jobs_directory() / 'media-runtime', targets=targets,
-                                   path_targets=path_targets)
     binary = git_config_string('sweetiebot.sensitive-scan-gitleaks', '')
+    home = commit_jobs_directory()
+    endpoint = configured_ollama_endpoint()
+    fingerprints = {oid: object_fingerprint(oid, data) for oid, _, data in objects}
+    with ScanCache(home / 'sensitive-cache' if reuse else None) as cache:
+        scanner = ObjectScanner(policy.scanner(rules), policy, cache)
+
+        def collect():
+            report, locations = scan_outgoing(real_git, roots, excluded, env, objects, scanner, policy,
+                                              endpoint, home / 'media-runtime', fingerprints, binary)
+            rows = []
+            for finding in report.findings:
+                row = asdict(finding)
+                row['target'] = locations.get(finding.location.source)
+                rows.append(row)
+            return {'findings': rows, 'issues': sorted(report.issues)}
+
+        if binary and policy.credentials:
+            evidence = collect()
+        else:
+            signature = [policy.fingerprint, scanner.signature, [fingerprint.decode('ascii')
+                                                                 for fingerprint in fingerprints.values()]]
+            evidence = cache.reuse_plan('push', signature, collect, (policy.textModel, policy.visionModel), endpoint)
+    return {'inventory': inventory, **evidence, **details}
+
+
+def scan_outgoing(real_git, roots, excluded, env, objects, scanner, policy, endpoint, media_cache, fingerprints, binary):
+    from ai_commit import git_config_string
+
+    targets, path_targets = review_targets(objects)
+    report, locations = scan_graph(objects, scanner=scanner, policy=policy, endpoint=endpoint,
+                                   cache=media_cache, targets=targets, path_targets=path_targets,
+                                   fingerprints=fingerprints)
     if binary and policy.credentials:
         tree_by_commit = {oid: data.split(b'\n', 1)[0][5:] for oid, kind, data in objects
                           if kind == b'commit' and data.startswith(b'tree ')}
@@ -325,12 +354,7 @@ def assess(real_git, roots, excluded, env, scopes=()):
                       os.getcwd(), roots[0].decode('ascii'), [], env, report,
                       revisions=[oid.decode('ascii') for oid in roots]
                       + ['^' + oid.decode('ascii') for oid in excluded], locate=locate)
-    rows = []
-    for finding in report.findings:
-        row = asdict(finding)
-        row['target'] = locations.get(finding.location.source)
-        rows.append(row)
-    return {'inventory': inventory, 'findings': rows, 'issues': sorted(report.issues), **details}
+    return report, locations
 
 
 def review_path(real_git):
@@ -446,7 +470,7 @@ def review_action(real_git, action, identifier):
     try:
         if git_read(real_git, ['rev-parse', '--is-shallow-repository'], env).strip() != b'false':
             raise ProtectionIncomplete('a shallow or unverifiable repository cannot provide complete history')
-        result = assess(real_git, roots, excluded, env, scopes)
+        result = assess(real_git, roots, excluded, env, scopes, reuse=False)
     except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as error:
         issue = str(error) if isinstance(error, ProtectionIncomplete) else 'required scanning could not complete'
         result = {'inventory': '', 'findings': [], 'issues': [issue]}
