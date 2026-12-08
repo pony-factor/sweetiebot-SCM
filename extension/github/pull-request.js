@@ -763,24 +763,26 @@ function registerPullRequestCommand(vscode, context, dependencies = {}) {
     // Never invoke native Share or reuse cached public links without opt-in.
     const autoShareCodexChat = vscode.workspace.getConfiguration('sweetiebot')
       .get('kefaniaAutoShareCodexChat', false) === true;
-    if (autoShareCodexChat) source = sourceWithSharedConversationUrl(context, source);
     // Capture a fresh native Share snapshot in the originating window before
-    // opening the independent Kefania session. Do not share a different chat.
-    if (autoShareCodexChat && options.explicitNewPullRequest === true
-        && source?.kind === 'codex' && !options.source) {
+    // opening the independent Kefania session. The picker may already have
+    // captured the originating thread without a share link.
+    if (autoShareCodexChat && options.explicitNewPullRequest === true && !options.draftMarker
+        && source?.kind === 'codex' && !source.sharedUrl) {
       try {
-      const shared = await vscode.window.withProgress({
-        location: vscode.ProgressLocation.Notification, title: 'Sharing the active Codex chat for Kefania', cancellable: false,
-      }, () => vscode.commands.executeCommand('sweetiebot.shareCodexConversation', source.uuid,
-        { explicitNewPullRequest: true }));
-      if (!validSharedConversationUrl(shared?.sharedUrl) || shared.uuid !== source.uuid) {
-        throw new Error('Kefania could not verify publication of the active Codex chat.');
-      }
-      source = { ...source, sharedUrl: shared.sharedUrl };
+        const shared = await vscode.window.withProgress({
+          location: vscode.ProgressLocation.Notification, title: 'Sharing the active Codex chat for Kefania', cancellable: false,
+        }, () => vscode.commands.executeCommand('sweetiebot.shareCodexConversation', source.uuid,
+          { explicitNewPullRequest: true }));
+        const sharedUrl = validSharedConversationUrl(shared?.sharedUrl);
+        if (!sharedUrl || shared.uuid !== source.uuid) {
+          throw new Error('Kefania could not verify publication of the active Codex chat.');
+        }
+        source = { ...source, sharedUrl };
       } catch (error) {
-        void vscode.window.showWarningMessage('The chat could not be shared. Kefania will continue with the captured conversation and local chat link. ' + error.message);
+        void vscode.window.showWarningMessage('The chat could not be shared. Kefania will continue with the captured conversation and available source links. ' + error.message);
       }
     }
+    if (autoShareCodexChat) source = sourceWithSharedConversationUrl(context, source);
 
     if (!repositoryUrl) throw new Error('The selected remote must identify a GitHub repository.');
     const launchSession = dependencies.launchPRSession || launchPRSession;
