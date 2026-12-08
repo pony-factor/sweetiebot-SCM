@@ -35,7 +35,8 @@ from collections.abc import Callable
 from pathlib import Path
 from dataclasses import dataclass
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from toolkit_settings import PLACEHOLDER_PREFIX_PATTERN, load_settings, VSCODE_SETTINGS, migrate_legacy_git_settings, resolve_workbench_css_path
+from toolkit_settings import (PLACEHOLDER_PREFIX_PATTERN, load_settings, VSCODE_SETTINGS,
+                              migrate_legacy_git_settings, read_git_string, resolve_workbench_css_path)
 from commit_diagnostics_dashboard import (
     DIAGNOSTICS_PANEL, DIAGNOSTICS_SCRIPT, DIAGNOSTICS_STYLE, read_diagnostics,
 )

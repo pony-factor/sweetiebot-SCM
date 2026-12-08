@@ -149,6 +149,15 @@ class PolicyPublicationTests(BackgroundCommitFixture):
             review_action('/usr/bin/git', 'authorize', updated['id'])
         self.assertFalse(self.git('ls-remote', 'origin', 'refs/heads/main'))
 
+    def test_strict_public_policy_accepts_only_approved_git_identity(self):
+        self.git('config', 'user.name', 'Approved Contributor')
+        self.git('config', 'user.email', 'contributor@fictional-office.org')
+        self.git('commit', '-qm', 'Fictional contribution')
+        self.policy({'public': {'enforcement': 'block'}})
+        self.assertNotEqual(self.push().returncode, 0)
+        self.policy({'public': {'enforcement': 'block', 'contributorIdentities': [CONTRIBUTOR]}})
+        self.assertEqual(self.push().returncode, 0)
+
     def test_independent_media_and_credential_switches_in_actual_push(self):
         (self.repo / 'photo.png').write_bytes(b'\x89PNG\r\n\x1a\ninvalid synthetic image')
         self.fixture_commit()
