@@ -61,6 +61,7 @@
     "onCommand:sweetiebot.autoPullClean",
     "onCommand:sweetiebot.syncBranch",
     "onView:sweetiebot.workspaceSearch",
+    "onCommand:sweetiebot.auditRepositoryPrivacy",
     "onCommand:sweetiebot.openSettings",
     "onCommand:sweetiebot.openWelcome",
     "onStartupFinished",
@@ -112,6 +113,12 @@
       ]
     },
     "commands": [
+      {
+        "command": "sweetiebot.auditRepositoryPrivacy",
+        "title": "Audit Repository Privacy",
+        "category": "Sweetiebot",
+        "icon": "$(shield)"
+      },
       {
         "command": "sweetiebot.moveStagingGroup",
         "title": "Increase Stage",
