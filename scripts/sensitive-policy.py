@@ -1,0 +1,191 @@
+"""Resolve locally managed sensitive-content policy for a Git destination."""
+
+from dataclasses import dataclass, field
+import hashlib
+import json
+import re
+from urllib.parse import urlsplit
+
+from sensitive_scan import Scanner, custom_rules
+from toolkit_settings import read_git_string
+
+POLICY_KEY = 'sweetiebot.sensitive-content-policies'
+SWITCHES = ('credentials', 'pii', 'images', 'documents', 'background')
+MODELS = ('textModel', 'visionModel')
+ENFORCEMENT = ('audit', 'review', 'block')
+SEGMENT = r'[a-z0-9_][a-z0-9_.-]{0,79}'
+HOST = r'[a-z0-9][a-z0-9.-]{0,252}(?::[0-9]{1,5})?'
+EMAIL = r"[A-Za-z0-9.!#$%&'+/=?^_`{|}~-]{1,64}@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+"
+IDENTITY = re.compile(r'([^<>\r\n]{1,100}) <(' + EMAIL + r')>')
+MODEL = re.compile(r'[a-zA-Z0-9][a-zA-Z0-9_./-]{0,159}(?::[a-zA-Z0-9][a-zA-Z0-9_.-]{0,79})?')
+MAX_POLICY_BYTES = 64 * 1024
+SCOPES = ('organization', 'repository')
+
+
+def digest(value):
+    return hashlib.sha256(value.encode('utf-8')).hexdigest()
+
+
+def canonical_scope(value, depth):
+    if not isinstance(value, str):
+        raise ValueError('Use a host-qualified organization or repository name.')
+    name = value.strip().lower().removesuffix('.git') if depth == 2 else value.strip().lower()
+    if not re.fullmatch(HOST + (r'/' + SEGMENT) * depth, name) or any(
+            part in ('.', '..') for part in name.split('/')):
+        raise ValueError('Use host/organization or host/organization/repository.')
+    return name
+
+
+def destination_scopes(url):
+    """Use the negotiated push URL. Discard credentials and ignore unknown formats."""
+    try:
+        if '://' in url:
+            parsed = urlsplit(url)
+            if parsed.scheme not in ('https', 'http', 'ssh', 'git') or not parsed.hostname:
+                return ()
+            if parsed.query or parsed.fragment:
+                return ()
+            host = parsed.hostname
+            if parsed.port and parsed.port != {'https': 443, 'http': 80, 'ssh': 22, 'git': 9418}[parsed.scheme]:
+                host += ':' + str(parsed.port)
+            path = parsed.path.strip('/')
+        else:
+            match = re.fullmatch(r'(?:[^@/:]+@)?(' + HOST + r'):([^:]+)', url)
+            if not match:
+                return ()
+            host, path = match.groups()
+            path = path.strip('/')
+        repository = canonical_scope(f'{host}/{path}', 2)
+    except ValueError:
+        return ()
+    return digest(repository.rsplit('/', 1)[0]), digest(repository)
+
+
+def validate_layer(raw, *, public=False, repository=False):
+    allowed = {*SWITCHES, *MODELS, 'enforcement', 'customPatterns', 'publicEmails', 'contributorIdentities'}
+    if repository:
+        allowed.add('visibility')
+    if not isinstance(raw, dict) or raw.keys() - allowed:
+        raise ValueError('A sensitive content policy has an unsupported field.')
+    for key, value in raw.items():
+        if key in SWITCHES and (type(value) is not bool or (public and not value)):
+            raise ValueError('The public policy can enable detectors. Choose Inherit to leave a detector unchanged.')
+        if key in MODELS and (not isinstance(value, str) or (value and not MODEL.fullmatch(value)) or
+                              (public and not value)):
+            raise ValueError('Choose an installed local model, Off, or Inherit. The public policy cannot disable a model.')
+        if key == 'enforcement' and value not in ENFORCEMENT:
+            raise ValueError('Select a valid sensitive content enforcement mode.')
+        if key == 'visibility' and value not in ('private', 'public'):
+            raise ValueError('Select Public, Private, or Unknown visibility.')
+        if key == 'customPatterns':
+            custom_rules(value)
+        if key in ('publicEmails', 'contributorIdentities'):
+            pattern = re.compile(EMAIL) if key == 'publicEmails' else IDENTITY
+            if (not isinstance(value, list) or len(value) > 64 or
+                    any(not isinstance(item, str) or not pattern.fullmatch(item) for item in value)):
+                raise ValueError('Use exact email addresses or Name <email> entries. Wildcards and domains are unsupported.')
+    return raw
+
+
+def parse_policies(raw):
+    if not isinstance(raw, str) or len(raw.encode('utf-8')) > MAX_POLICY_BYTES:
+        raise ValueError('Sensitive content policies exceed the size limit.')
+    try:
+        value = json.loads(raw or '{}')
+    except (ValueError, RecursionError):
+        raise ValueError('Sensitive content policies contain invalid JSON.') from None
+    if not isinstance(value, dict) or value.keys() - {'global', 'public', *SCOPES}:
+        raise ValueError('Invalid sensitive content policy scopes.')
+    result = {}
+    for name, layer in value.items():
+        if name not in SCOPES:
+            result[name] = validate_layer(layer, public=name == 'public')
+            continue
+        if not isinstance(layer, dict) or len(layer) > 64:
+            raise ValueError('Too many scoped sensitive content policies.')
+        policies = {}
+        for key, policy in layer.items():
+            scope = canonical_scope(key, SCOPES.index(name) + 1)
+            if scope in policies:
+                raise ValueError('Each organization or repository can have one policy.')
+            policies[scope] = validate_layer(policy, repository=name == 'repository')
+        result[name] = policies
+    return result
+
+
+def email_key(value):
+    name, _, domain = value.rpartition('@')
+    return name + '@' + domain.lower()
+
+
+@dataclass
+class ScanPolicy:
+    credentials: bool = True
+    pii: bool = True
+    images: bool = True
+    documents: bool = True
+    background: bool = False
+    textModel: str = ''
+    visionModel: str = ''
+    enforcement: str = 'review'
+    strict_public: bool = False
+    rules: tuple = ()
+    public_emails: frozenset = field(default_factory=frozenset)
+    contributor_identities: frozenset = field(default_factory=frozenset)
+    fingerprint: str = ''
+
+    def allows_email(self, text, start, end, email):
+        address = email_key(email)
+        if address in self.public_emails:
+            return True
+        if text[start - 1:start] != '<' or text[end:end + 1] != '>':
+            return False
+        prefix = text[max(0, start - 102):start - 1]
+        return any(address == approved and prefix.endswith(name + ' ') and (
+            len(prefix) == len(name) + 1 or prefix[-len(name) - 2] in '\r\n\t :([,;"')
+                   for name, approved in self.contributor_identities)
+
+    def scanner(self, rules=()):
+        return Scanner((*rules, *self.rules), credentials=self.credentials, pii=self.pii,
+                       allow_email=self.allows_email, trust_public_labels=not self.strict_public)
+
+    def scans_media(self, kind):
+        return self.images if kind == 'image' else self.documents
+
+    def accepts(self, finding):
+        if finding.origin == 'contextual' or finding.rule.startswith('custom.'):
+            return True
+        if finding.category == 'secret':
+            return self.credentials
+        if finding.category in ('pii', 'financial'):
+            return self.pii
+        return True
+
+
+def resolve_policy(raw, scopes=(), *, background=False, text_model='', vision_model=''):
+    config = parse_policies(raw)
+    values = {'background': background, 'textModel': text_model, 'visionModel': vision_model}
+    layers = [config.get('global', {})]
+    for kind, identifier in zip(SCOPES, scopes):
+        layers.append(next((entry for scope, entry in config.get(kind, {}).items() if digest(scope) == identifier), {}))
+    repository = layers[-1] if len(layers) == 3 else {}
+    public = config.get('public', {}) if repository.get('visibility') != 'private' else {}
+    for layer in layers:
+        values.update({key: layer[key] for key in (*SWITCHES, *MODELS, 'enforcement') if key in layer})
+    values.update({key: public[key] for key in (*SWITCHES, *MODELS) if key in public})
+    values['enforcement'] = max(values.get('enforcement', 'review'), public.get('enforcement', 'audit'),
+                                key=ENFORCEMENT.index)
+    layers.append(public)
+    emails = [email_key(value) for layer in layers for value in layer.get('publicEmails', ())]
+    identities = [IDENTITY.fullmatch(value).groups() for layer in layers for value in layer.get('contributorIdentities', ())]
+    patterns = [layer['customPatterns'] for layer in layers if 'customPatterns' in layer]
+    fingerprint = digest(json.dumps([values, bool(public), emails, identities, patterns], sort_keys=True))
+    return ScanPolicy(**values, strict_public=bool(public),
+                      rules=tuple(rule for batch in patterns for rule in custom_rules(batch)),
+                      public_emails=frozenset(emails),
+                      contributor_identities=frozenset((name, email_key(address)) for name, address in identities),
+                      fingerprint=fingerprint)
+
+
+def configured_policy(scopes=(), **defaults):
+    return resolve_policy(read_git_string(POLICY_KEY, '{}'), scopes, **defaults)

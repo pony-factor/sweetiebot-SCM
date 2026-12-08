@@ -50,9 +50,10 @@ class Finding:
 class Report:
     findings: list[Finding] = field(default_factory=list)
     issues: set[str] = field(default_factory=set)
+    accept: Callable[[Finding], bool] = field(default=bool, repr=False)
 
     def add(self, finding):
-        if finding in self.findings:
+        if not self.accept(finding) or finding in self.findings:
             return
         if len(self.findings) >= MAX_FINDINGS:
             self.issues.add('finding-limit')
@@ -66,7 +67,7 @@ class Report:
 
     def with_contextual_findings(self, findings):
         """Future classifiers can append signals. Deterministic evidence stays intact."""
-        result = Report(self.findings.copy(), self.issues.copy())
+        result = Report(self.findings.copy(), self.issues.copy(), self.accept)
         for finding in findings:
             if finding.origin == 'contextual':
                 result.add(finding)
@@ -380,10 +381,10 @@ WORD = rx(r'(?<!\w)[a-z]{3,8}(?:[ \t\r\n,;"\x27\[\]-]+[a-z]{3,8}){11,}(?!\w)', r
 WORD_PART = rx(r'[a-z]{3,8}', re.I)
 
 
-def rule_matches(rule, value, prefix):
+def rule_matches(rule, value, prefix, *, trust_public_labels=True):
     if rule.ignore_placeholders and placeholder(value):
         return False
-    if rule.category == 'pii' and rule.id in {
+    if trust_public_labels and rule.category == 'pii' and rule.id in {
             'private-email', 'telephone', 'international-telephone', 'residential-address'}:
         if PUBLIC_LABEL.search(prefix):
             return False
@@ -524,15 +525,19 @@ KEY_ARRAY = rx(labeled(r'(?:private[_-]?key|secret[_-]?key|keypair|signing[_-]?k
 
 
 class Scanner:
-    def __init__(self, rules=()):
-        self.rules = (*RULES, *rules)
+    def __init__(self, rules=(), *, credentials=True, pii=True, allow_email=None, trust_public_labels=True):
+        self.rules = (*(rule for rule in RULES if (credentials if rule.category == 'secret' else pii)), *rules)
+        self.credentials = credentials
+        self.allow_email = allow_email
+        self.trust_public_labels = trust_public_labels
 
     def scan(self, content: bytes, source: int = 0) -> Report:
         report = Report()
         if len(content) > MAX_BYTES:
             report.issues.add('file-size-limit')
         elif binary_key(content):
-            report.add(Finding('binary-private-key', 'secret', 'high', Location(source, 1, 1)))
+            if self.credentials:
+                report.add(Finding('binary-private-key', 'secret', 'high', Location(source, 1, 1)))
         else:
             plain = text_content(content)
             if plain is None:
@@ -568,22 +573,25 @@ class Scanner:
                         continue
                     offset = match.start(rule.group)
                     prefix = text[max(text.rfind('\n', max(0, offset - 120), offset) + 1, offset - 120, 0):offset]
-                    if rule_matches(rule, value, prefix):
+                    if (rule.id == 'private-email' and self.allow_email and
+                            self.allow_email(text, offset, match.end(rule.group), value)):
+                        continue
+                    if rule_matches(rule, value, prefix, trust_public_labels=self.trust_public_labels):
                         emit(rule.id, rule.category, rule.confidence, offset, value)
                     if 'finding-limit' in report.issues:
                         return
-            for match in JWK.finditer(text):
+            for match in JWK.finditer(text) if self.credentials else ():
                 try:
                     obj = json.loads(match[0])
                 except (ValueError, RecursionError):
                     continue
                 if jwk_private(obj):
                     emit('jwk-private-key', 'secret', 'high', match.start(), match[0])
-            for match in KEY_ARRAY.finditer(text):
+            for match in KEY_ARRAY.finditer(text) if self.credentials else ():
                 values = [int(number) for number in re.findall(r'\d+', match[1])]
                 if max(values) <= 255 and len(set(values[:32])) > 4:
                     emit('keypair-byte-array', 'secret', 'high', match.start(1), match[1])
-            for match in WORD.finditer(text):
+            for match in WORD.finditer(text) if self.credentials else ():
                 words = mnemonic_words()
                 run = []
                 for word in WORD_PART.finditer(text, match.start(), match.end()):
@@ -608,9 +616,10 @@ class Scanner:
                 loc = offset if anchor is None else anchor
                 if isinstance(decoded, bytes):
                     if binary_key(decoded):
-                        line = bisect_right(line_starts, loc)
-                        report.add(Finding('binary-private-key', 'secret', 'high',
-                                           Location(source, line, loc - line_starts[line - 1] + 1, codec)))
+                        if self.credentials:
+                            line = bisect_right(line_starts, loc)
+                            report.add(Finding('binary-private-key', 'secret', 'high',
+                                               Location(source, line, loc - line_starts[line - 1] + 1, codec)))
                         continue
                     decoded = text_content(decoded)
                     if decoded is None or len(decoded) < 8 or '\ufffd' in decoded:
