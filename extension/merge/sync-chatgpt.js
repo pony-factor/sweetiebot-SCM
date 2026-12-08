@@ -17,6 +17,8 @@ const { openSyncWorkflow } = require('./sync-layout');
 const exec = promisify(execFile);
 const timeout = 20 * 60 * 1000;
 const maxFileBytes = 256 * 1024;
+const maxBlobBytes = 32 * 1024 * 1024;
+const isText = bytes => bytes.length <= maxFileBytes && isUtf8(bytes) && !bytes.includes(0);
 
 function conflictText(bytes) {
   if (bytes.length > maxFileBytes || !isUtf8(bytes) || bytes.includes(0)) {
@@ -45,27 +47,36 @@ async function readConflicts(root, { head, target, migrations = [] }) {
   const files = new Map();
   for (const [name, entries] of stages) {
     const missingSide = !entries.has('2') ? 'ours' : !entries.has('3') ? 'theirs' : undefined;
-    if (missingSide && (!entries.has('1') || entries.size !== 2)) {
-      throw Error('ChatGPT conflict review requires content conflicts or modify/delete conflicts.');
-    }
     const filename = path.join(realRoot, name);
-    const stat = await fs.lstat(filename);
-    if (!stat.isFile() || stat.size > maxFileBytes || await fs.realpath(filename) !== filename) {
-      throw Error('ChatGPT conflict review requires regular text files up to 256 KiB.');
+    const stat = await fs.lstat(filename).catch(error => {
+      if (error.code !== 'ENOENT') throw error;
+      return null;
+    });
+    if (stat && (!stat.isFile() || stat.size > maxBlobBytes || await fs.realpath(filename) !== filename)) {
+      throw Error('ChatGPT conflict review requires safe regular files up to 32 MiB: ' + name);
     }
-    const bytes = await fs.readFile(filename);
-    const text = conflictText(bytes);
-    const originalSha = createHash('sha256').update(bytes).digest('hex');
+    const bytes = stat ? await fs.readFile(filename) : null;
+    const originalSha = bytes === null ? null : createHash('sha256').update(bytes).digest('hex');
+    const text = bytes !== null && isText(bytes) ? bytes.toString('utf8') : null;
+    const ordinaryDeletion = missingSide && entries.has('1') && entries.size === 2;
+    // A rename can leave only stage 1, 2, or 3 at a particular path. Binary
+    // conflicts and markerless conflicts likewise need whole-blob choices.
+    // Send object identities, never binary bytes, and resolve only locally.
+    const readBlob = async stage => entries.has(stage) ? (await exec('git',
+      ['cat-file', 'blob', entries.get(stage)], { cwd: root, encoding: 'buffer',
+        timeout: 15000, maxBuffer: maxBlobBytes })).stdout : null;
+    const deletionStages = ordinaryDeletion && text !== null
+      ? await Promise.all([readBlob('1'), readBlob(missingSide === 'ours' ? '3' : '2')]) : null;
+    const blobChoice = text === null || (missingSide && (!ordinaryDeletion ||
+      !deletionStages.every(isText))) || (!missingSide && !describeConflictHunks(text).length);
+    if (blobChoice) {
+      const stageOids = { base: entries.get('1') || null, ours: entries.get('2') || null,
+        theirs: entries.get('3') || null };
+      files.set(name, { originalSha, stageOids, readBlob, hunks: [{ index: 0, ...stageOids }] });
+      continue;
+    }
     if (missingSide) {
-      const readStage = async stage => conflictText((await exec('git', ['cat-file', 'blob', entries.get(stage)], {
-        cwd: root, encoding: 'buffer', timeout: 15000, maxBuffer: maxFileBytes + 1
-      }).catch(error => {
-        if (error.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER') {
-          throw Error('ChatGPT conflict review requires UTF-8 files up to 256 KiB.');
-        }
-        throw error;
-      })).stdout);
-      const [base, survivor] = await Promise.all([readStage('1'), readStage(missingSide === 'ours' ? '3' : '2')]);
+      const [base, survivor] = deletionStages.map(conflictText);
       files.set(name, { text, originalSha, missingSide, hunks: [{
         index: 0, base, ours: missingSide === 'ours' ? null : survivor,
         theirs: missingSide === 'theirs' ? null : survivor
@@ -176,7 +187,14 @@ async function prepareChatGPTSyncPreview(vscode, repository, { branch, head, tar
         }
       }
       let contents, deleted = false;
-      if (snapshot.wholeFile) {
+      if (snapshot.stageOids) {
+        const [hunk] = file.hunks;
+        if (file.hunks.length !== 1 || !['ours', 'theirs'].includes(hunk.choice) ||
+            ['ours', 'theirs'].some(side => hunk[side] !== undefined && hunk[side] !== snapshot.stageOids[side])) {
+          throw Error('A structural or binary conflict requires one exact Git-stage choice: ours or theirs.');
+        }
+        return { path: file.path, stageChoice: hunk.choice, deleted: snapshot.stageOids[hunk.choice] === null };
+      } else if (snapshot.wholeFile) {
         const [hunk] = file.hunks;
         if (file.hunks.length !== 1 || hunk.index !== 0 || !['ours', 'theirs', 'custom'].includes(hunk.choice)) {
           throw Error('A semantic supporting file requires one whole-file choice.');
@@ -242,13 +260,15 @@ async function prepareChatGPTSyncPreview(vscode, repository, { branch, head, tar
                 description: 'Explain what each side intended and why the chosen resolution preserves that behavior.' }] }]
           }),
           'Return every file and hunk in index order. For choice "custom", put the complete replacement text in the "resolved" field. Omit "resolved" for all other choices. Use both-ours-first or both-theirs-first only when both snippets can be kept verbatim without duplication or changing execution order incorrectly. Use ours or theirs only when that side alone implements the intended behavior. If both sides differ from base and the result exactly picks one side, include a reason on that hunk naming the other change and explaining where it is already preserved or why it should be superseded. Include a final newline when appropriate. Do not include conflict markers.',
+          'For a stageOids entry, base, ours, and theirs are Git blob IDs, not text; null means that side has no file at this path. Choose exactly ours or theirs for the one hunk. Review related paths together for renames and directory moves, inspect the exact revisions when needed, and explain retention or deletion. Never return custom binary text, concatenate blobs, or invent new paths. A stage-1-only path must be deleted. The local executor reads and verifies the selected object.',
           'For a modify/delete conflict, missingSide names the side that deleted the file, and its content is null. Review the full base and surviving file as one hunk. Choose the missing side to delete the path, the surviving side to keep its exact bytes, or custom to keep a file with replacement text. Explain the disposition of the edits and the deletion in the per-file decision.',
           'Configuration migrations in the evidence are semantic conflicts even when Git merged cleanly. Carry topic edits into the incoming active target while preserving unrelated incoming changes and the active reference. Review the superseded source for redundancy; delete it only if no remaining consumer needs it. When no common JSON ancestor exists, inspect both histories rather than assuming every difference is a topic edit. A wholeFile entry supplies complete base, ours, theirs and merged text: choose ours or theirs for an exact version (null deletes), or custom for complete replacement text. Give a decision for every supporting file, even if unchanged.',
           'For a keyedMigrations entry, rows contain every differing source-keyed record across the old topic file, incoming replacement and merged destination; null means absent, omitted merged means it equals theirs, and omitted base means there is no comparable ancestor. Identical shared records are deliberately omitted and must remain untouched. A supporting file marked keyedMigration has its complete text retained locally; availableSides says which exact versions exist. For a keyedDestination, prefer {index:0,choice:"json-edits",edits:[{operation:"upsert",source:"/old",row:{source:"/old",destination:"/new"}},{operation:"remove",source:"/obsolete"}]} to change only the necessary rows of the verified merged destination. An empty edits array keeps that destination unchanged. Do not migrate unrelated old-only rows merely because upstream no longer has them. Inspect history for genuinely ambiguous differences.',
           'Give one decision per conflicted or supporting file. Write a specific emoji-led commit title and explain the changes from each side, the resulting behavior, and any tradeoff, including any reason for keeping one side. Do not claim that checks ran. Assign the same emoji-led groupTitle to related files so each cohesive repair category becomes one local commit before any remaining substantive upstream sync; unchanged groups and empty sync markers produce no commit. Set groupDescription on the first decision of each group. Write one cohesive Git commit body in plain prose and keep per-file headings and rationale in the individual decisions.',
           JSON.stringify({ branch, incomingBranch: defaultBranch,
             migrations, keyedMigrations, files: [...files].map(([name, snapshot]) => {
-              const { hunks, missingSide, wholeFile, keyedMigration, keyedDestination } = snapshot;
+              const { hunks, missingSide, wholeFile, keyedMigration, keyedDestination, stageOids } = snapshot;
+              if (stageOids) return { path: name, stageOids, hunks };
               if (keyedMigration) return { path: name, wholeFile, keyedMigration, keyedDestination,
                 hunks: [{ index: 0, availableSides: Object.fromEntries(
                   ['base', 'ours', 'theirs'].map(side => [side, hunks[0][side] !== null])) }] };
@@ -272,10 +292,16 @@ async function prepareChatGPTSyncPreview(vscode, repository, { branch, head, tar
     });
     if (!proposal) return undefined;
     const candidates = [];
-    for (const { path: name, contents, deleted } of proposal.candidates) {
-      const candidate = 'candidate-' + candidates.length + '.txt';
-      await fs.writeFile(path.join(output, candidate), contents, { flag: 'wx', mode: 0o600 });
-      candidates.push({ path: name, candidate, originalSha: files.get(name).originalSha,
+    for (const { path: name, contents, deleted, stageChoice } of proposal.candidates) {
+      const snapshot = files.get(name);
+      const extension = path.extname(name);
+      const candidate = 'candidate-' + candidates.length +
+        (stageChoice && /^\.[a-zA-Z0-9]{1,12}$/.test(extension) ? extension : '.txt');
+      const bytes = stageChoice ? (deleted ? Buffer.alloc(0) :
+        await snapshot.readBlob(stageChoice === 'ours' ? '2' : '3')) : contents;
+      await fs.writeFile(path.join(output, candidate), bytes, { flag: 'wx', mode: 0o600 });
+      candidates.push({ path: name, candidate, originalSha: snapshot.originalSha,
+        ...(stageChoice ? { stageChoice, stageOid: snapshot.stageOids[stageChoice] } : {}),
         ...(deleted ? { deleted: true } : {}) });
     }
     if (setReceipt) {
