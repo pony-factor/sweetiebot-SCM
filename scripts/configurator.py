@@ -27,13 +27,15 @@ import shutil
 import subprocess
 import sys
 import threading
+import time
 import urllib.parse
 import urllib.request
 import webbrowser
+from collections.abc import Callable
 from pathlib import Path
 from dataclasses import dataclass
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from toolkit_settings import PLACEHOLDER_PREFIX_PATTERN, load_settings, VSCODE_SETTINGS
+from toolkit_settings import PLACEHOLDER_PREFIX_PATTERN, load_settings, VSCODE_SETTINGS, migrate_legacy_git_settings, resolve_workbench_css_path
 from commit_diagnostics_dashboard import (
     DIAGNOSTICS_PANEL, DIAGNOSTICS_SCRIPT, DIAGNOSTICS_STYLE, read_diagnostics,
 )
@@ -62,6 +64,8 @@ from github_apps import app_status, save_app, save_mode, check_connection
 
 OLLAMA_URL = "http://127.0.0.1:11434"
 MAX_FORM_BYTES = 512 * 1024
+GITHUB_LOGIN = re.compile(r"[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,37}[a-zA-Z0-9])?")
+GITHUB_DEVICE_URL = "https://github.com/login/device"
 STICKER_UPLOAD_LIMIT = codex_sticker.MAX_STICKER_BYTES
 COAUTHOR_ICON_UPLOAD_LIMIT = codex_button_icon.MAX_ICON_BYTES
 
@@ -308,169 +312,185 @@ class Setting:
 
 
 SETTINGS = (
-    Setting("pullRequestAutoRefresh", "scm-toolkit.pull-request-auto-refresh", "Refresh active Pull Requests tab", "Refresh only while visible and focused; pause after GitHub rate limits.", "GitHub"),
-    Setting("pullRequestRefreshIntervalSeconds", "scm-toolkit.pull-request-refresh-interval-seconds", "Pull-request refresh interval (seconds)", "Default 120 seconds; choose 30–3600. Manual refresh is unaffected.", "GitHub", "integer", minimum=30, maximum=3600),
-    Setting("pullRequestQuickMerge", "scm-toolkit.pull-request-quick-merge", "Quick squash-merge button", "Show a merge button beside GitHub pull requests to squash and merge into main without opening them. Requires the GitHub CLI.", "GitHub"),
-        Setting("chatgptProjectUrl", "scm-toolkit.chatgpt-project-url", "Shared ChatGPT project", "Project for PR/merge chats and pony research, also inherited by native Spellcheck Only and manual commit-title suggestions when no dedicated review Project is set. Blank uses regular chats.", "GitHub", "chatgpt_project_url"),
-        Setting("chatgptReviewProjectUrl", "scm-toolkit.chatgpt-review-project-url", "ChatGPT Project for commit titles and Spellcheck Only", "Optional dedicated Project for manual ChatGPT commit-title suggestions and native Spellcheck Only. Blank inherits the shared Project or regular chats. Automatic background jobs still use Ollama.", "AI", "chatgpt_project_url"),
-    Setting("branchPicker", "scm-toolkit.branch-picker", "Branch picker", "Show the current branch in the commit-message row.", "Message bar"),
-    Setting("horizontalBranchSelector", "scm-toolkit.horizontal-branch-selector", "Horizontal branch selector", "Click the branch box beside the message field to open horizontal branch options in the bottom panel. Turn off to open the native branch picker instead.", "Source control"),
-    Setting("messageBarLayout", "scm-toolkit.message-bar-layout", "Message bar layout", "Arrange the message-bar buttons and add as many separators as you need.", "Message bar", "message_bar"),
-    Setting("ponyBranch", "scm-toolkit.pony-branch", "Random branch button", "Create a freshly synced branch using the configured branch-name pool.", "Message bar"),
-    Setting("messagePlaceholder", "scm-toolkit.message-placeholder", "Message placeholder", "Text shown in the Source Control commit-message box. Leave blank to use VS Code\'s default.", "Message bar", "optional_text"),
-    Setting("commitButtonLabel", "scm-toolkit.commit-button-label", "Commit button label", "Text shown on the primary Source Control commit action.", "Message bar", "text"),
-    Setting("commitAndSendButtonLabel", "scm-toolkit.commit-and-send-button-label", "Commit and send button label", "Text shown on the primary commit action when git.postCommitCommand is push.", "Message bar", "text"),
-    Setting("sourceControlLabel", "scm-toolkit.source-control-label", "Source Control label", "Override the Source Control view label shown in the app bar.", "Source control", "text"),
-    Setting("nativeAppUpdateMode", "scm-toolkit.native-app-update-mode", "VS Code app updates", "Use default for automatic update checks, start to check only at startup, manual to check on demand, or none to disable updates. VS Code keeps its normal update notices.", "Initialization", "select", ("default", "start", "manual", "none")),
-    Setting("nativeExtensionAutoCheckUpdates", "scm-toolkit.native-extension-auto-check-updates", "Automatically check for extension updates", "Use VS Code's built-in checks for installed extension updates.", "Initialization"),
-    Setting("nativeExtensionAutoUpdate", "scm-toolkit.native-extension-auto-update", "Automatically update extensions", "Let VS Code install extension updates automatically. Per-extension overrides and administrator policies still apply.", "Initialization"),
-    Setting("automaticAppRepair", "scm-toolkit.automatic-app-repair", "Automatically update and restore app customizations", "Check for Sweetie Bot updates and restore patches after VS Code or extension updates; automatically reload the focused window when ready.", "Initialization"),
-    Setting("openPanelOnStartup", "scm-toolkit.open-panel-on-startup", "Open Sweetie Bot on startup", "Open Sweetie Bot / Source Control automatically when each VS Code window starts.", "Initialization"),
-    Setting("notificationPosition", "scm-toolkit.notification-position", "Notification position", "Choose where VS Code notification toasts and the Notification Center appear.", "Source control", "select", ("bottom-left", "bottom-right", "top-right")),
-    Setting("filledButtons", "scm-toolkit.filled-buttons", "Accent-filled buttons", "Fill the branch and Commit controls with the theme accent instead of outlining them.", "Source control"),
-    Setting("commitAndPush", "scm-toolkit.commit-and-push", "Show push checkbox", "Show the push-after-committing checkbox beside the message field.", "Message bar"),
-    Setting("branchCleanup", "scm-toolkit.branch-cleanup", "Branch cleanup", "Show guarded local-branch cleanup controls.", "Message bar"),
-    Setting("autocompleteToggle", "scm-toolkit.autocomplete-toggle", "Inline code completion", "Show the inline code completion switch in the SCM message row.", "Message bar"),
-    Setting("autoPublishToggle", "scm-toolkit.auto-publish-toggle", "Auto-publish toggle", "Show the cloud control that publishes newly selected local branches to the configured remote.", "Message bar"),
-    Setting("autoPublishNewBranches", "scm-toolkit.auto-publish-new-branches", "Automatically publish new branches", "Publish newly selected local branches to the configured remote. Saved as your VS Code user preference; the cloud control reflects this setting.", "Source control"),
-    Setting("automaticBranchCleanup", "scm-toolkit.automatic-branch-cleanup", "Automatically clean merged branches", "Check for merged branches on startup and every ten minutes, and remove eligible local branches.", "Source control"),
-    Setting("automaticWorkspaceCleanup", "scm-toolkit.automatic-workspace-cleanup", "Automatically clean merged workspaces", "Remove only inactive Sweetiebot-managed independent workspaces whose pull requests are verified merged into main; preserve dirty files, unmerged branches, and unpublished commits.", "Source control"),
-    Setting("hideSCMProgress", "scm-toolkit.hide-scm-progress", "Hide Source Control progress bar", "Hide the progress animation during Git operations and background refreshes.", "Source control"),
-    Setting("inlineSuggestions", "scm-toolkit.inline-suggestions", "Inline suggestions", "Enable inline suggestions, including in the commit-message editor.", "Source control"),
-    Setting("postCommitAction", "scm-toolkit.post-commit-action", "Push after committing", "Checked pushes after committing; unchecked does nothing.", "Message bar", "push_checkbox"),
-    Setting("codexCoauthor", "scm-toolkit.codex-coauthor", "Co-author commit button", "Show the attributed commit action.", "Message bar"),
-    Setting("codexCoauthorName", "scm-toolkit.codex-coauthor-name", "Commit co-author name", "Display name written into the Co-authored-by trailer; defaults to Codex.", "Message bar", "coauthor_name"),
-    Setting("codexCoauthorEmail", "scm-toolkit.codex-coauthor-email", "Commit co-author email", "Email in the Co-authored-by trailer. To link a GitHub account, enter an address associated with that account.", "Message bar", "coauthor_email"),
-    Setting("codexCommitContext", "scm-toolkit.codex-commit-context", "Local commit messages from Codex text", "When the co-author commit message is blank, use this window's current conversation and staged changes with local Ollama. Codex keeps running.", "AI"),
-    Setting("codexKeepAwake", "scm-toolkit.codex-keep-awake", "Keep awake while Codex works", "Keep macOS and its display awake and postpone the automatic screensaver while Codex tasks are running. Enabled by default; VS Code's Codex Keep Awake setting can override it.", "Codex"),
-    Setting("codexWindowLabel", "scm-toolkit.codex-window-label", "Codex window label", "Rename the Codex sidebar and its Activity Bar / secondary sidebar title, e.g. CelestAI. Use Codex to restore its original label; apply with app repair and reload VS Code.", "Codex", "text"),
-    Setting("hideIncomingSyncCount", "scm-toolkit.hide-incoming-sync-count", "Hide incoming count", "Remove the incoming commit count from Sync.", "Source control"),
-    Setting("hideOutgoingSyncCount", "scm-toolkit.hide-outgoing-sync-count", "Hide outgoing count", "Remove the outgoing commit count from Sync.", "Source control"),
-    Setting("hideIncomingSyncArrow", "scm-toolkit.hide-incoming-sync-arrow", "Hide incoming sync arrow", "Hide the down arrow in the Source Control Sync button while preserving counts, labels, and sync behavior.", "Source control"),
-    Setting("hideOutgoingSyncArrow", "scm-toolkit.hide-outgoing-sync-arrow", "Hide outgoing sync arrow", "Hide the up arrow in the Source Control Sync button while preserving counts, labels, and sync behavior.", "Source control"),
-    Setting("incomingSyncLabel", "scm-toolkit.incoming-sync-label", "Incoming sync label", "Custom name beside the incoming (down-arrow) count in Sync Changes. Leave blank for the native display.", "Source control", "optional_text"),
-    Setting("outgoingSyncLabel", "scm-toolkit.outgoing-sync-label", "Outgoing sync label", "Custom name beside the outgoing (up-arrow) count in Sync Changes. Leave blank for the native display.", "Source control", "optional_text"),
-    Setting("blankStateRefresh", "scm-toolkit.blank-state-refresh", "Refresh blank repositories", "Refresh clean repositories so their first new change appears quickly.", "Source control"),
-    Setting("autoPullClean", "scm-toolkit.auto-pull-clean", "Automatically sync", "Fetch remote updates and fast-forward branches when possible. Runs independently of the push-after-committing checkbox.", "Source control"),
-    Setting("cloudRepositorySync", "scm-toolkit.cloud-repository-sync", "Sync recent repositories every 15 minutes", "Update existing local main checkouts with upstream commits from the past seven days, even when VS Code is closed. Skips local changes and divergent branches.", "GitHub"),
-    Setting("gitGraphRelativeDates", "scm-toolkit.git-graph-relative-dates", "Enforce relative dates in Git Graph", "Keep the separate Git Graph extension’s Date column in relative time (for example, 5 minutes ago). Applies on startup and whenever its format changes. Turning this off stops enforcement without resetting Git Graph’s preference.", "Source control"),
-    Setting("graphPreferOpenCommit", "scm-toolkit.graph-prefer-open-commit", "Show Open Commit instead of Open Changes", "Replace the Source Control Graph’s inline Open Changes action with Open Commit, which shows the native commit-metadata popup. Open Changes remains in the right-click menu. Requires app repair and reload.", "Source control"),
-    Setting("graphOpenWorkingFile", "scm-toolkit.graph-open-working-file", "Open graph files from working tree", "Make Source Control Graph Open File target the checked-out working-tree file instead of the selected commit snapshot.", "Source control"),
-    Setting("normalizeStagedWhitespace", "scm-toolkit.normalize-staged-whitespace", "Normalize line endings and whitespace", "Remove trailing spaces on added lines and ensure exactly one final newline in eligible staged text files, preserving LF or CRLF. Applies to ordinary commits and Commit with Codex, including typed messages. Disable to preserve staged file formatting.", "Source control"),
-    Setting("compactWindowButton", "scm-toolkit.compact-window-button", "Show compact-window button", "Show the title-bar button that switches between compact and restored window sizes.", "Window"),
-    Setting("newWorkspaceWindowButton", "scm-toolkit.new-workspace-window-button", "Show new-workspace-window button", "Show the title-bar button that opens the same repository folders in a new workspace window.", "Window"),
-    Setting("windowHeading", "scm-toolkit.window-heading", "Title-bar heading", "Leave blank to follow VS Code's window.title setting. Use VS Code title variables, e.g. ${rootName} (${activeRepositoryBranchName}). This changes the visible heading independently of the window name.", "Window", "optional_text"),
-    Setting("windowName", "scm-toolkit.window-name", "Window name", "Name shown in macOS and window switchers. Leave blank to follow VS Code's window.title setting. Use the same title variables as the heading; Pushing is added automatically while publication is pending.", "Window", "optional_text"),
-    Setting("windowShowModifiedStatus", "scm-toolkit.window-show-modified-status", "Show modified editor status", "Allow VS Code to display Modified or other active editor state in window titles. Disable to hide this status.", "Window"),
-    Setting("windowShowPushingStatus", "scm-toolkit.window-show-pushing-status", "Show pushing status", "Append Pushing while a background push is pending. Disable to hide the label without changing the actual push.", "Window"),
-    Setting("cmdClickCloseOthers", "scm-toolkit.cmd-click-close-others", "Cmd-click closes other tabs", "Hold Command while clicking a tab's X to keep that tab open and close the other editors in its group.", "Browser"),
-    Setting("browserGlobeNewTab", "scm-toolkit.browser-globe-new-tab", "Globe opens a new browser tab", "Click the title-bar globe to open a new Integrated Browser tab directly. Turn off to show the browser URL or tab picker.", "Browser"),
-    Setting("browserChatgptHome", "scm-toolkit.browser-chatgpt-home", "Custom URL for blank browser tabs", "Open blank Integrated Browser tabs at the URL below while preserving explicit URLs.", "Browser"),
-    Setting("browserSessionCookieDays", "scm-toolkit.browser-session-cookie-days", "Keep browser session cookies (days)", "Keep session cookies for all sites, including ChatGPT and GitHub, across VS Code restarts. Default 180 days; 0 keeps session cookies only until exit. Server-provided expiry dates and explicit logout are preserved. Applies to the shared browser profile; isolated agent sessions are unchanged.", "Browser", "integer", minimum=0, maximum=4000),
-    Setting("browserHomeUrl", "scm-toolkit.browser-home-url", "Blank browser tab URL", "Destination for new blank browser tabs. Leave blank to use ChatGPT.", "Browser", "browser_url"),
-    Setting("workspaceSearchActivityBar", "scm-toolkit.workspace-search-activity-bar", "Standalone Activity Bar", "Move Workspace Search into its own Activity Bar container instead of the Source Control view.", "Search"),
-    Setting("workspaceSearchLabel", "scm-toolkit.workspace-search-label", "Search label", "Label for the Workspace Search panel and its standalone Activity Bar container.", "Search", "text"),
-    Setting("workspaceSearchPlaceholder", "scm-toolkit.workspace-search-placeholder", "Search box placeholder", "Text shown inside the empty EFS search field, e.g. SATS. Leave blank for the original hint.", "Search", "optional_text"),
-    Setting("workspaceSearchEmbeddingModel", "scm-toolkit.workspace-search-embedding-model", "Search embedding model", "Turns workspace passages into searchable meaning. Choose an embedding model, separate from chat models.", "Search", "model"),
-    Setting("workspaceSearchAskOllama", "scm-toolkit.workspace-search-ask-ollama", "Ask Ollama", "Show the Ask Ollama action in EFS search results.", "Search"),
-    Setting("workspaceSearchChatModel", "scm-toolkit.workspace-search-chat-model", "Ask Ollama chat model", "Ollama chat model used by Ask Ollama. Required when Ask Ollama is enabled.", "Search", "optional_model"),
-    Setting("workspaceSearchOllamaUrl", "scm-toolkit.workspace-search-ollama-url", "Search Ollama server", "Loopback URL of the Ollama server used for workspace search.", "Search", "url"),
-    Setting("workspaceSearchMode", "scm-toolkit.workspace-search-mode", "Search ranking", "Default ranking mode for search results.", "Search", "select", ("hybrid", "semantic", "exact")),
-    Setting("workspaceSearchAutoReindex", "scm-toolkit.workspace-search-auto-reindex", "Automatically refresh search index", "Refresh the workspace search index every two minutes.", "Search"),
-    Setting("workspaceSearchResultLimit", "scm-toolkit.workspace-search-result-limit", "Search result limit", "Maximum number of result passages shown.", "Search", "integer", minimum=1, maximum=100),
-    Setting("workspaceSearchMaxFiles", "scm-toolkit.workspace-search-max-files", "Search file limit", "Maximum number of workspace files considered for indexing.", "Search", "integer", minimum=1, maximum=50000),
-    Setting("workspaceSearchMaxFileSizeMB", "scm-toolkit.workspace-search-max-file-size-mb", "Maximum indexed file size (MB)", "Maximum file size indexed directly.", "Search", "number", minimum=0.1, maximum=100),
-    Setting("workspaceSearchExclude", "scm-toolkit.workspace-search-exclude", "Search exclusions", "Glob of paths excluded from workspace indexing. Leave blank to use no exclusions.", "Search", "optional_text"),
-    Setting("defaultBranch", "scm-toolkit.default-branch", "Default branch", "Protected branch and pull-request base.", "Initialization", "text"),
-    Setting("remote", "scm-toolkit.remote", "Publish remote", "Remote used for branch publishing, pushes, and repository discovery. This does not control default-branch auto-pull.", "Initialization", "text"),
-    Setting("pullRemote", "scm-toolkit.pull-remote", "Default-branch auto-pull remote", "Use auto to prefer the upstream remote when one exists, falling back to the publish remote. Set origin or another remote to override. Topic branches still follow their tracking branches.", "Initialization", "text"),
-    Setting("branchNameDisabledPacks", "scm-toolkit.branch-name-disabled-packs", "Name packs", "Enable or disable built-in and imported branch-name packs.", "Branch names", "packs"),
-    Setting("branchCustomNames", "scm-toolkit.branch-custom-names", "Custom names", "Add your own lowercase branch names, one per line.", "Branch names", "names"),
-    Setting("branchNameImports", "scm-toolkit.branch-name-imports", "Imported packs", "Paste third-party packs as JSON using id, label, description, and names.", "Branch names", "imports"),
-    Setting("spellcheckManualCommit", "scm-toolkit.spellcheck-preview", "Automatic draft commit spellcheck", "After 1.5 seconds without typing, correct obvious spelling errors in manual commit subjects using local Ollama. Never blocks a commit, replaces the body, or alters Codex-attributed messages. The manual preview action remains available. Off by default.", "Spellchecker"),
-    Setting("draftCommitEmoji", "scm-toolkit.draft-commit-emoji", "Add professional emoji to drafted commit titles", "After 1.5 seconds without typing, prefix manual commit subjects with a change-appropriate emoji when they have none. Independent of automatic spelling correction; preserves your emoji, body, and Codex-attributed messages. Uses the built-in title classifier without a second Ollama call. Off by default.", "Spellchecker"),
-    Setting("draftSpellcheckAction", "scm-toolkit.draft-spellcheck-action", "Correction handling", "Apply verified corrections automatically, or ask for approval in a before-and-after confirmation after typing stops.", "Spellchecker", "select", ("automatic", "review")),
-    Setting("draftSpellcheckDelaySeconds", "scm-toolkit.draft-spellcheck-delay-seconds", "Idle delay (seconds)", "Wait 0.5–10 seconds after typing before checking the current commit subject. Does not delay Commit.", "Spellchecker", "number", minimum=0.5, maximum=10),
-    Setting("draftSpellcheckStyle", "scm-toolkit.draft-spellcheck-style", "Correction scope", "Spelling only preserves word and punctuation structure; spelling and grammar also permits small grammatical fixes subject to safety checks.", "Spellchecker", "select", ("spelling", "grammar")),
-    Setting("draftSpellcheckVocabulary", "scm-toolkit.draft-spellcheck-vocabulary", "Protected vocabulary", "One term or phrase per line. When present, these exact words, brands or technical expressions must remain unchanged.", "Spellchecker", "textarea"),
-    Setting("draftSpellcheckGuidance", "scm-toolkit.draft-spellcheck-guidance", "Additional correction guidance", "Optional preferences or specialist terminology for the local model. Safety checks, protected tokens and user-selected emoji always take precedence.", "Spellchecker", "textarea"),
-    Setting("spellcheckModel", "scm-toolkit.spellcheck-model", "Spellcheck model", "Local Ollama model for automatic draft spelling corrections and manual commit previews.", "Spellchecker", "model"),
-    Setting("spellcheckThinkingEffort", "scm-toolkit.spellcheck-thinking-effort", "Spellcheck reasoning effort", "Default uses the model's normal behavior. Low, medium, or high requests supported Ollama thinking levels; models offering only an on/off control use thinking on. Unsupported levels fall back to the model default. Applies to commit-subject and Markdown spellchecking; does not change normal commit-title generation.", "Spellchecker", "select", ("default", "low", "medium", "high")),
-    Setting("postCommitSpellcheck", "scm-toolkit.post-commit-spellcheck", "Post-commit Markdown spellcheck", "After an automatic commit, propose corrections to changed Markdown prose as unstaged edits for review. Use en dashes for numeric ranges. Off by default.", "Spellchecker"),
-    Setting("spellcheckChangesEmoji", "scm-toolkit.spellcheck-changes-emoji", "Add professional emoji to spellcheck commits", "Include the professional leading emoji from normal AI commit-title generation when accepting reviewed Spellcheck Changes. Turn off to omit it without changing title quality, model effort, or attribution. On by default.", "Spellchecker"),
-    Setting("spellcheckPreserveLineBreaks", "scm-toolkit.spellcheck-preserve-line-breaks", "Preserve intentional line breaks", "Off by default: prefer joining unnecessarily separated prose and adjacent Markdown links, without flattening distinct paragraphs or Markdown blocks. Turn on to preserve every original line break.", "Spellchecker"),
-    Setting("spellcheckDateFormat", "scm-toolkit.spellcheck-date-format", "Spellcheck Only date format", "Choose one consistent date style for manual ChatGPT Spellcheck Only reviews. Keep original is the default. Only unambiguous complete dates in editable prose are reformatted; quoted text, code, links, citations, and incomplete or ambiguous dates remain unchanged.", "Spellchecker", "select", ("preserve", "month-first", "day-first", "iso", "us-numeric", "day-numeric")),
-    Setting("spellcheckInstructions", "scm-toolkit.spellcheck-instructions", "Markdown spellcheck instructions", "Terminology and spelling guidance for post-commit Markdown corrections. Preserve facts, numbers, URLs, and code.", "Spellchecker", "textarea"),
-    Setting("aiCommit", "scm-toolkit.ai-commit", "AI commit titles", "Generate commit messages with the selected local AI backend.", "AI"),
-    Setting("aiBackend", "scm-toolkit.ai-backend", "Backend preference order", "Choose one backend or the order to try them. If a backend fails or produces no valid message, try the next before using a simple fallback. Core ML requires its bridge and prepared models; Workspace Search still uses Ollama.", "AI", "select", ("ollama", "coreml", "coreml,ollama", "ollama,coreml")),
-    Setting("aiCoremlModel", "scm-toolkit.ai-coreml-model", "Core ML model", "Registered CoreML-LLM model ID. Default qwen3.5-2b; run sweetiebot-ane --prepare MODEL to download and compile it before use.", "AI", "text"),
-    Setting("aiCoremlLowMemoryModel", "scm-toolkit.ai-coreml-low-memory-model", "Core ML low-memory model", "Registered smaller CoreML-LLM model ID, used when available RAM falls below your threshold.", "AI", "text"),
-    Setting("aiCoremlCommand", "scm-toolkit.ai-coreml-command", "Core ML bridge executable", "Absolute path to your locally built sweetiebot-ane bridge. Install instructions in native/coreml-llm-bridge/README.md.", "AI", "text"),
-    Setting("durableBackgroundCommits", "scm-toolkit.durable-background-commits", "Durable background Commit and Push", "Commit staged changes locally at once with a placeholder, then apply the generated message and optionally push in the background. Includes offline retries and restart recovery. Off by default.", "Commits"),
-    Setting("placeholderPrefix", "scm-toolkit.placeholder-prefix", "Provisional commit prefix", "Customize the temporary title prefix used while background commit titles are generated. Include the trailing underscore; use 2–16 ASCII letters, digits, hyphens, or underscores, starting with a letter. Default: hoof_. Existing jobs retain the prefix they started with.", "Commits", "placeholder_prefix"),
-    Setting("aiDetailedCommitStyle", "scm-toolkit.ai-detailed-commit-style", "Detailed AI commit descriptions on all branches", "Opt in to generated explanatory commit bodies on topic branches as well as main. Your configured instructions, emoji priorities, and co-author settings apply in both fast and durable modes.", "AI"),
-    Setting("aiTitleExplanations", "scm-toolkit.ai-title-explanations", "Explain AI commit title choices", "Optional: ask the same Ollama generation request for a short explanation of the title wording. Diagnostics shows a collapsible Why this title? note. Explanations are stored locally in diagnostics logs and JSON exports, never in the Git commit. Off by default for speed and privacy.", "AI"),
-    Setting("aiCommitFallback", "scm-toolkit.ai-commit-fallback", "Fall back to simple commit messages", "After failed attempts or when the generation time budget expires, use a simple staged-file message instead of blocking the commit. Missing models fall back immediately. Disable for strict AI-only debugging.", "AI"),
-    Setting("aiCommitRequestTimeoutSeconds", "scm-toolkit.ai-commit-request-timeout-seconds", "Commit request timeout (seconds)", "Maximum wait for one model request. Choose 1–900 seconds. The overall generation budget is this timeout multiplied by the attempt count.", "AI", "integer", minimum=1, maximum=900),
-    Setting("aiCommitAttempts", "scm-toolkit.ai-commit-attempts", "Attempts per model step", "Maximum attempts for each emoji check or title-generation step. Choose 1–10. All steps and retries share the calculated overall budget; changes apply to new jobs immediately.", "AI", "integer", minimum=1, maximum=10),
-    Setting("aiDefaultBranchDescription", "scm-toolkit.ai-default-branch-description", "Default-branch descriptions", "Add a short description when generating commits on the default branch.", "AI"),
-    Setting("aiEmojiPriorityRules", "scm-toolkit.ai-emoji-priority-rules", "Enforce custom emoji priorities", "Check your custom emoji priority list in order and enforce the first matching rule. Requires a priority list in your commit instructions and can increase generation time. On by default.", "AI"),
-    Setting("aiModelPicker", "scm-toolkit.ai-model-picker", "Model picker command", "Install the separate model-selection helper.", "AI"),
-    Setting("aiCommitModel", "scm-toolkit.ai-commit-model", "Normal model", "Ollama model used when memory is available.", "AI", "model"),
-    Setting("aiCommitLowMemoryModel", "scm-toolkit.ai-commit-low-memory-model", "Low-memory model", "Smaller Ollama model used below the memory threshold.", "AI", "model"),
-    Setting("aiLowMemoryGiB", "scm-toolkit.ai-low-memory-gib", "Low-memory threshold (GiB)", "Available-memory threshold for selecting the smaller model.", "AI", "number"),
-    Setting("squashOmitBulletsForEmojiTitles", "scm-toolkit.squash-omit-bullets-for-emoji-titles", "Omit hyphens when every commit title starts with an emoji", "Remove the leading hyphens only when every included commit title begins with an emoji. Mixed titles keep their bullets. Off by default.", "Pull requests"),
-    Setting("squashTrailerSeparatorStyle", "scm-toolkit.squash-trailer-separator-style", "Squash co-author separator", "Divider between squash summaries and Co-authored-by trailers: Hyphens (---------), Underscores (__________), or None. Underscores remain the default.", "Pull requests", "select", ("underscores", "hyphens", "none")),
-    Setting("filterSyncCommitSummaries", "scm-toolkit.filter-sync-commit-summaries", "Exclude sync commits from squash summaries", "Hide routine Sync brach/branch to main commits and their descriptions in generated PR squash summaries, while preserving all author and co-author credits. On by default.", "Pull requests"),
-    Setting("mcpPullRequest", "scm-toolkit.mcp-pull-request", "Pull-request button", "Draft in ChatGPT and publish with codex-pony. The GitHub app must have access to this repository; click the button for setup help when access is missing.", "Pull requests"),
-    Setting("prWarningHighlights", "scm-toolkit.pr-warning-highlights", "Highlight PR eligibility warnings", "Opt in to a colored PR button when its eligibility or setup check fails. Off keeps the icon muted gray while retaining validation and diagnostic tooltips.", "Pull requests"),
-    Setting("mergeAutoRefresh", "scm-toolkit.merge-auto-refresh", "Refresh active merge dashboard", "Refresh GitHub status only while the merge dashboard is visible and its window is focused. Local merge work continues in the background.", "GitHub"),
-    Setting("mergeRefreshIntervalSeconds", "scm-toolkit.merge-refresh-interval-seconds", "Merge refresh interval (seconds)", "Delay between GitHub status updates in an active merge dashboard. Choose 30–3600 seconds.", "GitHub", "integer", minimum=30, maximum=3600),
-    Setting("githubRateLimitCooldownSeconds", "scm-toolkit.github-rate-limit-cooldown-seconds", "GitHub rate-limit fallback (seconds)", "Pause when GitHub does not supply a reset time. Choose 60–3600 seconds. Server reset times always take precedence.", "GitHub", "integer", minimum=60, maximum=3600),
-    Setting("mergePostSummaries", "scm-toolkit.merge-post-summaries", "Post AI merge summaries to GitHub", "Opt in to a concise summary on each selected PR after its merge is verified. Local explanations always remain available. Off by default.", "Lindsey"),
-    Setting("mergeShowPrCommits", "scm-toolkit.merge-show-pr-commits", "Show PR commits in bulk merge", "Display the selected PR’s commit-history graph in Lindsey’s bulk-merge details. Hide it to give the diff the full width without changing merge behavior. On by default.", "Lindsey"),
-    Setting("mergeTimelineTimestampMode", "scm-toolkit.merge-timeline-timestamp-mode", "Activity timeline timestamps", "Choose hidden, relative elapsed time, or local clock time in Lindsey’s activity timeline.", "Lindsey", "select", ("hidden", "relative", "clock")),
-    Setting("mergeSidebarWidthPercent", "scm-toolkit.merge-sidebar-width-percent", "PR list width (%)", "Starting share of the dashboard for the PR list. Drag the vertical divider to adjust it while reviewing.", "Lindsey", "integer", minimum=15, maximum=75),
-    Setting("mergeTimelineHeightPercent", "scm-toolkit.merge-timeline-height-percent", "Activity timeline height (%)", "Starting share of the left pane below its heading. Drag the timeline’s top divider to adjust it while reviewing.", "Lindsey", "integer", minimum=15, maximum=80),
-    Setting("kefaniaAutoShareCodexChat", "scm-toolkit.kefania-auto-share-codex-chat", "Publicly share Codex chat when launching Kefania", "OFF by default. Clicking Kefania publishes a public snapshot of the currently open Codex chat, including your prompts and AI replies. Anyone with the link may read it, and the link goes into the PR Source details. Sweetiebot cannot unpublish or revoke a shared chat; treat sharing as permanent. Even when sharing is off, captured chat text is still sent to Kefania in your ChatGPT account as context for drafting the PR.", "Kefania"),
-    Setting("kefaniaUseThemeColors", "scm-toolkit.kefania-use-theme-colors", "Use VS Code theme colors", "Use the current theme for Kefania buttons, close icons, image controls, and page colors.", "Kefania"),
-    Setting("kefaniaCloseAfterMerge", "scm-toolkit.kefania-close-after-merge", "Close Kefania after squash and merge", "Close the Kefania confirmation window after GitHub confirms a successful squash and merge.", "Kefania"),
-    Setting("kefaniaShowCloseButton", "scm-toolkit.kefania-show-close-button", "Show Kefania X button", "Show the close-window X after publishing a PR in Kefania.", "Kefania"),
-    Setting("kefaniaCloseButtonPosition", "scm-toolkit.kefania-close-button-position", "Kefania X button", "Hide the close-window X or place it on the left, middle (above the pony card), or right after publishing a PR.", "Kefania", "select", ("hidden", "left", "middle", "right")),
-    Setting("autoPublishPullRequests", "scm-toolkit.auto-publish-pull-requests", "Automatically publish PR drafts", "Publish a completed Kefania PR draft automatically, without clicking the confirmation button. Pony research runs independently.", "Pull requests"),
-    Setting("ludicrousMode", "scm-toolkit.ludicrous-mode", "Ludicrous mode", "Skip the confirmation box when you click Squash and merge in the Kefania dialog.", "Pull requests"),
-    Setting("mcpPrServer", "scm-toolkit.mcp-pr-server", "Pull-request MCP server", "VS Code MCP server checked before New PR opens. Connect the same server separately in ChatGPT; local servers can use Secure MCP Tunnel.", "Pull requests", "text"),
-    Setting("mcpPrTool", "scm-toolkit.mcp-pr-tool", "Pull-request MCP tool", "Configured MCP tool name for pull-request integrations.", "Pull requests", "text"),
-    Setting("codexUsageResetCountdown", "scm-toolkit.codex-usage-reset-countdown", "Relative Codex reset times", "Convert Codex's absolute reset dates and times into live relative countdowns in usage-limit banners (for example, 'resets October 24 at 3 PM' becomes 'resets in 1d 4h').", "Codex"),
-    Setting("codexContinueAtReset", "scm-toolkit.codex-continue-at-reset", "Resume work after Codex rate limits reset", "Automatically continue an unfinished Codex conversation after a confirmed usage-limit reset. Only acts in the original chat when no draft or queued message is present. Off by default; apply app repair and reload after changing.", "Codex"),
-    Setting("codexRateLimitSticker", "scm-toolkit.codex-rate-limit-sticker", "Rate-limit sticker", "Show a compact rate-limit image card; customize the image below or keep the bundled Twilight artwork. Independent of the countdown and reset-time settings.", "Codex"),
-    Setting("codexHideUsageResetTimes", "scm-toolkit.codex-hide-usage-reset-times", "Hide Codex reset times", "Hide reset dates and times in Codex usage menus, dialogs, limit banners, transcript messages, and tooltips, even when the countdown is disabled.", "Codex"),
-    Setting("codexUsagePieIndicator", "scm-toolkit.codex-usage-pie-indicator", "Five-hour pie and weekly usage bar", "Replace the composer’s + icon with the five-hour remaining-usage pie while retaining the attachment menu. Show the weekly remaining allowance as a thin bar along the bottom of the input.", "Codex"),
-    Setting("codexCloudTasks", "scm-toolkit.codex-cloud-tasks", "Enable cloud tasks", "Allow Codex’s cloud execution selector. Off by default: tasks stay local and the native location/usage menu is hidden. Apply through app repair, then reload the intended window.", "Codex"),
-    Setting("codexResetTimePieIndicator", "scm-toolkit.codex-reset-time-pie-indicator", "Reset countdown pie indicators", "Show a time-remaining pie beside each five-hour and weekly Codex usage-menu reset countdown. Pies empty as the reset approaches; hiding reset times overrides this setting. Off by default.", "Codex"),
-    Setting("codexHidePromotions", "scm-toolkit.codex-hide-promotions", "Hide Codex promotions", "Hide promotional panels in Codex.", "Codex"),
-    Setting("codexShortModelLabels", "scm-toolkit.codex-short-model-labels", "Short model labels", "Shorten the active model display: remove GPT, use Med for Medium, Low for Light, and Uber for Extra high.", "Codex"),
-    Setting("codexHidePermissionsIcon", "scm-toolkit.codex-hide-permissions-icon", "Hide permissions icon", "Choose permissions from Change permissions below instead of the Codex composer icon.", "Codex"),
-    Setting("codexComposerLayout", "scm-toolkit.codex-composer-layout", "Composer layout", "Reorder and hide Codex composer controls with a fallback menu.", "Codex", "codex_layout"),
-    Setting("codexFlatComposer", "scm-toolkit.codex-flat-composer", "Flat prompt box", "Use a compact prompt surface with subtle corners, no shadow, and a theme-colored focus border.", "Codex"),
-    Setting("codexHideAccessLabel", "scm-toolkit.codex-hide-access-label", "Hide access label", "Show only the icon for the Codex access control, hiding labels such as Full access.", "Codex"),
-    Setting("codexShowQueuedDelete", "scm-toolkit.codex-show-queued-delete", "Show queued-message Delete button", "Show the trash button beside queued Codex messages. Turn off to hide it; inline editing and Steer remain available. Apply through app repair, then reload the Codex view.", "Codex"),
-    Setting("codexShowQueuePause", "scm-toolkit.codex-show-queue-pause", "Show Pause queue button", "Show Pause queue / Resume queue above queued Codex messages. Pauses automatic queued sends while allowing the current response to finish. Apply through app repair, then reload the Codex view.", "Codex"),
-    Setting("codexInlineQueuedEditing", "scm-toolkit.codex-inline-queued-editing", "Edit queued messages inline", "Click queued message text to edit it in place. Automatic turns wait until you save, cancel, or leave the editor.", "Codex"),
-    Setting("codexInlineLocation", "scm-toolkit.codex-inline-location", "Computer and usage beside access", "Move the native computer and usage control beside the access icon.", "Codex"),
-    Setting("codexClipboardSubmit", "scm-toolkit.codex-clipboard-submit", "Clipboard Send / Queue button", "Send clipboard text when idle and no messages are waiting; otherwise join the native FIFO queue without interrupting the current task.", "Codex"),
-    Setting("codexInterruptOnSendClick", "scm-toolkit.codex-interrupt-on-send-click", "Click Send to interrupt Codex", "When on, clicking the normal Send button (also labeled Queue or Steer while working) interrupts the current response and sends your typed message. Enter keeps native queue behavior. Turn off to queue with the button too. The clipboard button keeps its own behavior.", "Codex"),
-    Setting("codexSendWing", "scm-toolkit.codex-send-wing", "Pegasus wing Send/Stop icons", "Replace the native Send arrow with a white-outline wing and the Stop square with a mirrored wing. Follows theme and Send icon color settings; Queue stays native.", "Codex"),
-    Setting("codexSendBackground", "scm-toolkit.codex-send-background", "Send button background", "Hex color for the Codex send button. Leave blank to use the theme.", "Codex", "color"),
-    Setting("codexNewChatDotColor", "scm-toolkit.codex-new-chat-dot-color", "New Chat notification dot", "Hex color for the unread dot on the Codex New Chat icon. Leave blank to follow the Send button background, or the theme if that is unset.", "Codex", "color"),
-    Setting("codexSendForeground", "scm-toolkit.codex-send-foreground", "Send button icon", "Hex color for the Codex send icon or pegasus-wing outline. Leave blank to use the theme.", "Codex", "color"),
-    Setting("codexComposerLabelColor", "scm-toolkit.codex-composer-label-color", "Composer control color", "Hex color for Full access, Work locally, and the + add-context control. Leave blank to use the theme.", "Codex", "color"),
-    Setting("codexDropAccent", "scm-toolkit.codex-drop-accent", "Image drop accent", "Hex color for the drop highlight, border, and attachment prompt. Leave blank to use the theme.", "Codex", "color"),
-    Setting("codexHideDictation", "scm-toolkit.codex-hide-dictation", "Hide dictation button", "Hide the microphone dictation control in Codex chat.", "Codex"),
-    Setting("codexHideChatTimestamps", "scm-toolkit.codex-hide-chat-timestamps", "Hide chat timestamps", "Hide standalone date/time separators inside Codex conversations.", "Codex"),
-    Setting("codexShowCannon", "scm-toolkit.codex-show-cannon", "Show cannon", "Replace active and completed work-duration labels with the Flawless cannon and one dot per elapsed minute. Native activity controls remain available.", "Codex"),
-    Setting("codexNewChatPlaceholder", "scm-toolkit.codex-new-chat-placeholder", "New chat input text", "Replace ‘Do anything’ in a new Codex chat. Leave blank to use the original text. Apply through app repair, then reload VS Code.", "Codex", "optional_text"),
-    Setting("codexFollowUpPlaceholder", "scm-toolkit.codex-follow-up-placeholder", "Follow-up input text", "Replace ‘Ask for follow-up changes’ in a local Codex chat. Leave blank to use the original text. Apply through app repair, then reload VS Code.", "Codex", "optional_text"),
+    Setting("pullRequestAutoRefresh", "sweetiebot.pull-request-auto-refresh", "Refresh active Pull Requests tab", "Refresh only while visible and focused; pause after GitHub rate limits.", "GitHub"),
+    Setting("pullRequestRefreshIntervalSeconds", "sweetiebot.pull-request-refresh-interval-seconds", "Pull-request refresh interval (seconds)", "Default 120 seconds; choose 30–3600. Manual refresh is unaffected.", "GitHub", "integer", minimum=30, maximum=3600),
+    Setting("pullRequestQuickMerge", "sweetiebot.pull-request-quick-merge", "Quick squash-merge button", "Show a merge button beside GitHub pull requests to squash and merge into main without opening them. Requires the GitHub CLI.", "GitHub"),
+        Setting("chatgptProjectUrl", "sweetiebot.chatgpt-project-url", "Shared ChatGPT project", "Project for PR/merge chats and pony research, also inherited by native Spellcheck Only and manual commit-title suggestions when no dedicated review Project is set. Blank uses regular chats.", "GitHub", "chatgpt_project_url"),
+        Setting("chatgptReviewProjectUrl", "sweetiebot.chatgpt-review-project-url", "ChatGPT Project for commit titles and Spellcheck Only", "Optional dedicated Project for manual ChatGPT commit-title suggestions and native Spellcheck Only. Blank inherits the shared Project or regular chats. Automatic background jobs still use Ollama.", "AI", "chatgpt_project_url"),
+    Setting("branchPicker", "sweetiebot.branch-picker", "Branch picker", "Show the current branch in the commit-message row.", "Message bar"),
+    Setting("horizontalBranchSelector", "sweetiebot.horizontal-branch-selector", "Horizontal branch selector", "Click the branch box beside the message field to open horizontal branch options in the bottom panel. Turn off to open the native branch picker instead.", "Source control"),
+    Setting("messageBarLayout", "sweetiebot.message-bar-layout", "Message bar layout", "Arrange the message-bar buttons and add as many separators as you need.", "Message bar", "message_bar"),
+    Setting("ponyBranch", "sweetiebot.pony-branch", "Random branch button", "Create a freshly synced branch using the configured branch-name pool.", "Message bar"),
+    Setting("messagePlaceholder", "sweetiebot.message-placeholder", "Message placeholder", "Text shown in the Source Control commit-message box. Leave blank to use VS Code\'s default.", "Message bar", "optional_text"),
+    Setting("commitButtonLabel", "sweetiebot.commit-button-label", "Commit button label", "Text shown on the primary Source Control commit action.", "Message bar", "text"),
+    Setting("commitAndSendButtonLabel", "sweetiebot.commit-and-send-button-label", "Commit and send button label", "Text shown on the primary commit action when git.postCommitCommand is push.", "Message bar", "text"),
+    Setting("sourceControlLabel", "sweetiebot.source-control-label", "Source Control label", "Override the Source Control view label shown in the app bar.", "Source control", "text"),
+    Setting("nativeAppUpdateMode", "sweetiebot.native-app-update-mode", "VS Code app updates", "Use default for automatic update checks, start to check only at startup, manual to check on demand, or none to disable updates. VS Code keeps its normal update notices.", "Initialization", "select", ("default", "start", "manual", "none")),
+    Setting("nativeExtensionAutoCheckUpdates", "sweetiebot.native-extension-auto-check-updates", "Automatically check for VS Code extension updates", "Let VS Code check for updates to installed extensions. Installation is controlled separately.", "Initialization"),
+    Setting("nativeExtensionAutoUpdate", "sweetiebot.native-extension-auto-update", "Automatically update VS Code extensions", "Let VS Code automatically install updates for installed extensions. Per-extension overrides and administrator policies still apply.", "Initialization"),
+    Setting("automaticAppRepair", "sweetiebot.automatic-app-repair", "Automatically update Sweetiebot and restore patches", "Check for Sweetiebot updates, reapply its patches after VS Code or extension updates, and reload the focused window when required.", "Initialization"),
+    Setting("openPanelOnStartup", "sweetiebot.open-panel-on-startup", "Open Sweetiebot on startup", "Open Sweetiebot / Source Control automatically when each VS Code window starts.", "Initialization"),
+    Setting("notificationPosition", "sweetiebot.notification-position", "Notification position", "Choose where VS Code notification toasts and the Notification Center appear.", "Source control", "select", ("bottom-left", "bottom-right", "top-right")),
+    Setting("filledButtons", "sweetiebot.filled-buttons", "Accent-filled buttons", "Fill the branch and Commit controls with the theme accent instead of outlining them.", "Source control"),
+    Setting("commitAndPush", "sweetiebot.commit-and-push", "Show push checkbox", "Show the push-after-committing checkbox beside the message field.", "Message bar"),
+    Setting("branchCleanup", "sweetiebot.branch-cleanup", "Branch cleanup", "Show guarded local-branch cleanup controls.", "Message bar"),
+    Setting("autocompleteToggle", "sweetiebot.autocomplete-toggle", "Inline code completion", "Show the inline code completion switch in the SCM message row.", "Message bar"),
+    Setting("autoPublishToggle", "sweetiebot.auto-publish-toggle", "Auto-publish toggle", "Show the cloud control that publishes newly selected local branches to the configured remote.", "Message bar"),
+    Setting("autoPublishNewBranches", "sweetiebot.auto-publish-new-branches", "Automatically publish new branches", "Publish newly selected local branches to the configured remote. Saved as your VS Code user preference; the cloud control reflects this setting.", "Source control"),
+    Setting("automaticBranchCleanup", "sweetiebot.automatic-branch-cleanup", "Automatically clean merged branches", "Check for merged branches on startup and every ten minutes, and remove eligible local branches.", "Source control"),
+    Setting("stagingGroups", "sweetiebot.staging-groups", "Three staging groups (experimental)", "Group staged files into three local commits. Use the group commit buttons; ordinary Git commits still include all staged files. Automatic all-file Codex commits pause while enabled.", "Source control"),
+    Setting("caseOnlyRenameDetection", "sweetiebot.case-only-rename-detection", "Case-only filename renames", "Detect capitalization-only renames by default. Repository overrides remain supported.", "Source control"),
+    Setting("prewarmBranchWorktrees", "sweetiebot.prewarm-branch-worktrees", "Prepare branch worktrees", "Prepare clean detached worktrees for faster new-branch handoffs.", "Source control"),
+    Setting("preparedWorktreesPerRepository", "sweetiebot.prepared-worktrees-per-repository", "Prepared worktrees per repository", "Maximum clean standby worktrees per shared Git database.", "Source control", "integer", minimum=1, maximum=6),
+    Setting("replenishPreparedWorktrees", "sweetiebot.replenish-prepared-worktrees", "Replenish prepared worktrees", "Refill and refresh standby worktrees while the repository is open.", "Source control"),
+    Setting("preparedWorktreeIdleMinutes", "sweetiebot.prepared-worktree-idle-minutes", "Prepared worktree idle minutes", "Idle time before clean, unused standby worktrees are eligible for reclamation.", "Source control", "integer", minimum=5, maximum=1440),
+    Setting("promptForIndependentWorkspaceTrust", "sweetiebot.prompt-for-independent-workspace-trust", "Prompt for workspace trust", "Offer the native trust dialog for the Sweetiebot Workspaces parent directory.", "Source control"),
+    Setting("automaticWorkspaceCleanup", "sweetiebot.automatic-workspace-cleanup", "Automatically clean merged workspaces", "Remove only inactive Sweetiebot-managed independent workspaces whose pull requests are verified merged into main; preserve dirty files, unmerged branches, and unpublished commits.", "Source control"),
+    Setting("hideSCMProgress", "sweetiebot.hide-scm-progress", "Hide Source Control progress bar", "Hide the progress animation during Git operations and background refreshes.", "Source control"),
+    Setting("singleRepositoryPerWindow", "sweetiebot.single-repository-per-window", "One Git checkout per window", "Keep Source Control and Codex on the window’s primary checkout, and warn before blocking files from another linked worktree.", "Source control"),
+    Setting("inlineSuggestions", "sweetiebot.inline-suggestions", "Inline suggestions", "Enable inline suggestions, including in the commit-message editor.", "Source control"),
+    Setting("postCommitAction", "sweetiebot.post-commit-action", "Push after committing", "Checked pushes after committing; unchecked does nothing.", "Message bar", "push_checkbox"),
+    Setting("skipGitHooks", "sweetiebot.skip-git-hooks", "Skip Git hooks", "Skip repository Git hooks, including pre-commit and pre-push checks, for Sweetiebot Git operations. Off by default.", "Source control"),
+    Setting("codexCoauthor", "sweetiebot.codex-coauthor", "Co-author commit button", "Show the attributed commit action.", "Message bar"),
+    Setting("codexCoauthorName", "sweetiebot.codex-coauthor-name", "Commit co-author name", "Display name written into the Co-authored-by trailer; defaults to Codex.", "Message bar", "coauthor_name"),
+    Setting("codexCoauthorEmail", "sweetiebot.codex-coauthor-email", "Commit co-author email", "Email in the Co-authored-by trailer. To link a GitHub account, enter an address associated with that account.", "Message bar", "coauthor_email"),
+    Setting("codexCommitContext", "sweetiebot.codex-commit-context", "Local commit messages from Codex text", "When the co-author commit message is blank, use this window's current conversation and staged changes with local Ollama. Codex keeps running.", "AI"),
+    Setting("codexKeepAwake", "sweetiebot.codex-keep-awake", "Keep awake while Codex works", "Keep macOS and its display awake and postpone the automatic screensaver while Codex tasks are running. Enabled by default; VS Code's Codex Keep Awake setting can override it.", "Codex"),
+    Setting("codexWindowLabel", "sweetiebot.codex-window-label", "Codex window label", "Rename the Codex sidebar and its Activity Bar / secondary sidebar title, e.g. CelestAI. Use Codex to restore its original label; apply with app repair and reload VS Code.", "Codex", "text"),
+    Setting("hideIncomingSyncCount", "sweetiebot.hide-incoming-sync-count", "Hide incoming count", "Remove the incoming commit count from Sync.", "Source control"),
+    Setting("hideOutgoingSyncCount", "sweetiebot.hide-outgoing-sync-count", "Hide outgoing count", "Remove the outgoing commit count from Sync.", "Source control"),
+    Setting("hideIncomingSyncArrow", "sweetiebot.hide-incoming-sync-arrow", "Hide incoming sync arrow", "Hide the down arrow in the Source Control Sync button while preserving counts, labels, and sync behavior.", "Source control"),
+    Setting("hideOutgoingSyncArrow", "sweetiebot.hide-outgoing-sync-arrow", "Hide outgoing sync arrow", "Hide the up arrow in the Source Control Sync button while preserving counts, labels, and sync behavior.", "Source control"),
+    Setting("incomingSyncLabel", "sweetiebot.incoming-sync-label", "Incoming sync label", "Custom name beside the incoming (down-arrow) count in Sync Changes. Leave blank for the native display.", "Source control", "optional_text"),
+    Setting("outgoingSyncLabel", "sweetiebot.outgoing-sync-label", "Outgoing sync label", "Custom name beside the outgoing (up-arrow) count in Sync Changes. Leave blank for the native display.", "Source control", "optional_text"),
+    Setting("blankStateRefresh", "sweetiebot.blank-state-refresh", "Refresh blank repositories", "Refresh clean repositories so their first new change appears quickly.", "Source control"),
+    Setting("autoPullClean", "sweetiebot.auto-pull-clean", "Automatically sync", "Fetch remote updates and fast-forward branches when possible. Runs independently of the push-after-committing checkbox.", "Source control"),
+    Setting("cloudRepositorySync", "sweetiebot.cloud-repository-sync", "Sync recent repositories every 15 minutes", "Update existing local main checkouts with upstream commits from the past seven days, even when VS Code is closed. Skips local changes and divergent branches.", "GitHub"),
+    Setting("gitGraphRelativeDates", "sweetiebot.git-graph-relative-dates", "Enforce relative dates in Git Graph", "Keep the separate Git Graph extension’s Date column in relative time (for example, 5 minutes ago). Applies on startup and whenever its format changes. Turning this off stops enforcement without resetting Git Graph’s preference.", "Source control"),
+    Setting("graphPreferOpenCommit", "sweetiebot.graph-prefer-open-commit", "Show Open Commit instead of Open Changes", "Replace the Source Control Graph’s inline Open Changes action with Open Commit, which shows the native commit-metadata popup. Open Changes remains in the right-click menu. Requires app repair and reload.", "Source control"),
+    Setting("graphOpenWorkingFile", "sweetiebot.graph-open-working-file", "Open graph files from working tree", "Make Source Control Graph Open File target the checked-out working-tree file instead of the selected commit snapshot.", "Source control"),
+    Setting("normalizeStagedWhitespace", "sweetiebot.normalize-staged-whitespace", "Normalize line endings and whitespace", "Remove trailing spaces on added lines and ensure exactly one final newline in eligible staged text files, preserving LF or CRLF. Applies to ordinary commits and Commit with Codex, including typed messages. Disable to preserve staged file formatting.", "Source control"),
+    Setting("compactWindowButton", "sweetiebot.compact-window-button", "Show compact-window button", "Show the title-bar button that switches between compact and restored window sizes.", "Window"),
+    Setting("hideBottomPanelControls", "sweetiebot.hide-bottom-panel-controls", "Hide bottom-panel controls", "Hide the Close (X) and Maximize buttons on the bottom panel's top-right title bar. Apply through app repair and reload VS Code.", "Window"),
+    Setting("fileIconColor", "sweetiebot.file-icon-color", "Folder and Markdown icon color", "Choose a tint for folder and Markdown icons. Leave blank to use the VS Code file icon theme. Rebuild the app to apply changes.", "Window", "color_picker"),
+    Setting("customWorkbenchCssPath", "sweetiebot.custom-workbench-css-path", "Custom workbench CSS file", "Path to a local .css file. Sweetiebot reads it again on every rebuild or repair. Leave blank to disable custom CSS.", "Window", "optional_text"),
+    Setting("newWorkspaceWindowButton", "sweetiebot.new-workspace-window-button", "Show new-workspace-window button", "Show the title-bar button that opens the same repository folders in a new workspace window.", "Window"),
+    Setting("windowHeading", "sweetiebot.window-heading", "Title-bar heading", "Leave blank to follow VS Code's window.title setting. Use VS Code title variables, e.g. ${rootName} (${activeRepositoryBranchName}). This changes the visible heading independently of the window name.", "Window", "optional_text"),
+    Setting("windowName", "sweetiebot.window-name", "Window name", "Name shown in macOS and window switchers. Leave blank to follow VS Code's window.title setting. Use the same title variables as the heading; Pushing is added automatically while publication is pending.", "Window", "optional_text"),
+    Setting("windowShowModifiedStatus", "sweetiebot.window-show-modified-status", "Show modified editor status", "Allow VS Code to display Modified or other active editor state in window titles. Disable to hide this status.", "Window"),
+    Setting("windowShowPushingStatus", "sweetiebot.window-show-pushing-status", "Show pushing status", "Append Pushing while a background push is pending. Disable to hide the label without changing the actual push.", "Window"),
+    Setting("cmdClickCloseOthers", "sweetiebot.cmd-click-close-others", "Cmd-click closes other tabs", "Hold Command while clicking a tab's X to keep that tab open and close the other editors in its group.", "Browser"),
+    Setting("browserGlobeNewTab", "sweetiebot.browser-globe-new-tab", "Globe opens a new browser tab", "Click the title-bar globe to open a new Integrated Browser tab directly. Turn off to show the browser URL or tab picker.", "Browser"),
+    Setting("browserChatgptHome", "sweetiebot.browser-chatgpt-home", "Custom URL for blank browser tabs", "Open blank Integrated Browser tabs at the URL below while preserving explicit URLs.", "Browser"),
+    Setting("browserSessionCookieDays", "sweetiebot.browser-session-cookie-days", "Keep browser session cookies (days)", "Keep session cookies for all sites, including ChatGPT and GitHub, across VS Code restarts. Default 180 days; 0 keeps session cookies only until exit. Server-provided expiry dates and explicit logout are preserved. Applies to the shared browser profile; isolated agent sessions are unchanged.", "Browser", "integer", minimum=0, maximum=4000),
+    Setting("browserHomeUrl", "sweetiebot.browser-home-url", "Blank browser tab URL", "Destination for new blank browser tabs. Leave blank to use ChatGPT.", "Browser", "browser_url"),
+    Setting("workspaceSearchActivityBar", "sweetiebot.workspace-search-activity-bar", "Standalone Activity Bar", "Move Workspace Search into its own Activity Bar container instead of the Source Control view.", "Search"),
+    Setting("workspaceSearchLabel", "sweetiebot.workspace-search-label", "Search label", "Label for the Workspace Search panel and its standalone Activity Bar container.", "Search", "text"),
+    Setting("workspaceSearchPlaceholder", "sweetiebot.workspace-search-placeholder", "Search box placeholder", "Text shown inside the empty EFS search field, e.g. SATS. Leave blank for the original hint.", "Search", "optional_text"),
+    Setting("workspaceSearchEmbeddingModel", "sweetiebot.workspace-search-embedding-model", "Search embedding model", "Turns workspace passages into searchable meaning. Choose an embedding model, separate from chat models.", "Search", "model"),
+    Setting("workspaceSearchAskOllama", "sweetiebot.workspace-search-ask-ollama", "Ask Ollama", "Show the Ask Ollama action in EFS search results.", "Search"),
+    Setting("workspaceSearchChatModel", "sweetiebot.workspace-search-chat-model", "Ask Ollama chat model", "Ollama chat model used by Ask Ollama. Required when Ask Ollama is enabled.", "Search", "optional_model"),
+    Setting("workspaceSearchOllamaUrl", "sweetiebot.workspace-search-ollama-url", "Search Ollama server", "Loopback URL of the Ollama server used for workspace search.", "Search", "url"),
+    Setting("workspaceSearchMode", "sweetiebot.workspace-search-mode", "Search ranking", "Default ranking mode for search results.", "Search", "select", ("hybrid", "semantic", "exact")),
+    Setting("workspaceSearchAutoReindex", "sweetiebot.workspace-search-auto-reindex", "Automatically refresh search index", "Refresh the workspace search index every two minutes.", "Search"),
+    Setting("workspaceSearchResultLimit", "sweetiebot.workspace-search-result-limit", "Search result limit", "Maximum number of result passages shown.", "Search", "integer", minimum=1, maximum=100),
+    Setting("workspaceSearchMaxFiles", "sweetiebot.workspace-search-max-files", "Search file limit", "Maximum number of workspace files considered for indexing.", "Search", "integer", minimum=1, maximum=50000),
+    Setting("workspaceSearchMaxFileSizeMB", "sweetiebot.workspace-search-max-file-size-mb", "Maximum indexed file size (MB)", "Maximum file size indexed directly.", "Search", "number", minimum=0.1, maximum=100),
+    Setting("workspaceSearchExclude", "sweetiebot.workspace-search-exclude", "Search exclusions", "Glob of paths excluded from workspace indexing. Leave blank to use no exclusions.", "Search", "optional_text"),
+    Setting("defaultBranch", "sweetiebot.default-branch", "Default branch", "Protected branch and pull-request base.", "Initialization", "text"),
+    Setting("remote", "sweetiebot.remote", "Publish remote", "Remote used for branch publishing, pushes, and repository discovery. This does not control default-branch auto-pull.", "Initialization", "text"),
+    Setting("pullRemote", "sweetiebot.pull-remote", "Default-branch auto-pull remote", "Use auto to prefer the upstream remote when one exists, falling back to the publish remote. Set origin or another remote to override. Topic branches still follow their tracking branches.", "Initialization", "text"),
+    Setting("branchNameDisabledPacks", "sweetiebot.branch-name-disabled-packs", "Name packs", "Enable or disable built-in and imported branch-name packs.", "Branch names", "packs"),
+    Setting("branchCustomNames", "sweetiebot.branch-custom-names", "Custom names", "Add your own lowercase branch names, one per line.", "Branch names", "names"),
+    Setting("branchNameImports", "sweetiebot.branch-name-imports", "Imported packs", "Paste third-party packs as JSON using id, label, description, and names.", "Branch names", "imports"),
+    Setting("spellcheckManualCommit", "sweetiebot.spellcheck-preview", "Automatic draft commit spellcheck", "After 1.5 seconds without typing, correct obvious spelling errors in manual commit subjects using local Ollama. Never blocks a commit, replaces the body, or alters Codex-attributed messages. The manual preview action remains available. Off by default.", "Spellchecker"),
+    Setting("draftCommitEmoji", "sweetiebot.draft-commit-emoji", "Add professional emoji to drafted commit titles", "After 1.5 seconds without typing, prefix manual commit subjects with a change-appropriate emoji when they have none. Independent of automatic spelling correction; preserves your emoji, body, and Codex-attributed messages. Uses the built-in title classifier without a second Ollama call. Off by default.", "Spellchecker"),
+    Setting("draftSpellcheckAction", "sweetiebot.draft-spellcheck-action", "Correction handling", "Apply verified corrections automatically, or ask for approval in a before-and-after confirmation after typing stops.", "Spellchecker", "select", ("automatic", "review")),
+    Setting("draftSpellcheckDelaySeconds", "sweetiebot.draft-spellcheck-delay-seconds", "Idle delay (seconds)", "Wait 0.5–10 seconds after typing before checking the current commit subject. Does not delay Commit.", "Spellchecker", "number", minimum=0.5, maximum=10),
+    Setting("draftSpellcheckStyle", "sweetiebot.draft-spellcheck-style", "Correction scope", "Spelling only preserves word and punctuation structure; spelling and grammar also permits small grammatical fixes subject to safety checks.", "Spellchecker", "select", ("spelling", "grammar")),
+    Setting("draftSpellcheckVocabulary", "sweetiebot.draft-spellcheck-vocabulary", "Protected vocabulary", "One term or phrase per line. When present, these exact words, brands or technical expressions must remain unchanged.", "Spellchecker", "textarea"),
+    Setting("draftSpellcheckGuidance", "sweetiebot.draft-spellcheck-guidance", "Additional correction guidance", "Optional preferences or specialist terminology for the local model. Safety checks, protected tokens and user-selected emoji always take precedence.", "Spellchecker", "textarea"),
+    Setting("spellcheckModel", "sweetiebot.spellcheck-model", "Spellcheck model", "Local Ollama model for automatic draft spelling corrections and manual commit previews.", "Spellchecker", "model"),
+    Setting("spellcheckThinkingEffort", "sweetiebot.spellcheck-thinking-effort", "Spellcheck reasoning effort", "Default uses the model's normal behavior. Low, medium, or high requests supported Ollama thinking levels; models offering only an on/off control use thinking on. Unsupported levels fall back to the model default. Applies to commit-subject spellchecking; does not change normal commit-title generation.", "Spellchecker", "select", ("default", "low", "medium", "high")),
+    Setting("postCommitSpellcheck", "sweetiebot.post-commit-spellcheck", "Post-commit Markdown spellcheck", "After an automatic commit, ask your local Inkwell SO checkout for Markdown corrections and review them as unstaged edits. Off by default.", "Spellchecker"),
+    Setting("inkwellCheckout", "sweetiebot.inkwell-checkout", "Inkwell SO checkout", "Local checkout used for post-commit spellchecking. Set the spelling model and preferences in Inkwell.", "Spellchecker", "text"),
+    Setting("spellcheckChangesEmoji", "sweetiebot.spellcheck-changes-emoji", "Add professional emoji to spellcheck commits", "Include the professional leading emoji from normal AI commit-title generation when accepting reviewed Spellcheck Changes. Turn off to omit it without changing title quality, model effort, or attribution. On by default.", "Spellchecker"),
+    Setting("spellcheckDateFormat", "sweetiebot.spellcheck-date-format", "Spellcheck Only date format", "Choose one consistent date style for manual ChatGPT Spellcheck Only reviews. Keep original is the default. Only unambiguous complete dates in editable prose are reformatted; quoted text, code, links, citations, and incomplete or ambiguous dates remain unchanged.", "Spellchecker", "select", ("preserve", "month-first", "day-first", "iso", "us-numeric", "day-numeric")),
+    Setting("aiCommit", "sweetiebot.ai-commit", "AI commit titles", "Generate commit messages with the selected local AI backend.", "AI"),
+    Setting("aiBackend", "sweetiebot.ai-backend", "Backend preference order", "Choose one backend or the order to try them. If a backend fails or produces no valid message, try the next before using a simple fallback. Core ML requires its bridge and prepared models; Workspace Search still uses Ollama.", "AI", "select", ("ollama", "coreml", "coreml,ollama", "ollama,coreml")),
+    Setting("aiCoremlModel", "sweetiebot.ai-coreml-model", "Core ML model", "Registered CoreML-LLM model ID. Default qwen3.5-2b; run sweetiebot-ane --prepare MODEL to download and compile it before use.", "AI", "text"),
+    Setting("aiCoremlLowMemoryModel", "sweetiebot.ai-coreml-low-memory-model", "Core ML low-memory model", "Registered smaller CoreML-LLM model ID, used when available RAM falls below your threshold.", "AI", "text"),
+    Setting("aiCoremlCommand", "sweetiebot.ai-coreml-command", "Core ML bridge executable", "Absolute path to your locally built sweetiebot-ane bridge. Install instructions in native/coreml-llm-bridge/README.md.", "AI", "text"),
+    Setting("placeholderPrefix", "sweetiebot.placeholder-prefix", "Provisional commit prefix", "Customize the temporary title prefix used while background commit titles are generated. Include the trailing underscore; use 2–16 ASCII letters, digits, hyphens, or underscores, starting with a letter. Default: hoof_. Existing jobs retain the prefix they started with.", "Commits", "placeholder_prefix"),
+    Setting("aiDetailedCommitStyle", "sweetiebot.ai-detailed-commit-style", "Detailed AI commit descriptions on all branches", "Opt in to generated explanatory commit bodies on topic branches as well as main. Your configured instructions, emoji priorities, and co-author settings apply in both fast and durable modes.", "AI"),
+    Setting("aiTitleExplanations", "sweetiebot.ai-title-explanations", "Explain AI commit title choices", "Optional: ask the same Ollama generation request for a short explanation of the title wording. Diagnostics shows a collapsible Why this title? note. Explanations are stored locally in diagnostics logs and JSON exports, never in the Git commit. Off by default for speed and privacy.", "AI"),
+    Setting("aiCommitFallback", "sweetiebot.ai-commit-fallback", "Fall back to simple commit messages", "After failed attempts or when the generation time budget expires, use a simple staged-file message instead of blocking the commit. Missing models fall back immediately. Disable for strict AI-only debugging.", "AI"),
+    Setting("aiCommitRequestTimeoutSeconds", "sweetiebot.ai-commit-request-timeout-seconds", "Commit request timeout (seconds)", "Maximum wait for one model request. Choose 1–900 seconds. The overall generation budget is this timeout multiplied by the attempt count.", "AI", "integer", minimum=1, maximum=900),
+    Setting("aiCommitAttempts", "sweetiebot.ai-commit-attempts", "Attempts per model step", "Maximum attempts for each emoji check or title-generation step. Choose 1–10. All steps and retries share the calculated overall budget; changes apply to new jobs immediately.", "AI", "integer", minimum=1, maximum=10),
+    Setting("aiDefaultBranchDescription", "sweetiebot.ai-default-branch-description", "Default-branch descriptions", "Add a short description when generating commits on the default branch.", "AI"),
+    Setting("aiEmojiPriorityRules", "sweetiebot.ai-emoji-priority-rules", "Enforce custom emoji priorities", "Check your custom emoji priority list in order and enforce the first matching rule. Requires a priority list in your commit instructions and can increase generation time. On by default.", "AI"),
+    Setting("aiModelPicker", "sweetiebot.ai-model-picker", "Model picker command", "Install the separate model-selection helper.", "AI"),
+    Setting("aiCommitModel", "sweetiebot.ai-commit-model", "Normal model", "Ollama model used when memory is available.", "AI", "model"),
+    Setting("aiCommitLowMemoryModel", "sweetiebot.ai-commit-low-memory-model", "Low-memory model", "Smaller Ollama model used below the memory threshold.", "AI", "model"),
+    Setting("aiLowMemoryGiB", "sweetiebot.ai-low-memory-gib", "Low-memory threshold (GiB)", "Available-memory threshold for selecting the smaller model.", "AI", "number"),
+    Setting("squashOmitBulletsForEmojiTitles", "sweetiebot.squash-omit-bullets-for-emoji-titles", "Omit hyphens when every commit title starts with an emoji", "Remove the leading hyphens only when every included commit title begins with an emoji. Mixed titles keep their bullets. Off by default.", "Pull requests"),
+    Setting("squashTrailerSeparatorStyle", "sweetiebot.squash-trailer-separator-style", "Squash co-author separator", "Divider between squash summaries and Co-authored-by trailers: Hyphens (---------), Underscores (__________), or None. Underscores remain the default.", "Pull requests", "select", ("underscores", "hyphens", "none")),
+    Setting("filterSyncCommitSummaries", "sweetiebot.filter-sync-commit-summaries", "Exclude sync commits from squash summaries", "Hide routine Sync brach/branch to main commits and their descriptions in generated PR squash summaries, while preserving all author and co-author credits. On by default.", "Pull requests"),
+    Setting("mcpPullRequest", "sweetiebot.mcp-pull-request", "Pull-request button", "Draft in ChatGPT and publish with codex-pony. The GitHub app must have access to this repository; click the button for setup help when access is missing.", "Pull requests"),
+    Setting("prWarningHighlights", "sweetiebot.pr-warning-highlights", "Highlight PR eligibility warnings", "Opt in to a colored PR warning tooltip when eligibility or setup checks fail. The icon always keeps its normal color.", "Pull requests"),
+    Setting("mergeAutoRefresh", "sweetiebot.merge-auto-refresh", "Refresh active merge dashboard", "Refresh GitHub status only while the merge dashboard is visible and its window is focused. Local merge work continues in the background.", "GitHub"),
+    Setting("mergeRefreshIntervalSeconds", "sweetiebot.merge-refresh-interval-seconds", "Merge refresh interval (seconds)", "Delay between GitHub status updates in an active merge dashboard. Choose 30–3600 seconds.", "GitHub", "integer", minimum=30, maximum=3600),
+    Setting("githubRateLimitCooldownSeconds", "sweetiebot.github-rate-limit-cooldown-seconds", "GitHub rate-limit fallback (seconds)", "Pause when GitHub does not supply a reset time. Choose 60–3600 seconds. Server reset times always take precedence.", "GitHub", "integer", minimum=60, maximum=3600),
+    Setting("mergePostStatusUpdates", "sweetiebot.merge-post-status-updates", "Post merge status updates", "Opt in to concise GitHub status comments after verified conflict resolution or repairs.", "Lindsey"),
+    Setting("mergeAutoFixCi", "sweetiebot.merge-auto-fix-ci", "Automatically repair failing checks", "Open one repair task per verified failing PR head. Never bypasses merge checks.", "Lindsey"),
+    Setting("mergeAutoFixConflicts", "sweetiebot.merge-auto-fix-conflicts", "Automatically repair merge conflicts", "Open one repair task per confirmed conflict after the runner defers it.", "Lindsey"),
+    Setting("mergeAutoFixCiMethod", "sweetiebot.merge-auto-fix-ci-method", "Automatic repair runner", "Choose GPT web or the isolated Codex branch workspace for repairs.", "Lindsey", "select", ("web", "codex")),
+    Setting("mergePostSummaries", "sweetiebot.merge-post-summaries", "Post AI merge summaries to GitHub", "Opt in to a concise summary on each selected PR after its merge is verified. Local explanations always remain available. Off by default.", "Lindsey"),
+    Setting("mergeShowPrCommits", "sweetiebot.merge-show-pr-commits", "Show PR commits in bulk merge", "Display the selected PR’s commit-history graph in Lindsey’s bulk-merge details. Hide it to give the diff the full width without changing merge behavior. On by default.", "Lindsey"),
+    Setting("mergeTimelineTimestampMode", "sweetiebot.merge-timeline-timestamp-mode", "Activity timeline timestamps", "Choose hidden, relative elapsed time, or local clock time in Lindsey’s activity timeline.", "Lindsey", "select", ("hidden", "relative", "clock")),
+    Setting("mergeSidebarWidthPercent", "sweetiebot.merge-sidebar-width-percent", "PR list width (%)", "Starting share of the dashboard for the PR list. Drag the vertical divider to adjust it while reviewing.", "Lindsey", "integer", minimum=15, maximum=75),
+    Setting("mergeTimelineHeightPercent", "sweetiebot.merge-timeline-height-percent", "Activity timeline height (%)", "Starting share of the left pane below its heading. Drag the timeline’s top divider to adjust it while reviewing.", "Lindsey", "integer", minimum=15, maximum=80),
+    Setting("aiReviewModel", "sweetiebot.ai-review-model", "AI review reply model", "Local Ollama model that evaluates the published commit and writes replies to inline PR reviews. Independent of workspace search and commit generation. Download this model before using review replies.", "AI GitHub Account", "model"),
+    Setting("aiReviewAccount", "sweetiebot.ai-review-account", "Dedicated GitHub account", "GitHub username for AI review replies and upstream PRs when Kefania lacks App access. Leave blank to disable this identity.", "AI GitHub Account", "optional_text"),
+    Setting("kefaniaAutoShareCodexChat", "sweetiebot.kefania-auto-share-codex-chat", "Publicly share Codex chat when launching Kefania", "OFF by default. Clicking Kefania publishes a public snapshot of the currently open Codex chat, including your prompts and AI replies. Anyone with the link may read it, and the link goes into the PR Source details. Sweetiebot cannot unpublish or revoke a shared chat; treat sharing as permanent. Even when sharing is off, captured chat text is still sent to Kefania in your ChatGPT account as context for drafting the PR.", "Kefania"),
+    Setting("kefaniaUseThemeColors", "sweetiebot.kefania-use-theme-colors", "Use VS Code theme colors", "Use the current theme for Kefania buttons, close icons, image controls, and page colors.", "Kefania"),
+    Setting("kefaniaCloseAfterMerge", "sweetiebot.kefania-close-after-merge", "Close Kefania after squash and merge", "Close the Kefania confirmation window after GitHub confirms a successful squash and merge.", "Kefania"),
+    Setting("kefaniaShowCloseButton", "sweetiebot.kefania-show-close-button", "Show Kefania X button", "Show the close-window X after publishing a PR in Kefania.", "Kefania"),
+    Setting("kefaniaCloseButtonPosition", "sweetiebot.kefania-close-button-position", "Kefania X button", "Hide the close-window X or place it on the left, middle (above the pony card), or right after publishing a PR.", "Kefania", "select", ("hidden", "left", "middle", "right")),
+    Setting("autoPublishPullRequests", "sweetiebot.auto-publish-pull-requests", "Automatically publish PR drafts", "Publish a completed Kefania PR draft automatically, without clicking the confirmation button. Pony research runs independently.", "Pull requests"),
+    Setting("ludicrousMode", "sweetiebot.ludicrous-mode", "Ludicrous mode", "Skip confirmation when you click Squash and merge in Kefania or move a trial workspace to Trash.", "Pull requests"),
+    Setting("mcpPrServer", "sweetiebot.mcp-pr-server", "Pull-request MCP server", "VS Code MCP server checked before New PR opens. Connect the same server separately in ChatGPT; local servers can use Secure MCP Tunnel.", "Pull requests", "text"),
+    Setting("mcpPrTool", "sweetiebot.mcp-pr-tool", "Pull-request MCP tool", "Configured MCP tool name for pull-request integrations.", "Pull requests", "text"),
+    Setting("codexUsageResetCountdown", "sweetiebot.codex-usage-reset-countdown", "Relative Codex reset times", "Convert Codex's absolute reset dates and times into live relative countdowns in usage-limit banners (for example, 'resets October 24 at 3 PM' becomes 'resets in 1d 4h').", "Codex"),
+    Setting("codexContinueAtReset", "sweetiebot.codex-continue-at-reset", "Resume work after Codex rate limits reset", "Automatically continue an unfinished Codex conversation after a confirmed usage-limit reset. Only acts in the original chat when no draft or queued message is present. Off by default; apply app repair and reload after changing.", "Codex"),
+    Setting("codexRateLimitSticker", "sweetiebot.codex-rate-limit-sticker", "Rate-limit sticker", "Show a compact rate-limit image card; customize the image below or keep the bundled Twilight artwork. Independent of the countdown and reset-time settings.", "Codex"),
+    Setting("codexHideUsageResetTimes", "sweetiebot.codex-hide-usage-reset-times", "Hide Codex reset times", "Hide reset dates and times in Codex usage menus, dialogs, limit banners, transcript messages, and tooltips, even when the countdown is disabled.", "Codex"),
+    Setting("codexUsagePieIndicator", "sweetiebot.codex-usage-pie-indicator", "Five-hour pie and weekly usage bar", "Replace the composer’s + icon with the five-hour remaining-usage pie while retaining the attachment menu. Show the weekly remaining allowance as a thin bar along the bottom of the input.", "Codex"),
+    Setting("codexCloudTasks", "sweetiebot.codex-cloud-tasks", "Enable cloud tasks", "Allow Codex’s cloud execution selector. Off by default: tasks stay local and the composer usage indicator opens usage limits directly. Apply through app repair, then reload the intended window.", "Codex"),
+    Setting("codexResetTimePieIndicator", "sweetiebot.codex-reset-time-pie-indicator", "Reset countdown pie indicators", "Show a time-remaining pie beside each five-hour and weekly Codex usage-menu reset countdown. Pies empty as the reset approaches; hiding reset times overrides this setting. Off by default.", "Codex"),
+    Setting("codexHidePromotions", "sweetiebot.codex-hide-promotions", "Hide Codex promotions", "Hide promotional panels in Codex.", "Codex"),
+    Setting("codexShortModelLabels", "sweetiebot.codex-short-model-labels", "Short model labels", "Shorten the active model display: remove GPT, use Med for Medium, Low for Light, and Uber for Extra high.", "Codex"),
+    Setting("codexComposerLayout", "sweetiebot.codex-composer-layout", "Composer layout", "Reorder and hide Codex composer controls with a fallback menu.", "Codex", "codex_layout"),
+    Setting("codexFlatComposer", "sweetiebot.codex-flat-composer", "Flat prompt box", "Use a compact prompt surface with subtle corners, no shadow, and a theme-colored focus border.", "Codex"),
+    Setting("codexHideAccessLabel", "sweetiebot.codex-hide-access-label", "Hide access label", "Show only the icon for the Codex access control, hiding labels such as Full access.", "Codex"),
+    Setting("codexShowQueuedDelete", "sweetiebot.codex-show-queued-delete", "Show queued-message Delete button", "Show the trash button beside queued Codex messages. Turn off to hide it; inline editing and Steer remain available. Apply through app repair, then reload the Codex view.", "Codex"),
+    Setting("codexShowQueuePause", "sweetiebot.codex-show-queue-pause", "Show Pause queue button", "Show Pause queue / Resume queue above queued Codex messages. Pauses automatic queued sends while allowing the current response to finish. Apply through app repair, then reload the Codex view.", "Codex"),
+    Setting("codexInlineQueuedEditing", "sweetiebot.codex-inline-queued-editing", "Edit queued messages inline", "Click queued message text to edit it in place. Automatic turns wait until you save, cancel, or leave the editor.", "Codex"),
+    Setting("codexInlineLocation", "sweetiebot.codex-inline-location", "Computer and usage beside access", "Move the native computer and usage control beside the access icon.", "Codex"),
+    Setting("codexClipboardSubmit", "sweetiebot.codex-clipboard-submit", "Clipboard Send / Queue button", "Send clipboard text when idle and no messages are waiting; otherwise join the native FIFO queue without interrupting the current task.", "Codex"),
+    Setting("codexInterruptOnSendClick", "sweetiebot.codex-interrupt-on-send-click", "Click Send to interrupt Codex", "When on, clicking the normal Send button (also labeled Queue or Steer while working) interrupts the current response and sends your typed message. Enter keeps native queue behavior. Turn off to queue with the button too. The clipboard button keeps its own behavior.", "Codex"),
+    Setting("codexSendWing", "sweetiebot.codex-send-wing", "Pegasus wing Send/Stop icons", "Replace the native Send arrow with a white-outline wing and the Stop square with a mirrored wing. Follows theme and Send icon color settings; Queue stays native.", "Codex"),
+    Setting("codexSendBackground", "sweetiebot.codex-send-background", "Send button background", "Hex color for the Codex send button. Leave blank to use the theme.", "Codex", "color"),
+    Setting("codexNewChatDotColor", "sweetiebot.codex-new-chat-dot-color", "New Chat notification dot", "Hex color for the unread dot on the Codex New Chat icon. Leave blank to follow the Send button background, or the theme if that is unset.", "Codex", "color"),
+    Setting("codexSendForeground", "sweetiebot.codex-send-foreground", "Send button icon", "Hex color for the Codex send icon or pegasus-wing outline. Leave blank to use the theme.", "Codex", "color"),
+    Setting("codexComposerLabelColor", "sweetiebot.codex-composer-label-color", "Composer control color", "Hex color for Full access, Work locally, and the + add-context control. Leave blank to use the theme.", "Codex", "color"),
+    Setting("codexDropAccent", "sweetiebot.codex-drop-accent", "Image drop accent", "Hex color for the drop highlight, border, and attachment prompt. Leave blank to use the theme.", "Codex", "color"),
+    Setting("codexAlwaysIdeContext", "sweetiebot.codex-always-ide-context", "Always include IDE context", "Keep the native Codex IDE context preference enabled, including editor selections and open files. Turn this off and rebuild to restore manual control.", "Codex"),
+    Setting("codexHideDictation", "sweetiebot.codex-hide-dictation", "Hide dictation button", "Hide the microphone dictation control in Codex chat.", "Codex"),
+    Setting("codexHideChatTimestamps", "sweetiebot.codex-hide-chat-timestamps", "Hide chat timestamps", "Hide standalone date/time separators inside Codex conversations.", "Codex"),
+    Setting("codexShowCannon", "sweetiebot.codex-show-cannon", "Show cannon", "Replace active and completed work-duration labels with the Flawless cannon and one dot per elapsed minute. Native activity controls remain available.", "Codex"),
+    Setting("codexNewChatPlaceholder", "sweetiebot.codex-new-chat-placeholder", "New chat input text", "Replace ‘Do anything’ in a new Codex chat. Leave blank to use the original text. Apply through app repair, then reload VS Code.", "Codex", "optional_text"),
+    Setting("codexFollowUpPlaceholder", "sweetiebot.codex-follow-up-placeholder", "Follow-up input text", "Replace ‘Ask for follow-up changes’ in a local Codex chat. Leave blank to use the original text. Apply through app repair, then reload VS Code.", "Codex", "optional_text"),
 )
 
 
@@ -576,7 +596,7 @@ def parse_submission(values: dict[str, list[str]]) -> dict[str, bool | str]:
             continue
 
         raw_value = values.get(setting.name, [""])[0]
-        if setting.kind == "color":
+        if setting.kind in {"color", "color_picker"}:
             parsed[setting.name] = validate_color(raw_value)
             continue
         if setting.kind == "textarea":
@@ -593,6 +613,8 @@ def parse_submission(values: dict[str, list[str]]) -> dict[str, bool | str]:
             continue
 
         value = raw_value.strip()
+        if setting.name == "aiReviewAccount" and value and not GITHUB_LOGIN.fullmatch(value):
+            raise ValueError("Enter a valid GitHub username, not a token or email address.")
         if setting.kind == "chatgpt_project_url":
             if value:
                 url = urllib.parse.urlsplit(value)
@@ -644,6 +666,8 @@ def parse_submission(values: dict[str, list[str]]) -> dict[str, bool | str]:
         if setting.kind == "optional_text":
             if "\x00" in value or "\n" in value or "\r" in value:
                 raise ValueError(f"{setting.label} must fit on one line.")
+            if setting.name == "customWorkbenchCssPath":
+                resolve_workbench_css_path(value)
             parsed[setting.name] = value
             continue
         if not value:
@@ -680,10 +704,94 @@ def parse_submission(values: dict[str, list[str]]) -> dict[str, bool | str]:
     return parsed
 
 
+def github_cli_environment() -> dict[str, str]:
+    env = dict(os.environ)
+    for key in ("GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN",
+                "GITHUB_ENTERPRISE_TOKEN", "GH_HOST", "GH_DEBUG", "DEBUG"):
+        env.pop(key, None)
+    env["GH_PROMPT_DISABLED"] = "1"
+    env["GH_NO_UPDATE_NOTIFIER"] = "1"
+    env["PATH"] = os.pathsep.join(filter(None, (env.get("PATH"), "/opt/homebrew/bin", "/usr/local/bin")))
+    return env
+
+
+def check_ai_reviewer(account: str) -> dict:
+    """Verify the explicitly selected GitHub CLI login without switching accounts."""
+    if not GITHUB_LOGIN.fullmatch(account):
+        raise ValueError("Enter a valid GitHub username first.")
+    env = github_cli_environment()
+    options = dict(capture_output=True, text=True, timeout=15, check=True)
+    try:
+        token = subprocess.run(["gh", "auth", "token", "--hostname", "github.com", "--user", account],
+                               env=env, **options).stdout.strip()
+        if not token or any(char.isspace() for char in token):
+            raise RuntimeError("GitHub CLI returned no usable credential.")
+        verified_env = dict(env, GH_TOKEN=token, GH_HOST="github.com")
+        login = subprocess.run(["gh", "api", "user", "--hostname", "github.com", "--jq", ".login"],
+                               env=verified_env, **options).stdout.strip()
+    except (OSError, subprocess.SubprocessError):
+        raise RuntimeError("Could not verify this account. Use Set up account to sign in with GitHub CLI.") from None
+    if login.lower() != account.lower():
+        raise RuntimeError("GitHub authenticated a different account.")
+    return {"login": login}
+
+
+def setup_ai_reviewer(account: str, report: Callable[[dict], None]) -> dict:
+    if not GITHUB_LOGIN.fullmatch(account):
+        raise ValueError("Enter a valid GitHub username first.")
+    env = github_cli_environment()
+    gh = shutil.which("gh", path=env["PATH"])
+    if not gh:
+        raise RuntimeError("Install GitHub CLI, then click Set up account again.")
+    try:
+        return check_ai_reviewer(account)
+    except RuntimeError:
+        pass
+
+    # gh makes the newly authorized account active by default.
+    active_command = [gh, "auth", "status", "--active", "--hostname", "github.com",
+                      "--json", "hosts", "--jq", '.hosts["github.com"][0].login // empty']
+    current = subprocess.run(active_command, env=env, capture_output=True, text=True, timeout=15).stdout.strip()
+    with subprocess.Popen([gh, "auth", "login", "--hostname", "github.com", "--web", "--clipboard"],
+                          env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                          stderr=subprocess.STDOUT, text=True) as process:
+        timer = threading.Timer(900, process.kill)
+        timer.start()
+        try:
+            code_shown = False
+            for line in process.stdout:
+                match = re.search(r"\bone-time code\b.*?\b([A-Z0-9]{4}-[A-Z0-9]{4})\b", line, re.IGNORECASE)
+                if match and not code_shown:
+                    code_shown = True
+                    report({"code": match.group(1)})
+                    try:
+                        webbrowser.open(GITHUB_DEVICE_URL)
+                    except (OSError, webbrowser.Error):
+                        pass  # The settings page also shows the authorization link.
+            if process.wait() != 0:
+                raise RuntimeError("GitHub sign-in ended before authorization completed. Try setup again.")
+        finally:
+            timer.cancel()
+            if process.poll() is None:
+                process.kill()
+
+    active = subprocess.run(active_command, env=env, capture_output=True, text=True, timeout=15).stdout.strip()
+    if GITHUB_LOGIN.fullmatch(current) and current.lower() != active.lower():
+        restored = subprocess.run([gh, "auth", "switch", "--hostname", "github.com", "--user", current],
+                                  env=env, capture_output=True, timeout=15)
+        if restored.returncode != 0:
+            raise RuntimeError(f"GitHub CLI could not restore {current} as the active account.")
+    try:
+        return check_ai_reviewer(account)
+    except RuntimeError:
+        raise RuntimeError(f"GitHub CLI could not verify {account}. Try setup again and authorize that account on GitHub.") from None
+
+
 def save_settings(settings: dict[str, bool | str]) -> None:
     git = shutil.which("git")
     if not git:
         raise RuntimeError("Git was not found on PATH.")
+    migrate_legacy_git_settings()
 
     previous: dict[str, str | None] = {}
     for setting in SETTINGS:
@@ -788,10 +896,6 @@ def _pack_controls(current: dict[str, object]) -> str:
 
 
 def _setting_control(setting: Setting, current: object) -> str:
-    if setting.name == "codexHidePermissionsIcon":
-        # Retain a disabled field for settings inventory; it is omitted from FormData.
-        # Visibility is now controlled by the Codex composer layout instead.
-        return '<input type="hidden" name="codexHidePermissionsIcon" value="true" disabled>'
     if setting.name == "kefaniaShowCloseButton":
         return ""
     if setting.name in MESSAGE_BAR_VISIBILITY_SETTINGS or setting.name == "inlineSuggestions":
@@ -869,6 +973,16 @@ def _setting_control(setting: Setting, current: object) -> str:
             '<label class="setting field-row">'
             f'<span><strong>{label}</strong><small>{description}</small></span>'
             f'<select name="{name}">{options}</select></label>'
+        )
+    if setting.kind == "color_picker":
+        return (
+            '<div class="setting field-row">'
+            f'<span><label for="{name}"><strong>{label}</strong></label><small>{description}</small></span>'
+            '<div class="color-picker">'
+            f'<input id="{name}" type="text" name="{name}" value="{value}" placeholder="Use VS Code theme" '
+            'autocomplete="off" spellcheck="false">'
+            f'<input id="{name}-picker" type="color" aria-label="Pick {label.lower()}">'
+            f'<button id="{name}-reset" type="button">Use theme</button></div></div>'
         )
     attrs = ' type="text"'
     if setting.kind in {"number", "integer"}:
@@ -984,6 +1098,44 @@ def _local_setup_controls() -> str:
         '</div></div>'
     )
 
+def _open_kefania_setup() -> dict[str, object]:
+    """Start or reuse the local Kefania setup UI from authenticated Sweetiebot Settings."""
+    directory = Path(__file__).resolve().parent
+    # The installed companion keeps codex beside configurator.py; the source
+    # checkout keeps it under extension/ beside scripts/.
+    launchers = [directory / "codex" / "kefania" / "setup.js",
+                 directory.parent / "extension" / "codex" / "kefania" / "setup.js"]
+    launcher = next((candidate for candidate in launchers if candidate.is_file()), None)
+    if launcher is None:
+        raise RuntimeError("Kefania setup launcher is missing. Rebuild Sweetiebot, then retry.")
+    node = (shutil.which("node") or next(
+        (path for path in ("/opt/homebrew/bin/node", "/usr/local/bin/node")
+         if Path(path).is_file()), None
+    ))
+    if not node:
+        raise RuntimeError("Node.js is unavailable. Install Node.js to open Kefania setup.")
+    try:
+        result = subprocess.run(
+            [node, str(launcher)], capture_output=True, text=True, timeout=20,
+            cwd=str(launcher.parent.parent.parent),
+        )
+    except (OSError, subprocess.TimeoutExpired) as error:
+        raise RuntimeError("Unable to launch Kefania's local setup service.") from error
+    if result.returncode != 0:
+        lines = (result.stderr or "").strip().splitlines()
+        raise RuntimeError(lines[-1][:300] if lines else "Kefania setup could not start.")
+    try:
+        payload = json.loads(result.stdout)
+        url = urllib.parse.urlsplit(payload["url"])
+        if (url.scheme != "http" or url.hostname != "127.0.0.1" or not url.port
+                or url.path != "/" or url.query or url.fragment
+                or url.username or url.password):
+            raise ValueError("Invalid setup URL")
+    except (KeyError, TypeError, ValueError) as error:
+        raise RuntimeError("Kefania returned an invalid local setup URL.") from error
+    return {"url": payload["url"], "reused": payload.get("reused") is True}
+
+
 BUILD_REVISION_FILE = Path(__file__).with_name("build-revision.json")
 
 
@@ -997,11 +1149,20 @@ def read_build_revision() -> str:
     return revision if isinstance(revision, str) and re.fullmatch(r"[0-9a-f]{40}(?:[0-9a-f]{24})?", revision) else ""
 
 
+def read_build_committed_at() -> int | None:
+    try:
+        payload = json.loads(BUILD_REVISION_FILE.read_text())
+    except (OSError, ValueError, TypeError):
+        return None
+    timestamp = payload.get("committed_at") if isinstance(payload, dict) else None
+    return timestamp if type(timestamp) is int and timestamp > 0 else None
+
+
 SIDEBAR_CATEGORIES = (
     ("Source Control & Commits", ("Message bar", "Source control", "Commits")),
     ("Branches & Workspaces", ("Branch names",)),
     ("AI & Spellcheck", ("AI", "Spellchecker", "Search")),
-    ("GitHub & Pull Requests", ("Pull requests", "Kefania", "Lindsey", "GitHub", "GitHub Apps")),
+    ("GitHub & Pull Requests", ("Pull requests", "Kefania", "AI GitHub Account", "Lindsey", "GitHub", "GitHub Apps")),
     ("Interface & Customization", ("Codex", "Window", "Browser")),
     ("System & Diagnostics", ("Initialization", "Diagnostics")),
 )
@@ -1020,6 +1181,7 @@ def render_form(
     commit_hotkey: str | None = None,
     codex_commit_hotkey: str | None = None,
     build_revision: str | None = None,
+    build_committed_at: int | None = None,
 ) -> str:
     current = dict(current)
     if current.get("kefaniaShowCloseButton") is False:
@@ -1057,6 +1219,13 @@ def render_form(
                 '<div class="settings-group"><h3>AI commit generation</h3>'
                 + _commit_instructions_control() + controls + '</div>'
             )
+        if section == "AI GitHub Account":
+            controls += ('<div class="setting"><span><strong>Account connection</strong>'
+                         '<small>Enter the GitHub username above, then authorize that account in your browser.</small></span>'
+                         '<button type="button" id="ai-review-setup">Set up account</button>'
+                         '<button type="button" id="ai-review-check">Test connection</button>'
+                         '<output id="ai-review-status" role="status" aria-live="polite">Not checked</output>'
+                         f'<a id="ai-review-device" href="{GITHUB_DEVICE_URL}" target="_blank" rel="noopener noreferrer" hidden>Open GitHub authorization</a></div>')
         if section == "Diagnostics":
             controls = DIAGNOSTICS_PANEL
         if section == "GitHub Apps":
@@ -1143,6 +1312,16 @@ def render_form(
                 '</span></div>'
             )
             controls += _local_setup_controls()
+        if section == "Lindsey":
+            controls = (
+                '<div class="setting"><span><strong>Lindsey review comments</strong>'
+                '<small>Configure the Lindsey GitHub App that signs automatic review and '
+                'merge comments. The App, not your personal GitHub user, is the comment author. '
+                'Use Check comment permissions to verify repository access without posting '
+                'anything.</small></span>'
+                '<button type="button" id="lindsey-comments-settings">'
+                'Configure Lindsey comments</button></div>'
+            ) + controls
         if section == "Pull requests":
             squash_formatting = {"squashOmitBulletsForEmojiTitles", "filterSyncCommitSummaries", "squashTrailerSeparatorStyle"}
             controls = (
@@ -1223,10 +1402,27 @@ def render_form(
     submit_label = action_label
     submit_hidden = "" if finish_on_save else " hidden"
     revision = read_build_revision() if build_revision is None else build_revision
+    committed_at = read_build_committed_at() if build_revision is None else build_committed_at
+    age_text = ""
+    age_label = ""
+    if type(committed_at) is int and committed_at > 0:
+        minutes = max(0, int((time.time() - committed_at) // 60))
+        if minutes == 0:
+            age_label = "just now"
+        else:
+            if minutes < 2 * 60:
+                count, unit = minutes, "minute"
+            elif minutes < 48 * 60:
+                count, unit = minutes // 60, "hour"
+            else:
+                count, unit = minutes // (24 * 60), "day"
+            age_label = f'{count} {unit}{"s" if count != 1 else ""} ago'
+        age_text = f'<small class="settings-build-age">{age_label}</small>'
+        age_label = f", {age_label}"
     revision_pill = (
         f'<span class="settings-build-revision" '
         f'title="Built from commit {revision}" '
-        f'aria-label="Built from commit {revision}">{revision[:8]}</span>'
+        f'aria-label="Built from commit {revision}{age_label}">{revision[:8]}{age_text}</span>'
         if isinstance(revision, str) and re.fullmatch(r"[0-9a-f]{40}(?:[0-9a-f]{24})?", revision)
         else ""
     )
@@ -1238,12 +1434,14 @@ def render_form(
 *{{box-sizing:border-box}}body{{margin:0;background:var(--bg);color:var(--text);font:14px/1.45 system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}}
 main{{width:min(1120px,calc(100% - 32px));margin:40px auto 96px}}header{{margin-bottom:24px}}.settings-header{{display:flex;justify-content:space-between;align-items:flex-start;gap:18px}}.settings-header>div:first-child{{min-width:0}}.rebuild-actions{{display:flex;flex-direction:column;align-items:flex-end;gap:7px;min-width:160px}}.rebuild-actions output{{font-size:12px;max-width:290px;text-align:right;color:var(--muted)}}.rebuild-actions output.error-state{{color:#ffb3ad}}h1{{margin:0 0 8px;font-size:30px}}header p,.status{{color:var(--muted)}}
 .settings-brand{{display:flex;align-items:center;gap:12px;flex-wrap:wrap}}.settings-brand img{{width:48px;height:48px;object-fit:contain;flex:none}}
-.settings-build-revision{{display:inline-flex;align-items:center;flex:none;padding:3px 9px;border:1px solid var(--line);border-radius:999px;background:var(--panel);color:var(--muted);font:600 11px/1.3 ui-monospace,SFMono-Regular,Menlo,monospace;letter-spacing:.02em}}
+.settings-build-revision{{display:inline-flex;flex-direction:column;align-items:center;flex:none;padding:3px 9px;border:1px solid var(--line);border-radius:999px;background:var(--panel);color:var(--muted);font:600 11px/1.3 ui-monospace,SFMono-Regular,Menlo,monospace;letter-spacing:.02em}}
+.settings-build-revision .settings-build-age{{margin:0;font:400 10px/1.2 system-ui,sans-serif;letter-spacing:normal}}
 .settings-panel{{margin:0;padding:8px 20px;background:var(--panel);border:1px solid var(--line);border-radius:12px}}.settings-panel[hidden]{{display:none}}h2{{font-size:16px;margin:10px 0}}
 .settings-group h3{{font-size:14px;margin:14px 0 4px;color:var(--muted)}}.settings-group+.settings-group{{margin-top:18px;padding-top:4px;border-top:1px solid var(--line)}}
 .sticker-actions{{display:flex;flex-direction:column;align-items:flex-start;gap:8px;max-width:55%}}.sticker-actions input{{max-width:100%;font:inherit}}.sticker-actions output{{font-size:12px;color:var(--muted)}}.sticker-setting{{align-items:flex-start}}
 .setting{{display:flex;align-items:center;gap:20px;min-height:62px;padding:10px 0;border-top:1px solid var(--line)}}.setting:first-of-type{{border-top:0}}.setting>span:first-child{{flex:1;min-width:0}}strong,small{{display:block}}small{{margin-top:2px;color:var(--muted)}}.model-row{{gap:12px;overflow:visible}}.model-row button{{flex:none}}.model-picker{{position:relative;width:min(280px,38%);flex:none}}.model-row .model-picker input{{width:100%;padding-right:36px}}.model-picker-toggle{{position:absolute;top:1px;right:1px;bottom:1px;width:32px;padding:0;border:0;border-left:1px solid var(--line);border-radius:0 5px 5px 0;background:var(--bg);color:var(--muted)}}.model-picker-toggle:hover,.model-picker-toggle[aria-expanded="true"]{{background:color-mix(in srgb,var(--accent) 12%,var(--bg));color:var(--text)}}.model-options{{position:absolute;top:calc(100% + 4px);left:0;right:0;z-index:1000;max-height:220px;overflow:auto;padding:4px;border:1px solid var(--line);border-radius:7px;background:var(--panel);box-shadow:0 10px 30px #0008}}.model-options[hidden]{{display:none}}.model-option{{display:block;width:100%;padding:7px 9px;border:0;border-radius:5px;background:transparent;color:var(--text);text-align:left;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}}.model-option:hover,.model-option:focus,.model-option[aria-selected="true"]{{outline:0;background:color-mix(in srgb,var(--accent) 18%,var(--panel))}}.model-option-empty{{padding:8px;color:var(--muted);font-size:12px}}button:disabled{{opacity:.6;cursor:default}}
 .field-row input,.field-row select,.textarea-row textarea{{width:min(440px,52%);padding:8px 10px;border:1px solid var(--line);border-radius:6px;background:var(--bg);color:var(--text);font:inherit}}.signing-actions{{display:flex;flex-wrap:wrap;justify-content:flex-end;gap:8px;width:min(520px,56%)}}.signing-actions select{{flex:1 1 240px;min-width:0;padding:8px 10px;border:1px solid var(--line);border-radius:6px;background:var(--bg);color:var(--text);font:inherit}}.field-row input.compact-number{{width:76px;min-width:76px;flex:none;text-align:right;font-variant-numeric:tabular-nums}}.textarea-row textarea{{resize:vertical;font-family:ui-monospace,SFMono-Regular,Menlo,monospace}}
+.color-picker{{display:flex;flex-wrap:wrap;align-items:center;justify-content:flex-end;gap:8px;max-width:100%}}.field-row .color-picker input[type="text"]{{width:155px;max-width:100%}}.field-row .color-picker input[type="color"]{{width:40px;height:36px;padding:4px;cursor:pointer}}.color-picker button{{white-space:nowrap}}
 .toggle-row input{{position:absolute;opacity:0;pointer-events:none}}.toggle{{position:relative;width:42px;height:24px;flex:none;border-radius:99px;background:#484f58;transition:.15s}}.toggle:after{{content:"";position:absolute;top:3px;left:3px;width:18px;height:18px;border-radius:50%;background:white;transition:.15s}}input:checked+.toggle{{background:var(--accent)}}input:checked+.toggle:after{{transform:translateX(18px)}}input:focus-visible+.toggle,.field-row input:focus,.field-row select:focus,.textarea-row textarea:focus{{outline:2px solid var(--accent);outline-offset:2px}}
 .actions{{position:fixed;bottom:12px;left:16px;right:16px;z-index:1100;display:flex;justify-content:flex-end;align-items:center;gap:10px;pointer-events:none}}.actions>*{{pointer-events:auto}}.save-status{{position:relative;display:grid;place-items:center;flex:none;width:28px;height:28px;margin-right:auto;border:1px solid var(--line);border-radius:50%;background:var(--bg);color:#3fb950;font-size:0}}.save-status::before{{content:"✓";position:absolute;inset:0;display:grid;place-items:center;width:16px;height:16px;margin:auto;font-size:16px;line-height:1}}.save-status[data-state="pending"]{{color:var(--muted)}}.save-status[data-state="pending"]::before{{content:"•"}}.save-status[data-state="saving"]{{color:var(--accent)}}.save-status[data-state="saving"]::before{{content:"";width:16px;height:16px;border:2px solid var(--line);border-top-color:currentColor;border-radius:50%;transform-origin:center;animation:save-spin .8s linear infinite}}.save-status.error-state{{color:#ffb3ad}}.save-status.error-state::before{{content:"!";font-weight:700}}.save-status:hover::after,.save-status:focus-visible::after{{content:attr(title);position:absolute;bottom:calc(100% + 8px);left:0;width:max-content;max-width:min(360px,calc(100vw - 32px));padding:6px 9px;border:1px solid var(--line);border-radius:6px;background:var(--panel);color:var(--text);font-size:12px;overflow-wrap:anywhere}}.save-status:focus-visible{{outline:2px solid var(--accent);outline-offset:2px}}@keyframes save-spin{{to{{transform:rotate(360deg)}}}}@media(prefers-reduced-motion:reduce){{.save-status[data-state="saving"]::before{{animation:none}}}}button{{padding:9px 15px;border:1px solid var(--line);border-radius:7px;background:transparent;color:var(--text);font:inherit;cursor:pointer}}button.primary{{border-color:var(--accent);background:var(--accent);font-weight:600}}.error{{margin-bottom:16px;padding:12px;border:1px solid var(--danger);border-radius:8px;color:#ffb3ad}}
 .settings-layout{{display:grid;grid-template-columns:230px minmax(0,1fr);gap:18px;align-items:start}}
@@ -1283,6 +1481,28 @@ main{{width:min(1120px,calc(100% - 32px));margin:40px auto 96px}}header{{margin-
 {DIAGNOSTICS_SCRIPT}
 const settingsForm = document.querySelector('form');
 const saveStatus = document.getElementById('save-status');
+const fileIconHex = document.getElementById('fileIconColor');
+const fileIconPicker = document.getElementById('fileIconColor-picker');
+const fileIconReset = document.getElementById('fileIconColor-reset');
+function updateFileIconPicker() {{
+  let hex = fileIconHex.value.trim();
+  if (/^#[0-9a-f]{{3,4}}$/i.test(hex)) {{
+    hex = '#' + [...hex.slice(1)].map(digit => digit + digit).join('');
+  }}
+  fileIconPicker.value = /^#[0-9a-f]{{6}}([0-9a-f]{{2}})?$/i.test(hex) ? hex.slice(0, 7) : '#43af49';
+  fileIconReset.disabled = !fileIconHex.value;
+}}
+fileIconHex.addEventListener('input', updateFileIconPicker);
+fileIconPicker.addEventListener('change', () => {{
+  fileIconHex.value = fileIconPicker.value;
+  fileIconHex.dispatchEvent(new Event('input', {{bubbles: true}}));
+}});
+fileIconReset.addEventListener('click', () => {{
+  fileIconHex.value = '';
+  fileIconHex.dispatchEvent(new Event('input', {{bubbles: true}}));
+  fileIconHex.focus();
+}});
+updateFileIconPicker();
 function setSaveStatus(message, state) {{
   saveStatus.textContent = message;
   saveStatus.title = message;
@@ -1388,7 +1608,7 @@ async function pollRebuildStatus() {{
   }}
 }}
 rebuildButton?.addEventListener('click', async () => {{
-  if (!window.confirm('Update and reinstall Sweetiebot app customizations now? This VS Code window will reload when the rebuild succeeds.')) return;
+  if (!window.confirm('Update and reinstall Sweetiebot app customizations now? This window will reload unless browser changes require you to fully quit and restart VS Code.')) return;
   rebuildButton.disabled = true;
   rebuildStatus.textContent = 'Saving settings…';
   if (autosaveTimer) {{
@@ -1432,6 +1652,65 @@ async function runLocalSetupAction(path, values = {{}}) {{
   }}
 }}
 
+const aiReviewAccount = document.querySelector('[name="aiReviewAccount"]');
+const aiReviewStatus = document.getElementById('ai-review-status');
+const aiReviewCheck = document.getElementById('ai-review-check');
+const aiReviewSetup = document.getElementById('ai-review-setup');
+const aiReviewDevice = document.getElementById('ai-review-device');
+aiReviewAccount?.addEventListener('input', () => {{ aiReviewStatus.textContent = 'Not checked'; }});
+aiReviewSetup?.addEventListener('click', async () => {{
+  const account = aiReviewAccount.value.trim();
+  aiReviewSetup.disabled = aiReviewCheck.disabled = aiReviewAccount.readOnly = true;
+  aiReviewStatus.textContent = 'Starting GitHub sign-in…';
+  try {{
+    const response = await fetch('/ai-review/setup' + location.search, {{
+      method: 'POST', body: new URLSearchParams({{account}})
+    }});
+    if (!response.ok) throw new Error((await response.json()).error || 'Could not start GitHub sign-in.');
+    const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
+    let buffer = '';
+    let login;
+    while (true) {{
+      const {{value, done}} = await reader.read();
+      if (done) break;
+      buffer += value;
+      const lines = buffer.split('\\n');
+      buffer = lines.pop();
+      for (const line of lines) {{
+        const result = JSON.parse(line);
+        if (result.error) throw new Error(result.error);
+        if (result.code) {{
+          aiReviewStatus.textContent = 'Enter code ' + result.code + ' on GitHub and authorize ' + account + '.';
+          aiReviewDevice.hidden = false;
+        }}
+        if (result.login) login = result.login;
+      }}
+    }}
+    if (!login) throw new Error('GitHub sign-in was interrupted. Try setup again.');
+    aiReviewAccount.value = login;
+    aiReviewStatus.textContent = 'Authenticated as ' + login + '. Save these settings to use this account.';
+  }} catch (error) {{
+    aiReviewStatus.textContent = error.message;
+  }} finally {{
+    aiReviewDevice.hidden = true;
+    aiReviewSetup.disabled = aiReviewCheck.disabled = aiReviewAccount.readOnly = false;
+  }}
+}});
+aiReviewCheck?.addEventListener('click', async () => {{
+  const account = aiReviewAccount.value.trim();
+  aiReviewCheck.disabled = aiReviewSetup.disabled = true;
+  aiReviewStatus.textContent = 'Checking…';
+  try {{
+    const response = await fetch('/ai-review/check' + location.search, {{
+      method: 'POST', body: new URLSearchParams({{account}})
+    }});
+    const result = await response.json();
+    if (!response.ok) throw new Error(result.error || 'Could not verify account.');
+    if (aiReviewAccount.value.trim() === account) aiReviewStatus.textContent = 'Authenticated as ' + result.login;
+  }} catch (error) {{
+    if (aiReviewAccount.value.trim() === account) aiReviewStatus.textContent = error.message;
+  }} finally {{ aiReviewCheck.disabled = aiReviewSetup.disabled = false; }}
+}});
 const useSigningKey = document.getElementById('use-signing-key');
 const signingKey = document.getElementById('signing-key');
 if (useSigningKey && signingKey) {{
@@ -1793,7 +2072,7 @@ def extension_settings_payload(settings: dict[str, bool | str]) -> dict[str, obj
         payload["workspaceSearch"][key] = int(settings[VSCODE_SETTINGS["workspaceSearch"][key]])
     payload["workspaceSearch"]["maxFileSizeMB"] = float(settings["workspaceSearchMaxFileSizeMB"])
     payload["vscodeSettings"]["pullRequestRefreshIntervalSeconds"] = int(settings["pullRequestRefreshIntervalSeconds"])
-    for key in ("mergeSidebarWidthPercent", "mergeTimelineHeightPercent", "mergeRefreshIntervalSeconds", "githubRateLimitCooldownSeconds"):
+    for key in ("mergeSidebarWidthPercent", "mergeTimelineHeightPercent", "mergeRefreshIntervalSeconds", "githubRateLimitCooldownSeconds", "preparedWorktreesPerRepository", "preparedWorktreeIdleMinutes"):
         payload["vscodeSettings"][key] = int(settings[key])
     return payload
 
@@ -1813,7 +2092,7 @@ def _result_page(saved: bool) -> str:
     return f"""<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>{title}</title><style>body{{margin:0;background:#0d1117;color:#f0f6fc;font:16px system-ui;display:grid;min-height:100vh;place-items:center}}main{{text-align:center;padding:32px}}p{{color:#8b949e}}</style></head><body><main><h1>{title}</h1><p>{detail} You may close this tab.</p></main></body></html>"""
 
 
-def _manual_rebuild() -> str:
+def _manual_rebuild() -> dict:
     """Run the explicit installer without changing the automatic-repair preference."""
     root = Path(__file__).resolve().parent
     candidates = (root / "codex-customizations" / "scripts" / "repair.py", root / "repair.py")
@@ -1833,7 +2112,13 @@ def _manual_rebuild() -> str:
         lines = (result.stderr or result.stdout).strip().splitlines()
         detail = lines[-1][:240] if lines else "Check the installer output."
         raise RuntimeError(f"Installer exited with status {result.returncode}: {detail}")
-    return "Rebuild complete. Run Developer: Reload Window in VS Code to apply it."
+    restart_required = "Browser session changes require a full VS Code quit and restart" in result.stdout
+    message = (
+        "Rebuild complete. Fully quit VS Code (Cmd+Q), then reopen it to apply browser session changes. Reload Window is not sufficient."
+        if restart_required else
+        "Rebuild complete. Run Developer: Reload Window in VS Code to apply it."
+    )
+    return {"message": message, "restartRequired": restart_required}
 
 
 def run_configurator(
@@ -1852,24 +2137,29 @@ def run_configurator(
     session_settings = dict(current)
     hotkey_lock = threading.Lock()
     app_lock = threading.Lock()
+    ai_setup_lock = threading.Lock()
     rebuild_lock = threading.Lock()
     rebuild_status = {"running": False, "finished": False, "error": False, "message": ""}
 
     def rebuild_worker() -> None:
+        restart_required = False
         try:
-            message = _manual_rebuild()
+            result = _manual_rebuild()
+            message = result["message"]
+            restart_required = result["restartRequired"]
             failed = False
         except Exception as error:
             message = f"Rebuild failed: {error}"
             failed = True
         with rebuild_lock:
-            if not failed and parent_pid is not None:
+            if not failed and not restart_required and parent_pid is not None:
                 message = "Rebuild complete. Reloading this VS Code window…"
-            rebuild_status.update(running=False, finished=True, error=failed, message=message)
+            rebuild_status.update(running=False, finished=True, error=failed, message=message,
+                                  restartRequired=restart_required)
         if not failed and parent_pid is not None:
             # The owning extension host reloads only its own VS Code window.
             # Failed rebuilds keep the settings page and error visible.
-            print(json.dumps({"rebuildComplete": True}), flush=True)
+            print(json.dumps({"rebuildComplete": True, "restartRequired": restart_required}), flush=True)
 
     class Handler(BaseHTTPRequestHandler):
         def _send(self, content: str, status: int = 200) -> None:
@@ -1951,7 +2241,8 @@ def run_configurator(
             if not self._authorized():
                 self._send("<h1>Not found</h1>", 404)
                 return
-            if urllib.parse.urlsplit(self.path).path.startswith("/github-apps/"):
+            if (urllib.parse.urlsplit(self.path).path.startswith(("/github-apps/", "/ai-review/"))
+                    or urllib.parse.urlsplit(self.path).path == "/kefania-setup/open"):
                 expected = f"http://127.0.0.1:{self.server.server_port}"
                 if self.headers.get("Origin") != expected or self.headers.get("Host") != expected[7:]:
                     self._send_json({"error": "Invalid settings origin."}, 403)
@@ -1968,6 +2259,12 @@ def run_configurator(
                 self._send_json({"error": "Request too large."}, 413)
                 return
             data = self.rfile.read(length)
+            if path == "/kefania-setup/open":
+                try:
+                    self._send_json(_open_kefania_setup())
+                except RuntimeError as error:
+                    self._send_json({"error": str(error)}, 400)
+                return
             if path == "/codex-permissions":
                 if parent_pid is None:
                     self._send_json({"error": "Open Magic Settings from VS Code to change Codex permissions."}, 409)
@@ -2055,6 +2352,39 @@ def run_configurator(
                     self.wfile.write(b'{"error":"Download interrupted. Retry the download."}\n')
                 return
             path = urllib.parse.urlsplit(self.path).path
+            if path == "/ai-review/setup":
+                if not ai_setup_lock.acquire(blocking=False):
+                    self._send_json({"error": "GitHub sign-in is already in progress."}, 409)
+                    return
+                try:
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/x-ndjson")
+                    self.send_header("Cache-Control", "no-store")
+                    self.end_headers()
+
+                    def report(event: dict) -> None:
+                        self.wfile.write((json.dumps(event) + "\n").encode())
+                        self.wfile.flush()
+
+                    try:
+                        report(setup_ai_reviewer(values.get("account", [""])[0].strip(), report))
+                    except (ValueError, RuntimeError) as error:
+                        report({"error": str(error)})
+                    except (BrokenPipeError, ConnectionResetError):
+                        pass
+                    except (subprocess.SubprocessError, OSError):
+                        report({"error": "GitHub CLI could not complete sign-in. Try setup again."})
+                except (BrokenPipeError, ConnectionResetError):
+                    pass
+                finally:
+                    ai_setup_lock.release()
+                return
+            if path == "/ai-review/check":
+                try:
+                    self._send_json(check_ai_reviewer(values.get("account", [""])[0].strip()))
+                except (RuntimeError, ValueError) as error:
+                    self._send_json({"error": str(error)}, 400)
+                return
             if path.startswith("/github-apps/"):
                 try:
                     with app_lock:

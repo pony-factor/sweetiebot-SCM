@@ -22,6 +22,7 @@ import shutil
 import subprocess
 import sys
 import tarfile
+import tempfile
 from pathlib import Path
 from workspace_search import default_extensions_dir, source_files
 from extension_assets import include_runtime_relative
@@ -30,7 +31,7 @@ from wrapper_dependencies import wrapper_files
 REMOTE = "https://github.com/pony-factor/sweetiebot-SCM.git"
 THINKING_ASSET = Path('assets/browser/maximize-thinking.js')
 SHARED_PROFILE_SOURCE = Path('scripts/browser-pr.py')
-SHARED_PROFILE_MARKER = 'SHARED_BROWSER_PROFILE = 4'
+SHARED_PROFILE_MARKER = 'SHARED_BROWSER_PROFILE = 7'
 FORMATS = {
     "scripts": {".py", ".json"},
     "extension": None,  # Archive the complete extension subtree; filter with the shared predicate.
@@ -98,7 +99,7 @@ def installed_sources_match(candidate, extensions_dir):
                 not os.access(target, os.X_OK) or target.read_bytes() != source.read_bytes()):
             return False
     legacy = Path.home() / ".local/bin/git-auto-title"
-    pony_source = candidate / "extension/commits/pony-git-publish.js"
+    pony_source = candidate / "extension/commits/pony/publish.js"
     pony_target = wrapper.with_name("pony-git-publish.js")
     if pony_source.is_file() and (pony_target.is_symlink() or not pony_target.is_file()
             or pony_target.read_bytes() != pony_source.read_bytes()):
@@ -134,23 +135,44 @@ def release_retains_extension_html(candidate):
     return True
 
 
+def fetch_release(repository):
+    git(repository, "fetch", "--depth=1", "--no-tags", REMOTE, "refs/heads/main")
+    metadata = git(repository, "show", "-s", "--format=%H%n%ct", "FETCH_HEAD").decode().strip()
+    revision = metadata.partition("\n")[0]
+    return metadata, git(repository, "archive", revision, *FORMATS)
+
+
 def prepare_update(cache, extensions_dir=None, *, force=False):
     repository = cache / "upstream.git"
     if not repository.exists():
         repository.mkdir(parents=True)
         git(repository, "init", "--bare")
-    git(repository, "fetch", "--depth=1", "--no-tags", REMOTE, "refs/heads/main")
-    revision = git(repository, "rev-parse", "FETCH_HEAD").decode().strip()
+    try:
+        metadata, sources = fetch_release(repository)
+    except subprocess.CalledProcessError as error:
+        detail = error.stderr or b""
+        if b"Unable to create '" not in detail or b".lock': File exists" not in detail:
+            raise
+        # An interrupted fetch can leave shallow.lock indefinitely. Never
+        # remove it: another Git process could still own it. Retry once in an
+        # independent cache, keeping the original repository untouched.
+        print('Update cache is locked; retrying in an isolated Git cache.', flush=True)
+        with tempfile.TemporaryDirectory(prefix="upstream-recovery-", dir=cache) as directory:
+            recovery = Path(directory)
+            git(recovery, "init", "--bare")
+            metadata, sources = fetch_release(recovery)
+    revision, _, committed_at = metadata.partition("\n")
     marker = cache / "installed-revision"
     candidate = cache / "candidate"
     if candidate.exists():
         shutil.rmtree(candidate)
     candidate.mkdir()
-    extract_sources(git(repository, "archive", revision, *FORMATS), candidate)
+    extract_sources(sources, candidate)
     # Git archives have no .git metadata. Record FETCH_HEAD before installation.
-    (candidate / "scripts/build-revision.json").write_text(
-        json.dumps({"commit": revision}) + "\n"
-    )
+    build = {"commit": revision}
+    if committed_at.isdigit():
+        build["committed_at"] = int(committed_at)
+    (candidate / "scripts/build-revision.json").write_text(json.dumps(build) + "\n")
     # Do not downgrade the bootstrap to a release that cannot update itself.
     if not all((candidate / "scripts" / name).is_file()
                for name in ("update.py", "repair.py", "install.py")):
@@ -177,6 +199,12 @@ def prepare_update(cache, extensions_dir=None, *, force=False):
             and (not published_profile.is_file()
                  or SHARED_PROFILE_MARKER not in published_profile.read_text())):
         print('Published release predates shared browser sign-ins; keeping the installed preview.', flush=True)
+        return None
+    local_repair = Path(__file__).with_name('repair.py')
+    published_repair = candidate / 'scripts/repair.py'
+    if (not force and '--core-only' in local_repair.read_text()
+            and '--core-only' not in published_repair.read_text()):
+        print('Published release predates local-first app recovery; keeping the installed preview.', flush=True)
         return None
     if not installer_imports(candidate):
         print('Published installer cannot load with this Python; keeping the installed sources.', flush=True)
