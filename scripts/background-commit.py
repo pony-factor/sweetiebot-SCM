@@ -35,6 +35,7 @@ from sweetiebot_async_commit import (write_journal as _write_journal, read_journ
 from sweetiebot_diagnostics import log_event
 from wrapper_dependencies import runtime_sources
 from sensitive_commit_scan import REPORT_FILE, scan_in_subprocess, scan_snapshot
+from push_protection import BLOCK_PREFIX, ProtectionIncomplete, run_git_push
 
 MARKER = 'sweetiebot-background-commit.json'
 OLLAMA_WARNING = 'sweetiebot-ollama-warning.json'
@@ -389,7 +390,15 @@ def jobs_home():
 
 
 def git(*args, check=True, **kwargs):
-    result = subprocess.run([core.REAL_GIT, *args], capture_output=True, text=True, **kwargs)
+    parsed = core.git_command_index(args)
+    if parsed and parsed[1] == 'push':
+        try:
+            result = run_git_push(core.REAL_GIT, args, capture_output=True, text=True, **kwargs)
+        except (ProtectionIncomplete, OSError, subprocess.TimeoutExpired) as error:
+            detail = str(error) if isinstance(error, ProtectionIncomplete) else 'required scanning could not complete'
+            raise RuntimeError(f'{BLOCK_PREFIX}: {detail}.') from None
+    else:
+        result = subprocess.run([core.REAL_GIT, *args], capture_output=True, text=True, **kwargs)
     if check and result.returncode:
         # Raw Git output can contain private diffs, URLs, or hook output.
         raise RuntimeError('Git operation failed; inspect the repository before retrying.')
@@ -1186,6 +1195,9 @@ def branch_recovery_candidate(job):
 def permanent_push_error(job, result):
     """Stop retrying deterministic rejections; never expose raw Git output."""
     output = '\n'.join((result.stderr or '', result.stdout or ''))
+    guarded = next((line for line in output.splitlines() if line.startswith(BLOCK_PREFIX)), '')
+    if guarded:
+        return guarded
     if re.search(r'(?:pre-push|husky)', output, re.IGNORECASE) and re.search(
             r'command not found|not found|cannot find', output, re.IGNORECASE):
         return ('Push blocked: a Git pre-push hook could not find a required tool. '
@@ -1757,7 +1769,7 @@ def work(directory, commit_only=False):
                 env.setdefault('GIT_SSH_COMMAND', 'ssh -oBatchMode=yes')
                 publish_sha = job.get('publish_sha', job['sha'])
                 result = git('-c', 'credential.interactive=false', 'push', '--porcelain', job['remote'],
-                             publish_sha + ':' + job['destination'], check=False, timeout=120, env=env)
+                             publish_sha + ':' + job['destination'], check=False, timeout=540, env=env)
                 if result.returncode:
                     permanent = permanent_push_error(job, result)
                     if permanent:
@@ -1778,7 +1790,7 @@ def work(directory, commit_only=False):
                             # One recovery attempt per push; never force-push.
                             result = git('-c', 'credential.interactive=false', 'push', '--porcelain',
                                          job['remote'], job.get('publish_sha', job['sha']) + ':' + job['destination'],
-                                         check=False, timeout=120, env=env)
+                                         check=False, timeout=540, env=env)
                             if result.returncode:
                                 permanent = permanent_push_error(job, result)
                                 if permanent:

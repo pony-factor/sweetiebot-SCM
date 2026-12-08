@@ -2597,6 +2597,14 @@ def main() -> None:
         except RuntimeError as exc:
             print(f"Sweetiebot: {exc}", file=sys.stderr)
             raise SystemExit(1) from exc
+    if subcommand == "push":
+        from push_protection import BLOCK_PREFIX, ProtectionIncomplete, run_git_push
+        try:
+            raise SystemExit(run_git_push(REAL_GIT, argv).returncode)
+        except (ProtectionIncomplete, OSError, subprocess.SubprocessError) as exc:
+            detail = str(exc) if isinstance(exc, ProtectionIncomplete) else 'required scanning could not complete'
+            print(f"{BLOCK_PREFIX}: {detail}.", file=sys.stderr)
+            raise SystemExit(1) from None
     if subcommand != "commit":
         os.execv(REAL_GIT, [REAL_GIT, *argv])
     commit_args = argv[index + 1 :]

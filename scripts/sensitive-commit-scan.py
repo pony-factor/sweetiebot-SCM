@@ -95,16 +95,17 @@ def read_rules(filename):
     return custom_rules(json.loads(data))
 
 
-def scan_gitleaks(binary, config, root, sha, entries, env, report):
+def scan_gitleaks(binary, config, root, sha, entries, env, report, *, revisions=None):
     """Delegate Gitleaks config, default rules and allowlists to the native CLI."""
     executable = Path(binary).expanduser()
     if not executable.is_absolute():
         report.issues.add('gitleaks-unavailable')
         return
+    log_range = '--root -m ' + ' '.join(revisions) if revisions is not None else '-1 ' + sha
     args = [str(executable), 'git', '--redact=100', '--no-banner', '--no-color', '--log-level=error',
             '--exit-code=42', '--report-format=template',
             '--max-target-megabytes=2', '--max-decode-depth=2',
-            f'--log-opts=--no-ext-diff --no-textconv -1 {sha}', root]
+            f'--log-opts=--no-ext-diff --no-textconv {log_range}', root]
     try:
         # Use an isolated cwd and explicit config precedence. Repository contents
         # cannot select an executable, diagnostics destination or rule file.
@@ -137,9 +138,9 @@ def scan_gitleaks(binary, config, root, sha, entries, env, report):
             rule = bytes.fromhex(rule_hex).decode('ascii')
             path = bytes.fromhex(path_hex)
             line, column = int(line_text), int(column_text)
-            if RULE_ID.fullmatch(rule) and path in paths and line > 0 and column >= 0:
+            if RULE_ID.fullmatch(rule) and (path in paths or revisions is not None) and line > 0 and column >= 0:
                 report.add(Finding('gitleaks.' + rule, 'secret', 'medium',
-                                   Location(paths[path], line, max(column, 1)), 'gitleaks'))
+                                   Location(paths.get(path, 0), line, max(column, 1)), 'gitleaks'))
             else:
                 report.issues.add('gitleaks-location-unavailable')
     except (OSError, ValueError, subprocess.TimeoutExpired):
