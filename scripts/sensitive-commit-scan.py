@@ -14,6 +14,7 @@ import sys
 import tempfile
 
 from sensitive_context import TOTAL_SECONDS, classify
+from sensitive_cache import ObjectScanner, ScanCache, object_fingerprint
 from sensitive_local import detector_command
 from sensitive_media import MEDIA_BYTES, MEDIA_SECONDS, VISION_SECONDS, media_extension, media_kind, scan_media, scan_visuals
 from sensitive_scan import Finding, Location, MAX_BYTES, Report, RULE_ID, binary_key, custom_rules, text_content
@@ -153,7 +154,8 @@ def scan_gitleaks(binary, config, root, sha, entries, env, report, *, revisions=
 
 def scan_snapshot(executable, sha, parent, *, rules_path='', gitleaks='', gitleaks_config='',
                   contextual_model='', endpoint='', recover=None, checkpoint=None,
-                  inference_slot=nullcontext, vision_model='', media_cache=None, policy=None):
+                  inference_slot=nullcontext, vision_model='', media_cache=None, policy=None,
+                  evidence_cache=None):
     if not OID.fullmatch(sha) or (parent and not OID.fullmatch(parent)):
         raise ValueError('Invalid snapshot revision.')
     policy = policy or ScanPolicy(textModel=contextual_model, visionModel=vision_model)
@@ -165,20 +167,43 @@ def scan_snapshot(executable, sha, parent, *, rules_path='', gitleaks='', gitlea
     except (OSError, ValueError, RecursionError, OverflowError):
         rules = ()
         report.issues.add('custom-rules-unavailable')
-    scanner = policy.scanner(rules)
-    scanned = 0
-    documents = []
-    media = []
-    media_detected = False
+    entries, blobs = [], {}
     try:
         entries = list(snapshot_entries(executable, env, parent, sha))
         if len(entries) > MAX_FILES:
             entries = entries[:MAX_FILES]
             report.issues.add('file-count-limit')
-        media_detected = any(media_extension(path) for path, _ in entries)
         blobs = read_blob_batch(executable, env, entries, report)
+    except (OSError, RuntimeError, ValueError, RecursionError, subprocess.TimeoutExpired):
+        report.issues.add('snapshot-unavailable')
+
+    fingerprints = {oid: object_fingerprint(oid, blob) for oid, blob in blobs.items()}
+    with ScanCache(evidence_cache) as evidence:
+        scanner = ObjectScanner(policy.scanner(rules), policy, evidence)
+
+        def collect():
+            return inspect_snapshot(sha, entries, blobs, fingerprints, report, scanner, policy, env=env,
+                                    gitleaks=gitleaks, gitleaks_config=gitleaks_config, endpoint=endpoint,
+                                    recover=recover, checkpoint=checkpoint, inference_slot=inference_slot,
+                                    media_cache=media_cache)
+
+        if report.issues or (gitleaks and policy.credentials):
+            return collect()
+        signature = [sha, parent, policy.fingerprint, scanner.signature, policy.images, policy.documents,
+                     [item.decode('ascii') for item in fingerprints.values()]]
+        return evidence.reuse_plan('snapshot', signature, collect, (contextual_model, vision_model), endpoint)
+
+
+def inspect_snapshot(sha, entries, blobs, fingerprints, report, scanner, policy, *, env, gitleaks,
+                     gitleaks_config, endpoint, recover, checkpoint, inference_slot, media_cache):
+    contextual_model, vision_model = policy.textModel, policy.visionModel
+    scanned = 0
+    documents = []
+    media = []
+    media_detected = any(media_extension(path) for path, _ in entries)
+    try:
         for source, (path, oid) in enumerate(entries, 1):
-            path_report = scanner.scan(path, source)
+            path_report = scanner.scan_path(path, source)
             for finding in path_report.findings:
                 report.add(replace(finding, location=replace(finding.location, encoding='path')))
             if oid in blobs:
@@ -191,11 +216,11 @@ def scan_snapshot(executable, sha, parent, *, rules_path='', gitleaks='', gitlea
                 if kind:
                     media_detected = True
                     if policy.scans_media(kind):
-                        media.append((source, kind, blob))
+                        media.append((source, kind, blob, fingerprints[oid]))
                     if len(blob) <= MAX_BYTES and (text_content(blob) is not None or binary_key(blob)):
-                        report.extend(scanner.scan(blob, source))
+                        report.extend(scanner.scan(blob, source, fingerprints[oid]))
                     continue
-                report.extend(scanner.scan(blob, source))
+                report.extend(scanner.scan(blob, source, fingerprints[oid]))
                 if contextual_model:
                     content = text_content(blob)
                     if content:
@@ -214,13 +239,13 @@ def scan_snapshot(executable, sha, parent, *, rules_path='', gitleaks='', gitlea
     if media:
         save_progress('media')
         extracted_text, visuals = scan_media(media, scanner, report, vision=bool(vision_model),
-                                            contextual=bool(contextual_model), cache=media_cache)
+                                            contextual=bool(contextual_model), cache=media_cache, evidence=scanner.cache)
     if contextual_model:
         save_progress('contextual')
         locations = {MAX_FILES + index: item.location for index, item in enumerate(extracted_text, 1)}
         documents.extend((MAX_FILES + index, item.text) for index, item in enumerate(extracted_text, 1))
         with inference_slot():
-            findings, issues = classify(documents, contextual_model, endpoint, recover)
+            findings, issues = classify(documents, contextual_model, endpoint, recover, evidence=scanner.cache)
         corrected = []
         for finding in findings:
             location = locations.get(finding.location.source)
@@ -232,7 +257,7 @@ def scan_snapshot(executable, sha, parent, *, rules_path='', gitleaks='', gitlea
     if vision_model and visuals:
         save_progress('vision')
         with inference_slot():
-            scan_visuals(visuals, vision_model, endpoint, recover, report)
+            scan_visuals(visuals, vision_model, endpoint, recover, report, evidence=scanner.cache)
     return serialize_report(sha, scanned, report, bool(contextual_model), media_detected)
 
 

@@ -2303,7 +2303,7 @@ if __name__ == '__main__':
                 contextual_model=sys.argv[4], endpoint=core.configured_ollama_endpoint(),
                 recover=recover_scan_ollama, checkpoint=emit_scan_report,
                 inference_slot=core.title_generation_slot, vision_model=sys.argv[5],
-                media_cache=jobs_home() / 'media-runtime',
+                media_cache=jobs_home() / 'media-runtime', evidence_cache=jobs_home() / 'sensitive-cache',
                 policy=configured_policy(sys.argv[6:], text_model=sys.argv[4], vision_model=sys.argv[5])))
         elif len(sys.argv) == 3 and sys.argv[1] == '--branch-base':
             print(completed_branch_base(core.REAL_GIT, [], sys.argv[2]))

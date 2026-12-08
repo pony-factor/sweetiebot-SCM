@@ -297,7 +297,7 @@ def assess(real_git, roots, excluded, env, scopes=(), *, reuse=True):
         scanner = ObjectScanner(policy.scanner(rules), policy, cache)
 
         def collect():
-            report, locations = scan_outgoing(real_git, roots, excluded, env, objects, scanner, policy,
+            report, locations = scan_outgoing(roots, excluded, env, objects, scanner, policy,
                                               endpoint, home / 'media-runtime', fingerprints, binary)
             rows = []
             for finding in report.findings:
@@ -315,7 +315,7 @@ def assess(real_git, roots, excluded, env, scopes=(), *, reuse=True):
     return {'inventory': inventory, **evidence, **details}
 
 
-def scan_outgoing(real_git, roots, excluded, env, objects, scanner, policy, endpoint, media_cache, fingerprints, binary):
+def scan_outgoing(roots, excluded, env, objects, scanner, policy, endpoint, media_cache, fingerprints, binary):
     from ai_commit import git_config_string
 
     targets, path_targets = review_targets(objects)
