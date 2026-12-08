@@ -224,7 +224,7 @@ def classify(documents, model, endpoint, recover=None):
                     ]}, ensure_ascii=True)},
                 ],
             }
-            response = client.request('/api/chat', payload, timeout=min(remaining, 30))
+            response = client.request('/api/chat', payload, timeout=remaining)
             findings.extend(model_findings(response, batch))
             batch = next(work, None)
             if batch is None:
