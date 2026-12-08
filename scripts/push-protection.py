@@ -25,7 +25,7 @@ importaliases.install()
 from sensitive_commit_scan import SAFE_ENV, read_rules, scan_gitleaks
 from sensitive_context import classify
 from sensitive_media import MEDIA_BYTES, media_kind, scan_media, scan_visuals
-from sensitive_scan import MAX_BYTES, Report, text_content
+from sensitive_scan import MAX_BYTES, Report, binary_key, text_content
 from sensitive_policy import configured_policy, destination_scopes
 
 
@@ -227,7 +227,7 @@ def scan_graph(objects, *, scanner, policy, endpoint, cache, targets, path_targe
             if formats - {''}:
                 for media_type in sorted(kind for kind in formats if kind and policy.scans_media(kind)):
                     media.append((index, media_type, data))
-                if '' not in formats and (text_content(data) is None or len(data) > MAX_BYTES):
+                if '' not in formats and not binary_key(data) and (text_content(data) is None or len(data) > MAX_BYTES):
                     continue
         result = scanner.scan(data, index)
         if kind in (b'commit', b'tag') and not policy.strict_public:

@@ -15,7 +15,8 @@ import tempfile
 
 from sensitive_context import TOTAL_SECONDS, classify
 from sensitive_media import MEDIA_BYTES, MEDIA_SECONDS, VISION_SECONDS, media_extension, media_kind, scan_media, scan_visuals
-from sensitive_scan import Finding, Location, MAX_BYTES, Report, RULE_ID, Scanner, custom_rules, text_content
+from sensitive_scan import Finding, Location, MAX_BYTES, Report, RULE_ID, binary_key, custom_rules, text_content
+from sensitive_policy import ScanPolicy
 
 
 REPORT_FILE = 'sweetiebot-sensitive-scan.json'
@@ -151,17 +152,19 @@ def scan_gitleaks(binary, config, root, sha, entries, env, report, *, revisions=
 
 def scan_snapshot(executable, sha, parent, *, rules_path='', gitleaks='', gitleaks_config='',
                   contextual_model='', endpoint='', recover=None, checkpoint=None,
-                  inference_slot=nullcontext, vision_model='', media_cache=None):
+                  inference_slot=nullcontext, vision_model='', media_cache=None, policy=None):
     if not OID.fullmatch(sha) or (parent and not OID.fullmatch(parent)):
         raise ValueError('Invalid snapshot revision.')
-    report = Report()
+    policy = policy or ScanPolicy(textModel=contextual_model, visionModel=vision_model)
+    contextual_model, vision_model = policy.textModel, policy.visionModel
+    report = Report(accept=policy.accepts)
     env = {**os.environ, **SAFE_ENV}
     try:
         rules = read_rules(rules_path)
     except (OSError, ValueError, RecursionError, OverflowError):
         rules = ()
         report.issues.add('custom-rules-unavailable')
-    scanner = Scanner(rules)
+    scanner = policy.scanner(rules)
     scanned = 0
     documents = []
     media = []
@@ -186,8 +189,9 @@ def scan_snapshot(executable, sha, parent, *, rules_path='', gitleaks='', gitlea
                 kind = media_kind(path, blob)
                 if kind:
                     media_detected = True
-                    media.append((source, kind, blob))
-                    if len(blob) <= MAX_BYTES and text_content(blob) is not None:
+                    if policy.scans_media(kind):
+                        media.append((source, kind, blob))
+                    if len(blob) <= MAX_BYTES and (text_content(blob) is not None or binary_key(blob)):
                         report.extend(scanner.scan(blob, source))
                     continue
                 report.extend(scanner.scan(blob, source))
@@ -195,7 +199,7 @@ def scan_snapshot(executable, sha, parent, *, rules_path='', gitleaks='', gitlea
                     content = text_content(blob)
                     if content:
                         documents.append((source, content))
-        if gitleaks:
+        if gitleaks and policy.credentials:
             scan_gitleaks(gitleaks, gitleaks_config, os.getcwd(), sha, entries, env, report)
     except (OSError, RuntimeError, ValueError, RecursionError, subprocess.TimeoutExpired):
         report.issues.add('snapshot-unavailable')
@@ -238,11 +242,11 @@ def serialize_report(sha, scanned, report, contextual, media_detected):
             'issues': sorted(report.issues), 'contextualEnabled': contextual, 'mediaDetected': media_detected}
 
 
-def scan_in_subprocess(script, sha, parent, model='', vision_model=''):
+def scan_in_subprocess(script, sha, parent, model='', vision_model='', *, scopes=()):
     output = b''
     issue = 'scanner-unavailable'
     try:
-        result = subprocess.run([sys.executable, str(script), '--scan-sensitive-snapshot', sha, parent, model, vision_model],
+        result = subprocess.run([sys.executable, str(script), '--scan-sensitive-snapshot', sha, parent, model, vision_model, *scopes],
                                 stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                                 timeout=SCAN_TIMEOUT + MEDIA_SECONDS + (TOTAL_SECONDS if model else 0)
                                 + (VISION_SECONDS if vision_model else 0), check=False)

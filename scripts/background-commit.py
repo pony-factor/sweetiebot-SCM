@@ -36,6 +36,7 @@ from sweetiebot_diagnostics import log_event
 from wrapper_dependencies import runtime_sources
 from sensitive_commit_scan import REPORT_FILE, scan_in_subprocess, scan_snapshot
 from push_protection import BLOCK_PREFIX, REVIEW_NAME, ProtectionIncomplete, git_adapter, read_review, run_git_push
+from sensitive_policy import configured_policy, destination_scopes
 
 MARKER = 'sweetiebot-background-commit.json'
 OLLAMA_WARNING = 'sweetiebot-ollama-warning.json'
@@ -997,11 +998,21 @@ def enqueue(request, start=True):
                    defer_diff_inspection=defer_diff,
                    include_description=core.should_add_default_branch_description(),
                    phase='preparing', enqueue_pid=os.getpid())
-        if git('config', '--type=bool', '--get', 'sweetiebot.sensitive-scan',
-               check=False).stdout.strip() == 'true':
-            job['sensitive_scan'] = True
-            job['sensitive_scan_model'] = core.git_config_string('sweetiebot.sensitive-scan-model', '')
-            job['sensitive_vision_model'] = core.git_config_string('sweetiebot.sensitive-scan-vision-model', '')
+        scan_background = git('config', '--type=bool', '--get', 'sweetiebot.sensitive-scan',
+                              check=False).stdout.strip() == 'true'
+        scopes = ()
+        if isinstance(remote, str) and remote and not remote.startswith('-'):
+            push_url = git('remote', 'get-url', '--push', remote, check=False).stdout.strip()
+            scopes = destination_scopes(push_url)
+        model = core.git_config_string('sweetiebot.sensitive-scan-model', '')
+        vision = core.git_config_string('sweetiebot.sensitive-scan-vision-model', '')
+        try:
+            policy = configured_policy(scopes, background=scan_background, text_model=model, vision_model=vision)
+        except (OSError, ValueError, RuntimeError):
+            policy = None
+        if policy is None or policy.background:
+            job.update(sensitive_scan=True, sensitive_scan_model=model, sensitive_vision_model=vision,
+                       sensitive_policy_scopes=scopes)
         if push_policy:
             job['push_policy'] = push_policy
         if window_policy:
@@ -1525,7 +1536,8 @@ def record_sensitive_scan(job, journal, meta):
         return job
     model = job.get('sensitive_scan_model', '')
     vision_model = job.get('sensitive_vision_model', '')
-    report = scan_in_subprocess(Path(__file__).resolve(), job['sha'], job['parent'], model, vision_model)
+    report = scan_in_subprocess(Path(__file__).resolve(), job['sha'], job['parent'], model, vision_model,
+                                scopes=job.get('sensitive_policy_scopes', ()))
     with repository_lock(meta):
         recover_finalization(meta)
         job = read_journal(journal)
@@ -2275,7 +2287,7 @@ def pr_commit_status(branch):
 
 if __name__ == '__main__':
     try:
-        if len(sys.argv) == 6 and sys.argv[1] == '--scan-sensitive-snapshot':
+        if len(sys.argv) in (6, 8) and sys.argv[1] == '--scan-sensitive-snapshot':
             # Scanner configuration comes from the user's Git configuration.
             def recover_scan_ollama(endpoint):
                 if core.ollama_concurrency is not None:
@@ -2291,7 +2303,8 @@ if __name__ == '__main__':
                 contextual_model=sys.argv[4], endpoint=core.configured_ollama_endpoint(),
                 recover=recover_scan_ollama, checkpoint=emit_scan_report,
                 inference_slot=core.title_generation_slot, vision_model=sys.argv[5],
-                media_cache=jobs_home() / 'media-runtime'))
+                media_cache=jobs_home() / 'media-runtime',
+                policy=configured_policy(sys.argv[6:], text_model=sys.argv[4], vision_model=sys.argv[5])))
         elif len(sys.argv) == 3 and sys.argv[1] == '--branch-base':
             print(completed_branch_base(core.REAL_GIT, [], sys.argv[2]))
         elif len(sys.argv) == 5 and sys.argv[1] == '--fork-branch':
@@ -2339,7 +2352,8 @@ if __name__ == '__main__':
             status['titleJobs'] = []
             status['sensitiveScans'] = (read_journal(marker.with_name(REPORT_FILE)) or {}).get('reports', [])
             push_review = read_review(marker.with_name(REVIEW_NAME))
-            if push_review and (push_review.get('findings') or push_review.get('issues')):
+            if push_review and (push_review.get('issues') or
+                                (push_review.get('findings') and push_review.get('enforcement') != 'audit')):
                 status['sensitivePushReview'] = push_review.get('id')
             warning = read_journal(marker.with_name(OLLAMA_WARNING))
             if warning and time.time() - warning.get('time', 0) < 60:
