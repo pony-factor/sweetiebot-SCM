@@ -40,7 +40,6 @@ With sensitive content scanning enabled, choose **Sensitive content scan model**
 The contextual pass sends bounded excerpts to an installed Ollama model through a direct loopback connection using Ollama's local-only model reference. Its report contains predefined labels and source locations. A public or uncertain classification leaves deterministic evidence intact. If the model is unavailable or reaches a coverage limit, the report retains deterministic findings and flags the incomplete contextual pass.
 
 When a contextual model is selected, Sweetiebot uses a generic automatic title and skips post-commit spellcheck. That keeps the captured content out of those separate AI workflows. Explicit commit messages are preserved.
-
 To use [Gitleaks](https://github.com/gitleaks/gitleaks) alongside the built-in scanner, configure a trusted local Gitleaks executable. Optionally set `sweetiebot.sensitive-scan-gitleaks-config` globally to the path of a Gitleaks TOML configuration. Sweetiebot invokes Gitleaks locally against the commit patch and retains only rule and location metadata.
 
 ```sh
