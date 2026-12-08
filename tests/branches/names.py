@@ -571,6 +571,7 @@ class BranchNamePackTests(unittest.TestCase):
         packs = {pack["id"]: pack for pack in catalog["packs"]}
         names = packs["idw-comics"]["names"]
 
+        self.assertNotIn("flim-and-flam", names)
         for name in (
             "acacia-pie",
             "accord",
