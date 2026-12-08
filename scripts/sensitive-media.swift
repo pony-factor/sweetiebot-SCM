@@ -118,9 +118,10 @@ func readEmbeddedPDFImageMetadata(_ page: CGPDFPage) {
     var dictionary = page.dictionary
     var resources: CGPDFDictionaryRef?
     for _ in 0..<5 {
-        if CGPDFDictionaryGetDictionary(dictionary, "Resources", &resources) { break }
+        guard let current = dictionary else { return }
+        if CGPDFDictionaryGetDictionary(current, "Resources", &resources) { break }
         var parent: CGPDFDictionaryRef?
-        guard CGPDFDictionaryGetDictionary(dictionary, "Parent", &parent) else { return }
+        guard CGPDFDictionaryGetDictionary(current, "Parent", &parent) else { return }
         dictionary = parent
     }
     var remaining = 64
@@ -130,7 +131,8 @@ func readEmbeddedPDFImageMetadata(_ page: CGPDFPage) {
             return
         }
         var objects: CGPDFDictionaryRef?
-        guard CGPDFDictionaryGetDictionary(resources, "XObject", &objects) else { return }
+        guard let resources, CGPDFDictionaryGetDictionary(resources, "XObject", &objects),
+              let objects else { return }
         CGPDFDictionaryApplyBlock(objects, { _, object, _ in
             guard remaining > 0 else {
                 extraction.limited = true
