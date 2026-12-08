@@ -86,7 +86,7 @@ function readStatus(script, cwd, branch) {
 
 function blockedNotification(root, status) {
   const uncommitted = status.hasLocalCommit === false;
-  const retryAction = uncommitted ? 'Retry captured commit' : 'Retry sync and push';
+  const retryAction = status.diffWarnings?.length ? 'Continue despite diff warnings' : uncommitted ? 'Retry captured commit' : 'Retry sync and push';
   const stopAction = uncommitted ? 'Dismiss failed commit' : 'Stop background push';
   const conflict = /merge conflicts?/i.test(status.error || '');
   const files = Array.isArray(status.conflictPaths) ? status.conflictPaths : [];
@@ -107,6 +107,8 @@ function blockedNotification(root, status) {
       status.error || '', '',
       uncommitted
         ? 'Retry captured commit uses the original snapshot. Dismiss the failed commit to keep your staged changes and prepare a fresh attempt.'
+        : status.diffWarnings?.length
+        ? 'Continue despite diff warnings explicitly approves the captured commit.'
         : 'Retry sync and push after resolving the problem.',
       uncommitted
         ? 'No local commit was created. Dismissing preserves your files and staging.'
@@ -276,7 +278,10 @@ function registerBackgroundCommit(vscode, context) {
                 output.appendLine(notice.detail + '\n');
                 output.show(true);
               }
-              if (choice === notice.retryAction) control(root, 'retry');
+              if (choice === notice.retryAction) {
+                if (status.diffWarnings?.length) control(root, 'approve-diff', status.id);
+                else control(root, 'retry');
+              }
               if (choice === notice.stopAction) control(root, 'cancel');
             });
         } else if (previous?.id && !status.id) {
@@ -352,13 +357,15 @@ function registerBackgroundCommit(vscode, context) {
       throw new Error('The branch changed before automatic commit preparation.');
     }
     if (repository.state.mergeChanges.length) throw new Error('Resolve conflicts before queuing a commit.');
+    const fastPlaceholder = !group && !String(options.message ?? '').trim() && !options.paths;
+    const captureBranch = expectedBranch ?? repository.state.HEAD?.name;
     if (!group && (!repository.state.indexChanges.length || options.all)) {
       // Preparation reuses the fresh status and refreshes once after staging.
       await vscode.commands.executeCommand('sweetiebot.prepareCodexCommit', root, {
-        all: options.all, statusFresh: true
+        all: options.all, statusFresh: true, ...(fastPlaceholder ? { deferStatus: true } : {})
       });
     }
-    if (!repository.state.indexChanges.length) throw new Error('There are no changes to commit.');
+    if (!fastPlaceholder && !repository.state.indexChanges.length) throw new Error('There are no changes to commit.');
     let snapshot = '';
     if (options.codex && options.codexCommitContext !== false && !String(options.message ?? '').trim()) {
       try {
@@ -371,10 +378,36 @@ function registerBackgroundCommit(vscode, context) {
     }
     const configuration = vscode.workspace.getConfiguration('git', root);
     let result;
+    const makeRequest = () => {
+      // Keep the resource-scoped publication policy for both paths.
+      const policy = options.followPushCheckbox === true || options.push === undefined
+        ? savePushPolicy(root) : undefined;
+      return {
+        ...(policy ? { pushPolicy: policy.path, windowPushPolicy: windowPushPolicyPath(vscode, root) } : {}),
+        message: options.message ?? '', context: typeof snapshot === 'string' ? snapshot.slice(-6000) : '',
+        trailer: options.trailer ?? '', push: policy?.enabled ?? options.push ?? getPushAfterCommit(vscode, root),
+        sign: options.sign ?? configuration.get('enableCommitSigning') === true,
+        signoff: options.signoff ?? configuration.get('alwaysSignOff') === true,
+        noVerify: options.noVerify === true,
+        ...(expectedBranch ? {expectedBranch} : {}),
+        ...(options.paths ? {paths: options.paths} : {}), description: options.description ?? '',
+        skipSpellcheck: options.skipSpellcheck === true,
+        remote: vscode.workspace.getConfiguration('sweetiebot', root).get('remote', 'origin')
+      };
+    };
+    if (fastPlaceholder) {
+      result = await enqueue(script, root.fsPath, {
+        ...makeRequest(), deferDiffInspection: true, expectedBranch: captureBranch
+      });
+      if (result.requireFullPreflight) {
+        result = undefined;
+        expectedBranch = captureBranch;
+      }
+    }
     // Normalize first, then inspect the exact staged content that will be
     // committed. Concurrent staging requires another normalization/inspection
     // pair; no approval can be reused across distinct trees.
-    for (let attempt = 0; attempt < 3; attempt++) {
+    for (let attempt = 0; !result && attempt < 3; attempt++) {
       const preparedGroup = group
         ? await enqueue(script, root.fsPath, { ...group, preserveWhitespace: options.skipSpellcheck === true }, '--prepare-group') : undefined;
       const normalizedTree = preparedGroup?.tree ?? await normalizeStage(script, root.fsPath, options.skipSpellcheck === true);
@@ -402,29 +435,17 @@ function registerBackgroundCommit(vscode, context) {
         }
       }
       try {
-        // Explicit local-only automation and manual push commands retain their
-        // own intent; interactive commits follow the checkbox until dispatch.
-        const policy = options.followPushCheckbox === true || options.push === undefined
-          ? savePushPolicy(root) : undefined;
+        const request = makeRequest();
         result = await enqueue(script, root.fsPath, {
-          ...(policy ? { pushPolicy: policy.path, windowPushPolicy: windowPushPolicyPath(vscode, root) } : {}),
-          message: options.message ?? '', context: typeof snapshot === 'string' ? snapshot.slice(-6000) : '',
-          trailer: options.trailer ?? '', push: policy?.enabled ?? options.push ?? getPushAfterCommit(vscode, root),
-          sign: options.sign ?? configuration.get('enableCommitSigning') === true,
-          signoff: options.signoff ?? configuration.get('alwaysSignOff') === true,
-          noVerify: options.noVerify === true, expectedTree: limits.stagedTree,
+          ...request, expectedTree: limits.stagedTree,
           normalizedTree, validatedSnapshot: limits.validatedSnapshot,
-          ...(expectedBranch ? {expectedBranch} : {}),
-          ...(options.paths ? {paths: options.paths} : {}),
-          ...(preparedGroup ? {groupSelection: preparedGroup} : {}), description: options.description ?? '',
-          skipSpellcheck: options.skipSpellcheck === true,
-          remote: vscode.workspace.getConfiguration('sweetiebot', root).get('remote', 'origin')
+          ...(preparedGroup ? {groupSelection: preparedGroup} : {})
         });
         if (result.queued === false) {
           if (group) throw new Error('The selected group must be split into smaller staging groups before committing.');
           // The worker declined after a validated preflight. The direct Git
           // path can reuse approval only if the staged tree is still identical.
-          const pushOverride = policy ? getPushAfterCommit(vscode, root) : undefined;
+          const pushOverride = request.pushPolicy ? getPushAfterCommit(vscode, root) : undefined;
           return {
             ...result, preflightApproved: true, stagedTree: limits.stagedTree,
             ...(pushOverride !== undefined
@@ -456,7 +477,8 @@ function registerBackgroundCommit(vscode, context) {
           : options.push) {
         await setPushPending(root.fsPath, true);
       }
-      await repository.status();
+      // The durable commit is already recorded; repaint without blocking acknowledgement.
+      void Promise.resolve().then(() => repository.status()).catch(() => {});
       if (!String(options.message ?? '').trim()) showGeneration(root.fsPath);
     }
     return result;
