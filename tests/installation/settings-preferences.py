@@ -51,9 +51,11 @@ class SettingsPreferencesTests(unittest.TestCase):
             for group, root in (("workspaceSearch", "sweetiebot.workspaceSearch"), ("vscodeSettings", "sweetiebot"))
             for key in toolkit_settings.VSCODE_SETTINGS[group]
         }
-        # Session flags are generated internally; the repository allowance is
-        # independent of the global spellcheck checkbox.
+        # Session flags are generated internally; repository push preferences
+        # are managed by the SCM checkbox, and the repository spellcheck
+        # allowance is independent of the global spellcheck checkbox.
         self.assertEqual(properties - exposed, {
+            "sweetiebot.repositoryPushPreferences",
             "sweetiebot.postCommitSpellcheck",
             "sweetiebot.startCompactPRSession",
             "sweetiebot.startExpandedMergeSession",

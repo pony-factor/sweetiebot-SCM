@@ -29,7 +29,7 @@ const tick = () => new Promise(resolve => setTimeout(resolve,650));
   const api={repositories:[repository],onDidOpenRepository(fn){open=fn;return{dispose(){}};},onDidCloseRepository(){return{dispose(){}};}};
   const context={subscriptions:[]};
   const vscode={extensions:{getExtension(){return{activate:async()=>({getAPI:()=>api})};}},
-    workspace:{getConfiguration:()=>({get:(key,fallback)=>key==='autoPublishNewBranches'?enabled:key==='postCommitCommand'&&pushAfterCommit?'push':fallback}),onDidChangeConfiguration(){return{dispose(){}};}},
+    workspace:{getConfiguration:()=>({get:(key,fallback)=>key==='autoPublishNewBranches'?enabled:key==='repositoryPushPreferences'?{[repository.rootUri.fsPath]:pushAfterCommit}:fallback}),onDidChangeConfiguration(){return{dispose(){}};}},
     commands:{executeCommand:async(...args)=>{calls.push(args);repository.state.HEAD.upstream={remote:'origin',name:repository.state.HEAD.name};repository.state.HEAD.ahead=0;return true;}},
     window:{showWarningMessage:assert.fail}};
   try {

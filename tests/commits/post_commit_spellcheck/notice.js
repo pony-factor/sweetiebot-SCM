@@ -621,11 +621,10 @@ test('Accept honors the Commit and push checkbox, while Revert never pushes', as
         workspace: {
           textDocuments: [],
           getConfiguration(section, resource) {
-            assert.equal(section, 'git');
-            assert.equal(resource.fsPath, '/repo');
+            assert.equal(section, 'sweetiebot');
             return {get: name => {
-              assert.equal(name, 'postCommitCommand');
-              return enabled ? 'push' : 'none';
+              assert.equal(name, 'repositoryPushPreferences');
+              return { '/repo': enabled };
             }};
           }
         },
@@ -656,7 +655,7 @@ test('Failed push preserves the accepted commit and reports the failure without 
     const preview = takeSpellcheckPopup();
     const vscode = {
       Uri: {file: fsPath => ({fsPath})},
-      workspace: {textDocuments: [], getConfiguration: () => ({get: () => 'push'})},
+      workspace: {textDocuments: [], getConfiguration: () => ({get: () => ({ '/repo': true })})},
       commands: {async executeCommand(command) {
         assert.equal(command, 'git.push');
         pushed = true;

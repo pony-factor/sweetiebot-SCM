@@ -84,7 +84,7 @@ async function registerAutoPublish(vscode, context) {
   } }, api.onDidOpenRepository(attach), api.onDidCloseRepository(repository => {
     watchers.get(repository)?.dispose(); watchers.delete(repository);
   }), vscode.workspace.onDidChangeConfiguration(event => {
-    if (event.affectsConfiguration('sweetiebot.autoPublishNewBranches') || event.affectsConfiguration('git.postCommitCommand')) {
+    if (event.affectsConfiguration('sweetiebot.autoPublishNewBranches') || event.affectsConfiguration('sweetiebot.repositoryPushPreferences')) {
       for (const repository of api.repositories) {
         watchers.get(repository)?.dispose(); watchers.delete(repository); attach(repository);
       }
