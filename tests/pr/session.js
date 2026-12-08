@@ -60,7 +60,7 @@ const { openCodexBranch, launchBlockerAction, blockerOptions, manualBlockerActio
     const file = fsPath => ({ scheme: 'file', fsPath });
     const root = file(path.join(storage, 'repository'));
     await fs.mkdir(root.fsPath);
-    execFileSync('git', ['init', '--quiet', root.fsPath]);
+    execFileSync('git', ['init', '--quiet', '-b', 'main', root.fsPath]);
     const draftRepository = 'https://github.com/owner/repo';
     const marker = await trackPRDraft(root.fsPath, draftRepository, { branch: 'draft' });
     assert.equal(await hasActivePRDraft(root.fsPath, draftRepository, 'draft'), true);
