@@ -153,10 +153,22 @@ def jose(value):
         return False
 
 
-def stellar_seed(value):
+def stellar_key(value, version):
     raw = base64.b32decode(value)
-    return (len(raw) == 35 and raw[0] == 18 << 3 and any(raw[1:-2])
+    return (len(raw) == 35 and raw[0] == version << 3
             and raw[-2:] == binascii.crc_hqx(raw[:-2], 0).to_bytes(2, 'little'))
+
+
+def stellar_seed(value):
+    return stellar_key(value, 18) and any(base64.b32decode(value)[1:-2])
+
+
+def generic_token(value):
+    if re.fullmatch(r'pk_(?:live|test)_[A-Za-z0-9]{16,160}', value):
+        return False
+    if re.fullmatch(r'G[A-Z2-7]{55}', value) and stellar_key(value, 6):
+        return False
+    return structured_token(value)
 
 
 def wallet_import(value):
@@ -316,7 +328,7 @@ RULES = (
     field_rule('oauth-credential', r'(?:[\w-]+[_-])?(?:client|consumer)[_-]?secret', VALUE, validate=literal_password),
     field_rule('generic-secret', r'(?:[\w-]+[_-])?(?:api[_-]?key|(?:access|refresh|session|auth)[_-]?token|'
                r'auth[_-]?key|secret[_-]?key|signing[_-]?secret|token|secret)', VALUE,
-               confidence='medium', validate=structured_token),
+               confidence='medium', validate=generic_token),
     Rule('private-email', rx(r'(?i)(?<![\w.+@%-])[\w.+%\x27-]{1,64}@(?:[a-z0-9-]{1,63}\.){1,8}'
                               r'[a-z]{2,24}(?![\w@-])'), 'pii', 'medium', email),
     Rule('telephone', rx(r'(?<![\w.])(?:\+\d{1,3}[ .-]?)?(?:\([2-9]\d{2}\)|[2-9]\d{2})'

@@ -161,7 +161,8 @@ class ScannerTests(unittest.TestCase):
 
     def test_public_keys_placeholders_and_intentionally_public_fixtures(self):
         text = '\n'.join([
-            'PUBLIC_KEY=' + strkey(6), 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIVZCSXWJYkT84UxY0zfQ',
+            'PUBLIC_KEY=' + strkey(6), 'API_KEY=' + strkey(6), 'API_KEY=pk_live_' + TOKEN_BODY,
+            'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIVZCSXWJYkT84UxY0zfQ',
             'public_email: press@fictional-scan-fixture.dev', 'public_phone: +1 612-382-9234',
             'support_address: 27 Imaginary Lane, Storyborough', 'author@example.org',
             'phone: (212) 555-0104', 'SSN: 123-45-6789', 'card: 4242 4242 4242 4242',
