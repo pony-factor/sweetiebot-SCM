@@ -1679,7 +1679,7 @@ function registerBranchCommands(vscode, context) {
     ['sweetiebot.publishBranch', publishBranch],
     ['sweetiebot.pushCommittedBranch', async (repository, options) => {
       return pushCommittedBranch(repository, { ...options,
-        canPush: () => vscode.workspace.getConfiguration('git', repository.rootUri).get('postCommitCommand') === 'push' });
+        canPush: () => require('../commits/push-preference').getPushAfterCommit(vscode, repository.rootUri) });
     }],
     ['sweetiebot.deleteBranch', deleteBranch],
     ['sweetiebot.syncBranch', syncBranch]
