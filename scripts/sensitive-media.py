@@ -408,7 +408,7 @@ def scan_visuals(visuals, model, endpoint, recover, report, *, evidence=None):
             if remaining <= 0:
                 raise TimeoutError
             payload = {
-                'model': reference, 'stream': False, 'format': VISION_SCHEMA, 'keep_alive': '2m',
+                'model': reference, 'stream': False, 'format': VISION_SCHEMA,
                 'options': {'temperature': 0, 'num_ctx': 8192, 'num_predict': 256},
                 'messages': [{'role': 'system', 'content': VISION_PROMPT},
                              {'role': 'user', 'content': 'Classify the attached image.',

@@ -158,7 +158,9 @@ class WorkspaceSearchInstallerTests(unittest.TestCase):
         self.assertNotIn("type:'reindex'", view)
         self.assertNotIn("this.index.dirty.size", view)
         self.assertIn("if (this.dirty.size) void this.refresh().then(() => {", search_index)
-        self.assertIn("keep_alive: '30m'", ollama)
+        self.assertIn("inferencePayload(url.pathname, payload)", ollama)
+        scheduler = (workspace_search.SOURCE / "search" / "ollama-scheduler.js").read_text()
+        self.assertIn("MODEL_KEEP_ALIVE = '10m'", scheduler)
 
     def test_default_manifest_stays_in_source_control(self):
         package = workspace_search.render_package(DEFAULTS)
@@ -173,7 +175,7 @@ class WorkspaceSearchInstallerTests(unittest.TestCase):
         self.assertFalse(properties["sweetiebot.workspaceSearch.askOllama"]["default"])
         self.assertEqual(properties["sweetiebot.workspaceSearch.chatModel"]["default"], "")
 
-    def test_ask_ollama_manifest_requires_opt_in_model(self):
+    def test_ask_ollama_manifest_preserves_explicit_model(self):
         settings = dict(
             DEFAULTS,
             workspaceSearchAskOllama=True,
@@ -187,7 +189,7 @@ class WorkspaceSearchInstallerTests(unittest.TestCase):
         view = (workspace_search.SOURCE / "search" / "view.js").read_text()
         self.assertIn("if (this.getSettings().askOllama) await this.askOllama()", view)
         self.assertIn("const askButton = askEnabled", view)
-        self.assertNotIn("resolveChatModel", view)
+        self.assertIn("await resolveChatModel(settings)", view)
 
     def test_standalone_manifest_uses_activity_bar_and_efs_label(self):
         settings = dict(DEFAULTS, workspaceSearchActivityBar=True)

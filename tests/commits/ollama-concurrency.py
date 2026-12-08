@@ -212,6 +212,20 @@ class WorkerTests(unittest.TestCase):
 
 
 class SharedSchedulerTests(unittest.TestCase):
+    def test_cross_feature_model_residency_preserves_model_and_options(self):
+        for endpoint in ("/api/generate", "/api/chat", "/api/embed"):
+            options = {"num_ctx": 8192, "num_predict": 32, "temperature": .2}
+            payload = {"model": "shared:local", "options": options, "stream": False}
+            prepared = scheduler.inference_payload(endpoint, payload)
+            self.assertEqual(prepared, {**payload, "keep_alive": "10m"})
+            self.assertIs(prepared["options"], options)
+            self.assertNotIn("keep_alive", payload)
+            self.assertEqual(scheduler.inference_payload(endpoint, {**payload, "keep_alive": 0})["keep_alive"], 0)
+        metadata = {"model": "shared"}
+        self.assertIs(scheduler.inference_payload("/api/show", metadata), metadata)
+        self.assertIsNone(scheduler.inference_payload("/api/ps", None))
+
+
     def test_queue_uses_one_slot_across_processes_and_recovers_abandoned_tickets(self):
         code = (
             "import importlib.util, sys; from pathlib import Path; "

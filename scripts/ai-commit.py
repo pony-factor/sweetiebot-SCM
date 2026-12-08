@@ -1589,6 +1589,9 @@ def ollama_json(path: str, payload: dict | None = None, timeout: int | None = No
         raise ValueError("The commit Ollama endpoint must be a local HTTP address.") from None
     base = OLLAMA_BASE
     url = f"{base}{path}"
+    if ollama_scheduler is None:
+        raise OllamaConnectionError("The shared Ollama scheduler is missing. Repair Sweetiebot.")
+    payload = ollama_scheduler.inference_payload(path, payload)
     data = None
     headers = {}
     method = "GET"
@@ -1597,8 +1600,6 @@ def ollama_json(path: str, payload: dict | None = None, timeout: int | None = No
         headers["Content-Type"] = "application/json"
         method = "POST"
 
-    if ollama_scheduler is None:
-        raise OllamaConnectionError("The shared Ollama scheduler is missing. Repair Sweetiebot.")
     with ollama_scheduler.request_slot(ollama_scheduler.workload_priority()) as waited:
         deadline = GENERATION_DEADLINE.get()
         if deadline is not None and waited:
@@ -1652,6 +1653,9 @@ def installed_local_model_names(*, require_service=False) -> set[str]:
             value = model.get(key)
             if isinstance(value, str) and value:
                 names.add(value)
+                # The implicit latest tag names the same installed model.
+                if value.endswith(":latest"):
+                    names.add(value.removesuffix(":latest"))
     return names
 
 

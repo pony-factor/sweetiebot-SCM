@@ -2,7 +2,7 @@
 
 const assert = require('assert');
 const { keywordScore, bestMatchingLine, chunkText, normalizeVector, cosine } = require('../../../extension/search/core');
-const { normalizeBaseUrl } = require('../../../extension/search/ollama');
+const { normalizeBaseUrl, resolveChatModel } = require('../../../extension/search/ollama');
 
 assert(keywordScore('DTC federal reserve', 'DTC applied for Federal Reserve membership') > 0.7);
 assert.strictEqual(keywordScore('fedaral resreve', 'Federal Reserve membership'), 0);
@@ -29,9 +29,49 @@ assert.throws(() => normalizeBaseUrl('https://example.com'), /local Ollama/);
 for (const address of ['https://localhost:11434', 'http://user:pass@localhost:11434', 'http://localhost:11434/path']) {
   assert.throws(() => normalizeBaseUrl(address), /local HTTP/);
 }
-const { withOllamaLease } = require('../../../extension/search/ollama-scheduler');
+const { withOllamaLease, inferencePayload } = require('../../../extension/search/ollama-scheduler');
+
+async function verifyModelReuse() {
+  const payload = { model: 'shared:latest', options: { num_predict: 32, temperature: .2 } };
+  for (const endpoint of ['/api/generate', '/api/chat', '/api/embed']) {
+    assert.deepStrictEqual(inferencePayload(endpoint, payload), { ...payload, keep_alive: '10m' });
+    assert.strictEqual(inferencePayload(endpoint, { ...payload, keep_alive: 0 }).keep_alive, 0);
+  }
+  assert.strictEqual(inferencePayload('/api/show', payload), payload);
+  assert.strictEqual(payload.keep_alive, undefined);
+  const checked = [];
+  const dependencies = {
+    config: async () => 'commit:7b',
+    get: async () => ({ models: [
+      { name: 'commit:7b', expires_at: '2026-12-08T00:10:00Z' },
+      { name: 'different:cloud' },
+      { name: 'remote:7b', remote_host: 'https://example.invalid' },
+      { name: 'vectors:latest', expires_at: '2026-12-08T00:20:00Z' },
+      { name: 'contains-embed:latest', expires_at: '2026-12-08T00:15:00Z' }
+    ] }),
+    show: async (_url, endpoint, request) => {
+      assert.strictEqual(endpoint, '/api/show');
+      checked.push(request.model);
+      if (request.model === 'commit:7b') return { remote_model: 'cloud', capabilities: ['completion'], model_info: { mock: true } };
+      return { model_info: { mock: true }, capabilities: request.model === 'vectors:latest' ? ['embedding'] : ['completion'] };
+    }
+  };
+  assert.strictEqual(await resolveChatModel({ chatModel: 'pinned:3b' }, dependencies), 'pinned:3b');
+  assert.deepStrictEqual(checked, []);
+  assert.strictEqual(await resolveChatModel({ chatModel: '' }, dependencies), 'contains-embed:latest');
+  assert.deepStrictEqual(checked, ['commit:7b', 'vectors:latest', 'contains-embed:latest']);
+  assert.strictEqual(await resolveChatModel({}, {
+    config: async () => 'commit:7b', get: async () => ({ models: [] }),
+    show: async () => ({ model_info: { mock: true }, capabilities: ['completion'] })
+  }), 'commit:7b');
+  await assert.rejects(resolveChatModel({}, {
+    config: async () => 'commit:7b', get: async () => ({ models: [] }),
+    show: async () => ({ capabilities: ['embedding'], model_info: { mock: true } })
+  }), /No compatible local chat model/);
+}
 
 async function verifySharedLease() {
+  await verifyModelReuse();
   let active = 0;
   let completed = 0;
   const request = () => withOllamaLease('interactive', async signal => {

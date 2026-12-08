@@ -400,7 +400,7 @@ SETTINGS = (
     Setting("workspaceSearchPlaceholder", "sweetiebot.workspace-search-placeholder", "Search box placeholder", "Text shown inside the empty EFS search field, e.g. SATS. Leave blank for the original hint.", "Search", "optional_text"),
     Setting("workspaceSearchEmbeddingModel", "sweetiebot.workspace-search-embedding-model", "Search embedding model", "Turns workspace passages into searchable meaning. Choose an embedding model, separate from chat models.", "Search", "model"),
     Setting("workspaceSearchAskOllama", "sweetiebot.workspace-search-ask-ollama", "Ask Ollama", "Show the Ask Ollama action in EFS search results.", "Search"),
-    Setting("workspaceSearchChatModel", "sweetiebot.workspace-search-chat-model", "Ask Ollama chat model", "Ollama chat model used by Ask Ollama. Required when Ask Ollama is enabled.", "Search", "optional_model"),
+    Setting("workspaceSearchChatModel", "sweetiebot.workspace-search-chat-model", "Ask Ollama chat model", "Ollama chat model used by Ask Ollama. Leave blank to reuse a compatible loaded local model automatically.", "Search", "optional_model"),
     Setting("workspaceSearchOllamaUrl", "sweetiebot.workspace-search-ollama-url", "Shared Ollama server", "All Sweetiebot Ollama requests use http://127.0.0.1:11434. Legacy loopback URLs are normalized when saved.", "Search", "url"),
     Setting("workspaceSearchMode", "sweetiebot.workspace-search-mode", "Search ranking", "Default ranking mode for search results.", "Search", "select", ("hybrid", "semantic", "exact")),
     Setting("workspaceSearchAutoReindex", "sweetiebot.workspace-search-auto-reindex", "Automatically refresh search index", "Refresh the workspace search index every two minutes.", "Search"),
@@ -552,7 +552,7 @@ def validate_models(settings: dict) -> None:
     models, status = fetch_ollama_models()
     installed = {name if ":" in name.rsplit("/", 1)[-1] else name + ":latest" for name in models}
     required = ["workspaceSearchEmbeddingModel"]
-    if settings.get("workspaceSearchAskOllama"):
+    if settings.get("workspaceSearchAskOllama") and settings.get("workspaceSearchChatModel"):
         required.append("workspaceSearchChatModel")
     if settings.get("aiCommit") and settings.get("aiBackend", "ollama") == "ollama":
         required.extend(["aiCommitModel", "aiCommitLowMemoryModel"])
@@ -733,8 +733,6 @@ def parse_submission(values: dict[str, list[str]]) -> dict[str, bool | str]:
         parsed["postCommitAction"] = "none"
     # The branch machinery also supplies Sync and Home when the picker is hidden.
     parsed["branchPicker"] = bool(active & {"branch", "sync", "home"})
-    if parsed.get("workspaceSearchAskOllama") and not parsed.get("workspaceSearchChatModel"):
-        raise ValueError("Ask Ollama requires a chat model.")
     return parsed
 
 
@@ -2092,16 +2090,6 @@ for (const button of document.querySelectorAll('.download-model')) {{
 }}
 updateModelRows();
 
-const askOllamaToggle = document.querySelector('input[name="workspaceSearchAskOllama"]');
-const askOllamaModel = document.querySelector('input[name="workspaceSearchChatModel"]');
-function updateAskOllamaRequirement() {{
-  if (!askOllamaToggle || !askOllamaModel) return;
-  askOllamaModel.required = askOllamaToggle.checked;
-}}
-if (askOllamaToggle && askOllamaModel) {{
-  askOllamaToggle.addEventListener('change', updateAskOllamaRequirement);
-  updateAskOllamaRequirement();
-}}
 {WELCOME_SCRIPT}
 const settingsServerInstance = {instance_json};
 if (settingsServerInstance) {{

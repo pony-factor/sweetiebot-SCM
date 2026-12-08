@@ -15,8 +15,17 @@ import time
 import uuid
 
 WAIT_SECONDS = 300
+MODEL_KEEP_ALIVE = "10m"
+INFERENCE_ENDPOINTS = frozenset({"/api/generate", "/api/chat", "/api/embed", "/api/embeddings"})
 AGING_NS = 30 * 10**9
 TICKET = re.compile(r"^ticket-([01])-(\d+)-([0-9a-f]{32})$")
+
+
+def inference_payload(endpoint, payload):
+    """Apply shared idle retention without changing model identity or options."""
+    if endpoint not in INFERENCE_ENDPOINTS or not isinstance(payload, dict) or not payload.get("model"):
+        return payload
+    return {"keep_alive": MODEL_KEEP_ALIVE, **payload}
 
 
 def scheduler_directory():

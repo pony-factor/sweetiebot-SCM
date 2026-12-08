@@ -5,6 +5,16 @@ const path = require('node:path');
 const { spawn } = require('node:child_process');
 const { resolvePythonExecutable, pythonLaunchError } = require('../ui/python-runtime');
 
+const MODEL_KEEP_ALIVE = '10m';
+const INFERENCE_ENDPOINTS = new Set(['/api/generate', '/api/chat', '/api/embed', '/api/embeddings']);
+
+// Same residency policy as the Python transport, without altering explicit
+// lifetimes, model identity, or independent request options.
+function inferencePayload(endpoint, payload) {
+  if (!INFERENCE_ENDPOINTS.has(endpoint) || !payload?.model) return payload;
+  return { keep_alive: MODEL_KEEP_ALIVE, ...payload };
+}
+
 function helperPath() {
   const installed = path.join(__dirname, '..', 'ollama-scheduler.py');
   return fs.existsSync(installed) ? installed : path.join(__dirname, '..', '..', 'scripts', 'ollama-scheduler.py');
@@ -51,4 +61,4 @@ function withOllamaLease(priority, task) {
   });
 }
 
-module.exports = { withOllamaLease };
+module.exports = { withOllamaLease, inferencePayload, MODEL_KEEP_ALIVE };

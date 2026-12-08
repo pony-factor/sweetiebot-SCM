@@ -6,7 +6,7 @@ const { execFile } = require('node:child_process');
 const { promisify } = require('node:util');
 const { resolveCommitRepository } = require('../commits/codex/manual');
 const { normalizeBaseUrl } = require('../search/ollama');
-const { withOllamaLease } = require('../search/ollama-scheduler');
+const { withOllamaLease, inferencePayload } = require('../search/ollama-scheduler');
 const { gitCredentialIdentity, reviewerIdentity } = require('../github/reviewer-account');
 const runFile = promisify(execFile);
 const STATE_KEY = 'sweetiebot.aiReviewReplyPending.v1';
@@ -174,10 +174,10 @@ async function assessWithOllama(vscode, job, patch) {
       const response = await fetch(new URL('/api/generate', endpoint), {
         method: 'POST', signal, redirect: 'error',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
+        body: JSON.stringify(inferencePayload('/api/generate', {
           model, stream: false, format: 'json', prompt,
           options: { temperature: 0, num_predict: 600 }
-        })
+        }))
       });
       if (!response.ok) {
         await response.body?.cancel();

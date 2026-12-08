@@ -114,7 +114,8 @@ async function run() {
     attemptedModels.length = 0;
     globalThis.fetch = async (url, options) => {
       assert.equal(String(url), 'http://127.0.0.1:11434/api/generate');
-      const { model } = JSON.parse(options.body);
+      const { model, keep_alive } = JSON.parse(options.body);
+      assert.equal(keep_alive, '10m');
       attemptedModels.push(model);
       if (model === 'missing-model') return new Response(null, { status: 404 });
       return Response.json({ response: '{"resolved":true,"explanation":"Handled null."}' });

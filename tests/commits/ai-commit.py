@@ -473,6 +473,14 @@ class ConfigurationTests(unittest.TestCase):
         self.assertEqual(ai_commit.installed_local_model_names(), {"primary:test"})
 
 
+    @patch.object(ai_commit, "ollama_json", return_value={"models": [
+        {"name": "shared:latest"}, {"name": "different:small"},
+    ]})
+    def test_inventory_recognizes_the_implicit_latest_alias(self, _request):
+        self.assertEqual(ai_commit.installed_local_model_names(),
+                         {"shared", "shared:latest", "different:small"})
+
+
 class TitleGenerationAdmissionTests(unittest.TestCase):
     def test_memory_pressure_adapts_global_parallelism(self):
         gib = 1024**3

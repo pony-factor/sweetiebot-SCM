@@ -140,6 +140,7 @@ class TitleTests(unittest.TestCase):
             request.return_value.__enter__.return_value.read.return_value = b'{"response":"ok"}'
             self.assertEqual(ai_commit.ollama_json("/api/generate", {"model": "local"}), {"response": "ok"})
             self.assertEqual(request.call_args.kwargs["timeout"], 300)
+            self.assertEqual(json.loads(request.call_args.args[0].data), {"model": "local", "keep_alive": "10m"})
 
     def test_expired_budget_falls_back_before_retrying(self):
         clock = [0.0]

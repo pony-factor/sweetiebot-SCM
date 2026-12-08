@@ -56,7 +56,7 @@ Magic Settings organizes its existing pages under **Source Control & Commits**, 
 | `sweetiebot.workspaceSearch.maxFiles` | `5000` | Index candidate-file limit |
 | `sweetiebot.workspaceSearch.maxFileSizeMB` | `10` | Maximum direct file indexing size |
 | `sweetiebot.workspaceSearch.resultLimit` | `100` | Result passage limit |
-| `sweetiebot.workspaceSearch.askOllama` | `false` | Optional chat action; chat model required |
+| `sweetiebot.workspaceSearch.askOllama` | `false` | Optional chat action; pin a chat model or leave it blank for compatible resident-model reuse |
 | `sweetiebot.pullRequestQuickMerge` | `true` | Show guarded squash action |
 | `sweetiebot.automaticAppRepair` | `true` | Restore compatible patches |
 | `sweetiebot.codexKeepAwake` | `true` | Hold macOS awake while Codex works |
