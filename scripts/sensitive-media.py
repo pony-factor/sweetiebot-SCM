@@ -169,17 +169,32 @@ def office_xml(data, metadata=False):
     if re.search(br'<!\s*(?:DOCTYPE|ENTITY)', data.replace(b'\x00', b''), re.I):
         raise ValueError('Document XML declaration is unsupported.')
     root = ElementTree.fromstring(data)
-    values = []
     author = False
-    for item in root.iter():
+    values = []
+    parts = [(root, False)]
+    while parts:
+        item, tail = parts.pop()
+        if tail:
+            if item.tail and item.tail.strip():
+                values.append(item.tail.strip())
+            continue
         tag = office_member_name(item.tag)
         if metadata and tag in {'creator', 'initial-creator', 'lastmodifiedby', 'author', 'printed-by',
                                 'company', 'manager'} and item.text and item.text.strip():
             author = True
+        if not metadata and tag in {'p', 'si', 'row'}:
+            # Rich-text runs can split a word or credential within a paragraph.
+            if tag == 'row':
+                value = '\t'.join(''.join(cell.itertext()).strip() for cell in item)
+            else:
+                value = ''.join(item.itertext()).strip()
+            if value:
+                values.append(value)
+            continue
         if item.text and item.text.strip():
             values.append(item.text.strip())
-        if item.tail and item.tail.strip():
-            values.append(item.tail.strip())
+        for child in reversed(item):
+            parts.extend(((child, True), (child, False)))
     return '\n'.join(values), author
 
 

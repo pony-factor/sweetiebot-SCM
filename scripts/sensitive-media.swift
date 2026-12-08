@@ -60,6 +60,7 @@ func hasText(_ value: Any?) -> Bool {
 func analyze(_ image: CGImage, page: inout Page) {
     let text = VNRecognizeTextRequest()
     text.recognitionLevel = .accurate
+    if #available(macOS 13.0, *) { text.automaticallyDetectsLanguage = true }
     let codes = VNDetectBarcodesRequest()
     let handler = VNImageRequestHandler(cgImage: image, options: [:])
     do {

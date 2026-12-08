@@ -75,7 +75,8 @@ class MediaTests(BackgroundCommitFixture):
 
     def test_office_extracts_metadata_text_and_embedded_images_without_following_links(self):
         raw = office({
-            'word/document.xml': f'<w:r xmlns:w="urn:fixture"><w:t>password={TOKEN}</w:t></w:r>',
+            'word/document.xml': ('<w:p xmlns:w="urn:fixture"><w:r><w:t>pass</w:t></w:r>'
+                                  f'<w:r><w:t>word={TOKEN}</w:t></w:r></w:p>'),
             'docProps/core.xml': '<core xmlns:d="urn:fixture"><d:creator>Made Up Author</d:creator></core>',
             'word/media/image.png': b'\x89PNG\r\n\x1a\nfictional image fixture',
             'word/_rels/document.xml.rels': '<Relationships><Relationship Target="https://example.invalid/never-fetch"/></Relationships>',
