@@ -150,6 +150,24 @@ async function run() {
     const target = git('commit-tree', base + '^{tree}', '-p', base, '-m', 'Incoming fixture');
     const details = { branch: 'topic', head: base, target, defaultBranch: 'main' };
     let cancel;
+    async function secondPass(firstResponse, proposal) {
+      assert.equal(firstResponse.status, 200);
+      const first = await firstResponse.json();
+      assert.equal(first.syncReviewPending, true, 'First pass cannot release a candidate');
+      const callback = new URLSearchParams(new URL(first.continueUrl).hash.slice(1)).get('return_to');
+      const { prompt } = await (await fetch(callback + '/prompt')).json();
+      assert.match(prompt, /INDEPENDENT SECOND PASS/);
+      const evidence = JSON.parse(prompt.slice(prompt.lastIndexOf('\n\n') + 2));
+      assert.deepEqual(evidence.firstProposal, JSON.parse(JSON.stringify(proposal)));
+      const post = result => fetch(callback, { method: 'POST',
+        headers: { Origin: new URL(callback).origin, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ version: 1, repository, results: [result] }) });
+      assert.equal((await post(proposal)).status, 400, 'Replaying first pass cannot bypass independent review');
+      const reviewed = { ...proposal, reviewOf: evidence.reviewOf, reviewedChangeIds: evidence.reviewedChangeIds };
+      assert.equal((await post({ ...reviewed, reviewOf: '0'.repeat(64) })).status, 400);
+      assert.equal((await post({ ...reviewed, reviewedChangeIds: [...reviewed.reviewedChangeIds, 'invented'] })).status, 400);
+      assert.deepEqual(await (await post(reviewed)).json(), { syncPreview: true });
+    }
     const webUI = {
       ...syncUI, ProgressLocation: { Notification: 15 },
       window: { ...syncUI.window, withProgress: async (options, task) => {
@@ -192,7 +210,7 @@ async function run() {
           assert.equal(oneSide.status, 400);
           assert.match((await oneSide.json()).error, /before choosing one side/);
         }
-        assert.deepEqual(await (await post(proposal)).json(), { syncPreview: true });
+        await secondPass(await post(proposal), proposal);
       } }
     };
     approve = false;
@@ -275,7 +293,7 @@ async function run() {
       });
       assert.equal((await post({ ...proposal, resolutionHunks: proposal.resolutionHunks.slice(1) })).status, 400);
       assert.equal((await post({ ...proposal, decisions: proposal.decisions.slice(1) })).status, 400);
-      assert.deepEqual(await (await post(proposal)).json(), { syncPreview: true });
+      await secondPass(await post(proposal), proposal);
     };
     approve = true;
     onReview = async (_html, receive) => {
@@ -337,9 +355,7 @@ async function run() {
         return { path: name, hunks: [{ index: 0, choice: conflict.choice, resolved: conflict.resolved,
           reason: 'The replacement documentation determines whether the edited path survives.' }] };
       });
-      const post = () => fetch(callback, {
-        method: 'POST', headers: { Origin: new URL(callback).origin, 'Content-Type': 'application/json' },
-        body: JSON.stringify({ version: 1, repository, results: [{
+      const proposal = () => ({
           headSha: base, baseSha: details.target, resolutionHunks,
           changeAudit: changeInventory.files.flatMap(file => file.changes.map(change => ({
             id: change.id, disposition: 'superseded',
@@ -347,12 +363,15 @@ async function run() {
           }))),
           decisions: files.map(file => ({ path: file.path, title: '🛠️ Reconcile the document changes',
             description: 'Retain the documentation where it belongs and remove superseded paths.' }))
-        }] })
+      });
+      const post = () => fetch(callback, {
+        method: 'POST', headers: { Origin: new URL(callback).origin, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ version: 1, repository, results: [proposal()] })
       });
       resolutionHunks.find(file => file.path === 'delete.txt').hunks[0].choice = 'both-theirs-first';
       assert.equal((await post()).status, 400);
       resolutionHunks.find(file => file.path === 'delete.txt').hunks[0].choice = 'theirs';
-      assert.deepEqual(await (await post()).json(), { syncPreview: true });
+      await secondPass(await post(), proposal());
     };
     onReview = html => {
       assert.match(html, /Delete file/);

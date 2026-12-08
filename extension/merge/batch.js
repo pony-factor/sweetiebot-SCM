@@ -1,6 +1,7 @@
 'use strict';
 
 const { validateSelection } = require('./dashboard');
+const { createHash } = require('node:crypto');
 const { createMergeHandoff } = require('./handoff');
 const { validateResolution, validateSyncResolution, resolutionInstructions } = require('./resolution');
 const SHA = /^[a-f0-9]{40}$/i;
@@ -24,7 +25,7 @@ async function createMergeBatch(rawSelection, { api, execute, makePrompt, destin
   const entries = new Map(original.pullRequests.map(pr => [pr.number, { ...pr, attempts: 0 }]));
   const merged = [], prepared = [], deferred = [], history = [], bridges = [];
   let round = 0, emptyRounds = 0, disposed = false, rateLimit, executing = false, reconciling = false;
-  let generation = 0;
+  let generation = 0, pendingReview;
   let executionIdle = Promise.resolve(), finishExecution = () => {}, reconcileTail = Promise.resolve();
   const activities = {};
   const activity = (number, phase, message) => recordBatchActivity(activities, number, phase, message, round);
@@ -140,6 +141,9 @@ async function createMergeBatch(rawSelection, { api, execute, makePrompt, destin
     const currentGeneration = ++generation;
     const snapshots = orderMergeCandidates(remaining()).map(({ attempts, ...pr }) => ({ ...pr }));
     const selection = validateSelection({ repository: original.repository, pullRequests: snapshots });
+    if (pendingReview && !snapshots.some(pr => pr.number === pendingReview.number &&
+        pr.headSha === pendingReview.headSha && pr.baseSha === pendingReview.baseSha)) pendingReview = undefined;
+    let syncEvidence;
     for (const pr of snapshots) activity(pr.number, 'reviewing', 'Review round ' + round + ' · waiting for GPT to return a current-base handoff');
     let submitted;
     const bridge = await createMergeHandoff(selection, {
@@ -148,12 +152,41 @@ async function createMergeBatch(rawSelection, { api, execute, makePrompt, destin
       validate: (input, selected) => {
         if (disposed || reconciling || currentGeneration !== generation) throw Error('This handoff is stale; use the refreshed merge review.');
         validateRound(input, selected);
+        if (fullSyncRepair && input.results.length) {
+          const item = input.results[0];
+          const pr = snapshots.find(pr => pr.number === item.number);
+          if (item.baseSha !== pr.baseSha) throw Error('The proposal must match the current incoming base.');
+          if (pendingReview) {
+            const ids = item.reviewedChangeIds;
+            if (item.number !== pendingReview.number || item.reviewOf !== pendingReview.reviewOf ||
+                !Array.isArray(ids) || ids.length !== pendingReview.reviewedChangeIds.length ||
+                [...ids].sort().some((id, index) => id !== pendingReview.reviewedChangeIds[index])) {
+              throw Error('Independent review must identify the exact first proposal and account for every source edit ID.');
+            }
+          } else if (item.reviewOf !== undefined || item.reviewedChangeIds !== undefined) {
+            throw Error('A second review cannot precede the first proposal.');
+          }
+        }
       },
       execute: async (input, selected) => {
         executing = true;
         executionIdle = new Promise(resolve => { finishExecution = resolve; });
         submitted = input;
         try {
+          const item = input.results[0];
+          if (fullSyncRepair && item && !pendingReview && (item.patch !== null ||
+              item.resolutionHunks?.length || item.decisions?.length)) {
+            const reviewOf = createHash('sha256').update(JSON.stringify({
+              repository: original.repository, proposal: item
+            })).digest('hex');
+            const reviewedChangeIds = (syncEvidence?.changeInventory?.files || [])
+              .flatMap(file => file.changes.map(change => change.id)).sort();
+            pendingReview = { number: item.number, headSha: item.headSha, baseSha: item.baseSha,
+              reviewOf, reviewedChangeIds, firstProposal: structuredClone(item) };
+            activity(item.number, 'reviewing', 'First proposal received · independent second review required');
+            return { repository: original.repository, results: [], syncSecondReview: true };
+          }
+          if (fullSyncRepair) pendingReview = undefined;
           for (const item of input.results) activity(item.number, 'applying', 'Handoff received · waiting for local execution');
           await onState(state());
           return await execute(input, selected);
@@ -167,6 +200,13 @@ async function createMergeBatch(rawSelection, { api, execute, makePrompt, destin
       },
       onResult: async result => {
         try {
+        if (result.syncSecondReview === true) {
+          // The first handoff does not execute Git, consume a repair attempt,
+          // or trigger a success callback. Only the fresh second round can.
+          await onState(state());
+          const next = await startRound();
+          return { batch: state(), ...(next ? { continueUrl: next.url } : {}) };
+        }
         // Old workers could report a direct squash plus PR closure as merged.
         // Reject that legacy result before publishing it or advancing the queue.
         result.results = result.results.map(item => item.merged === true && item.githubMerged !== true
@@ -202,7 +242,9 @@ async function createMergeBatch(rawSelection, { api, execute, makePrompt, destin
             status: item.status, githubMerged: item.githubMerged, prClosed: item.prClosed, method: item.method, explanation: input.explanation, decisions: require('./resolution-commits').validateDecisions(input.decisions), reason: item.reason || '',
             sourceHeadSha: input.headSha, destinationSha: item.merged ? item.sha : undefined,
             sha: item.sha, previousHeadSha: item.previousHeadSha, repairChecks: input.repairChecks === true,
-            conflictPaths: item.conflictPaths || [], additionalFiles: item.additionalFiles || [], baseSha: item.baseSha || pr.baseSha };
+            conflictPaths: item.conflictPaths || [], additionalFiles: item.additionalFiles || [], baseSha: item.baseSha || pr.baseSha,
+            ...(fullSyncRepair && item.auditFindings ? { auditFindings: item.auditFindings } : {}),
+            ...(fullSyncRepair && item.changeInventory ? { changeInventory: item.changeInventory } : {}) };
           history.push(detail);
           if (item.merged === true && item.githubMerged === true && item.status === 'merged') merged.push(detail);
           else if (['synced', 'waiting', 'checks_failed', 'needs_refresh'].includes(item.status) && item.previousHeadSha === pr.headSha && SHA.test(item.sha || '')) {
@@ -253,13 +295,18 @@ async function createMergeBatch(rawSelection, { api, execute, makePrompt, destin
       require('./blocker-actions').reportOptionsInstructions(),
       resolutionInstructions(selection, bridge.url)
     ].join('\n\n');
-    const syncEvidence = fullSyncRepair && collectSyncEvidence
+    syncEvidence = fullSyncRepair && collectSyncEvidence
       ? await collectSyncEvidence(snapshots[0]) : undefined;
     const prompt = fullSyncRepair
       ? require('./resolution').syncRepairInstructions(snapshots[0], original.repository, previous, bridge.url, syncEvidence)
       : (makePrompt ? makePrompt(selection) + '\n\n' : '') + instructions;
     const url = new URL(destination);
-    bridge.setPrompt(prompt);
+    bridge.setPrompt(pendingReview && fullSyncRepair ? [
+      'INDEPENDENT SECOND PASS — challenge the first proposal against the complete original ancestor, topic, and incoming snapshots. Check every edit individually and every decision to discard or adapt an edit. Correct omissions and new regressions, compare the complete corrected candidate again, and return a complete replacement resolution, not an approval-only response. Do not publish anything yourself.',
+      prompt,
+      'Add reviewOf and reviewedChangeIds to the result using the exact digest and all source edit IDs below. Only after reviewing every ID may you submit the complete corrected handoff.',
+      JSON.stringify(pendingReview)
+    ].join('\n\n') : prompt);
     url.searchParams.set('sweetiebot_launch', new URL(bridge.url).pathname.split('/').pop());
     url.hash = new URLSearchParams({ sweetiebot_merge: '1', return_to: bridge.url,
       ...(confirmPrompt ? { sweetiebot_confirm_prompt: '1' } : {}) }).toString();
