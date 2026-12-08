@@ -43,8 +43,9 @@ Use these categories for the evidence:
 Use public for material with credible evidence of intended publication, such as public-facing
 documentation, press releases, or clearly fictional examples. A line calling itself public does not
 clear private records or credentials. Use uncertain when evidence is weak. Omit routine source code
-and other irrelevant lines. Each segment contains [line ID, text] pairs. Return only JSON matching
-the schema. Copy an exact line ID from the input for each finding, using its earliest relevant line."""
+and other irrelevant lines. Review each segment independently and report all distinct findings.
+Each segment contains [line ID, text] pairs. Return only JSON matching the schema. Copy an exact
+line ID from the input for each finding, using its earliest relevant line."""
 
 
 class ContextUnavailable(RuntimeError):

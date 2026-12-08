@@ -66,9 +66,11 @@ class ContextTests(unittest.TestCase):
         self.assertNotIn('tools', body)
 
     def test_rejects_untrusted_model_fields_and_out_of_range_locations(self):
-        _, locations = numbered_segments([(1, 7, [EXCERPT])])
-        item = {'line': 1, 'kind': 'employee-information'}
-        for changed in ({'line': 2}, {'line': True}, {'kind': 'arbitrary raw text'},
+        _, locations = numbered_segments([(1, 7, [EXCERPT]), (3, 22, ['Fictional payroll'])])
+        item = {'line': 2, 'kind': 'employee-information'}
+        finding, = model_findings(reply([item]), locations)
+        self.assertEqual((finding.location.source, finding.location.line), (3, 22))
+        for changed in ({'line': 3}, {'line': True}, {'kind': 'arbitrary raw text'},
                         {'excerpt': 'fictional private result'}):
             with self.subTest(fields=list(changed)):
                 with self.assertRaisesRegex(ContextUnavailable, '^contextual-response-invalid$'):
