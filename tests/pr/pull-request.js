@@ -3,6 +3,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
+const { normalizePonyProfile } = require('../../extension/codex/pony-profile');
 const { resolveForkPullRequestTarget, chooseForkPullRequestTarget } = require('../../extension/github/fork-pr-target');
 const {
   codexConversationUrl,
@@ -182,10 +183,14 @@ async function run() {
     assert.equal(legacy.source, canonical.source);
     assert(!ponyCatalog.packs.some(pack => pack.names.includes(old)));
   }
-  assert.equal(matchSweetiebotPonyCatalog('frazzle-rock', ponyCatalog).name, 'Frazzle Rock');
-  assert.equal(matchSweetiebotPonyCatalog('frazzle-rock', ponyCatalog).packId, 'g4-mares');
+  const frazzleRock = matchSweetiebotPonyCatalog('frazzle-rock', ponyCatalog);
+  assert.equal(frazzleRock.canonicalSlug, 'frazzle-rock');
+  assert.equal(normalizePonyProfile(frazzleRock).name, 'Frazzle Rock');
+  assert.equal(frazzleRock.packId, 'g4-mares');
   assert.equal(allSelectableNames.filter(name => name === 'frazzle-rock').length, 1);
-  assert.equal(matchSweetiebotPonyCatalog('pretzel-twist', ponyCatalog).name, 'Pretzel Twist');
+  const pretzelTwist = matchSweetiebotPonyCatalog('pretzel-twist', ponyCatalog);
+  assert.equal(pretzelTwist.canonicalSlug, 'pretzel-twist');
+  assert.equal(normalizePonyProfile(pretzelTwist).name, 'Pretzel Twist');
   assert.equal(allSelectableNames.filter(name => name === 'pretzel-twist').length, 1);
   for (const retired of ['pretzel', 'nasal-pony', 'nasal-ponypretzel']) {
     assert.equal(matchSweetiebotPonyCatalog(retired, ponyCatalog), undefined);
