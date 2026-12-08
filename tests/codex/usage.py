@@ -61,14 +61,44 @@ class CodexUsageTests(unittest.TestCase):
         self.assertIn('fallback:glyph,conversationId:et}),indicator:"chevron",value:location', patched)
         self.assertIn('const scmToolkitPreserveRunLocation = true', patched)
         self.assertIn('"reset-at":p.resetsAt,"window-minutes":p.windowDurationMins,"show-pie":"true"', patched)
-        self.assertEqual(codex_usage.transform(patched, pie_indicator=True, reset_time_pie=True), patched)
+        self.assertEqual(codex_usage.transform(
+            patched, pie_indicator=True, reset_time_pie=True, model_bridge=True), patched)
         self.assertEqual(codex_usage.transform(patched, enabled=False), original)
         self.assertEqual(codex_usage.transform(patched, reset_countdown=False), original)
-        hidden = codex_usage.transform(patched, hide_reset_times=True, pie_indicator=True)
+        hidden = codex_usage.transform(
+            patched, hide_reset_times=True, pie_indicator=True, model_bridge=True)
         self.assertIn('t=null,h[0]=p.resetsAt', hidden)
         self.assertNotIn('"show-pie":"true"', hidden)
         checked = subprocess.run(['node', '--input-type=module', '--check'], input=patched,
                                  text=True, capture_output=True)
+        self.assertEqual(checked.returncode, 0, checked.stderr)
+
+    def test_async_model_bridge_captures_code_setting_for_external_model(self):
+        patched = codex_usage.transform(
+            ASYNC_FIXTURE, pie_indicator=False, reset_countdown=False, model_bridge=True)
+        checked = subprocess.run(['node', '--input-type=module'], input=f'''
+            import assert from 'node:assert/strict';
+            const tw = {{c: () => ({{activeMode: {{settings: {{
+                model: 'ollama/qwen2.5:7b', reasoningEffort: 'high'
+            }}}}}})}};
+            const n = {{jsx: (tag, props) => typeof tag === 'function' ? tag(props) : ({{tag, props}})}};
+            const u = {{memo: component => component}};
+            const native = {{Trigger: 'trigger'}};
+            const label = 'Run location';
+            const location = 'local';
+            const glyph = {{icon: 'native'}};
+            {patched.split(codex_usage.START, 1)[0]}
+            const exports = {{}};
+            __webpack_modules__.utility(null, exports, {{d: Object.assign}});
+            const composer = exports.ComposerUtilityBar();
+            const rendered = composer({{conversationId: 'chat'}});
+            assert.equal(rendered.tag, 'trigger');
+            assert.deepEqual({{...globalThis.scmToolkitActiveCodexModels}}, {{
+                chat: {{model: 'ollama/qwen2.5:7b', effort: 'high'}},
+            }});
+            assert.equal(globalThis.scmToolkitActiveCodexModel.conversationId, 'chat');
+            assert.equal(globalThis.scmToolkitActiveCodexModel.model, 'ollama/qwen2.5:7b');
+        ''', text=True, capture_output=True)
         self.assertEqual(checked.returncode, 0, checked.stderr)
 
     def test_async_usage_icon_renders_before_usage_query_is_available(self):
@@ -120,7 +150,8 @@ class CodexUsageTests(unittest.TestCase):
                 directory, pie_indicator=False, reset_countdown=False, cloud_tasks=True)
         self.assertEqual(codex_usage.transform(patched, enabled=False), original)
         self.assertEqual(codex_usage.transform(
-            patched, reset_countdown=False, cloud_tasks=True, auth_signal=('auth', 'PO')), patched)
+            patched, reset_countdown=False, cloud_tasks=True, auth_signal=('auth', 'PO'),
+            model_bridge=True), patched)
         checked = subprocess.run(['node', '--input-type=module'], input=f'''
             import assert from 'node:assert/strict';
             let auth;
@@ -134,6 +165,7 @@ class CodexUsageTests(unittest.TestCase):
             load.d = Object.assign;
             const n = {{jsx: (tag, props) => typeof tag === 'function' ? tag(props) : ({{tag, props}})}};
             const u = {{memo: component => component}};
+            const tw = {{c: () => ({{activeMode: {{settings: {{model: 'gpt-6.2-sol'}}}}}})}};
             const native = {{Trigger: 'trigger'}};
             const laptop = {{asset: Symbol('laptop')}};
             const remoteIcon = {{props: {{asset: Symbol('remote')}}}};

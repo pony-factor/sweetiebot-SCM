@@ -131,7 +131,8 @@ function scmToolkitDisposeActionButton(widget) {
     widget.scmToolkitPressState = undefined;
 }
 
-function scmToolkitCustomizeSyncLabels(widget, configuration, settings) {
+function scmToolkitCustomizeSyncLabels(widget, configuration, settings, readPush = () =>
+    configuration.getValue('sweetiebot.repositoryPushPreferences')?.[widget.scmToolkitPushRoot?.fsPath] === true) {
     const doc = widget.element.ownerDocument;
     const Observer = doc.defaultView?.MutationObserver;
     if (!Observer) return;
@@ -166,8 +167,7 @@ function scmToolkitCustomizeSyncLabels(widget, configuration, settings) {
         const hasOutgoing = Boolean(action.querySelector('.codicon-arrow-up'));
         const hasIncoming = Boolean(action.querySelector('.codicon-arrow-down'));
         // A commit-and-push can briefly show no ahead count during the push.
-        const pushWithoutCounts = !hasIncoming && !hasOutgoing
-            && configuration.getValue('git.postCommitCommand') === 'push';
+        const pushWithoutCounts = !hasIncoming && !hasOutgoing && readPush();
         const fallbackDirection = ((hasOutgoing && !hasIncoming) || (spinning && pushWithoutCounts)) ? 'up'
             : hasIncoming && !hasOutgoing ? 'down' : undefined;
         let renamedDirection;
@@ -289,7 +289,7 @@ function scmToolkitCustomizeSyncLabels(widget, configuration, settings) {
             || event.affectsConfiguration('sweetiebot.hideOutgoingSyncArrow')
             || event.affectsConfiguration('sweetiebot.hideIncomingSyncCount')
             || event.affectsConfiguration('sweetiebot.hideOutgoingSyncCount')
-            || event.affectsConfiguration('git.postCommitCommand')) update();
+            || event.affectsConfiguration('sweetiebot.repositoryPushPreferences')) update();
     });
     widget.disposables.add({
         dispose() {
@@ -299,13 +299,15 @@ function scmToolkitCustomizeSyncLabels(widget, configuration, settings) {
         }
     });
     update();
+    return update;
 }
 
 function scmToolkitCustomizeCommitButtonLabel(
     widget,
     configuration,
     commitLabel,
-    commitAndSendLabel
+    commitAndSendLabel,
+    readPush = () => configuration.getValue('sweetiebot.repositoryPushPreferences')?.[widget.scmToolkitPushRoot?.fsPath] === true
 ) {
     const fallbackCommitValue = String(commitLabel ?? '').trim();
     const fallbackCommitAndSendValue = String(commitAndSendLabel ?? '').trim();
@@ -354,7 +356,7 @@ function scmToolkitCustomizeCommitButtonLabel(
             'commitAndSendButtonLabel',
             fallbackCommitAndSendValue
         );
-        const current = configuration.getValue('git.postCommitCommand') === 'push'
+        const current = readPush()
             ? (commitAndSendValue || commitValue)
             : commitValue;
         if (!button || !current || button.querySelector('.codicon-sync')) return;
@@ -378,7 +380,7 @@ function scmToolkitCustomizeCommitButtonLabel(
 
     const configurationDisposable = configuration.onDidChangeConfiguration(event => {
         if (
-            event.affectsConfiguration('git.postCommitCommand')
+            event.affectsConfiguration('sweetiebot.repositoryPushPreferences')
             || event.affectsConfiguration('sweetiebot.commitButtonLabel')
             || event.affectsConfiguration('sweetiebot.commitAndSendButtonLabel')
         ) {
@@ -391,6 +393,7 @@ function scmToolkitCustomizeCommitButtonLabel(
             configurationDisposable.dispose();
         }
     });
+    return update;
 }
 
 function scmToolkitCustomizeMessagePlaceholder(
@@ -831,16 +834,12 @@ function scmToolkitGuardCommit(repository, commands, configuration, notification
                     return true;
                 }
             };
-            const requestedPostCommitCommand = options?.postCommitCommand;
-            const configuredPostCommitCommand = configuration.getValue('git.postCommitCommand');
             const localOnly = Array.isArray(repository.remotes) && repository.remotes.length === 0;
-            const shouldReleasePush = !localOnly && typeof originalPush === 'function' && (
-                (requestedPostCommitCommand === 'push' || requestedPostCommitCommand === 'git.push')
-                || (requestedPostCommitCommand === undefined && configuredPostCommitCommand === 'push')
-            );
+            const configuredPush = configuration.getValue('sweetiebot.repositoryPushPreferences')?.[repository.rootUri?.fsPath] === true;
+            const canReleasePush = !localOnly && typeof originalPush === 'function';
             const queued = useQueue
                 ? await commands.executeCommand('sweetiebot.queueCommit', repository.rootUri, {
-                    message: String(message ?? ''), push: shouldReleasePush, followPushCheckbox: true, all: options?.all,
+                    message: String(message ?? ''), push: canReleasePush && configuredPush, followPushCheckbox: true, all: options?.all,
                     sign: options?.signCommit, signoff: options?.signoff, noVerify: options?.noVerify
                 })
                 : undefined;
@@ -851,6 +850,10 @@ function scmToolkitGuardCommit(repository, commands, configuration, notification
                 finishProgress(false);
                 return;
             }
+            const pushOverride = queued?.pushAfterCommit ?? await commands.executeCommand(
+                'sweetiebot.pushAfterCommit', repository.rootUri, 'override'
+            ).catch(() => undefined);
+            const shouldReleasePush = canReleasePush && (pushOverride ?? configuredPush);
             const selectedBranch = repository.HEAD?.name;
             let commitLease = false;
             let gateToken = null;
@@ -867,7 +870,7 @@ function scmToolkitGuardCommit(repository, commands, configuration, notification
 
                 if (!shouldReleasePush) {
                     const result = await originalCommit.call(repository, message,
-                        localOnly ? { ...(options ?? {}), postCommitCommand: null } : options);
+                        { ...(options ?? {}), postCommitCommand: null });
                     finishProgress(true);
                     return result;
                 }
@@ -1546,15 +1549,14 @@ function scmToolkitCreateControls(widget, observe, commands, notifications, conf
     scmToolkitWatchSpellcheckPopups(widget.element.ownerDocument, commands);
     scmToolkitExpireNotifications(notifications);
     const doc = widget.element.ownerDocument;
-    scmToolkitCustomizeSyncLabels(widget, configuration, settings);
-    if (settings.commitButtonLabel || settings.commitAndSendButtonLabel) {
-        scmToolkitCustomizeCommitButtonLabel(
-            widget,
-            configuration,
-            settings.commitButtonLabel,
-            settings.commitAndSendButtonLabel
-        );
-    }
+    let pushAfterCommit;
+    const readPush = () => pushAfterCommit ?? (configuration.getValue('sweetiebot.repositoryPushPreferences')?.[widget.scmToolkitPushRoot?.fsPath] === true);
+    const refreshSyncLabels = scmToolkitCustomizeSyncLabels(widget, configuration, settings, readPush);
+    const refreshCommitLabel = settings.commitButtonLabel || settings.commitAndSendButtonLabel
+        ? scmToolkitCustomizeCommitButtonLabel(
+            widget, configuration, settings.commitButtonLabel, settings.commitAndSendButtonLabel, readPush
+        )
+        : undefined;
     const homeButton = doc.createElement('button');
     homeButton.type = 'button';
     homeButton.className = 'scm-toolkit-home codicon codicon-home';
@@ -1579,7 +1581,7 @@ function scmToolkitCreateControls(widget, observe, commands, notifications, conf
     const pushControl = doc.createElement('label');
     pushControl.className = 'scm-toolkit-push';
     pushControl.hidden = true;
-    pushControl.title = 'Checked: push after committing. Unchecked: do nothing after committing.';
+    pushControl.title = 'Push after committing in this window';
 
     const pushCheckbox = doc.createElement('input');
     pushCheckbox.type = 'checkbox';
@@ -1792,39 +1794,56 @@ function scmToolkitCreateControls(widget, observe, commands, notifications, conf
     let publishingBranch;
     let committingWithCodex = false;
 
-    const refreshPush = () => {
-        if (configuration.getValue('git.postCommitCommand') === 'sync') {
-            void configuration.updateValue('git.postCommitCommand', 'none')
-                .catch(error => notifications.error(error));
+    const applyPush = enabled => {
+        pushAfterCommit = enabled;
+        pushCheckbox.checked = readPush();
+        refreshSyncLabels?.();
+        refreshCommitLabel?.();
+    };
+    let pushRead = 0;
+    const refreshPush = async () => {
+        if (!currentRepositoryUri) return;
+        const read = ++pushRead;
+        const repository = currentRepositoryUri;
+        const enabled = await commands.executeCommand('sweetiebot.pushAfterCommit', repository)
+            .catch(() => undefined);
+        if (read === pushRead && repository === currentRepositoryUri && !updatingPush) {
+            applyPush(typeof enabled === 'boolean' ? enabled : undefined);
         }
-        pushCheckbox.checked = configuration.getValue('git.postCommitCommand') === 'push';
     };
 
     const changePush = async event => {
         event.stopPropagation();
-        if (updatingPush) return;
+        const repository = currentRepositoryUri;
+        if (updatingPush || !repository?.fsPath) return;
 
         updatingPush = true;
         pushCheckbox.disabled = true;
         const enabled = pushCheckbox.checked;
         try {
-            await configuration.updateValue(
-                'git.postCommitCommand',
-                enabled ? 'push' : 'none'
-            );
+            const result = await commands.executeCommand('sweetiebot.pushAfterCommit', repository, enabled);
+            if (repository === currentRepositoryUri) applyPush(typeof result === 'boolean' ? result : undefined);
         } catch (error) {
             notifications.error(error);
         } finally {
             updatingPush = false;
             pushCheckbox.disabled = deletingBranch;
-            refreshPush();
+            void refreshPush();
         }
     };
 
     pushCheckbox.addEventListener('change', changePush);
     widget.disposables.add(configuration.onDidChangeConfiguration(event => {
-        if (event.affectsConfiguration('git.postCommitCommand')) refreshPush();
+        if (event.affectsConfiguration('sweetiebot.repositoryPushPreferences')) void refreshPush();
     }));
+    const pushContextListener = commands.onDidExecuteCommand?.(({ commandId, args }) => {
+        if (commandId === 'setContext' && args?.[0] === 'sweetiebot.pushAfterCommit'
+            && currentRepositoryUri?.fsPath && args[1]?.root === currentRepositoryUri.fsPath) {
+            pushRead++;
+            applyPush(args[1].enabled);
+        }
+    });
+    if (pushContextListener) widget.disposables.add(pushContextListener);
 
     const refreshCodexResume = () => {
         codexResumeCheckbox.checked = configuration.getValue('sweetiebot.codexContinueAtReset') === true;
@@ -2885,6 +2904,9 @@ function scmToolkitCreateControls(widget, observe, commands, notifications, conf
             currentTrialWorkspace = false;
             currentRepositoryArgument = undefined;
             currentRepositoryUri = undefined;
+            widget.scmToolkitPushRoot = undefined;
+            pushRead++;
+            applyPush(undefined);
             refreshAutoCommit();
             currentDefaultBranch = undefined;
             branchStrip.update(undefined, undefined, undefined, false);
@@ -2935,6 +2957,8 @@ function scmToolkitCreateControls(widget, observe, commands, notifications, conf
             const provider = input.repository.provider;
             refreshSettings();
             currentRepositoryUri = provider.rootUri;
+            widget.scmToolkitPushRoot = provider.rootUri;
+            applyPush(undefined);
             void commands.executeCommand('sweetiebot.isTrialWorkspace', provider.rootUri).then(isTrial => {
                 if (repositoryResolveToken !== resolutionToken || isTrial !== true) return;
                 currentTrialWorkspace = true;
@@ -2963,8 +2987,8 @@ function scmToolkitCreateControls(widget, observe, commands, notifications, conf
 
             if (settings.commitAndPush) {
                 pushControl.hidden = false;
-                refreshPush();
             }
+            void refreshPush();
             codexResumeControl.hidden = false;
             refreshCodexResume();
 

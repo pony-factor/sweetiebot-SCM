@@ -484,7 +484,11 @@ async function run() {
         if (id === 'sweetiebot.readCodexConversation' || id === 'sweetiebot.readCodexMarkdown') return codexSnapshot;
         if (id === 'sweetiebot.readCodexIdentity') return { threadId: codexSnapshot?.source?.uuid };
         if (id === 'sweetiebot.readCodexDeeplink') return { source: codexSnapshot?.source };
-        if (id === 'sweetiebot.shareCodexConversation') { nativeShareCalls++; return { ...codexSnapshot.source, sharedUrl: share }; }
+        if (id === 'sweetiebot.shareCodexConversation') {
+          assert.deepEqual(args, [codexSource.uuid, { explicitNewPullRequest: true }]);
+          nativeShareCalls++;
+          return { ...codexSnapshot.source, sharedUrl: share };
+        }
         calls.push({ id, args });
       }
     }
@@ -700,6 +704,24 @@ async function run() {
   assert.match(captureWarnings[2], /active Codex chat changed during capture/);
   vscode.window.showWarningMessage = originalShowWarning;
   vscode.commands.executeCommand = regularExecute;
+
+  const queuedOptions = { branch: 'draft', remote: 'origin', base: 'main',
+    explicitNewPullRequest: true, source: captured.source, conversationContext: captured.text };
+  const beforeQueuedShare = nativeShareCalls;
+  const queuedDraft = await callback(uri, queuedOptions);
+  assert.equal(queuedDraft.launched, true);
+  assert.equal(nativeShareCalls, beforeQueuedShare + 1,
+    'New PR must still invoke native Share after the picker captures source metadata');
+  const queuedSource = sessionLaunches.at(-1).options.source;
+  assert.equal(queuedSource.sharedUrl, share);
+  assert.equal(conversationSourceLinks(queuedSource).online, share);
+  assert.equal(sessionLaunches.at(-1).options.conversationContext, captured.text);
+
+  const previouslyCopied = share.replace(/e$/, 'f');
+  await callback(uri, { ...queuedOptions, source: { ...queuedSource, sharedUrl: previouslyCopied } });
+  assert.equal(nativeShareCalls, beforeQueuedShare + 1, 'Reuse an already captured share link');
+  assert.equal(conversationSourceLinks(sessionLaunches.at(-1).options.source).online, previouslyCopied);
+
   autoShareCodexChat = false;
   codexSnapshot = undefined;
   launchInSeparateWorkspace = false;

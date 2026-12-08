@@ -1,6 +1,7 @@
 'use strict';
 
 const { readRepositoryGitSetting } = require('../../ui/git-settings');
+const { getPushAfterCommit } = require('../push-preference');
 
 const { spawn, execFile } = require('child_process');
 const { resolvePythonExecutable, pythonLaunchError } = require('../../ui/python-runtime');
@@ -168,11 +169,12 @@ async function commitWithCodex(vscode, uri, options = {}) {
     if (!originalMessage.trim() && !useCodexContext) {
       throw new Error('Enter a commit message before committing with Codex attribution.');
     }
-    const push = vscode.workspace.getConfiguration('git', root).get('postCommitCommand') === 'push';
+    const push = getPushAfterCommit(vscode, root);
     const message = originalMessage.trim() ? withCoauthorTrailer(originalMessage, trailer) : '';
     return await vscode.commands.executeCommand('sweetiebot.queueCommit', root, {
       message, codex: true, codexCommitContext: useCodexContext,
-      trailer: message ? '' : trailer, push, followPushCheckbox: true
+      trailer: message ? '' : trailer, push, followPushCheckbox: true,
+      ...(options.groupSelection ? { groupSelection: options.groupSelection, expectedBranch: options.expectedBranch } : {})
     });
   } finally {
     activeCodexCommits.delete(lockKey);
@@ -210,7 +212,7 @@ function registerCodexCommitCommand(vscode, extensionContext) {
     });
     // The public Git API suppresses post-commit commands. Keep the Push
     // checkbox behavior by dispatching the normal push command afterward.
-    if (configuration.get('postCommitCommand') === 'push' && repository.state.remotes?.length) {
+    if (getPushAfterCommit(vscode, root) && repository.state.remotes?.length) {
       await vscode.commands.executeCommand('git.push', root);
     }
     return { committed: true };

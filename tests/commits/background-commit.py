@@ -38,6 +38,54 @@ from tests.fixtures.background_commit_support import BackgroundCommitFixture
 
 
 class BackgroundCommitRecoveryTests(BackgroundCommitFixture):
+    def test_staging_group_uses_durable_title_and_preserves_other_staged_changes(self):
+        self.git('commit', '-qm', 'Base')
+        (self.repo / 'story.txt').write_text('Selected change\n')
+        (self.repo / 'other.txt').write_text('Other staged change\n')
+        self.git('add', 'story.txt', 'other.txt')
+        (self.repo / 'story.txt').write_text('Later working edit\n')
+        full = self.git('write-tree')
+        group = worker.prepare_group_preflight({
+            'paths': ['story.txt'], 'parent': self.git('rev-parse', 'HEAD'), 'fullTree': full})
+        with tempfile.TemporaryDirectory() as temporary:
+            env = {**os.environ, 'GIT_INDEX_FILE': str(Path(temporary) / 'index')}
+            self.git('read-tree', group['tree'], env=env)
+            with patch.dict(os.environ, env):
+                approved = self.approved_snapshot()
+        self.assertEqual([item['path'] for item in approved['files']], ['story.txt'])
+        directory = self.queue(message='', groupSelection=group, expectedTree=group['tree'],
+                               normalizedTree=group['tree'], validatedSnapshot=approved,
+                               trailer='Co-authored-by: Codex <noreply@openai.com>', push=True)
+        self.assertEqual(self.git('show', 'HEAD:story.txt'), 'Selected change')
+        self.assertEqual(self.git('diff', '--cached', '--name-only'), 'other.txt')
+        self.assertEqual(self.git('write-tree'), full)
+        self.assertEqual((self.repo / 'story.txt').read_text(), 'Later working edit\n')
+        with patch.object(worker.core, 'generate_message', return_value=('🧪 Group title', '')):
+            worker.work(directory)
+        self.assertEqual(self.git('log', '-1', '--format=%s'), '🧪 Group title')
+        self.assertIn('Co-authored-by: Codex <noreply@openai.com>', self.git('log', '-1', '--format=%B'))
+        self.assertEqual(self.git('ls-remote', 'origin', 'refs/heads/main').split()[0],
+                         self.git('rev-parse', 'HEAD'))
+        self.assertEqual(self.git('diff', '--cached', '--name-only'), 'other.txt')
+
+    def test_group_capture_rejects_changed_selection_and_preserves_other_whitespace(self):
+        self.git('commit', '-qm', 'Base')
+        self.git('config', 'sweetiebot.normalize-staged-whitespace', 'true')
+        (self.repo / 'story.txt').write_text('Selected trailing  ')
+        (self.repo / 'other.txt').write_text('Untouched trailing  ')
+        self.git('add', 'story.txt', 'other.txt')
+        selection = {'paths': ['story.txt'], 'parent': self.git('rev-parse', 'HEAD'),
+                     'fullTree': self.git('write-tree')}
+        other = self.git('rev-parse', ':other.txt')
+        group = worker.prepare_group_preflight(selection)
+        self.assertEqual(self.git('rev-parse', ':other.txt'), other)
+        self.assertEqual((self.repo / 'story.txt').read_text(), 'Selected trailing\n')
+        (self.repo / 'other.txt').write_text('Restaged\n')
+        self.git('add', 'other.txt')
+        with self.assertRaisesRegex(RuntimeError, 'staged content changed'):
+            self.queue(groupSelection=group, expectedTree=group['tree'])
+        self.assertEqual(self.git('rev-parse', 'HEAD'), selection['parent'])
+
     def test_checkbox_disabled_during_generation_keeps_finalized_commit_local(self):
         policy = self.root / 'push-policy.json'
         policy.write_text(json.dumps({'enabled': True}))
@@ -70,6 +118,26 @@ class BackgroundCommitRecoveryTests(BackgroundCommitFixture):
         self.assertEqual(self.job(directory)['phase'], 'done')
         self.assertEqual(self.git('ls-remote', 'origin', 'refs/heads/main').split()[0],
                          self.git('rev-parse', 'HEAD'))
+
+    def test_queued_commit_uses_its_own_window_policy(self):
+        fallback = self.root / 'git-push-default.json'
+        fallback.write_text(json.dumps({'enabled': True}))
+        origin_window = self.root / 'origin-window.json'
+        peer_window = self.root / 'peer-window.json'
+        directory = self.queue(message='', push=True, pushPolicy=str(fallback),
+                               windowPushPolicy=str(origin_window))
+
+        def generate(*args, **kwargs):
+            origin_window.write_text(json.dumps({'enabled': False}))
+            peer_window.write_text(json.dumps({'enabled': True}))
+            return '🧪 Final local title', ''
+
+        with patch.object(worker.core, 'generate_message', side_effect=generate):
+            worker.work(directory)
+
+        self.assertEqual(self.job(directory)['phase'], 'done')
+        self.assertFalse(self.job(directory)['push'])
+        self.assertEqual(self.git('ls-remote', 'origin', 'refs/heads/main'), '')
 
     def test_checkbox_disabled_during_remote_guard_prevents_dispatch(self):
         policy = self.root / 'push-policy.json'
@@ -272,6 +340,32 @@ class BackgroundCommitRecoveryTests(BackgroundCommitFixture):
                                    validatedSnapshot=snapshot)
         self.assertEqual(self.job(directory)['tree'], prepared)
         self.assertEqual(self.git('rev-parse', 'HEAD^{tree}'), prepared)
+
+    def test_spellcheck_review_preflight_preserves_approved_whitespace(self):
+        path = self.repo / 'story.txt'
+        path.write_text('Preserve this approved text  \n\n')
+        self.git('add', 'story.txt')
+        original = self.git('write-tree')
+        with patch.object(worker.core, 'normalize_staged_final_newlines',
+                          side_effect=AssertionError('Inkwell owns the reviewed formatting')):
+            prepared = worker.prepare_staged_preflight(preserve_whitespace=True)['stagedTree']
+        self.assertEqual(prepared, original)
+        self.assertEqual(path.read_text(), 'Preserve this approved text  \n\n')
+
+    def test_group_review_preflight_preserves_approved_whitespace(self):
+        self.git('commit', '-qm', 'Base')
+        self.git('config', 'sweetiebot.normalize-staged-whitespace', 'true')
+        path = self.repo / 'story.txt'
+        path.write_text('Preserve this approved text  \n\n')
+        self.git('add', 'story.txt')
+        full = self.git('write-tree')
+        selection = {'paths': ['story.txt'], 'parent': self.git('rev-parse', 'HEAD'),
+                     'fullTree': full, 'preserveWhitespace': True}
+        with patch.object(worker.core, 'normalize_staged_final_newlines',
+                          side_effect=AssertionError('Inkwell owns the reviewed formatting')):
+            group = worker.prepare_group_preflight(selection)
+        self.assertEqual(group['fullTree'], full)
+        self.assertEqual(path.read_text(), 'Preserve this approved text  \n\n')
 
     def test_normalized_stage_approval_rejects_concurrent_changes(self):
         prepared = worker.prepare_staged_preflight()['stagedTree']

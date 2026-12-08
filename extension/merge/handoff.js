@@ -7,6 +7,8 @@ const { readFileSync } = require('node:fs');
 const path = require('node:path');
 const { validateSelection } = require('./dashboard');
 const { validateResolution, executeResolution } = require('./resolution');
+const MAX_PROMPT_BYTES = 512 * 1024;
+const promptBytes = prompt => Buffer.byteLength(JSON.stringify({ prompt }));
 
 async function createMergeHandoff(rawSelection, options) {
   return createHandoff(validateSelection(rawSelection), options);
@@ -131,7 +133,7 @@ async function createHandoff(selection, { execute = executeResolution, validate 
   return { url: receiver?.url || 'http://127.0.0.1:' + server.address().port + route,
     promptResult,
     setPrompt(value) {
-      if (typeof value !== 'string' || !value.trim() || Buffer.byteLength(JSON.stringify({ prompt: value })) > 512 * 1024) {
+      if (typeof value !== 'string' || !value.trim() || promptBytes(value) > MAX_PROMPT_BYTES) {
         throw Error('The merge prompt exceeds the local transport budget.');
       }
       prompt = value;
@@ -139,4 +141,4 @@ async function createHandoff(selection, { execute = executeResolution, validate 
     dispose() { reportPrompt?.(false); receiver?.retire();clearTimeout(expiry); server.close(); } };
 }
 
-module.exports = { createMergeHandoff, createHandoff };
+module.exports = { createMergeHandoff, createHandoff, promptBytes, MAX_PROMPT_BYTES };

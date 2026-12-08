@@ -68,6 +68,7 @@ async function run() {
       if (name === 'node:path') return path;
       if (name === '../../codex/attribution') return require('../../../extension/codex/attribution');
       if (name === '../../ui/git-settings') return require('../../../extension/ui/git-settings');
+      if (name === '../push-preference') return require('../../../extension/commits/push-preference');
       assert.equal(name, 'child_process'); return { execFile(exe, args, options, callback) {
         if (exe === 'git') {
           assert.equal(options.cwd, '/selected');
@@ -133,6 +134,7 @@ async function run() {
         return snapshot;
       } },
     workspace: { getConfiguration(section, root) {
+      if (section === 'sweetiebot') return { get: () => ({ '/selected': gitSettings.postCommitCommand === 'push' }) };
       assert.equal(section, 'git');
       assert.equal(root.fsPath, '/selected');
       return { get: key => gitSettings[key] };

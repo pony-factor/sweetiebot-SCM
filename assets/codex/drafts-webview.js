@@ -3,6 +3,13 @@
 (() => {
     const keepIdeContext = false;
     const ideContextStorageKey = 'codex:persisted-atom:composer-auto-context-enabled';
+    if (keepIdeContext && typeof document !== 'undefined') {
+        const style = document.createElement('style');
+        style.textContent = ':root[data-codex-window-type="extension"] button[aria-label*="IDE context" i],'
+            + ':root[data-codex-window-type="extension"] button[title*="IDE context" i]'
+            + '{display:none!important}';
+        (document.head || document.documentElement)?.append(style);
+    }
     const atoms = new Set([
         'composer-prompt-drafts-v1', 'composer-prompt-drafts-v2',
         'composer-retained-documents-v1', 'draft-thread-identities-v1',

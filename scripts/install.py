@@ -40,6 +40,7 @@ import codex_startup
 import codex_sticker
 import codex_button_icon
 import github_pr
+import github_bot_avatars
 import browser_pr
 from pathlib import Path
 from toolkit_settings import DEFAULT_SETTINGS, DEFAULT_WORKBENCH_CSS_PATH, load_settings, persist_message_bar_layout, read_git_bool, read_git_string, migrate_legacy_git_settings, resolve_workbench_css_path
@@ -1508,7 +1509,10 @@ def transform_git_background(source, remove=False):
         + f'sign:{options}.signCommit,signoff:{options}.signoff,noVerify:{options}.noVerify'
         + '});if(sweetiebotResult?.queued||sweetiebotResult?.cancelled){'
         + f'if(sweetiebotResult.queued){draft}=await this.getInputTemplate();'
-        + 'return}}'
+        + 'return}'
+        + f'if(typeof sweetiebotResult?.pushAfterCommit==="boolean"){options}={{...{options},postCommitCommand:sweetiebotResult.pushAfterCommit?"git.push":null}};'
+        + f'else if({options}.postCommitCommand!==null){options}={{...{options},postCommitCommand:{vscode}.workspace.getConfiguration("sweetiebot")?.get("repositoryPushPreferences",{{}})?.[this.root]===true?"git.push":null}};'
+        + '}'
         + BACKGROUND_GIT_END)
     source = source[:offset] + injection + source[offset:]
     push = re.search(rf'async _push\(({ident}),({ident}),({ident})=!1,({ident})=!1,({ident}),({ident})=!1\)\{{', source)
@@ -1790,6 +1794,8 @@ def transform(js, css, remove=False, settings=None):
         )
     if settings.get("hideSCMProgress", True):
         toolkit_css += "\n" + (WORKBENCH_ASSETS / "hide-progress.css").read_text()
+    if settings.get("hideBottomPanelControls", False):
+        toolkit_css += "\n" + (WORKBENCH_ASSETS / "hide-bottom-panel-controls.css").read_text()
     if not settings["filledButtons"]:
         toolkit_css += "\n" + (WORKBENCH_ASSETS / "outlined-buttons.css").read_text()
     css += START + toolkit_css + END
@@ -2034,6 +2040,22 @@ def repair_core(app, settings, *, check=False):
         workbench_error = error
         print(f"Warning: workbench repair skipped: {error}; continuing browser repair.", flush=True)
     repair_browser(app, check=check)
+    # Avatar compatibility must not prevent independent workbench or browser recovery.
+    try:
+        avatar_patches = github_bot_avatars.patch_files(app)
+    except (ValueError, OSError) as error:
+        print(f"Warning: GitHub history avatar repair skipped: {error}", flush=True)
+    else:
+        if avatar_patches:
+            paths, old, new = map(list, zip(*avatar_patches))
+            if not check and old != new:
+                if old != [path.read_text() for path in paths]:
+                    raise RuntimeError("VS Code changed during validation; retry the command.")
+                backup = Path(tempfile.mkdtemp(prefix="sweetiebot-avatar-repair-"))
+                for path in paths:
+                    shutil.copy2(path, backup / path.name)
+                write_pair(paths, new, old)
+                print(f"Previous GitHub history avatar files saved to {backup}")
     if workbench_error is not None:
         # Preserve the failure status rather than claiming the entire repair
         # succeeded; the independent browser patch above is still usable.
@@ -2436,6 +2458,10 @@ def install_toolkit(args, settings):
                               transform_git_offline_notifications, transform_git_repository_limit):
             git_new = transform_git(git_new, remove=args.uninstall)
         new.append(git_new)
+        for avatar_path, avatar_old, avatar_new in github_bot_avatars.patch_files(args.app, remove=args.uninstall):
+            paths.append(avatar_path)
+            old.append(avatar_old)
+            new.append(avatar_new)
         for browser_path, browser_old, browser_new in browser_pr.patch_files(args.app, remove=args.uninstall):
             paths.append(browser_path)
             old.append(browser_old)

@@ -8,8 +8,22 @@ const { PassThrough } = require('node:stream');
 async function run() {
   const commands = new Map(), preparations = [], jobs = [], events = [];
   let poll, configurationChanged;
-  let pushEnabled = false;
+  let pushEnabled = false, preferences = {};
   const policyFiles = new Map();
+  const policyFs = {
+    mkdirSync() {},
+    readFileSync(file) {
+      if (!policyFiles.has(file)) throw Object.assign(new Error('Missing policy'), { code: 'ENOENT' });
+      return policyFiles.get(file);
+    },
+    writeFileSync(file, value) { policyFiles.set(file, value); },
+    renameSync(from, to) { policyFiles.set(to, policyFiles.get(from)); policyFiles.delete(from); },
+    unlinkSync(file) { policyFiles.delete(file); }
+  };
+  const policyModule = { exports: {} };
+  vm.runInNewContext(fs.readFileSync(require.resolve('../../extension/commits/push-preference'), 'utf8'), {
+    module: policyModule, require: name => name === 'node:fs' ? policyFs : require(name)
+  });
   let status = {};
   let limitsAllowed = true, declineEnqueue = false;
   let staleEnqueueCount = 0, validatedTree = 'a'.repeat(40);
@@ -53,14 +67,9 @@ async function run() {
           return 'follow-up';
         }
       };
-      if (name === 'node:path' || name === 'node:crypto') return require(name);
-      if (name === 'node:fs') return {
-        mkdirSync() {},
-        writeFileSync(file, value) { policyFiles.set(file, value); },
-        renameSync(from, to) { policyFiles.set(to, policyFiles.get(from)); policyFiles.delete(from); },
-        unlinkSync(file) { policyFiles.delete(file); }
-      };
-      assert.equal(name, 'node:child_process');
+      if (['node:path', 'node:crypto', 'node:os', 'node:util'].includes(name)) return require(name);
+      if (name === 'node:fs') return policyFs;
+      if (name === './push-preference') return policyModule.exports;      assert.equal(name, 'node:child_process');
       return { execFile(_exe, args, _options, callback) {
         if (args.includes('--prepare-stage')) {
           events.push('normalize');
@@ -120,7 +129,14 @@ async function run() {
     Uri: { from: uri => uri, joinPath: (_uri, name) => ({ fsPath: '/extension/' + name }) },
     extensions: { getExtension: () => ({ async activate() { return { getAPI: () => ({ repositories: [repository], getRepository: () => repository }) }; } }) },
     workspace: {
-      getConfiguration: () => ({ get: (key, fallback) => key === 'postCommitCommand' ? (pushEnabled ? 'push' : 'none') : fallback }),
+      getConfiguration: () => ({
+        get: (key, fallback) => key === 'repositoryPushPreferences' ? { '/repo': pushEnabled, ...preferences } : fallback,
+        async update(key, value, target) {
+          assert.equal(key, 'repositoryPushPreferences');
+          assert.equal(target, true);
+          preferences = value;
+        }
+      }),
       onDidChangeConfiguration(handler) { configurationChanged = handler; return { dispose() {} }; }
     },
     ProgressLocation: { Notification: 15 },
@@ -144,6 +160,7 @@ async function run() {
       registerCommand(id, handler) { commands.set(id, handler); return { dispose() {} }; },
       async executeCommand(id, uri, options) {
         if (id === 'setContext') {
+          if (uri === 'sweetiebot.pushAfterCommit') return;
           assert.equal(uri, 'sweetiebot.pushPending');
           titleContexts.push(options);
           return;
@@ -165,7 +182,11 @@ async function run() {
       }
     }
   };
-  sandbox.module.exports.registerBackgroundCommit(vscode, { extensionUri: root, globalStorageUri: { fsPath: '/storage' }, subscriptions: [] });
+  const context = {
+    extensionUri: root, globalStorageUri: { fsPath: '/storage' },
+    storageUri: { fsPath: '/workspace-storage/first' }, subscriptions: []
+  };
+  sandbox.module.exports.registerBackgroundCommit(vscode, context);
   await new Promise(setImmediate);
   status = { ollamaWarning: 'Ollama is not installed. Install Ollama to generate commit titles.' };
   poll();
@@ -227,10 +248,10 @@ async function run() {
   const policy = jobs[0].pushPolicy;
   assert.equal(JSON.parse(policyFiles.get(policy)).enabled, false);
   pushEnabled = true;
-  configurationChanged({ affectsConfiguration: key => key === 'git.postCommitCommand' });
+  configurationChanged({ affectsConfiguration: key => key === 'sweetiebot.repositoryPushPreferences' });
   assert.equal(JSON.parse(policyFiles.get(policy)).enabled, true, 'enabling Push updates an already queued job');
   pushEnabled = false;
-  configurationChanged({ affectsConfiguration: key => key === 'git.postCommitCommand' });
+  configurationChanged({ affectsConfiguration: key => key === 'sweetiebot.repositoryPushPreferences' });
   assert.equal(JSON.parse(policyFiles.get(policy)).enabled, false, 'disabling Push updates an already queued job');
   assert.equal(jobs[0].expectedTree, 'a'.repeat(40),
     'the approved staged tree must reach the Python commit worker');
@@ -371,6 +392,44 @@ async function run() {
   assert.equal(progress.length, 2, 'a separate generation batch gets a new notification');
   assert.equal(completed.length, 2, 'jobs finishing early close their notification immediately');
   assert.equal(noticeTimers[1].cancelled, true, 'early completion cancels the one-second timer');
+
+  // Independent windows can both show the exact same repository.
+  status = {};
+  const otherCommands = new Map();
+  const otherVscode = { ...vscode, commands: { ...vscode.commands,
+    registerCommand(id, handler) { otherCommands.set(id, handler); return { dispose() {} }; }
+  } };
+  sandbox.module.exports.registerBackgroundCommit(otherVscode, {
+    ...context, storageUri: { fsPath: '/workspace-storage/second' }, subscriptions: []
+  });
+  const firstPreference = commands.get('sweetiebot.pushAfterCommit');
+  const secondPreference = otherCommands.get('sweetiebot.pushAfterCommit');
+  await firstPreference(root, true);
+  const otherRoot = { scheme: 'file', fsPath: '/other-repo' };
+  assert.equal(await firstPreference(otherRoot), false, 'a different checkout starts unchecked');
+  await firstPreference(otherRoot, true);
+  await secondPreference(root, false);
+  assert.equal(await secondPreference(otherRoot), true, 'a new window inherits the remembered checkout choice');
+  assert.equal(await firstPreference(otherRoot), true, 'changing another checkout does not change its choice');
+  assert.equal(await firstPreference(root), true);
+  assert.equal(await secondPreference(root), false);
+  await commit(root, { message: 'In the first window' });
+  const firstJob = jobs.at(-1);
+  await otherCommands.get('sweetiebot.queueCommit')(root, { message: 'In the second window' });
+  const secondJob = jobs.at(-1);
+  assert.equal(firstJob.push, true);
+  assert.equal(secondJob.push, false);
+  assert.notEqual(firstJob.pushPolicy, secondJob.pushPolicy);
+  assert.notEqual(firstJob.windowPushPolicy, secondJob.windowPushPolicy);
+  await secondPreference(root, true);
+  await firstPreference(root, false);
+  assert.equal(JSON.parse(policyFiles.get(firstJob.windowPushPolicy)).enabled, false);
+  assert.equal(JSON.parse(policyFiles.get(secondJob.windowPushPolicy)).enabled, true);
+  sandbox.module.exports.registerBackgroundCommit(vscode, context);
+  assert.equal(await commands.get('sweetiebot.pushAfterCommit')(root), false, 'window choice survives reload');
+  assert.equal(await commands.get('sweetiebot.pushAfterCommit')(otherRoot), true, 'each checkout choice survives reload');
+  assert.equal(preferences['/repo'], false);
+  assert.equal(preferences['/other-repo'], true);
   console.log('Background smart commit and notification lifecycle checks passed.');
 }
 run().catch(error => { console.error(error); process.exitCode = 1; });
