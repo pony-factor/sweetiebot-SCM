@@ -34,6 +34,31 @@ MODEL = 'fixture-reader:3b'
 PREVIEW = base64.b64encode(b'fictional identification preview').decode()
 
 
+def mock_passport_pdf():
+    text = b'BT /F1 24 Tf 32 160 Td (Passport) Tj 0 -30 Td (Nationality) Tj 0 -30 Td (Date of birth) Tj ET'
+    objects = [
+        b'<< /Type /Catalog /Pages 2 0 R >>',
+        b'<< /Type /Pages /Count 1 /Kids [3 0 R] >>',
+        b'<< /Type /Page /Parent 2 0 R /MediaBox [0 0 360 220] /Contents 4 0 R '
+        b'/Resources << /Font << /F1 5 0 R >> >> >>',
+        b'<< /Length %d >>\nstream\n%s\nendstream' % (len(text), text),
+        b'<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>',
+        b'<< /Author (Fictional Document Office) >>',
+    ]
+    document = bytearray(b'%PDF-1.4\n')
+    offsets = []
+    for index, entry in enumerate(objects, 1):
+        offsets.append(len(document))
+        document.extend(b'%d 0 obj\n%s\nendobj\n' % (index, entry))
+    table = len(document)
+    document.extend(b'xref\n0 %d\n0000000000 65535 f \n' % (len(objects) + 1))
+    for offset in offsets:
+        document.extend(b'%010d 00000 n \n' % offset)
+    document.extend(b'trailer\n<< /Size %d /Root 1 0 R /Info 6 0 R >>\nstartxref\n%d\n%%%%EOF\n'
+                    % (len(objects) + 1, table))
+    return document
+
+
 def scan_worker(root, cache, entry, ledger, marker):
     script = """
 import os, sys, time
@@ -338,6 +363,22 @@ sys.exit(0)
                 self.skipTest('The enclosing sandbox prevents running the detector sandbox')
             self.assertEqual(check.returncode, 77, check.stderr.decode())
             self.assertFalse(server.requests)
+
+    @unittest.skipUnless(sys.platform == 'darwin', 'macOS Vision and PDFKit')
+    def test_native_extractor_scans_a_mock_passport_under_the_offline_sandbox(self):
+        check = subprocess.run(detector_command(['/usr/bin/true']), capture_output=True, timeout=5)
+        if b'sandbox_apply: Operation not permitted' in check.stderr:
+            self.skipTest('The enclosing sandbox prevents running the detector sandbox')
+        self.assertEqual(check.returncode, 0, check.stderr.decode())
+        (self.repo / 'fictional-passport.pdf').write_bytes(mock_passport_pdf())
+        self.git('add', 'fictional-passport.pdf')
+        self.git('commit', '-qm', 'Capture a synthetic passport PDF')
+        sha = self.git('rev-parse', 'HEAD')
+        result = scan_snapshot('/usr/bin/git', sha, '', media_cache=self.root / 'media-runtime',
+                               evidence_cache=self.root / 'jobs' / 'sensitive-cache')
+        self.assertFalse(result['issues'])
+        self.assertTrue({'passport', 'document-author-metadata'} <= {item['rule'] for item in result['findings']})
+        self.assertNotIn('Fictional Document Office', json.dumps(result))
 
 
 if __name__ == '__main__':
