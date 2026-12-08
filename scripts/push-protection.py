@@ -25,7 +25,8 @@ importaliases.install()
 from sensitive_commit_scan import SAFE_ENV, read_rules, scan_gitleaks
 from sensitive_context import classify
 from sensitive_media import MEDIA_BYTES, media_kind, scan_media, scan_visuals
-from sensitive_scan import MAX_BYTES, Report, Scanner, text_content
+from sensitive_scan import MAX_BYTES, Report, text_content
+from sensitive_policy import configured_policy, destination_scopes
 
 
 BLOCK_PREFIX = 'Sweetiebot sensitive content protection blocked publication'
@@ -189,14 +190,14 @@ def review_targets(objects):
     return targets, path_targets
 
 
-def scan_graph(objects, *, scanner, models, endpoint, cache, targets, path_targets):
+def scan_graph(objects, *, scanner, policy, endpoint, cache, targets, path_targets):
     from contextlib import nullcontext
 
-    report = Report()
+    report = Report(accept=policy.accepts)
     paths, media, documents = {}, [], []
     object_locations = {}
     path_number = len(objects)
-    text_model, vision_model = models
+    text_model, vision_model = policy.textModel, policy.visionModel
     for index, (oid, kind, data) in enumerate(objects, 1):
         if oid in targets:
             object_locations[index] = targets[oid]
@@ -220,14 +221,16 @@ def scan_graph(objects, *, scanner, models, endpoint, cache, targets, path_targe
             if data.startswith(b'version https://git-lfs.github.com/spec/v1\n'):
                 report.issues.add('unsupported-lfs')
                 continue
-            formats = {media_kind(name, data) for name in paths.get(oid, (b'',))} - {''}
-            if formats:
-                for media_type in sorted(formats):
+            formats = {media_kind(name, data) for name in paths.get(oid, (b'',)) if name}
+            if not formats:
+                formats = {media_kind(b'', data)}
+            if formats - {''}:
+                for media_type in sorted(kind for kind in formats if kind and policy.scans_media(kind)):
                     media.append((index, media_type, data))
-                if text_content(data) is None or len(data) > MAX_BYTES:
+                if '' not in formats and (text_content(data) is None or len(data) > MAX_BYTES):
                     continue
         result = scanner.scan(data, index)
-        if kind in (b'commit', b'tag'):
+        if kind in (b'commit', b'tag') and not policy.strict_public:
             attributed = attribution_lines(data)
             result.findings[:] = [finding for finding in result.findings
                                   if finding.rule != 'private-email' or finding.location.line not in attributed]
@@ -267,22 +270,30 @@ def publication_environment():
     return env, {**env, **SAFE_ENV, 'GIT_GRAFT_FILE': os.devnull}
 
 
-def assess(real_git, roots, excluded, env):
+def publication_policy(scopes):
+    from ai_commit import git_config_string
+
+    return configured_policy(scopes,
+        text_model=git_config_string('sweetiebot.sensitive-scan-model', ''),
+        vision_model=git_config_string('sweetiebot.sensitive-scan-vision-model', ''))
+
+
+def assess(real_git, roots, excluded, env, scopes=()):
     from ai_commit import commit_jobs_directory, configured_ollama_endpoint, git_config_string
 
+    policy = publication_policy(scopes)
+    details = {'enforcement': policy.enforcement, 'policy': policy.fingerprint}
     objects = list(outgoing_objects(real_git, roots, excluded, env))
     if not objects:
-        return {'inventory': hashlib.sha256(b'').hexdigest(), 'findings': [], 'issues': []}
+        return {'inventory': hashlib.sha256(b'').hexdigest(), 'findings': [], 'issues': [], **details}
     inventory = hashlib.sha256(b'\n'.join(sorted(oid for oid, _, _ in objects))).hexdigest()
     rules = read_rules(git_config_string('sweetiebot.sensitive-scan-rules', ''))
-    models = (git_config_string('sweetiebot.sensitive-scan-model', ''),
-              git_config_string('sweetiebot.sensitive-scan-vision-model', ''))
     targets, path_targets = review_targets(objects)
-    report, locations = scan_graph(objects, scanner=Scanner(rules), models=models, endpoint=configured_ollama_endpoint(),
+    report, locations = scan_graph(objects, scanner=policy.scanner(rules), policy=policy, endpoint=configured_ollama_endpoint(),
                                    cache=commit_jobs_directory() / 'media-runtime', targets=targets,
                                    path_targets=path_targets)
     binary = git_config_string('sweetiebot.sensitive-scan-gitleaks', '')
-    if binary:
+    if binary and policy.credentials:
         tree_by_commit = {oid: data.split(b'\n', 1)[0][5:] for oid, kind, data in objects
                           if kind == b'commit' and data.startswith(b'tree ')}
         trees = {}
@@ -319,7 +330,7 @@ def assess(real_git, roots, excluded, env):
         row = asdict(finding)
         row['target'] = locations.get(finding.location.source)
         rows.append(row)
-    return {'inventory': inventory, 'findings': rows, 'issues': sorted(report.issues)}
+    return {'inventory': inventory, 'findings': rows, 'issues': sorted(report.issues), **details}
 
 
 def review_path(real_git):
@@ -359,16 +370,18 @@ def write_review(path, record):
         Path(temporary).unlink(missing_ok=True)
 
 
-def review_record(plan, roots, excluded, assessment):
+def review_record(plan, roots, excluded, assessment, scopes=()):
     identity = hashlib.sha256(json.dumps([plan, assessment], sort_keys=True).encode()).hexdigest()
     return {'id': identity, 'plan': plan, 'roots': [oid.decode('ascii') for oid in roots],
-            'excluded': [oid.decode('ascii') for oid in excluded], 'scannedAt': int(time.time()), **assessment}
+            'excluded': [oid.decode('ascii') for oid in excluded], 'scannedAt': int(time.time()), 'scopes': scopes,
+            **assessment}
 
 
 def public_review(record):
     if not record:
         return None
-    return {key: record[key] for key in ('id', 'findings', 'issues', 'scannedAt')}
+    return {**{key: record[key] for key in ('id', 'findings', 'issues', 'scannedAt')},
+            'enforcement': record.get('enforcement', 'review')}
 
 
 def verify_outgoing(real_git, url, payload):
@@ -378,6 +391,7 @@ def verify_outgoing(real_git, url, payload):
     path = review_path(real_git)
     env, local_env = publication_environment()
     plan = hashlib.sha256(os.fsencode(url) + b'\x00' + payload).hexdigest()
+    scopes = destination_scopes(url)
     roots = tuple(local for local, _ in updates)
     excluded = ()
     try:
@@ -385,19 +399,19 @@ def verify_outgoing(real_git, url, payload):
         if shallow != b'false':
             raise ProtectionIncomplete('a shallow or unverifiable repository cannot provide complete history')
         excluded = known_remote_objects(real_git, url, updates, env, local_env)
-        result = assess(real_git, roots, excluded, local_env)
+        result = assess(real_git, roots, excluded, local_env, scopes)
     except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as error:
         issue = str(error) if isinstance(error, ProtectionIncomplete) else 'required scanning could not complete'
         result = {'inventory': '', 'findings': [], 'issues': [issue]}
 
-    record = review_record(plan, roots, excluded, result)
+    record = review_record(plan, roots, excluded, result, scopes)
     with review_lock(path):
         previous = read_review(path)
         if not result['findings'] and not result['issues']:
             if previous and previous.get('plan') == plan:
                 path.unlink(missing_ok=True)
             return
-        if (result['findings'] and not result['issues'] and previous
+        if (result.get('enforcement') == 'review' and result['findings'] and not result['issues'] and previous
                 and previous.get('id') == record['id']
                 and previous.get('authorizedUntil', 0) > time.time()):
             path.unlink(missing_ok=True)  # Consume before Git can send objects.
@@ -405,6 +419,8 @@ def verify_outgoing(real_git, url, payload):
         write_review(path, record)
     if result['issues']:
         raise ProtectionIncomplete('required scanning could not complete (' + ', '.join(result['issues']) + ')')
+    if result['enforcement'] == 'audit':
+        return
     raise ProtectionIncomplete(f"{len(result['findings'])} sensitive-content finding(s) in outgoing Git objects")
 
 
@@ -417,7 +433,7 @@ def review_action(real_git, action, identifier):
         if not record or record.get('id') != identifier:
             raise ProtectionIncomplete('the review no longer matches this push')
         if action == 'authorize':
-            if record['issues'] or not record['findings']:
+            if record.get('enforcement', 'review') != 'review' or record['issues'] or not record['findings']:
                 raise ProtectionIncomplete('only complete scans with findings can be authorized')
             record['authorizedUntil'] = int(time.time()) + REVIEW_TTL
             write_review(path, record)
@@ -426,14 +442,15 @@ def review_action(real_git, action, identifier):
     _, env = publication_environment()
     roots = tuple(value.encode('ascii') for value in record['roots'])
     excluded = tuple(value.encode('ascii') for value in record['excluded'])
+    scopes = record.get('scopes', ())
     try:
         if git_read(real_git, ['rev-parse', '--is-shallow-repository'], env).strip() != b'false':
             raise ProtectionIncomplete('a shallow or unverifiable repository cannot provide complete history')
-        result = assess(real_git, roots, excluded, env)
+        result = assess(real_git, roots, excluded, env, scopes)
     except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as error:
         issue = str(error) if isinstance(error, ProtectionIncomplete) else 'required scanning could not complete'
         result = {'inventory': '', 'findings': [], 'issues': [issue]}
-    updated = review_record(record['plan'], roots, excluded, result)
+    updated = review_record(record['plan'], roots, excluded, result, scopes)
     with review_lock(path):
         current = read_review(path)
         if not current or current.get('id') != identifier:
