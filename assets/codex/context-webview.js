@@ -238,40 +238,28 @@ function scmToolkitRegisterCodexSnapshot(api) {
             }
             return;
         }
-        // Capture only visible composer labels at handoff time. Codex does not
-        // provide a stable public API for a thread's historical model choices.
-        const visible = item => item.getClientRects().length;
-        // Fall back only within composer metadata controls. Never read the
-        // editor, transcript, settings defaults, or open model-menu options.
-        const controls = [...document.querySelectorAll(
-            '[data-composer-body] button, [data-composer-body] [role="button"], ' +
-            '[class*="ComposerLayoutFooter_"] button, [class*="ComposerLayoutFooter_"] [role="button"]'
-        )].filter(visible);
-        const effortPattern = '(?:Extra[- ]High|X-?High|Uber|Medium|Med|High|Low|Light)';
-        const modelPattern = new RegExp('^(?:(?:Select|Change) +)?(?:Model *: *|Model +)?' +
-            '((?:GPT[- ]?)?\\d+(?:\\.\\d+){0,2}(?:[- ]Codex)?)(?: +(' + effortPattern + '))?$', 'i');
-        const effortLabel = new RegExp('^(?:(?:(?:Select|Change) +)?(?:Reasoning|Thinking)(?: +effort)? *:? *)?(' + effortPattern + ')$', 'i');
-        const labels = item => [item.getAttribute('title'), item.getAttribute('aria-label'),
-            item.innerText || item.textContent].filter(value => typeof value === 'string')
-            .map(value => value.replace(/\s+/g, ' ').trim());
-        const composerLabel = kind => {
-            const preferred = [...document.querySelectorAll(
-                '[data-composer-navigation-target="' + kind + '"]'
-            )].filter(visible);
-            for (const item of [...preferred, ...controls]) {
-                for (const label of labels(item)) {
-                    const match = (kind === 'model' ? modelPattern : effortLabel).exec(label);
-                    if (match) return kind === 'model' ? match : match[1];
-                }
-            }
-            return '';
-        };
-        const selected = composerLabel('model');
-        const effort = composerLabel('reasoning') || selected?.[2] || '';
+        // The visible composer label is presentation-only and may be replaced
+        // by Sweetiebot or shortened by Codex. Read the model captured from
+        // Codex's activeMode.settings instead; this also preserves external
+        // providers such as Ollama.
+        const threadId = conversationId(true);
+        const activeModel = globalThis.scmToolkitActiveCodexModel;
+        const captured = (threadId && globalThis.scmToolkitActiveCodexModels?.[threadId])
+            ?? (!threadId || activeModel?.conversationId === threadId ? activeModel : undefined);
+        const rawModel = captured?.model;
+        const modelValue = typeof rawModel === 'string' ? rawModel.trim()
+            : rawModel && typeof rawModel === 'object'
+                ? (typeof rawModel.slug === 'string' ? rawModel.slug.trim()
+                    : typeof rawModel.id === 'string' ? rawModel.id.trim()
+                        : typeof rawModel.modelId === 'string' ? rawModel.modelId.trim()
+                            : typeof rawModel.name === 'string' ? rawModel.name.trim()
+                                : typeof rawModel.model === 'string' ? rawModel.model.trim() : '')
+                : '';
         const model = {
-            name: selected ? (/^\d/.test(selected[1]) ? 'GPT-' : '') + selected[1] : '',
-            effort: /^Uber$|^X-?High$/i.test(effort) ? 'Extra High'
-                : /^Med$/i.test(effort) ? 'Medium' : /^Light$/i.test(effort) ? 'Low' : effort
+            name: modelValue,
+            effort: typeof captured?.effort === 'string' ? captured.effort.trim()
+                : rawModel && typeof rawModel === 'object' && typeof rawModel.thinkingEffort === 'string'
+                    ? rawModel.thinkingEffort.trim() : ''
         };
         if (request.modelOnly) {
             api.postMessage({ type: 'scm-toolkit-context-response', id: request.id, model });

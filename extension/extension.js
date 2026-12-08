@@ -142,6 +142,7 @@ async function ensureSettingsServer(context, openBrowserWhenReady = false, welco
       hideIncomingSyncCount: scm.get('hideIncomingSyncCount', false),
       hideOutgoingSyncCount: scm.get('hideOutgoingSyncCount', true),
       caseOnlyRenameDetection: scm.get('caseOnlyRenameDetection', true),
+      stagingGroups: scm.get('stagingGroups', false),
       prewarmBranchWorktrees: scm.get('prewarmBranchWorktrees', true),
       preparedWorktreesPerRepository: scm.get('preparedWorktreesPerRepository', 3),
       replenishPreparedWorktrees: scm.get('replenishPreparedWorktrees', true),
@@ -460,6 +461,8 @@ async function activate(context) {
   // The workbench reads branch preferences while SCM is opening, before the
   // remaining asynchronous startup work has finished.
   registerAutoCodexCommit(vscode, context);
+  void require('./commits/staging-groups').registerStagingGroups(vscode, context)
+    .catch(error => console.warn('Sweetiebot staging groups initialization:', error.message));
   registerGitGraphRelativeDates(vscode, context);
   void require('./branches/commit-drafts').registerCommitDrafts(vscode, context)
     .catch(error => console.warn('Sweetiebot commit draft restore:', error.message));
