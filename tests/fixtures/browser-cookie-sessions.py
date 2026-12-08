@@ -42,8 +42,9 @@ def main():
             root.mkdir()
             patched = browser_pr.transform_storage(fixture)
             injection = patched.split(browser_pr.STORAGE_START)[1].split(browser_pr.STORAGE_END)[0]
+            factory = patched.split('static getOrCreateWorkspace', 1)[0]
             config = root / 'routing.json'
-            config.write_text(json.dumps({'root': str(root), 'injection': injection}))
+            config.write_text(json.dumps({'root': str(root), 'injection': injection, 'factory': factory}))
             for phase in ('seed', 'restart', 'seed-abrupt', 'restart-abrupt'):
                 run = subprocess.run(
                     [sys.argv[1], str(Path(__file__).with_suffix('.cjs')), str(config), phase],

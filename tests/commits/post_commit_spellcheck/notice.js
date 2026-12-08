@@ -526,7 +526,7 @@ test('Accept stages reviewed files before normal title generation and appends co
     };
     assert.deepEqual(await finishSpellcheckPreview(vscode, preview.sessionId, action, message, async (root, args) => {
       mutations.push({root, args});
-    }, async () => {}, generate), {action});
+    }, generate), {action});
     assert.deepEqual(mutations, action === 'accept'
       ? [
           {root: '/repo', args: ['--literal-pathspecs', 'add', '--', 'notes/report.md']},
@@ -588,7 +588,7 @@ test('failed Accept preserves concurrent staged edits, branch switches, and new 
         preview.sessionId, 'accept', '', async (_root, args) => {
           actions.push(args[1]);
           if (args[1] === 'add') staged = patch;
-        }, async () => {}, async () => {
+        }, async () => {
           changed = true;
           if (change === 'index') staged = 'Concurrent staged work';
           throw new Error('Fixture title failed');
@@ -621,17 +621,16 @@ test('Accept honors the Commit and push checkbox, while Revert never pushes', as
         workspace: {
           textDocuments: [],
           getConfiguration(section, resource) {
-            assert.equal(section, 'git');
-            assert.equal(resource.fsPath, '/repo');
+            assert.equal(section, 'sweetiebot');
             return {get: name => {
-              assert.equal(name, 'postCommitCommand');
-              return enabled ? 'push' : 'none';
+              assert.equal(name, 'repositoryPushPreferences');
+              return { '/repo': enabled };
             }};
           }
         },
       };
       const result = await finishSpellcheckPreview(vscode, preview.sessionId, action, preview.message,
-        async (_root, args) => { commands.push(args); }, async () => {},
+        async (_root, args) => { commands.push(args); },
         async () => ({title: '🖊️ Fix cited typos', description: ''}));
       assert.equal(commands.length, action === 'accept' ? 2 : 1);
       assert.equal(pushes.length, enabled && action === 'accept' ? 1 : 0);
@@ -656,7 +655,7 @@ test('Failed push preserves the accepted commit and reports the failure without 
     const preview = takeSpellcheckPopup();
     const vscode = {
       Uri: {file: fsPath => ({fsPath})},
-      workspace: {textDocuments: [], getConfiguration: () => ({get: () => 'push'})},
+      workspace: {textDocuments: [], getConfiguration: () => ({get: () => ({ '/repo': true })})},
       commands: {async executeCommand(command) {
         assert.equal(command, 'git.push');
         pushed = true;
@@ -666,7 +665,7 @@ test('Failed push preserves the accepted commit and reports the failure without 
     };
     const result = await finishSpellcheckPreview(vscode, preview.sessionId, 'accept', preview.message,
       async (_root, args) => { if (args[1] === 'commit') committed = true; },
-      async () => {}, async () => ({title: '🖊️ Fix cited typos', description: ''}));
+      async () => ({title: '🖊️ Fix cited typos', description: ''}));
     assert.equal(committed, true);
     assert.equal(pushed, !switchBranch);
     assert.equal(result.pushed, false);
@@ -674,30 +673,6 @@ test('Failed push preserves the accepted commit and reports the failure without 
     assert.match(messages[0], switchBranch ? /active branch changed/ : /upstream rejected/);
     await assert.rejects(finishSpellcheckPreview(vscode, preview.sessionId, 'accept', preview.message), /no longer available/);
   }
-});
-
-
-test('Accept reruns normalization before committing; a failed check keeps the preview retryable', async () => {
-  const f = fixture();
-  await showNotice({}, f.repo, {head, root: '/repo', paths: ['notes/report.md']},
-    async (_root, args) => args.includes('--cached') ? '' : patch, f.git);
-  const preview = takeSpellcheckPopup();
-  const vscode = {Uri: {file: fsPath => ({fsPath})}, workspace: {textDocuments: []}};
-  const calls = [];
-  const commit = async (_root, args) => { calls.push(args[1]); };
-  await assert.rejects(finishSpellcheckPreview(vscode, preview.sessionId, 'accept', preview.message,
-    commit, async () => { throw new Error('newline check failed'); }), /newline check failed/);
-  assert.deepEqual(calls, []);
-  await finishSpellcheckPreview(vscode, preview.sessionId, 'accept', preview.message, commit,
-    async (root, paths) => {
-      assert.equal(root, '/repo');
-      assert.deepEqual(paths, ['notes/report.md']);
-      calls.push('normalize');
-    }, async () => {
-      calls.push('generate title');
-      return {title: '🖊️ Fix spelling', description: ''};
-    });
-  assert.deepEqual(calls, ['normalize', 'add', 'generate title', 'commit']);
 });
 
 
@@ -748,9 +723,6 @@ test('normal titled spellcheck commit contains only reviewed staged files and pr
       };
       await assert.rejects(finishSpellcheckPreview(vscode, preview.sessionId, 'accept', '', failingRun,
         async () => {
-          // Exercise a normalization that changes the patch before a failure.
-          await fs.writeFile(path.join(root, 'report.md'), 'A spelling issue.\n\n');
-        }, async () => {
           if (failure === 'title') throw new Error('Fixture title failed');
           return title(root, ['report.md']);
         }), /Fixture (title|commit) failed/);
@@ -760,7 +732,7 @@ test('normal titled spellcheck commit contains only reviewed staged files and pr
     }
     generated = 0;
     await finishSpellcheckPreview({Uri: {file: fsPath => ({fsPath})}, workspace: {textDocuments: []}},
-      preview.sessionId, 'accept', '', run, async () => {}, title);
+      preview.sessionId, 'accept', '', run, title);
     assert.equal(generated, 1);
     assert.equal(git('show', '--pretty=format:', '--name-only', 'HEAD'), 'report.md');
     assert.equal(git('diff', '--cached', '--name-only'), 'unrelated.txt');
@@ -794,7 +766,7 @@ test('Accept queues reviewed corrections behind pending titles and survives a ti
   }};
   const mutations=[];
   const result = await finishSpellcheckPreview(vscode,preview.sessionId,'accept','Keep my description',
-    async (_root,args)=>mutations.push(args[1]),async()=>{},async()=>{throw Error('Must not wait for a title');});
+    async (_root,args)=>mutations.push(args[1]),async()=>{throw Error('Must not wait for a title');});
   assert.deepEqual(result,{action:'accept',queued:true});
   assert.deepEqual(mutations,['add']);
   assert.equal(calls[0].command,'sweetiebot.queueCommit');
@@ -845,7 +817,7 @@ test('Accept tolerates nonconflicting consecutive commits to the same file', asy
     const mutations = [];
     const vscode = {Uri: {file: fsPath => ({fsPath})}, workspace: {textDocuments: []}};
     const finish = () => finishSpellcheckPreview(vscode, preview.sessionId, 'accept', '',
-      async (_root, args) => { mutations.push(args[1]); }, async () => {},
+      async (_root, args) => { mutations.push(args[1]); },
       async () => ({title: '🐞 Fix spelling in reviewed prose', description: ''}));
     try {
       if (scenario.shouldAccept) {

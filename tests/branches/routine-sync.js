@@ -46,6 +46,27 @@ function setup() {
 }
 
 async function run() {
+  for (const strategy of ['merge', 'squash']) {
+    const { root, git, repository, options } = setup();
+    try {
+      // Remove the independent topic commit so only main has advanced.
+      git('reset', '--hard', 'HEAD^');
+      const tip = git('rev-parse', 'origin/main');
+      const published = [];
+      const publish = async (branch, sha) => published.push([branch, sha]);
+      publish.commit = async () => assert.fail('Fast-forward must not create a sync commit');
+      const syncOptions = { ...options, strategy, createPublisher: async () => publish };
+      assert.equal(await syncBranch(repository, syncOptions), 'topic');
+      assert.equal(git('rev-parse', 'HEAD'), tip);
+      assert.equal(git('rev-list', '--count', 'origin/main..HEAD'), '0');
+      assert.equal(git('branch', '--show-current'), 'topic');
+      assert.equal(repository.inputBox.value, 'Human draft');
+      assert.deepEqual(published, [['topic', tip]]);
+      await syncBranch(repository, syncOptions);
+      assert.equal(git('rev-parse', 'HEAD'), tip, 'Repeated sync remains a no-op');
+    } finally { fs.rmSync(root, { recursive: true, force: true }); }
+  }
+
   // Exercise actual Git commits through the App writer, mocking only network
   // authorization/publication and the external conflict proposal service.
   for (const strategy of ['merge', 'squash']) {

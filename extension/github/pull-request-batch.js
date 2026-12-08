@@ -1,7 +1,7 @@
 'use strict';
 
 const { githubRepository } = require('./pull-request');
-const { launchMergeSession } = require('./pr-session');
+const { launchMergeSession, launchBulkSyncSession } = require('./pr-session');
 const { chatgptMergeUrl, resolveChatgptActionProject } = require('../codex/chatgpt-project');
 const { exactSquashTitle } = require('../merge/squash-attribution');
 const { reviewPublicationInstructions } = require('../merge/review-policy');
@@ -146,7 +146,7 @@ function squashCommitTitle(pr) {
   return exactSquashTitle(title, number);
 }
 
-async function pickPullRequests(vscode, pullRequests, engine = 'ChatGPT') {
+async function pickPullRequests(vscode, pullRequests, engine = 'ChatGPT', { syncAll = false } = {}) {
   const picker = vscode.window.createQuickPick();
   const plan = planStackMerges(pullRequests, pullRequests[0]?.baseRepo);
   picker.items = plan.ordered.map(item => ({
@@ -156,8 +156,9 @@ async function pickPullRequests(vscode, pullRequests, engine = 'ChatGPT') {
     pullRequest: pullRequests.find(pr => pr.number === item.number)
   }));
   picker.canSelectMany = true;
-  picker.title = 'Squash and merge with ' + engine;
-  picker.placeholder = 'Select pull requests and press OK.';
+  picker.title = syncAll ? 'Sync all open PRs with Lindsey' : 'Squash and merge with ' + engine;
+  picker.placeholder = syncAll ? 'Review selected PR branches; no PR will be merged or closed.' : 'Select pull requests and press OK.';
+  if (syncAll) picker.selectedItems = [...picker.items];
 
   return new Promise(resolve => {
     let finished = false;
@@ -316,9 +317,63 @@ function registerPullRequestBatchCommand(vscode, context, fetchImpl = globalThis
       vscode.window.showErrorMessage(`Unable to prepare pull-request bulk merge: ${error.message}`);
     }
   };
+  const syncAllPullRequests = async uri => {
+    try {
+      const cooldown = require('./rate-limit').activeRateLimit(vscode);
+      if (cooldown) throw cooldown;
+      const repositories = await workspaceGitHubRepositories(vscode);
+      const selectedRepository = uri
+        ? repositories.find(entry => entry.repository.rootUri?.fsPath === uri.fsPath)
+        : await chooseRepository(vscode, repositories);
+      if (!selectedRepository) {
+        if (uri) throw Error('The selected GitHub checkout is no longer available.');
+        return;
+      }
+      const session = await require('./session').githubSession(vscode);
+      const open = await fetchOpenPullRequests(selectedRepository.repositoryUrl, session.accessToken, fetchImpl);
+      // The Lindsey executor supports writable same-repository heads, not native
+      // GitHub stacks or fork heads. Shared heads must not be updated implicitly.
+      const counts = new Map();
+      for (const pr of open) if (pr.headRepo === selectedRepository.name) {
+        counts.set(pr.head, (counts.get(pr.head) || 0) + 1);
+      }
+      const eligible = open.filter(pr => pr.headRepo === selectedRepository.name && !pr.stack &&
+        pr.head && pr.head !== pr.base && !['main', 'master'].includes(pr.head) &&
+        /^[a-f0-9]{40}$/i.test(pr.headSha) && counts.get(pr.head) === 1);
+      if (eligible.length !== open.length) {
+        vscode.window.showInformationMessage('Lindsey bulk sync excluded ' + (open.length - eligible.length) +
+          ' open PR(s) with fork, native-stack, shared, or unsupported heads.');
+      }
+      if (!eligible.length) {
+        vscode.window.showInformationMessage('No eligible open, ready-for-review PR branches were found.');
+        return;
+      }
+      const selected = await pickPullRequests(vscode, eligible, 'Lindsey', { syncAll: true });
+      if (!selected?.length) return;
+      if (!(await vscode.commands.getCommands(true)).includes('workbench.action.browser.open')) {
+        throw Error('Update VS Code to open ChatGPT in the Integrated Browser.');
+      }
+      const projectUrl = await resolveChatgptActionProject(vscode, context);
+      if (projectUrl === undefined) return;
+      const handoff = {
+        repository: selectedRepository.name,
+        pullRequests: planStackMerges(selected, selectedRepository.name).ordered.map(pr => ({
+          number: pr.number, title: pr.title, url: pr.url, head: pr.head, headSha: pr.headSha, base: pr.base
+        }))
+      };
+      const prompt = 'Explicit bulk synchronization of the selected open PR heads with their own current bases. ' +
+        'Use Lindsey’s local branch-only runner; no merges, closures, retargets, force pushes, or unrelated CI repairs.';
+      await (dependencies.launchBulkSyncSession || launchBulkSyncSession)(
+        vscode, context, selectedRepository.repository.rootUri, chatgptMergeUrl(prompt, projectUrl), handoff);
+    } catch (error) {
+      if (await require('./rate-limit').promptRateLimit(vscode, error, { context, retryPriority: 1, retry: () => syncAllPullRequests(uri) })) return;
+      vscode.window.showErrorMessage('Unable to prepare Lindsey bulk sync: ' + error.message);
+    }
+  };
   context.subscriptions.push(
     vscode.commands.registerCommand('sweetiebot.openPullRequestBatchChat', () => mergePullRequests(false)),
-    vscode.commands.registerCommand('sweetiebot.mergeAllPullRequests', () => mergePullRequests(true))
+    vscode.commands.registerCommand('sweetiebot.mergeAllPullRequests', () => mergePullRequests(true)),
+    vscode.commands.registerCommand('sweetiebot.syncAllPullRequests', syncAllPullRequests)
   );
 }
 

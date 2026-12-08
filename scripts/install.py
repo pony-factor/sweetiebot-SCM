@@ -1511,6 +1511,7 @@ def transform_git_background(source, remove=False):
         + f'if(sweetiebotResult.queued){draft}=await this.getInputTemplate();'
         + 'return}'
         + f'if(typeof sweetiebotResult?.pushAfterCommit==="boolean"){options}={{...{options},postCommitCommand:sweetiebotResult.pushAfterCommit?"git.push":null}};'
+        + f'else if({options}.postCommitCommand!==null){options}={{...{options},postCommitCommand:{vscode}.workspace.getConfiguration("sweetiebot")?.get("repositoryPushPreferences",{{}})?.[this.root]===true?"git.push":null}};'
         + '}'
         + BACKGROUND_GIT_END)
     source = source[:offset] + injection + source[offset:]
