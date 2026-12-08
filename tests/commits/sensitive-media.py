@@ -4,7 +4,9 @@ import base64
 from io import BytesIO
 import json
 from pathlib import Path
+import subprocess
 import sys
+import time
 import unittest
 from unittest.mock import patch
 from zipfile import ZipFile
@@ -17,7 +19,7 @@ importaliases.install()
 import background_commit as worker
 from push_protection import ProtectionIncomplete, read_review, review_path, verify_outgoing
 from sensitive_commit_scan import MAX_FILES, scan_snapshot, scan_in_subprocess
-from sensitive_media import Visual, scan_visuals
+from sensitive_media import NativeMedia, Visual, scan_visuals
 from sensitive_scan import Finding, Location, Report
 from tests.fixtures.background_commit_support import BackgroundCommitFixture
 
@@ -41,6 +43,23 @@ def vision_reply(labels):
 
 
 class MediaTests(BackgroundCommitFixture):
+    def test_pdf_helper_failure_retries_text_only_and_marks_vision_incomplete(self):
+        path = self.repo / 'fictional-passport.pdf'
+        path.write_bytes(b'%PDF-1.4\nFictional content rendered by the mock helper')
+        self.git('add', path.name)
+        self.git('commit', '-qm', 'Capture a fictional passport PDF')
+        sha = self.git('rev-parse', 'HEAD')
+        native = NativeMedia(self.root / 'media-runtime', time.monotonic() + 30, False)
+        partial = {'pages': [{'number': 1, 'text': 'Passport\nNationality\nDate of birth'}],
+                   'author': True, 'visionIncomplete': True}
+        failure = subprocess.CalledProcessError(-6, ['synthetic-helper'])
+        with patch.object(native, 'executable', return_value='/synthetic-helper'), +             patch.object(native, 'run_extractor', side_effect=[failure, partial]) as extract, +             patch('sensitive_media.NativeMedia', return_value=native):
+            result = scan_snapshot('/usr/bin/git', sha, '')
+        self.assertEqual([c.args[0] for c in extract.call_args_list],
+                         [['/synthetic-helper', 'pdf'], ['/synthetic-helper', 'pdf', '--pdf-text-only']])
+        self.assertEqual(result['issues'], ['media-vision-incomplete'])
+        self.assertTrue({'passport', 'document-author-metadata'} <= {f['rule'] for f in result['findings']})
+
     def test_partial_native_vision_preserves_ocr_email_findings_and_blocks_publication(self):
         address = 'records@fictional-office.org'
         path = self.repo / 'fictional-photo.jpg'

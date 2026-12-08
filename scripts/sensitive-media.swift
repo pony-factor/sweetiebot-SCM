@@ -246,13 +246,13 @@ if mode == "image", let source = CGImageSourceCreateWithData(input as CFData, ni
                 extraction.incomplete = true
                 return
             }
-            if let pageRef = pdfPage.pageRef { readEmbeddedPDFImageMetadata(pageRef) }
             var page = Page(number: index + 1, text: bounded(pdfPage.string ?? ""))
             if pdfTextOnly {
                 extraction.visionIncomplete = true
                 extraction.pages.append(page)
                 return
             }
+            if let pageRef = pdfPage.pageRef { readEmbeddedPDFImageMetadata(pageRef) }
             let bounds = pdfPage.bounds(for: .cropBox)
             if bounds.width.isFinite, bounds.height.isFinite, min(bounds.width, bounds.height) > 0 {
                 let longestSide = max(bounds.width, bounds.height)
