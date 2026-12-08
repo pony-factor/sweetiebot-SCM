@@ -1476,6 +1476,7 @@ def transform_git_background(source, remove=False):
                        ('/* sweetiebot-background-push:start */', '/* sweetiebot-background-push:end */'),
                        ('/* sweetiebot-protected-push:start */', '/* sweetiebot-protected-push:end */'),
                        ('/* sweetiebot-protected-push-finally:start */', '/* sweetiebot-protected-push-finally:end */'),
+                       ('/* sweetiebot-protected-push-fallback:start */', '/* sweetiebot-protected-push-fallback:end */'),
                        ('/* sweetiebot-background-undo:start */', '/* sweetiebot-background-undo:end */')):
         if source.count(start) != source.count(end) or source.count(start) > 1:
             raise ValueError('Incomplete background Git patch.')
@@ -1554,6 +1555,13 @@ def transform_git_background(source, remove=False):
                '/* sweetiebot-protected-push-finally:end */')
         offset = native_push.end()
         source = source[:offset] + begin + execution + end + source[offset + len(execution):]
+    elif push:
+        offset = source.index('/* sweetiebot-background-push:end */', push.end()) + len('/* sweetiebot-background-push:end */')
+        fallback = ('/* sweetiebot-protected-push-fallback:start */'
+                    f'await {vscode}.commands.executeCommand("sweetiebot.reviewSensitivePush",{vscode}.Uri.file(this.root),{{unavailable:true}}).then(()=>{{}},()=>{{}});'
+                    'throw new Error("Sensitive content protection is unavailable for this native Git push.");'
+                    '/* sweetiebot-protected-push-fallback:end */')
+        source = source[:offset] + fallback + source[offset:]
     undo = re.search(rf'async undoCommit\(({ident})\)\{{.{{0,500}}?let ({ident})=await \1\.getCommit\("HEAD"\);', source)
     if undo:
         repository, commit = undo.groups()

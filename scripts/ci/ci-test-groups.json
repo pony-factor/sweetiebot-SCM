@@ -37,6 +37,7 @@
         "commits/sensitive-context.py",
         "commits/sensitive-media.py",
         "commits/push-protection.py",
+        "commits/sensitive-review.js",
         "commits/drafts.js",
         "commits/shortcut.js",
         "commits/finalized-commit-recovery.js",

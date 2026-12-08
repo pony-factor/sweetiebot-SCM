@@ -2499,6 +2499,10 @@ def main() -> None:
     index, subcommand = found
 
     GIT_GLOBAL_ARGS = argv[:index]
+    if subcommand in {'send-pack', 'http-push'}:
+        print('Sweetiebot sensitive content protection blocked publication: use Git push so the outgoing objects can be inspected.',
+              file=sys.stderr)
+        raise SystemExit(1)
     if subcommand in {'commit', 'push', 'pull', 'merge', 'rebase', 'cherry-pick'}:
         os.environ.update(hook_environment())
     if subcommand == "reset" and "--" in argv[index + 1:]:

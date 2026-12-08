@@ -75,7 +75,9 @@ def known_remote_objects(real_git, url, updates, env, local_env):
     # can reduce the scan for new branches when their graphs exist locally.
     old = [remote for _, remote in updates if remote.strip(b'0')]
     try:
-        advertised = git_read(real_git, ['ls-remote', '--refs', '--', url], env, timeout=12)
+        resolved = git_read(real_git, ['ls-remote', '--get-url', '--', url], env)
+        advertised = (git_read(real_git, ['ls-remote', '--refs', '--', url], env, timeout=12)
+                      if resolved.rstrip(b'\n') == os.fsencode(url) else b'')
     except (ProtectionIncomplete, OSError, subprocess.TimeoutExpired):
         advertised = b''  # Scan a superset when remote inventory is unavailable.
     candidates = set(old)
@@ -561,6 +563,8 @@ def main():
         found = git_command_index(args)
         if found and found[1] == 'push':
             return run_git_push(real_git, args).returncode
+        if found and found[1] in {'send-pack', 'http-push'}:
+            raise ProtectionIncomplete('use Git push so the outgoing objects can be inspected')
         os.execvp(real_git, [real_git, *args])
     raise ProtectionIncomplete('could not initialize the publication guard')
 
