@@ -337,9 +337,14 @@ def review_lock(path):
 
 def read_review(path):
     try:
-        return json.loads(path.read_text(encoding='utf-8'))
+        descriptor = os.open(path, os.O_RDONLY | getattr(os, 'O_NOFOLLOW', 0))
+        with os.fdopen(descriptor, encoding='utf-8') as stream:
+            data = stream.read(2 * 1024 * 1024 + 1)
+        if len(data) <= 2 * 1024 * 1024:
+            return json.loads(data)
     except (OSError, ValueError):
-        return None
+        pass
+    return None
 
 
 def write_review(path, record):

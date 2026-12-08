@@ -165,7 +165,7 @@ function registerSensitiveReview(vscode, context, access) {
               ? 'Sweetiebot will retry the original push once if the destination, objects, and findings still match.'
               : 'This permits one matching push within 15 minutes. Review the original destination and findings before proceeding.' },
             'Authorize exact push');
-          if (choice === 'Authorize exact push') {
+          if (!closed && choice === 'Authorize exact push') {
             await access.authorize(root, current.id);
             if (retry) {
               retry(true);
