@@ -596,14 +596,48 @@ def window_title_repository_edits(js):
             f'rootName:({root.group(1)}||({token}.folders.length===1?{token}.folders[0].name:""))', 1)))
     # Native SCM normally chooses an active repository from the active editor.
     # With no editor, use the sole visible repository for title context only.
-    history = re.search(r'this\._activeRepositoryHistoryItemRefName=[\w$]+\(([\w$]+)=>this\.scmViewService\.activeRepository\.read\(\1\)\?\.repository', js)
-    context = re.search(r'let ([\w$]+)=this\.scmViewService\.activeRepository\.read\(([\w$]+)\),([\w$]+)=this\._activeRepositoryHistoryItemRefName\.read\(\2\)', js)
-    for match, reader in [(history, history.group(1) if history else None),
-                          (context, context.group(2) if context else None)]:
-        if match:
+    # The native observable was renamed from _visibleRepositories to _repositories.
+    def active_repository(reader):
+        visible = f'(this._visibleRepositories??this._repositories)?.read({reader})??[]'
+        fallback = f'((repos)=>repos.length===1?{{repository:repos[0]}}:undefined)({visible})'
+        return f'(this.scmViewService.activeRepository.read({reader})??{fallback})'
+
+    history = re.search(
+        r'this\._activeRepositoryHistoryItemRefName=[\w$]+\(([\w$]+)=>'
+        r'this\.scmViewService\.activeRepository\.read\(\1\)\?\.repository'
+        r'\.provider\.historyProvider\.read\(\1\)\?\.historyItemRef\.read\(\1\)\?\.name', js)
+    if history:
+        reader = history.group(1)
+        # Git publishes the checkout status independently of the history graph.
+        # Use an idle, unambiguous named-branch status before waiting for its
+        # history ref. Preserve native history semantics for other SCM providers,
+        # detached HEADs, rebases, and ambiguous protected-branch decorations.
+        status = (
+            f'((provider)=>{{const history=provider?.historyProvider.read({reader})?.historyItemRef.read({reader})?.name;'
+            f'const command=provider?.statusBarCommands?.read({reader})?.[0];'
+            'if(command?.id!=="git.checkout")return history;'
+            r'const match=/^\$\((git-branch|git-branch-changes|git-branch-staged-changes|lock)\) (.+)$/.exec(command.title);'
+            'if(!match)return history;let name=match[2];'
+            r'if(match[1]==="git-branch-changes")name=name.replace(/\*$/,"");'
+            r'else if(match[1]==="git-branch-staged-changes")name=name.replace(/\*?\+$/,"");'
+            'else if(match[1]==="lock"&&/[*+!]$/.test(name))return history;'
+            f'return name||history;}})({active_repository(reader)}?.repository.provider)'
+        )
+        prefix = history.group().split('=>', 1)[0] + '=>'
+        edits.append((history.group(), prefix + status))
+    else:
+        # Keep the single-repository fallback for native bundles whose history
+        # reference expression differs from the status-aware pattern above.
+        history_prefix = re.search(r'this\._activeRepositoryHistoryItemRefName=[\w$]+\(([\w$]+)=>this\.scmViewService\.activeRepository\.read\(\1\)\?\.repository', js)
+        if history_prefix:
+            reader = history_prefix.group(1)
             active = f'this.scmViewService.activeRepository.read({reader})'
-            fallback = f'(this._visibleRepositories.read({reader}).length===1?{{repository:this._visibleRepositories.read({reader})[0]}}:undefined)'
-            edits.append((match.group(), match.group().replace(active, f'({active}??{fallback})', 1)))
+            edits.append((history_prefix.group(), history_prefix.group().replace(active, active_repository(reader), 1)))
+    context = re.search(r'let ([\w$]+)=this\.scmViewService\.activeRepository\.read\(([\w$]+)\),([\w$]+)=this\._activeRepositoryHistoryItemRefName\.read\(\2\)', js)
+    if context:
+        reader = context.group(2)
+        active = f'this.scmViewService.activeRepository.read({reader})'
+        edits.append((context.group(), context.group().replace(active, active_repository(reader), 1)))
     return edits
 
 
@@ -749,14 +783,17 @@ def pr_workspace_explorer_edits(js):
     if marker not in js:
         return []  # Synthetic fixtures and older builds without this feature.
     ident = r"[A-Za-z_$][\w$]*"
-    # VS Code 1.142 inlines WorkbenchState.FOLDER as 2.
+    # VS Code 1.142 inlines WorkbenchState.FOLDER as 2. VS Code 1.149
+    # delegates the native decision to showsSingleFolder.
     pattern = re.compile(
-        rf"(?P<state>this\.contextService\.getWorkbenchState\(\)!==(?:{ident}\.FOLDER|2))"
+        rf"(?P<state>this\.contextService\.getWorkbenchState\(\)!==(?:{ident}\.FOLDER|2)"
+        rf"|!this\.showsSingleFolder\((?P<native_roots>{ident})\))"
         rf"\|\|(?P<roots>{ident})\[0\]\.error"
     )
     matches = [
         match for match in pattern.finditer(js)
-        if 0 <= js.find(marker, match.end()) - match.end() < 16000
+        if match["native_roots"] in (None, match["roots"])
+        and 0 <= js.find(marker, match.end()) - match.end() < 16000
     ]
     if len(matches) != 1:
         raise ValueError(
@@ -849,6 +886,24 @@ def edits(js=None, settings=None):
             r"t=new (" + ident + r")\(this\.element\.clientWidth-e,o\);if\(t\.width<0\)"
         )
 
+    controls_mount = "this.disposables.add(this.toolbar)}static{this.ValidationTimeouts="
+    if js is not None and controls_mount not in js:
+        # VS Code 1.149 observes widget size after registering the toolbar.
+        mounts = re.findall(
+            rf'this\.disposables\.add\(this\.toolbar\);let [^{{}}]{{0,300}}'
+            rf'"SCMInputWidget",\(\)=>\{{[^{{}}]{{1,200}}\}}[^{{}}]{{0,100}}'
+            rf'this\.disposables\.add\({ident}\.observe\(this\.element\)\)'
+            r'\}static\{this\.ValidationTimeouts=',
+            js,
+        )
+        if len(mounts) == 1:
+            controls_mount = mounts[0]
+    controls_init = (
+        f";this.scmToolkitControls=i.invokeFunction(accessor=>scmToolkitCreateControls(this,{observe},"
+        f"accessor.get({command}),accessor.get({notification}),"
+        f"accessor.get({configuration}),accessor.get({mcp}),scmToolkitSettings))"
+    )
+
     changes = [
         (
             "dispose(){this.disposables?.dispose()}setButton(o){if(this.clear(),!!o){",
@@ -865,12 +920,8 @@ def edits(js=None, settings=None):
             "run:async()=>{await scmToolkitRunActionButton(this,t,i.indexOf(n))}",
         ),
         (
-            "this.disposables.add(this.toolbar)}static{this.ValidationTimeouts=",
-            "this.disposables.add(this.toolbar);this.scmToolkitControls="
-            f"i.invokeFunction(accessor=>scmToolkitCreateControls(this,{observe},"
-            f"accessor.get({command}),accessor.get({notification}),"
-            f"accessor.get({configuration}),accessor.get({mcp}),scmToolkitSettings))}}"
-            "static{this.ValidationTimeouts=",
+            controls_mount,
+            controls_mount.replace("}static{", controls_init + "}static{", 1),
         ),
         (
             "this.inputEditor.setModel(void 0),this.model=void 0;return}"
@@ -1388,6 +1439,38 @@ def transform_git_refresh(source, remove=False):
     return source
 
 
+def transform_git_history_attach(source, remove=False):
+    """Publish cached history refs when a Git repository gets a new SCM view."""
+    start = '/* sweetiebot-git-history-attach:start */'
+    end = '/* sweetiebot-git-history-attach:end */'
+    if (source.count(start), source.count(end)) not in ((0, 0), (2, 2)):
+        raise ValueError('Incomplete Git history attachment patch.')
+    source = re.sub(re.escape(start) + r'.*?' + re.escape(end), '', source, flags=re.DOTALL)
+    if start in source or end in source:
+        raise ValueError('Incomplete Git history attachment patch.')
+    if remove:
+        return source
+
+    provider_method = 'async provideHistoryItemRefs('
+    attachment = re.compile(r'this\.sourceControl\.historyProvider=([\w$]+)\.historyProvider,')
+    attachments = list(attachment.finditer(source))
+    if (source.count(provider_method) != 1 or len(attachments) != 1
+            or 'this._onDidChangeCurrentHistoryItemRefs.fire()' not in source):
+        raise ValueError('Unsupported native Git history provider attachment.')
+    # The extension host subscribes during the assignment but only forwards
+    # later events. Replaying the refs also handles reattaching a warm worktree.
+    method = ('publishAttachedHistoryRefs(){if(this.currentHistoryItemRef)'
+              'this._onDidChangeCurrentHistoryItemRefs.fire()}')
+    match = attachments[0]
+    edits = (
+        (source.index(provider_method), method),
+        (match.end(), f'{match[1]}.historyProvider.publishAttachedHistoryRefs(),'),
+    )
+    for offset, code in sorted(edits, reverse=True):
+        source = source[:offset] + start + code + end + source[offset:]
+    return source
+
+
 def transform_git_background(source, remove=False):
     for start, end in ((BACKGROUND_GIT_START, BACKGROUND_GIT_END),
                        ('/* sweetiebot-background-push:start */', '/* sweetiebot-background-push:end */'),
@@ -1401,27 +1484,32 @@ def transform_git_background(source, remove=False):
     if remove:
         return source
     ident = r'[A-Za-z_$][\w$]*'
-    pattern = re.compile(rf'async commit\(({ident}),({ident})=Object.create\(null\)\)\{{let ({ident})=\[\.\.\.this.indexGroup.resourceStates.map\(')
+    pattern = re.compile(
+        rf'async commit\(({ident}),({ident})=Object.create\(null\)\)\{{'
+        rf'(?=let {ident}=\[\.\.\.this\.(indexGroup\.resourceStates|indexChanges)\.map\()'
+    )
     matches = list(pattern.finditer(source))
     if len(matches) != 1:
         raise ValueError('Unsupported native Git staged commit lifecycle.')
     match = matches[0]
-    message, options = match[1], match[2]
+    message, options, staged_resources = match.groups()
     api = re.search(rf'({ident})\.workspace.getConfiguration\("git",\1\.Uri.file\(this.root\)\)', source[match.end():match.end()+1800])
     if not api:
         raise ValueError('Unsupported native Git configuration API.')
     vscode = api[1]
-    offset = source.index('{let ', match.start()) + 1
+    draft = 'this.inputBoxValue' if staged_resources == 'indexChanges' else 'this.inputBox.value'
+    offset = match.end()
     injection = (BACKGROUND_GIT_START
         + 'if(this._operations?.isRunning("Commit"))return;'
         + f'if(!{options}.amend&&!{options}.empty&&!this.rebaseCommit&&!this.mergeInProgress&&!this.cherryPickInProgress&&{vscode}.workspace.isTrusted&&{vscode}.extensions.getExtension("pony-factor.sweetiebot-scm"))'
         + '{let sweetiebotResult=await '
         + f'{vscode}.commands.executeCommand("sweetiebot.queueCommit",{vscode}.Uri.file(this.root),'
         + '{'
-        + f'message:{message}??"",all:{options}.all,push:{options}.postCommitCommand===void 0?void 0:({options}.postCommitCommand==="push"||{options}.postCommitCommand==="git.push"),'
+        + f'message:{message}??"",all:{options}.all,push:{options}.postCommitCommand===void 0?void 0:({options}.postCommitCommand==="push"||{options}.postCommitCommand==="git.push"),followPushCheckbox:true,'
         + f'sign:{options}.signCommit,signoff:{options}.signoff,noVerify:{options}.noVerify'
         + '});if(sweetiebotResult?.queued||sweetiebotResult?.cancelled){'
-        + 'if(sweetiebotResult.queued)this.inputBox.value=await this.getInputTemplate();return}}'
+        + f'if(sweetiebotResult.queued){draft}=await this.getInputTemplate();'
+        + 'return}}'
         + BACKGROUND_GIT_END)
     source = source[:offset] + injection + source[offset:]
     push = re.search(rf'async _push\(({ident}),({ident}),({ident})=!1,({ident})=!1,({ident}),({ident})=!1\)\{{', source)
@@ -1703,6 +1791,8 @@ def transform(js, css, remove=False, settings=None):
         )
     if settings.get("hideSCMProgress", True):
         toolkit_css += "\n" + (WORKBENCH_ASSETS / "hide-progress.css").read_text()
+    if settings.get("hideBottomPanelControls", False):
+        toolkit_css += "\n" + (WORKBENCH_ASSETS / "hide-bottom-panel-controls.css").read_text()
     if not settings["filledButtons"]:
         toolkit_css += "\n" + (WORKBENCH_ASSETS / "outlined-buttons.css").read_text()
     css += START + toolkit_css + END
@@ -1886,15 +1976,21 @@ def invalidate_extension_cache(app):
         print(f'Could not reset the VS Code extension manifest cache ({type(error).__name__}); another reload may be needed.')
 
 
-def repair_workbench(app, settings, *, check=False):
-    """Restore SCM independently of optional extension patch compatibility."""
+def plan_workbench(app, settings, *, remove=False):
     version, paths = application_paths(app)
     old = [path.read_text() for path in paths]
-    new = list(transform(*old, settings=settings))
+    new = list(transform(*old, remove=remove, settings=settings))
     new[1] = apply_custom_workbench_css(
-        new[1], settings.get("customWorkbenchCssPath", DEFAULT_WORKBENCH_CSS_PATH)
+        new[1], settings.get("customWorkbenchCssPath", DEFAULT_WORKBENCH_CSS_PATH),
+        remove=remove,
     )
-    components_changed = sync_live_components(paths[0].parent, check=True)
+    components_changed = sync_live_components(paths[0].parent, remove=remove, check=True)
+    return version, paths, old, new, components_changed
+
+
+def repair_workbench(app, settings, *, check=False):
+    """Restore SCM independently of optional extension patch compatibility."""
+    version, paths, old, new, components_changed = plan_workbench(app, settings)
     if check:
         print(f"Validated SCM workbench repair for VS Code {version}; no files changed.")
         return
@@ -1911,17 +2007,8 @@ def repair_workbench(app, settings, *, check=False):
     print(f"Restored SCM workbench for VS Code {version}. Reload the intended window to apply the change.")
 
 
-def repair_core(app, settings, *, check=False):
-    """Recover update-sensitive UI and profile routing without optional extensions."""
-    workbench_error = None
-    try:
-        repair_workbench(app, settings, check=check)
-    except (ValueError, OSError) as error:
-        # App updates replace profile routing too. An unrelated workbench
-        # anchor must not leave saved browser sign-ins in an inaccessible store.
-        workbench_error = error
-        print(f"Warning: workbench repair skipped: {error}; continuing browser repair.", flush=True)
-    # Browser compatibility must not prevent the already validated SCM repair.
+def repair_browser(app, *, check=False):
+    """Restore the shared profile independently of workbench compatibility."""
     try:
         patches = browser_pr.patch_files(app)
     except (ValueError, OSError) as error:
@@ -1939,6 +2026,17 @@ def repair_core(app, settings, *, check=False):
         if any(path.name == 'mainImpl.js' and previous != updated
                for path, previous, updated in patches):
             print("Browser session changes require a full VS Code quit and restart after installation; Reload Window is not sufficient.", flush=True)
+
+
+def repair_core(app, settings, *, check=False):
+    """Recover update-sensitive UI and profile routing without optional extensions."""
+    workbench_error = None
+    try:
+        repair_workbench(app, settings, check=check)
+    except (ValueError, OSError) as error:
+        workbench_error = error
+        print(f"Warning: workbench repair skipped: {error}; continuing browser repair.", flush=True)
+    repair_browser(app, check=check)
     # Avatar compatibility must not prevent independent workbench or browser recovery.
     try:
         avatar_patches = github_bot_avatars.patch_files(app)
@@ -1997,6 +2095,8 @@ def plan_codex_patches(args, settings):
         old.append(label_old)
         new.append(label_new)
 
+    async_composer = (codex_composer.modern_composer_bundle(extension_path)
+                      if extension_path is not None else None)
     color_path = codex_colors.stylesheet_path(extension_path)
     if color_path is not None:
         color_old = color_path.read_text()
@@ -2004,19 +2104,25 @@ def plan_codex_patches(args, settings):
         paths.append(color_path)
         old.append(color_old)
         new.append(color_new)
-        color_index = color_path.parent.parent / 'index.html'
-        if color_index.is_file():
-            index_old = color_index.read_text()
-            paths.append(color_index)
-            old.append(index_old)
-            new.append(codex_colors.webview_appearance(
-                index_old, color_new, remove=args.uninstall))
+    elif async_composer is not None:
+        # This layout loads its native CSS asynchronously. Scope our rules to the
+        # extension document so they apply independently of that chunk layout.
+        color_new = codex_colors.transform('', settings, remove=args.uninstall)
     elif (any(settings.get(key) for key in codex_colors.COLOR_SETTINGS)
           or settings.get("codexHideAccessLabel", False)
           or settings.get("codexFlatComposer", False)
           or settings.get("codexShowQueuePause", False)
           or not settings.get("codexShowQueuedDelete", True)):
         raise ValueError("The installed Codex composer stylesheet could not be identified.")
+
+    if color_path is not None or async_composer is not None:
+        color_index = (extension_path / 'webview/index.html' if async_composer is not None
+                       else color_path.parent.parent / 'index.html')
+        if color_index.is_file():
+            index_old = color_index.read_text()
+            paths.append(color_index)
+            old.append(index_old)
+            new.append(codex_colors.webview_appearance(index_old, color_new, remove=args.uninstall))
 
     for path, context_old, context_new in codex_context.patch_files(
         extension_path, enabled=not args.uninstall
@@ -2027,9 +2133,10 @@ def plan_codex_patches(args, settings):
 
     # Draft isolation runs even when read-only Codex commit context is disabled.
     # Compose with the context patch rather than overwriting its webview edits.
+    keep_ide_context = settings.get("codexAlwaysIdeContext", True) and not args.uninstall
     try:
         draft_patches = codex_drafts.patch_files(
-            extension_path, enabled=not args.uninstall
+            extension_path, enabled=not args.uninstall, keep_ide_context=keep_ide_context
         )
     except ValueError as error:
         if args.codex_only or not str(error).startswith('Unsupported Codex '):
@@ -2042,7 +2149,10 @@ def plan_codex_patches(args, settings):
             draft_transform = (codex_drafts.transform_host if draft_path.name == 'extension.js'
                                else codex_drafts.transform_attachments if draft_path.name.startswith('composer-view-state-')
                                else codex_drafts.transform_webview)
-            new[index] = draft_transform(new[index], enabled=not args.uninstall)
+            kwargs = {} if draft_transform is codex_drafts.transform_attachments else {
+                'keep_ide_context': keep_ide_context,
+            }
+            new[index] = draft_transform(new[index], enabled=not args.uninstall, **kwargs)
         else:
             paths.append(draft_path)
             old.append(draft_old)
@@ -2059,7 +2169,7 @@ def plan_codex_patches(args, settings):
             old.append(startup_old)
             new.append(startup_new)
 
-    codex_paths = codex_bundle_paths(extension_path)
+    codex_paths = [async_composer] if async_composer is not None else codex_bundle_paths(extension_path)
     try:
         awake_patch = codex_keep_awake.patch_file(
             extension_path, enabled=settings.get("codexKeepAwake", True), remove=args.uninstall
@@ -2085,7 +2195,7 @@ def plan_codex_patches(args, settings):
     reset_time_pie = settings.get("codexResetTimePieIndicator", False) and not hide_reset_times
     for usage_path, usage_old, usage_new in codex_usage.patch_files(
         extension_path,
-        enabled=(settings["codexUsageResetCountdown"] or usage_pie or reset_time_pie or hide_reset_times or not settings.get("codexCloudTasks", False)) and not args.uninstall,
+        enabled=not args.uninstall,
         hide_reset_times=hide_reset_times,
         pie_indicator=usage_pie,
         reset_countdown=settings["codexUsageResetCountdown"] and not hide_reset_times,
@@ -2103,7 +2213,9 @@ def plan_codex_patches(args, settings):
     interrupt_send = settings.get("codexInterruptOnSendClick", True) and not args.uninstall
     composer_layout = settings.get("codexComposerLayout") if not args.uninstall else None
     for composer_path, composer_old, composer_new in codex_composer.patch_files(
-        extension_path, inline=inline_location, paste_button=clipboard_submit, wing_button=send_wing, interrupt_send=interrupt_send, composer_layout=composer_layout
+        extension_path, inline=inline_location, paste_button=clipboard_submit,
+        wing_button=send_wing, interrupt_send=interrupt_send,
+        composer_layout=composer_layout, async_composer=async_composer,
     ):
         if composer_path in paths:
             index = paths.index(composer_path)
@@ -2116,7 +2228,7 @@ def plan_codex_patches(args, settings):
             new.append(composer_new)
 
         index = paths.index(composer_path)
-        if ("id:`composer.placeholder.localFollowUp.locally`" in new[index]
+        if (codex_composer.has_follow_up_placeholder(new[index])
                 or codex_composer.PLACEHOLDER_START in new[index]):
             new[index] = codex_composer.transform_placeholders(
                 new[index], {} if args.uninstall else settings
@@ -2270,23 +2382,40 @@ def main():
             print("Installation cancelled; no toolkit settings were changed.")
             return
         settings = load_settings()
-    version, workbench_paths = application_paths(args.app)
-    legacy_changed = not args.codex_only and workspace_search.remove_legacy_extensions(check=True)
-    paths = [] if args.codex_only else workbench_paths
-    components_changed = (not args.codex_only
-                          and sync_live_components(workbench_paths[0].parent,
-                                                   remove=args.uninstall, check=True))
-    old = [path.read_text() for path in paths]
-    new = (
-        []
-        if args.codex_only
-        else list(transform(*old, remove=args.uninstall, settings=settings))
-    )
-    if not args.codex_only:
-        new[1] = apply_custom_workbench_css(
-            new[1], settings.get("customWorkbenchCssPath", DEFAULT_WORKBENCH_CSS_PATH),
-            remove=args.uninstall,
+    try:
+        install_toolkit(args, settings)
+    except (ValueError, OSError) as error:
+        if not args.uninstall and not args.codex_only:
+            print(f"Warning: toolkit installation stopped. {error}", flush=True)
+            print("Continuing browser repair.", flush=True)
+            try:
+                repair_browser(args.app, check=args.check)
+            except (ValueError, OSError) as browser_error:
+                print(f"Warning: independent browser repair failed. {browser_error}", flush=True)
+            if not args.check:
+                # Native Git and workbench validation can fail before the
+                # installer reaches Codex. Restore its handoff independently.
+                codex_args = argparse.Namespace(**{**vars(args), "codex_only": True})
+                try:
+                    install_toolkit(codex_args, settings)
+                except (ValueError, OSError) as codex_error:
+                    print(f"Warning: independent Codex repair failed. {codex_error}", flush=True)
+                else:
+                    print("Sweetiebot independent Codex repair complete.", flush=True)
+        raise
+
+
+def install_toolkit(args, settings):
+    if args.codex_only:
+        version, _ = application_paths(args.app)
+        paths, old, new = [], [], []
+        components_changed = False
+    else:
+        version, paths, old, new, components_changed = plan_workbench(
+            args.app, settings, remove=args.uninstall,
         )
+        workbench_paths = list(paths)
+    legacy_changed = not args.codex_only and workspace_search.remove_legacy_extensions(check=True)
     wrapper_path = ai_wrapper_path()
     wrapper_changed = (
         False
@@ -2322,7 +2451,7 @@ def main():
         paths.append(git_extension)
         old.append(git_old)
         git_new = git_old
-        for transform_git in (transform_git_background, transform_git_refresh,
+        for transform_git in (transform_git_background, transform_git_refresh, transform_git_history_attach,
                               transform_git_offline_notifications, transform_git_repository_limit):
             git_new = transform_git(git_new, remove=args.uninstall)
         new.append(git_new)
