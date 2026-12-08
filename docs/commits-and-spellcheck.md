@@ -23,6 +23,91 @@ Sweetiebot Settings → Diagnostics shows the complete queued job ID and its Git
 
 A co-author action adds `Co-authored-by` after a **blank line**, without replacing the Git author. Optional Codex draft/context features may read a local conversation snapshot for text generation but do not authorize unstaged changes.
 
+## Sensitive content scanning
+
+Enable **Sweetiebot Settings → Sensitive Content Protection → Advisory scans after local commits**, or run `git config --local sweetiebot.sensitive-scan true` in a repository that inherits this preference. Advisory scans are off by default. The detached worker scans the immutable snapshot after Sweetiebot creates the commit or placeholder. It scans complete added or changed Git blobs, including captured environment and configuration files, and leaves unstaged files alone.
+
+When Sweetiebot finds possible secrets or personal or financial information, **View scan report** shows rule names, confidence, and locations. Reports use numbered changed files in Git diff order and omit filenames, matched values, and snippets. Decoded findings point to the source of the encoded content. The worker uses a generic title for a placeholder with findings and skips post-commit spellcheck for that commit. The background report is advisory. When the Push checkbox is selected, the publication check also runs.
+
+To map a file number locally, run `git diff-tree --root --no-commit-id --no-renames --diff-filter=AMT -r <snapshot-sha>` with the SHA in the report. Count regular-file and symlink entries in order.
+
+The built-in scanner reads text, common serialized credentials, UTF-16, and up to two layers of Base64, hex, URL, or escaped text. It checks Stellar seed and Bitcoin key checksums and English BIP-39 recovery phrases. It recognizes common placeholders, reserved example data, and explicitly labeled public contact information. PII formats vary by country, and contextual rules can produce false positives. Reports flag unsupported binary or LFS content and scans limited by size, file count, decoding budget, or time.
+
+### Publication protection and review
+
+Sweetiebot checks outgoing Git objects before manual pushes, Commit & Push, background recovery, branch publication, and local Lindsey publication. This check applies even when advisory background scanning is off or repository hooks are skipped. It inspects newly reachable commits, tags, filenames, and blobs, including files introduced and subsequently deleted in unpublished history. Configured local models and rules also run. A shallow clone, unsupported content, exhausted scan budget, or unavailable required detector blocks publication. GitHub operations that generate commits on the server are blocked because their resulting objects cannot be scanned locally before publication.
+
+**Sensitive content review** opens when Sweetiebot blocks publication. It groups findings by commit, numbered file, category, and detection method. Open the affected revision in the editor or open the corresponding working file to make changes. The review stores only redacted findings and Git identifiers. It contains no matched values, filenames, excerpts, or image previews.
+
+**Rescan snapshot** rechecks the recorded objects. After remediation, retry the push to check the updated history. Clearing a finding introduced in an unpublished commit may require removing it from that commit as well as the current file. For a completed scan with findings, **Authorize this push once** requires a separate confirmation and expires after 15 minutes. It applies only to the same destination, ref updates, outgoing objects, and findings. A paused Lindsey operation can resume from the review after it rechecks the PR and destination. Incomplete scans remain blocked.
+
+### Scoped policies
+
+In **Sensitive Content Protection**, set global defaults and add policies for a host-qualified organization such as `github.com/your-org` or a repository such as `github.com/your-org/your-repo`. Repository settings override organization settings, which override global settings. Policies apply to the actual Git push destination. Credential scanning, personal and financial information, standalone images, documents including embedded images, and local text and vision models can be set independently. Custom patterns run alongside built-in detectors and follow the same JSON rule format.
+
+Use the **Public and unknown visibility** policy to enable additional detectors or raise enforcement. Visibility is declared locally for each repository. Destinations with unknown visibility use the public policy when it is configured. This policy requires explicit allowlist entries for public addresses and contributor identities instead of accepting labels or Git attribution as public on their own.
+
+**Audit findings** records redacted results and permits a completed scan with findings. **Block with one-time authorization** is the default. **Block without bypass** requires remediation before publication. All modes block when an enabled check cannot complete. A policy change invalidates an earlier authorization for that push.
+
+Add exact public email addresses or exact `Name <email>` contributor identities at the narrowest applicable scope. Entries inherit from broader scopes. A contributor entry matches the exact name and address together. These allowlists apply to the built-in email detector. Credential rules, custom patterns, and contextual classifiers can still report the surrounding content.
+
+### File restrictions
+
+Every Sweetiebot push checks the paths introduced or changed in outgoing history. This includes merges, renames, copies, and files removed in a later commit. These restrictions block publication even in audit mode, and one-time authorization cannot bypass them.
+
+| Rule | Built-in restriction |
+| --- | --- |
+| Prohibited file extensions | `.key`, `.p12`, `.pfx`, `.jks`, `.keystore`, `.kdbx`, `.ppk`, and `.pvk`. The patterns `**/.env` and `**/.env.*` apply at the repository root and at any nesting depth, including example, sample, template, and dist files. |
+| Prohibited directories | `.ssh`, `.gnupg`, `.aws`, and `.kube` at any depth. |
+| Maximum file size | 12 MiB per Git blob. Individual detectors may impose smaller scan limits. |
+| Maximum file path length | 260 bytes for the entire repository-relative path, including directory separators. |
+
+**Sensitive Content Protection** policies can add prohibited extensions or directory names, or lower either maximum. Extension and directory matching is case-insensitive. The review shows the rule and measured size or length when applicable, with raw paths omitted from records and diagnostics.
+
+### Shared scan results
+
+The opt-in background scan populates a private cache after the local commit or placeholder is created. Sweetiebot shares completed evidence across worktrees and VS Code windows. A push still verifies the full outgoing Git object inventory, including unpublished history. It can reuse evidence for unchanged objects and complete scans whose detector version, rules, policy, and installed model revisions still match. Concurrent workers share completed results. Incomplete scans are retried, and **Rescan snapshot** runs the detectors fresh. Configured Gitleaks rules are evaluated on each scan.
+
+Cache entries expire after 24 hours and contain only opaque fingerprints and redacted findings. Sweetiebot never caches Git contents, excerpts, model responses, OCR text, or image previews. Text and vision inference connects directly to loopback and uses verified local Ollama models. It doesn’t follow redirects or use proxy settings. On macOS the native extractor and optional Gitleaks process run with networking denied.
+
+### Local Ollama contextual scanning
+
+Choose a **Local text model** under **Sensitive Content Protection**. The picker lists models from Sweetiebot's configured Ollama endpoint. Selecting a model adds a local review for private correspondence, customer records, employee information, internal business documents, and unfamiliar credential formats. The text-model setting is independent of the vision, commit-title, spellcheck, and search models. The inherited fallback Git setting is `sweetiebot.sensitive-scan-model`.
+
+The contextual pass reviews up to 12 excerpts, one file at a time, using an installed Ollama model through a direct loopback connection and Ollama's local-only model reference. Its report contains predefined labels and source locations. A public or uncertain classification leaves deterministic evidence intact. If the model is unavailable or reaches a coverage limit, the report retains deterministic findings and flags the incomplete contextual pass.
+
+When a contextual model is selected, Sweetiebot uses a generic automatic title and skips post-commit spellcheck. That keeps the captured content out of those separate AI workflows. Explicit commit messages are preserved.
+
+### Photo, screenshot, and document scanning
+
+With sensitive content scanning enabled, Sweetiebot uses macOS Vision to read text and decode barcodes in images and PDF pages. It also reads PDF text and author attributes, inspects available image GPS and author metadata, and reads text, author metadata, and embedded images from Word, Excel, PowerPoint, and OpenDocument packages. Visible PDF images are inspected in the rendered page. The scanner also checks metadata retained in supported JPEG and JPEG 2000 images embedded in PDFs.
+
+Under **Sensitive Content Protection**, choose a **Local vision model** to add classification by an installed local Ollama vision model. It can flag licenses, passports, identification cards, financial statements, screenshots of private conversations, medical records, and other confidential material. Enabled image and document analysis still runs OCR, barcode decoding, and metadata inspection with the vision model off. This model is independent of the text scan model.
+
+QR and barcode payloads are scanned as data, including supported authentication, Wi-Fi, location, and identification payloads. Reports show categories, file numbers, and available page, frame, or embedded-image numbers. They omit OCR text, decoded payloads, author names, and GPS coordinates. Commits with media use a generic automatic title and skip post-commit spellcheck, while explicit commit messages are preserved.
+
+Native extraction requires the macOS Swift toolchain on first use. Coverage is bounded to 12 MiB per media file, 24 media files per commit, six pages per PDF, and three frames per image. The report flags locked PDFs, unsupported legacy documents, extraction failures, and coverage limits. Visual classification uses up to 12 previews.
+To use [Gitleaks](https://github.com/gitleaks/gitleaks) alongside the built-in credential scanner, configure a trusted local Gitleaks executable. Optionally set `sweetiebot.sensitive-scan-gitleaks-config` globally to the path of a Gitleaks TOML configuration. Sweetiebot invokes Gitleaks locally when credential scanning is enabled. It retains only rule and location metadata.
+
+```sh
+git config --global sweetiebot.sensitive-scan-gitleaks /absolute/path/to/gitleaks
+git config --global sweetiebot.sensitive-scan-gitleaks-config /absolute/path/to/gitleaks.toml
+```
+
+For additional deterministic checks, set `sweetiebot.sensitive-scan-rules` globally to a local JSON file containing an array of rules. Each rule takes an `id` and Python `regex`, plus optional `group` (the captured value, default 0), `entropy` (minimum bits per character), and `category` (`secret`, `pii`, or `financial`). Rules run in the timed worker. Use generic patterns and keep sensitive values out of rule identifiers and configuration.
+
+```json
+[
+  {
+    "id": "internal-service-token",
+    "regex": "service_token[ \\t]*=[ \\t]*(internal_[A-Za-z0-9]{24})",
+    "group": 1,
+    "entropy": 3.5,
+    "category": "secret"
+  }
+]
+```
+
 ## Four separate spellcheck paths
 
 1. **Draft title** — proposes a conservative correction to the message field; confirm before using.

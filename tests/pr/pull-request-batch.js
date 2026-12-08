@@ -200,16 +200,13 @@ async function run() {
   assert.match(prompt, /NEVER invoke the GitHub connector native squash operation/);
   assert.match(prompt, /HUMAN GIT AUTHOR, INCLUDING BOT-OPENED PRs/);
   assert.doesNotMatch(prompt, /git commit --author/);
-  assert.match(prompt, /NO FORCE PUSHES OR HISTORY REWRITES ARE AUTHORIZED/);
-  assert(prompt.includes('node extension/merge/human-squash-merge.js'));
-  assert.match(prompt, /NEVER push a squash commit directly to main/);
-  assert.match(prompt, /This uses no git push and does not rewrite the PR branch/);
-  assert(prompt.includes('NEVER use that route when the PR opener is codex-pony[bot]'));
+  assert.match(prompt, /Never force-push or rewrite any branch/);
+  assert.match(prompt, /Leave any server-generated merge, rebase, stack merge or merge-queue publication blocked/);
   assert.match(prompt, /Git author is the verified original HUMAN/);
   const lindseyPrompt = batchMergePrompt({ repositoryUrl: 'https://github.com/owner/repo',
     pullRequests: [{ number: 1, title: 'Fix behavior', base: 'main', head: 'topic' }], localHandoff: true });
-  assert.match(lindseyPrompt, /A different or bot PR opener is eligible for Lindsey to merge/);
-  assert.match(lindseyPrompt, /verifies the original human is credited in the final commit message/);
+  assert.match(lindseyPrompt, /Preserve the verified human Git author and the existing PR opener/);
+  assert.match(lindseyPrompt, /Send verified local integration work to Lindsey with the configured App/);
   assert.doesNotMatch(lindseyPrompt, /opener must match|never codex-pony\[bot\] or another bot/);
   const priorities = [
     '1. Main/original human Git authors first',
@@ -244,8 +241,7 @@ async function run() {
   assert.match(prompt, /original human author appears before bots and AI/);
   assert.match(prompt, /cover the verified original human authors and other evidenced contributors in the requested priority order/);
   assert.match(prompt, /Codex Web trailer in the Codex Web position/);
-  assert.match(prompt, /custom commit message bypasses GitHub's default automatic co-author text/);
-  assert.match(prompt, /commit_title and commit_message/);
+  assert.match(prompt, /Use the exact selected PR title VERBATIM/);
   assert.match(prompt, /AFTER EACH COMPLETED MERGE/);
   assert.match(prompt, /first line exactly matches/);
   assert.match(prompt, /Resolve straightforward mechanical conflicts on the selected PR branch/);
@@ -257,8 +253,7 @@ async function run() {
   assert.match(prompt, /Do not substitute a top-level PR Conversation comment/);
   assert.match(prompt, /continue with unrelated safe selected PRs/);
 
-  // Complete stacks reach main with separate squash commits; partial stacks
-  // and ambiguous fork/branched/cyclic dependencies must not be assumed.
+  // Plan separate commits per selected stack layer and block native generation.
   const branchPr = (number, head, base, headRepo = 'owner/repo') => ({
     number, title: 'Layer ' + number, url: 'https://github.com/owner/repo/pull/' + number,
     head, base, headRepo, baseRepo: 'owner/repo', stack: { number: 7 }
@@ -287,9 +282,9 @@ async function run() {
   assert(stackPrompt.indexOf('#41:') < stackPrompt.indexOf('#42:'));
   assert(stackPrompt.indexOf('#42:') < stackPrompt.indexOf('#43:'));
   assert.match(stackPrompt, /ONE separate squash commit per PR/);
-  assert.match(stackPrompt, /gh stack merge <highest-selected-PR-number> --yes --squash/);
-  assert.match(stackPrompt, /asynchronous stack-merge REST API/);
-  assert.match(stackPrompt, /Do NOT use gh pr merge/);
+  assert.match(stackPrompt, /exact outgoing Git objects can be scanned/);
+  assert.match(stackPrompt, /atomic merge would generate commits on the server/);
+  assert.doesNotMatch(stackPrompt, /gh stack merge|asynchronous stack-merge REST API/);
   assert.match(stackPrompt, /ONLY selected PRs/);
   assert.match(stackPrompt, /STOP the affected stack/);
   assert.match(stackPrompt, /complete ordered human\/bot\/AI co-author trailers/);
@@ -497,15 +492,15 @@ async function run() {
     'Complete selected stacks must not trigger the non-main warning');
   const stackChat = new URL(browserCalls.filter(call =>
     call.id === 'vscode.openFolder').at(-1).options.url);
-  assert.match(mergePromptFromUrl(stackChat), /gh stack merge/);
+  assert.match(mergePromptFromUrl(stackChat), /atomic merge would generate commits on the server/);
   assert(mergePromptFromUrl(stackChat).indexOf('#41:') <
     mergePromptFromUrl(stackChat).indexOf('#43:'));
-  // The bottom member of a native stack also needs asynchronous stack merge.
+  // The bottom member still needs a locally inspectable publication plan.
   pickerAction = 'first';
   await handler();
   const bottomChat = new URL(browserCalls.filter(call =>
     call.id === 'vscode.openFolder').at(-1).options.url);
-  assert.match(mergePromptFromUrl(bottomChat), /gh stack merge/);
+  assert.match(mergePromptFromUrl(bottomChat), /atomic merge would generate commits on the server/);
   const existingBrowserCalls = browserCalls.length;
   pickerAction = 'top';
   await handler();

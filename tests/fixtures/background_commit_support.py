@@ -192,8 +192,11 @@ class BackgroundCommitFixture(unittest.TestCase):
                                    lambda path: path.name != 'sync-local.js' and is_file(path))
         no_lindsey.start()
         self.addCleanup(no_lindsey.stop)
-        (self.repo / 'story.txt').write_bytes(b'base\x00binary\n')
-        self.git('add', 'story.txt')
+        # Keep Git's binary-conflict behavior while giving the publication
+        # scanner a supported fixture format.
+        (self.repo / '.gitattributes').write_text('story.txt -merge\n')
+        (self.repo / 'story.txt').write_text('base fixture\n')
+        self.git('add', 'story.txt', '.gitattributes')
         self.git('commit', '-qm', 'Base')
         self.git('push', '-qu', 'origin', 'main')
         other = self.root / 'other'
@@ -201,13 +204,13 @@ class BackgroundCommitFixture(unittest.TestCase):
         self.git('-C', str(other), 'config', 'user.name', 'Other Author')
         self.git('-C', str(other), 'config', 'user.email', 'other@example.invalid')
         path = other / ('story.txt' if conflict else 'remote.txt')
-        path.write_bytes(b'remote\x00binary\n')
+        path.write_text('remote fixture\n')
         self.git('-C', str(other), 'add', path.name)
         self.git('-C', str(other), 'commit', '-qm', 'Remote change')
         self.git('-C', str(other), 'push', '-q', 'origin', 'main')
         if signed:
             self.enable_test_gpg_signing()
-        (self.repo / 'story.txt').write_bytes(b'local\x00binary\n')
+        (self.repo / 'story.txt').write_text('local fixture\n')
         self.git('add', 'story.txt')
         directory = self.queue(push=True)
         second = None
@@ -246,7 +249,7 @@ class BackgroundCommitFixture(unittest.TestCase):
             self.assertEqual(self.git('show', '-s', '--format=%P', 'HEAD'), f'{sha} {upstream}')
             self.assertEqual(job['publish_sha'], self.git('rev-parse', 'HEAD'))
             self.assertEqual(self.git('status', '--porcelain'), '')
-            self.assertEqual((self.repo / 'remote.txt').read_bytes(), b'remote\x00binary\n')
+            self.assertEqual((self.repo / 'remote.txt').read_text(), 'remote fixture\n')
             self.assertEqual(self.git('rev-parse', 'HEAD:story.txt'), self.git('rev-parse', sha + ':story.txt'))
             if second:
                 worker.work(second)

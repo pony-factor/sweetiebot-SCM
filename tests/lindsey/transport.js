@@ -26,11 +26,15 @@ const { configuredMergeActor, commitIdentityArgs } = require('../../extension/gi
   });
   await transport.api('repos/owner/repo/pulls/12');
   assert.equal(writes[0].options.headers.Authorization,'Bearer lindsey-read');
-  await transport.api('repos/owner/repo/pulls/12/merge','PUT',['-f','merge_method=squash']);
+  await assert.rejects(transport.api('repos/owner/repo/pulls/12/merge','PUT',['-f','merge_method=squash']),
+    { code: 'SWEETIEBOT_SENSITIVE_CONTENT' });
+  assert.equal(writes.length, 1, 'Uninspectable merges never reach authenticated fetch');
+  assert.equal(minted, 1, 'Uninspectable merges do not request a write credential');
+  await transport.api('repos/owner/repo/issues/12/comments','POST',['-f','body=Fictional review comment']);
   const token = await transport.gitToken();
   assert.equal(writes[1].options.headers.Authorization,'Bearer '+token);
-  assert.equal(JSON.parse(writes[1].options.body).merge_method,'squash');
-  assert.equal(minted,2,'Git and merge writes share Lindsey credentials');
+  assert.equal(JSON.parse(writes[1].options.body).body,'Fictional review comment');
+  assert.equal(minted,2,'Git and authorized review writes share Lindsey credentials');
   for (const route of ['branches/fix%2Fsummarize-port-disconnect', 'rules/branches/release%2Fv1%2E2']) {
     await transport.api('repos/owner/repo/' + route);
     assert.equal(writes.at(-1).url, 'https://api.github.com/repos/owner/repo/' + route);

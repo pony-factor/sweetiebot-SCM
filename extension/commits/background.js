@@ -186,7 +186,10 @@ function registerBackgroundCommit(vscode, context) {
   let scanning = false;
   const seen = new Map();
   const ollamaWarnings = new Map();
+  const sensitiveReports = new Map();
+  const pushReviews = new Map();
   let output;
+  let scanOutput;
   const generation = new Map();
   const generationRevision = new Map();
   const pendingPushes = new Set();
@@ -234,12 +237,53 @@ function registerBackgroundCommit(vscode, context) {
       for (const root of ollamaWarnings.keys()) {
         if (!roots.has(root)) ollamaWarnings.delete(root);
       }
+      for (const root of sensitiveReports.keys()) {
+        if (!roots.has(root)) sensitiveReports.delete(root);
+      }
+      for (const root of pushReviews.keys()) {
+        if (!roots.has(root)) pushReviews.delete(root);
+      }
       for (const repository of repositories) {
         const root = repository.rootUri.fsPath;
         if (!policyRoots.has(root)) refreshPushPolicy(repository.rootUri);
         const revision = generationRevision.get(root);
         const status = await readStatus(script, root);
         if (!status) continue;
+        if (status.sensitivePushReview && pushReviews.get(root) !== status.sensitivePushReview) {
+          pushReviews.set(root, status.sensitivePushReview);
+          void vscode.commands.executeCommand('sweetiebot.reviewSensitivePush', repository.rootUri).catch(() => {});
+        } else if (!status.sensitivePushReview) {
+          pushReviews.delete(root);
+        }
+        const reports = status.sensitiveScans ?? [];
+        const knownReports = sensitiveReports.get(root);
+        sensitiveReports.set(root, new Set(reports.map(report => report.id)));
+        for (const report of knownReports ? reports.filter(item => !knownReports.has(item.id)) : reports.slice(-1)) {
+          const count = report.findings.length;
+          const summary = count
+            ? `Sweetiebot reported ${count} sensitive-content finding${count === 1 ? '' : 's'} in the local commit.`
+            : 'Sweetiebot could only scan part of the local commit for sensitive content.';
+          void vscode.window.showWarningMessage(summary, 'View scan report').then(choice => {
+            if (choice !== 'View scan report') return;
+            if (!scanOutput) {
+              scanOutput = vscode.window.createOutputChannel('Sensitive Content Scan');
+              context.subscriptions.push(scanOutput);
+            }
+            scanOutput.appendLine(`Scanned ${report.filesScanned} changed files in ${report.commit}.`);
+            for (const { rule, confidence, location, origin } of report.findings) {
+              const { source, line, column, encoding, page } = location;
+              const position = encoding === 'path' ? 'filename' : `line ${line}, column ${column}`;
+              const decoded = encoding === 'plain' || encoding === 'path' ? '' : ` (${encoding})`;
+              const detector = origin === 'contextual' ? 'local model, ' : '';
+              const part = encoding.startsWith('embedded-') ? 'embedded image' : encoding.startsWith('image-') ? 'frame' : 'page';
+              const media = page ? `${part} ${page}, ` : '';
+              scanOutput.appendLine(`  Changed file ${source}, ${media}${position}${decoded} — ${rule} (${detector}${confidence} confidence)`);
+            }
+            for (const issue of report.issues) scanOutput.appendLine(`  Scan coverage: ${issue}`);
+            scanOutput.appendLine('');
+            scanOutput.show(true);
+          });
+        }
         if (status.ollamaWarning) {
           if (ollamaWarnings.get(root) !== status.ollamaWarning) {
             ollamaWarnings.set(root, status.ollamaWarning);
@@ -271,6 +315,10 @@ function registerBackgroundCommit(vscode, context) {
           void vscode.window.showErrorMessage(notice.message,
             notice.action, notice.retryAction, notice.stopAction).then(choice => {
               if (choice === notice.action) {
+                if (status.sensitivePushReview) {
+                  void vscode.commands.executeCommand('sweetiebot.reviewSensitivePush', repository.rootUri);
+                  return;
+                }
                 if (!output) {
                   output = vscode.window.createOutputChannel('Commit & Push problems');
                   context.subscriptions.push(output);

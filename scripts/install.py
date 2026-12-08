@@ -1521,6 +1521,9 @@ def transform_git_history_attach(source, remove=False):
 def transform_git_background(source, remove=False):
     for start, end in ((BACKGROUND_GIT_START, BACKGROUND_GIT_END),
                        ('/* sweetiebot-background-push:start */', '/* sweetiebot-background-push:end */'),
+                       ('/* sweetiebot-protected-push:start */', '/* sweetiebot-protected-push:end */'),
+                       ('/* sweetiebot-protected-push-finally:start */', '/* sweetiebot-protected-push-finally:end */'),
+                       ('/* sweetiebot-protected-push-fallback:start */', '/* sweetiebot-protected-push-fallback:end */'),
                        ('/* sweetiebot-background-undo:start */', '/* sweetiebot-background-undo:end */')):
         if source.count(start) != source.count(end) or source.count(start) > 1:
             raise ValueError('Incomplete background Git patch.')
@@ -1573,6 +1576,39 @@ def transform_git_background(source, remove=False):
             + '});if(sweetiebotPush?.queued)return;}'
             + '/* sweetiebot-background-push:end */')
         source = source[:push.end()] + handoff + source[push.end():]
+    # Guard the low-level native transport after Git has assembled force, tag
+    # and upstream options. Its own exec still supplies VS Code credentials.
+    native_push = re.search(
+        rf'async push\([^)]*\)\{{let ({ident})=\["push"\];[^\n]{{0,2500}}?'
+        rf'try\{{(?=await this\.exec\(\1,\{{env:\{{GIT_HTTP_USER_AGENT:this\.git\.userAgent\}}\}}\)\}}catch)',
+        source)
+    if native_push:
+        argv = native_push[1]
+        execution = f'await this.exec({argv},{{env:{{GIT_HTTP_USER_AGENT:this.git.userAgent}}}})'
+        begin = ('/* sweetiebot-protected-push:start */'
+                 f'const sweetiebotLease=await {vscode}.commands.executeCommand("sweetiebot.prepareProtectedPush",'
+                 f'{vscode}.Uri.file(this.root),{argv},this.git.path);'
+                 'if(!sweetiebotLease?.args)throw new Error("Sensitive content protection is unavailable.");'
+                 f'{argv}.splice(0,{argv}.length,...sweetiebotLease.args);try{{'
+                 '/* sweetiebot-protected-push:end */')
+        end = ('/* sweetiebot-protected-push-finally:start */'
+               '}catch(sweetiebotPushError){'
+               'if(String(sweetiebotPushError.stderr||"").includes("Sweetiebot sensitive content protection blocked publication")){'
+               f'await {vscode}.commands.executeCommand("sweetiebot.reviewSensitivePush",{vscode}.Uri.file(this.root)).then(()=>{{}},()=>{{}});'
+               'throw new Error("Sweetiebot sensitive content protection blocked publication.");}'
+               'throw sweetiebotPushError}'
+               f'finally{{await {vscode}.commands.executeCommand("sweetiebot.releaseProtectedPush",'
+               'sweetiebotLease.directory).then(()=>{},()=>{})}'
+               '/* sweetiebot-protected-push-finally:end */')
+        offset = native_push.end()
+        source = source[:offset] + begin + execution + end + source[offset + len(execution):]
+    elif push:
+        offset = source.index('/* sweetiebot-background-push:end */', push.end()) + len('/* sweetiebot-background-push:end */')
+        fallback = ('/* sweetiebot-protected-push-fallback:start */'
+                    f'await {vscode}.commands.executeCommand("sweetiebot.reviewSensitivePush",{vscode}.Uri.file(this.root),{{unavailable:true}}).then(()=>{{}},()=>{{}});'
+                    'throw new Error("Sensitive content protection is unavailable for this native Git push.");'
+                    '/* sweetiebot-protected-push-fallback:end */')
+        source = source[:offset] + fallback + source[offset:]
     undo = re.search(rf'async undoCommit\(({ident})\)\{{.{{0,500}}?let ({ident})=await \1\.getCommit\("HEAD"\);', source)
     if undo:
         repository, commit = undo.groups()

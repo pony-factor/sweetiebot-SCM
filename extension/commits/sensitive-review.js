@@ -1,0 +1,224 @@
+'use strict';
+
+const { randomBytes } = require('node:crypto');
+const { realpath, stat } = require('node:fs/promises');
+const path = require('node:path');
+
+const HEX_ID = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/;
+const REVIEW_ID = /^[a-f0-9]{64}$/;
+const LABEL = /^[a-z0-9][a-z0-9.+ -]{0,120}$/i;
+const escape = value => String(value).replace(/[&<>"']/g, character => ({
+  '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
+}[character]));
+
+function groupRows(rows) {
+  const commits = new Map();
+  for (const [index, finding] of rows.entries()) {
+    const { target, location, category, origin, rule, confidence, actualBytes, limitBytes } = finding;
+    const commit = HEX_ID.test(target?.commit || '') ? target.commit : '';
+    const byFile = commits.get(commit) || new Map();
+    commits.set(commit, byFile);
+    const existingFile = target?.pathId && [...byFile].find(([, groups]) => groups.pathId === target.pathId);
+    const file = existingFile ? existingFile[0] : target?.pathId ? `File ${location.source}`
+      : target?.kind === 'commit' ? 'Commit message'
+      : target?.kind === 'tag' ? 'Annotated tag' : `Object ${location.source || 'location unavailable'}`;
+    const categories = byFile.get(file) || new Map();
+    categories.pathId = target?.pathId;
+    byFile.set(file, categories);
+    const sensitivity = ({ secret: 'Secrets', pii: 'Personal information', financial: 'Financial information', 'file-policy': 'File restrictions',
+      confidential: 'Confidential material' })[category] || 'Sensitive content';
+    const methods = categories.get(sensitivity) || new Map();
+    categories.set(sensitivity, methods);
+    const signal = location.encoding || 'plain';
+    const method = origin === 'file-policy' ? 'Git paths and file sizes'
+      : origin === 'gitleaks' ? 'Gitleaks'
+      : origin === 'contextual' ? (signal.includes('vision') ? 'Local vision model' : 'Local text model')
+      : signal.includes('ocr') ? 'Local OCR and rules'
+      : signal.includes('barcode') ? 'Barcode decoding and rules'
+      : signal.includes('metadata') ? 'Metadata inspection' : 'Deterministic rules';
+    const details = methods.get(method) || [];
+    methods.set(method, details);
+    details.push({ index, target, location, rule, confidence, actualBytes, limitBytes, origin });
+  }
+  return commits;
+}
+
+function reportHtml(record, message = '') {
+  const nonce = randomBytes(16).toString('hex');
+  const groups = groupRows(record?.findings || []);
+  const complete = record && !record.issues.length;
+  const audited = complete && record.enforcement === 'audit';
+  const canAuthorize = complete && record.findings.length && !audited && record.enforcement !== 'block';
+  const findings = [...groups].map(([commit, files]) =>
+    `<details open><summary>${commit ? 'Commit ' + escape(commit.slice(0, 12)) : 'Other outgoing objects'}</summary>${
+      [...files].map(([file, categories]) => `<details open><summary>${escape(file)}</summary>${
+        [...categories].map(([sensitivity, methods]) => `<section><h3>${escape(sensitivity)}</h3>${
+          [...methods].map(([method, rows]) => `<h4>${escape(method)}</h4><ul>${
+            rows.map(({ index, target, location, rule, confidence, actualBytes, limitBytes, origin }) => {
+              const parts = [];
+              if (Number.isSafeInteger(location.page) && location.page > 0) parts.push(`Page or image ${location.page}`);
+              if (origin !== 'file-policy' && Number.isSafeInteger(location.line) && location.line > 0) parts.push(`Line ${location.line}`);
+              if (origin !== 'file-policy' && LABEL.test(confidence || '')) parts.push(`${confidence} confidence`);
+              if (Number.isSafeInteger(actualBytes) && Number.isSafeInteger(limitBytes)) parts.push(`${actualBytes} bytes · Limit ${limitBytes}`);
+              const label = ({ 'prohibited-file-extension': 'Prohibited file extension',
+                'prohibited-directory': 'Prohibited directory', 'maximum-file-size': 'File exceeds size limit',
+                'maximum-file-path-length': 'Path exceeds length limit' })[rule];
+              return `<li><strong>${escape(label || (LABEL.test(rule || '') ? rule : 'Sensitive finding'))}</strong>
+                  <span>${escape(parts.join(' · '))}</span>
+                  ${target && target.kind !== 'directory' && HEX_ID.test(target.oid || '') ? `<button data-action="open" data-index="${index}">Open snapshot</button>` : ''}
+                  ${target?.pathId && target.kind !== 'directory' ? `<button data-action="edit" data-index="${index}">Open working file</button>` : ''}</li>`;
+            }).join('')}</ul>`).join('')}</section>`).join('')}</details>`).join('')}</details>`).join('');
+  return `<!doctype html><html lang="en"><meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'nonce-${nonce}'">
+  <title>Sensitive content review</title>
+  <style>
+  body { max-width: 860px; margin: 0 auto; padding: 24px; color: var(--vscode-editor-foreground);
+    background: var(--vscode-editor-background); font: 14px/1.55 var(--vscode-font-family); }
+  h1 { margin: 0 0 8px; font-size: 24px; } h3,h4 { margin: 12px 0 2px; } p { margin: 0 0 12px; }
+  details { margin: 10px 0; padding: 9px 12px; border: 1px solid var(--vscode-widget-border); border-radius: 5px; }
+  summary { cursor: pointer; font-weight: 600; } ul { margin: 4px 0; padding-left: 18px; }
+  li { margin-bottom: 6px; } li span { color: var(--vscode-descriptionForeground); margin: 0 8px; }
+  button { border: 1px solid var(--vscode-button-border, transparent); border-radius: 4px; padding: 4px 9px;
+    font: inherit; cursor: pointer; color: var(--vscode-button-secondaryForeground);
+    background: var(--vscode-button-secondaryBackground); margin: 2px; }
+  button:hover { background: var(--vscode-button-secondaryHoverBackground); }
+  button:focus-visible, summary:focus-visible { outline: 2px solid var(--vscode-focusBorder); }
+  [role=status] { margin: 10px 0; }
+  </style>
+  <main>
+    <h1>Sensitive content review</h1>
+    <p>${complete && !record.findings.length ? 'This snapshot has a clean scan.'
+      : audited ? 'The audit policy logged these findings and allowed publication.'
+      : 'Sweetiebot blocked publication.'}</p>
+    ${record ? '<p>Remediate the findings in unpublished history, then retry the push to scan the updated revisions.</p>' :
+      '<p>An inspectable local Git publication plan is required.</p>'}
+    ${record?.issues.length ? `<h2>Incomplete coverage</h2><ul>${record.issues.map(issue =>
+      `<li>${escape(LABEL.test(issue) ? issue : 'Required scanning could not complete')}</li>`).join('')}</ul>` : ''}
+    ${record ? '<button data-action="rescan">Rescan snapshot</button>' : ''}
+    ${canAuthorize ? '<button data-action="authorize">Authorize this push once</button>' : ''}
+    ${complete && record.enforcement === 'block' && record.findings.length ? '<p>The active policy requires remediation before publishing.</p>' : ''}
+    <p role="status">${escape(message)}</p>
+    ${findings}
+  </main>
+  <script nonce="${nonce}">
+    const api = acquireVsCodeApi();
+    document.addEventListener('click', event => {
+      const button = event.target.closest('button[data-action]');
+      if (!button) return;
+      api.postMessage({action: button.dataset.action, index: Number(button.dataset.index)});
+    });
+  </script></html>`;
+}
+
+function registerSensitiveReview(vscode, context, access) {
+  const panels = new Map();
+  const documents = new Map();
+  const changes = new vscode.EventEmitter();
+  context.subscriptions.push(changes);
+  context.subscriptions.push(vscode.workspace.registerFileSystemProvider('sweetiebot-review-content', {
+    onDidChangeFile: changes.event,
+    watch() { return { dispose() {} }; },
+    stat(uri) {
+      const document = documents.get(uri.path);
+      if (!document) throw vscode.FileSystemError.FileNotFound();
+      return { type: vscode.FileType.File, ctime: 0, mtime: 0, size: document.size };
+    },
+    async readFile(uri) {
+      const document = documents.get(uri.path);
+      if (!document) throw vscode.FileSystemError.FileNotFound();
+      return access.content(document.root, document.oid, document.kind);
+    },
+    readDirectory() { return []; },
+    createDirectory() { throw vscode.FileSystemError.NoPermissions(); },
+    writeFile() { throw vscode.FileSystemError.NoPermissions(); },
+    delete() { throw vscode.FileSystemError.NoPermissions(); },
+    rename() { throw vscode.FileSystemError.NoPermissions(); }
+  }, { isReadonly: true }));
+
+  const show = async (uri, supplied, retry) => {
+    const root = uri?.fsPath || vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
+    const publicationUnavailable = supplied?.unavailable === true;
+    const record = publicationUnavailable ? null : supplied ?? (root ? await access.read(root) : null);
+    const key = publicationUnavailable ? 'unavailable' : root || 'unavailable';
+    const prior = panels.get(key);
+    if (prior && prior.id === record?.id && !retry) {
+      prior.panel.reveal();
+      return;
+    }
+    prior?.panel.dispose();
+    const panel = vscode.window.createWebviewPanel('sweetiebot.sensitiveReview', 'Sensitive content review',
+      vscode.ViewColumn.Active, { enableScripts: true, localResourceRoots: [] });
+    let current = record, busy = false, closed = false;
+    const entries = new Set();
+    panels.set(key, { panel, id: current?.id });
+    panel.onDidDispose(() => {
+      closed = true;
+      retry?.(false);
+      if (panels.get(key)?.panel === panel) panels.delete(key);
+      for (const name of entries) documents.delete(name);
+    });
+    const render = (message = '') => { if (!closed) panel.webview.html = reportHtml(current, message); };
+    render();
+    panel.webview.onDidReceiveMessage(async ({ action, index } = {}) => {
+      if (busy || !root || !REVIEW_ID.test(current?.id || '')) return;
+      busy = true;
+      try {
+        if (action === 'rescan') {
+          render('Scanning the recorded Git objects…');
+          current = await access.rescan(root, current.id);
+          if (!closed) panels.get(key).id = current.id;
+          render('Rescan complete.');
+        } else if (action === 'authorize' && !current.issues.length && current.findings.length
+                   && !['block', 'audit'].includes(current.enforcement)) {
+          const choice = await vscode.window.showWarningMessage('Authorize publication of the reviewed sensitive Git objects?',
+            { modal: true, detail: retry
+              ? 'Sweetiebot will retry the original push once if the destination, objects, and findings still match.'
+              : 'This permits one matching push within 15 minutes. Review the original destination and findings before proceeding.' },
+            'Authorize exact push');
+          if (!closed && choice === 'Authorize exact push') {
+            await access.authorize(root, current.id);
+            if (retry) {
+              retry(true);
+              render('One exact push is authorized. Sweetiebot will recheck the original operation.');
+              retry = undefined;
+            } else render('One exact push is authorized. Retry the original push to use it.');
+          }
+        } else if ((action === 'open' || action === 'edit') && Number.isSafeInteger(index)
+                   && index >= 0 && index < current.findings.length) {
+          const target = await access.navigate(root, current.id, index);
+          if (!target || !HEX_ID.test(target.oid || '')) throw new Error('Snapshot unavailable.');
+          let destination;
+          if (action === 'edit') {
+            if (!target.path) throw new Error('Working file unavailable.');
+            const base = await realpath(root);
+            const file = await realpath(path.resolve(base, target.path));
+            if (!file.startsWith(base + path.sep) || !(await stat(file)).isFile()) {
+              throw new Error('Working file unavailable.');
+            }
+            destination = vscode.Uri.file(file);
+          } else {
+            const suffix = path.extname(target.path || '').toLowerCase();
+            const extension = new Set(['.png', '.jpg', '.jpeg', '.gif', '.webp', '.bmp', '.ico', '.pdf']).has(suffix)
+              ? suffix : '.txt';
+            const name = `/${randomBytes(16).toString('hex')}/review-file-${index + 1}${extension}`;
+            const kind = target.kind === 'commit' || target.kind === 'tag' ? target.kind : 'blob';
+            const size = await access.size(root, target.oid, kind);
+            documents.set(name, { root, oid: target.oid, kind, size });
+            entries.add(name);
+            destination = vscode.Uri.from({ scheme: 'sweetiebot-review-content', path: name });
+          }
+          const line = current.findings[index].location.line || 1;
+          const selection = new vscode.Range(line - 1, 0, line - 1, 0);
+          await vscode.commands.executeCommand('vscode.open', destination, { preview: true, selection });
+        }
+      } catch {
+        render('The requested action could not complete. Retry from the current review or original push.');
+      } finally { busy = false; }
+    });
+  };
+  context.subscriptions.push(vscode.commands.registerCommand('sweetiebot.reviewSensitivePush', show));
+  return show;
+}
+
+module.exports = { groupRows, reportHtml, registerSensitiveReview };

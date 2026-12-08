@@ -3,6 +3,7 @@
 // Preserve PR history: ordinary local squashes publish one destination commit;
 // Lindsey's assisted merges retain GitHub-confirmed merge finalization.
 const { execFile } = require('node:child_process');
+const { protectedGitPush } = require('../commits/push-protection');
 const { promisify } = require('node:util');
 const fs = require('node:fs/promises');
 const os = require('node:os');
@@ -51,6 +52,7 @@ async function humanSquashMerge(repository, number, {
     gitToken = appActor.gitToken;
   }
   const automationAuthor = appActor?.author;
+  let beforeReviewRetry;
   api ||= require('../github/user-api').legacyAPI(require('./pull-request').githubApi);
   git ||= async (...args) => {
     const credential = typeof gitToken === 'function' ? await gitToken() : gitToken;
@@ -61,11 +63,13 @@ async function humanSquashMerge(repository, number, {
     for (const key of Object.keys(env)) {
       if (/^GIT_(?:AUTHOR|COMMITTER)_/.test(key)) delete env[key];
     }
-    try { return (await exec('git', ['-c', 'core.hooksPath=/dev/null',
-    '-c', 'core.fsmonitor=false', '-c', 'credential.helper=',
-    '-c', 'credential.helper=!' + gh + ' auth git-credential', ...args],
-  { timeout: 120000, maxBuffer: 4 * 1024 * 1024,
-    env })).stdout.trim();
+    const gitArgs = ['-c', 'core.hooksPath=/dev/null', '-c', 'core.fsmonitor=false',
+      '-c', 'credential.helper=', '-c', 'credential.helper=!' + gh + ' auth git-credential', ...args];
+    const options = { timeout: 120000, maxBuffer: 4 * 1024 * 1024, env };
+    try {
+      const pushing = args[0] === 'push' || (args[0] === '-C' && args[2] === 'push');
+      return (await (pushing ? protectedGitPush(exec, gitArgs, { ...options, beforeReviewRetry })
+        : exec('git', gitArgs, options))).stdout.trim();
     } catch (error) { throw require('../commits/git-failure').gitFailure(error, args); }
   };
   const endpoint = 'repos/' + repository;
@@ -208,6 +212,7 @@ async function humanSquashMerge(repository, number, {
         ['-f', 'sha=' + sha, '-f', 'merge_method=' + method,
           ...(method === 'squash' ? ['-f', 'commit_title=' + prepared.title, '-f', 'commit_message=' + prepared.message] : [])]);
     } catch (error) {
+      if (error.code === 'SWEETIEBOT_SENSITIVE_CONTENT') throw error;
       // A failed response does not prove the server rejected the write. Read
       // the exact PR before reporting failure; never resubmit the merge here.
       for (let attempt = 0; attempt < 3; attempt++) {
@@ -324,7 +329,7 @@ async function humanSquashMerge(repository, number, {
     await checkBaseWritable();
   }
   if (operation === 'sync') await checkHeadWritable();
-  let temp, pushedSha, conflicts = [];
+  let temp, pushedSha, retainReview = false, conflicts = [];
   try { await git('check-ref-format', '--branch', base); await git('check-ref-format', '--branch', head); }
   catch { throw Error('Invalid Git branch name.'); }
   try {
@@ -414,11 +419,23 @@ async function humanSquashMerge(repository, number, {
       await fs.writeFile(receiptPath, JSON.stringify({ sha, base, baseSha, headSha: originalSha, tree: finalTree,
         message: preparedMessage, committer: identity.committer, signed }), { mode: 0o600, flag: 'wx' });
       progress('pushing-squash-base', { sha, title: prepared.title });
+      beforeReviewRetry = async () => {
+        if (!samePR(await api(prPath)) || await readBaseTip() !== baseSha) {
+          throw Error('The PR or destination changed during sensitive content review.');
+        }
+        await checkBaseWritable();
+      };
       // A failed acknowledgement may still mean a successful push. Never retry
       // a possibly published commit; reconcile against the remote ancestry.
       let pushError;
       try { await inRepo('push', 'origin', sha + ':refs/heads/' + base); }
-      catch (error) { pushError = error; }
+      catch (error) {
+        if (error.code === 'SWEETIEBOT_SENSITIVE_CONTENT') {
+          await fs.rm(receiptPath, { force: true });
+          throw error;
+        }
+        pushError = error;
+      }
       try {
         await inRepo('fetch', '--quiet', 'origin', 'refs/heads/' + base);
         await inRepo('merge-base', '--is-ancestor', sha, await inRepo('rev-parse', 'refs/remotes/origin/' + base));
@@ -687,6 +704,13 @@ async function humanSquashMerge(repository, number, {
           fresh.head?.ref !== head || fresh.base?.ref !== base) throw Error('PR changed before branch synchronization.');
       if (await readBaseTip() !== baseSha) throw refreshBase();
       await checkHeadWritable();
+      beforeReviewRetry = async () => {
+        const current = await api(prPath);
+        if (current.state !== 'open' || current.draft || current.head?.sha !== originalSha ||
+            current.title !== original.title || current.head?.ref !== head || current.base?.ref !== base ||
+            await readBaseTip() !== baseSha) throw Error('The PR or destination changed during sensitive content review.');
+        await checkHeadWritable();
+      };
       // The ancestry check and ordinary push preserve the PR branch history.
       progress('pushing', { sha: prepared.sha, title: operationCommitTitle });
       await inRepo('push', 'origin', prepared.sha + ':refs/heads/' + head);
@@ -702,6 +726,11 @@ async function humanSquashMerge(repository, number, {
           : 'Appended a base synchronization commit with a normal fast-forward push; existing PR history was retained.' };
     }
   } catch (error) {
+    if (error.code === 'SWEETIEBOT_SENSITIVE_CONTENT' && temp && error.reviewRoot === temp) {
+      retainReview = true;
+      setTimeout(() => void fs.rm(temp, { recursive: true, force: true }).catch(() => {}),
+        20 * 60 * 1000).unref();
+    }
     if (error.code === 'INVALID_RESOLUTION_PATCH' && !pushedSha) {
       return { merged: false, status: 'needs_resolution', number, headSha: originalSha, baseSha,
         conflictPaths: conflicts, reason: error.message +
@@ -714,7 +743,7 @@ async function humanSquashMerge(repository, number, {
     if (pushedSha) throw Object.assign(error, directLocal ? { publishedSha: pushedSha, originalHead: originalSha } : { preparedHead: pushedSha, originalHead: originalSha });
     throw error;
   } finally {
-    if (temp) await fs.rm(temp, { recursive: true, force: true });
+    if (temp && !retainReview) await fs.rm(temp, { recursive: true, force: true });
   }
 }
 

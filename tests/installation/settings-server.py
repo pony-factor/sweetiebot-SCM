@@ -40,6 +40,44 @@ from tests.fixtures.configurator_support import form_values
 
 
 class ServerTests(unittest.TestCase):
+    @patch("configurator.fetch_ollama_models", return_value=([], "Default catalog"))
+    def test_sensitive_scan_picker_uses_its_configured_local_catalog(self, _models):
+        opened = threading.Event()
+        captured = {}
+
+        def open_browser(url):
+            captured["url"] = url
+            opened.set()
+            return True
+
+        with patch("configurator.webbrowser.open", side_effect=open_browser), \
+             patch("configurator.print"), \
+             patch("ai_commit.configured_ollama_endpoint", return_value="http://127.0.0.1:11435"), \
+             patch("configurator.LocalOllama") as client:
+            client.return_value.models.return_value = ["fictional-inspector:3b"]
+            thread = threading.Thread(target=configurator.run_configurator,
+                                      args=(install.DEFAULT_SETTINGS,), daemon=True)
+            thread.start()
+            self.assertTrue(opened.wait(5))
+            parsed = urllib.parse.urlsplit(captured["url"])
+            base = f"{parsed.scheme}://{parsed.netloc}"
+            try:
+                with urllib.request.urlopen(base + "/sensitive-scan-models?" + parsed.query, timeout=5) as response:
+                    self.assertEqual(json.load(response), {"models": ["fictional-inspector:3b"]})
+                client.assert_called_once_with("http://127.0.0.1:11435")
+                client.return_value.models.return_value = ["fictional-vision:3b"]
+                with urllib.request.urlopen(base + "/sensitive-scan-vision-models?" + parsed.query, timeout=5) as response:
+                    self.assertEqual(json.load(response), {"models": ["fictional-vision:3b"]})
+                client.return_value.models.assert_called_with("vision")
+                with urllib.request.urlopen(base + "/models?" + parsed.query, timeout=5) as response:
+                    self.assertEqual(json.load(response)["models"], [])
+            finally:
+                request = urllib.request.Request(base + "/save?" + parsed.query, data=b"action=cancel")
+                with urllib.request.urlopen(request, timeout=5):
+                    pass
+                thread.join(5)
+            self.assertFalse(thread.is_alive())
+
     def test_app_credential_endpoint_requires_exact_origin_and_token(self):
         opened = threading.Event()
         captured = {}

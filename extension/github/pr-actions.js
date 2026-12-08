@@ -11,7 +11,13 @@ const { promisify } = require('node:util');
 
 const run = promisify(execFile);
 const gh = ['/opt/homebrew/bin/gh', '/usr/local/bin/gh'].find(existsSync) || 'gh';
-const executeGh = args => run(gh, args, { timeout: 120000 });
+const executeGh = async args => {
+  const method = args.indexOf('--method');
+  if (args[0] === 'api' && method !== -1) {
+    require('../commits/push-protection').guardRemotePublication(args[method + 2], args[method + 1]);
+  }
+  return run(gh, args, { timeout: 120000 });
+};
 
 // Local Git refuses protected bases and active rulesets. Retry through GitHub
 // only for these exact policy failures; unrelated local errors remain fatal.

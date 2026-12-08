@@ -19,6 +19,7 @@
     }
   },
   "activationEvents": [
+    "onCommand:sweetiebot.reviewSensitivePush",
     "onCommand:sweetiebot.allowCheckoutEditor",
     "onCommand:sweetiebot.codexHandoff.pendingQueue",
     "onCommand:sweetiebot.returnHome",
@@ -118,6 +119,11 @@
         "title": "Audit Repository Privacy",
         "category": "Sweetiebot",
         "icon": "$(shield)"
+      },
+      {
+        "command": "sweetiebot.reviewSensitivePush",
+        "title": "Review Sensitive Content",
+        "category": "Sweetiebot"
       },
       {
         "command": "sweetiebot.moveStagingGroup",
