@@ -102,7 +102,7 @@ def placeholder(value):
         folded in {'password', 'passphrase', 'secret', 'token', 'apikey', 'api_key', 'null',
                    'undefined', 'false', 'true', 'none', 'redacted', 'dummy', 'example',
                    'test', 'sample', 'fake', 'changeme', 'change_me', 'placeholder',
-                   'your_password', 'your_token', 'your_api_key', 'hunter2', 'password123'}
+                   'your_password', 'your_token', 'your_api_key'}
         or bool(re.fullmatch(r'(?:x{4,}|\*{4,}|0{6,}|<[^<>]+>|\$\{[^{}]+\})', folded))
         or bool(re.fullmatch(r'(?:dummy|fake|example|placeholder|sample|your)[_-](?:password|token|key|secret|value|credential)(?:[_-]\d+)?', folded))
     )
@@ -117,9 +117,14 @@ def structured_token(value):
     return len(value) >= 16 and entropy(value) >= 3.4 and not re.fullmatch(r'[a-z]+', value)
 
 
+def quoted_password(value):
+    return (len(value.strip()) >= 4 and not placeholder(value)
+            and not re.fullmatch(r'\$[a-zA-Z_][a-zA-Z_0-9]*', value))
+
+
 def literal_password(value):
-    return (len(value) >= 4 and not placeholder(value)
-            and not re.search(r'^(?:\$|<|\{|\[)|[(){}]|^(?:process\.env|os\.environ|secrets\.|settings\.|config\.)', value))
+    return (quoted_password(value)
+            and not re.search(r'^<|[(){}\[\]]|^(?:process\.env|os\.environ|secrets\.|settings\.|config\.)', value))
 
 
 def basic_auth(value):
@@ -266,7 +271,7 @@ RULES = (
     field_rule('raw-signing-key', r'(?:[\w-]+[_-])?(?:private[_-]?key|signing[_-]?key|secret[_-]?seed)',
                r'(?:0x)?[0-9a-f]{64}(?![\da-f])', validate=lambda value: len(set(value.removeprefix('0x'))) > 4),
     Rule('aws-access-key', rx(r'\b(?:AKIA|ASIA)[0-9A-Z]{16}\b'),
-         validate=lambda value: not value.endswith('EXAMPLE') and structured_token(value)),
+         validate=lambda value: value != 'AKIAIOSFODNN7EXAMPLE' and structured_token(value)),
     field_rule('aws-secret-key', r'aws[_-]?secret[_-]?access[_-]?key', r'[A-Za-z0-9/+=]{40}(?![\w/+=])',
                validate=structured_token),
     Rule('github-token', rx(r'\b(?:gh[pousr]_[A-Za-z0-9]{36}|github_pat_[A-Za-z0-9_]{60,100})(?!\w)'),
@@ -303,11 +308,11 @@ RULES = (
     field_rule('password', r'(?:[\w-]+[_-])?(?:password|passwd|passphrase|pwd)', VALUE, validate=literal_password),
     Rule('password', rx(r'(?i)(?<![\w.-])(?:[\w-]+[_-])?(?:password|passwd|passphrase|pwd)'
                         r'["\x27]?[ \t]*[:=][ \t]*(["\x27])([^\r\n]{4,256}?)\1'),
-         validate=literal_password, group=2),
+         validate=quoted_password, group=2),
     Rule('serialized-credential', rx(r'(?i)(?:<(password|passwd|client[_-]?secret|api[_-]?key)>|'
                                      r'<key>(?:password|passwd|client[_-]?secret|api[_-]?key)</key>'
                                      r'\s*<string>)([^\r\n<]{4,256})(?:</\1>|</string>)'),
-         validate=literal_password, group=2),
+         validate=quoted_password, group=2),
     field_rule('oauth-credential', r'(?:[\w-]+[_-])?(?:client|consumer)[_-]?secret', VALUE, validate=literal_password),
     field_rule('generic-secret', r'(?:[\w-]+[_-])?(?:api[_-]?key|(?:access|refresh|session|auth)[_-]?token|'
                r'auth[_-]?key|secret[_-]?key|signing[_-]?secret|token|secret)', VALUE,
