@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 from contextlib import contextmanager
+from dataclasses import asdict, replace
+import fcntl
+import hashlib
 from io import BytesIO
 import json
 import os
@@ -12,6 +15,7 @@ import shlex
 import shutil
 import subprocess
 import sys
+import time
 import tempfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -29,6 +33,9 @@ HOOK_HEADER = '#!/bin/sh\n# Sweetiebot managed push protection\n'
 MAX_OBJECTS = 16000
 MAX_BYTES_TOTAL = 40 * 1024 * 1024
 MAX_UPDATES = 256
+REVIEW_NAME = "sweetiebot-push-review.json"
+REVIEW_TTL = 15 * 60
+REVIEW_ID = re.compile(r"[0-9a-f]{64}\Z")
 OID = re.compile(rb'(?:[0-9a-f]{40}|[0-9a-f]{64})\Z')
 IDENTITY = re.compile(rb'^(?:author|committer|tagger) [^<>\n]* <[^<>\n]+> \d+ [+-]\d{4}$')
 ATTRIBUTION_TRAILER = re.compile(rb'^(?i:co-authored-by|signed-off-by): [^<>\n]* <[^<>\n]+>$')
@@ -146,17 +153,60 @@ def attribution_lines(data):
     return attributed
 
 
-def scan_graph(objects, *, scanner, models, endpoint, cache):
+def review_targets(objects):
+    """Map objects to a relevant outgoing revision without persisting filenames."""
+    by_oid = {oid: (kind, data) for oid, kind, data in objects}
+    targets = {}
+    path_targets = {}
+    visited = set()
+
+    def target(commit, object_id, path, kind):
+        return {'commit': commit.decode('ascii'), 'oid': object_id.decode('ascii'), 'kind': kind,
+                'pathId': hashlib.sha256(path).hexdigest() if path else ''}
+
+    heads = []
+    for oid, kind, data in reversed(objects):
+        if kind == b'commit' and data.startswith(b'tree '):
+            heads.append((oid, data.split(b'\n', 1)[0][5:]))
+    heads.extend((oid, oid) for oid, kind, _ in objects if kind == b'tree')
+    for commit, root_tree in heads:
+        pending = [(root_tree, b'')]
+        while pending:
+            tree, prefix = pending.pop()
+            if tree in visited or by_oid.get(tree, (None,))[0] != b'tree':
+                continue
+            visited.add(tree)
+            for mode, name, child in tree_entries(tree, by_oid[tree][1]):
+                path = prefix + name
+                path_targets[(tree, name)] = target(commit, child, path, 'path')
+                if mode in (b'40000', b'040000'):
+                    pending.append((child, path + b'/'))
+                elif mode != b'160000' and child in by_oid:
+                    targets.setdefault(child, target(commit, child, path, 'blob'))
+    return targets, path_targets
+
+
+def scan_graph(objects, *, scanner, models, endpoint, cache, targets, path_targets):
     from contextlib import nullcontext
-    from sensitive_media import scan_media, scan_visuals
 
     report = Report()
     paths, media, documents = {}, [], []
+    object_locations = {}
+    path_number = len(objects)
     text_model, vision_model = models
     for index, (oid, kind, data) in enumerate(objects, 1):
+        if oid in targets:
+            object_locations[index] = targets[oid]
+        else:
+            object_locations[index] = {'commit': oid.decode('ascii') if kind == b'commit' else '',
+                                       'oid': oid.decode('ascii'), 'kind': kind.decode('ascii'), 'pathId': ''}
         if kind == b'tree':
             for mode, name, child in tree_entries(oid, data):
-                report.extend(scanner.scan(name, index))
+                path_number += 1
+                path_result = scanner.scan(name, path_number)
+                if path_result.findings:
+                    object_locations[path_number] = path_targets.get((oid, name), object_locations[index])
+                report.extend(path_result)
                 if mode in (b'100644', b'100755', b'120000'):
                     paths.setdefault(child, []).append(name)
 
@@ -175,8 +225,6 @@ def scan_graph(objects, *, scanner, models, endpoint, cache):
                     continue
         result = scanner.scan(data, index)
         if kind in (b'commit', b'tag'):
-            # Git identity and co-author lines are intentional attribution.
-            # All other evidence, and other detectors on these lines, remain in scope.
             attributed = attribution_lines(data)
             result.findings[:] = [finding for finding in result.findings
                                   if finding.rule != 'private-email' or finding.location.line not in attributed]
@@ -189,62 +237,193 @@ def scan_graph(objects, *, scanner, models, endpoint, cache):
                 if text.strip():
                     documents.append((index, text))
 
-    if report.findings or report.issues:
-        return report
     extracted, previews = scan_media(media, scanner, report, vision=bool(vision_model),
                                      contextual=bool(text_model), cache=cache)
-    if report.findings or report.issues:
-        return report
-    if text_model or (vision_model and previews):
-        # Use the same local Ollama admission lock and direct loopback transport.
+    if (text_model and (documents or extracted)) or (vision_model and previews):
         import ai_commit as core
         recover = (lambda address: core.ollama_concurrency.recover(address, 15, core.commit_jobs_directory())
                    if core.ollama_concurrency else None)
         gate = core.title_generation_slot if (documents or extracted or previews) else nullcontext
         with gate():
             if text_model:
-                offset = len(objects) + 1
-                documents.extend((offset + i, item.text) for i, item in enumerate(extracted))
+                media_locations = {path_number + i: item.location for i, item in enumerate(extracted, 1)}
+                documents.extend((path_number + i, item.text) for i, item in enumerate(extracted, 1))
                 findings, issues = classify(documents, text_model, endpoint, recover)
-                report = report.with_contextual_findings(findings)
+                for finding in findings:
+                    location = media_locations.get(finding.location.source)
+                    report.add(replace(finding, location=replace(location, line=finding.location.line))
+                               if location is not None else finding)
                 report.issues.update(issues)
-            if vision_model and previews and not report.findings and not report.issues:
+            if vision_model and previews:
                 scan_visuals(previews, vision_model, endpoint, recover, report)
-    return report
+    return report, object_locations
 
 
-def verify_outgoing(real_git, url, payload):
+def publication_environment():
+    env = {**os.environ, 'GIT_TERMINAL_PROMPT': '0'}
+    return env, {**env, **SAFE_ENV, 'GIT_GRAFT_FILE': os.devnull}
+
+
+def assess(real_git, roots, excluded, env):
     from ai_commit import commit_jobs_directory, configured_ollama_endpoint, git_config_string
 
-    updates = parse_updates(payload)
-    if not updates:
-        return
-    env = {**os.environ, 'GIT_TERMINAL_PROMPT': '0'}
-    local_env = {**env, **SAFE_ENV, 'GIT_GRAFT_FILE': os.devnull}
-    shallow = git_read(real_git, ['rev-parse', '--is-shallow-repository'], local_env).strip()
-    if shallow != b'false':
-        raise ProtectionIncomplete('a shallow or unverifiable repository cannot provide complete history')
-    excluded = known_remote_objects(real_git, url, updates, env, local_env)
-    roots = tuple(local for local, _ in updates)
-    objects = list(outgoing_objects(real_git, roots, excluded, local_env))
+    objects = list(outgoing_objects(real_git, roots, excluded, env))
     if not objects:
-        return
-
+        return {'inventory': hashlib.sha256(b'').hexdigest(), 'findings': [], 'issues': []}
+    inventory = hashlib.sha256(b'\n'.join(sorted(oid for oid, _, _ in objects))).hexdigest()
     rules = read_rules(git_config_string('sweetiebot.sensitive-scan-rules', ''))
     models = (git_config_string('sweetiebot.sensitive-scan-model', ''),
               git_config_string('sweetiebot.sensitive-scan-vision-model', ''))
-    report = scan_graph(objects, scanner=Scanner(rules), models=models, endpoint=configured_ollama_endpoint(),
-                        cache=commit_jobs_directory() / 'media-runtime')
+    targets, path_targets = review_targets(objects)
+    report, locations = scan_graph(objects, scanner=Scanner(rules), models=models, endpoint=configured_ollama_endpoint(),
+                                   cache=commit_jobs_directory() / 'media-runtime', targets=targets,
+                                   path_targets=path_targets)
     binary = git_config_string('sweetiebot.sensitive-scan-gitleaks', '')
-    if binary and not report.findings and not report.issues:
+    if binary:
         scan_gitleaks(binary, git_config_string('sweetiebot.sensitive-scan-gitleaks-config', ''),
-                      os.getcwd(), roots[0].decode('ascii'), [], local_env, report,
+                      os.getcwd(), roots[0].decode('ascii'), [], env, report,
                       revisions=[oid.decode('ascii') for oid in roots]
                       + ['^' + oid.decode('ascii') for oid in excluded])
-    if report.findings:
-        raise ProtectionIncomplete(f'{len(report.findings)} sensitive-content finding(s) in outgoing Git objects')
-    if report.issues:
-        raise ProtectionIncomplete('required scanning could not complete (' + ', '.join(sorted(report.issues)) + ')')
+    rows = []
+    for finding in report.findings:
+        row = asdict(finding)
+        row['target'] = locations.get(finding.location.source)
+        rows.append(row)
+    return {'inventory': inventory, 'findings': rows, 'issues': sorted(report.issues)}
+
+
+def review_path(real_git):
+    root = git_read(real_git, ['rev-parse', '--absolute-git-dir'], os.environ).strip()
+    return Path(os.fsdecode(root)) / REVIEW_NAME
+
+
+@contextmanager
+def review_lock(path):
+    fd = os.open(path.with_suffix('.lock'), os.O_CREAT | os.O_RDWR | getattr(os, 'O_NOFOLLOW', 0), 0o600)
+    with os.fdopen(fd, 'r+b') as stream:
+        fcntl.flock(stream, fcntl.LOCK_EX)
+        yield
+
+
+def read_review(path):
+    try:
+        return json.loads(path.read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+        return None
+
+
+def write_review(path, record):
+    handle, temporary = tempfile.mkstemp(prefix='.sweetiebot-push-review-', dir=path.parent)
+    try:
+        with os.fdopen(handle, 'w', encoding='utf-8') as output:
+            json.dump(record, output)
+        os.replace(temporary, path)
+    finally:
+        Path(temporary).unlink(missing_ok=True)
+
+
+def review_record(plan, roots, excluded, assessment):
+    identity = hashlib.sha256(json.dumps([plan, assessment], sort_keys=True).encode()).hexdigest()
+    return {'id': identity, 'plan': plan, 'roots': [oid.decode('ascii') for oid in roots],
+            'excluded': [oid.decode('ascii') for oid in excluded], 'scannedAt': int(time.time()), **assessment}
+
+
+def public_review(record):
+    if not record:
+        return None
+    return {key: record[key] for key in ('id', 'findings', 'issues', 'scannedAt')}
+
+
+def verify_outgoing(real_git, url, payload):
+    updates = parse_updates(payload)
+    if not updates:
+        return
+    path = review_path(real_git)
+    env, local_env = publication_environment()
+    plan = hashlib.sha256(os.fsencode(url) + b'\x00' + payload).hexdigest()
+    roots = tuple(local for local, _ in updates)
+    excluded = ()
+    try:
+        shallow = git_read(real_git, ['rev-parse', '--is-shallow-repository'], local_env).strip()
+        if shallow != b'false':
+            raise ProtectionIncomplete('a shallow or unverifiable repository cannot provide complete history')
+        excluded = known_remote_objects(real_git, url, updates, env, local_env)
+        result = assess(real_git, roots, excluded, local_env)
+    except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as error:
+        issue = str(error) if isinstance(error, ProtectionIncomplete) else 'required scanning could not complete'
+        result = {'inventory': '', 'findings': [], 'issues': [issue]}
+
+    record = review_record(plan, roots, excluded, result)
+    with review_lock(path):
+        previous = read_review(path)
+        if not result['findings'] and not result['issues']:
+            if previous and previous.get('plan') == plan:
+                path.unlink(missing_ok=True)
+            return
+        if (result['findings'] and not result['issues'] and previous
+                and previous.get('id') == record['id']
+                and previous.get('authorizedUntil', 0) > time.time()):
+            path.unlink(missing_ok=True)  # Consume before Git can send objects.
+            return
+        write_review(path, record)
+    if result['issues']:
+        raise ProtectionIncomplete('required scanning could not complete (' + ', '.join(result['issues']) + ')')
+    raise ProtectionIncomplete(f"{len(result['findings'])} sensitive-content finding(s) in outgoing Git objects")
+
+
+def review_action(real_git, action, identifier):
+    if not REVIEW_ID.fullmatch(identifier):
+        raise ProtectionIncomplete('the review no longer matches this push')
+    path = review_path(real_git)
+    with review_lock(path):
+        record = read_review(path)
+        if not record or record.get('id') != identifier:
+            raise ProtectionIncomplete('the review no longer matches this push')
+        if action == 'authorize':
+            if record['issues'] or not record['findings']:
+                raise ProtectionIncomplete('only complete scans with findings can be authorized')
+            record['authorizedUntil'] = int(time.time()) + REVIEW_TTL
+            write_review(path, record)
+            return public_review(record)
+
+    _, env = publication_environment()
+    roots = tuple(value.encode('ascii') for value in record['roots'])
+    excluded = tuple(value.encode('ascii') for value in record['excluded'])
+    try:
+        if git_read(real_git, ['rev-parse', '--is-shallow-repository'], env).strip() != b'false':
+            raise ProtectionIncomplete('a shallow or unverifiable repository cannot provide complete history')
+        result = assess(real_git, roots, excluded, env)
+    except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as error:
+        issue = str(error) if isinstance(error, ProtectionIncomplete) else 'required scanning could not complete'
+        result = {'inventory': '', 'findings': [], 'issues': [issue]}
+    updated = review_record(record['plan'], roots, excluded, result)
+    with review_lock(path):
+        current = read_review(path)
+        if not current or current.get('id') != identifier:
+            raise ProtectionIncomplete('the review no longer matches this push')
+        write_review(path, updated)
+    return public_review(updated)
+
+
+def navigate_review(real_git, identifier, index):
+    record = read_review(review_path(real_git))
+    if (not record or record['id'] != identifier or not 0 <= index < len(record['findings'])):
+        raise ProtectionIncomplete('the review no longer matches this push')
+    target = record['findings'][index]['target']
+    if not target:
+        return None
+    if not target['pathId']:
+        return target
+    _, env = publication_environment()
+    revision = target['commit'].encode('ascii')
+    if not OID.fullmatch(revision):
+        return None
+    entries = git_read(real_git, ['ls-tree', '-r', '-t', '-z', '--full-tree', revision.decode('ascii')], env)
+    for entry in entries.split(b'\x00'):
+        _, separator, name = entry.partition(b'\t')
+        if separator and hashlib.sha256(name).hexdigest() == target['pathId']:
+            return {**target, 'path': os.fsdecode(name)}
+    return None
 
 
 def protected_arguments(real_git, args, directory, env, cwd=None):
@@ -367,6 +546,15 @@ def main():
         return 0
     if sys.argv[1:2] == ['--push'] and len(sys.argv) >= 4:
         return run_git_push(sys.argv[2], sys.argv[3:]).returncode
+    if sys.argv[1:2] == ['--review'] and len(sys.argv) == 3:
+        print(json.dumps(public_review(read_review(review_path(sys.argv[2])))))
+        return 0
+    if sys.argv[1:2] in (['--authorize'], ['--rescan']) and len(sys.argv) == 4:
+        print(json.dumps(review_action(sys.argv[2], sys.argv[1][2:], sys.argv[3])))
+        return 0
+    if sys.argv[1:2] == ['--navigate'] and len(sys.argv) == 5:
+        print(json.dumps(navigate_review(sys.argv[2], sys.argv[3], int(sys.argv[4]))))
+        return 0
     if sys.argv[1:2] == ['--git'] and len(sys.argv) >= 3:
         from ai_commit import git_command_index
         real_git, *args = sys.argv[2:]
