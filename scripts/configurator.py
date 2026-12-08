@@ -60,6 +60,7 @@ from codex_composer_layout import CONFIG_SCRIPT as CODEX_LAYOUT_SCRIPT, CONFIG_S
 from window_title_configurator import WINDOW_TITLE_SCRIPT, WINDOW_TITLE_STYLE, render_heading
 from github_apps_ui import APP_PANEL, APP_SCRIPT
 from github_apps import app_status, save_app, save_mode, check_connection
+from sensitive_context import ContextUnavailable, LocalOllama, local_model_tag
 
 
 OLLAMA_URL = "http://127.0.0.1:11434"
@@ -423,6 +424,7 @@ SETTINGS = (
     Setting("aiCoremlCommand", "sweetiebot.ai-coreml-command", "Core ML bridge executable", "Absolute path to your locally built sweetiebot-ane bridge. Install instructions in native/coreml-llm-bridge/README.md.", "AI", "text"),
     Setting("placeholderPrefix", "sweetiebot.placeholder-prefix", "Provisional commit prefix", "Customize the temporary title prefix used while background commit titles are generated. Include the trailing underscore; use 2–16 ASCII letters, digits, hyphens, or underscores, starting with a letter. Default: hoof_. Existing jobs retain the prefix they started with.", "Commits", "placeholder_prefix"),
     Setting("sensitiveScan", "sweetiebot.sensitive-scan", "Scan background commits for sensitive content", "Scan changed files locally after creating the commit or placeholder. Reports contain redacted secret and personal information findings. This setting is off by default. Findings are advisory and existing push settings still apply.", "Commits"),
+    Setting("sensitiveScanModel", "sweetiebot.sensitive-scan-model", "Sensitive content scan model", "Choose an installed local Ollama model for contextual scanning. Leave empty for pattern scanning only. When a model is selected, background commits use a generic automatic title and skip post-commit spellcheck.", "Commits", "sensitive_model"),
     Setting("aiDetailedCommitStyle", "sweetiebot.ai-detailed-commit-style", "Detailed AI commit descriptions on all branches", "Opt in to generated explanatory commit bodies on topic branches as well as main. Your configured instructions, emoji priorities, and co-author settings apply in both fast and durable modes.", "AI"),
     Setting("aiTitleExplanations", "sweetiebot.ai-title-explanations", "Explain AI commit title choices", "Optional: ask the same Ollama generation request for a short explanation of the title wording. Diagnostics shows a collapsible Why this title? note. Explanations are stored locally in diagnostics logs and JSON exports, never in the Git commit. Off by default for speed and privacy.", "AI"),
     Setting("aiCommitFallback", "sweetiebot.ai-commit-fallback", "Fall back to simple commit messages", "After failed attempts or when the generation time budget expires, use a simple staged-file message instead of blocking the commit. Missing models fall back immediately. Disable for strict AI-only debugging.", "AI"),
@@ -630,6 +632,11 @@ def parse_submission(values: dict[str, list[str]]) -> dict[str, bool | str]:
             value = value or "https://chatgpt.com/"
             if any(char in value for char in ("\x00", "\n", "\r")) or not urllib.parse.urlparse(value).scheme:
                 raise ValueError(f"{setting.label} must be a complete URL, such as https://chatgpt.com/.")
+            parsed[setting.name] = value
+            continue
+        if setting.kind == "sensitive_model":
+            if value:
+                local_model_tag(value)
             parsed[setting.name] = value
             continue
         if setting.kind == "optional_model":
@@ -1001,11 +1008,15 @@ def _setting_control(setting: Setting, current: object) -> str:
         required = ' placeholder="https://chatgpt.com/g/g-p-.../project"'
     elif setting.kind == "browser_url":
         required = ' placeholder="https://chatgpt.com/"'
+    elif setting.kind == "sensitive_model":
+        required = ' placeholder="Pattern scanning only"'
     elif setting.kind == "optional_model":
         required = ' placeholder="Choose a chat model"'
     else:
         required = " required"
-    if setting.kind in {"model", "optional_model"}:
+    if setting.kind in {"model", "optional_model", "sensitive_model"}:
+        download = ('' if setting.kind == "sensitive_model" else
+                    f'<button type="button" class="download-model" data-model="{name}">Download</button>')
         return (
             '<div class="setting field-row model-row">'
             f'<span><label for="{name}"><strong>{label}</strong></label><small>{description}</small>'
@@ -1017,7 +1028,7 @@ def _setting_control(setting: Setting, current: object) -> str:
             f'<button type="button" class="model-picker-toggle" data-model="{name}" '
             f'aria-label="Choose {label}" aria-expanded="false">▾</button>'
             f'<div id="{name}-options" class="model-options" role="listbox" hidden></div></div>'
-            f'<button type="button" class="download-model" data-model="{name}">Download</button></div>'
+            f'{download}</div>'
         )
     input_class = ' class="compact-number"' if setting.name == "aiLowMemoryGiB" else ""
     budget_output = ('<small><output id="commit-generation-budget" aria-live="polite"></output></small>'
@@ -1828,6 +1839,8 @@ if (packSearch) {{
 }}
 
 let installedModels = {models_json};
+let sensitiveScanModels;
+let loadingSensitiveScanModels = false;
 const normalizeModel = name => name.split('/').pop().includes(':') ? name : name + ':latest';
 const modelPickers = [...document.querySelectorAll('.model-picker')];
 
@@ -1855,12 +1868,14 @@ function renderModelOptions(picker, filter = '') {{
   const input = modelInput(picker);
   const options = picker.querySelector('.model-options');
   const needle = filter.trim().toLocaleLowerCase();
-  const matches = installedModels.filter(name => !needle || name.toLocaleLowerCase().includes(needle));
+  const contextual = input.id === 'sensitiveScanModel';
+  const catalog = contextual ? (sensitiveScanModels ?? []) : installedModels;
+  const matches = catalog.filter(name => !needle || name.toLocaleLowerCase().includes(needle));
   options.replaceChildren();
   if (!matches.length) {{
     const empty = document.createElement('div');
     empty.className = 'model-option-empty';
-    empty.textContent = installedModels.length
+    empty.textContent = contextual && loadingSensitiveScanModels ? 'Checking local models…' : catalog.length
       ? 'No installed models match. You can still enter a model tag manually.'
       : 'No installed models. You can still enter a model tag manually.';
     options.append(empty);
@@ -1885,6 +1900,15 @@ function openModelPicker(picker, filter = '') {{
   const input = modelInput(picker);
   const toggle = picker.querySelector('.model-picker-toggle');
   const options = picker.querySelector('.model-options');
+  if (input.id === 'sensitiveScanModel' && sensitiveScanModels === undefined && !loadingSensitiveScanModels) {{
+    loadingSensitiveScanModels = true;
+    fetch('/sensitive-scan-models' + location.search).then(response => response.json()).then(result => {{
+      sensitiveScanModels = result.models;
+    }}).catch(() => {{ sensitiveScanModels = []; }}).finally(() => {{
+      loadingSensitiveScanModels = false;
+      if (!options.hidden) renderModelOptions(picker, input.value);
+    }});
+  }}
   renderModelOptions(picker, filter);
   options.hidden = false;
   input.setAttribute('aria-expanded', 'true');
@@ -2214,6 +2238,14 @@ def run_configurator(
             if path == "/models":
                 names, status = fetch_ollama_models()
                 self._send_json({"models": names, "status": status})
+                return
+            if path == "/sensitive-scan-models":
+                from ai_commit import configured_ollama_endpoint
+                try:
+                    names = LocalOllama(configured_ollama_endpoint()).models()
+                except (ContextUnavailable, OSError, TypeError):
+                    names = []
+                self._send_json({"models": names})
                 return
             names, status = fetch_ollama_models()
             try:

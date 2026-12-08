@@ -118,7 +118,7 @@ class LocalOllama:
 def batches(documents, issues):
     batch, size = [], 0
     for source, text in documents:
-        lines = text.splitlines()
+        lines = text.split('\n')
         segment_start, segment, segment_size = 1, [], 0
         for number, line in enumerate(lines, 1):
             line_size = len(json.dumps(line, ensure_ascii=True)) + 1
@@ -131,7 +131,7 @@ def batches(documents, issues):
                     line = line[:BATCH_CHARS // 16]
                     line_size = len(json.dumps(line, ensure_ascii=True)) + 1
             if segment and segment_size + line_size > BATCH_CHARS:
-                if size + segment_size > BATCH_CHARS:
+                if batch and (len(batch) == 16 or size + segment_size > BATCH_CHARS):
                     yield batch
                     batch, size = [], 0
                 batch.append((source, segment_start, segment))
@@ -140,7 +140,7 @@ def batches(documents, issues):
             segment.append(line)
             segment_size += line_size
         if segment and any(line.strip() for line in segment):
-            if size + segment_size > BATCH_CHARS:
+            if batch and (len(batch) == 16 or size + segment_size > BATCH_CHARS):
                 yield batch
                 batch, size = [], 0
             batch.append((source, segment_start, segment))
