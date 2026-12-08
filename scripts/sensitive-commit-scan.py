@@ -203,7 +203,8 @@ def scan_snapshot(executable, sha, parent, *, rules_path='', gitleaks='', gitlea
     extracted_text, visuals = [], []
     if media:
         save_progress('media')
-        extracted_text, visuals = scan_media(media, scanner, report, vision=bool(vision_model), cache=media_cache)
+        extracted_text, visuals = scan_media(media, scanner, report, vision=bool(vision_model),
+                                            contextual=bool(contextual_model), cache=media_cache)
     if contextual_model:
         save_progress('contextual')
         locations = {MAX_FILES + index: item.location for index, item in enumerate(extracted_text, 1)}

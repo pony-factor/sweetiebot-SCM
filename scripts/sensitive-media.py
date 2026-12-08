@@ -52,7 +52,7 @@ DOCUMENT_CUES = {
                              r'\b(?:sent|received|chat|reply|message)\b|\d{1,2}:\d{2}'),
 }
 QR_CREDENTIAL = re.compile(
-    r'(?i)^(?:otpauth(?:-migration)?|openid|nostr\+walletconnect)://|^WIFI:.*(?:^|;)P:[^;]+'
+    r'(?i)^(?:otpauth(?:-migration)?|openid|nostr\+walletconnect)://|^WIFI:(?:[^;]*;)*P:[^;]+'
     r'|[?&#](?:access[_-]?token|refresh[_-]?token|api[_-]?key|session[_-]?token|password|client[_-]?secret)=[^&#\s]+',
     re.S)
 VISUAL_KINDS = {
@@ -98,7 +98,7 @@ def media_extension(path):
 
 def media_kind(path, data):
     extension = suffix(path)
-    if b'%PDF-' in data[:1024] or extension == '.pdf':
+    if re.match(br'\s*%PDF-\d\.\d', data[:1024]) or extension == '.pdf':
         return 'pdf'
     if (extension in IMAGE_EXTENSIONS or data.startswith((b'\xff\xd8\xff', b'\x89PNG\r\n\x1a\n',
                                                            b'GIF87a', b'GIF89a', b'II*\0', b'MM\0*'))
@@ -215,7 +215,8 @@ def archive_members(data, issues):
 def add_text(scanner, report, documents, location, value):
     if not value or not value.strip():
         return
-    documents.append(MediaText(location, value))
+    if documents is not None:
+        documents.append(MediaText(location, value))
     findings = scanner.scan(value.encode('utf-8', errors='replace'), location.source)
     report.issues.update(findings.issues)
     for finding in findings.findings:
@@ -233,6 +234,9 @@ def document_findings(report, location, text):
 
 
 def scan_native(scanner, report, documents, visuals, native, source, kind, data, embedded=None):
+    if native.render_images and len(visuals) >= MAX_VISUALS:
+        native.render_images = False
+        report.issues.add('vision-content-limit')
     extracted = native.extract(kind, data)
     if extracted.get('limited'):
         report.issues.add('media-content-limit')
@@ -259,11 +263,16 @@ def scan_native(scanner, report, documents, visuals, native, source, kind, data,
             add_text(scanner, report, documents, code_location, payload)
             if QR_CREDENTIAL.search(payload):
                 report.add(Finding('barcode-credential', 'secret', 'high', code_location))
+            if re.match(r'(?i)^geo:[+-]?\d{1,2}(?:\.\d+)?,[+-]?\d{1,3}(?:\.\d+)?', payload):
+                report.add(Finding('barcode-location', 'pii', 'high', code_location))
             if re.search(r'\bANSI\s*\d{6}', payload) and all(key in payload for key in ('DAQ', 'DBB', 'DCS')):
                 report.add(Finding('identification-barcode', 'pii', 'high', code_location))
         if page.get('image'):
             visual_location = replace(location, encoding=prefix + 'vision')
-            visuals.append(Visual(visual_location, page['image']))
+            if len(visuals) < MAX_VISUALS:
+                visuals.append(Visual(visual_location, page['image']))
+            else:
+                report.issues.add('vision-content-limit')
 
 
 def scan_office(scanner, report, documents, visuals, native, source, data):
@@ -292,10 +301,10 @@ def scan_office(scanner, report, documents, visuals, native, source, data):
             document_findings(report, location, text)
 
 
-def scan_media(media, scanner, report, *, vision=False, cache=None):
-    documents, visuals = [], []
+def scan_media(media, scanner, report, *, vision=False, contextual=False, cache=None):
+    documents, visuals = ([] if contextual else None), []
     if not media:
-        return documents, visuals
+        return [], visuals
     cache_context = nullcontext(cache) if cache else tempfile.TemporaryDirectory(prefix='sweetiebot-media-')
     with cache_context as directory:
         deadline = time.monotonic() + MEDIA_SECONDS
@@ -317,7 +326,7 @@ def scan_media(media, scanner, report, *, vision=False, cache=None):
                 report.issues.add('media-time-limit')
             except (OSError, ValueError, KeyError, TypeError, BadZipFile, subprocess.CalledProcessError):
                 report.issues.add('media-extraction-incomplete')
-    return documents, visuals
+    return documents or [], visuals
 
 
 def visual_kinds(response):
