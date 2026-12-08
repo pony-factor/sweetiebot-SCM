@@ -38,7 +38,7 @@ class PackagedRuntimeTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             for relative, source in workspace_search.source_files().items():
-                if len(relative.parts) == 1 and relative.suffix in {'.py', '.json'}:
+                if len(relative.parts) == 1 and relative.suffix in {'.py', '.json', '.swift'}:
                     (root / relative).write_bytes(source.read_bytes())
             wrapper_dependencies.validate_imports(root)
 
