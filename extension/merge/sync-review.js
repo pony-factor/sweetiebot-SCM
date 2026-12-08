@@ -90,7 +90,7 @@ async function reviewSyncConflicts(vscode, repository, details, {
   prepareInChatGPT = prepareChatGPTSyncPreview,
   launchPullRequestRepair, findPullRequest = findSyncPullRequest
 } = {}) {
-  const { branch, defaultBranch, remote, head, target, strategy, migrations = [] } = details;
+  const { branch, defaultBranch, remote, head, target, strategy, migrations = [], batchConflictReview } = details;
   const root = repository.rootUri?.fsPath;
   if (!root || !SHA.test(head) || !SHA.test(target)) throw Error('Missing verified sync revisions.');
   const unchanged = async () => {
@@ -116,15 +116,16 @@ async function reviewSyncConflicts(vscode, repository, details, {
     if (!choice || choice.id === 'cancel') return false;
     await unchanged();
     if (choice.id === 'lindsey') {
-      const selection = !migrations.length && launchPullRequestRepair && details.usesApp !== false
+      const browserReview = () => ({ browser: true, lindsey: (checkout, output, setReceipt) =>
+        prepareInChatGPT(vscode, details.publishingRepository, details, checkout, output, setReceipt) });
+      if (batchConflictReview || migrations.length || details.usesApp === false) return browserReview();
+      const selection = launchPullRequestRepair
         ? await findPullRequest(details).catch(() => undefined) : undefined;
       if (selection) {
         await unchanged();
         await launchPullRequestRepair(repository.rootUri, selection, details);
         return false;
       }
-      const browserReview = () => ({ browser: true, lindsey: (checkout, output, setReceipt) =>
-        prepareInChatGPT(vscode, details.publishingRepository, details, checkout, output, setReceipt) });
       // Branch synchronization requires the complete change inventory and the
       // audited proposal protocol, not the legacy stage-only resolver service.
       return browserReview();
