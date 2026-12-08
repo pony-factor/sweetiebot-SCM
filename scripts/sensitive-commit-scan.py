@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from contextlib import nullcontext
 from dataclasses import asdict, replace
 from io import BytesIO
 import json
@@ -157,7 +156,7 @@ def scan_gitleaks(binary, config, root, sha, entries, env, report, *, revisions=
 
 def scan_snapshot(executable, sha, parent, *, rules_path='', gitleaks='', gitleaks_config='',
                   contextual_model='', endpoint='', recover=None, checkpoint=None,
-                  inference_slot=nullcontext, vision_model='', media_cache=None, policy=None,
+                  vision_model='', media_cache=None, policy=None,
                   evidence_cache=None):
     if not OID.fullmatch(sha) or (parent and not OID.fullmatch(parent)):
         raise ValueError('Invalid snapshot revision.')
@@ -187,7 +186,7 @@ def scan_snapshot(executable, sha, parent, *, rules_path='', gitleaks='', gitlea
         def collect():
             return inspect_snapshot(sha, entries, blobs, fingerprints, report, scanner, policy, env=env,
                                     gitleaks=gitleaks, gitleaks_config=gitleaks_config, endpoint=endpoint,
-                                    recover=recover, checkpoint=checkpoint, inference_slot=inference_slot,
+                                    recover=recover, checkpoint=checkpoint,
                                     media_cache=media_cache)
 
         if report.issues or (gitleaks and policy.credentials):
@@ -199,7 +198,7 @@ def scan_snapshot(executable, sha, parent, *, rules_path='', gitleaks='', gitlea
 
 
 def inspect_snapshot(sha, entries, blobs, fingerprints, report, scanner, policy, *, env, gitleaks,
-                     gitleaks_config, endpoint, recover, checkpoint, inference_slot, media_cache):
+                     gitleaks_config, endpoint, recover, checkpoint, media_cache):
     contextual_model, vision_model = policy.textModel, policy.visionModel
     scanned = 0
     documents = []
@@ -248,8 +247,8 @@ def inspect_snapshot(sha, entries, blobs, fingerprints, report, scanner, policy,
         save_progress('contextual')
         locations = {MAX_FILES + index: item.location for index, item in enumerate(extracted_text, 1)}
         documents.extend((MAX_FILES + index, item.text) for index, item in enumerate(extracted_text, 1))
-        with inference_slot():
-            findings, issues = classify(documents, contextual_model, endpoint, recover, evidence=scanner.cache)
+        # The actual local transport acquires a shared lease per request.
+        findings, issues = classify(documents, contextual_model, endpoint, recover, evidence=scanner.cache)
         corrected = []
         for finding in findings:
             location = locations.get(finding.location.source)
@@ -260,8 +259,7 @@ def inspect_snapshot(sha, entries, blobs, fingerprints, report, scanner, policy,
         report.issues.update(issues)
     if vision_model and visuals:
         save_progress('vision')
-        with inference_slot():
-            scan_visuals(visuals, vision_model, endpoint, recover, report, evidence=scanner.cache)
+        scan_visuals(visuals, vision_model, endpoint, recover, report, evidence=scanner.cache)
     return serialize_report(sha, scanned, report, bool(contextual_model), media_detected)
 
 

@@ -65,7 +65,7 @@ def installed_binary(home):
                  and os.access(path, os.X_OK)), None)
 
 
-def recover(url, timeout, state_directory):
+def recover(url, timeout, state_directory=None):
     """Start the configured loopback server after a refused connection."""
     deadline = time.monotonic() + timeout
     if url.rstrip("/") != URL:
@@ -75,7 +75,11 @@ def recover(url, timeout, state_directory):
         )
     port = 11434
     home = Path.home()
-    state_directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+    # Service recovery is independent of repository/job storage and shares
+    # a startup lock across every Sweetiebot client.
+    from ollama_scheduler import private_directory, scheduler_directory
+    state_directory = Path(state_directory) if state_directory is not None else scheduler_directory()
+    private_directory(state_directory)
     lock = state_directory / f".ollama-start-{port}.lock"
     fd = os.open(lock, os.O_CREAT | os.O_RDWR | getattr(os, "O_NOFOLLOW", 0), 0o600)
     with os.fdopen(fd, "r+b") as handle:

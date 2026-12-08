@@ -15,7 +15,7 @@ for _sb_parent in _sb_path(__file__).resolve().parents:
 
 
 from difflib import SequenceMatcher
-from contextlib import contextmanager, nullcontext
+from contextlib import contextmanager
 from contextvars import ContextVar
 from functools import wraps, lru_cache
 import fcntl
@@ -82,10 +82,6 @@ GENERATION_DEADLINE = ContextVar('commit_generation_deadline', default=None)
 GENERATION_OPTIONS = ContextVar('commit_generation_options', default=None)
 COMMIT_BACKEND = ContextVar('commit_inference_backend', default=None)
 OLLAMA_WARNING = ContextVar('commit_ollama_warning', default=None)
-# Keep the non-Ollama title workflow's existing memory guard separate from
-# the shared Ollama request scheduler.
-MAX_TITLE_GENERATORS = 6
-TITLE_MEMORY_PER_SLOT = 8 * 1024**3
 
 
 class GenerationDeadlineExceeded(TimeoutError):
@@ -118,16 +114,14 @@ def remaining_generation_time():
 def generation_budget(function):
     @wraps(function)
     def bounded(*args, **kwargs):
-        # Ollama admission is per request, across features. Preserve the
-        # workflow memory guard only for the separate Core ML backend.
-        with title_generation_slot() if coreml_backend_enabled() else nullcontext():
-            options = GENERATION_OPTIONS.set((generation_request_seconds(), generation_attempts()))
-            token = GENERATION_DEADLINE.set(time.monotonic() + generation_budget_seconds())
-            try:
-                return function(*args, **kwargs)
-            finally:
-                GENERATION_DEADLINE.reset(token)
-                GENERATION_OPTIONS.reset(options)
+        # Admission is per inference request, regardless of the backend.
+        options = GENERATION_OPTIONS.set((generation_request_seconds(), generation_attempts()))
+        token = GENERATION_DEADLINE.set(time.monotonic() + generation_budget_seconds())
+        try:
+            return function(*args, **kwargs)
+        finally:
+            GENERATION_DEADLINE.reset(token)
+            GENERATION_OPTIONS.reset(options)
     return bounded
 
 # GitHub blocks regular repository files larger than 100 MiB. Sweetiebot uses
@@ -401,79 +395,25 @@ def low_memory_threshold_gib() -> float:
 
 
 def available_memory_bytes() -> int | None:
-    try:
-        result = subprocess.run(
-            ["/usr/bin/memory_pressure", "-Q"],
-            check=False,
-            capture_output=True,
-            text=True,
-            timeout=2,
-        )
-    except (OSError, subprocess.SubprocessError):
-        return None
-
-    text = result.stdout + "\n" + result.stderr
-    total_match = re.search(r"The system has\s+(\d+)", text)
-    free_match = re.search(
-        r"System-wide memory free percentage:\s*([0-9]+(?:\.[0-9]+)?)%",
-        text,
-    )
-    if not total_match or not free_match:
-        return None
-
-    total_bytes = int(total_match.group(1))
-    free_percent = float(free_match.group(1))
-    return int(total_bytes * free_percent / 100.0)
-
-
-def title_generation_parallelism(available: int | None) -> int:
-    """Memory-aware cap per *machine*, shared by direct and background titles.
-
-    An unknown macOS memory reading conservatively permits two titles. Memory
-    pressure tightens admission to one; plentiful headroom retains six slots.
-    """
-    if available is None:
-        return 2
-    return min(MAX_TITLE_GENERATORS, 1 + max(0, available) // TITLE_MEMORY_PER_SLOT)
+    # Model fallback decisions use the same probe as request admission.
+    return ollama_scheduler.available_memory_bytes() if ollama_scheduler is not None else None
 
 
 @contextmanager
-def title_generation_slot():
-    """Cross-process memory guard for non-Ollama title generation, including worktrees.
-
-    Advisory file locks live beside durable jobs, never in the working tree.
-    The reservation is released on errors and on process exit. Recheck memory
-    while waiting: many queued jobs must not overwhelm memory after a spike.
-    """
-    directory = commit_jobs_directory()
-    directory.mkdir(mode=0o700, parents=True, exist_ok=True)
-    started = time.monotonic()
-    next_memory_check = 0.0
-    capacity = 2
-    while True:
-        now = time.monotonic()
-        if now >= next_memory_check:
-            capacity = title_generation_parallelism(available_memory_bytes())
-            next_memory_check = now + 2.0
-        for index in range(capacity):
-            filename = directory / f".ollama-title-slot-{index}.lock"
-            descriptor = os.open(filename, os.O_CREAT | os.O_RDWR |
-                                 getattr(os, "O_NOFOLLOW", 0), 0o600)
-            with os.fdopen(descriptor, "r+b") as handle:
-                try:
-                    fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                except BlockingIOError:
-                    continue
-                waited_ms = int((time.monotonic() - started) * 1000)
-                if waited_ms >= 500:
-                    log_event("commit_title", "memory_admission_wait",
-                              duration_ms=waited_ms, outcome="deferred")
-                try:
-                    yield index
-                finally:
-                    fcntl.flock(handle, fcntl.LOCK_UN)
-                return
-        time.sleep(0.25)
+def shared_request_slot(path, payload):
+    if ollama_scheduler is None:
+        raise OllamaConnectionError("The shared inference scheduler is missing. Repair Sweetiebot.")
+    with ollama_scheduler.request_slot(
+        ollama_scheduler.workload_priority(),
+        reserve_mib=ollama_scheduler.reservation_mib(path, payload),
+    ) as waited:
+        deadline = GENERATION_DEADLINE.get()
+        if deadline is not None and waited:
+            GENERATION_DEADLINE.set(deadline + waited)
+        if waited >= .5:
+            log_event("commit_title", "memory_admission_wait",
+                      duration_ms=int(waited * 1000), outcome="deferred")
+        yield
 
 
 def selected_model(installed: set[str]) -> tuple[str | None, bool]:
@@ -1582,7 +1522,10 @@ def ollama_json(path: str, payload: dict | None = None, timeout: int | None = No
         if path == "/api/show":
             return {"thinking": {}}
         if path == "/api/generate" and isinstance(payload, dict):
-            return coreml_backend.generate(coreml_command(), payload, timeout)
+            # Core ML has its own worker protocol but shares machine memory.
+            # Its inference must compete for the same admission budget.
+            with shared_request_slot(path, payload):
+                return coreml_backend.generate(coreml_command(), payload, timeout)
         raise ValueError("Core ML commit backend does not support " + path)
     base = configured_ollama_endpoint()
     parsed = urlsplit(base)
@@ -1609,11 +1552,7 @@ def ollama_json(path: str, payload: dict | None = None, timeout: int | None = No
         headers["Content-Type"] = "application/json"
         method = "POST"
 
-    with ollama_scheduler.request_slot(ollama_scheduler.workload_priority(),
-                                       reserve_mib=ollama_scheduler.reservation_mib(path, payload)) as waited:
-        deadline = GENERATION_DEADLINE.get()
-        if deadline is not None and waited:
-            GENERATION_DEADLINE.set(deadline + waited)
+    with shared_request_slot(path, payload):
         request = urllib.request.Request(url, data=data, headers=headers, method=method)
         try:
             response = OLLAMA_OPENER.open(request, timeout=timeout)
@@ -1630,8 +1569,7 @@ def ollama_json(path: str, payload: dict | None = None, timeout: int | None = No
                 if ollama_concurrency is None:
                     raise OSError("Ollama recovery helper is unavailable.")
                 remaining = remaining_generation_time()
-                ollama_concurrency.recover(base.rstrip("/"), min(15, remaining or 15),
-                                           commit_jobs_directory())
+                ollama_concurrency.recover(base.rstrip("/"), min(15, remaining or 15))
                 remaining = remaining_generation_time()
                 response = OLLAMA_OPENER.open(request, timeout=min(timeout, remaining or timeout))
             except RuntimeError as error:

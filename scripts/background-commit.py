@@ -2291,7 +2291,7 @@ if __name__ == '__main__':
             # Scanner configuration comes from the user's Git configuration.
             def recover_scan_ollama(endpoint):
                 if core.ollama_concurrency is not None:
-                    core.ollama_concurrency.recover(endpoint, 15, jobs_home())
+                    core.ollama_concurrency.recover(endpoint, 15)
 
             def emit_scan_report(report):
                 print(json.dumps(report), flush=True)

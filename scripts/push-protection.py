@@ -378,7 +378,7 @@ def scan_graph(objects, *, scanner, policy, endpoint, cache, targets, path_targe
                                      contextual=bool(text_model), cache=cache, evidence=scanner.cache)
     if (text_model and (documents or extracted)) or (vision_model and previews):
         import ai_commit as core
-        recover = (lambda address: core.ollama_concurrency.recover(address, 15, core.commit_jobs_directory())
+        recover = (lambda address: core.ollama_concurrency.recover(address, 15)
                    if core.ollama_concurrency else None)
         if text_model:
             media_locations = {path_number + i: item.location for i, item in enumerate(extracted, 1)}

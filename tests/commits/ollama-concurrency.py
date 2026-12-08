@@ -229,6 +229,15 @@ class WorkerTests(unittest.TestCase):
             binary.assert_not_called()
             spawn.assert_not_called()
 
+    def test_recovery_defaults_to_the_shared_scheduler_directory(self):
+        with tempfile.TemporaryDirectory() as folder, \
+                patch.object(scheduler, "scheduler_directory", return_value=Path(folder)), \
+                patch.object(worker, "ready", return_value=True), \
+                patch.dict(worker.os.environ, {"SWEETIEBOT_COMMIT_JOBS": str(Path(folder) / "unrelated")}):
+            worker.recover(worker.URL, 2)
+            self.assertTrue((Path(folder) / ".ollama-start-11434.lock").is_file())
+            self.assertFalse((Path(folder) / "unrelated").exists())
+
     def test_recovery_reports_missing_ollama(self):
         with tempfile.TemporaryDirectory() as folder:
             with patch.object(worker.sys, 'platform', 'linux'), \
@@ -284,6 +293,7 @@ class SharedSchedulerTests(unittest.TestCase):
     def test_memory_pressure_probe_validates_real_readings(self):
         result = SimpleNamespace(returncode=0, stdout="The system has 51539607552 bytes.\nSystem-wide memory free percentage: 50%\n", stderr="")
         with patch.object(scheduler.subprocess, "run", return_value=result):
+            self.assertEqual(scheduler.available_memory_bytes(), 24576 * 1024**2)
             self.assertEqual(scheduler.available_memory_mib(), 24576)
             result.stdout = "System-wide memory free percentage: 50%"
             self.assertIsNone(scheduler.available_memory_mib())

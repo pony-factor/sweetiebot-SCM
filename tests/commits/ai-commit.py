@@ -481,52 +481,43 @@ class ConfigurationTests(unittest.TestCase):
                          {"shared", "shared:latest", "different:small"})
 
 
-class TitleGenerationAdmissionTests(unittest.TestCase):
-    def test_memory_pressure_adapts_global_parallelism(self):
-        gib = 1024**3
-        expected = {
-            None: 2, 0: 1, 3 * gib: 1, 7 * gib: 1,
-            8 * gib: 2, 15 * gib: 2, 16 * gib: 3,
-            23 * gib: 3, 24 * gib: 4, 31 * gib: 4,
-            32 * gib: 5, 39 * gib: 5, 40 * gib: 6,
-            48 * gib: 6, 96 * gib: 6,
-        }
-        for available, slots in expected.items():
-            with self.subTest(available=available):
-                self.assertEqual(ai_commit.title_generation_parallelism(available), slots)
+class SharedInferenceAdmissionTests(unittest.TestCase):
+    def test_model_selection_uses_shared_memory_probe(self):
+        with patch.object(ai_commit.ollama_scheduler, "available_memory_bytes", return_value=12345) as probe:
+            self.assertEqual(ai_commit.available_memory_bytes(), 12345)
+            probe.assert_called_once_with()
+        with patch.object(ai_commit.ollama_scheduler, "available_memory_bytes", return_value=None):
+            self.assertIsNone(ai_commit.available_memory_bytes())
 
-    def test_title_slots_are_shared_and_released_under_pressure(self):
-        gib = 1024**3
-        with tempfile.TemporaryDirectory() as tmp, patch.dict(
-            ai_commit.os.environ, {"SWEETIEBOT_COMMIT_JOBS": tmp}
-        ), patch.object(ai_commit, "available_memory_bytes", return_value=7 * gib):
-            with ai_commit.title_generation_slot() as first:
-                self.assertEqual(first, 0)
-                with patch.object(ai_commit.time, "sleep", side_effect=RuntimeError("slot busy")):
-                    with self.assertRaisesRegex(RuntimeError, "slot busy"):
-                        with ai_commit.title_generation_slot():
-                            self.fail("A second worker entered the only safe slot")
-            with ai_commit.title_generation_slot() as reopened:
-                self.assertEqual(reopened, 0, "The slot must be reusable after finishing")
+    def test_request_releases_shared_lease_after_generation_error(self):
+        scheduler = ai_commit.ollama_scheduler
+        payload = {"model": "shared:test", "options": {"num_ctx": 4096}}
+        with tempfile.TemporaryDirectory() as tmp, patch.object(
+            scheduler, "scheduler_directory", return_value=Path(tmp)
+        ), patch.object(scheduler.subprocess, "run", side_effect=OSError("No memory reading")):
+            with self.assertRaisesRegex(RuntimeError, "generation failed"):
+                with ai_commit.shared_request_slot("/api/generate", payload):
+                    self.assertEqual(scheduler.active_reservations(Path(tmp)),
+                                     [scheduler.reservation_mib("/api/generate", payload)])
+                    raise RuntimeError("generation failed")
+            self.assertEqual(scheduler.active_reservations(Path(tmp)), [])
+            with ai_commit.shared_request_slot("/api/generate", payload):
+                self.assertEqual(len(scheduler.active_reservations(Path(tmp))), 1)
+            self.assertEqual(scheduler.active_reservations(Path(tmp)), [])
+            self.assertFalse(list(Path(tmp).glob(".ollama-title-slot-*.lock")))
 
-    def test_available_headroom_allows_independent_concurrent_slots(self):
-        with tempfile.TemporaryDirectory() as tmp, patch.dict(
-            ai_commit.os.environ, {"SWEETIEBOT_COMMIT_JOBS": tmp}
-        ), patch.object(ai_commit, "available_memory_bytes", return_value=16 * 1024**3):
-            with ai_commit.title_generation_slot() as first:
-                with ai_commit.title_generation_slot() as second:
-                    self.assertEqual((first, second), (0, 1))
-
-    def test_title_slot_is_released_after_generation_error(self):
-        with tempfile.TemporaryDirectory() as tmp, patch.dict(
-            ai_commit.os.environ, {"SWEETIEBOT_COMMIT_JOBS": tmp}
-        ), patch.object(ai_commit, "available_memory_bytes", return_value=0):
-            failing = ai_commit.generation_budget(lambda: (_ for _ in ()).throw(
-                RuntimeError("generation failed")))
+    def test_workflow_budget_does_not_acquire_an_outer_inference_slot(self):
+        @ai_commit.generation_budget
+        def failing():
+            self.assertIsNotNone(ai_commit.GENERATION_DEADLINE.get())
+            raise RuntimeError("generation failed")
+        with patch.object(ai_commit.ollama_scheduler, "request_slot") as slot:
             with self.assertRaisesRegex(RuntimeError, "generation failed"):
                 failing()
-            with ai_commit.title_generation_slot() as available_again:
-                self.assertEqual(available_again, 0)
+            slot.assert_not_called()
+        self.assertIsNone(ai_commit.GENERATION_DEADLINE.get())
+        self.assertIsNone(ai_commit.GENERATION_OPTIONS.get())
+
 
 if __name__ == "__main__":
     unittest.main()

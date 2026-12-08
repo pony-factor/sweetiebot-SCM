@@ -1,4 +1,4 @@
-"""One account-wide Ollama request queue shared by all Sweetiebot runtimes."""
+"""One account-wide inference request queue shared by all Sweetiebot runtimes."""
 from __future__ import annotations
 
 import argparse
@@ -76,8 +76,8 @@ def reservation_mib(endpoint, payload):
     return min(2**31 - 1, BASE_RESERVATION_MIB + max(context, input_bytes(payload)))
 
 
-def available_memory_mib():
-    """macOS memory-pressure headroom; unknown readings fail closed to serial."""
+def available_memory_bytes():
+    """Single macOS memory-pressure probe for inference and model selection."""
     try:
         result = subprocess.run(["/usr/bin/memory_pressure", "-Q"], capture_output=True,
                                 text=True, timeout=2, check=False)
@@ -93,7 +93,12 @@ def available_memory_mib():
     percentage = float(free.group(1))
     if not 0 <= percentage <= 100:
         return None
-    return int(int(total.group(1)) * percentage / 100 / 1024**2)
+    return int(int(total.group(1)) * percentage / 100)
+
+
+def available_memory_mib():
+    available = available_memory_bytes()
+    return available // 1024**2 if available is not None else None
 
 
 def active_reservations(directory):

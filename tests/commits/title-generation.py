@@ -196,8 +196,7 @@ class TitleTests(unittest.TestCase):
             response.__enter__.return_value.read.return_value = b'{"models":[{"name":"local"}]}'
             request.side_effect = [refused, response]
             self.assertEqual(ai_commit.installed_local_model_names(require_service=True), {'local'})
-            recover.assert_called_once_with("http://127.0.0.1:11434", 15,
-                                            ai_commit.commit_jobs_directory())
+            recover.assert_called_once_with("http://127.0.0.1:11434", 15)
             self.assertEqual(request.call_count, 2)
 
     def test_busy_ollama_does_not_restart(self):
