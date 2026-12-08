@@ -175,7 +175,9 @@ def scan_snapshot(executable, sha, parent, *, rules_path='', gitleaks='', gitlea
             scan_gitleaks(gitleaks, gitleaks_config, os.getcwd(), sha, entries, env, report)
     except (OSError, RuntimeError, ValueError, RecursionError, subprocess.TimeoutExpired):
         report.issues.add('snapshot-unavailable')
-    return {'commit': sha, 'filesScanned': scanned, 'findings': [asdict(item) for item in report.findings],
+    findings = sorted(report.findings, key=lambda item: (
+        item.location.source, item.location.line, item.location.column, item.rule))
+    return {'commit': sha, 'filesScanned': scanned, 'findings': [asdict(item) for item in findings],
             'issues': sorted(report.issues)}
 
 

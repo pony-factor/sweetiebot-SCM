@@ -263,7 +263,8 @@ function registerBackgroundCommit(vscode, context) {
             for (const { rule, confidence, location } of report.findings) {
               const { source, line, column, encoding } = location;
               const position = encoding === 'path' ? 'filename' : `line ${line}, column ${column}`;
-              scanOutput.appendLine(`  Changed file ${source}, ${position} — ${rule} (${confidence} confidence)`);
+              const decoded = encoding === 'plain' || encoding === 'path' ? '' : ` (${encoding})`;
+              scanOutput.appendLine(`  Changed file ${source}, ${position}${decoded} — ${rule} (${confidence} confidence)`);
             }
             for (const issue of report.issues) scanOutput.appendLine(`  Scan coverage: ${issue}`);
             scanOutput.appendLine('');
