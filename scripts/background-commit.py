@@ -1508,7 +1508,7 @@ def record_sensitive_scan(job, journal, meta):
             history_file = Path(meta) / REPORT_FILE
             history = read_journal(history_file) or {}
             recent = [item for item in history.get('reports', []) if item['id'] != job['id']]
-            write_journal(history_file, {'reports': [*recent[-19:], {'id': job['id'], **report}]})
+            write_journal(history_file, {'reports': [*recent[-9:], {'id': job['id'], **report}]})
         job['sensitiveScan'] = report
         write_journal(journal, job)
     return job
