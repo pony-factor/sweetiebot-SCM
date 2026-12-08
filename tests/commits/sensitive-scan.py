@@ -247,6 +247,18 @@ class CommitScanTests(BackgroundCommitFixture):
         self.assertEqual(scan['issues'], ['custom-rules-unavailable'])
         self.assertFalse(scan['findings'])
 
+    def test_clean_snapshot_keeps_normal_title_generation(self):
+        self.git('config', 'sweetiebot.sensitive-scan', 'true')
+        directory = self.queue(message='')
+        with patch.object(worker.core, 'generate_message', return_value=('🧪 Generated from fixture', '')) as generate:
+            worker.work(directory)
+        generate.assert_called_once()
+        job = self.job(directory)
+        self.assertEqual(job['phase'], 'done')
+        self.assertEqual(job['sensitiveScan']['findings'], [])
+        self.assertEqual(job['sensitiveScan']['issues'], [])
+        self.assertEqual(self.git('log', '-1', '--format=%s'), '🧪 Generated from fixture')
+
     def test_gitleaks_adapter_filters_raw_report_values_and_errors(self):
         self.git('commit', '-qm', 'Synthetic first commit')
         sha = self.git('rev-parse', 'HEAD')
