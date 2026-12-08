@@ -1,7 +1,9 @@
 'use strict';
 const { githubResponseError } = require('./rate-limit');
+const { guardRemotePublication } = require('../commits/push-protection');
 function githubUserAPI(token, fetchImpl = globalThis.fetch, { sleep = ms => new Promise(resolve => setTimeout(resolve, ms)), now = Date.now } = {}) {
   return async (endpoint, { method = 'GET', body } = {}) => {
+    guardRemotePublication(endpoint, method, body);
     if (!/^(?:repos\/[\w.-]+\/[\w.-]+(?:$|\/)|user$)/.test(endpoint) &&
         !(endpoint === 'graphql' && method === 'POST' && typeof body?.query === 'string'))
       throw Error('Invalid GitHub user API endpoint.');

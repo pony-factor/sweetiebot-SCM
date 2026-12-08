@@ -22,9 +22,28 @@ function pythonExecutable() {
 }
 
 const defaultGit = () => process.env.SCM_TOOLKIT_REAL_GIT || (existsSync('/usr/bin/git') ? '/usr/bin/git' : 'git');
+const blockPrefix = 'Sweetiebot sensitive content protection blocked publication';
 
-function protectedGitPush(run, args, options, git = defaultGit()) {
-  return run(pythonExecutable(), [scanner(), '--push', git, ...args], { ...options, timeout: 540000 });
+async function protectedGitPush(run, args, options, git = defaultGit()) {
+  try {
+    return await run(pythonExecutable(), [scanner(), '--push', git, ...args], { ...options, timeout: 540000 });
+  } catch (error) {
+    const detail = String(error.stderr || '').split(/\r?\n/).find(line => line.startsWith(blockPrefix));
+    if (detail) throw Object.assign(new Error(detail), { code: 'SWEETIEBOT_SENSITIVE_CONTENT' });
+    throw error;
+  }
+}
+
+function guardRemotePublication(endpoint, method, body) {
+  if (['GET', 'HEAD', 'DELETE'].includes(method.toUpperCase())) return;
+  const route = decodeURIComponent(endpoint.split('?')[0]).replace(/^\/+/, '');
+  const createsObjects = /\/(?:pulls\/\d+\/(?:merge(?:-async)?|update-branch)|git\/(?:refs|commits|trees|blobs)(?:\/|$)|stacks?\/[^/]+\/merge)(?:\/|$)/i;
+  const publishesGraphQL = route === 'graphql' &&
+    /\b(?:mergePullRequest|enqueuePullRequest|createCommitOnBranch|createRef|updateRef)\b/.test(body?.query || '');
+  if (createsObjects.test(route) || publishesGraphQL) {
+    throw Object.assign(new Error(blockPrefix + ': GitHub generates or publishes objects without a locally inspectable push.'),
+      { code: 'SWEETIEBOT_SENSITIVE_CONTENT' });
+  }
 }
 
 function registerNativePushProtection(vscode, context, run) {
@@ -54,4 +73,4 @@ function registerNativePushProtection(vscode, context, run) {
   }));
 }
 
-module.exports = { protectedGitPush, registerNativePushProtection };
+module.exports = { guardRemotePublication, protectedGitPush, registerNativePushProtection };
