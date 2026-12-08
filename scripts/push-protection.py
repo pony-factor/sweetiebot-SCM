@@ -473,20 +473,23 @@ def protected_arguments(real_git, args, directory, env, cwd=None):
     pending_value = False
     recurse = None
     for option in leading:
+        name, _, value = option.partition('=')
         if pending_value:
             safe.append(option)
             pending_value = False
-        elif option in {'-o', '--push-option', '--receive-pack', '--exec', '--repo'}:
+        elif not value and (option == '-o' or (name.startswith('--') and any(
+                candidate.startswith(name) for candidate in
+                ('--push-option', '--receive-pack', '--exec', '--repo')) and not option.endswith('='))):
             safe.append(option)
             pending_value = True
-        elif option.startswith('--no-veri') and '--no-verify'.startswith(option.split('=', 1)[0]):
+        elif name.startswith('--no-v') and '--no-verify'.startswith(name):
             skip = True
-        elif option.startswith('--recurse') and '--recurse-submodules'.startswith(option.split('=', 1)[0]):
-            recurse = option.partition('=')[2]
+        elif name.startswith('--rec') and '--recurse-submodules'.startswith(name):
+            recurse = value
             if recurse not in ('no', 'check'):
                 raise ProtectionIncomplete('recursive submodule publication requires separate protected pushes')
             safe.append(option)
-        elif option.startswith('--no-recurse') and '--no-recurse-submodules'.startswith(option):
+        elif name.startswith('--no-rec') and '--no-recurse-submodules'.startswith(name):
             recurse = 'no'
             safe.append(option)
         else:
