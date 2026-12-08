@@ -29,7 +29,7 @@ assert.throws(() => normalizeBaseUrl('https://example.com'), /local Ollama/);
 for (const address of ['https://localhost:11434', 'http://user:pass@localhost:11434', 'http://localhost:11434/path']) {
   assert.throws(() => normalizeBaseUrl(address), /local HTTP/);
 }
-const { withOllamaLease, inferencePayload } = require('../../../extension/search/ollama-scheduler');
+const { withOllamaLease, inferencePayload, reservationMiB } = require('../../../extension/search/ollama-scheduler');
 
 async function verifyModelReuse() {
   const payload = { model: 'shared:latest', options: { num_predict: 32, temperature: .2 } };
@@ -84,7 +84,24 @@ async function verifyEmbeddingPriority() {
   assert.deepStrictEqual(priorities, ['background', 'interactive']);
 }
 
+function verifyAdaptiveContext() {
+  const small = { model: 'shared', prompt: 'short', options: { num_predict: 128 } };
+  const large = { ...small, prompt: 'é'.repeat(5000) };
+  const a = inferencePayload('/api/generate', small);
+  const b = inferencePayload('/api/generate', large);
+  assert.strictEqual(a.options.num_ctx, 4096);
+  assert.strictEqual(b.options.num_ctx, 12288);
+  assert.strictEqual(b.options.num_predict, 128);
+  assert.strictEqual(small.options.num_ctx, undefined);
+  const explicit = { ...large, options: { num_ctx: 16384, num_predict: 200 } };
+  assert.deepStrictEqual(inferencePayload('/api/generate', explicit).options, explicit.options);
+  assert(reservationMiB('/api/generate', b) > reservationMiB('/api/generate', a));
+  assert.strictEqual(inferencePayload('/api/embed', { model: 'vectors', input: ['one'] }).options, undefined);
+  assert.strictEqual(reservationMiB('/api/pull', explicit), 0);
+}
+
 async function verifySharedLease() {
+  verifyAdaptiveContext();
   await verifyModelReuse();
   await verifyEmbeddingPriority();
   let active = 0;

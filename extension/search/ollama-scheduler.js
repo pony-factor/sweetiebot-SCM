@@ -12,7 +12,34 @@ const INFERENCE_ENDPOINTS = new Set(['/api/generate', '/api/chat', '/api/embed',
 // lifetimes, model identity, or independent request options.
 function inferencePayload(endpoint, payload) {
   if (!INFERENCE_ENDPOINTS.has(endpoint) || !payload?.model) return payload;
-  return { keep_alive: MODEL_KEEP_ALIVE, ...payload };
+  const prepared = { keep_alive: MODEL_KEEP_ALIVE, ...payload };
+  if (['/api/generate', '/api/chat'].includes(endpoint) && ('prompt' in payload || 'messages' in payload)) {
+    const options = { ...payload.options };
+    if (!Object.hasOwn(options, 'num_ctx')) {
+      const output = Number.isInteger(options.num_predict) && options.num_predict > 0 ? options.num_predict : 1024;
+      options.num_ctx = Math.max(4096, Math.ceil((inputBytes(payload) + output + 512) / 2048) * 2048);
+      prepared.options = options;
+    }
+  }
+  return prepared;
+}
+
+function inputBytes(payload) {
+  function size(value) {
+    if (typeof value === 'string') return Buffer.byteLength(value);
+    if (Array.isArray(value)) return value.reduce((sum, item) => sum + size(item), 0);
+    if (value && typeof value === 'object') return Object.entries(value)
+      .reduce((sum, [key, item]) => sum + (key === 'images' ? 0 : size(item)), 0);
+    return 0;
+  }
+  return ['prompt', 'messages', 'input', 'system'].reduce((sum, key) => sum + size(payload[key]), 0);
+}
+
+function reservationMiB(endpoint, payload) {
+  if (!INFERENCE_ENDPOINTS.has(endpoint) || !payload?.model) return 0;
+  const context = payload.options?.num_ctx ?? 4096;
+  if (!Number.isInteger(context) || context <= 0) return 0;
+  return Math.min(2147483647, 8192 + Math.max(context, inputBytes(payload)));
 }
 
 function helperPath() {
@@ -22,9 +49,9 @@ function helperPath() {
 
 // The helper holds the same kernel lease used by Python callers. The
 // control pipe carries no model inputs or outputs.
-function withOllamaLease(priority, task) {
+function withOllamaLease(priority, task, reserveMiB = 0) {
   return new Promise((resolve, reject) => {
-    const child = spawn(resolvePythonExecutable(), [helperPath(), '--lease', priority],
+    const child = spawn(resolvePythonExecutable(), [helperPath(), '--lease', priority, '--reserve-mib', String(reserveMiB)],
       { stdio: ['pipe', 'pipe', 'pipe'] });
     const controller = new AbortController();
     let granted = false;
@@ -61,4 +88,4 @@ function withOllamaLease(priority, task) {
   });
 }
 
-module.exports = { withOllamaLease, inferencePayload, MODEL_KEEP_ALIVE };
+module.exports = { withOllamaLease, inferencePayload, reservationMiB, MODEL_KEEP_ALIVE };

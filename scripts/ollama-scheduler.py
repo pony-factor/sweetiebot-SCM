@@ -10,12 +10,17 @@ import pwd
 import re
 import select
 import stat
+import subprocess
 import sys
 import time
 import uuid
 
 WAIT_SECONDS = 300
 MODEL_KEEP_ALIVE = "10m"
+MAX_ACTIVE = 4
+HEADROOM_MIB = 4096
+BASE_RESERVATION_MIB = 8192
+ACTIVE = re.compile(r"^active-(\d+)-([0-9a-f]{32})$")
 INFERENCE_ENDPOINTS = frozenset({"/api/generate", "/api/chat", "/api/embed", "/api/embeddings"})
 AGING_NS = 30 * 10**9
 TICKET = re.compile(r"^ticket-([01])-(\d+)-([0-9a-f]{32})$")
@@ -25,7 +30,90 @@ def inference_payload(endpoint, payload):
     """Apply shared idle retention without changing model identity or options."""
     if endpoint not in INFERENCE_ENDPOINTS or not isinstance(payload, dict) or not payload.get("model"):
         return payload
-    return {"keep_alive": MODEL_KEEP_ALIVE, **payload}
+    prepared = {"keep_alive": MODEL_KEEP_ALIVE, **payload}
+    if endpoint in ("/api/generate", "/api/chat") and ("prompt" in payload or "messages" in payload):
+        options = dict(payload.get("options") or {})
+        if "num_ctx" not in options:
+            text_bytes = input_bytes(payload)
+            output = options.get("num_predict", 1024)
+            output = output if type(output) is int and output > 0 else 1024
+            # UTF-8 byte count is a conservative token proxy, not tokenization.
+            # Round upward to reduce needless runner reconfiguration. Never
+            # shrink an explicitly requested context or truncate the input.
+            options["num_ctx"] = max(4096, ((text_bytes + output + 512 + 2047) // 2048) * 2048)
+            prepared["options"] = options
+    return prepared
+
+
+def input_bytes(payload):
+    def size(value):
+        if isinstance(value, str):
+            return len(value.encode("utf-8"))
+        if isinstance(value, list):
+            return sum(size(item) for item in value)
+        if isinstance(value, dict):
+            return sum(size(item) for key, item in value.items() if key != "images")
+        return 0
+    return sum(size(payload.get(key)) for key in ("prompt", "messages", "input", "system"))
+
+
+def reservation_mib(endpoint, payload):
+    """Conservative admission weight, not an exact model memory estimate."""
+    if endpoint not in INFERENCE_ENDPOINTS or not isinstance(payload, dict) or not payload.get("model"):
+        return 0  # Exclusive compatibility lane for unknown/non-inference operations.
+    options = payload.get("options") or {}
+    context = options.get("num_ctx", 4096)
+    if type(context) is not int or context <= 0:
+        return 0
+    # Charge a model-size-independent base plus 1 MiB per context token.
+    # Large batches also contribute their aggregate input size. Ollama
+    # remains responsible for actual weight/KV allocation and eviction.
+    return min(2**31 - 1, BASE_RESERVATION_MIB + max(context, input_bytes(payload)))
+
+
+def available_memory_mib():
+    """macOS memory-pressure headroom; unknown readings fail closed to serial."""
+    try:
+        result = subprocess.run(["/usr/bin/memory_pressure", "-Q"], capture_output=True,
+                                text=True, timeout=2, check=False)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if result.returncode:
+        return None
+    output = result.stdout + "\n" + result.stderr
+    total = re.search(r"The system has\s+(\d+)", output)
+    free = re.search(r"System-wide memory free percentage:\s*([0-9]+(?:\.[0-9]+)?)%", output)
+    if not total or not free:
+        return None
+    percentage = float(free.group(1))
+    if not 0 <= percentage <= 100:
+        return None
+    return int(int(total.group(1)) * percentage / 100 / 1024**2)
+
+
+def active_reservations(directory):
+    """Read live kernel leases under the queue guard; reclaim crashed ones."""
+    weights = []
+    for entry in directory.iterdir():
+        match = ACTIVE.fullmatch(entry.name)
+        if not match:
+            continue
+        fd = open_lock(entry)
+        try:
+            if try_lock(fd):
+                entry.unlink(missing_ok=True)
+            else:
+                weights.append(int(match[1]))
+        finally:
+            os.close(fd)
+    return weights
+
+
+def can_admit(weights, requested, available):
+    if not weights:
+        return True  # Ollama may evict idle models to fit a single request.
+    return (available is not None and len(weights) < MAX_ACTIVE
+            and sum(weights) + requested + HEADROOM_MIB <= available)
 
 
 def scheduler_directory():
@@ -65,9 +153,9 @@ def guard(directory):
         os.close(fd)
 
 
-def try_lock(fd):
+def try_lock(fd, shared=False):
     try:
-        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        fcntl.flock(fd, (fcntl.LOCK_SH if shared else fcntl.LOCK_EX) | fcntl.LOCK_NB)
         return True
     except BlockingIOError:
         return False
@@ -101,18 +189,24 @@ def workload_priority():
 
 @contextmanager
 def request_slot(priority="interactive", *, wait_timeout=WAIT_SECONDS,
-                 cancelled=lambda: False, directory=None):
-    """Hold one request lease until its HTTP response is consumed.
+                 cancelled=lambda: False, directory=None, reserve_mib=0,
+                 memory_probe=available_memory_mib):
+    """Hold a request lease and optional conservative memory reservation.
 
-    Only arrival and priority metadata are persisted; no prompt, model,
-    repository path, or response is written to the queue.
+    Persist only priority, arrival, and numeric reservation metadata. A
+    legacy/exclusive request still conflicts with every adaptive lease.
     """
     if priority not in ("interactive", "background"):
         raise ValueError("Unknown Ollama request priority.")
+    if type(reserve_mib) is not int or not 0 <= reserve_mib <= 2**31 - 1:
+        raise ValueError("Invalid Ollama memory reservation.")
     directory = Path(directory) if directory is not None else scheduler_directory()
     private_directory(directory)
     ticket = None
-    ticket_fd = active_fd = None
+    ticket_fd = active_fd = reservation_fd = None
+    reservation = None
+    available = None
+    next_probe = 0.0
     started = time.monotonic_ns()
     deadline = started + int(wait_timeout * 10**9)
     waited = False
@@ -128,21 +222,42 @@ def request_slot(priority="interactive", *, wait_timeout=WAIT_SECONDS,
                 raise InterruptedError("Ollama request was cancelled while queued.")
             if time.monotonic_ns() >= deadline:
                 raise TimeoutError("Timed out waiting for the shared Ollama request scheduler.")
+            # Never hold the queue guard during a potentially slow OS probe.
+            if reserve_mib and time.monotonic() >= next_probe:
+                available = memory_probe()
+                next_probe = time.monotonic() + 1
             with guard(directory):
                 if next_ticket(directory, ticket) == ticket:
-                    active_fd = open_lock(directory / "active.lock")
-                    if try_lock(active_fd):
-                        ticket.unlink()
-                        os.close(ticket_fd)
-                        ticket_fd = None
-                        ticket = None
-                        break
-                    os.close(active_fd)
-                    active_fd = None
+                    weights = active_reservations(directory)
+                    shared = bool(reserve_mib)
+                    if not shared or can_admit(weights, reserve_mib, available):
+                        active_fd = open_lock(directory / "active.lock")
+                        if try_lock(active_fd, shared=shared):
+                            if shared:
+                                reservation = directory / f"active-{reserve_mib}-{uuid.uuid4().hex}"
+                                reservation_fd = open_lock(reservation, exclusive=True)
+                                fcntl.flock(reservation_fd, fcntl.LOCK_EX)
+                            ticket.unlink()
+                            os.close(ticket_fd)
+                            ticket_fd = None
+                            ticket = None
+                            break
+                        os.close(active_fd)
+                        active_fd = None
             waited = True
             time.sleep(0.1)
         yield (time.monotonic_ns() - started) / 10**9 if waited else 0.0
     finally:
+        # Closing kernel leases must not depend on successfully removing
+        # their metadata. The next admission reclaims unlocked files.
+        if reservation_fd is not None:
+            try:
+                with guard(directory):
+                    reservation.unlink(missing_ok=True)
+            except OSError:
+                pass
+            finally:
+                os.close(reservation_fd)
         if active_fd is not None:
             os.close(active_fd)
         if ticket_fd is not None:
@@ -156,12 +271,13 @@ def request_slot(priority="interactive", *, wait_timeout=WAIT_SECONDS,
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--lease", choices=("interactive", "background"), required=True)
+    parser.add_argument("--reserve-mib", type=int, default=0)
     args = parser.parse_args()
     # The extension holds stdin open during its HTTP request. Parent exit
     # closes the pipe even if its request was still queued.
     cancelled = lambda: bool(select.select([sys.stdin], [], [], 0)[0])
     try:
-        with request_slot(args.lease, cancelled=cancelled):
+        with request_slot(args.lease, cancelled=cancelled, reserve_mib=args.reserve_mib):
             print("ready", flush=True)
             sys.stdin.buffer.read(1)
     except (OSError, ValueError) as error:

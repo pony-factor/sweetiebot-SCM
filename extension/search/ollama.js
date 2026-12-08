@@ -4,7 +4,7 @@ const http = require('http');
 const { execFile } = require('child_process');
 const { promisify } = require('util');
 const { normalizeVector } = require('./core');
-const { withOllamaLease, inferencePayload } = require('./ollama-scheduler');
+const { withOllamaLease, inferencePayload, reservationMiB } = require('./ollama-scheduler');
 
 const execFileAsync = promisify(execFile);
 
@@ -25,7 +25,8 @@ function requestJson(baseUrl, endpoint, payload, timeoutMs = 120000, priority = 
   const base = normalizeBaseUrl(baseUrl);
   const url = new URL(endpoint, base);
   if (url.origin !== base.origin) throw new Error('Ollama requests must use the shared local origin.');
-  const body = Buffer.from(JSON.stringify(inferencePayload(url.pathname, payload)));
+  const prepared = inferencePayload(url.pathname, payload);
+  const body = Buffer.from(JSON.stringify(prepared));
   return withOllamaLease(priority, signal => new Promise((resolve, reject) => {
     const request = http.request({
       protocol: url.protocol,
@@ -52,7 +53,7 @@ function requestJson(baseUrl, endpoint, payload, timeoutMs = 120000, priority = 
     request.on('timeout', () => request.destroy(new Error('Ollama request timed out.')));
     request.on('error', reject);
     request.end(body);
-  }));
+  }), reservationMiB(url.pathname, prepared));
 }
 
 function getJson(baseUrl, endpoint, timeoutMs = 5000) {

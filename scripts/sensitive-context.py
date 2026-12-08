@@ -9,7 +9,7 @@ import re
 import time
 from urllib.parse import urlsplit
 
-from ollama_scheduler import inference_payload, request_slot, workload_priority
+from ollama_scheduler import inference_payload, request_slot, reservation_mib, workload_priority
 from sensitive_cache import key_for
 from sensitive_scan import Finding, Location
 
@@ -88,7 +88,7 @@ class LocalOllama:
         # A direct TCP connection to a numeric loopback address bypasses DNS,
         # proxy environment variables, and HTTP redirect handling.
         payload = inference_payload(path, payload)
-        with request_slot(workload_priority()):
+        with request_slot(workload_priority(), reserve_mib=reservation_mib(path, payload)):
             connection = http.client.HTTPConnection(self.host, self.port, timeout=timeout)
             try:
                 if payload is None:

@@ -1600,7 +1600,8 @@ def ollama_json(path: str, payload: dict | None = None, timeout: int | None = No
         headers["Content-Type"] = "application/json"
         method = "POST"
 
-    with ollama_scheduler.request_slot(ollama_scheduler.workload_priority()) as waited:
+    with ollama_scheduler.request_slot(ollama_scheduler.workload_priority(),
+                                       reserve_mib=ollama_scheduler.reservation_mib(path, payload)) as waited:
         deadline = GENERATION_DEADLINE.get()
         if deadline is not None and waited:
             GENERATION_DEADLINE.set(deadline + waited)

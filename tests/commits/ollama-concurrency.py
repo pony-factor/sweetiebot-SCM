@@ -253,6 +253,67 @@ class SharedSchedulerTests(unittest.TestCase):
         self.assertIsNone(scheduler.inference_payload("/api/ps", None))
 
 
+    def test_adaptive_context_keeps_explicit_options_and_embedding_identity(self):
+        small = {"model": "shared", "prompt": "short", "options": {"num_predict": 128}}
+        large = {**small, "prompt": "é" * 5000}
+        a = scheduler.inference_payload("/api/generate", small)
+        b = scheduler.inference_payload("/api/generate", large)
+        self.assertEqual(a["options"]["num_ctx"], 4096)
+        self.assertEqual(b["options"]["num_ctx"], 12288)
+        self.assertEqual(b["options"]["num_predict"], 128)
+        self.assertNotIn("num_ctx", small["options"])
+        explicit = {**large, "options": {"num_ctx": 16384, "num_predict": 200}}
+        self.assertEqual(scheduler.inference_payload("/api/generate", explicit)["options"], explicit["options"])
+        self.assertGreater(scheduler.reservation_mib("/api/generate", b),
+                           scheduler.reservation_mib("/api/generate", a))
+        embed = {"model": "vectors", "input": ["one", "two"]}
+        self.assertNotIn("options", scheduler.inference_payload("/api/embed", embed))
+        self.assertEqual(scheduler.reservation_mib("/api/pull", embed), 0)
+
+    def test_memory_pressure_probe_validates_real_readings(self):
+        result = SimpleNamespace(returncode=0, stdout="The system has 51539607552 bytes.\nSystem-wide memory free percentage: 50%\n", stderr="")
+        with patch.object(scheduler.subprocess, "run", return_value=result):
+            self.assertEqual(scheduler.available_memory_mib(), 24576)
+            result.stdout = "System-wide memory free percentage: 50%"
+            self.assertIsNone(scheduler.available_memory_mib())
+            result.stdout = "The system has 51539607552 bytes.\nSystem-wide memory free percentage: 101%"
+            self.assertIsNone(scheduler.available_memory_mib())
+
+    def test_memory_budget_restricts_concurrency_without_preempting_active_work(self):
+        self.assertTrue(scheduler.can_admit([], 65536, None))
+        self.assertFalse(scheduler.can_admit([8192], 8192, None))
+        self.assertFalse(scheduler.can_admit([8192], 8192, 16384))
+        self.assertTrue(scheduler.can_admit([8192], 8192, 24576))
+        self.assertFalse(scheduler.can_admit([8192] * scheduler.MAX_ACTIVE, 1, 1000000))
+        with tempfile.TemporaryDirectory() as folder:
+            directory = Path(folder)
+            memory = [65536]
+            kwargs = dict(directory=directory, reserve_mib=8192, memory_probe=lambda: memory[0])
+            with scheduler.request_slot(**kwargs):
+                with scheduler.request_slot(**kwargs):
+                    self.assertEqual(sorted(scheduler.active_reservations(directory)), [8192, 8192])
+                    memory[0] = 4096
+                    with self.assertRaises(TimeoutError):
+                        with scheduler.request_slot(**kwargs, wait_timeout=.05):
+                            self.fail("Memory pressure admitted an additional request.")
+                    self.assertEqual(len(scheduler.active_reservations(directory)), 2)
+                with self.assertRaises(TimeoutError):
+                    with scheduler.request_slot(directory=directory, wait_timeout=.05):
+                        self.fail("An exclusive request overlapped an adaptive request.")
+                memory[0] = None
+                with self.assertRaises(TimeoutError):
+                    with scheduler.request_slot(**kwargs, wait_timeout=.05):
+                        self.fail("Unknown memory admitted an additional request.")
+            self.assertEqual(scheduler.active_reservations(directory), [])
+            with scheduler.request_slot(**kwargs):
+                self.assertEqual(scheduler.active_reservations(directory), [8192])
+            # A crashed process leaves unlocked metadata, not a reservation.
+            stale = directory / ("active-8192-" + "a" * 32)
+            stale.touch(mode=0o600)
+            with scheduler.request_slot(**kwargs):
+                self.assertFalse(stale.exists())
+                self.assertEqual(scheduler.active_reservations(directory), [8192])
+
     def test_priority_fifo_and_aging_across_workloads(self):
         with tempfile.TemporaryDirectory() as folder, ExitStack() as stack:
             directory = Path(folder)
