@@ -182,6 +182,9 @@ async function run() {
     assert.equal(legacy.source, canonical.source);
     assert(!ponyCatalog.packs.some(pack => pack.names.includes(old)));
   }
+  assert.equal(matchSweetiebotPonyCatalog('nasal-pony', ponyCatalog).name, 'Nasal Pony');
+  assert.equal(matchSweetiebotPonyCatalog('nasal-pony', ponyCatalog).packId, 'g4-mares');
+  assert.equal(allSelectableNames.filter(name => name === 'nasal-pony').length, 1);
   assert.equal(matchSweetiebotPonyCatalog('pretzel-twist', ponyCatalog).name, 'Pretzel Twist');
   assert.equal(allSelectableNames.filter(name => name === 'pretzel-twist').length, 1);
   for (const retired of ['pretzel', 'nasal-ponypretzel']) {
