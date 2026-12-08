@@ -1,0 +1,184 @@
+import AppKit
+import CoreGraphics
+import ImageIO
+import PDFKit
+import UniformTypeIdentifiers
+import Vision
+
+struct Page: Encodable {
+    var number: Int
+    var text = ""
+    var ocr = ""
+    var barcodes: [String] = []
+    var image: String?
+}
+
+struct Extraction: Encodable {
+    var pages: [Page] = []
+    var metadata: [String] = []
+    var author = false
+    var gps = false
+    var limited = false
+    var incomplete = false
+}
+
+let mode = CommandLine.arguments.dropFirst().first ?? ""
+let includeImage = CommandLine.arguments.contains("--render")
+let input = FileHandle.standardInput.readDataToEndOfFile()
+let previewSize = 1800
+let textLimit = 48_000
+var extraction = Extraction()
+
+func bounded(_ value: String) -> String {
+    if value.utf16.count > textLimit {
+        extraction.limited = true
+        return String(value.prefix(textLimit / 2))
+    }
+    return value
+}
+
+func appendMetadata(_ value: Any?) {
+    if let text = value as? String, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+        extraction.metadata.append(bounded(text))
+    } else if let items = value as? [String] {
+        for item in items.prefix(32) { appendMetadata(item) }
+        if items.count > 32 { extraction.limited = true }
+    }
+}
+
+func hasText(_ value: Any?) -> Bool {
+    if let text = value as? String {
+        return !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+    if let names = value as? [String] {
+        return names.contains { hasText($0) }
+    }
+    return false
+}
+
+func analyze(_ image: CGImage, page: inout Page) {
+    let text = VNRecognizeTextRequest()
+    text.recognitionLevel = .accurate
+    let codes = VNDetectBarcodesRequest()
+    let handler = VNImageRequestHandler(cgImage: image, options: [:])
+    do {
+        try handler.perform([text])
+        page.ocr = bounded((text.results ?? []).compactMap { $0.topCandidates(1).first?.string }
+            .joined(separator: "\n"))
+    } catch {
+        extraction.incomplete = true
+    }
+    do {
+        try handler.perform([codes])
+        let results = codes.results ?? []
+        if results.count > 20 { extraction.limited = true }
+        for code in results.prefix(20) {
+            if let payload = code.payloadStringValue {
+                page.barcodes.append(bounded(payload))
+            } else {
+                extraction.incomplete = true
+            }
+        }
+    } catch {
+        extraction.incomplete = true
+    }
+    if includeImage {
+        let bytes = NSMutableData()
+        if let destination = CGImageDestinationCreateWithData(bytes, UTType.jpeg.identifier as CFString, 1, nil) {
+            CGImageDestinationAddImage(destination, image, [kCGImageDestinationLossyCompressionQuality: 0.72] as CFDictionary)
+            if CGImageDestinationFinalize(destination), bytes.length <= 1_200_000 {
+                page.image = (bytes as Data).base64EncodedString()
+            } else {
+                extraction.limited = true
+            }
+        }
+    }
+}
+
+func readImageMetadata(_ properties: [String: Any]) {
+    let gps = properties[kCGImagePropertyGPSDictionary as String] as? [String: Any] ?? [:]
+    if gps[kCGImagePropertyGPSLatitude as String] != nil && gps[kCGImagePropertyGPSLongitude as String] != nil {
+        extraction.gps = true
+    }
+    let tiff = properties[kCGImagePropertyTIFFDictionary as String] as? [String: Any] ?? [:]
+    let iptc = properties[kCGImagePropertyIPTCDictionary as String] as? [String: Any] ?? [:]
+    let png = properties[kCGImagePropertyPNGDictionary as String] as? [String: Any] ?? [:]
+    let exif = properties[kCGImagePropertyExifDictionary as String] as? [String: Any] ?? [:]
+    extraction.author = extraction.author || hasText(tiff[kCGImagePropertyTIFFArtist as String])
+        || hasText(iptc[kCGImagePropertyIPTCByline as String]) || hasText(png["Author"])
+    for value in [tiff[kCGImagePropertyTIFFImageDescription as String], iptc[kCGImagePropertyIPTCCaptionAbstract as String],
+                  iptc[kCGImagePropertyIPTCKeywords as String], png["Description"], png["Comment"],
+                  exif[kCGImagePropertyExifUserComment as String]] {
+        appendMetadata(value)
+    }
+}
+
+if mode == "image", let source = CGImageSourceCreateWithData(input as CFData, nil) {
+    let frames = CGImageSourceGetCount(source)
+    if frames > 3 { extraction.limited = true }
+    if frames == 0 { extraction.incomplete = true }
+    for index in 0..<min(frames, 3) {
+        autoreleasepool {
+            if let properties = CGImageSourceCopyPropertiesAtIndex(source, index, nil) as? [String: Any] {
+                readImageMetadata(properties)
+                let width = properties[kCGImagePropertyPixelWidth as String] as? NSNumber
+                let height = properties[kCGImagePropertyPixelHeight as String] as? NSNumber
+                if let width, let height, width.doubleValue * height.doubleValue > 160_000_000 {
+                    extraction.limited = true
+                    return
+                }
+            }
+            let options: [CFString: Any] = [
+                kCGImageSourceCreateThumbnailFromImageAlways: true,
+                kCGImageSourceCreateThumbnailWithTransform: true,
+                kCGImageSourceThumbnailMaxPixelSize: previewSize,
+            ]
+            guard let image = CGImageSourceCreateThumbnailAtIndex(source, index, options as CFDictionary) else {
+                extraction.incomplete = true
+                return
+            }
+            var page = Page(number: index + 1)
+            analyze(image, page: &page)
+            extraction.pages.append(page)
+        }
+    }
+} else if mode == "pdf", let document = PDFDocument(data: input), !document.isLocked {
+    if document.pageCount > 6 { extraction.limited = true }
+    if document.pageCount == 0 { extraction.incomplete = true }
+    if let attributes = document.documentAttributes {
+        extraction.author = hasText(attributes[PDFDocumentAttribute.authorAttribute])
+        for key in [PDFDocumentAttribute.titleAttribute, .subjectAttribute, .keywordsAttribute] {
+            appendMetadata(attributes[key])
+        }
+    }
+    for index in 0..<min(document.pageCount, 6) {
+        autoreleasepool {
+            guard let pdfPage = document.page(at: index) else {
+                extraction.incomplete = true
+                return
+            }
+            var page = Page(number: index + 1, text: bounded(pdfPage.string ?? ""))
+            let bounds = pdfPage.bounds(for: .cropBox)
+            if bounds.width.isFinite, bounds.height.isFinite, min(bounds.width, bounds.height) > 0 {
+                let scale = CGFloat(previewSize) / max(bounds.width, bounds.height)
+                let size = CGSize(width: max(1, bounds.width * scale), height: max(1, bounds.height * scale))
+                let thumbnail = pdfPage.thumbnail(of: size, for: .cropBox)
+                var rect = CGRect(origin: .zero, size: thumbnail.size)
+                if let image = thumbnail.cgImage(forProposedRect: &rect, context: nil, hints: nil) {
+                    analyze(image, page: &page)
+                } else {
+                    extraction.incomplete = true
+                }
+            } else {
+                extraction.incomplete = true
+            }
+            extraction.pages.append(page)
+        }
+    }
+} else {
+    extraction.incomplete = true
+}
+
+if let encoded = try? JSONEncoder().encode(extraction) {
+    FileHandle.standardOutput.write(encoded)
+}
