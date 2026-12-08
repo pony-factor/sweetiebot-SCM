@@ -53,7 +53,11 @@ class MediaTests(BackgroundCommitFixture):
         partial = {'pages': [{'number': 1, 'text': 'Passport\nNationality\nDate of birth'}],
                    'author': True, 'visionIncomplete': True}
         failure = subprocess.CalledProcessError(-6, ['synthetic-helper'])
-        with patch.object(native, 'executable', return_value='/synthetic-helper'), +             patch.object(native, 'run_extractor', side_effect=[failure, partial]) as extract, +             patch('sensitive_media.NativeMedia', return_value=native):
+        with (
+            patch.object(native, 'executable', return_value='/synthetic-helper'),
+            patch.object(native, 'run_extractor', side_effect=[failure, partial]) as extract,
+            patch('sensitive_media.NativeMedia', return_value=native),
+        ):
             result = scan_snapshot('/usr/bin/git', sha, '')
         self.assertEqual([c.args[0] for c in extract.call_args_list],
                          [['/synthetic-helper', 'pdf'], ['/synthetic-helper', 'pdf', '--pdf-text-only']])
