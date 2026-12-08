@@ -375,6 +375,9 @@ jobs:
       - name: Resolve every installed relative JavaScript dependency
         if: ${{ !cancelled() }}
         run: python -m unittest tests.installation.packaged_runtime -v
+      - name: Check local-only sensitive scanning and shared Git evidence on macOS
+        if: ${{ !cancelled() }}
+        run: python -m unittest tests.commits.sensitive-cache -v
       - name: Detect and stage filename capitalization renames on macOS
         if: ${{ !cancelled() }}
         run: node --test tests/search/case-only-renames.js

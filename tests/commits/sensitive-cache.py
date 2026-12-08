@@ -7,10 +7,8 @@ import json
 import os
 from pathlib import Path
 import socket
-import sqlite3
 import subprocess
 import sys
-import tempfile
 import threading
 import time
 import unittest
@@ -65,9 +63,7 @@ print(json.dumps(scan_snapshot('/usr/bin/git', sha, '', evidence_cache=cache)))
 class CacheTests(BackgroundCommitFixture):
     def setUp(self):
         super().setUp()
-        self.cache = worker_cache = self.root / 'jobs' / 'sensitive-cache'
-        self.gitdir = self.repo / '.git'
-        self.addCleanup(lambda: self.assertEqual(self.cache, worker_cache))
+        self.cache = self.root / 'jobs' / 'sensitive-cache'
 
     def capture(self, name='contacts.txt', content=None):
         path = self.repo / name
@@ -243,6 +239,17 @@ def local_fixture():
 
 
 class TransportTests(BackgroundCommitFixture):
+    def test_inference_evidence_rebinds_to_each_new_source(self):
+        with local_fixture() as (server, endpoint):
+            with ScanCache(self.root / 'jobs' / 'sensitive-cache') as evidence:
+                first, issues = classify([(10, PERSON)], MODEL, endpoint, evidence=evidence)
+                self.assertFalse(issues)
+                again, issues = classify([(42, PERSON)], MODEL, endpoint, evidence=evidence)
+                self.assertFalse(issues)
+                self.assertEqual(first[0].location.source, 10)
+                self.assertEqual(again[0].location.source, 42)
+                self.assertEqual(sum(path == '/api/chat' for path, _ in server.requests), 1)
+
     def test_real_loopback_redirect_prompt_injection_and_cache_model_revision(self):
         (self.repo / 'fictional-id.pdf').write_bytes(b'%PDF-1.4\nMock identification')
         (self.repo / 'fictional-contacts.txt').write_text(f'{PERSON}\npassword={PASSWORD}\n{INJECTION}')

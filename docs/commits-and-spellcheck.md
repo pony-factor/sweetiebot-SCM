@@ -51,6 +51,12 @@ Use the **Public and unknown visibility** policy to enable additional detectors 
 
 Add exact public email addresses or exact `Name <email>` contributor identities at the narrowest applicable scope. Entries inherit from broader scopes. A contributor entry matches the exact name and address together. These allowlists apply to the built-in email detector. Credential rules, custom patterns, and contextual classifiers can still report the surrounding content.
 
+### Shared scan results
+
+The opt-in background scan populates a private cache after the local commit or placeholder is created. Sweetiebot shares completed evidence across worktrees and VS Code windows. A push still verifies the full outgoing Git object inventory, including unpublished history. It can reuse evidence for unchanged objects and complete scans whose detector version, rules, policy, and installed model revisions still match. Concurrent workers share completed results. Incomplete scans are retried, and **Rescan snapshot** runs the detectors fresh. Configured Gitleaks rules are evaluated on each scan.
+
+Cache entries expire after 24 hours and contain only opaque fingerprints and redacted findings. Sweetiebot never caches Git contents, excerpts, model responses, OCR text, or image previews. Text and vision inference connects directly to loopback and uses verified local Ollama models. It doesn’t follow redirects or use proxy settings. On macOS the native extractor and optional Gitleaks process run with networking denied.
+
 ### Local Ollama contextual scanning
 
 Choose a **Local text model** under **Sensitive Content Protection**. The picker lists models from Sweetiebot's configured Ollama endpoint. Selecting a model adds a local review for private correspondence, customer records, employee information, internal business documents, and unfamiliar credential formats. The text-model setting is independent of the vision, commit-title, spellcheck, and search models. The inherited fallback Git setting is `sweetiebot.sensitive-scan-model`.
