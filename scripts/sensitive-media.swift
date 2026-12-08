@@ -39,7 +39,8 @@ func bounded(_ value: String) -> String {
 
 func appendMetadata(_ value: Any?) {
     if let text = value as? String, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-        extraction.metadata.append(bounded(text))
+        let metadata = bounded(text)
+        extraction.metadata.append(metadata)
     } else if let items = value as? [String] {
         for item in items.prefix(32) { appendMetadata(item) }
         if items.count > 32 { extraction.limited = true }

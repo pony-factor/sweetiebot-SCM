@@ -1,0 +1,297 @@
+"""Extract bounded evidence from committed images and documents without using the worktree."""
+
+from __future__ import annotations
+
+from contextlib import nullcontext
+from dataclasses import dataclass, replace
+import fcntl
+import hashlib
+from io import BytesIO
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import tempfile
+import time
+from xml.etree import ElementTree
+from zipfile import BadZipFile, ZipFile
+
+from sensitive_scan import Finding, Location
+
+MEDIA_BYTES = 12 * 1024 * 1024
+MEDIA_SECONDS = 100
+MAX_MEDIA_FILES = 24
+MAX_ARCHIVE_BYTES = 12 * 1024 * 1024
+MAX_ARCHIVE_MEMBERS = 128
+IMAGE_EXTENSIONS = {'.png', '.jpg', '.jpeg', '.jp2', '.tif', '.tiff', '.heic', '.heif',
+                    '.webp', '.gif', '.bmp', '.avif', '.icns', '.dng'}
+OFFICE_EXTENSIONS = {'.docx', '.docm', '.pptx', '.pptm', '.xlsx', '.xlsm', '.odt', '.ods', '.odp'}
+UNSUPPORTED_EXTENSIONS = {'.doc', '.xls', '.ppt', '.pages', '.numbers', '.key', '.rtf'}
+OFFICE_TEXT = re.compile(
+    r'(?:word/(?:document|header\d+|footer\d+|comments\d*|footnotes|endnotes)|'
+    r'ppt/(?:slides/slide\d+|notesSlides/notesSlide\d+)|'
+    r'xl/(?:sharedStrings|worksheets/sheet\d+)|content)\.xml\Z', re.I)
+OFFICE_METADATA = {'docprops/core.xml', 'docprops/app.xml', 'docprops/custom.xml', 'meta.xml'}
+EMBEDDED_IMAGES = ('word/media/', 'ppt/media/', 'xl/media/', 'pictures/', 'objectreplacements/')
+DOCUMENT_CUES = {
+    'drivers-license': (r"driver[’'s]*\s*licen[cs]e|driving licen[cs]e",
+                        r'\bdob\b|date of birth|expir(?:es|ation)|\bclass\b|issued'),
+    'passport': (r'\bpassport\b|\bp<[a-z]{3}', r'nationality|date of birth|passport (?:no|number)|\bp<[a-z]{3}'),
+    'identification-card': (r'identity card|identification card|government id',
+                            r'date of birth|expir(?:es|ation)|issued|identification (?:no|number)'),
+    'financial-statement': (r'bank statement|credit card statement|brokerage statement|account statement|financial statement',
+                            r'balance|statement period|transactions?|account (?:no|number)|deposits?|withdrawals?'),
+    'medical-record': (r'medical record|discharge summary|clinical summary|patient record|lab(?:oratory)? report',
+                       r'patient|diagnosis|treatment|medication|date of birth|specimen'),
+    'private-conversation': (r'private conversation|private message|direct messages?|end.to.end encrypted',
+                             r'\b(?:sent|received|chat|reply|message)\b|\d{1,2}:\d{2}'),
+}
+QR_CREDENTIAL = re.compile(
+    r'(?i)^(?:otpauth(?:-migration)?|openid|nostr\+walletconnect)://|^WIFI:.*(?:^|;)P:[^;]+'
+    r'|[?&#](?:access[_-]?token|refresh[_-]?token|api[_-]?key|session[_-]?token|password|client[_-]?secret)=[^&#\s]+',
+    re.S)
+
+
+@dataclass(frozen=True)
+class MediaText:
+    location: Location
+    text: str
+
+
+@dataclass(frozen=True)
+class Visual:
+    location: Location
+    image: str
+
+
+def suffix(path):
+    return Path(os.fsdecode(path)).suffix.lower()
+
+
+def media_extension(path):
+    return suffix(path) in IMAGE_EXTENSIONS | OFFICE_EXTENSIONS | UNSUPPORTED_EXTENSIONS | {'.pdf'}
+
+
+def media_kind(path, data):
+    extension = suffix(path)
+    if b'%PDF-' in data[:1024] or extension == '.pdf':
+        return 'pdf'
+    if (extension in IMAGE_EXTENSIONS or data.startswith((b'\xff\xd8\xff', b'\x89PNG\r\n\x1a\n',
+                                                           b'GIF87a', b'GIF89a', b'II*\0', b'MM\0*'))
+            or (data.startswith(b'RIFF') and data[8:12] == b'WEBP')):
+        return 'image'
+    if extension in OFFICE_EXTENSIONS:
+        return 'office'
+    if extension in UNSUPPORTED_EXTENSIONS:
+        return 'unsupported'
+    return ''
+
+
+class NativeMedia:
+    def __init__(self, cache, deadline, render_images):
+        self.cache = Path(cache)
+        self.deadline = deadline
+        self.render_images = render_images
+        self.binary = None
+
+    def remaining(self, cap):
+        remaining = self.deadline - time.monotonic()
+        if remaining <= 0:
+            raise TimeoutError
+        return min(cap, remaining)
+
+    def executable(self):
+        if self.binary is not None:
+            return self.binary
+        if sys.platform != 'darwin':
+            raise OSError('Native media scanner is unavailable.')
+        source = Path(__file__).with_name('sensitive-media.swift')
+        version = hashlib.sha256(source.read_bytes()).hexdigest()[:20]
+        self.cache.mkdir(mode=0o700, parents=True, exist_ok=True)
+        binary = self.cache / f'sensitive-media-{version}'
+        lock = self.cache / 'sensitive-media-build.lock'
+        with lock.open('a+b') as handle:
+            while True:
+                try:
+                    fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    break
+                except BlockingIOError:
+                    time.sleep(self.remaining(0.1))
+            if not binary.is_file():
+                with tempfile.TemporaryDirectory(prefix='media-build-', dir=self.cache) as directory:
+                    target = Path(directory) / 'helper'
+                    subprocess.run(['/usr/bin/swiftc', '-module-cache-path', str(self.cache / 'swift-modules'),
+                                    str(source), '-o', str(target)], stdout=subprocess.DEVNULL,
+                                   stderr=subprocess.DEVNULL, timeout=self.remaining(65), check=True)
+                    os.replace(target, binary)
+        self.binary = binary
+        return binary
+
+    def extract(self, kind, data):
+        args = [str(self.executable()), kind]
+        if self.render_images:
+            args.append('--render')
+        result = subprocess.run(args, input=data, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                timeout=self.remaining(25), check=True)
+        return json.loads(result.stdout)
+
+
+def office_member_name(raw):
+    return raw.rsplit('}', 1)[-1].lower()
+
+
+def office_xml(data, metadata=False):
+    # Entity expansion and external document relationships are outside the extractor.
+    if re.search(br'<!\s*(?:DOCTYPE|ENTITY)', data.replace(b'\x00', b''), re.I):
+        raise ValueError('Document XML declaration is unsupported.')
+    root = ElementTree.fromstring(data)
+    values = []
+    author = False
+    for item in root.iter():
+        tag = office_member_name(item.tag)
+        if metadata and tag in {'creator', 'initial-creator', 'lastmodifiedby', 'author', 'printed-by',
+                                'company', 'manager'} and item.text and item.text.strip():
+            author = True
+        if item.text and item.text.strip():
+            values.append(item.text.strip())
+        if item.tail and item.tail.strip():
+            values.append(item.tail.strip())
+    return '\n'.join(values), author
+
+
+def archive_members(data, issues):
+    with ZipFile(BytesIO(data)) as archive:
+        total = 0
+        members = archive.infolist()
+        if len(members) > 4096:
+            issues.add('media-content-limit')
+            return
+        selected = 0
+        for member in members:
+            name = member.filename.lower()
+            metadata = name in OFFICE_METADATA
+            embedded = name.startswith(EMBEDDED_IMAGES) and suffix(name) in IMAGE_EXTENSIONS
+            if member.is_dir() or not (embedded or metadata or OFFICE_TEXT.fullmatch(name)):
+                continue
+            selected += 1
+            if selected > MAX_ARCHIVE_MEMBERS:
+                issues.add('media-content-limit')
+                return
+            if (member.flag_bits & 1 or member.file_size > (MEDIA_BYTES if embedded else 2 * 1024 * 1024)
+                    or total + member.file_size > MAX_ARCHIVE_BYTES):
+                issues.add('media-content-limit')
+                continue
+            total += member.file_size
+            try:
+                yield name, archive.read(member), embedded, metadata
+            except (OSError, BadZipFile, RuntimeError, NotImplementedError):
+                issues.add('media-extraction-incomplete')
+
+
+def add_text(scanner, report, documents, location, value):
+    if not value or not value.strip():
+        return
+    documents.append(MediaText(location, value))
+    findings = scanner.scan(value.encode('utf-8', errors='replace'), location.source)
+    report.issues.update(findings.issues)
+    for finding in findings.findings:
+        encoding = location.encoding
+        if finding.location.encoding != 'plain':
+            encoding += '+' + finding.location.encoding
+        report.add(replace(finding, location=replace(finding.location, encoding=encoding, page=location.page)))
+
+
+def document_findings(report, location, text):
+    for rule, cues in DOCUMENT_CUES.items():
+        if all(re.search(pattern, text, re.I) for pattern in cues):
+            category = 'financial' if rule == 'financial-statement' else 'pii'
+            report.add(Finding(rule, category, 'medium', location))
+
+
+def scan_native(scanner, report, documents, visuals, native, source, kind, data, embedded=None):
+    extracted = native.extract(kind, data)
+    if extracted.get('limited'):
+        report.issues.add('media-content-limit')
+    if extracted.get('incomplete'):
+        report.issues.add('media-extraction-incomplete')
+    metadata_location = Location(source, 1, 1, 'embedded-metadata' if embedded else 'metadata', embedded)
+    if extracted.get('author'):
+        report.add(Finding('document-author-metadata', 'pii', 'medium', metadata_location))
+    if extracted.get('gps'):
+        report.add(Finding('gps-metadata', 'pii', 'high', metadata_location))
+    add_text(scanner, report, documents, metadata_location, '\n'.join(extracted.get('metadata', [])))
+    for page in extracted.get('pages', []):
+        number = embedded or page['number']
+        location = Location(source, 1, 1, 'embedded-ocr' if embedded else 'ocr', number)
+        text = page.get('text', '')
+        ocr = page.get('ocr', '')
+        add_text(scanner, report, documents, replace(location, encoding='pdf-text'), text)
+        if ' '.join(ocr.split()) != ' '.join(text.split()):
+            add_text(scanner, report, documents, location, ocr)
+        document_findings(report, location, text + '\n' + ocr)
+        for payload in page.get('barcodes', []):
+            code_location = replace(location, encoding='embedded-qr' if embedded else 'qr')
+            add_text(scanner, report, documents, code_location, payload)
+            if QR_CREDENTIAL.search(payload):
+                report.add(Finding('barcode-credential', 'secret', 'high', code_location))
+            if re.search(r'\bANSI\s*\d{6}', payload) and all(key in payload for key in ('DAQ', 'DBB', 'DCS')):
+                report.add(Finding('identification-barcode', 'pii', 'high', code_location))
+        if page.get('image'):
+            visual_location = replace(location, encoding='embedded-vision' if embedded else 'vision')
+            visuals.append(Visual(visual_location, page['image']))
+
+
+def scan_office(scanner, report, documents, visuals, native, source, data):
+    image_number = 0
+    for _, content, embedded, metadata in archive_members(data, report.issues):
+        if embedded:
+            image_number += 1
+            if image_number > 12:
+                report.issues.add('media-content-limit')
+                continue
+            try:
+                scan_native(scanner, report, documents, visuals, native, source, 'image', content, image_number)
+            except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
+                report.issues.add('media-extraction-incomplete')
+            continue
+        try:
+            text, author = office_xml(content, metadata)
+        except (ElementTree.ParseError, ValueError):
+            report.issues.add('media-extraction-incomplete')
+            continue
+        location = Location(source, 1, 1, 'metadata' if metadata else 'document-text')
+        if author:
+            report.add(Finding('document-author-metadata', 'pii', 'medium', location))
+        add_text(scanner, report, documents, location, text)
+        if not metadata:
+            document_findings(report, location, text)
+
+
+def scan_media(media, scanner, report, *, vision=False, cache=None):
+    documents, visuals = [], []
+    if not media:
+        return documents, visuals
+    cache_context = nullcontext(cache) if cache else tempfile.TemporaryDirectory(prefix='sweetiebot-media-')
+    with cache_context as directory:
+        deadline = time.monotonic() + MEDIA_SECONDS
+        native = NativeMedia(directory, deadline, vision)
+        if len(media) > MAX_MEDIA_FILES:
+            report.issues.add('media-content-limit')
+        for source, kind, data in media[:MAX_MEDIA_FILES]:
+            if time.monotonic() >= deadline:
+                report.issues.add('media-time-limit')
+                break
+            try:
+                if kind == 'office':
+                    scan_office(scanner, report, documents, visuals, native, source, data)
+                elif kind == 'unsupported':
+                    report.issues.add('unsupported-document')
+                else:
+                    scan_native(scanner, report, documents, visuals, native, source, kind, data)
+            except (TimeoutError, subprocess.TimeoutExpired):
+                report.issues.add('media-time-limit')
+            except (OSError, ValueError, KeyError, TypeError, BadZipFile, subprocess.CalledProcessError):
+                report.issues.add('media-extraction-incomplete')
+    return documents, visuals
