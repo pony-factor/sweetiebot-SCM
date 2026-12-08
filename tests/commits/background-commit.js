@@ -53,7 +53,7 @@ async function run() {
           return 'follow-up';
         }
       };
-      if (name === 'node:path' || name === 'node:crypto') return require(name);
+      if (['node:path', 'node:crypto', 'node:os', 'node:util'].includes(name)) return require(name);
       if (name === 'node:fs') return {
         mkdirSync() {},
         writeFileSync(file, value) { policyFiles.set(file, value); },

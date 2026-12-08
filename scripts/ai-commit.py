@@ -800,7 +800,7 @@ def has_manual_staged_message(args: list[str]) -> bool:
     return has_message and uses_staged_index(other_args)
 
 
-def normalize_staged_final_newlines() -> list[str]:
+def normalize_staged_final_newlines(selected_paths=None) -> list[str]:
     root = git_bytes("rev-parse", "--show-toplevel")
     if root.returncode != 0:
         raise RuntimeError("could not locate the working tree")
@@ -863,6 +863,8 @@ def normalize_staged_final_newlines() -> list[str]:
     if changed.returncode != 0:
         raise RuntimeError("could not list staged files for final-newline normalization")
     staged_paths = {os.fsdecode(path) for path in changed.stdout.split(b"\0") if path}
+    if selected_paths is not None:
+        staged_paths.intersection_update(selected_paths)
     if not staged_paths:
         return []
 

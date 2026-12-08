@@ -557,7 +557,87 @@ def prepare_staged_preflight():
         return {'stagedTree': git('write-tree')}
 
 
-def validated_preflight_files(snapshot, tree, parent):
+def group_git(*args, env=None, input_data=None):
+    result = subprocess.run([core.REAL_GIT, '--literal-pathspecs', *args],
+                            env=env, input=input_data, capture_output=True)
+    if result.returncode:
+        raise RuntimeError('Could not capture the selected staging group.')
+    return result.stdout
+
+
+def group_changed_paths(parent, tree):
+    return {os.fsdecode(name) for name in group_git(
+        'diff', '--no-renames', '--name-only', '-z', parent, tree, '--').split(b'\x00') if name}
+
+
+def selected_group_tree(selection, parent, full_tree):
+    if not isinstance(selection, dict):
+        raise ValueError('Invalid staging group selection.')
+    paths = selection.get('paths')
+    if (not isinstance(paths, list) or not paths or len(paths) > 100_000
+            or any(not isinstance(name, str) or not name or '\x00' in name
+                   or Path(name).is_absolute() or '..' in Path(name).parts for name in paths)
+            or len(set(paths)) != len(paths)):
+        raise ValueError('Invalid staging group paths.')
+    chosen = set(paths)
+    if not chosen <= group_changed_paths(parent, full_tree):
+        raise RuntimeError('The selected staged paths changed; review and retry.')
+    names = group_git('diff', '--find-renames', '--name-status', '-z',
+                      parent, full_tree, '--').split(b'\x00')
+    while names and names[0]:
+        status = names.pop(0)
+        entry = [os.fsdecode(names.pop(0))]
+        if status.startswith((b'R', b'C')):
+            entry.append(os.fsdecode(names.pop(0)))
+        if chosen.intersection(entry) and not chosen.issuperset(entry):
+            raise RuntimeError('Select both sides of a staged rename.')
+    with tempfile.TemporaryDirectory(prefix='sweetiebot-group-index-') as temporary:
+        env = {**os.environ, 'GIT_INDEX_FILE': str(Path(temporary) / 'index')}
+        group_git('read-tree', parent, env=env)
+        # Read exact selected blobs from the immutable full staged tree.
+        # Remove all selected paths first to support deletions and renames.
+        group_git('update-index', '--force-remove', '-z', '--stdin',
+                  env=env, input_data=b''.join(os.fsencode(name) + b'\x00' for name in paths))
+        entries = group_git('ls-tree', '-r', '-z', full_tree, '--', *paths)
+        records = []
+        for entry in entries.split(b'\x00'):
+            if not entry:
+                continue
+            meta, name = entry.split(b'\t', 1)
+            mode, _, blob = meta.split()
+            if os.fsdecode(name) not in chosen:
+                raise RuntimeError('The staging selection overlaps another path.')
+            records.append(mode + b' ' + blob + b'\t' + name + b'\x00')
+        if records:
+            group_git('update-index', '-z', '--index-info', env=env, input_data=b''.join(records))
+        tree = git('write-tree', env=env)
+    if group_changed_paths(parent, tree) != chosen:
+        raise RuntimeError('The captured tree differs from the selected staging group.')
+    return tree
+
+
+def prepare_group_preflight(selection):
+    meta = Path(git('rev-parse', '--absolute-git-dir'))
+    with repository_lock(meta):
+        branch, parent = state()
+        full_tree = git('write-tree')
+        if not parent or selection.get('parent') != parent or selection.get('fullTree') != full_tree:
+            raise RuntimeError('The branch or staged content changed; refresh and retry.')
+        if any((meta / name).exists() for name in
+               ('MERGE_HEAD', 'CHERRY_PICK_HEAD', 'REVERT_HEAD', 'rebase-merge', 'rebase-apply',
+                'sequencer', 'BISECT_LOG')):
+            raise RuntimeError('Finish the current Git operation before committing a staging group.')
+        selected_group_tree(selection, parent, full_tree)
+        if core.staged_whitespace_enabled():
+            core.normalize_staged_final_newlines(selection['paths'])
+        normalized = git('write-tree')
+        if state() != (branch, parent) or not group_changed_paths(full_tree, normalized) <= set(selection['paths']):
+            raise RuntimeError('The branch or staged content changed; refresh and retry.')
+        tree = selected_group_tree(selection, parent, normalized)
+        return {'paths': selection['paths'], 'parent': parent, 'fullTree': normalized, 'tree': tree}
+
+
+def validated_preflight_files(snapshot, tree, parent, group=False):
     """Consume an approved VS Code snapshot only for its exact tree and HEAD.
 
     A verified source snapshot avoids another Git blob-size walk during
@@ -598,7 +678,8 @@ def validated_preflight_files(snapshot, tree, parent):
         files.append((path, size))
     # Names are inexpensive to verify and prevent a malformed snapshot from
     # omitting a file, while the expensive blob-size query is never repeated.
-    current = [name for name in git('diff', '--cached', '--name-only', '-z').split('\x00') if name]
+    current = ([os.fsdecode(name) for name in group_git('diff', '--name-only', '-z', parent, tree, '--').split(b'\x00') if name]
+               if group else [name for name in git('diff', '--cached', '--name-only', '-z').split('\x00') if name])
     if current != [path for path, _ in files]:
         raise RuntimeError('Staged changes changed after the commit-size check. Review and retry.')
     if diff['totalLines'] > diff['totalBytes'] + 1:
@@ -712,12 +793,21 @@ def enqueue(request, start=True):
         # The VS Code command inspected the exact staged tree once. Reject
         # later staged edits without rescanning its diff or blob sizes; this
         # also protects the time spent capturing optional Codex context.
+        group = request.get('groupSelection')
+        group_tree = None
+        if group is not None:
+            if (not isinstance(group, dict) or request.get('paths') is not None
+                    or group.get('parent') != parent or group.get('fullTree') != git('write-tree')):
+                raise RuntimeError('The branch or staged content changed; refresh and retry.')
+            group_tree = selected_group_tree(group, parent, group['fullTree'])
+            if group_tree != group.get('tree') or group_tree != request.get('expectedTree'):
+                raise RuntimeError('The selected staging group changed; review and retry.')
         expected_tree = request.get('expectedTree')
         if expected_tree is not None:
             if (not isinstance(expected_tree, str)
                     or not re.fullmatch(r'[0-9a-f]{40}|[0-9a-f]{64}', expected_tree)):
                 raise ValueError('Invalid approved staged-tree identifier.')
-            if git('write-tree') != expected_tree:
+            if (group_tree or git('write-tree')) != expected_tree:
                 raise RuntimeError(
                     'Staged changes changed after the commit-size check. '
                     'Review the staged selection and retry the commit.'
@@ -730,9 +820,11 @@ def enqueue(request, start=True):
                     or normalized_tree != expected_tree
                     or request.get('validatedSnapshot') is None):
                 raise ValueError('Invalid pre-normalized staged-tree identifier.')
+        elif group is not None:
+            raise ValueError('A staging group requires normalized, approved preflight metadata.')
         elif core.staged_whitespace_enabled():
             core.normalize_staged_final_newlines()
-        tree = git('write-tree')
+        tree = group_tree or git('write-tree')
         # Legacy normalization can modify the tree; never reuse its old
         # approval without another staged-tree verification.
         if expected_tree is not None and tree != expected_tree:
@@ -745,7 +837,7 @@ def enqueue(request, start=True):
         if snapshot is not None:
             if expected_tree is None:
                 raise ValueError('A staged-inspection snapshot requires an approved tree.')
-            blob_sizes = validated_preflight_files(snapshot, tree, parent)
+            blob_sizes = validated_preflight_files(snapshot, tree, parent, group=group is not None)
         if not message.strip():
             if blob_sizes is None:
                 files = [name for name in core.git_output(
@@ -771,6 +863,8 @@ def enqueue(request, start=True):
                 git('read-tree', parent, env=env)
                 git('update-index', '-z', '--index-info', input=entries_for_paths + ('\x00' if not entries_for_paths.endswith('\x00') else ''), env=env)
                 tree = git('write-tree', env=env)
+        if group is not None and (state() != (branch, parent) or git('write-tree') != group['fullTree']):
+            raise RuntimeError('The branch or staged content changed; refresh and retry.')
         baseline = git('rev-parse', 'HEAD^{tree}', check=False).stdout.strip()
         if tree == baseline or not git('diff', '--cached', '--name-only'):
             raise RuntimeError('Stage the intended changes before queuing a commit.')
@@ -2027,6 +2121,8 @@ if __name__ == '__main__':
             print(json.dumps(enqueue_pony(json.load(sys.stdin))))
         elif sys.argv[1:] == ['--request-push']:
             print(json.dumps(request_push(json.load(sys.stdin))))
+        elif sys.argv[1:] == ['--prepare-group']:
+            print(json.dumps(prepare_group_preflight(json.load(sys.stdin))))
         elif len(sys.argv) >= 2 and sys.argv[1] in ('--pending', '--pending-legacy'):
             print(json.dumps(bool(related_pending_jobs(core.REAL_GIT, [], sys.argv[2:] or ['HEAD'],
                                                       background=sys.argv[1] == '--pending'))))

@@ -2,6 +2,8 @@
 
 const { spawn, execFile } = require('node:child_process');
 const fs = require('node:fs');
+const os = require('node:os');
+const { promisify } = require('node:util');
 const path = require('node:path');
 const { createHash, randomUUID } = require('node:crypto');
 const { resolvePythonExecutable, pythonLaunchError } = require('../ui/python-runtime');
@@ -53,6 +55,21 @@ function normalizeStage(script, cwd) {
       }
     });
   });
+}
+
+async function inspectGroup(vscode, root, tree) {
+  const directory = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'sweetiebot-group-check-'));
+  try {
+    const indexFile = path.join(directory, 'index');
+    await promisify(execFile)('git', ['read-tree', tree], {
+      cwd: root.fsPath, env: { ...process.env, GIT_INDEX_FILE: indexFile }, timeout: 120000
+    });
+    return await vscode.commands.executeCommand('sweetiebot.checkCommitLimits', root, {
+      captureTree: true, indexFile
+    });
+  } finally {
+    await fs.promises.rm(directory, { recursive: true, force: true });
+  }
 }
 
 function readStatus(script, cwd, branch) {
@@ -308,6 +325,8 @@ function registerBackgroundCommit(vscode, context) {
     const git = await extension.activate();
     const repository = git.getAPI(1).getRepository(root);
     if (!repository) throw new Error('The selected repository is unavailable.');
+    const group = options.groupSelection;
+    if (group && (options.all || options.paths)) throw new Error('Conflicting commit selections.');
     let expectedBranch = options.expectedBranch;
     if (options.onlyIfPending) {
       const branch = repository.state.HEAD?.name;
@@ -323,7 +342,7 @@ function registerBackgroundCommit(vscode, context) {
       throw new Error('The branch changed before automatic commit preparation.');
     }
     if (repository.state.mergeChanges.length) throw new Error('Resolve conflicts before queuing a commit.');
-    if (!repository.state.indexChanges.length || options.all) {
+    if (!group && (!repository.state.indexChanges.length || options.all)) {
       // Preparation reuses the fresh status and refreshes once after staging.
       await vscode.commands.executeCommand('sweetiebot.prepareCodexCommit', root, {
         all: options.all, statusFresh: true
@@ -346,14 +365,17 @@ function registerBackgroundCommit(vscode, context) {
     // committed. Concurrent staging requires another normalization/inspection
     // pair; no approval can be reused across distinct trees.
     for (let attempt = 0; attempt < 3; attempt++) {
-      const normalizedTree = await normalizeStage(script, root.fsPath);
-      const limits = await vscode.commands.executeCommand(
-        'sweetiebot.checkCommitLimits', root, { captureTree: true }
-      );
+      const preparedGroup = group
+        ? await enqueue(script, root.fsPath, group, '--prepare-group') : undefined;
+      const normalizedTree = preparedGroup?.tree ?? await normalizeStage(script, root.fsPath);
+      const limits = preparedGroup
+        ? await inspectGroup(vscode, root, normalizedTree)
+        : await vscode.commands.executeCommand('sweetiebot.checkCommitLimits', root, { captureTree: true });
       if (limits?.approved !== true || !/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(limits.stagedTree ?? '')) {
         return { cancelled: true };
       }
-      if (limits.stagedTree !== normalizedTree) {
+      if (limits.stagedTree !== normalizedTree || (preparedGroup && limits.validatedSnapshot?.parent !== preparedGroup.parent)) {
+        if (group) throw new Error('The selected staging group changed; review and retry.');
         if (attempt === 2) {
           throw new Error('Staged files changed repeatedly during normalization. Review and retry.');
         }
@@ -383,11 +405,13 @@ function registerBackgroundCommit(vscode, context) {
           noVerify: options.noVerify === true, expectedTree: limits.stagedTree,
           normalizedTree, validatedSnapshot: limits.validatedSnapshot,
           ...(expectedBranch ? {expectedBranch} : {}),
-          ...(options.paths ? {paths: options.paths} : {}), description: options.description ?? '',
+          ...(options.paths ? {paths: options.paths} : {}),
+          ...(preparedGroup ? {groupSelection: preparedGroup} : {}), description: options.description ?? '',
           skipSpellcheck: options.skipSpellcheck === true,
           remote: vscode.workspace.getConfiguration('sweetiebot', root).get('remote', 'origin')
         });
         if (result.queued === false) {
+          if (group) throw new Error('The selected group must be split into smaller staging groups before committing.');
           // The worker declined after a validated preflight. The direct Git
           // path can reuse approval only if the staged tree is still identical.
           return { ...result, preflightApproved: true, stagedTree: limits.stagedTree };
@@ -397,7 +421,7 @@ function registerBackgroundCommit(vscode, context) {
         // This specific Python failure happens before it writes a job journal
         // or creates a commit. Do not retry timeouts or uncertain Git errors:
         // those may have already created a durable local commit.
-        if (!String(error?.message ?? '').startsWith(
+        if (group || !String(error?.message ?? '').startsWith(
           'Staged changes changed after the commit-size check.'
         )) throw error;
         if (attempt === 2) {
