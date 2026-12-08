@@ -14,7 +14,7 @@ const children = new Set();
 async function run() {
   assert(executable && path.isAbsolute(executable), 'Pass the absolute path to the VS Code executable');
   const temporary = await fs.realpath(await fs.mkdtemp('/tmp/sb-vscode-'));
-  const profile = path.join(temporary, 'profile');
+  let profile = path.join(temporary, 'profile');
   const extensions = path.join(temporary, 'extensions');
   const fixture = path.join(extensions, 'sweetiebot.window-probe-1.0.0');
   const main = path.join(temporary, 'main');
@@ -39,12 +39,12 @@ async function run() {
     assert.fail('Timed out waiting for ' + name + '.' + suffix + ': ' + JSON.stringify(result));
   }
   function open(name) {
-    const env = { ...process.env, HOME: temporary, SWEETIEBOT_WINDOW_PROBE: temporary };
+    const env = { ...process.env, HOME: temporary };
     delete env.ELECTRON_RUN_AS_NODE;
     delete env.VSCODE_IPC_HOOK_CLI;
     const child = spawn(executable, ['--new-window', '--user-data-dir', profile,
       '--extensions-dir', extensions, '--disable-workspace-trust', '--disable-gpu',
-      '--skip-welcome', '--skip-release-notes', '--no-sandbox', workspace(name)], {
+      '--skip-welcome', '--skip-release-notes', '--no-sandbox', '--verbose', workspace(name)], {
       env,
       stdio: ['ignore', log.fd, log.fd], detached: true
     });
@@ -54,6 +54,27 @@ async function run() {
     });
     children.add(child);
     return child;
+  }
+  async function prepareProfile() {
+    await fs.mkdir(path.join(profile, 'User'), { recursive: true });
+    await fs.writeFile(path.join(profile, 'User', 'settings.json'), JSON.stringify({
+      'update.mode': 'none', 'telemetry.telemetryLevel': 'off', 'extensions.autoCheckUpdates': false,
+      'workbench.startupEditor': 'none'
+    }));
+  }
+  async function stopChild(child) {
+    if (!child.pid || child.exitCode !== null || child.signalCode !== null) return;
+    const exited = once(child, 'exit', { signal: AbortSignal.timeout(6000) });
+    try { process.kill(-child.pid, 'SIGTERM'); }
+    catch (error) { if (error.code !== 'ESRCH') throw error; }
+    try { await exited; }
+    catch {
+      try { process.kill(-child.pid, 'SIGKILL'); }
+      catch (error) { if (error.code !== 'ESRCH') throw error; }
+      child.unref();
+      if (child.exitCode === null && child.signalCode === null)
+        await once(child, 'exit', { signal: AbortSignal.timeout(6000) });
+    }
   }
   async function send(name, action) {
     await fs.writeFile(probeFile(name, 'request.tmp'), JSON.stringify({ action }));
@@ -71,25 +92,20 @@ async function run() {
     git('-C', main, '-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit', '-m', 'initial');
     git('-C', main, 'worktree', 'add', '-b', 'topic', topic);
     await fs.symlink(topic, alias);
-    await fs.mkdir(path.join(profile, 'User'), { recursive: true });
-    await fs.writeFile(path.join(profile, 'User', 'settings.json'), JSON.stringify({
-      'update.mode': 'none', 'telemetry.telemetryLevel': 'off', 'extensions.autoCheckUpdates': false
-    }));
+    await prepareProfile();
     await fs.mkdir(fixture, { recursive: true });
     await fs.writeFile(path.join(fixture, 'package.json'), JSON.stringify({
       name: 'window-probe', publisher: 'sweetiebot', version: '1.0.0', main: 'index.js',
-      engines: { vscode: '^1.106.0' }, activationEvents: ['onStartupFinished']
+      engines: { vscode: '^1.106.0' }, activationEvents: ['*']
     }));
     await fs.writeFile(path.join(fixture, 'index.js'), `
       const fs = require('node:fs/promises');
-const { once } = require('node:events');
       const path = require('node:path');
       const vscode = require('vscode');
-      const { registerWindowOwnership } = require(${JSON.stringify(path.join(source, 'extension/branches/workspace/ownership'))});
-      const { routeBranch } = require(${JSON.stringify(path.join(source, 'extension/branches/shared-main'))});
-      const folder = process.env.SWEETIEBOT_WINDOW_PROBE;
-      let stop, timer;
+      const folder = ${JSON.stringify(temporary)};
+      let stop, timer, routeBranch;
       exports.activate = async context => {
+        if (!vscode.workspace.workspaceFile) return;
         const name = path.basename(vscode.workspace.workspaceFile.fsPath, '.code-workspace');
         const file = suffix => path.join(folder, name + '.' + suffix + '.json');
         const publish = async (suffix, data) => {
@@ -97,8 +113,15 @@ const { once } = require('node:events');
             roots: vscode.workspace.workspaceFolders.map(f => f.uri.fsPath), ...data }));
           await fs.rename(file(suffix + '.tmp'), file(suffix));
         };
-        try { stop = await registerWindowOwnership(vscode, context); }
-        catch (error) { await publish('activation', { error: error.code || error.message }); return; }
+        try {
+          const { registerWindowOwnership } = require(${JSON.stringify(path.join(source, 'extension/branches/workspace/ownership'))});
+          ({ routeBranch } = require(${JSON.stringify(path.join(source, 'extension/branches/shared-main'))}));
+          stop = await registerWindowOwnership(vscode, context);
+        } catch (error) {
+          console.error(error);
+          await publish('activation', { error: error.code || error.message });
+          return;
+        }
         await publish('activation', {});
         timer = setInterval(async () => {
           const request = await fs.readFile(file('request'), 'utf8').catch(() => null);
@@ -142,8 +165,23 @@ const { once } = require('node:events');
       await fs.writeFile(workspace(name), JSON.stringify({ folders: [{ path: root }] }));
     }
 
-    open('first');
-    const first = await waitFor('first', 'activation');
+    const firstChild = open('first');
+    let first;
+    try {
+      first = await waitFor('first', 'activation');
+    } catch (error) {
+      // Hosted macOS can fail to restore the first workbench window. Retry
+      // only bootstrap with a fresh profile, never an ownership assertion.
+      if (process.platform !== 'darwin' || !error.message.startsWith('Timed out waiting for first.activation:')) throw error;
+      console.warn(error.message + '; retrying initial workbench launch with a fresh profile');
+      await stopChild(firstChild);
+      startupFailure = undefined;
+      await fs.rm(probeFile('first', 'activation'), { force: true });
+      profile = path.join(temporary, 'profile-retry');
+      await prepareProfile();
+      open('first');
+      first = await waitFor('first', 'activation');
+    }
     assert.deepEqual(first.roots, [main]);
     assert.equal(first.error, undefined);
     // Open additional windows through the running workbench, not a detached CLI
@@ -194,17 +232,7 @@ const { once } = require('node:events');
     if (output) console.error(output.split('\n').slice(-80).join('\n'));
     throw error;
   } finally {
-    await Promise.all([...children].map(async child => {
-      if (!child.pid || child.exitCode !== null || child.signalCode !== null) return;
-      const exited = once(child, 'exit', { signal: AbortSignal.timeout(6000) });
-      child.kill('SIGTERM');
-      try { await exited; }
-      catch {
-        try { process.kill(-child.pid, 'SIGKILL'); }
-        catch (error) { if (error.code !== 'ESRCH') throw error; }
-        child.unref();
-      }
-    }));
+    await Promise.all([...children].map(stopChild));
     await log.close();
     await fs.rm(temporary, { recursive: true, force: true });
   }
