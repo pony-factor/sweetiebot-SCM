@@ -123,6 +123,10 @@ async function run() {
   assert(ponyCatalog.packs.every(pack => !pack.sources), 'Migrated catalog sources must not remain duplicated');
   assert.equal(matchSweetiebotPonyCatalog('magical-ponycelena', ponyCatalog), undefined);
   assert(ponyCatalog.packs.every(pack => !pack.aliases));
+  assert.equal(matchSweetiebotPonyCatalog('flim-and-flam', ponyCatalog), undefined);
+  for (const slug of ['flim', 'flam']) {
+    assert.equal(matchSweetiebotPonyCatalog(slug, ponyCatalog).packId, 'g4-stallions');
+  }
   assert.equal(ponyCatalog.packs.flatMap(pack => pack.names).filter(name => name === 'celena').length, 1);
   // Retired scrape artifacts must not resolve to another character.
   const legacyNames = {

@@ -147,6 +147,9 @@ class BranchNamePackTests(unittest.TestCase):
             "soldierneon-brush": "neon-brush",
         }
         self.assertFalse(aliases)
+        self.assertNotIn("flim-and-flam", names)
+        for name in ("flim", "flam"):
+            self.assertEqual(all_names.count(name), 1)
         self.assertEqual(len(expected), 40)
         self.assertEqual(len(set(expected.values())), 40)
         for old, target in expected.items():
