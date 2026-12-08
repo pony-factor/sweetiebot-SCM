@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import argparse
 from contextlib import contextmanager
+from datetime import datetime, timezone
+import json
 import fcntl
 import os
 from pathlib import Path
@@ -24,6 +26,108 @@ ACTIVE = re.compile(r"^active-(\d+)-([0-9a-f]{32})$")
 INFERENCE_ENDPOINTS = frozenset({"/api/generate", "/api/chat", "/api/embed", "/api/embeddings"})
 AGING_NS = 30 * 10**9
 TICKET = re.compile(r"^ticket-([01])-(\d+)-([0-9a-f]{32})$")
+
+
+DIAGNOSTIC_BYTES = 1024 * 1024
+DIAGNOSTIC_SOURCES = frozenset({"unknown", "commit", "coreml", "privacy", "search", "review", "settings", "picker"})
+DIAGNOSTIC_OPERATIONS = INFERENCE_ENDPOINTS | frozenset({"/api/tags", "/api/show", "/api/ps", "/api/pull", "unknown"})
+DIAGNOSTIC_EVENTS = frozenset({"inference_admitted", "inference_finished"})
+DIAGNOSTIC_OUTCOMES = frozenset({"admitted", "completed", "failed", "queue_timeout", "cancelled", "abandoned"})
+DIAGNOSTIC_NUMBERS = ("queue_ms", "duration_ms", "reserve_mib", "available_mib", "active_count")
+
+
+class ClientFailed(Exception):
+    pass
+
+
+class ClientAbandoned(Exception):
+    pass
+
+
+def diagnostic_record(item):
+    """Strict schema: never accept arbitrary strings, model tags or paths."""
+    if not isinstance(item, dict):
+        return None
+    if (item.get("event") not in DIAGNOSTIC_EVENTS or item.get("source") not in DIAGNOSTIC_SOURCES
+            or item.get("operation") not in DIAGNOSTIC_OPERATIONS or item.get("outcome") not in DIAGNOSTIC_OUTCOMES
+            or item.get("priority") not in ("interactive", "background")):
+        return None
+    stamp = item.get("timestamp")
+    request_id = item.get("request_id")
+    if not isinstance(stamp, str) or not re.fullmatch(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}\+00:00", stamp):
+        return None
+    if not isinstance(request_id, str) or not re.fullmatch(r"[a-f0-9]{32}", request_id):
+        return None
+    result = {key: item[key] for key in ("timestamp", "event", "source", "operation", "priority", "outcome", "request_id")}
+    result["component"] = "inference"
+    for key in DIAGNOSTIC_NUMBERS:
+        value = item.get(key)
+        if type(value) is int and 0 <= value <= 2**53 - 1:
+            result[key] = value
+    return result
+
+
+def write_diagnostic(directory, **fields):
+    """Best-effort bounded JSONL with cross-process rotation, outside queue lock."""
+    try:
+        record = diagnostic_record({**fields, "timestamp": datetime.now(timezone.utc).isoformat(timespec="milliseconds")})
+        if record is None:
+            return
+        data = (json.dumps(record, separators=(",", ":")) + "\n").encode("utf-8")
+        fd = open_lock(directory / "diagnostics.lock")
+        try:
+            # Diagnostics must not block inference behind another writer.
+            if not try_lock(fd):
+                return
+            path = directory / "inference.jsonl"
+            handle = open_lock(path)
+            try:
+                if os.fstat(handle).st_size + len(data) > DIAGNOSTIC_BYTES:
+                    os.replace(path, directory / "inference.jsonl.1")
+                    os.close(handle)
+                    handle = None
+                    handle = open_lock(path)
+                os.lseek(handle, 0, os.SEEK_END)
+                os.write(handle, data)
+            finally:
+                if handle is not None:
+                    os.close(handle)
+        finally:
+            os.close(fd)
+    except (OSError, ValueError, TypeError):
+        pass
+
+
+def read_inference_diagnostics(directory=None):
+    """Read only bounded, validated local inference records for the dashboard."""
+    directory = Path(directory) if directory is not None else scheduler_directory()
+    records = []
+    try:
+        info = directory.lstat()
+        if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
+            return records
+    except OSError:
+        return records
+    for path in (directory / "inference.jsonl", directory / "inference.jsonl.1"):
+        try:
+            fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0))
+            with os.fdopen(fd, "rb") as handle:
+                info = os.fstat(handle.fileno())
+                if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077 or info.st_size > DIAGNOSTIC_BYTES:
+                    continue
+                data = handle.read(DIAGNOSTIC_BYTES + 1)
+            if len(data) > DIAGNOSTIC_BYTES:
+                continue
+            for line in data.splitlines():
+                try:
+                    record = diagnostic_record(json.loads(line))
+                except (ValueError, TypeError, UnicodeError):
+                    continue
+                if record is not None:
+                    records.append(record)
+        except OSError:
+            continue
+    return records
 
 
 def warm_context(required):
@@ -200,7 +304,7 @@ def workload_priority():
 @contextmanager
 def request_slot(priority="interactive", *, wait_timeout=WAIT_SECONDS,
                  cancelled=lambda: False, directory=None, reserve_mib=0,
-                 memory_probe=available_memory_mib):
+                 memory_probe=available_memory_mib, source="unknown", operation="unknown"):
     """Hold a request lease and optional conservative memory reservation.
 
     Persist only priority, arrival, and numeric reservation metadata. A
@@ -220,6 +324,21 @@ def request_slot(priority="interactive", *, wait_timeout=WAIT_SECONDS,
     started = time.monotonic_ns()
     deadline = started + int(wait_timeout * 10**9)
     waited = False
+    request_id = uuid.uuid4().hex
+    admitted = None
+    active_count = None
+    outcome = "failed"
+    source = source if source in DIAGNOSTIC_SOURCES else "unknown"
+    operation = operation if operation in DIAGNOSTIC_OPERATIONS else "unknown"
+
+    def report(event, outcome):
+        now = time.monotonic_ns()
+        write_diagnostic(directory, event=event, outcome=outcome, source=source,
+                         operation=operation, priority=priority, request_id=request_id,
+                         queue_ms=((admitted if admitted is not None else now) - started) // 10**6,
+                         duration_ms=(now - admitted) // 10**6 if admitted is not None else None,
+                         reserve_mib=reserve_mib, available_mib=available, active_count=active_count)
+
     try:
         with guard(directory):
             arrival = time.monotonic_ns()
@@ -247,6 +366,7 @@ def request_slot(priority="interactive", *, wait_timeout=WAIT_SECONDS,
                                 reservation = directory / f"active-{reserve_mib}-{uuid.uuid4().hex}"
                                 reservation_fd = open_lock(reservation, exclusive=True)
                                 fcntl.flock(reservation_fd, fcntl.LOCK_EX)
+                            active_count = len(weights) + 1
                             ticket.unlink()
                             os.close(ticket_fd)
                             ticket_fd = None
@@ -256,7 +376,19 @@ def request_slot(priority="interactive", *, wait_timeout=WAIT_SECONDS,
                         active_fd = None
             waited = True
             time.sleep(0.1)
-        yield (time.monotonic_ns() - started) / 10**9 if waited else 0.0
+        admitted = time.monotonic_ns()
+        report("inference_admitted", "admitted")
+        yield (admitted - started) / 10**9 if waited else 0.0
+        outcome = "completed"
+    except ClientAbandoned:
+        outcome = "abandoned"
+        raise
+    except InterruptedError:
+        outcome = "cancelled"
+        raise
+    except TimeoutError:
+        outcome = "queue_timeout" if admitted is None else "failed"
+        raise
     finally:
         # Closing kernel leases must not depend on successfully removing
         # their metadata. The next admission reclaims unlocked files.
@@ -276,20 +408,30 @@ def request_slot(priority="interactive", *, wait_timeout=WAIT_SECONDS,
                     ticket.unlink(missing_ok=True)
             finally:
                 os.close(ticket_fd)
+        report("inference_finished", outcome)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--lease", choices=("interactive", "background"), required=True)
     parser.add_argument("--reserve-mib", type=int, default=0)
+    parser.add_argument("--source", choices=sorted(DIAGNOSTIC_SOURCES), default="unknown")
+    parser.add_argument("--operation", choices=sorted(DIAGNOSTIC_OPERATIONS), default="unknown")
     args = parser.parse_args()
     # The extension holds stdin open during its HTTP request. Parent exit
     # closes the pipe even if its request was still queued.
     cancelled = lambda: bool(select.select([sys.stdin], [], [], 0)[0])
     try:
-        with request_slot(args.lease, cancelled=cancelled, reserve_mib=args.reserve_mib):
+        with request_slot(args.lease, cancelled=cancelled, reserve_mib=args.reserve_mib,
+                          source=args.source, operation=args.operation):
             print("ready", flush=True)
-            sys.stdin.buffer.read(1)
+            status = sys.stdin.buffer.read(1)
+            if status == b"0":
+                raise ClientFailed()
+            if status != b"1":
+                raise ClientAbandoned()
+    except (ClientFailed, ClientAbandoned):
+        return 0
     except (OSError, ValueError) as error:
         print(str(error), file=sys.stderr)
         return 1

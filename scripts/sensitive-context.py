@@ -88,7 +88,8 @@ class LocalOllama:
         # A direct TCP connection to a numeric loopback address bypasses DNS,
         # proxy environment variables, and HTTP redirect handling.
         payload = inference_payload(path, payload)
-        with request_slot(workload_priority(), reserve_mib=reservation_mib(path, payload)):
+        with request_slot(workload_priority(), reserve_mib=reservation_mib(path, payload),
+                          source="privacy", operation=path):
             connection = http.client.HTTPConnection(self.host, self.port, timeout=timeout)
             try:
                 if payload is None:

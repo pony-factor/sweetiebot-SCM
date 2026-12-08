@@ -115,7 +115,7 @@ def installed_local_models() -> set[str]:
             scheduler = importlib.util.module_from_spec(spec)
             spec.loader.exec_module(scheduler)
             request_slot = scheduler.request_slot
-        with request_slot(), OLLAMA_OPENER.open(request, timeout=3) as response:
+        with request_slot(source="picker", operation="/api/tags"), OLLAMA_OPENER.open(request, timeout=3) as response:
             payload = json.loads(response.read().decode("utf-8"))
     except Exception:
         return set()

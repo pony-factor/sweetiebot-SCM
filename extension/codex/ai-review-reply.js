@@ -193,7 +193,7 @@ async function assessWithOllama(vscode, job, patch) {
         if (model !== REVIEW_FALLBACK_MODEL) return null;
         throw new Error('Ollama review assessment timed out after ' + (REVIEW_ASSESSMENT_TIMEOUT / 1000) + ' seconds with ' + model + '.');
       }
-    }, reservationMiB('/api/generate', payload));
+    }, reservationMiB('/api/generate', payload), 'review', '/api/generate');
   };
   return await generate(configuredModel) ?? await generate(REVIEW_FALLBACK_MODEL);
 }

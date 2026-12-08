@@ -33,6 +33,34 @@ import workspace_search
 
 
 class DiagnosticsSnapshotTests(unittest.TestCase):
+    def setUp(self):
+        # Avoid reading real account-wide diagnostics in isolated fixtures.
+        self.inference = patch.object(dashboard, "read_inference_diagnostics", return_value=[])
+        self.inference.start()
+        self.addCleanup(self.inference.stop)
+
+    def test_shared_inference_summary_and_event_details(self):
+        import ollama_scheduler as scheduler
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            with scheduler.request_slot(directory=root, source="search", operation="/api/embed"):
+                pass
+            with self.assertRaises(RuntimeError):
+                with scheduler.request_slot(directory=root, source="review", operation="/api/generate"):
+                    raise RuntimeError("private request contents")
+            self.inference.stop()
+            with patch.object(scheduler, "scheduler_directory", return_value=root), patch.dict(os.environ, {
+                "SWEETIEBOT_COMMIT_JOBS": str(root / "jobs"),
+                "SWEETIEBOT_LOG_FILE": str(root / "commit.log"),
+            }):
+                result = dashboard.read_diagnostics()
+            self.assertEqual(result["summary"]["inferenceCompleted"], 1)
+            self.assertEqual(result["summary"]["inferenceFailed"], 1)
+            self.assertEqual(result["summary"]["inferenceQueueTimeouts"], 0)
+            self.assertEqual(len(result["events"]), 4)
+            self.assertEqual({event["source"] for event in result["events"]}, {"search", "review"})
+            self.assertNotIn("private request contents", json.dumps(result))
+
     def test_aggregates_only_active_jobs_and_sanitized_events(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)

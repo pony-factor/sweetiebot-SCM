@@ -512,7 +512,7 @@ SETTINGS = (
 def fetch_ollama_models() -> tuple[list[str], str]:
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoOllamaRedirect())
     try:
-        with request_slot(), opener.open(f"{OLLAMA_URL}/api/tags", timeout=2) as response:
+        with request_slot(source="settings", operation="/api/tags"), opener.open(f"{OLLAMA_URL}/api/tags", timeout=2) as response:
             payload = json.loads(response.read().decode("utf-8"))
     except Exception:
         return [], "Ollama was not detected at 127.0.0.1:11434. You can still enter model tags manually."
@@ -544,7 +544,7 @@ def ollama_request(endpoint: str, payload: dict, timeout: int = 30):
     )
     priority = "background" if endpoint == "/api/pull" else "interactive"
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoOllamaRedirect())
-    with request_slot(priority), opener.open(request, timeout=timeout) as response:
+    with request_slot(priority, source="settings", operation=endpoint), opener.open(request, timeout=timeout) as response:
         yield response
 
 

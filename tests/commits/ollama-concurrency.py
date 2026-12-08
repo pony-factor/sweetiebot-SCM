@@ -12,6 +12,7 @@ for _sb_parent in _sb_path(__file__).resolve().parents:
         break
 
 import unittest
+import json
 import subprocess
 import sys
 import time
@@ -248,6 +249,81 @@ class WorkerTests(unittest.TestCase):
 
 
 class SharedSchedulerTests(unittest.TestCase):
+    def test_diagnostics_correlate_admission_completion_and_failure_without_content(self):
+        with tempfile.TemporaryDirectory() as folder:
+            directory = Path(folder)
+            with scheduler.request_slot(directory=directory, source="search", operation="/api/embed",
+                                        reserve_mib=8192, memory_probe=lambda: 32768):
+                with self.assertRaises(TimeoutError):
+                    with scheduler.request_slot(directory=directory, source="privacy", operation="/api/chat", wait_timeout=.05):
+                        self.fail("Exclusive request bypassed active lease")
+            with self.assertRaisesRegex(RuntimeError, "private failure text"):
+                with scheduler.request_slot(directory=directory, source="coreml", operation="/api/generate"):
+                    raise RuntimeError("private failure text")
+            with self.assertRaises(InterruptedError):
+                with scheduler.request_slot(directory=directory, cancelled=lambda: True):
+                    self.fail("Cancelled request was admitted")
+            records = scheduler.read_inference_diagnostics(directory)
+            finished = [r for r in records if r["event"] == "inference_finished"]
+            self.assertEqual({r["outcome"] for r in finished}, {"completed", "failed", "queue_timeout", "cancelled"})
+            completed = next(r for r in finished if r["outcome"] == "completed")
+            admitted = next(r for r in records if r["event"] == "inference_admitted" and r["request_id"] == completed["request_id"])
+            self.assertEqual(admitted["source"], "search")
+            self.assertEqual(admitted["available_mib"], 32768)
+            self.assertEqual(admitted["active_count"], 1)
+            self.assertEqual(completed["reserve_mib"], 8192)
+            self.assertIn("queue_ms", completed)
+            self.assertIn("duration_ms", completed)
+            self.assertNotIn("private failure text", (directory / "inference.jsonl").read_text())
+
+    def test_diagnostics_rotation_and_malformed_record_rejection(self):
+        with tempfile.TemporaryDirectory() as folder:
+            directory = Path(folder)
+            with patch.object(scheduler, "DIAGNOSTIC_BYTES", 1024):
+                for _ in range(8):
+                    with scheduler.request_slot(directory=directory):
+                        pass
+                for name in ("inference.jsonl", "inference.jsonl.1"):
+                    self.assertLessEqual((directory / name).stat().st_size, 1024)
+                    self.assertEqual((directory / name).stat().st_mode & 0o777, 0o600)
+                self.assertTrue(scheduler.read_inference_diagnostics(directory))
+            path = directory / "inference.jsonl"
+            valid = scheduler.read_inference_diagnostics(directory)[0]
+            with path.open("a") as handle:
+                handle.write(json.dumps({**valid, "source": ["invalid"]}) + "\n")
+                handle.write(json.dumps({**valid, "prompt": "PRIVATE", "model": "PRIVATE", "reserve_mib": "PRIVATE"}) + "\n")
+            self.assertNotIn("PRIVATE", json.dumps(scheduler.read_inference_diagnostics(directory)))
+
+    def test_diagnostic_failure_cannot_block_inference(self):
+        with tempfile.TemporaryDirectory() as folder:
+            directory = Path(folder)
+            (directory / "inference.jsonl").symlink_to(directory / "protected")
+            with scheduler.request_slot(directory=directory):
+                pass
+            self.assertFalse((directory / "protected").exists())
+
+    def test_helper_reports_completion_failure_and_abandonment(self):
+        code = (
+            "import importlib.util, sys; from pathlib import Path; "
+            "spec=importlib.util.spec_from_file_location('scheduler', sys.argv[1]); "
+            "module=importlib.util.module_from_spec(spec); spec.loader.exec_module(module); "
+            "directory=Path(sys.argv[2]); module.scheduler_directory=lambda: directory; "
+            "sys.argv=['scheduler','--lease','interactive','--source','search','--operation','/api/embed']; "
+            "raise SystemExit(module.main())"
+        )
+        import select
+        with tempfile.TemporaryDirectory() as folder:
+            for status in (b"1", b"0", b""):
+                with subprocess.Popen([sys.executable, "-c", code, scheduler.__file__, folder],
+                                      stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as proc:
+                    self.assertTrue(select.select([proc.stdout], [], [], 5)[0])
+                    self.assertEqual(proc.stdout.readline(), b"ready\n")
+                    proc.communicate(input=status, timeout=5)
+                    self.assertEqual(proc.returncode, 0)
+            records = scheduler.read_inference_diagnostics(Path(folder))
+            self.assertEqual({r["outcome"] for r in records if r["event"] == "inference_finished"},
+                             {"completed", "failed", "abandoned"})
+
     def test_cross_feature_model_residency_preserves_model_and_options(self):
         for endpoint in ("/api/generate", "/api/chat", "/api/embed"):
             options = {"num_ctx": 8192, "num_predict": 32, "temperature": .2}

@@ -406,6 +406,7 @@ def shared_request_slot(path, payload):
     with ollama_scheduler.request_slot(
         ollama_scheduler.workload_priority(),
         reserve_mib=ollama_scheduler.reservation_mib(path, payload),
+        source="coreml" if coreml_backend_enabled() else "commit", operation=path,
     ) as waited:
         deadline = GENERATION_DEADLINE.get()
         if deadline is not None and waited:

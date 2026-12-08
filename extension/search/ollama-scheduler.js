@@ -53,9 +53,9 @@ function helperPath() {
 
 // The helper holds the same kernel lease used by Python callers. The
 // control pipe carries no model inputs or outputs.
-function withOllamaLease(priority, task, reserveMiB = 0) {
+function withOllamaLease(priority, task, reserveMiB = 0, source = 'unknown', operation = 'unknown') {
   return new Promise((resolve, reject) => {
-    const child = spawn(resolvePythonExecutable(), [helperPath(), '--lease', priority, '--reserve-mib', String(reserveMiB)],
+    const child = spawn(resolvePythonExecutable(), [helperPath(), '--lease', priority, '--reserve-mib', String(reserveMiB), '--source', source, '--operation', operation],
       { stdio: ['pipe', 'pipe', 'pipe'] });
     const controller = new AbortController();
     let granted = false;
@@ -67,8 +67,12 @@ function withOllamaLease(priority, task, reserveMiB = 0) {
       finished = true;
       clearTimeout(queueTimer);
       controller.abort();
-      child.stdin.destroy();
-      child.kill();
+      if (granted && !child.stdin.destroyed) {
+        child.stdin.end('0');
+      } else {
+        child.stdin.destroy();
+        child.kill();
+      }
       reject(error);
     }
     child.on('error', error => fail(pythonLaunchError(error)));
@@ -85,7 +89,7 @@ function withOllamaLease(priority, task, reserveMiB = 0) {
       Promise.resolve().then(() => task(controller.signal)).then(result => {
         if (finished) return;
         finished = true;
-        child.stdin.end();
+        child.stdin.end('1');
         resolve(result);
       }, fail);
     });
