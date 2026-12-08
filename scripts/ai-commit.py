@@ -2369,7 +2369,7 @@ def generate_message(
         if require_model:
             cause = exc.reason if isinstance(exc, urllib.error.URLError) else exc
             if isinstance(cause, TimeoutError):
-                detail = "The request timed out; Ollama may be busy with OCR or another model. Let that work finish, then try again."
+                detail = "The request timed out; Ollama may be busy processing other requests. Let them finish, then try again."
             elif isinstance(exc, urllib.error.HTTPError):
                 detail = f"Ollama returned HTTP {exc.code} for model {model}."
             elif isinstance(exc, urllib.error.URLError):
