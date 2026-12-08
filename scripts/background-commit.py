@@ -34,6 +34,7 @@ from sweetiebot_async_commit import (write_journal as _write_journal, read_journ
                                     BASE58_ID_PATTERN, PLACEHOLDER_SUBJECT_PATTERN)
 from sweetiebot_diagnostics import log_event
 from wrapper_dependencies import runtime_sources
+from sensitive_commit_scan import REPORT_FILE, scan_in_subprocess, scan_snapshot
 
 MARKER = 'sweetiebot-background-commit.json'
 OLLAMA_WARNING = 'sweetiebot-ollama-warning.json'
@@ -979,6 +980,8 @@ def enqueue(request, start=True):
                    sign=request.get('sign') is True, signoff=request.get('signoff') is True,
                    no_verify=request.get('noVerify') is True,
                    skip_spellcheck=request.get('skipSpellcheck') is True,
+                   sensitive_scan=git('config', '--type=bool', '--get', 'sweetiebot.sensitive-scan',
+                                      check=False).stdout.strip() == 'true',
                    defer_diff_inspection=defer_diff,
                    include_description=core.should_add_default_branch_description(),
                    phase='preparing', enqueue_pid=os.getpid())
@@ -1492,6 +1495,25 @@ def start_spellcheck(job, journal):
             os.environ['GIT_INDEX_FILE'] = index
 
 
+def record_sensitive_scan(job, journal, meta):
+    if 'sensitiveScan' in job:
+        return job
+    report = scan_in_subprocess(Path(__file__).resolve(), job['sha'], job['parent'])
+    with repository_lock(meta):
+        recover_finalization(meta)
+        job = read_journal(journal)
+        if job['phase'] == 'cancelled':
+            return job
+        if report['findings'] or report['issues']:
+            history_file = Path(meta) / REPORT_FILE
+            history = read_journal(history_file) or {}
+            recent = [item for item in history.get('reports', []) if item['id'] != job['id']]
+            write_journal(history_file, {'reports': [*recent[-19:], {'id': job['id'], **report}]})
+        job['sensitiveScan'] = report
+        write_journal(journal, job)
+    return job
+
+
 def work(directory, commit_only=False):
     if (read_journal(directory / 'job.json') or {}).get('kind') == 'pony-profile':
         return work_pony(directory)
@@ -1589,8 +1611,14 @@ def work(directory, commit_only=False):
                     raise RuntimeError('A hook changed the captured tree; push was paused.')
                 job.update(sha=sha, phase='committed')
                 write_journal(file, job)
-            if commit_only and job.get('defer_diff_inspection'):
+            if commit_only and (job.get('defer_diff_inspection') or job.get('sensitive_scan')):
                 return  # Acknowledge the durable placeholder before optional processing.
+            if job.get('sensitive_scan'):
+                job = record_sensitive_scan(job, file, marker.parent)
+                if job['phase'] == 'cancelled':
+                    return
+            scan_report = job.get('sensitiveScan', {})
+            sensitive_findings = bool(scan_report.get('findings'))
             if job.get('defer_diff_inspection') and not job.get('diff_inspection_approved'):
                 warnings = captured_diff_warnings(job)
                 with repository_lock(job['gitdir']):
@@ -1604,7 +1632,8 @@ def work(directory, commit_only=False):
                     job['diff_inspection_approved'] = True
                     write_journal(file, job)
             try:
-                start_spellcheck(job, file)
+                if not sensitive_findings:
+                    start_spellcheck(job, file)
             except (OSError, RuntimeError) as error:
                 log_event('background_commit', 'spellcheck_start_pending', error_type=type(error).__name__, outcome='retry')
             if commit_only:
@@ -1624,20 +1653,23 @@ def work(directory, commit_only=False):
                             return
                         job['phase'] = 'generating'
                         write_journal(file, job)
-                    stat, diff, files = captured_diff(job)
                     def warn_ollama(message):
                         try:
                             write_journal(marker.with_name(OLLAMA_WARNING),
                                           {'message': message, 'time': time.time()})
                         except OSError:
                             pass  # Warning delivery must not hold a local commit.
-                    token = core.OLLAMA_WARNING.set(warn_ollama)
-                    try:
-                        title, description = core.generate_message(stat, diff, files,
-                            include_description=job.get('include_description', False),
-                            conversation_context=job['context'])
-                    finally:
-                        core.OLLAMA_WARNING.reset(token)
+                    if sensitive_findings:
+                        title, description = '📝 Record staged changes', ''
+                    else:
+                        stat, diff, files = captured_diff(job)
+                        token = core.OLLAMA_WARNING.set(warn_ollama)
+                        try:
+                            title, description = core.generate_message(stat, diff, files,
+                                include_description=job.get('include_description', False),
+                                conversation_context=job['context'])
+                        finally:
+                            core.OLLAMA_WARNING.reset(token)
                     with repository_lock(job['gitdir']):
                         recover_finalization(job['gitdir'])
                         # Earlier titles can reparent this commit while Ollama
@@ -2214,7 +2246,13 @@ def pr_commit_status(branch):
 
 if __name__ == '__main__':
     try:
-        if len(sys.argv) == 3 and sys.argv[1] == '--branch-base':
+        if len(sys.argv) == 4 and sys.argv[1] == '--scan-sensitive-snapshot':
+            # Scanner configuration comes from the user's Git configuration.
+            print(json.dumps(scan_snapshot(core.REAL_GIT, *sys.argv[2:],
+                rules_path=core.git_config_string('sweetiebot.sensitive-scan-rules', ''),
+                gitleaks=core.git_config_string('sweetiebot.sensitive-scan-gitleaks', ''),
+                gitleaks_config=core.git_config_string('sweetiebot.sensitive-scan-gitleaks-config', ''))))
+        elif len(sys.argv) == 3 and sys.argv[1] == '--branch-base':
             print(completed_branch_base(core.REAL_GIT, [], sys.argv[2]))
         elif len(sys.argv) == 5 and sys.argv[1] == '--fork-branch':
             print(fork_branch(*sys.argv[2:]))
@@ -2259,6 +2297,7 @@ if __name__ == '__main__':
             status = commit_status(job, marker.parent) if job else {}
             recoverable = status.get('recoverable', False)
             status['titleJobs'] = []
+            status['sensitiveScans'] = (read_journal(marker.with_name(REPORT_FILE)) or {}).get('reports', [])
             warning = read_journal(marker.with_name(OLLAMA_WARNING))
             if warning and time.time() - warning.get('time', 0) < 60:
                 status['ollamaWarning'] = warning.get('message')

@@ -25,7 +25,10 @@ ENTRYPOINTS = (
     "merged_branch", "ollama_concurrency", "post_commit_spellcheck", "sweetiebot_async_commit",
     "sweetiebot_diagnostics",
 )
-RESOURCE_FILES = {"branch_names": "branch-name-packs.json"}
+RESOURCE_FILES = {
+    "branch_names": "branch-name-packs.json",
+    "sensitive_scan": "bip39-english.json",
+}
 
 
 def runtime_sources(directory):
