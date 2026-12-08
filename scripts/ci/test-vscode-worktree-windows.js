@@ -38,14 +38,11 @@ async function run() {
     }
     assert.fail('Timed out waiting for ' + name + '.' + suffix + ': ' + JSON.stringify(result));
   }
-  const cli = path.resolve(path.dirname(executable),
-    process.platform === 'darwin' ? '../Resources/app/bin/code' : 'bin/code');
   function open(name) {
     const env = { ...process.env, HOME: temporary, SWEETIEBOT_WINDOW_PROBE: temporary };
     delete env.ELECTRON_RUN_AS_NODE;
     delete env.VSCODE_IPC_HOOK_CLI;
-    const command = children.size ? cli : executable;
-    const child = spawn(command, ['--new-window', '--user-data-dir', profile,
+    const child = spawn(executable, ['--new-window', '--user-data-dir', profile,
       '--extensions-dir', extensions, '--disable-workspace-trust', '--disable-gpu',
       '--skip-welcome', '--skip-release-notes', '--no-sandbox', workspace(name)], {
       env,
@@ -109,6 +106,13 @@ const { once } = require('node:events');
           await fs.unlink(file('request'));
           const { action } = JSON.parse(request);
           try {
+            if (action.startsWith('open-window:')) {
+              const target = action.slice('open-window:'.length);
+              if (!['second', 'alias'].includes(target)) throw new Error('Unknown probe workspace');
+              await vscode.commands.executeCommand('vscode.openFolder',
+                vscode.Uri.file(path.join(folder, target + '.code-workspace')), { forceNewWindow: true });
+              return;
+            }
             if (action === 'reload') {
               await vscode.commands.executeCommand('workbench.action.reloadWindow');
               return;
@@ -142,7 +146,9 @@ const { once } = require('node:events');
     const first = await waitFor('first', 'activation');
     assert.deepEqual(first.roots, [main]);
     assert.equal(first.error, undefined);
-    open('second');
+    // Open additional windows through the running workbench, not a detached CLI
+    // invocation whose delivery can depend on platform-specific app routing.
+    await send('first', 'open-window:second');
     const second = await waitFor('second', 'activation');
     assert.deepEqual(second.roots, [main]);
     assert.equal(second.error, undefined);
@@ -163,7 +169,7 @@ const { once } = require('node:events');
     assert.equal(refusal.text, 'unsaved bufferstaged content\n');
     assert.equal(await fs.readFile(path.join(main, 'notes.txt'), 'utf8'), 'staged content\n');
     assert.equal(git('-C', main, 'show', ':notes.txt').toString(), 'staged content\n');
-    open('alias');
+    await send('first', 'open-window:alias');
     const duplicate = await waitFor('alias', 'activation');
     assert.equal(duplicate.error, 'SWEETIEBOT_WORKTREE_OWNED');
     assert.notEqual(duplicate.pid, owner.pid);
