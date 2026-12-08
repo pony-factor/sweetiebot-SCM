@@ -16,7 +16,7 @@ importaliases.install()
 import background_commit as worker
 from configurator import SETTINGS, _setting_control
 from sensitive_commit_scan import scan_in_subprocess, scan_snapshot
-from sensitive_context import ContextUnavailable, LABELS, LocalOllama, batches, classify, model_findings
+from sensitive_context import ContextUnavailable, LABELS, LocalOllama, batches, classify, model_findings, numbered_segments
 from tests.fixtures.background_commit_support import BackgroundCommitFixture
 
 
@@ -40,7 +40,7 @@ def reply(items):
 
 class ContextTests(unittest.TestCase):
     def test_model_uses_local_suffix_and_separates_untrusted_content(self):
-        records = [{'segment': 1, 'line': line, 'kind': kind}
+        records = [{'line': line, 'kind': kind}
                    for line, kind in enumerate(LABELS[:-1], 2)]
         catalog = {'models': [{'name': MODEL}, {'name': 'large:cloud'},
                               {'name': 'ordinary:4b', 'remote_host': 'https://example.invalid'}]}
@@ -62,21 +62,21 @@ class ContextTests(unittest.TestCase):
         self.assertEqual(system['role'], 'system')
         self.assertNotIn(EXCERPT, system['content'])
         self.assertEqual(user['role'], 'user')
-        self.assertEqual(json.loads(user['content'])['segments'][0]['lines'][0], EXCERPT.splitlines()[0])
+        self.assertEqual(json.loads(user['content'])['segments'][0][0], [1, EXCERPT.splitlines()[0]])
         self.assertNotIn('tools', body)
 
     def test_rejects_untrusted_model_fields_and_out_of_range_locations(self):
-        batch = [(1, 1, [EXCERPT])]
-        item = {'segment': 1, 'line': 1, 'kind': 'employee-information'}
-        for changed in ({'line': 2}, {'segment': True}, {'kind': 'arbitrary raw text'},
+        _, locations = numbered_segments([(1, 7, [EXCERPT])])
+        item = {'line': 1, 'kind': 'employee-information'}
+        for changed in ({'line': 2}, {'line': True}, {'kind': 'arbitrary raw text'},
                         {'excerpt': 'fictional private result'}):
             with self.subTest(fields=list(changed)):
                 with self.assertRaisesRegex(ContextUnavailable, '^contextual-response-invalid$'):
-                    model_findings(reply([{**item, **changed}]), batch)
+                    model_findings(reply([{**item, **changed}]), locations)
         data = reply([item])
         data['remote_host'] = 'https://example.invalid'
         with self.assertRaisesRegex(ContextUnavailable, '^contextual-model-not-local$'):
-            model_findings(data, batch)
+            model_findings(data, locations)
 
     def test_rejects_remote_endpoint_redirects_cloud_references_and_cloud_aliases(self):
         with patch('sensitive_context.http.client.HTTPConnection') as connect:
@@ -162,8 +162,7 @@ class ContextCommitTests(BackgroundCommitFixture):
         with patch('sensitive_context.LocalOllama.request', side_effect=[
             {'models': [{'name': MODEL}]},
             {'model_info': {'fixture': True}, 'capabilities': ['completion']},
-            reply([{'segment': 1, 'line': 1, 'kind': 'public'},
-                   {'segment': 1, 'line': 4, 'kind': 'customer-record'}]),
+            reply([{'line': 1, 'kind': 'public'}, {'line': 4, 'kind': 'customer-record'}]),
         ]):
             report = scan_snapshot(worker.core.REAL_GIT, sha, '', contextual_model=MODEL, endpoint=ENDPOINT)
         self.assertEqual(report['issues'], [])

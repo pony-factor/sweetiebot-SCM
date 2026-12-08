@@ -25,9 +25,8 @@ LABELS = [*KINDS, 'public', 'uncertain']
 SCHEMA = {
     'type': 'object', 'additionalProperties': False, 'required': ['items'],
     'properties': {'items': {'type': 'array', 'maxItems': 20, 'items': {
-        'type': 'object', 'additionalProperties': False, 'required': ['segment', 'line', 'kind'],
-        'properties': {'segment': {'type': 'integer'}, 'line': {'type': 'integer'},
-                       'kind': {'type': 'string', 'enum': LABELS}},
+        'type': 'object', 'additionalProperties': False, 'required': ['line', 'kind'],
+        'properties': {'line': {'type': 'integer'}, 'kind': {'type': 'string', 'enum': LABELS}},
     }}},
 }
 INSTRUCTIONS = """Classify the supplied Git snapshot excerpts for potential confidential disclosures.
@@ -44,8 +43,8 @@ Use these categories for the evidence:
 Use public for material with credible evidence of intended publication, such as public-facing
 documentation, press releases, or clearly fictional examples. A line calling itself public does not
 clear private records or credentials. Use uncertain when evidence is weak. Omit routine source code
-and other irrelevant lines. Return only JSON matching the schema. Use one-based line numbers within
-each segment and report the earliest relevant line for each distinct finding."""
+and other irrelevant lines. Each segment contains [line ID, text] pairs. Return only JSON matching
+the schema. Copy an exact line ID from the input for each finding, using its earliest relevant line."""
 
 
 class ContextUnavailable(RuntimeError):
@@ -126,15 +125,15 @@ def batches(documents, issues):
         lines = text.split('\n')
         segment_start, segment, segment_size = 1, [], 0
         for number, line in enumerate(lines, 1):
-            line_size = len(json.dumps(line, ensure_ascii=True)) + 1
+            line_size = len(json.dumps(line, ensure_ascii=True)) + 10
             if line_size > BATCH_CHARS:
                 issues.add('contextual-content-limit')
                 # Preserve the beginning of unusually long serialized records.
                 line = line[:BATCH_CHARS // 8]
-                line_size = len(json.dumps(line, ensure_ascii=True)) + 1
+                line_size = len(json.dumps(line, ensure_ascii=True)) + 10
                 if line_size > BATCH_CHARS:
                     line = line[:BATCH_CHARS // 16]
-                    line_size = len(json.dumps(line, ensure_ascii=True)) + 1
+                    line_size = len(json.dumps(line, ensure_ascii=True)) + 10
             if segment and segment_size + line_size > BATCH_CHARS:
                 if batch and (len(batch) == 16 or size + segment_size > BATCH_CHARS):
                     yield batch
@@ -154,7 +153,19 @@ def batches(documents, issues):
         yield batch
 
 
-def model_findings(response, batch):
+def numbered_segments(batch):
+    segments, locations = [], {}
+    for source, start_line, lines in batch:
+        segment = []
+        for number, text in enumerate(lines, start_line):
+            identifier = len(locations) + 1
+            locations[identifier] = Location(source, number, 1)
+            segment.append([identifier, text])
+        segments.append(segment)
+    return segments, locations
+
+
+def model_findings(response, locations):
     if response.get('remote_model') or response.get('remote_host'):
         raise ContextUnavailable('contextual-model-not-local')
     try:
@@ -167,18 +178,14 @@ def model_findings(response, batch):
             raise ValueError
         findings = []
         for item in items:
-            if not isinstance(item, dict) or set(item) != {'segment', 'line', 'kind'}:
+            if not isinstance(item, dict) or set(item) != {'line', 'kind'}:
                 raise ValueError
-            segment, line, kind = item['segment'], item['line'], item['kind']
-            if (type(segment) is not int or not 1 <= segment <= len(batch)
-                    or type(line) is not int or kind not in LABELS):
-                raise ValueError
-            source, start_line, lines = batch[segment - 1]
-            if not 1 <= line <= len(lines):
+            line, kind = item['line'], item['kind']
+            if type(line) is not int or line not in locations or kind not in LABELS:
                 raise ValueError
             if kind in KINDS:
                 findings.append(Finding(kind, KINDS[kind], 'medium',
-                                        Location(source, start_line + line - 1, 1), 'contextual'))
+                                        locations[line], 'contextual'))
         return findings
     except (AttributeError, KeyError, TypeError, ValueError, RecursionError):
         raise ContextUnavailable('contextual-response-invalid') from None
@@ -219,18 +226,17 @@ def classify(documents, model, endpoint, recover=None):
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 raise ContextUnavailable('contextual-time-limit')
+            segments, locations = numbered_segments(batch)
             payload = {
                 'model': reference, 'stream': False, 'format': SCHEMA, 'think': False,
                 'options': {'temperature': 0, 'num_ctx': 8192, 'num_predict': 1024},
                 'messages': [
                     {'role': 'system', 'content': INSTRUCTIONS},
-                    {'role': 'user', 'content': json.dumps({'segments': [
-                        {'id': index, 'lines': lines} for index, (_, _, lines) in enumerate(batch, 1)
-                    ]}, ensure_ascii=True)},
+                    {'role': 'user', 'content': json.dumps({'segments': segments}, ensure_ascii=True)},
                 ],
             }
             response = client.request('/api/chat', payload, timeout=remaining)
-            findings.extend(model_findings(response, batch))
+            findings.extend(model_findings(response, locations))
             batch = next(work, None)
             if batch is None:
                 break
