@@ -73,6 +73,12 @@ def run():
         page.add_script_tag(content=(ASSETS / 'queued-edit.js').read_text())
         # Rail framing is now loaded by the Codex style transformation.
         page.add_style_tag(content=(ASSETS / 'queue-rail.css').read_text())
+        page.add_style_tag(content='''
+          .native-attached:has([data-composer-rail-framed])::after {
+            content: ""; position: absolute; inset: 0;
+            border: solid currentColor; border-width: 1px 1px 0;
+          }
+        ''')
         # Independently framed native panels must stay inside the rail corners,
         # including rails without the native attached class's overflow clipping.
         page.evaluate('''() => {
@@ -87,6 +93,10 @@ def run():
         }''')
         assert page.eval_on_selector('#corner-fixture', 'el => getComputedStyle(el).borderRadius') == '8px'
         assert page.eval_on_selector('#corner-fixture', 'el => getComputedStyle(el).overflow') == 'clip'
+        assert page.eval_on_selector('#corner-fixture', '''el => {
+          el.classList.add('native-attached');
+          return getComputedStyle(el, '::after').content;
+        }''') == 'none', 'the framed rail must suppress the native second outline'
         assert page.evaluate('''() => {
           const rail = document.getElementById('corner-fixture');
           const box = rail.getBoundingClientRect();

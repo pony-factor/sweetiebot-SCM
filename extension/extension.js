@@ -136,6 +136,34 @@ async function ensureSettingsServer(context, openBrowserWhenReady = false, welco
   const currentSettings = {
     workspaceSearch: settings(),
     vscodeSettings: {
+      sourceControlLabel: scm.get('sourceControlLabel', "Sweetiebot"),
+      messageBarLayout: scm.get('messageBarLayout', ""),
+      hideIncomingSyncCount: scm.get('hideIncomingSyncCount', false),
+      hideOutgoingSyncCount: scm.get('hideOutgoingSyncCount', true),
+      caseOnlyRenameDetection: scm.get('caseOnlyRenameDetection', true),
+      stagingGroups: scm.get('stagingGroups', false),
+      prewarmBranchWorktrees: scm.get('prewarmBranchWorktrees', true),
+      preparedWorktreesPerRepository: scm.get('preparedWorktreesPerRepository', 3),
+      replenishPreparedWorktrees: scm.get('replenishPreparedWorktrees', true),
+      preparedWorktreeIdleMinutes: scm.get('preparedWorktreeIdleMinutes', 30),
+      promptForIndependentWorkspaceTrust: scm.get('promptForIndependentWorkspaceTrust', true),
+      mergePostStatusUpdates: scm.get('mergePostStatusUpdates', false),
+      mergeAutoFixCi: scm.get('mergeAutoFixCi', true),
+      mergeAutoFixConflicts: scm.get('mergeAutoFixConflicts', false),
+      mergeAutoFixCiMethod: scm.get('mergeAutoFixCiMethod', "web"),
+      singleRepositoryPerWindow: scm.get('singleRepositoryPerWindow', true),
+      prWarningHighlights: scm.get('prWarningHighlights', false),
+      pullRequestRefreshIntervalSeconds: scm.get('pullRequestRefreshIntervalSeconds', 120),
+      filterSyncCommitSummaries: scm.get('filterSyncCommitSummaries', true),
+      squashOmitBulletsForEmojiTitles: scm.get('squashOmitBulletsForEmojiTitles', false),
+      squashTrailerSeparatorStyle: scm.get('squashTrailerSeparatorStyle', "underscores"),
+      mergePostSummaries: scm.get('mergePostSummaries', false),
+      kefaniaAutoShareCodexChat: scm.get('kefaniaAutoShareCodexChat', false),
+      kefaniaUseThemeColors: scm.get('kefaniaUseThemeColors', true),
+      chatgptReviewProjectUrl: scm.get('chatgptReviewProjectUrl', ""),
+      spellcheckDateFormat: scm.get('spellcheckDateFormat', "preserve"),
+      aiReviewModel: scm.get('aiReviewModel', 'qwen2.5-coder:7b'),
+      durableBackgroundCommits: scm.get('durableBackgroundCommits', false),
       compactWindowButton: scm.get('compactWindowButton', true),
       newWorkspaceWindowButton: scm.get('newWorkspaceWindowButton', true),
       windowHeading: scm.get('windowHeading', ''),
@@ -428,6 +456,8 @@ async function activate(context) {
   // The workbench reads branch preferences while SCM is opening, before the
   // remaining asynchronous startup work has finished.
   registerAutoCodexCommit(vscode, context);
+  void require('./commits/staging-groups').registerStagingGroups(vscode, context)
+    .catch(error => console.warn('Sweetiebot staging groups initialization:', error.message));
   registerGitGraphRelativeDates(vscode, context);
   void require('./branches/commit-drafts').registerCommitDrafts(vscode, context)
     .catch(error => console.warn('Sweetiebot commit draft restore:', error.message));

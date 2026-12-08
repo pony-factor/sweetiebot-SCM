@@ -1,0 +1,7 @@
+/* Preserve the selected file icon theme's shapes, including VSCode Great Icons. */
+.show-file-icons .folder-icon::before,
+.show-file-icons .rootfolder-icon::before,
+.show-file-icons .markdown-lang-file-icon.file-icon::before,
+.show-file-icons .md-ext-file-icon.file-icon::before {
+    filter: __FILE_ICON_FILTER__;
+}

@@ -8,7 +8,24 @@ const DRAFT_IDLE_MS = 60 * 60 * 1000;
 const DRAFT_MAX_AGE_MS = 12 * DRAFT_IDLE_MS;
 const CI_REFRESH_MS = 15000;
 
-function mergeFailure(error) {
+function gitHubReadDenied(error) {
+  return !error?.rateLimited && [401, 403, 404].includes(error?.status);
+}
+
+function mergeAccessIssue(error, stage) {
+  if (error?.code === 'SWEETIEBOT_APP_REPOSITORY_ACCESS') {
+    return 'The Lindsey GitHub App does not have access to this repository. Check that its installation includes this repository.';
+  }
+  if (error?.code === 'SWEETIEBOT_APP_PERMISSIONS') return error.message;
+  if (stage === 'reading-pr' && gitHubReadDenied(error)) {
+    return 'Kefania could not read the pull request with the current GitHub credentials. Check repository access for the account or GitHub App used to merge.';
+  }
+}
+
+function mergeFailure(error, stage) {
+  const access = mergeAccessIssue(error, stage);
+  if (access) return { kind: 'access', message: 'The pull request was published. ' + access +
+    ' Open the PR link in GitHub to review or manage it with an account that has access.' };
   const message = String(error?.message || 'Merge failed. Check GitHub.');
   const kind = error?.code === 'SQUASH_AUTHOR_CHOICE_REQUIRED' ? 'method'
     : error?.code === 'SWEETIEBOT_CI_PENDING' ? 'ci-pending'
@@ -41,7 +58,8 @@ function refreshCI(state, now) {
     if (state.mergeIssue !== issue) return;
     state.ci = { state: 'unavailable', message: error?.rateLimited
       ? 'GitHub rate limited CI status updates. Retrying when the limit resets.'
-      : 'Could not load CI status from GitHub. Retrying…' };
+      : gitHubReadDenied(error) ? 'Could not load checks for the published PR. Check that your VS Code GitHub account can access this repository, or open the PR link in GitHub.'
+        : 'Could not load CI status from GitHub. Retrying…' };
   }).finally(() => {
     state.nextCIRefresh = Math.max(retryAt, state.mergeIssue === issue || !state.mergeIssue ? Date.now() + CI_REFRESH_MS : 0);
     state.readingCI = false;
@@ -77,7 +95,7 @@ async function createDraftHandoff(publish) {
     response.setHeader('Content-Security-Policy', "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self' https://derpibooru.org https://*.wikia.nocookie.net; img-src https:; base-uri 'none'; frame-ancestors 'none'");
     const json = (code, value) => { response.writeHead(code, {'Content-Type':'application/json'}); response.end(JSON.stringify(value)); };
     const fail = (code, error) => json(code, {error});
-    const match = /^\/kefania-draft\/([0-9a-f-]{36})(?:\/(draft|pony|state|close|merge|merge-history|merge-local-signed|merge-help))?$/.exec(request.url);
+    const match = /^\/kefania-draft\/([0-9a-f-]{36})(?:\/(draft|pony|state|close|merge|merge-history|merge-local-signed|merge-help|artwork))?$/.exec(request.url);
     if (request.headers.host !== new URL(origin).host || !match) return fail(404, 'Unknown draft.');
     const kind = match[2];
     const state = drafts.get(match[1]);
@@ -90,8 +108,9 @@ async function createDraftHandoff(publish) {
       state.expires = Math.min(now + DRAFT_IDLE_MS, state.registeredAt + DRAFT_MAX_AGE_MS);
     }
     if (request.method === 'GET') {
+      if (kind === 'artwork') return fail(405, 'Artwork references are collected by POST.');
       if (kind === 'state') refreshCI(state, now);
-      if (kind === 'state') return json(200, { draft: state.draft, pony: state.pony, profile: state.profile, result: state.result, mergeResult: state.mergeResult, merging: Boolean(state.merging), mergeProgress: state.mergeProgress, ci: state.ci, ponyCachePending: Boolean(state.ponyCachePending), errors: state.errors, mergeChoice: state.mergeChoice, localSignedMergeAvailable: typeof state.onMergeLocalSigned === 'function', mergeIssue: state.mergeIssue, mergeHelpOpening: Boolean(state.mergeHelpOpening), mergeHelpOpened: Boolean(state.mergeHelpOpened), mergeHelpAvailable: typeof state.onMergeHelp === 'function', publishing: Boolean(state.publishing), attempted: Boolean(state.attempted), autoPublish: state.autoPublish, closeAfterMerge: (typeof state.closeAfterMerge === 'function' ? await state.closeAfterMerge() : state.closeAfterMerge) === true, ludicrousMode: (typeof state.ludicrousMode === 'function' ? await state.ludicrousMode() : state.ludicrousMode) === true, showKefaniaCloseButton: (typeof state.showKefaniaCloseButton === 'function' ? await state.showKefaniaCloseButton() : state.showKefaniaCloseButton) !== false, appearance: typeof state.appearance === 'function' ? await state.appearance() : state.appearance, kefaniaCloseButtonPosition: normalizeKefaniaClosePosition(typeof state.kefaniaCloseButtonPosition === 'function' ? await state.kefaniaCloseButtonPosition() : state.kefaniaCloseButtonPosition) });
+      if (kind === 'state') return json(200, { draft: state.draft, draftStopped: state.draftStopped, waitingForCommits: state.waitingForCommits, pony: state.pony, profile: state.profile, ponyArt: state.ponyArt, artworkRefreshPending: Boolean(state.artworkRefreshPending), artwork: state.artwork, artworkEnabled: typeof state.onArtwork === 'function', result: state.result, mergeResult: state.mergeResult, merging: Boolean(state.merging), mergeProgress: state.mergeProgress, ci: state.ci, ponyCachePending: Boolean(state.ponyCachePending), errors: state.errors, mergeChoice: state.mergeChoice, localSignedMergeAvailable: typeof state.onMergeLocalSigned === 'function', mergeIssue: state.mergeIssue, mergeHelpOpening: Boolean(state.mergeHelpOpening), mergeHelpOpened: Boolean(state.mergeHelpOpened), mergeHelpAvailable: typeof state.onMergeHelp === 'function', publishing: Boolean(state.publishing), attempted: Boolean(state.attempted), autoPublish: state.autoPublish, closeAfterMerge: (typeof state.closeAfterMerge === 'function' ? await state.closeAfterMerge() : state.closeAfterMerge) === true, ludicrousMode: (typeof state.ludicrousMode === 'function' ? await state.ludicrousMode() : state.ludicrousMode) === true, showKefaniaCloseButton: (typeof state.showKefaniaCloseButton === 'function' ? await state.showKefaniaCloseButton() : state.showKefaniaCloseButton) !== false, appearance: typeof state.appearance === 'function' ? await state.appearance() : state.appearance, kefaniaCloseButtonPosition: normalizeKefaniaClosePosition(typeof state.kefaniaCloseButtonPosition === 'function' ? await state.kefaniaCloseButtonPosition() : state.kefaniaCloseButtonPosition) });
       if (kind === 'close' || kind === 'merge' || kind === 'merge-history' || kind === 'merge-local-signed' || kind === 'merge-help') return fail(405, 'Use the confirmation page controls.');
       response.writeHead(200, {'Content-Type':'text/html; charset=utf-8'}); response.end(page); return;
     }
@@ -129,7 +148,7 @@ async function createDraftHandoff(publish) {
         return json(200, result);
       } catch (error) {
         if (error.code === 'SQUASH_AUTHOR_CHOICE_REQUIRED') state.mergeChoice = error.code;
-        state.mergeIssue = mergeFailure(error);
+        state.mergeIssue = mergeFailure(error, state.mergeProgress.stage);
         state.errors.merge = state.mergeIssue.message;
         return fail(409, state.errors.merge);
       } finally { state.merging = false; state.mergeProgress = undefined; }
@@ -155,6 +174,7 @@ async function createDraftHandoff(publish) {
       try { await state.onClose(); return json(200, {closed:true}); }
       catch { return fail(503, 'Could not close the confirmation window. Use its window controls.'); }
     }
+    if (state.draftStopped && (!kind || kind === 'draft')) return fail(409, state.draftStopped);
     try {
       let bytes = 0;
       const chunks = [];
@@ -164,9 +184,43 @@ async function createDraftHandoff(publish) {
         chunks.push(chunk);
       }
       const input = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+      if (kind === 'artwork') {
+        if (!state.pony || !state.profile || typeof state.onArtwork !== 'function') return fail(409, 'Artwork cache unavailable.');
+        if (typeof input.url !== 'string' || input.url.length > 2000 || typeof input.source !== 'string' || input.source.length > 2000) return fail(400, 'Invalid artwork.');
+        if (state.artworkAttempts.has(input.url)) return json(200, { collected: kind });
+        if (state.artworkAttempts.size >= 30) return fail(429, 'Artwork limit reached.');
+        state.artworkAttempts.add(input.url);
+        try {
+          const entry = await state.onArtwork({url: input.url, source: input.source, alt: input.alt, credit: input.credit});
+          if (entry) state.artwork = [...state.artwork.filter(item => item.key !== entry.key), entry].slice(0, 30);
+          return json(200, { collected: kind });
+        } catch { return fail(400, 'Artwork could not be cached.'); }
+      }
       let newPonyProfile = false;
       if (kind === 'pony') {
         if (typeof input.profile !== 'string' || !input.profile.trim() || Buffer.byteLength(input.profile) > 60000) return fail(400, 'Invalid pony profile.');
+        if (state.profile && state.artworkRefreshRequested) {
+          if (state.ponyArt !== undefined) return json(200, { collected: kind });
+          // Treat the result exclusively as new gallery entries, never as a biography.
+          const known = new Set([...state.profile.matchAll(/https:\/\/[^\s)\]>]+/g)].map(match => match[0]));
+          for (const item of state.artwork) { known.add(item.url); known.add(item.source); }
+          const images = [];
+          for (const match of input.profile.matchAll(/\[!\[([^\]\n]+)\]\((https:\/\/[^\s)]+)\)\]\((https:\/\/[^\s)]+)\)/g)) {
+            const [, , url, source] = match;
+            if (known.has(url) || known.has(source)) continue;
+            try {
+              if ([url, source].some(value => { const parsed = new URL(value); return parsed.protocol !== 'https:' || parsed.username || parsed.password; })) continue;
+            } catch { continue; }
+            known.add(url); known.add(source);
+            images.push(match[0]);
+          }
+          state.ponyArt = images.join('\n');
+          state.artworkRefreshPending = false;
+          delete state.errors.pony;
+          json(200, { collected: kind });
+          void Promise.resolve().then(() => state.onResult?.(kind)).catch(() => {});
+          return;
+        }
         newPonyProfile = !state.profile;
         if (newPonyProfile) {
           state.profile = input.profile;
@@ -208,8 +262,14 @@ async function createDraftHandoff(publish) {
   // Draft writes expire, but the close control lives until this host is disposed.
   return {
     origin: `http://127.0.0.1:${server.address().port}`,
-    register(id, {pony, profile, onResult, onClose, onMerge, onReadCI, decorateDraft, onMergePreservingCommits, onMergeLocalSigned, onMergeHelp, autoPublish = false, closeAfterMerge = false, ludicrousMode = false, showKefaniaCloseButton = true, kefaniaCloseButtonPosition, kefaniaCloseButtonLeft = true, appearance} = {}) { const registeredAt = Date.now(); drafts.set(id, {pony, profile, onResult, onClose, onMerge, onReadCI, decorateDraft, onMergePreservingCommits, onMergeLocalSigned, onMergeHelp, autoPublish, closeAfterMerge, ludicrousMode, showKefaniaCloseButton, kefaniaCloseButtonPosition: kefaniaCloseButtonPosition ?? (kefaniaCloseButtonLeft === false ? 'right' : 'left'), appearance, errors: {}, registeredAt, expires: registeredAt + DRAFT_IDLE_MS}); },
-    reportError(id, kind, error) { const state = drafts.get(id); if (state) state.errors[kind] = String(error); },
+    isActive(id) {
+      const state = drafts.get(id);
+      return Boolean(state && !state.draftStopped && (state.publishing || (!state.attempted && state.expires > Date.now())));
+    },
+    register(id, {pony, profile, waitingForCommits = false, artwork = [], artworkRefreshPending = false, onArtwork, onResult, onClose, onMerge, onReadCI, decorateDraft, onMergePreservingCommits, onMergeLocalSigned, onMergeHelp, autoPublish = false, closeAfterMerge = false, ludicrousMode = false, showKefaniaCloseButton = true, kefaniaCloseButtonPosition, kefaniaCloseButtonLeft = true, appearance} = {}) { const registeredAt = Date.now(); drafts.set(id, {pony, profile, waitingForCommits, artwork, artworkRefreshPending: Boolean(profile && artworkRefreshPending), artworkRefreshRequested: Boolean(profile && artworkRefreshPending), artworkAttempts: new Set(), onArtwork, onResult, onClose, onMerge, onReadCI, decorateDraft, onMergePreservingCommits, onMergeLocalSigned, onMergeHelp, autoPublish, closeAfterMerge, ludicrousMode, showKefaniaCloseButton, kefaniaCloseButtonPosition: kefaniaCloseButtonPosition ?? (kefaniaCloseButtonLeft === false ? 'right' : 'left'), appearance, errors: {}, registeredAt, expires: registeredAt + DRAFT_IDLE_MS}); },
+    setWaitingForCommits(id, waiting) { const state = drafts.get(id); if (state) state.waitingForCommits = waiting; },
+    stopDraft(id, message) { const state = drafts.get(id); if (state) state.draftStopped = message; },
+    reportError(id, kind, error) { const state = drafts.get(id); if (state) { state.errors[kind] = String(error); if (kind === 'pony') state.artworkRefreshPending = false; } },
     dispose() { drafts.clear(); server.close(); }
   };
 }

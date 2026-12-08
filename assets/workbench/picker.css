@@ -429,12 +429,34 @@
 }
 
 .scm-view .scm-editor > .scm-toolkit-pull-request:disabled {
-    opacity: .6;
-    cursor: default;
+    opacity: 1;
+    cursor: pointer;
 }
 
-.scm-view .scm-editor > .scm-toolkit-pull-request.scm-toolkit-pr-needs-attention {
+.scm-view .scm-editor > .scm-toolkit-pull-request.scm-toolkit-pr-needs-attention > .scm-toolkit-tooltip {
     color: var(--vscode-editorWarning-foreground, #cca700);
+}
+
+.scm-toolkit-pull-request > .scm-toolkit-pr-check {
+    display: none;
+    position: absolute;
+    top: 1px;
+    right: 1px;
+    padding: 1px;
+    border-radius: 50%;
+    background: var(--vscode-input-background);
+    color: var(--vscode-gitDecoration-addedResourceForeground, var(--vscode-icon-foreground));
+    font-size: 10px;
+    pointer-events: none;
+}
+
+.scm-toolkit-pull-request.scm-toolkit-pr-already-started > .scm-toolkit-pr-check {
+    display: block;
+}
+
+.scm-toolkit-pull-request.scm-toolkit-pr-queued > .scm-toolkit-pr-check {
+    display: block;
+    color: var(--vscode-icon-foreground, var(--vscode-foreground));
 }
 
 .scm-toolkit-pull-request:hover > .scm-toolkit-tooltip,
@@ -659,6 +681,14 @@
     background: var(--vscode-button-background);
 }
 
+/* Align the outline with the branch picker on the left and the Message
+   row on the right. The native right padding belongs outside the outline. */
+.modern-ui.monaco-workbench .scm-view:not(.scm-history-view) .monaco-list-row[aria-level="1"] .monaco-tl-contents > .button-container.scm-toolkit-single-action-settings {
+    margin-left: 1px;
+    margin-right: var(--vscode-spacing-size80);
+    padding-right: 0;
+}
+
 .scm-view:not(.scm-history-view) .button-container.scm-toolkit-single-action-settings > .monaco-button {
     flex: 1 1 auto;
     width: auto;
@@ -764,6 +794,18 @@
     color: var(--vscode-textLink-foreground);
 }
 
+.scm-view .scm-editor > .scm-toolkit-auto-commit-active::after {
+    content: '✓';
+    position: absolute;
+    right: 3px;
+    bottom: 3px;
+    background: var(--vscode-input-background);
+    color: inherit;
+    font-size: 10px;
+    font-weight: bold;
+    line-height: 10px;
+}
+
 .scm-view .scm-editor > .scm-toolkit-auto-publish-active::after {
     content: '✓';
     position: absolute;
@@ -780,7 +822,6 @@
 .scm-view .scm-editor > .scm-toolkit-spellcheck:disabled,
 .scm-view .scm-editor > .scm-toolkit-post-spellcheck:disabled,
 .scm-view .scm-editor > .scm-toolkit-codex-coauthor:disabled,
-.scm-view .scm-editor > .scm-toolkit-pull-request:disabled,
 .scm-view .scm-editor > .scm-toolkit-sync-branch:disabled,
 .scm-view .scm-editor > .scm-toolkit-pony-branch:disabled,
 .scm-view .scm-editor > .scm-toolkit-stacked-branch:disabled,
@@ -814,7 +855,7 @@
 .notification-list-item.scm-toolkit-preparing-lindsey .notification-list-item-icon.codicon-info::before,
 .notification-list-item.scm-toolkit-pr-merged .notification-list-item-icon.codicon-info::before,
 .notification-list-item.scm-toolkit-pr-queued .notification-list-item-icon.codicon-info::before,
-.notification-list-item.scm-toolkit-branch-squash-synced .notification-list-item-icon.codicon-info::before,
+.notification-list-item.scm-toolkit-branch-synced .notification-list-item-icon.codicon-info::before,
 .notification-list-item.scm-toolkit-operation-failed .notification-list-item-icon.codicon-error::before {
     font-family: 'Apple Color Emoji', 'Segoe UI Emoji', 'Noto Color Emoji', sans-serif;
     font-size: 14px;
@@ -846,7 +887,7 @@
 .notification-list-item.scm-toolkit-pr-queued .notification-list-item-icon.codicon-info::before {
     content: '⏳';
 }
-.notification-list-item.scm-toolkit-branch-squash-synced .notification-list-item-icon.codicon-info::before {
+.notification-list-item.scm-toolkit-branch-synced .notification-list-item-icon.codicon-info::before {
     content: '🔄';
 }
 

@@ -196,7 +196,8 @@ async function launchBlockerAction(vscode, context, rootUri, repository, pr, opt
   if (engine === 'kefania') {
     const selection = { repository, pullRequests: [{ number: pr.number, title: pr.title, url: pr.url,
       head: pr.head, headSha: pr.headSha, base: pr.base }] };
-    return require('../github/pr-session').launchBlockerWebSession(vscode, context, rootUri, url, pr.number, selection);
+    return require('../github/pr-session').launchBlockerWebSession(vscode, context, rootUri, url, pr.number, selection,
+      { automatic: option.automatic === true });
   }
   return require('./runner-layout').openRepairRunner(vscode,url,{repository,number:pr.number});
 }

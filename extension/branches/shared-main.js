@@ -7,11 +7,15 @@ const { execFile } = require('node:child_process');
 const { promisify } = require('node:util');
 const { independentWorkspaceParent } = require('./workspace/trust');
 const { createWorkspaceDirectory, workspaceFileName } = require('./workspace/layout');
+const { workspaceLease, isAlive } = require('./workspace/prune');
 const { worktreeLocations } = require('./worktree-registry');
 const { resolvePythonExecutable } = require('../ui/python-runtime');
 const { prepareCodexHandoff } = require('../codex/workspace-handoff');
 const prepared = require('./prepared-worktrees');
 const { saveRepositoryDocuments, assertSavedRepositoryDocuments, moveRepositoryEditors, duringEditorCheckoutSwitch } = require('./editor-handoff');
+
+const { registerWorktreeEditors, assertPeerEditorsSaved, notifyTransferredWorktree,
+  refreshTransferredWorktree, TRANSFER_NOTICE } = require('./worktree-editors');
 
 const exec = promisify(execFile);
 const DELETION_RETURN = 'sweetiebot-deleted-branch.json';
@@ -59,34 +63,88 @@ function checkedOutMain(listing) {
   return worktreeLocations(listing).get('main') || null;
 }
 
+async function registeredMain(original, run, io) {
+  const registered = checkedOutMain(await run(['-C', original, 'worktree', 'list', '--porcelain', '-z']));
+  if (!registered) return null;
+  const existing = await io.realpath(registered);
+  const commonDir = ['rev-parse', '--path-format=absolute', '--git-common-dir'];
+  const [originalGit, existingGit, branch] = await Promise.all([
+    run(['-C', original, ...commonDir]),
+    run(['-C', existing, ...commonDir]),
+    run(['-C', existing, 'branch', '--show-current'])
+  ]);
+  if (existingGit !== originalGit || branch !== 'main') {
+    throw new Error('The registered main checkout changed. Retry opening shared main.');
+  }
+  return existing;
+}
+
+async function openMainAlongsideTopic(original, baseDirectory, run, io) {
+  const common = await io.realpath(await run(['-C', original, 'rev-parse', '--path-format=absolute', '--git-common-dir']));
+  const lock = path.join(common, 'sweetiebot-main-checkout.lock');
+  const pause = require('node:timers/promises').setTimeout;
+  // Workbench windows can run in different extension hosts. Wait for the
+  // first checkout to finish populating its files before reusing it.
+  for (let attempt = 0; attempt < 120; attempt++) {
+    const lease = await workspaceLease(io, lock, isAlive);
+    if (lease) {
+      try { return await ensureLinkedMain(original, baseDirectory, run, io); }
+      finally {
+        await lease.close();
+        await io.rm(lock, { force: true });
+      }
+    }
+    await pause(250);
+  }
+  throw new Error('Shared main is still being prepared. Retry opening it.');
+}
+
+async function ensureLinkedMain(original, baseDirectory, run, io) {
+  const existing = await registeredMain(original, run, io);
+  if (existing) return existing;
+  const name = path.basename(original);
+  const directory = await createWorkspaceDirectory(baseDirectory, name, io, { branch: 'main' });
+  const destination = path.join(directory, name);
+  const manifest = path.join(directory, '.sweetiebot-workspace.json');
+  try {
+    await io.writeFile(manifest, JSON.stringify({
+      version: 1, kind: 'main-worktree', repositories: [name]
+    }, null, 2) + '\n');
+    await run(['-C', original, 'worktree', 'add', '--', destination, 'main']);
+    return await io.realpath(destination);
+  } catch (error) {
+    const winner = await registeredMain(original, run, io).catch(() => null);
+    // A failed Git checkout can leave files or a registration for recovery.
+    // Remove our reservation only when no checkout directory was created.
+    if (await io.lstat(destination).then(() => false, err => err.code === 'ENOENT')) {
+      await io.rm(manifest, { force: true }).catch(() => {});
+      await io.rmdir(directory).catch(() => {});
+    }
+    if (winner && winner !== await io.realpath(destination).catch(() => destination)) return winner;
+    throw error;
+  }
+}
+
 async function mainRoot(root, options = {}) {
   const run = options.run || git;
   const io = options.io || fs;
+  const baseDirectory = options.baseDirectory || independentWorkspaceParent();
   const original = await originalRepository(root, options);
   const branch = await run(['-C', original, 'branch', '--show-current']);
   if (branch === 'main') return original;
   if (branch) {
-    if (options.reuseCheckedOutMain) {
-      const registered = checkedOutMain(await run(['-C', original, 'worktree', 'list', '--porcelain', '-z']));
-      const existing = registered && await io.realpath(registered).catch(() => null);
-      if (existing && existing !== original) {
-        const commonDir = ['rev-parse', '--path-format=absolute', '--git-common-dir'];
-        const [originalGit, existingGit, existingBranch] = await Promise.all([
-          run(['-C', original, ...commonDir]),
-          run(['-C', existing, ...commonDir]).catch(() => null),
-          run(['-C', existing, 'branch', '--show-current']).catch(() => null)
-        ]);
-        if (existingGit === originalGit && existingBranch === 'main') return existing;
-      }
-    }
+    if (options.allowLinkedMain) return openMainAlongsideTopic(original, baseDirectory, run, io);
     const error = new Error('The original source folder is on ' + branch + '. Move that topic to its own worktree before opening shared main; its files and index were preserved.');
     error.code = 'SWEETIEBOT_ORIGINAL_ON_TOPIC';
     throw error;
   }
   // Do not abandon a detached original containing private commits.
-  await run(['-C', original, 'merge-base', '--is-ancestor', 'HEAD', 'refs/heads/main']);
+  try { await run(['-C', original, 'merge-base', '--is-ancestor', 'HEAD', 'refs/heads/main']); }
+  catch (error) {
+    if (!options.allowLinkedMain || (error.code ?? error.status) !== 1) throw error;
+    return openMainAlongsideTopic(original, baseDirectory, run, io);
+  }
   const existing = checkedOutMain(await run(['-C', original, 'worktree', 'list', '--porcelain', '-z']));
-  const baseDirectory = options.baseDirectory || independentWorkspaceParent();
   let released = false, receipt;
   if (existing && await io.realpath(existing) !== original) {
     if (!inside(baseDirectory, existing)) throw new Error('Main is checked out in another source folder; its checkout was preserved.');
@@ -183,7 +241,7 @@ async function openSharedMainWorkspace(vscode, options = {}) {
     if (folder.uri.scheme !== 'file') throw new Error('Shared main requires local Git folders.');
     const location = await fs.realpath(folder.uri.fsPath);
     const root = await fs.realpath(await run(['-C', location, 'rev-parse', '--show-toplevel']));
-    const main = await mainRoot(root, { ...options, reuseCheckedOutMain: true });
+    const main = await mainRoot(root, { ...options, allowLinkedMain: true });
     folders.push({ path: path.join(main, path.relative(root, location)), name: folder.name });
   }
   if (!folders.length) throw new Error('Open a local Git workspace first.');
@@ -209,7 +267,9 @@ async function replaceRepository(vscode, root, destination, options) {
 }
 
 async function capturePendingFiles(root, run) {
-  const patch = (await exec('git', ['-C', root, 'diff', '--binary', 'HEAD', '--'], { maxBuffer: 32 * 1024 * 1024 })).stdout;
+  // Git's text hunks can contain non-UTF-8 bytes even with --binary.
+  const patchOptions = { encoding: 'buffer', maxBuffer: 32 * 1024 * 1024 };
+  const patch = (await exec('git', ['-C', root, 'diff', '--binary', 'HEAD', '--'], patchOptions)).stdout;
   const names = (await run(['-C', root, 'ls-files', '--others', '--exclude-standard', '-z'])).split('\0').filter(Boolean);
   const files = [];
   for (const name of names) {
@@ -221,17 +281,17 @@ async function capturePendingFiles(root, run) {
   }
   const head = await run(['-C', root, 'rev-parse', 'HEAD']);
   const ref = await run(['-C', root, 'symbolic-ref', 'HEAD']);
-  const index = (await exec('git', ['-C', root, 'diff', '--cached', '--binary', 'HEAD', '--'],
-    { maxBuffer: 32 * 1024 * 1024 })).stdout;
-  const tracked = (await run(['-C', root, 'diff', '--name-only', '-z', 'HEAD', '--']))
+  const index = (await exec('git', ['-C', root, 'diff', '--cached', '--binary', 'HEAD', '--'], patchOptions)).stdout;
+  // Cleanup needs both paths of a rename, including the deleted preimage.
+  const tracked = (await run(['-C', root, 'diff', '--no-renames', '--name-only', '-z', 'HEAD', '--']))
     .split('\0').filter(Boolean);
-  const staged = (await run(['-C', root, 'diff', '--cached', '--name-only', '-z', 'HEAD', '--']))
+  const staged = (await run(['-C', root, 'diff', '--cached', '--no-renames', '--name-only', '-z', 'HEAD', '--']))
     .split('\0').filter(Boolean);
   return { patch, files, head, ref, index, tracked: [...new Set([...tracked, ...staged])] };
 }
 
 async function backupPendingFiles(root, directory, snapshot) {
-  if (!snapshot.patch && !snapshot.index && !snapshot.files.length) return null;
+  if (!snapshot.patch.length && !snapshot.index.length && !snapshot.files.length) return null;
   const recovery = path.join(directory, '.sweetiebot-handoff-backup');
   await fs.mkdir(recovery, { mode: 0o700 });
   await fs.writeFile(path.join(recovery, 'worktree.patch'), snapshot.patch, { mode: 0o600, flag: 'wx' });
@@ -252,7 +312,7 @@ async function backupPendingFiles(root, directory, snapshot) {
 // preimage when main has no such path, so its pending edit can travel alone.
 async function seedMissingPreimages(root, destination, snapshot) {
   if (!snapshot.tracked.length) return;
-  const staged = new Set((await exec('git', ['-C', root, 'diff', '--cached', '--name-only', '-z', 'HEAD', '--'])).stdout.split('\0').filter(Boolean));
+  const staged = new Set((await exec('git', ['-C', root, 'diff', '--cached', '--no-renames', '--name-only', '-z', 'HEAD', '--'])).stdout.split('\0').filter(Boolean));
   for (const name of snapshot.tracked) {
     const source = (await exec('git', ['-C', root, 'ls-tree', '-z', snapshot.head, '--', name])).stdout;
     if (!source) continue; // A newly added file already has an addition patch.
@@ -279,14 +339,14 @@ async function copyPendingFiles(root, destination, directory, snapshot) {
       throw error;
     })) throw new Error('A pending file already exists in the destination; the source files were preserved.');
   }
-  if (snapshot.patch) {
+  if (snapshot.patch.length) {
     const patchFile = path.join(directory, '.sweetiebot-handoff.patch');
     try {
       await fs.writeFile(patchFile, snapshot.patch, { mode: 0o600, flag: 'wx' });
       await exec('git', ['-C', destination, 'apply', '--binary', patchFile]);
     } finally { await fs.rm(patchFile, { force: true }); }
   }
-  if (snapshot.index) {
+  if (snapshot.index.length) {
     const patchFile = path.join(directory, '.sweetiebot-handoff-index.patch');
     try {
       await fs.writeFile(patchFile, snapshot.index, { mode: 0o600, flag: 'wx' });
@@ -305,21 +365,23 @@ async function copyPendingFiles(root, destination, directory, snapshot) {
   }
 }
 
-async function removeTransferredFiles(root, destination, directory, snapshot, run) {
+async function removeTransferredFiles(root, destination, directory, snapshot, run, beforeCleanup) {
   // Validate both copies before removing anything. A changed source or index
   // belongs to the user and must stay in place, even if copying succeeded.
-  const current = await capturePendingFiles(root, run);
-  if (JSON.stringify(current) !== JSON.stringify(snapshot)) {
+  const { patch, index, ...current } = await capturePendingFiles(root, run);
+  const { patch: originalPatch, index: originalIndex, ...original } = snapshot;
+  if (!patch.equals(originalPatch) || !index.equals(originalIndex) ||
+      JSON.stringify(current) !== JSON.stringify(original)) {
     throw new Error('Source files or staging changed during checkout handoff; both checkouts were preserved.');
   }
   const patchFile = path.join(directory, '.sweetiebot-handoff-verify.patch');
-  if (snapshot.patch) {
+  if (snapshot.patch.length) {
     try {
       await fs.writeFile(patchFile, snapshot.patch, { mode: 0o600, flag: 'wx' });
       await exec('git', ['-C', destination, 'apply', '--reverse', '--check', '--binary', patchFile]);
     } finally { await fs.rm(patchFile, { force: true }); }
   }
-  if (snapshot.index) {
+  if (snapshot.index.length) {
     const indexPatch = path.join(directory, '.sweetiebot-handoff-index-verify.patch');
     try {
       await fs.writeFile(indexPatch, snapshot.index, { mode: 0o600, flag: 'wx' });
@@ -334,6 +396,7 @@ async function removeTransferredFiles(root, destination, directory, snapshot, ru
       throw new Error('A transferred file differs from its source; both checkouts were preserved.');
     }
   }
+  beforeCleanup();
   // Remove only transferred tracked paths, including their old staged entries.
   // The destination retains the original staging; unrelated source paths are untouched.
   if (snapshot.tracked.length) {
@@ -390,7 +453,7 @@ async function routeExistingBranchWorktree(vscode, repository, destination, opti
 }
 
 async function routeBranch(vscode, repository, { branch, create = false, adoptExisting = false, start,
-  forkScript, source, expectedHead, ...options } = {}) {
+  forkScript, source, expectedHead, expectedTip, ...options } = {}) {
   const started = performance.now();
   const run = options.run || git;
   if (!repository.rootUri?.fsPath || !branch || !vscode.workspace?.workspaceFolders?.length) return false;
@@ -401,7 +464,7 @@ async function routeBranch(vscode, repository, { branch, create = false, adoptEx
   let original = await originalRepository(root, options);
   const current = await run(['-C', root, 'branch', '--show-current']);
   if (branch === 'main') {
-    const main = await mainRoot(root, { ...options, reuseCheckedOutMain: true });
+    const main = await mainRoot(root, { ...options, allowLinkedMain: true });
     if (root === main && current === 'main') return true;
     await switchRepository(vscode, root, main, options);
     return true;
@@ -450,7 +513,19 @@ async function routeBranch(vscode, repository, { branch, create = false, adoptEx
     // File ownership follows New Branch even when no Codex chat is open.
     await saveRepositoryDocuments(vscode, root);
     const pendingFiles = create ? await capturePendingFiles(root, run) : null;
-    if (pendingFiles) recovery = await backupPendingFiles(root, directory, pendingFiles);
+    if (expectedTip && (pendingFiles?.head !== expectedTip || pendingFiles?.ref !== expectedHead)) {
+      throw new Error('The parent branch changed while preparing the stacked checkout.');
+    }
+    const paths = new Set(pendingFiles ? [...pendingFiles.tracked, ...pendingFiles.files.map(file => file.name)] : []);
+    const gitDirectory = paths.size ? await run(['-C', root, 'rev-parse', '--absolute-git-dir']) : null;
+    const assertEditorsSaved = () => {
+      assertSavedRepositoryDocuments(vscode, root);
+      if (gitDirectory) assertPeerEditorsSaved(gitDirectory, paths);
+    };
+    if (pendingFiles) {
+      assertEditorsSaved();
+      recovery = await backupPendingFiles(root, directory, pendingFiles);
+    }
     prepared.timing('Save and back up pending edits', phase);
     phase = performance.now();
     const args = ['-C', original, 'worktree', 'add'];
@@ -479,6 +554,9 @@ async function routeBranch(vscode, repository, { branch, create = false, adoptEx
       prepared.timing(reused ? 'Warm worktree adoption' : 'Cold worktree creation', phase);
     }
     added = true;
+    if (expectedTip && await run(['-C', destination, 'rev-parse', 'HEAD']) !== expectedTip) {
+      throw new Error('The stacked branch changed before pending edits could be transferred.');
+    }
     phase = performance.now();
     if (pendingFiles) await copyPendingFiles(root, destination, directory, pendingFiles);
     // The old independent-clone pruner intentionally ignores linked worktrees.
@@ -486,9 +564,10 @@ async function routeBranch(vscode, repository, { branch, create = false, adoptEx
       version: 1, kind: 'topic-worktree', repositories: [path.basename(original)]
     }, null, 2) + '\n');
     if (pendingFiles) {
-      assertSavedRepositoryDocuments(vscode, root);
-      await removeTransferredFiles(root, destination, directory, pendingFiles, run);
+      await removeTransferredFiles(root, destination, directory, pendingFiles, run, assertEditorsSaved);
       transferred = true;
+      if (gitDirectory) await notifyTransferredWorktree(gitDirectory, paths)
+        .catch(error => console.warn('Sweetiebot could not notify shared worktree windows:', error.message));
     }
     prepared.timing('Transfer and verify pending edits', phase);
     phase = performance.now();
@@ -600,23 +679,34 @@ function registerSharedMain(vscode, context) {
   prepared.registerPreparedWorktrees(vscode, context);
   let running = false, again = false;
   const watchers = new Map();
+  const trackEditors = registerWorktreeEditors(vscode, context);
+  let disposed = false;
   const observe = async () => {
-    const directories = new Set();
+    const locations = new Map();
     for (const folder of vscode.workspace.workspaceFolders || []) {
       if (folder.uri.scheme !== 'file') continue;
-      const directory = await git(['-C', folder.uri.fsPath, 'rev-parse', '--absolute-git-dir']).catch(() => null);
-      if (!directory) continue;
-      directories.add(directory);
+      const repository = await git(['-C', folder.uri.fsPath, 'rev-parse', '--absolute-git-dir', '--show-toplevel'])
+        .then(output => output.split('\n'), () => []);
+      const [directory, root] = repository;
+      if (disposed) return;
+      if (!directory || !root) continue;
+      locations.set(root, directory);
       if (watchers.has(directory)) continue;
       const watcher = require('node:fs').watch(directory, {persistent: false}, (_, name) => {
         if (String(name) === DELETION_RETURN) void reconnect();
+        if (String(name) === TRANSFER_NOTICE) {
+          void refreshTransferredWorktree(vscode, root, directory)
+            .catch(error => console.warn('Sweetiebot could not refresh the transferred worktree:', error.message));
+        }
       });
       watcher.on('error', () => { watcher.close(); watchers.delete(directory); });
       watchers.set(directory, watcher);
     }
+    const directories = new Set(locations.values());
     for (const [directory, watcher] of watchers) {
       if (!directories.has(directory)) { watcher.close(); watchers.delete(directory); }
     }
+    trackEditors(locations);
   };
   const reconnect = async () => {
     if (running) { again = true; return; }
@@ -635,7 +725,11 @@ function registerSharedMain(vscode, context) {
   // to the same original source folder while keeping their window identity.
   setImmediate(() => void reconnect());
   context.subscriptions.push(vscode.workspace.onDidChangeWorkspaceFolders(() => void reconnect()));
-  context.subscriptions.push({dispose() { for (const watcher of watchers.values()) watcher.close(); watchers.clear(); }});
+  context.subscriptions.push({ dispose() {
+    disposed = true;
+    for (const watcher of watchers.values()) watcher.close();
+    watchers.clear();
+  } });
 }
 
 module.exports = { originalRepository, mainRoot, openSharedMainWorkspace, routeBranch,

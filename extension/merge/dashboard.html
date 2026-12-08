@@ -164,7 +164,7 @@ pre.diff-patch{padding:8px 0;white-space:normal;background:var(--vscode-editor-b
 .diff-line--hunk,.diff-line--meta{background:var(--vscode-diffEditor-unchangedRegionBackground,var(--vscode-editorWidget-background,transparent));color:var(--vscode-diffEditor-unchangedRegionForeground,var(--vscode-descriptionForeground))}
 .diff-line--note{color:var(--vscode-descriptionForeground)}
 .notice{padding:8px 14px;background:var(--vscode-inputValidation-warningBackground);border-bottom:1px solid var(--vscode-inputValidation-warningBorder);color:var(--vscode-foreground)}
-.pr-detail-layout{display:grid;grid-template-columns:minmax(0,1fr) 220px;gap:18px}.pr-commit-tree{position:sticky;top:0;align-self:start;max-height:70vh;overflow:auto;border-left:1px solid var(--vscode-panel-border,#555);padding-left:12px}.commit-tree-list{position:relative}.commit-tree-list svg{position:absolute;left:0;top:0;stroke:var(--vscode-charts-green,#62b879);fill:var(--vscode-charts-green,#62b879)}.commit-tree-item{display:block;box-sizing:border-box;min-height:52px;height:auto;overflow:visible;text-align:left;border:0;background:transparent;font-size:11px;line-height:16px;padding:8px 4px;max-width:none;white-space:normal;overflow-wrap:anywhere}.commit-tree-sha{display:inline-block;font:inherit;font-family:var(--vscode-editor-font-family,monospace);background:var(--vscode-textCodeBlock-background,var(--vscode-editorWidget-background,#333));color:inherit;border-radius:3px;padding:1px 4px;white-space:nowrap}.local-runner-details{white-space:pre-wrap;overflow-wrap:anywhere}.blocker-notice{padding:8px 20px}.blocker-notice button{margin-left:8px}@media(max-width:850px){.pr-detail-layout{display:block}.pr-commit-tree{position:static;max-height:240px;border-left:0;border-top:1px solid var(--vscode-panel-border,#555);margin-top:14px}}
+.pr-detail-layout{display:grid;grid-template-columns:minmax(0,1fr) 220px;gap:18px}.pr-commit-tree{position:sticky;top:0;align-self:start;max-height:70vh;overflow:auto;border-left:1px solid var(--vscode-panel-border,#555);padding-left:12px}.commit-tree-list{position:relative}.commit-tree-list svg{position:absolute;left:0;top:0;stroke:var(--vscode-charts-green,#62b879);fill:var(--vscode-charts-green,#62b879)}.commit-tree-item{display:block;box-sizing:border-box;min-height:52px;height:auto;overflow:visible;text-align:left;border:0;background:transparent;font-size:11px;line-height:16px;padding:8px 4px;max-width:none;white-space:normal;overflow-wrap:anywhere}.commit-tree-sha{display:inline-block;font:inherit;font-family:var(--vscode-editor-font-family,monospace);background:var(--vscode-textCodeBlock-background,var(--vscode-editorWidget-background,#333));color:inherit;border-radius:3px;padding:1px 4px;white-space:nowrap}.local-runner-details{white-space:pre-wrap;overflow-wrap:anywhere}.blocker-notice{display:flex;align-items:center;flex-wrap:wrap;gap:6px;padding:8px 20px;flex-shrink:0}.blocker-notice[hidden]{display:none}.blocker-notice-label{margin-inline-end:2px;white-space:nowrap}.blocker-notice .blocker-shortcut{display:inline-flex;align-items:center;justify-content:center;flex:none;min-width:46px;min-height:28px;padding:3px 7px;border-radius:6px;font-size:12px;line-height:1.5;white-space:nowrap;font-variant-numeric:tabular-nums}.blocker-shortcut[aria-current="true"]{border-color:var(--vscode-focusBorder,#468cdb)}@media(max-width:850px){.pr-detail-layout{display:block}.pr-commit-tree{position:static;max-height:240px;border-left:0;border-top:1px solid var(--vscode-panel-border,#555);margin-top:14px}}
 .pr-detail-layout.no-commits{display:block}
 .pr-commit-tree[hidden]{display:none}
 .commit-tree-toggle{display:inline-flex;align-items:center;justify-content:center;gap:6px;white-space:nowrap}
@@ -851,9 +851,13 @@ __RATE_LIMIT_FORMATTER__
     list.scrollTop = listScroll;
     const blockerNotice = byId('blocker-notice'); blockerNotice.replaceChildren(); blockerNotice.hidden = !blockers.length;
     if (blockers.length) {
-      show('span', '', 'Needs attention', blockerNotice);
+      show('span', 'blocker-notice-label', 'Needs attention', blockerNotice);
       for (const pr of blockers) {
-        const button = show('button', 'secondary', (pr.blockerOptions?.length ? 'Review #' + pr.number + ' options' : 'View #' + pr.number + ' integration'), blockerNotice);
+        const button = show('button', 'secondary blocker-shortcut', '#' + pr.number, blockerNotice);
+        const action = pr.blockerOptions?.length ? 'Review #' + pr.number + ' options' : 'View #' + pr.number + ' integration';
+        button.title = action;
+        button.setAttribute('aria-label', action);
+        if (selected === pr.number) button.setAttribute('aria-current', 'true');
         button.addEventListener('click', () => { selected = pr.number; dispatch('select-pr', pr.number); render(); });
       }
     }

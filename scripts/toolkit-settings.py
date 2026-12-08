@@ -24,6 +24,7 @@ from message_bar import DEFAULT_MESSAGE_BAR_LAYOUT_JSON, MESSAGE_BAR_VISIBILITY_
 
 DEFAULT_PLACEHOLDER_PREFIX = "hoof_"
 PLACEHOLDER_PREFIX_PATTERN = r"[A-Za-z][A-Za-z0-9_-]{0,14}_"
+DEFAULT_WORKBENCH_CSS_PATH = "~/Library/Application Support/Sweetiebot/workbench.css"
 
 
 DEFAULT_SETTINGS = {
@@ -58,6 +59,17 @@ DEFAULT_SETTINGS = {
     "autoPublishNewBranches": False,
     "automaticBranchCleanup": True,
     "automaticWorkspaceCleanup": True,
+    "stagingGroups": False,
+    "caseOnlyRenameDetection": True,
+    "prewarmBranchWorktrees": True,
+    "preparedWorktreesPerRepository": "3",
+    "replenishPreparedWorktrees": True,
+    "preparedWorktreeIdleMinutes": "30",
+    "promptForIndependentWorkspaceTrust": True,
+    "mergePostStatusUpdates": False,
+    "mergeAutoFixCi": True,
+    "mergeAutoFixConflicts": False,
+    "mergeAutoFixCiMethod": "web",
     "pullRequestAutoRefresh": True,
     "pullRequestRefreshIntervalSeconds": "120",
     "pullRequestQuickMerge": True,
@@ -73,6 +85,8 @@ DEFAULT_SETTINGS = {
     "mergeTimelineTimestampMode": "hidden",
     "mergeSidebarWidthPercent": "37",
     "mergeTimelineHeightPercent": "34",
+    "aiReviewAccount": "",
+    "aiReviewModel": "qwen2.5-coder:7b",
     "kefaniaAutoShareCodexChat": False,
     "kefaniaUseThemeColors": True,
     "kefaniaShowCloseButton": True,
@@ -110,6 +124,9 @@ DEFAULT_SETTINGS = {
     "cloudRepositorySync": False,
     "cmdClickCloseOthers": False,
     "compactWindowButton": True,
+    "hideBottomPanelControls": False,
+    "fileIconColor": "",
+    "customWorkbenchCssPath": DEFAULT_WORKBENCH_CSS_PATH,
     "newWorkspaceWindowButton": True,
     "windowHeading": "",
     "windowName": "",
@@ -127,7 +144,6 @@ DEFAULT_SETTINGS = {
     "aiCoremlModel": "qwen3.5-2b",
     "aiCoremlLowMemoryModel": "qwen3.5-0.8b",
     "aiCoremlCommand": "~/Library/Application Support/Sweetiebot/ANE/sweetiebot-ane",
-    "durableBackgroundCommits": False,
     "placeholderPrefix": DEFAULT_PLACEHOLDER_PREFIX,
     "aiDetailedCommitStyle": False,
     "aiTitleExplanations": False,
@@ -168,6 +184,7 @@ DEFAULT_SETTINGS = {
     "codexResetTimePieIndicator": False,
     "codexHidePromotions": False,
     "codexHideDictation": False,
+    "codexAlwaysIdeContext": True,
     "codexShortModelLabels": False,
     "codexHideChatTimestamps": False,
     "codexShowCannon": False,
@@ -281,6 +298,15 @@ def read_git_string(key, default, preserve_empty=False):
     return value if value or preserve_empty else default
 
 
+def resolve_workbench_css_path(value):
+    if not value:
+        return None
+    path = Path.home() / value[2:] if value.startswith("~/") else Path(value)
+    if not path.is_absolute() or path.suffix.lower() != ".css":
+        raise ValueError("Enter an absolute path or a path starting with ~/ to a .css file.")
+    return path
+
+
 def load_settings():
     settings = {}
     for name, default in DEFAULT_SETTINGS.items():
@@ -296,7 +322,7 @@ def load_settings():
             settings[name] = read_git_string(
                 git_key,
                 default,
-                preserve_empty=name == "branchNameDisabledPacks",
+                preserve_empty=name in {"branchNameDisabledPacks", "customWorkbenchCssPath"},
             )
     # Honor an existing right-hand preference until the user saves a dropdown choice.
     new_position = read_git_string(SETTING_KEYS["kefaniaCloseButtonPosition"], None)
@@ -377,6 +403,17 @@ SETTING_KEYS = {
     "autoPublishNewBranches": "sweetiebot.auto-publish-new-branches",
     "automaticBranchCleanup": "sweetiebot.automatic-branch-cleanup",
     "automaticWorkspaceCleanup": "sweetiebot.automatic-workspace-cleanup",
+    "stagingGroups": "sweetiebot.staging-groups",
+    "caseOnlyRenameDetection": "sweetiebot.case-only-rename-detection",
+    "prewarmBranchWorktrees": "sweetiebot.prewarm-branch-worktrees",
+    "preparedWorktreesPerRepository": "sweetiebot.prepared-worktrees-per-repository",
+    "replenishPreparedWorktrees": "sweetiebot.replenish-prepared-worktrees",
+    "preparedWorktreeIdleMinutes": "sweetiebot.prepared-worktree-idle-minutes",
+    "promptForIndependentWorkspaceTrust": "sweetiebot.prompt-for-independent-workspace-trust",
+    "mergePostStatusUpdates": "sweetiebot.merge-post-status-updates",
+    "mergeAutoFixCi": "sweetiebot.merge-auto-fix-ci",
+    "mergeAutoFixConflicts": "sweetiebot.merge-auto-fix-conflicts",
+    "mergeAutoFixCiMethod": "sweetiebot.merge-auto-fix-ci-method",
     "pullRequestAutoRefresh": "sweetiebot.pull-request-auto-refresh",
     "pullRequestRefreshIntervalSeconds": "sweetiebot.pull-request-refresh-interval-seconds",
     "pullRequestQuickMerge": "sweetiebot.pull-request-quick-merge",
@@ -396,6 +433,8 @@ SETTING_KEYS = {
     "kefaniaUseThemeColors": "sweetiebot.kefania-use-theme-colors",
     "kefaniaShowCloseButton": "sweetiebot.kefania-show-close-button",
     "kefaniaCloseAfterMerge": "sweetiebot.kefania-close-after-merge",
+    "aiReviewAccount": "sweetiebot.ai-review-account",
+    "aiReviewModel": "sweetiebot.ai-review-model",
     "kefaniaCloseButtonPosition": "sweetiebot.kefania-close-button-position",
     "ludicrousMode": "sweetiebot.ludicrous-mode",
     "chatgptProjectUrl": "sweetiebot.chatgpt-project-url",
@@ -429,6 +468,9 @@ SETTING_KEYS = {
     "cloudRepositorySync": "sweetiebot.cloud-repository-sync",
     "cmdClickCloseOthers": "sweetiebot.cmd-click-close-others",
     "compactWindowButton": "sweetiebot.compact-window-button",
+    "hideBottomPanelControls": "sweetiebot.hide-bottom-panel-controls",
+    "fileIconColor": "sweetiebot.file-icon-color",
+    "customWorkbenchCssPath": "sweetiebot.custom-workbench-css-path",
     "newWorkspaceWindowButton": "sweetiebot.new-workspace-window-button",
     "windowHeading": "sweetiebot.window-heading",
     "windowName": "sweetiebot.window-name",
@@ -446,7 +488,6 @@ SETTING_KEYS = {
     "aiCoremlModel": "sweetiebot.ai-coreml-model",
     "aiCoremlLowMemoryModel": "sweetiebot.ai-coreml-low-memory-model",
     "aiCoremlCommand": "sweetiebot.ai-coreml-command",
-    "durableBackgroundCommits": "sweetiebot.durable-background-commits",
     "placeholderPrefix": "sweetiebot.placeholder-prefix",
     "aiDetailedCommitStyle": "sweetiebot.ai-detailed-commit-style",
     "aiTitleExplanations": "sweetiebot.ai-title-explanations",
@@ -487,6 +528,7 @@ SETTING_KEYS = {
     "codexResetTimePieIndicator": "sweetiebot.codex-reset-time-pie-indicator",
     "codexHidePromotions": "sweetiebot.codex-hide-promotions",
     "codexHideDictation": "sweetiebot.codex-hide-dictation",
+    "codexAlwaysIdeContext": "sweetiebot.codex-always-ide-context",
     "codexShortModelLabels": "sweetiebot.codex-short-model-labels",
     "codexHideChatTimestamps": "sweetiebot.codex-hide-chat-timestamps",
     "codexShowCannon": "sweetiebot.codex-show-cannon",
@@ -530,6 +572,7 @@ VSCODE_SETTINGS = {
     },
     "vscodeSettings": {
         "compactWindowButton": "compactWindowButton",
+        "hideBottomPanelControls": "hideBottomPanelControls",
         "newWorkspaceWindowButton": "newWorkspaceWindowButton",
         "windowHeading": "windowHeading",
         "windowName": "windowName",
@@ -551,6 +594,17 @@ VSCODE_SETTINGS = {
         "autoPublishNewBranches": "autoPublishNewBranches",
         "automaticBranchCleanup": "automaticBranchCleanup",
         "automaticWorkspaceCleanup": "automaticWorkspaceCleanup",
+        "stagingGroups": "stagingGroups",
+        "caseOnlyRenameDetection": "caseOnlyRenameDetection",
+        "prewarmBranchWorktrees": "prewarmBranchWorktrees",
+        "preparedWorktreesPerRepository": "preparedWorktreesPerRepository",
+        "replenishPreparedWorktrees": "replenishPreparedWorktrees",
+        "preparedWorktreeIdleMinutes": "preparedWorktreeIdleMinutes",
+        "promptForIndependentWorkspaceTrust": "promptForIndependentWorkspaceTrust",
+        "mergePostStatusUpdates": "mergePostStatusUpdates",
+        "mergeAutoFixCi": "mergeAutoFixCi",
+        "mergeAutoFixConflicts": "mergeAutoFixConflicts",
+        "mergeAutoFixCiMethod": "mergeAutoFixCiMethod",
         "singleRepositoryPerWindow": "singleRepositoryPerWindow",
         "cloudRepositorySync": "cloudRepositorySync",
         "gitGraphRelativeDates": "gitGraphRelativeDates",
@@ -578,9 +632,9 @@ VSCODE_SETTINGS = {
         "chatgptProjectUrl": "chatgptProjectUrl",
         "chatgptReviewProjectUrl": "chatgptReviewProjectUrl",
         "spellcheckDateFormat": "spellcheckDateFormat",
+        "aiReviewModel": "aiReviewModel",
         "codexKeepAwake": "codexKeepAwake",
         "codexContinueAtReset": "codexContinueAtReset",
-        "durableBackgroundCommits": "durableBackgroundCommits",
     },
     "appUpdateSettings": {"mode": "nativeAppUpdateMode"},
     "extensionUpdateSettings": {"autoCheckUpdates": "nativeExtensionAutoCheckUpdates", "autoUpdate": "nativeExtensionAutoUpdate"},

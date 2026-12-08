@@ -51,29 +51,90 @@ class SettingsPreferencesTests(unittest.TestCase):
             for group, root in (("workspaceSearch", "sweetiebot.workspaceSearch"), ("vscodeSettings", "sweetiebot"))
             for key in toolkit_settings.VSCODE_SETTINGS[group]
         }
-        # Extension-native and repository-scoped settings do not belong
-        # to the global Git-backed configurator's managed controls.
+        # Session flags are generated internally; the repository allowance is
+        # independent of the global spellcheck checkbox.
         self.assertEqual(properties - exposed, {
-            "sweetiebot.caseOnlyRenameDetection",
             "sweetiebot.postCommitSpellcheck",
             "sweetiebot.startCompactPRSession",
             "sweetiebot.startExpandedMergeSession",
-            "sweetiebot.promptForIndependentWorkspaceTrust",
-            "sweetiebot.mergePostStatusUpdates",
-            "sweetiebot.mergeAutoFixCi",
-            "sweetiebot.mergeAutoFixConflicts",
-            "sweetiebot.mergeAutoFixCiMethod",
-            # The standby pool is configured directly through VS Code Settings.
-            "sweetiebot.prewarmBranchWorktrees",
-            "sweetiebot.preparedWorktreesPerRepository",
-            "sweetiebot.replenishPreparedWorktrees",
-            "sweetiebot.preparedWorktreeIdleMinutes",
         })
         self.assertFalse(exposed - properties)
         page = configurator.render_form(install.DEFAULT_SETTINGS, [], "Ready", "test-token", "Save")
         for name in controls:
             if name not in {"branchNameDisabledPacks", "kefaniaShowCloseButton"}:
                 self.assertIn(f'name="{name}"', page)
+
+    def test_magic_settings_filter_preserves_native_configuration(self):
+        native = "parseSetting(e,t){if(!this.matchesScope(t))return;return {key:e}}"
+        changes = install.magic_settings_only_edits(native)
+        self.assertEqual(len(changes), 1)
+        original, replacement = changes[0]
+        patched = native.replace(original, replacement, 1)
+        self.assertIn('if(e.startsWith("sweetiebot."))return;', patched)
+        self.assertEqual(patched.replace(replacement, original, 1), native)
+        self.assertEqual(install.magic_settings_only_edits("unrelated"), [])
+
+    def test_new_magic_settings_round_trip(self):
+        values = form_values()
+        values.pop("caseOnlyRenameDetection", None)
+        values["preparedWorktreesPerRepository"] = ["4"]
+        values["preparedWorktreeIdleMinutes"] = ["45"]
+        values["mergeAutoFixCiMethod"] = ["codex"]
+        payload = configurator.extension_settings_payload(configurator.parse_submission(values))
+        self.assertFalse(payload["vscodeSettings"]["caseOnlyRenameDetection"])
+        self.assertEqual(payload["vscodeSettings"]["preparedWorktreesPerRepository"], 4)
+        self.assertEqual(payload["vscodeSettings"]["preparedWorktreeIdleMinutes"], 45)
+        self.assertEqual(payload["vscodeSettings"]["mergeAutoFixCiMethod"], "codex")
+
+    def test_ai_reviewer_has_independent_tab_and_validates_login(self):
+        values = form_values()
+        self.assertEqual(configurator.parse_submission(values)["aiReviewAccount"], "")
+        values["aiReviewAccount"] = ["dedicated-reviewer"]
+        parsed = configurator.parse_submission(values)
+        self.assertEqual(parsed["aiReviewAccount"], "dedicated-reviewer")
+        page = configurator.render_form(parsed, [], "Ready", "test-token", "Save")
+        self.assertIn(">AI GitHub Account</button>", page)
+        self.assertIn('name="aiReviewAccount"', page)
+        self.assertIn('id="ai-review-setup">Set up account</button>', page)
+        self.assertIn('id="ai-review-check"', page)
+        self.assertIn('id="ai-review-status"', page)
+        for invalid in ("someone@example.com", "bad username", "-leading", "a" * 40):
+            values["aiReviewAccount"] = [invalid]
+            with self.assertRaises(ValueError):
+                configurator.parse_submission(values)
+        with patch.object(configurator.subprocess, "run", side_effect=[
+                SimpleNamespace(stdout="secret-token\n"),
+                SimpleNamespace(stdout="dedicated-reviewer\n")]) as run:
+            self.assertEqual(configurator.check_ai_reviewer("dedicated-reviewer"),
+                             {"login": "dedicated-reviewer"})
+            self.assertEqual(run.call_args_list[0].args[0][-1], "dedicated-reviewer")
+            self.assertNotIn("GH_TOKEN", run.call_args_list[0].kwargs["env"])
+            self.assertEqual(run.call_args_list[1].kwargs["env"]["GH_TOKEN"], "secret-token")
+
+    def test_ai_account_setup_starts_device_login_and_restores_previous_account(self):
+        account = "starlight-pony"
+        process = unittest.mock.MagicMock()
+        process.__enter__.return_value = process
+        process.stdout = iter(["! One-time code (ABCD-EFGH) copied to clipboard\n"])
+        process.wait.return_value = process.poll.return_value = 0
+        events = []
+        with patch.object(configurator.shutil, "which", return_value="/test/bin/gh"), \
+             patch.object(configurator, "check_ai_reviewer", side_effect=[
+                 RuntimeError("Missing login"), {"login": account}]) as check, \
+             patch.object(configurator.subprocess, "run", side_effect=[
+                 SimpleNamespace(stdout="original-account\n"), SimpleNamespace(stdout=account + "\n"),
+                 SimpleNamespace(returncode=0)]) as run, \
+             patch.object(configurator.subprocess, "Popen", return_value=process) as popen, \
+             patch.object(configurator.webbrowser, "open") as open_browser:
+            self.assertEqual(configurator.setup_ai_reviewer(account, events.append), {"login": account})
+        self.assertEqual(events, [{"code": "ABCD-EFGH"}])
+        self.assertEqual(popen.call_args.args[0], [
+            "/test/bin/gh", "auth", "login", "--hostname", "github.com", "--web", "--clipboard"])
+        self.assertNotIn("GH_TOKEN", popen.call_args.kwargs["env"])
+        open_browser.assert_called_once_with("https://github.com/login/device")
+        self.assertEqual(run.call_args.args[0], [
+            "/test/bin/gh", "auth", "switch", "--hostname", "github.com", "--user", "original-account"])
+        self.assertEqual([call.args for call in check.call_args_list], [(account,), (account,)])
 
     def test_kefania_chat_publication_is_opt_in_and_warns_before_saving(self):
         values = form_values()

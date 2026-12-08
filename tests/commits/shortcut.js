@@ -18,8 +18,18 @@ const manifest = require('../../extension/package.json');
   let repositories = [first];
   let pickResult;
   let pickerItems;
+  let grouped = false;
   const vscode = {
     Uri: { from: uri => uri },
+    workspace: { getConfiguration(section, uri) {
+      assert.equal(section, 'sweetiebot');
+      assert(repositories.some(repo => repo.rootUri === uri));
+      return { get(key, fallback) {
+        assert.equal(key, 'stagingGroups');
+        assert.equal(fallback, false);
+        return grouped && uri === first.rootUri;
+      } };
+    } },
     extensions: { getExtension(id) {
       assert.equal(id, 'vscode.git');
       return { async activate() {
@@ -101,6 +111,22 @@ const manifest = require('../../extension/package.json');
   second.inputBox.value = 'Another draft';
   await handlers.get('sweetiebot.commit')(first.rootUri);
   assert.deepEqual(calls.pop(), ['git.commit', first.rootUri]);
+
+  // Grouped mode never reaches native all-index Git, even for a prefilled draft.
+  grouped = true;
+  first.inputBox.value = 'First group draft';
+  await handlers.get('sweetiebot.commit')(first.rootUri);
+  assert.deepEqual(calls.pop(), ['sweetiebot.commitFirstStagingGroup', first.rootUri]);
+  await handlers.get('sweetiebot.commit')(second.rootUri);
+  assert.deepEqual(calls.pop(), ['git.commit', second.rootUri]);
+  const executeCommand = vscode.commands.executeCommand;
+  vscode.commands.executeCommand = (...args) => {
+    calls.push(args);
+    return Promise.reject(new Error('Group provider unavailable'));
+  };
+  await assert.rejects(handlers.get('sweetiebot.commit')(first.rootUri), /unavailable/);
+  assert.deepEqual(calls.splice(0), [['sweetiebot.commitFirstStagingGroup', first.rootUri]]);
+  vscode.commands.executeCommand = executeCommand;
 
   context.subscriptions.forEach(disposable => disposable.dispose());
   assert.equal(handlers.size, 0);

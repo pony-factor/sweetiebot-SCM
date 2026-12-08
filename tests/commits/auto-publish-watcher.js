@@ -83,6 +83,46 @@ const tick = () => new Promise(resolve => setTimeout(resolve,650));
     pushAfterCommit=false;
     repository.state.HEAD={name:'push-disabled',commit:'b'.repeat(40),ahead:1,behind:0,upstream:{remote:'origin',name:'push-disabled'}};
     change();await tick();assert.equal(calls.length,6,'Unchecking push keeps existing-branch commits local');
+    const execute = vscode.commands.executeCommand;
+    const originalNow = Date.now;
+    const originalSetTimeout = global.setTimeout;
+    let retry, offline = true, advance = 0;
+    const fallback = new Error('Failed to verify the branch', {
+      cause: Object.assign(new Error('Git failed'), { stderr: 'fatal: Could not resolve host: github.com' })
+    });
+    try {
+      Date.now = () => originalNow() + advance;
+      global.setTimeout = (task, delay, ...args) => {
+        if (delay >= 29000) {
+          retry = { task, delay };
+          return originalSetTimeout(() => {}, delay);
+        }
+        return originalSetTimeout(task, delay, ...args);
+      };
+      vscode.commands.executeCommand = async (...args) => {
+        if (!offline) return execute(...args);
+        calls.push(args);
+        throw fallback;
+      };
+      enabled = true;
+      repository.state.HEAD = { name: 'offline-topic', commit: 'c'.repeat(40) };
+      change();
+      await tick();
+      assert.equal(calls.length, 7, 'One publication attempt can discover the outage');
+      assert.equal(retry.delay, 30000, 'An offline publication schedules a quiet retry');
+      change();
+      await tick();
+      assert.equal(calls.length, 7, 'Repository events respect the network backoff');
+      offline = false;
+      advance = 31000;
+      retry.task();
+      await tick();
+      assert.equal(calls.length, 8, 'The scheduled retry resumes publication without a new Git event');
+    } finally {
+      Date.now = originalNow;
+      global.setTimeout = originalSetTimeout;
+      vscode.commands.executeCommand = execute;
+    }
     console.log('Repository automatic publishing watcher checks passed.');
   } finally {context.subscriptions.forEach(item=>item.dispose()); module.resolveDefaultBranch=resolveDefaultBranch;await fs.rm(trial,{recursive:true,force:true});}
 })().catch(error=>{console.error(error);process.exitCode=1;});

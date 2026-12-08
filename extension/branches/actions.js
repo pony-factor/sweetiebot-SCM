@@ -13,8 +13,10 @@ const { promisify } = require('node:util');
 const { isConflictState, offerConflictRecoveryOptions, generatePreview, safeRelative } = require('../merge/lindsey-conflicts');
 const { reviewSyncConflicts, queueSyncReport, registerSyncReportPublisher } = require('../merge/sync-review');
 const { createResolutionCommits, validateDecisions } = require('../merge/resolution-commits');
-const { loadBranchNameHistory, chooseBranchName, saveBranchNameHistory } = require('./name-selection');
+const { discoverReferenceMigrations, migrationReviewPaths, verifyReferenceMigrations } = require('../merge/semantic-sync');
+const { withReservedBranchName, availableBranchNames } = require('./name-selection');
 const { listBranchStrip, checkoutBranchStrip } = require('./strip');
+const { preparePullRequestBranch } = require('./pr-checkout');
 const { resolvePythonExecutable } = require('../ui/python-runtime');
 const { recoveryPlan } = require('../commits/recovery/finalized');
 const { mergedBranchAction, mergedBranchStatus, warnMergedBranch } = require('./merged-branch');
@@ -168,6 +170,7 @@ async function resolveDefaultBranch(repository, remote = 'origin') {
     cwd, timeout: 10000, env: { ...process.env, GIT_TERMINAL_PROMPT: '0' }
   })).stdout.trim();
   let name;
+  let remoteWithoutHead = false;
   try {
     name = (await readRepositoryGitSetting(git, 'sweetiebot.default-branch', ['--local'])).trim();
   } catch { /* No local override. */ }
@@ -186,6 +189,7 @@ async function resolveDefaultBranch(repository, remote = 'origin') {
     try {
       const refs = await git(['ls-remote', '--symref', remote, 'HEAD']);
       name = refs.match(/^ref:\s+refs\/heads\/([^\s]+)\s+HEAD$/m)?.[1];
+      remoteWithoutHead = !refs;
     } catch { /* Use the remote-tracking symbolic ref when offline. */ }
   }
   if (!name) {
@@ -200,6 +204,15 @@ async function resolveDefaultBranch(repository, remote = 'origin') {
       await git(['show-ref', '--verify', `refs/heads/${configured}`]);
       name = configured;
     } catch { /* Do not guess a nonexistent branch. */ }
+  }
+  if (!name && remoteWithoutHead) {
+    try {
+      // Both sides can lack branch refs before the first commit to a new remote.
+      const localBranches = await git(['for-each-ref', '--count=1', 'refs/heads']);
+      if (!localBranches && !(await git(['ls-remote', '--heads', remote]))) {
+        name = await git(['symbolic-ref', '--quiet', '--short', 'HEAD']);
+      }
+    } catch { /* An unknown remote or detached HEAD cannot establish a base. */ }
   }
   if (!name) {
     throw new Error(`Could not determine this repository's default branch. Check ${remote}/HEAD or set a repository-local sweetiebot.default-branch override.`);
@@ -252,6 +265,74 @@ async function automaticPullDivergence(repository, head, target) {
   }
 }
 
+async function fastForwardWorktree(root, head, incoming) {
+  const git = (args, options) => promisify(execFile)('git', args, {
+    cwd: root, timeout: 120000, ...options
+  });
+  const merge = target => git(['merge', '--ff-only', '--no-autostash', target]);
+  const apply = (file, options = []) => git(['apply', '--no-ignore-whitespace', '--whitespace=nowarn',
+    ...options, file]);
+  try {
+    await merge(incoming);
+    return;
+  } catch (mergeError) {
+    // Git also refuses an unstaged edit that is already identical to the
+    // incoming file. Retry only when every overlapping edit is such a copy.
+    const diffOptions = ['--no-ext-diff', '--no-textconv', '--no-renames', '--ignore-submodules=none'];
+    const names = async args => (await git(['diff', ...diffOptions, '--name-only', '-z', ...args, '--']))
+      .stdout.split('\0').filter(Boolean);
+    const tip = (await git(['rev-parse', '--verify', incoming])).stdout.trim();
+    const ref = (await git(['symbolic-ref', '--quiet', 'HEAD'])).stdout.trim();
+    const unchangedHead = async () =>
+      (await git(['symbolic-ref', '--quiet', 'HEAD'])).stdout.trim() === ref &&
+      (await git(['rev-parse', 'HEAD'])).stdout.trim() === head;
+    if (!head || head === tip || !await unchangedHead()) throw mergeError;
+    try { await git(['merge-base', '--is-ancestor', head, tip]); }
+    catch { throw mergeError; }
+    const metadata = (await git(['rev-parse', '--absolute-git-dir'])).stdout.trim();
+    if (['MERGE_HEAD', 'CHERRY_PICK_HEAD', 'REVERT_HEAD', 'rebase-merge', 'rebase-apply', 'sequencer', 'index.lock']
+      .some(marker => existsSync(path.join(metadata, marker)))) throw mergeError;
+    const [changed, unstaged, staged, differsFromIncoming, modified] = await Promise.all([
+      names([head, tip]), names([]), names(['--cached', head]), names([tip]),
+      names(['--diff-filter=M', head, tip])
+    ]);
+    const touched = new Set(changed);
+    const overlap = unstaged.filter(name => touched.has(name));
+    const modifiedPaths = new Set(modified);
+    const mismatches = new Set(differsFromIncoming);
+    if (!overlap.length || staged.some(name => touched.has(name)) ||
+        overlap.some(name => !modifiedPaths.has(name) || mismatches.has(name))) throw mergeError;
+    if (overlap.some(name => name.includes('\ufffd'))) throw mergeError;
+
+    const { stdout: patch } = await git(['--literal-pathspecs', 'diff', ...diffOptions,
+      '--binary', '--full-index', '--no-color', '--src-prefix=a/', '--dst-prefix=b/', head, tip, '--', ...overlap],
+    { encoding: 'buffer', maxBuffer: 32 * 1024 * 1024 });
+    const temporary = await mkdtemp(path.join(os.tmpdir(), 'sweetiebot-auto-pull-'));
+    const patchFile = path.join(temporary, 'incoming.patch');
+    let retainPatch = false;
+    try {
+      await writeFile(patchFile, patch, { mode: 0o600 });
+      if (!await unchangedHead() || await asyncCommitPending({ rootUri: { fsPath: root } })) throw mergeError;
+      // Remove only the already-merged changes from the working files. Git
+      // then owns the fast-forward and carries unrelated staging as usual.
+      await apply(patchFile, ['--reverse']);
+      try {
+        await merge(tip);
+      } catch (error) {
+        try { await apply(patchFile); }
+        catch (restoreError) {
+          retainPatch = true;
+          throw new AggregateError([error, restoreError],
+            `Could not restore the already-merged changes. Recovery patch: ${patchFile}`);
+        }
+        throw error;
+      }
+    } finally {
+      if (!retainPatch) await rm(temporary, { recursive: true, force: true });
+    }
+  }
+}
+
 async function autoPullClean(repository, { fetch = false, remote } = {}) {
   // A commit and a fast-forward both update HEAD. Never let Sweetiebot move the
   // branch ref while VS Code/Git is building or finalizing a commit.
@@ -264,7 +345,7 @@ async function autoPullClean(repository, { fetch = false, remote } = {}) {
   if (fetch) {
     if (repository.state.mergeChanges?.length) return false;
     const fetchStarted = Date.now();
-    await retryFetch(() => repository.fetch({ remote: target.remote, ref: target.name }));
+    await repository.fetch({ remote: target.remote, ref: target.name, silent: true });
     if (repository.rootUri?.fsPath)
       await prepared.noteFetch(repository.rootUri.fsPath, target.remote, target.name, { now: fetchStarted });
     await repository.status();
@@ -300,9 +381,7 @@ async function autoPullClean(repository, { fetch = false, remote } = {}) {
   if (repository.rootUri?.fsPath) {
     // Let Git carry nonconflicting local edits; never create a merge commit or
     // overwrite a changed path. A failed fast-forward preserves the worktree.
-    await promisify(execFile)('git', ['merge', '--ff-only', `refs/remotes/${target.remote}/${target.name}`], {
-      cwd: repository.rootUri.fsPath, timeout: 120000
-    });
+    await fastForwardWorktree(repository.rootUri.fsPath, head.commit, `refs/remotes/${target.remote}/${target.name}`);
   } else {
     await repository.merge(`${target.remote}/${target.name}`);
   }
@@ -334,7 +413,7 @@ async function autoPullDefaultWorktree(repository, openRoots = new Set(), attemp
   const incoming = `refs/remotes/${remote}/${name}`;
   if (await asyncCommitPending(worktreeRepository, { refs: [ref] })) return false;
   const fetchStarted = Date.now();
-  await retryFetch(() => repository.fetch({ remote, ref: name }));
+  await repository.fetch({ remote, ref: name, silent: true });
   await prepared.noteFetch(root, remote, name, { now: fetchStarted });
 
   const before = await git(['rev-parse', '--verify', ref]);
@@ -348,7 +427,7 @@ async function autoPullDefaultWorktree(repository, openRoots = new Set(), attemp
     .some(marker => existsSync(path.join(metadata, marker)))) return false;
   if (await git(['symbolic-ref', '--quiet', 'HEAD'], worktree) !== ref ||
       await git(['rev-parse', 'HEAD'], worktree) !== before) return false;
-  await exec('git', ['merge', '--ff-only', '--no-autostash', tip], { cwd: worktree, timeout: 120000 });
+  await fastForwardWorktree(worktree, before, tip);
   return true;
 }
 
@@ -495,7 +574,8 @@ async function offerBlockedChangesOptions(vscode, repository, command, retry, st
 }
 
 function isTransientNetworkFailure(error) {
-  return /timed? out|timeout|tls handshake|connection (?:reset|closed|refused)|could not resolve host|failed to connect|network is unreachable|no route to host|HTTP (?:502|503|504)|requested URL returned error: (?:502|503|504)/i.test(errorText(error));
+  return /timed? out|timeout|tls handshake|connection (?:reset|closed|refused)|could not resolve host(?:name)?|temporary failure in name resolution|failed to connect|error connecting to api\.github\.com|network is unreachable|no route to host|\b(?:ENOTFOUND|EAI_AGAIN|ENETUNREACH|ECONNRESET|ETIMEDOUT)\b|HTTP (?:502|503|504)|requested URL returned error: (?:502|503|504)/i
+    .test([errorText(error), errorText(error?.cause), error?.code, error?.cause?.code].join('\n'));
 }
 
 async function verifiedLocalBranchStart(repository, defaultBranch) {
@@ -703,36 +783,30 @@ async function createBranch(repository, { defaultBranch, remote, names, isolateB
         { cwd: root, timeout: 10000 });
       originalTip = stdout.trim();
     }
-    const refs = await repository.getRefs({ pattern: ['refs/heads', `refs/remotes/${remote}`] });
-    const used = new Set(refs.flatMap(ref => [
-      ref.name, ref.name?.startsWith(`${remote}/`) ? ref.name.slice(remote.length + 1) : ref.name
-    ]));
-    const available = [...new Set(names)].filter(name => !used.has(name));
-    if (!available.length) throw new Error('All configured pony branch names are already in use.');
-    const history = await loadBranchNameHistory(repository);
-    const { branch, selected } = chooseBranchName(available, history.selected, secureRandomInt);
-    await repository.status();
-    if (repository.state.HEAD?.name !== continueFromBranch
-        || (originalTip && repository.state.HEAD.commit !== originalTip)) {
-      throw new Error('The original branch advanced or changed. Review it before creating a new branch.');
-    }
-    if (hasGitMetadata) {
-      // Use Sweetiebot's own lock-aware fork to avoid the Git wrapper's
-      // pending-job checkout gate. The original tip is pinned under that lock.
-      const localScript = path.join(__dirname, '../background-commit.py');
-      const script = existsSync(localScript) ? localScript
-        : path.join(__dirname, '../../scripts/background-commit.py');
-      await promisify(execFile)(resolvePythonExecutable(), [
-        script, '--fork-verified', `refs/heads/${continueFromBranch}`,
-        branch, `refs/heads/${continueFromBranch}`, originalTip
-      ], { cwd: root, timeout: 120000 });
+    return withReservedBranchName(repository, () => availableBranchNames(repository, names, remote),
+      secureRandomInt, async branch => {
       await repository.status();
-    } else {
-      // API fixtures and virtual repositories retain the normal Git API path.
-      await repository.createBranch(branch, true, originalTip || `refs/heads/${continueFromBranch}`);
-    }
-    await saveBranchNameHistory(history.file, selected);
-    return branch;
+      if (repository.state.HEAD?.name !== continueFromBranch
+          || (originalTip && repository.state.HEAD.commit !== originalTip)) {
+        throw new Error('The original branch advanced or changed. Review it before creating a new branch.');
+      }
+      if (hasGitMetadata) {
+        // Use Sweetiebot's own lock-aware fork to avoid the Git wrapper's
+        // pending-job checkout gate. The original tip is pinned under that lock.
+        const localScript = path.join(__dirname, '../background-commit.py');
+        const script = existsSync(localScript) ? localScript
+          : path.join(__dirname, '../../scripts/background-commit.py');
+        await promisify(execFile)(resolvePythonExecutable(), [
+          script, '--fork-verified', `refs/heads/${continueFromBranch}`,
+          branch, `refs/heads/${continueFromBranch}`, originalTip
+        ], { cwd: root, timeout: 120000 });
+        await repository.status();
+      } else {
+        // API fixtures and virtual repositories retain the normal Git API path.
+        await repository.createBranch(branch, true, originalTip || `refs/heads/${continueFromBranch}`);
+      }
+      return branch;
+    });
   }
   let merged = null;
   let offlineReason = '';
@@ -748,15 +822,12 @@ async function createBranch(repository, { defaultBranch, remote, names, isolateB
     }
   }
   if (merged) {
-    const refs = await repository.getRefs({ pattern: ['refs/heads', `refs/remotes/${remote}`] });
-    const used = new Set(refs.flatMap(ref => [ref.name, ref.name?.replace(`${remote}/`, '')]));
-    const history = await loadBranchNameHistory(repository);
-    const { branch, selected } = chooseBranchName([...new Set(names)].filter(name => !used.has(name)),
-      history.selected, secureRandomInt);
-    await mergedBranchAction(repository, '--new-branch', branch, remote);
-    await saveBranchNameHistory(history.file, selected);
-    await repository.status();
-    return branch;
+    return withReservedBranchName(repository, () => availableBranchNames(repository, names, remote),
+      secureRandomInt, async branch => {
+        await mergedBranchAction(repository, '--new-branch', branch, remote);
+        await repository.status();
+        return branch;
+      });
   }
   let original = repository.state.HEAD?.name;
   let start;
@@ -805,42 +876,29 @@ async function createBranch(repository, { defaultBranch, remote, names, isolateB
       offlineReason ||= errorText(error);
     }
   }
-  const [refs, history] = await Promise.all([
-    repository.getRefs({ pattern: ['refs/heads', `refs/remotes/${remote}`] }),
-    loadBranchNameHistory(repository)
-  ]);
-  const used = new Set(refs.flatMap(ref => [
-    ref.name,
-    ref.name?.startsWith(`${remote}/`) ? ref.name.slice(remote.length + 1) : ref.name
-  ]));
-  const available = [...new Set(names)].filter(name => !used.has(name));
-  if (!available.length) throw new Error('All configured pony branch names are already in use.');
-  const { branch, selected } = chooseBranchName(available, history.selected, secureRandomInt);
-  await repository.status();
-  if (repository.state.HEAD?.name !== original) throw new Error('The active branch changed while preparing the new branch.');
-  const isolated = isolateBranch && await isolateBranch(branch, start, {
-    forkScript, source: `refs/heads/${defaultBranch}`, expectedHead: `refs/heads/${original}`
-  });
-  if (isolated) {
-    // The shared main checkout stays on main even while its title jobs finish.
-  } else if (forkScript) {
-    await promisify(execFile)(resolvePythonExecutable(), [
-      forkScript, '--fork-branch', `refs/heads/${defaultBranch}`, branch, `refs/heads/${original}`
-    ], { cwd: repository.rootUri.fsPath, timeout: 120000 });
-    await repository.status();
-  } else {
-    await repository.createBranch(branch, true, start);
-  }
-  try {
-    await saveBranchNameHistory(history.file, selected);
-  } catch (error) {
-    throw new Error(`Created branch "${branch}", but could not save its name history: ${error.message}`, { cause: error });
-  }
-  if (offlineReason) {
-    try { onOfflineMain?.({ branch, defaultBranch, reason: offlineReason }); }
-    catch { /* Notification failure must not invalidate an already-created branch. */ }
-  }
-  return branch;
+  return withReservedBranchName(repository, () => availableBranchNames(repository, names, remote),
+    secureRandomInt, async branch => {
+      await repository.status();
+      if (repository.state.HEAD?.name !== original) throw new Error('The active branch changed while preparing the new branch.');
+      const isolated = isolateBranch && await isolateBranch(branch, start, {
+        forkScript, source: `refs/heads/${defaultBranch}`, expectedHead: `refs/heads/${original}`
+      });
+      if (isolated) {
+        // The shared main checkout stays on main even while its title jobs finish.
+      } else if (forkScript) {
+        await promisify(execFile)(resolvePythonExecutable(), [
+          forkScript, '--fork-branch', `refs/heads/${defaultBranch}`, branch, `refs/heads/${original}`
+        ], { cwd: repository.rootUri.fsPath, timeout: 120000 });
+        await repository.status();
+      } else {
+        await repository.createBranch(branch, true, start);
+      }
+      if (offlineReason) {
+        try { onOfflineMain?.({ branch, defaultBranch, reason: offlineReason }); }
+        catch { /* Notification failure must not invalidate an already-created branch. */ }
+      }
+      return branch;
+    });
 }
 
 async function publishBranch(repository, { branch, remote, automatic = false }) {
@@ -1285,7 +1343,7 @@ async function confirmUnverifiedLocalDeletion(vscode, repository, {
   });
 }
 
-async function syncBranch(repository, { branch, defaultBranch, remote, strategy = 'squash', reviewConflicts,
+async function syncBranch(repository, { branch, defaultBranch, remote, strategy = 'merge', reviewConflicts,
   resolveConflicts, createPublisher = require('./sync-main').syncPublisher }) {
   if (!branch) throw new Error('Select a branch to sync.');
   if (!['squash', 'merge'].includes(strategy)) throw new Error('Unknown branch synchronization strategy.');
@@ -1375,14 +1433,20 @@ async function syncBranch(repository, { branch, defaultBranch, remote, strategy 
         throw new Error('Sync staged changes outside the automatic Git merge result. Review and commit substantive edits in their own human-authored commit before retrying.');
       }
     };
-    const confirmConflict = async (headBefore, expectedTree) => {
-      if (expectedTree !== null || typeof reviewConflicts !== 'function') return true;
-      const targetSha = await git(['rev-parse', target]);
+    const confirmConflict = async (headBefore, expectedTree, migrations, targetSha) => {
+      if (expectedTree !== null && !migrations.length) return true;
+      if (typeof reviewConflicts !== 'function') {
+        if (migrations.length) throw Error('Configuration migration requires Lindsey semantic review before synchronization.');
+        return true;
+      }
       const approved = await reviewConflicts(repository, {
         branch, defaultBranch, remote, strategy, targetRef: target, head: headBefore, target: targetSha,
-        publishingRepository: publish?.repository, publishingRemote
+        publishingRepository: publish?.repository, publishingRemote, usesApp: publish?.usesApp, migrations
       });
       if (!approved) return false;
+      if (migrations.length && (!approved.lindsey || !publish || typeof resolveConflicts !== 'function')) {
+        throw Error('Configuration migration requires an approved Lindsey integration preview.');
+      }
       conflictChoice = approved;
       browserReview = approved.browser === true;
       if (browserReview && repository.inputBox.value === message) repository.inputBox.value = previousMessage;
@@ -1396,18 +1460,25 @@ async function syncBranch(repository, { branch, defaultBranch, remote, strategy 
       }
       return true;
     };
-    const merge = async (args, headBefore, expectedTree) => {
+    const merge = async (args, headBefore, expectedTree, migrations) => {
+      let mergeError;
       try { await git(conflictChoice?.browser ? ['-c', 'merge.conflictStyle=diff3', ...args] : args); }
       catch (error) {
         if (expectedTree !== null || !conflictChoice?.lindsey || !publish
             || typeof resolveConflicts !== 'function') throw error;
+        mergeError = error;
+      }
+      if (mergeError || migrations.length) {
+        if (!mergeError) await verifyAutomaticResult(expectedTree);
         const unmerged = await git(['ls-files', '-u', '-z']);
-        if (!unmerged) throw error;
-        const paths = [...new Set(unmerged.split('\0').filter(Boolean).map(entry => entry.slice(entry.indexOf('\t') + 1)))];
+        if (mergeError && !unmerged) throw mergeError;
+        const semanticPaths = await migrationReviewPaths((...args) => git(args), migrations);
+        const paths = [...new Set([...unmerged.split('\0').filter(Boolean).map(entry => entry.slice(entry.indexOf('\t') + 1)),
+          ...semanticPaths])];
         if (!paths.every(safeRelative)) throw Error('Unsupported sync conflict paths.');
         const index = await git(['ls-files', '--stage', '-z']);
         const targetSha = await git(['rev-parse', target]);
-        const proposal = await resolveConflicts(repository, conflictChoice.lindsey);
+        const proposal = await resolveConflicts(repository, conflictChoice.lindsey, semanticPaths);
         if (!proposal) return false;
         await checkBranch();
         if (await git(['rev-parse', 'HEAD']) !== headBefore
@@ -1429,6 +1500,14 @@ async function syncBranch(repository, { branch, defaultBranch, remote, strategy 
         }
         for (const file of proposal.files) {
           const filename = path.join(root, file.path);
+          if (file.deleted === true) {
+            const present = await lstat(filename).then(() => true, error => {
+              if (error.code === 'ENOENT') return false;
+              throw error;
+            });
+            if (present) throw Error('A file approved for deletion reappeared after review. No sync commit was created.');
+            continue;
+          }
           if (!(await lstat(filename)).isFile()) throw Error('A Lindsey proposal changed file type after review.');
           const bytes = await readFile(filename);
           if (createHash('sha256').update(bytes).digest('hex') !== file.sha256) {
@@ -1441,6 +1520,7 @@ async function syncBranch(repository, { branch, defaultBranch, remote, strategy 
             || await git(['ls-files', '--others', '--exclude-standard'])) {
           throw Error('Unreviewed working changes remain. No sync commit was created.');
         }
+        await verifyReferenceMigrations((...args) => git(args), migrations, headBefore, targetSha, await git(['write-tree']));
         resolved = true;
       }
       return true;
@@ -1448,8 +1528,8 @@ async function syncBranch(repository, { branch, defaultBranch, remote, strategy 
     const commitSync = async headBefore => {
       const finalTree = await git(['write-tree']);
       if (finalTree === await git(['rev-parse', headBefore + '^{tree}'])) {
-        // Clear a prepared merge without manufacturing an ancestry-only commit.
-        if (strategy === 'merge') await git(['merge', '--quit']);
+        // A merge can advance the comparison base even if its files are already present.
+        if (strategy === 'merge') return commit(routineCommitMessage);
         return;
       }
       if (!resolution) return commit(resolved
@@ -1480,6 +1560,7 @@ async function syncBranch(repository, { branch, defaultBranch, remote, strategy 
       }
     };
     const recordSync = async before => {
+      if (publish?.usesApp === false) return;
       const sha = await git(['rev-parse', 'HEAD']);
       const targetSha = await git(['rev-parse', target]);
       try {
@@ -1498,17 +1579,19 @@ async function syncBranch(repository, { branch, defaultBranch, remote, strategy 
         await repository.merge(`${remote}/${defaultBranch}`);
       } else if (!await isAncestor()) {
         const headBefore = await git(['rev-parse', 'HEAD']);
+        const targetSha = await git(['rev-parse', target]);
+        const migrations = await discoverReferenceMigrations((...args) => git(args), headBefore, targetSha);
         const expectedTree = await proposedMergeTree(headBefore);
-        if (!await confirmConflict(headBefore, expectedTree)) return false;
+        if (!await confirmConflict(headBefore, expectedTree, migrations, targetSha)) return false;
         // Do not let Git auto-commit with an arbitrary/generated description.
-        if (!await merge(['merge', '--no-ff', '--no-commit', '-m', message, target], headBefore, expectedTree)) return false;
+        if (!await merge(['merge', '--no-ff', '--no-commit', '-m', message, target], headBefore, expectedTree, migrations)) return false;
         await checkBranch();
         if (await git(['rev-parse', 'HEAD']) !== headBefore) {
           throw new Error('The branch advanced during synchronization; no sync commit was created.');
         }
         const mergeHead = await git(['rev-parse', '-q', '--verify', 'MERGE_HEAD']).catch(() => '');
         if (!mergeHead) throw new Error('Git did not leave a verifiable merge to commit.');
-        await verifyAutomaticResult(expectedTree);
+        if (!resolved) await verifyAutomaticResult(expectedTree);
         await commitSync(headBefore);
         if (!resolved) await recordSync(headBefore);
       }
@@ -1517,11 +1600,13 @@ async function syncBranch(repository, { branch, defaultBranch, remote, strategy 
       const headBefore = await git(['rev-parse', 'HEAD']);
       // If the target is already an ancestor there is nothing to incorporate.
       if (!await isAncestor()) {
+        const targetSha = await git(['rev-parse', target]);
+        const migrations = await discoverReferenceMigrations((...args) => git(args), headBefore, targetSha);
         const expectedTree = await proposedMergeTree(headBefore);
-        if (!await confirmConflict(headBefore, expectedTree)) return false;
+        if (!await confirmConflict(headBefore, expectedTree, migrations, targetSha)) return false;
         await checkBranch();
         // A conflict intentionally leaves the index and worktree available to resolve.
-        if (!await merge(['merge', '--squash', target], headBefore, expectedTree)) return false;
+        if (!await merge(['merge', '--squash', target], headBefore, expectedTree, migrations)) return false;
         await checkBranch();
         const staged = await promisify(execFile)('git',
           ['diff', '--cached', '--quiet'], { cwd: root })
@@ -1533,7 +1618,7 @@ async function syncBranch(repository, { branch, defaultBranch, remote, strategy 
           if (await git(['rev-parse', 'HEAD']) !== headBefore) {
             throw new Error('The branch advanced during synchronization; changes were left staged.');
           }
-          await verifyAutomaticResult(expectedTree);
+          if (!resolved) await verifyAutomaticResult(expectedTree);
           await commitSync(headBefore);
           if (!resolved) await recordSync(headBefore);
         }
@@ -1610,7 +1695,8 @@ function registerBranchCommands(vscode, context) {
           if (trial) {
             return await queueRepositoryOperation(repository, async () => {
               await requireFinalizedCommit(repository);
-              return trashExperimentWorkspace(vscode, trial);
+              const { readLudicrousMode } = require('../github/pull-request');
+              return trashExperimentWorkspace(vscode, trial, { ludicrousMode: await readLudicrousMode() });
             });
           }
         }
@@ -1694,8 +1780,8 @@ function registerBranchCommands(vscode, context) {
                 launchPullRequestRepair: (root, selection, sync) =>
                   require('../github/pr-session').launchSyncPullRequestRepair(vscode, context, root, selection, sync)
               }),
-              resolveConflicts: async (repo, lindsey) => {
-                try { return await generatePreview(vscode, repo, { sync: true, lindsey }); }
+              resolveConflicts: async (repo, lindsey, semanticPaths) => {
+                try { return await generatePreview(vscode, repo, { sync: true, lindsey, semanticPaths }); }
                 catch (error) {
                   // Do not replace a failed Lindsey launch with the generic
                   // conflict picker: that hides the reason Sync stopped.
@@ -1721,7 +1807,7 @@ function registerBranchCommands(vscode, context) {
         try {
           return await queueRepositoryOperation(repository, attempt);
         } catch (error) {
-          if (error.lindseySyncFailed) throw error;
+          if (error.lindseySyncFailed || (options.automatic && isTransientNetworkFailure(error))) throw error;
           // Conflicts differ from a dirty checkout and must never be stashed.
           await repository.status();
           if (isConflictState(repository)) {
@@ -1752,6 +1838,12 @@ function registerBranchCommands(vscode, context) {
         const repository = await resolveRepository(uri);
         return await queueRepositoryOperation(repository, async () => {
           await requireFinalizedCommit(repository, { background: false });
+          if (options.pullRequest) {
+            const branch = await preparePullRequestBranch(repository.rootUri.fsPath, options.pullRequest);
+            if (!await routeBranch(vscode, repository, { branch }))
+              throw new Error('Could not open the PR worktree; the source checkout was preserved.');
+            return true;
+          }
           if (await routeBranch(vscode, repository, options)) return options.branch;
           if (options.existingOnly) return false;
           return checkoutBranchStrip(repository, {
@@ -1830,6 +1922,7 @@ function registerBranchCommands(vscode, context) {
   let scanning = false, rescanRequested = false, disposed = false, gitApi;
   const lastFetch = new WeakMap();
   const retryAfter = new WeakMap();
+  const networkBackoff = new WeakMap();
   const listeners = new Map();
   const fingerprint = repository => {
     const state = repository.state || {};
@@ -1881,7 +1974,8 @@ function registerBranchCommands(vscode, context) {
         if (!head?.name || commitInProgress(repository)) continue;
         const now = Date.now();
         if (now < (retryAfter.get(repository) ?? 0)) continue;
-        const fetch = !lastFetch.has(repository) || now - lastFetch.get(repository) >= 60000;
+        const fetch = now >= (networkBackoff.get(repository)?.until ?? 0)
+          && (!lastFetch.has(repository) || now - lastFetch.get(repository) >= 60000);
         // Git may discover an incoming commit through another fetch. Pull it
         // promptly instead of waiting for our next network-fetch interval.
         if (!fetch && (!head.behind || head.ahead)) continue;
@@ -1900,17 +1994,27 @@ function registerBranchCommands(vscode, context) {
           } catch (error) {
             if (error.code !== 1) return; // An unset preference defaults to enabled.
           }
+          let defaultFetchError;
           if (fetch) {
             lastFetch.set(repository, Date.now());
             // A topic window may be the only open window for this Git repository.
-            await autoPullDefaultWorktree(repository, openRoots, checkedDefaultWorktrees).catch(() => {});
+            await autoPullDefaultWorktree(repository, openRoots, checkedDefaultWorktrees).catch(error => {
+              if (isTransientNetworkFailure(error)) defaultFetchError = error;
+            });
             if (disposed || repository.state.HEAD?.name !== head.name) return;
           }
           await autoPullClean(repository, { fetch });
+          if (defaultFetchError) throw defaultFetchError;
           retryAfter.delete(repository);
-        }).catch(() => {
-          // Respect a backoff before retrying overlapping changes.
-          retryAfter.set(repository, Date.now() + 5000);
+          if (fetch) networkBackoff.delete(repository);
+        }).catch(error => {
+          if (isTransientNetworkFailure(error)) {
+            const delay = Math.min(300000, (networkBackoff.get(repository)?.delay ?? 30000) * 2);
+            networkBackoff.set(repository, { delay, until: Date.now() + delay });
+          } else {
+            // Respect a backoff before retrying overlapping changes.
+            retryAfter.set(repository, Date.now() + 5000);
+          }
         }); // Git preserves edits when an incoming path overlaps.
       }
     } finally {
@@ -1953,6 +2057,7 @@ module.exports = {
   beginRepositoryCommit,
   endRepositoryCommit,
   commitInProgress,
+  isTransientNetworkFailure,
   formatGitError,
   explainGitError,
   isBlockedByLocalChanges,

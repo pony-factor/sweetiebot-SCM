@@ -4,6 +4,8 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { execFileSync } = require('node:child_process');
+const { discoverReferenceMigrations, verifyReferenceMigrations, compatibleChanges,
+  keyedMigrationEvidence, applyKeyedJsonEdits } = require('../../../extension/merge/semantic-sync');
 const {
   githubRepository, findSyncPullRequest, reviewSyncConflicts, reportBody, collectSyncEvidence,
   queueSyncReport, publishSyncReports
@@ -55,6 +57,65 @@ async function run() {
     assert.equal(git('rev-parse', 'HEAD'), evidenceHead);
     assert.equal(git('status', '--porcelain'), '');
     assert.equal((await collectSyncEvidence(root, { headSha: '0'.repeat(40), baseSha: incoming })).status, 'unavailable');
+    // A clean textual integration must not hide a redirected dependency.
+    git('switch', '-c', 'semantic-base', ancestor);
+    const write = (name, value) => fs.writeFileSync(path.join(root, name), JSON.stringify(value) + '\n');
+    const beforeRows = [{ source: '/header', destination: '/old#header' }];
+    write('docs.json', { redirects: { $ref: 'redirects.json' } });
+    write('redirects.json', beforeRows);
+    git('add', '.'); git('commit', '-m', 'Old configuration');
+    const semanticBase = git('rev-parse', 'HEAD');
+    git('switch', '-c', 'semantic-topic');
+    const topicRows = [{ source: '/header', destination: '/new/headers' }];
+    write('redirects.json', topicRows);
+    git('commit', '-am', 'Topic updates historical destination');
+    const semanticHead = git('rev-parse', 'HEAD');
+    git('switch', '-c', 'semantic-incoming', semanticBase);
+    fs.mkdirSync(path.join(root, 'config'));
+    write('docs.json', { redirects: { $ref: 'config/redirects.json' } });
+    const incomingRows = [...beforeRows, { source: '/unrelated', destination: '/new' }];
+    write('config/redirects.json', incomingRows);
+    git('add', '.'); git('commit', '-m', 'Incoming config migration');
+    const semanticIncoming = git('rev-parse', 'HEAD');
+    const migrations = await discoverReferenceMigrations(git, semanticHead, semanticIncoming);
+    assert.equal(migrations.length, 1);
+    assert.equal(migrations[0].source, 'redirects.json');
+    assert.equal(migrations[0].destination, 'config/redirects.json');
+    const autoTree = git('merge-tree', '--write-tree', semanticHead, semanticIncoming);
+    await assert.rejects(verifyReferenceMigrations(git, migrations, semanticHead, semanticIncoming, autoTree), /lost compatible changes/);
+    git('merge', '--no-commit', '--no-ff', semanticHead);
+    write('config/redirects.json', [...topicRows, incomingRows[1]]);
+    git('add', 'config/redirects.json');
+    await verifyReferenceMigrations(git, migrations, semanticHead, semanticIncoming, git('write-tree'));
+    assert.deepEqual(compatibleChanges(beforeRows, topicRows, incomingRows, topicRows), ['/unrelated']);
+    const compact = keyedMigrationEvidence(null, topicRows, incomingRows);
+    assert.deepEqual(compact.rows.map(row => row.source), ['/header', '/unrelated']);
+    const edited = applyKeyedJsonEdits(JSON.stringify(incomingRows, null, 2) + '\n',
+      [{ operation: 'upsert', source: '/header', row: topicRows[0] }]);
+    assert.deepEqual(JSON.parse(edited), [...topicRows, incomingRows[1]]);
+    assert.throws(() => applyKeyedJsonEdits(edited,
+      [{ operation: 'upsert', source: '/header', row: { source: '/different' } }]), /identity/);
+    assert.throws(() => applyKeyedJsonEdits(edited,
+      [{ operation: 'remove', source: '/missing' }]), /must exist/);
+    assert.equal(keyedMigrationEvidence(null, [topicRows[0], topicRows[0]], incomingRows), undefined);
+    git('merge', '--abort');
+
+    // Independently added configs have no common JSON baseline.
+    git('switch', '-c', 'semantic-new-topic', ancestor);
+    write('docs.json', { redirects: { $ref: 'redirects.json' } });
+    write('redirects.json', topicRows);
+    git('add', '.'); git('commit', '-m', 'New topic configuration');
+    const newHead = git('rev-parse', 'HEAD');
+    git('switch', '-c', 'semantic-new-incoming', ancestor);
+    fs.mkdirSync(path.join(root, 'config'));
+    write('docs.json', { redirects: { $ref: 'config/redirects.json' } });
+    write('config/redirects.json', incomingRows);
+    git('add', '.'); git('commit', '-m', 'New incoming configuration');
+    const newIncoming = git('rev-parse', 'HEAD');
+    const noBaseline = await discoverReferenceMigrations(git, newHead, newIncoming);
+    assert.equal(noBaseline.length, 1);
+    assert.equal(noBaseline[0].comparableAncestor, false);
+    assert.deepEqual(await discoverReferenceMigrations(git, newIncoming, newIncoming), []);
     git('switch', 'topic');
     git('update-ref', 'refs/remotes/origin/main', target);
     git('merge', '--no-ff', '--no-edit', 'main');
@@ -189,6 +250,16 @@ async function run() {
     }), false);
     assert.equal(launched, 1);
     assert.equal(git('status', '--porcelain'), '', 'The PR repair owns a separate integration and leaves the local checkout ready');
+    choices = ['lindsey'];
+    const missingApp = { ...lindsey, usesApp: false };
+    const localReview = await reviewSyncConflicts(vscode, repository, missingApp, {
+      connect: async () => assert.fail('No installation for the Lindsey resolver'),
+      findPullRequest: () => assert.fail('PR repair requires the App'),
+      launchPullRequestRepair: async () => assert.fail('PR repair requires the App'),
+      prepareInChatGPT: async (_host, _repo, details) => details
+    });
+    assert.equal(localReview.browser, true);
+    assert.equal(await localReview.lindsey(root, 'preview'), missingApp);
     choices = ['lindsey'];
     const prepare = () => {};
     assert.deepEqual(await reviewSyncConflicts(vscode, repository, lindsey, {

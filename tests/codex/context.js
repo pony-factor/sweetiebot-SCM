@@ -10,23 +10,18 @@ function load(name, context) {
 }
 
 async function run() {
-  // Model-only detection must never inspect editor or transcript contents.
+  // Model-only detection must use Codex's code setting, never the overridden
+  // display label, editor, transcript, or open model-menu options.
+  const modelConversationId = '019c56c3-06fc-7db3-a928-9c3607e17129';
   let modelReceive;
   const modelReplies = [];
-  let preferred = {}, fallback = [];
-  const metadata = (text, attrs = {}, shown = true) => ({
-    textContent: text, getAttribute: name => attrs[name] || '',
-    getClientRects: () => shown ? [1] : []
-  });
   const modelView = vm.createContext({
-    window: { addEventListener: (_, listener) => { modelReceive = listener; } },
-    document: { querySelectorAll(selector) {
-      const kind = /^\[data-composer-navigation-target="(model|reasoning)"\]$/.exec(selector)?.[1];
-      if (kind) return preferred[kind] || [];
-      assert(selector.startsWith('[data-composer-body] button,'),
-        'Only composer metadata controls may be queried');
-      return fallback;
-    } }
+    window: { location: { hash: '#/local/' + modelConversationId },
+      addEventListener: (_, listener) => { modelReceive = listener; } },
+    document: { querySelectorAll() {
+      throw new Error('Model attribution must not inspect display controls.');
+    } },
+    scmToolkitActiveCodexModels: Object.create(null)
   });
   load('context-webview.js', modelView);
   modelView.scmToolkitRegisterCodexSnapshot({ postMessage: reply => modelReplies.push(reply) });
@@ -35,26 +30,27 @@ async function run() {
     assert.deepEqual(JSON.parse(JSON.stringify(modelReplies.at(-1).model)), expected);
     assert.equal('text' in modelReplies.at(-1), false);
   };
-  preferred = {model:[metadata('6')], reasoning:[metadata('Med')]};
-  await detect({name:'GPT-6',effort:'Medium'});
-  preferred.model = [metadata('6', {'aria-label':'GPT-6 Codex'})];
-  await detect({name:'GPT-6 Codex',effort:'Medium'});
-  preferred = {model:[metadata('GPT-6 Extra High')]};
-  await detect({name:'GPT-6',effort:'Extra High'});
-  preferred = {model:[metadata('6 Uber')]};
-  await detect({name:'GPT-6',effort:'Extra High'});
-  preferred = {};
-  fallback = [metadata('GPT-6.1', {}, false), metadata('6', {'title':'Select model'}),
-    metadata('Uber', {'aria-label':'Reasoning effort: Extra High'})];
-  await detect({name:'GPT-6',effort:'Extra High'});
-  fallback = [metadata('', {'aria-label':'Model: GPT-6'}), metadata('Light')];
-  await detect({name:'GPT-6',effort:'Low'});
-  fallback = [metadata('Choose model'), metadata('Default')];
-  await detect({name:'',effort:''});
-  fallback = [metadata('GPT-6', {}, false), metadata('High', {}, false)];
+  modelView.scmToolkitActiveCodexModels[modelConversationId] = {
+    model: 'gpt-6.2-sol', effort: 'medium'
+  };
+  await detect({name:'gpt-6.2-sol',effort:'medium'});
+  modelView.scmToolkitActiveCodexModels[modelConversationId] = {
+    model: 'ollama/qwen2.5:7b'
+  };
+  await detect({name:'ollama/qwen2.5:7b',effort:''});
+  modelView.scmToolkitActiveCodexModels[modelConversationId] = {
+    model: {slug:'gpt-5.6-luna'}, effort: 'max'
+  };
+  await detect({name:'gpt-5.6-luna',effort:'max'});
+  delete modelView.scmToolkitActiveCodexModels[modelConversationId];
+  modelView.scmToolkitActiveCodexModel = {
+    conversationId: modelConversationId, model: {id:'ollama/qwen2.5:7b'}, effort: 'high'
+  };
+  await detect({name:'ollama/qwen2.5:7b',effort:'high'});
+  delete modelView.scmToolkitActiveCodexModel;
   await detect({name:'',effort:''});
 
-  const conversationId = '019c56c3-06fc-7db3-a928-9c3607e17129';
+  const conversationId = modelConversationId;
   let receive;
   const responses = [];
   let stage = 0;
@@ -93,6 +89,23 @@ async function run() {
   await receive({ data: { type: 'scm-toolkit-composer-focus-request', id: 'branch-focus' } });
   assert.equal(responses.at(-1).focused, false);
   assert.equal(stage, beforeHandoff, 'Branch identity and focus never invoke Copy or Share, even without flags');
+
+  const paragraph = { create: (_attrs, text) => ({ eq: other => other.text === text, text }) };
+  const editorDocument = { childCount: 2, content: { size: 15 } };
+  const view = { editable: true, state: {
+    doc: editorDocument, schema: { nodes: { paragraph }, text: value => value },
+    tr: { insert: (position, lines) => ({ position, lines }) }
+  }, dispatch(transaction) {
+    assert.equal(transaction.position, 15, 'Append after the existing draft and its rich nodes');
+    assert.deepEqual(Array.from(transaction.lines, line => line.text), ['Fix the concern.', null, '> Review text']);
+    this.state.doc = { lastChild: transaction.lines.at(-1) };
+  } };
+  const editor = { pmViewDesc: { view }, getClientRects: () => [1], closest: () => null, focus() {} };
+  context.document.querySelectorAll = selector => selector.includes('ProseMirror') ? [editor] : [];
+  await receive({ data: { type: 'scm-toolkit-composer-prompt-request', id: 'review-prompt',
+    composerPrompt: 'Fix the concern.\n\n> Review text' } });
+  assert.equal(responses.at(-1).inserted, true);
+  assert.equal(stage, beforeHandoff, 'Drafting must not click a control');
 
   // Editor hydration is retryable, but user activity or a chat change cancels it.
   const focusListeners = new Map(), focusTimers = [];
@@ -378,6 +391,31 @@ async function run() {
   assert(registered.has('sweetiebot.readCodexDeeplink'));
 
   provider.initializeWebview(webview, 'sidebar', () => {});
+  let receiveClipboardReply;
+  const clipboardView = vm.createContext({
+    window: { addEventListener(type, listener) { if (type === 'message') receiveClipboardReply = listener; } },
+    setTimeout, clearTimeout
+  });
+  load('context-webview.js', clipboardView);
+  const clipboardWebview = { postMessage: data => receiveClipboardReply({ data }) };
+  let clipboardRequest;
+  clipboardView.scmToolkitRegisterCodexSnapshot({
+    postMessage(message) {
+      clipboardRequest = message;
+      provider.handleMessage(clipboardWebview, message);
+    }
+  });
+  const firstRead = clipboardView.scmToolkitReadCodexClipboard();
+  await receiveClipboardReply({ data: {
+    type: 'scm-toolkit-clipboard-result', requestId: clipboardRequest.requestId - 1, text: 'stale reply'
+  } });
+  assert.equal(await firstRead, clipboard, 'Match the host reply without requiring webview focus');
+  const readClipboard = hostVscode.env.clipboard.readText;
+  hostVscode.env.clipboard.readText = async () => { throw new Error('clipboard unavailable'); };
+  await assert.rejects(clipboardView.scmToolkitReadCodexClipboard(), /Clipboard read failed/);
+  hostVscode.env.clipboard.readText = readClipboard;
+  assert.equal(await clipboardView.scmToolkitReadCodexClipboard(), clipboard, 'A failed read releases the request');
+
   provider.handleMessage(webview, {type: 'scm-toolkit-checkout-visibility-request',
     threadId: conversationId, requestId: 3});
   await new Promise(resolve => setImmediate(resolve));

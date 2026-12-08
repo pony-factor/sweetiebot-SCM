@@ -230,7 +230,11 @@ assert(handoffPolicy.includes('Do not create or request a synchronization commit
   assert.throws(() => applyResolutionHunks(conflict,[]), /count changed/);
   assert.throws(() => validateResolutionHunks([{path:'../../secrets',hunks:same}]), /safe file/);
   assert.throws(() => validateResolutionHunks([{path:'file.txt',hunks:[{index:1,choice:'ours'}]}]), /ordered/);
-  assert.throws(() => validateResolutionHunks([{path:'file.txt',hunks:[{index:0,choice:'custom'}]}]), /ordered/);
+  const validateHunk = hunk => validateResolutionHunks([{ path: 'file.txt', hunks: [{ index: 0, ...hunk }] }])[0].hunks[0];
+  assert.throws(() => validateHunk({ choice: 'custom' }), /resolved/);
+  assert.deepEqual(validateHunk({ choice: 'custom', text: '' }), { index: 0, choice: 'custom', resolved: '' });
+  assert.throws(() => validateHunk({ choice: 'custom', text: 'a', resolved: 'b' }), /resolved/);
+  assert.throws(() => validateHunk({ choice: 'ours', text: 'a' }), /resolved/);
   const compactDecision=[{path:'file.txt',title:'🛠️ Keep both sides',description:'Retain the corrected main behavior and PR feature.'}];
   const compactHunks=[{path:'file.txt',hunks:[{index:0,choice:'both-ours-first'}]}];
   const compactInput={...input,results:[{...input.results[0],resolutionHunks:compactHunks,

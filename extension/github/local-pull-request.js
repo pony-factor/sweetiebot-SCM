@@ -21,7 +21,7 @@ function registerLocalPullRequestCommand(vscode, context, dependencies = {}) {
     const remote = repository.state.remotes.find(item => item.name === options.remote);
     const url = githubRepository(remote?.pushUrl || remote?.fetchUrl);
     if (!url) throw new Error('The selected remote must identify a GitHub repository.');
-    const waitForCommits = await (dependencies.pendingPRCommits || pendingPRCommits)(vscode, context, repository.rootUri);
+    const waitForCommits = await (dependencies.pendingPRCommits || pendingPRCommits)(vscode, context, repository.rootUri, options.branch);
     if (waitForCommits) await waitForCommits();
     const resolveTarget = dependencies.resolveForkPullRequestTarget || resolveForkPullRequestTarget;
     const chooseTarget = dependencies.chooseForkPullRequestTarget || chooseForkPullRequestTarget;
@@ -41,7 +41,7 @@ function registerLocalPullRequestCommand(vscode, context, dependencies = {}) {
       title: 'Creating new pull request with Kefania instructions', cancellable: false }, () =>
       run(repository.rootUri.fsPath, { repository: selected.repository,
         ...(selected.headRepository ? { headRepository: selected.headRepository } : {}),
-        head: options.branch, base: selected.base, source }, { botOnly: false }));
+        head: options.branch, base: selected.base, source }));
     if (result?.url) {
       // Opening the result supplies confirmation without a redundant toast
       // in the independent PR workspace.

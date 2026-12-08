@@ -2,7 +2,7 @@
 const assert = require('node:assert/strict');
 const {
   parseRemote, reviewSelection, findReviewPullRequests, matchesReviewHead,
-  checkPublished, parseAssessment, replyBody
+  checkPublished, parseAssessment, assessWithOllama, replyBody, publishReply, reviewFixPrompt
 } = require('../../extension/codex/ai-review-reply');
 
 async function run() {
@@ -46,11 +46,16 @@ async function run() {
   assert.equal(matchesReviewHead(current, 'fix/review', 'other/project'), false);
   assert.equal(matchesReviewHead(current, 'other-branch', 'contributor/project'), false);
   assert.equal(matchesReviewHead({ ...current, state: 'CLOSED' }, 'fix/review', 'contributor/project'), false);
-  assert.equal(reviewSelection([
-    { id: 'a', isResolved: false, viewerCanReply: true, viewerCanResolve: true, path: 'src/a.js', comments: { nodes: [{ body: 'fix' }] } },
-    { id: 'b', isResolved: true, viewerCanReply: true, viewerCanResolve: true, path: 'src/a.js', comments: { nodes: [{ body: 'done' }] } },
-    { id: 'c', isResolved: false, viewerCanReply: true, viewerCanResolve: false, path: 'src/a.js', comments: { nodes: [{ body: 'forbidden' }] } }
-  ]).length, 1);
+  const botThread = {
+    id: 'THREAD42', isResolved: false, viewerCanReply: true, viewerCanResolve: false,
+    path: 'src/a.js', comments: { nodes: [{ body: 'Handle null', author: { login: 'example-app', __typename: 'Bot' } }] }
+  };
+  assert.deepEqual(reviewSelection([
+    { ...botThread, id: 'a', viewerCanResolve: true },
+    { ...botThread, id: 'b', isResolved: true },
+    botThread,
+    { ...botThread, id: 'd', viewerCanReply: false }
+  ]).map(thread => thread.id), ['a', 'THREAD42']);
   assert.deepEqual(parseAssessment('{"resolved":true,"explanation":"Null input now returns early."}'),
     { resolved: true, explanation: 'Null input now returns early.' });
   assert.throws(() => parseAssessment('{"resolved":"yes","explanation":"Maybe"}'));
@@ -75,6 +80,108 @@ async function run() {
   assert.match(result.patch, /return/);
   assert.equal(calls.at(-1)[0], 'diff');
   assert.match(replyBody(job, sha, 'Null input now returns early.'), /sweetiebot-ai-review:THREAD42/);
+  const draft = reviewFixPrompt({ ...job, line: 12, url: 'https://github.com/example/project/pull/42#discussion',
+    comment: 'Handle null\nInspect this branch.' });
+  assert.match(draft, /src\/a\.js:12/);
+  assert.match(draft, /#discussion/);
+  assert.match(draft, /> Handle null\n> Inspect this branch\./);
+  const originalFetch = globalThis.fetch;
+  const attemptedModels = [];
+  const reviewConfig = model => ({ workspace: { getConfiguration: section => ({
+    get: (key, fallback) => {
+      if (section === 'sweetiebot' && key === 'aiReviewModel') return model;
+      if (section === 'sweetiebot.workspaceSearch' && key === 'chatModel') return 'custom:search';
+      return fallback;
+    }
+  }) } });
+  try {
+    globalThis.fetch = async (_url, options) => {
+      const { model } = JSON.parse(options.body);
+      attemptedModels.push(model);
+      if (model === 'slow-model') throw new DOMException('Simulated timeout', 'TimeoutError');
+      return Response.json({ response: '{"resolved":true,"explanation":"Handled null."}' });
+    };
+    assert.deepEqual(await assessWithOllama(reviewConfig('slow-model'), job, result.patch),
+      { resolved: true, explanation: 'Handled null.' });
+    assert.deepEqual(attemptedModels, ['slow-model', 'qwen2.5-coder:7b']);
+    attemptedModels.length = 0;
+    for (const model of ['custom:review', '']) {
+      assert.equal((await assessWithOllama(reviewConfig(model), job, result.patch)).resolved, true);
+    }
+    assert.deepEqual(attemptedModels, ['custom:review', 'qwen2.5-coder:7b']);
+    attemptedModels.length = 0;
+    globalThis.fetch = async (url, options) => {
+      assert.equal(String(url), 'http://127.0.0.1:11434/api/generate');
+      const { model } = JSON.parse(options.body);
+      attemptedModels.push(model);
+      if (model === 'missing-model') return new Response(null, { status: 404 });
+      return Response.json({ response: '{"resolved":true,"explanation":"Handled null."}' });
+    };
+    assert.equal((await assessWithOllama(reviewConfig('missing-model'), job, result.patch)).resolved, true);
+    assert.deepEqual(attemptedModels, ['missing-model', 'qwen2.5-coder:7b']);
+    globalThis.fetch = async () => { throw new DOMException('Simulated timeout', 'TimeoutError'); };
+    await assert.rejects(() => assessWithOllama(reviewConfig(''), job, result.patch),
+      /timed out after 90 seconds with qwen2\.5-coder:7b/);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+  const mutations = [];
+  const thread = { ...botThread, comments: { nodes: [...botThread.comments.nodes] } };
+  const reviewer = { login: 'reviewer', accessToken: 'reviewer-token' };
+  const human = { login: 'human', accessToken: 'human-token' };
+  let humanCanResolve = false;
+  let confirmReply = true;
+  let sawPersonalLookup = false;
+  globalThis.fetch = async (_url, options) => {
+    const { query, variables } = JSON.parse(options.body);
+    const authorization = options.headers.Authorization;
+    if (query.includes('addPullRequestReviewThreadReply')) {
+      assert.equal(authorization, 'Bearer reviewer-token');
+      if (!confirmReply) return Response.json({ data: { addPullRequestReviewThreadReply: null } });
+      mutations.push('reply');
+      thread.comments.nodes.push({ body: variables.body, author: { login: reviewer.login } });
+      return Response.json({ data: { addPullRequestReviewThreadReply: { comment: { id: 'reply' } } } });
+    }
+    if (query.includes('resolveReviewThread')) {
+      assert.equal(variables.id, thread.id);
+      mutations.push('resolve:' + authorization);
+      return Response.json({ data: { resolveReviewThread: { thread: { id: thread.id, isResolved: true } } } });
+    }
+    assert.match(query, /reviewThreads/);
+    const pullRequest = {
+      ...current, headRefOid: sha,
+      reviewThreads: { pageInfo: { hasNextPage: false }, nodes: [{
+        ...thread, viewerCanResolve: authorization === 'Bearer human-token' ? humanCanResolve : thread.viewerCanResolve
+      }] }
+    };
+    return Response.json({ data: { repository: { pullRequest } } });
+  };
+  try {
+    const reviewJob = { ...job, headRepository: 'contributor/project' };
+    const personal = async (root, repo) => {
+      sawPersonalLookup = true;
+      assert.equal(root, job.root);
+      assert.equal(repo, 'contributor/project');
+      assert.deepEqual(mutations, ['reply']);
+      return human;
+    };
+    confirmReply = false;
+    await assert.rejects(() => publishReply(reviewer, reviewJob, sha, 'Handled null.', personal), /did not confirm the inline reply/);
+    assert.equal(sawPersonalLookup, false);
+    confirmReply = true;
+    assert.deepEqual(await publishReply(reviewer, reviewJob, sha, 'Handled null.', personal), { resolved: false });
+    assert.deepEqual(mutations, ['reply']);
+    humanCanResolve = true;
+    assert.deepEqual(await publishReply(reviewer, reviewJob, sha, 'Handled null.', personal), { resolved: true, resolvedBy: 'human' });
+    assert.deepEqual(mutations, ['reply', 'resolve:Bearer human-token']);
+    thread.viewerCanResolve = true;
+    sawPersonalLookup = false;
+    assert.deepEqual(await publishReply(reviewer, reviewJob, sha, 'Handled null.', personal), { resolved: true, resolvedBy: 'reviewer' });
+    assert.equal(sawPersonalLookup, false);
+    assert.deepEqual(mutations, ['reply', 'resolve:Bearer human-token', 'resolve:Bearer reviewer-token']);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
   const notPushed = await checkPublished(job, async (root, ...args) =>
     args[0] === 'ls-remote' ? before + '\trefs/heads/fix/review' : fake(root, ...args));
   assert.equal(notPushed, null, 'do not respond before push');
@@ -83,6 +190,50 @@ async function run() {
   await assert.rejects(() => checkPublished(job, async (root, ...args) =>
     args[0] === 'diff' && args.includes('--name-only') ? 'src/other.js' : fake(root, ...args)),
   /does not change the file/);
+  const { cleanGhEnvironment, reviewerIdentity, reviewArguments } = require('../../extension/github/reviewer-account');
+  const inherited = { PATH: '/bin', GH_TOKEN: 'human', GITHUB_TOKEN: 'human2', GH_HOST: 'other', GH_DEBUG: 'api' };
+  const cleaned = cleanGhEnvironment(inherited);
+  assert.equal(cleaned.GH_TOKEN, undefined);
+  assert.equal(cleaned.GITHUB_TOKEN, undefined);
+  assert.equal(cleaned.GH_HOST, undefined);
+  assert.equal(cleaned.GH_DEBUG, undefined);
+  assert.equal(inherited.GH_TOKEN, 'human');
+  assert.equal(cleaned.PATH, process.platform === 'darwin' ? '/bin:/opt/homebrew/bin:/usr/local/bin' : '/bin');
+  const authCalls = [];
+  const auth = async (command, args, options) => {
+    authCalls.push({ command, args, env: options.env });
+    if (command === 'git') return { stdout: 'example-reviewer\\n' };
+    if (args[0] === 'auth') {
+      assert.deepEqual(args, ['auth', 'token', '--hostname', 'github.com', '--user', 'example-reviewer']);
+      assert.equal(options.env.GH_TOKEN, undefined);
+      return { stdout: 'bot-token\\n' };
+    }
+    assert.equal(options.env.GH_TOKEN, 'bot-token');
+    return { stdout: 'example-reviewer\\n' };
+  };
+  // Use actual newline characters in mock CLI output.
+  const fakeAuth = async (...args) => {
+    const result = await auth(...args);
+    return { stdout: result.stdout.replace(/\\n/g, '\n') };
+  };
+  assert.equal((await reviewerIdentity('example-reviewer', fakeAuth, inherited)).login, 'example-reviewer');
+  assert.equal(authCalls.length, 3);
+  await assert.rejects(() => reviewerIdentity('other-reviewer', fakeAuth, inherited), /changed/);
+  await assert.rejects(() => reviewerIdentity(undefined, async () => { throw Error('missing'); }, inherited), /Configure/);
+  await assert.rejects(() => reviewerIdentity(undefined, async (...args) =>
+    args[1][0] === 'api' ? { stdout: 'human' } : fakeAuth(...args), inherited), /different account/);
+  await assert.rejects(() => reviewerIdentity(undefined, async (...args) => {
+    if (args[1][0] === 'auth') throw Error('missing');
+    return fakeAuth(...args);
+  }, inherited), /not authenticated/);
+  await assert.rejects(() => reviewerIdentity(undefined, async (...args) => {
+    if (args[1][0] === 'auth') throw Object.assign(new Error('missing executable'), { code: 'ENOENT' });
+    return fakeAuth(...args);
+  }, inherited), /GitHub CLI \(gh\) could not be found/);
+  assert.deepEqual(reviewArguments(['review', '12', '--repo', 'owner/repo', '--body', 'AI review']),
+    ['pr', 'review', '12', '--repo', 'owner/repo', '--comment', '--body', 'AI review']);
+  assert.throws(() => reviewArguments(['review', '12', '--repo', 'owner/repo', '--approve', 'yes']), /Invalid/);
+  assert.throws(() => reviewArguments(['comment', '12', '--repo', 'owner/repo', '--edit-last', 'yes']), /Invalid/);
   console.log('AI review reply safeguards OK');
 }
 run().catch(error => { console.error(error); process.exitCode = 1; });

@@ -407,6 +407,12 @@ const item = (number, baseSha, patch = null, headSha = number === 1 ? a : b) => 
     assert.equal(failed.value.batch.merged.length, 0);
     assert.equal(failed.value.continueUrl, undefined, 'Dedicated CI repair must precede another merge');
     assert.equal(attempts, 1, 'Do not resubmit unchanged failing trees');
+    assert.equal(await failing.reconcile([], {recoveredCi: new Map([[1, a]])}), null,
+      'Passing checks on an old head cannot clear the deferral');
+    const recovered = await failing.reconcile([], {recoveredCi: new Map([[1, e]])});
+    assert(recovered?.url, 'Passing rerun on the exact same head starts a fresh merge review');
+    assert.equal(failing.state().deferred.length, 0);
+    assert.equal(attempts, 1, 'A passing rerun requests review without automatically publishing a commit');
   } finally { failing.dispose(); }
 
   // Main may advance during preparation. Retry and adopt only our verified

@@ -32,23 +32,31 @@ function validateResolutionHunks(value = []) {
     }
     paths.add(file.path);
     return { path: file.path, hunks: file.hunks.map((hunk, index) => {
-      if (hunk?.index !== index || !CHOICES.has(hunk?.choice) ||
-          (hunk.choice === 'custom') !== (typeof hunk.resolved === 'string') ||
-          (hunk.choice !== 'custom' && hunk.resolved !== undefined) ||
-          (hunk.ours !== undefined && typeof hunk.ours !== 'string') ||
-          (hunk.theirs !== undefined && typeof hunk.theirs !== 'string')) {
-        throw Error('Compact resolution hunks must be ordered and use an explicit choice.');
+      if (hunk?.index !== index || !CHOICES.has(hunk?.choice)) {
+        throw Error(`Compact resolution for ${file.path} must use ordered zero-based indexes and an explicit choice at hunk ${index}.`);
       }
-      total += Buffer.byteLength(hunk.resolved || '') +
-        Buffer.byteLength(hunk.ours || '') + Buffer.byteLength(hunk.theirs || '');
-      if (total > MAX_HUNK_BYTES || /\x00/.test(hunk.resolved || '') ||
-          /\x00/.test(hunk.ours || '') || /\x00/.test(hunk.theirs || '')) {
+      const { choice, resolved, text, ours, theirs } = hunk;
+      // ChatGPT can return the replacement as "text". Normalize it to the wire
+      // format only when there is a single unambiguous replacement field.
+      const replacement = resolved === undefined ? text : resolved;
+      if (choice === 'custom'
+        ? typeof replacement !== 'string' || (resolved !== undefined && text !== undefined)
+        : replacement !== undefined) {
+        throw Error(`Compact resolution for ${file.path} hunk ${index} requires one replacement string in "resolved" for a custom choice only.`);
+      }
+      if ([ours, theirs].some(side => side !== undefined && typeof side !== 'string')) {
+        throw Error(`Compact resolution for ${file.path} hunk ${index} requires strings for any supplied "ours" or "theirs" text.`);
+      }
+      total += Buffer.byteLength(replacement || '') +
+        Buffer.byteLength(ours || '') + Buffer.byteLength(theirs || '');
+      if (total > MAX_HUNK_BYTES || /\x00/.test(replacement || '') ||
+          /\x00/.test(ours || '') || /\x00/.test(theirs || '')) {
         throw Error('Compact resolution text is oversized or contains binary data.');
       }
-      return { index, choice: hunk.choice,
-        ...(hunk.resolved !== undefined ? { resolved: hunk.resolved } : {}),
-        ...(hunk.ours !== undefined ? { ours: hunk.ours } : {}),
-        ...(hunk.theirs !== undefined ? { theirs: hunk.theirs } : {}) };
+      return { index, choice,
+        ...(replacement !== undefined ? { resolved: replacement } : {}),
+        ...(ours !== undefined ? { ours } : {}),
+        ...(theirs !== undefined ? { theirs } : {}) };
     }) };
   });
 }
@@ -86,4 +94,4 @@ function applyResolutionHunks(text, hunks) {
   return output;
 }
 
-module.exports = { validateResolutionHunks, describeConflictHunks, applyResolutionHunks };
+module.exports = { validateResolutionHunks, describeConflictHunks, applyResolutionHunks, UNRESOLVED };

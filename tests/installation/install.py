@@ -11,7 +11,9 @@ for _sb_parent in _sb_path(__file__).resolve().parents:
         importaliases.install()
         break
 
+import base64
 import json
+import re
 import contextlib
 import io
 import subprocess
@@ -228,6 +230,40 @@ class WorkbenchFixture(unittest.TestCase):
 
 
 class WorkbenchRepairTests(WorkbenchFixture):
+    def test_bottom_panel_controls_follow_the_setting(self):
+        _, default_css = install.transform(*self.original, settings=dict(SETTINGS, hideBottomPanelControls=False))
+        self.assertNotIn("hide-bottom-panel-controls", default_css)
+        self.assertNotIn("codicon-panel-close", default_css)
+
+        _, hidden_css = install.transform(*self.original, settings=dict(SETTINGS, hideBottomPanelControls=True))
+        self.assertIn(".part.panel.bottom", hidden_css)
+        self.assertIn("codicon-panel-close", hidden_css)
+        self.assertIn("codicon-panel-maximize", hidden_css)
+        self.assertIn("codicon-panel-restore", hidden_css)
+
+    def test_mounts_scm_controls_after_native_resize_observer(self):
+        legacy_mount = "this.disposables.add(this.toolbar)}static{this.ValidationTimeouts="
+        observer = ('this.disposables.add(this.toolbar);let observer=this.disposables.add('
+                    'new Observer("SCMInputWidget",()=>{this.layout()},window));'
+                    'this.disposables.add(observer.observe(this.element))')
+        js, css = self.original
+        js = js.replace(legacy_mount, observer + "}static{this.ValidationTimeouts=")
+        patched_js, patched_css = install.transform(js, css, settings=SETTINGS)
+        self.assertIn(observer + ";this.scmToolkitControls=i.invokeFunction(", patched_js)
+        self.assertEqual(install.transform(patched_js, patched_css, remove=True), (js, css))
+
+    def test_explorer_tree_input_supports_native_single_folder_helper(self):
+        legacy_condition = "this.contextService.getWorkbenchState()!==WorkbenchState.FOLDER"
+        for native_condition in (legacy_condition, "!this.showsSingleFolder(roots)"):
+            with self.subTest(native_condition=native_condition):
+                js = pr_explorer_fixture().replace(legacy_condition, native_condition)
+                input_edit, _ = install.pr_workspace_explorer_edits(js)
+                self.assertEqual(input_edit, (
+                    f"{native_condition}||roots[0].error",
+                    f"({native_condition}&&!scmToolkitIsSingleRoot("
+                    "this.contextService.getWorkspace(),roots))||roots[0].error",
+                ))
+
     def test_cli_repairs_scm_without_touching_optional_extensions(self):
         with patch("sys.argv", ["install.py", "--app", str(self.app), "--workbench-only", "--repair"]), \
                 patch.object(install, "load_settings", return_value=SETTINGS), \
@@ -244,10 +280,34 @@ class WorkbenchRepairTests(WorkbenchFixture):
         self.assertIn("scmToolkitCreateControls(this,", js)
         self.assertIn('"commitButtonLabel":"Send"', js)
         self.assertIn(install.START, css)
+        self.assertNotIn(".show-file-icons .folder-icon::before", css)
         self.assertTrue((self.paths[0].parent / "sweetiebot/manifest.json").is_file())
         backups = list(self.root.glob("sweetiebot-scm-repair-*"))
         self.assertEqual(len(backups), 1)
         self.assertEqual([(backups[0] / path.name).read_text() for path in self.paths], self.original)
+
+    def test_file_icon_color_is_opt_in_and_removed_when_restoring_theme(self):
+        # Start with a workbench patched by the original PR.
+        js, css = install.transform(*self.original, settings=SETTINGS)
+        css = css.replace(install.END, ".show-file-icons .folder-icon::before {filter: invert(1)}" + install.END)
+        self.paths[0].write_text(js)
+        self.paths[1].write_text(css)
+
+        install.repair_workbench(self.app, SETTINGS)
+        self.assertNotIn(".show-file-icons .folder-icon::before", self.contents()[1])
+
+        selected = dict(SETTINGS, fileIconColor="#1269ab")
+        install.repair_workbench(self.app, selected)
+        js, css = self.contents()
+        self.assertNotIn('"fileIconColor"', js)
+        self.assertEqual(css.count(".show-file-icons .folder-icon::before"), 1)
+        self.assertIn(".show-file-icons .rootfolder-icon::before", css)
+        self.assertIn(".show-file-icons .md-ext-file-icon.file-icon::before", css)
+        encoded = re.search(r"data:image/svg\+xml;base64,([A-Za-z0-9+/=]+)#tint", css)[1]
+        self.assertIn(b'flood-color="#1269ab"', base64.b64decode(encoded))
+
+        install.repair_workbench(self.app, dict(selected, fileIconColor=""))
+        self.assertNotIn(".show-file-icons .folder-icon::before", self.contents()[1])
 
     def test_check_does_not_write_bundles_components_or_backups(self):
         with patch("sys.argv", ["install.py", "--app", str(self.app), "--workbench-only", "--check"]), \
@@ -292,6 +352,48 @@ class WorkbenchRepairTests(WorkbenchFixture):
         self.assertEqual(len(list(self.root.glob("sweetiebot-scm-repair-*"))), 1)
         self.assertEqual(first[0].count(install.START), 1)
 
+    def test_repair_restores_and_removes_local_workbench_css(self):
+        source = self.root / "Library/Application Support/Sweetiebot/workbench.css"
+        source.parent.mkdir(parents=True)
+        custom = ".tab { background-image: linear-gradient(to right, red, blue); }"
+        source.write_text(custom, encoding="utf-8")
+        with patch.object(Path, "home", return_value=self.root):
+            install.repair_workbench(self.app, SETTINGS, check=True)
+            self.assertEqual(self.contents(), self.original)
+            for _ in range(2):
+                for path, content in zip(self.paths, self.original):
+                    path.write_text(content)
+                install.repair_workbench(self.app, SETTINGS)
+                self.assertTrue(self.paths[1].read_text().endswith(
+                    install.CUSTOM_CSS_START + custom + install.CUSTOM_CSS_END
+                ))
+            install.repair_workbench(self.app, SETTINGS)
+            self.assertEqual(self.paths[1].read_text().count(custom), 1)
+            self.assertNotIn(custom, install.apply_custom_workbench_css(
+                self.paths[1].read_text(), remove=True
+            ))
+            source.unlink()
+            install.repair_workbench(self.app, SETTINGS)
+        self.assertNotIn(custom, self.paths[1].read_text())
+        self.assertIn(install.START, self.paths[1].read_text())
+
+    def test_workbench_repair_rereads_the_configured_css_file(self):
+        source = self.root / "custom styles.css"
+        settings = dict(SETTINGS, customWorkbenchCssPath=str(source))
+        source.write_text(".one { color: green; }", encoding="utf-8")
+        install.repair_workbench(self.app, settings)
+        self.assertIn(".one { color: green; }", self.paths[1].read_text())
+        self.assertNotIn(str(source), self.paths[0].read_text())
+
+        source.write_text(".two { color: blue; }", encoding="utf-8")
+        install.repair_workbench(self.app, settings)
+        css = self.paths[1].read_text()
+        self.assertNotIn(".one { color: green; }", css)
+        self.assertIn(".two { color: blue; }", css)
+
+        install.repair_workbench(self.app, dict(settings, customWorkbenchCssPath=""))
+        self.assertNotIn(install.CUSTOM_CSS_START, self.paths[1].read_text())
+
     def test_incompatible_modes_are_rejected_before_loading_settings(self):
         for flag in ("--uninstall", "--configure", "--codex-only", "--ui-only"):
             with self.subTest(flag=flag), \
@@ -315,6 +417,7 @@ class IndependentRepairTests(WorkbenchFixture):
             'let x=api.workspace.getConfiguration("git",api.Uri.file(this.root));return "native"}'
             'async updateWhenIdleAndWait(){await this.whenIdleAndFocused(),await this.status(),await pause(5e3)}}'
             'decorate([debounce(1e3)],Repository.prototype,"eventuallyUpdateWhenIdleAndWait",1)'
+            '\nfunction command(e,a){return telemetry.sendTelemetryEvent("git.command",{command:e}),a.catch(c=>{let l={modal:!0};throw c})}'
             + GIT_MODEL_FIXTURE)
         self.preload = resources / 'out/vs/platform/browserView/electron-browser/preload-browserView.js'
         self.preload.parent.mkdir(parents=True)
@@ -352,6 +455,7 @@ class IndependentRepairTests(WorkbenchFixture):
                 (install.codex_label, 'patch_file', (self.manifest, 'original manifest', 'planned manifest')),
                 (install.codex_colors, 'stylesheet_path', self.styles),
                 (install.codex_colors, 'transform', 'planned CSS'),
+                (install, 'registered_codex_extension', self.codex.parent),
                 (install, 'codex_bundle_paths', [self.codex])):
             mock = patch.object(target, name, return_value=value)
             mock.start()
@@ -461,13 +565,45 @@ class IndependentRepairTests(WorkbenchFixture):
                 self.run_installer(flag)
             self.assertEqual([p.read_bytes() for p in self.files], before)
 
-    def test_unsupported_native_workbench_still_fails_closed(self):
+    def test_full_installer_repairs_browser_even_if_workbench_is_unsupported(self):
         self.paths[0].write_text('unsupported native workbench')
+        browser_files = (self.preload, self.native_main)
+        browser_originals = [path.read_bytes() for path in browser_files]
+        before = {path: path.read_bytes() for path in self.files if path not in browser_files}
+        for flags in ((), ('--repair',)):
+            with self.subTest(flags=flags):
+                for path, original in zip(browser_files, browser_originals):
+                    path.write_bytes(original)
+                with self.assertRaisesRegex(ValueError, 'Unsupported VS Code build'):
+                    self.run_installer(*flags)
+                self.assertIn(install.browser_pr.STORAGE_START, self.native_main.read_text())
+                self.assertIn(install.browser_pr.START, self.preload.read_text())
+                self.assertEqual({path: path.read_bytes() for path in before}, before)
+        self.assertEqual(self.codex_transform.call_count, 2)
+        self.assertIn("independent Codex repair failed", self.output.getvalue())
+        self.assertIn('full VS Code quit and restart', self.output.getvalue())
+
+    def test_full_installer_repairs_browser_and_codex_even_if_native_git_is_unsupported(self):
+        self.git_extension.write_text('unsupported native Git lifecycle')
+        self.codex_transform.side_effect = None
+        self.codex_transform.return_value = 'supported Codex patch'
+        with self.assertRaisesRegex(ValueError, 'Unsupported native Git staged commit lifecycle'):
+            self.run_installer()
+        self.assertIn(install.browser_pr.STORAGE_START, self.native_main.read_text())
+        self.assertIn(install.browser_pr.START, self.preload.read_text())
+        self.assertEqual(self.git_extension.read_text(), 'unsupported native Git lifecycle')
+        self.assertEqual(self.codex.read_text(), 'supported Codex patch')
+        self.assertIn('Installed Codex customizations', self.output.getvalue())
+        self.assertIn('full VS Code quit and restart', self.output.getvalue())
+
+    def test_full_check_and_uninstall_leave_browser_untouched_when_workbench_is_incomplete(self):
+        self.paths[0].write_text(self.paths[0].read_text() + install.START)
         before = [p.read_bytes() for p in self.files]
-        with self.assertRaisesRegex(ValueError, 'Unsupported VS Code build'):
-            self.run_installer('--repair')
+        for flag in ('--check', '--uninstall'):
+            with self.subTest(flag=flag), self.assertRaisesRegex(ValueError, 'Incomplete toolkit installation'):
+                self.run_installer(flag)
+            self.assertEqual([p.read_bytes() for p in self.files], before)
         self.codex_transform.assert_not_called()
-        self.assertEqual([p.read_bytes() for p in self.files], before)
 
     def test_supported_codex_plan_is_installed_with_native_repairs(self):
         self.codex_transform.side_effect = None
