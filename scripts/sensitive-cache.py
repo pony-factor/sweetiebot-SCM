@@ -50,8 +50,9 @@ def evidence_report(rows, source):
 
 
 class ScanCache:
-    def __init__(self, root):
+    def __init__(self, root, *, refresh=False):
         self.root = Path(root) if root is not None else None
+        self.refresh = refresh
         self.db = None
         self.revision = None
         self.writes = 0
@@ -97,6 +98,13 @@ class ScanCache:
             return json.loads(row[0]) if row else None
         except (sqlite3.Error, ValueError):
             return None
+
+    def discard(self, key):
+        try:
+            with self.db:
+                self.db.execute('DELETE FROM evidence WHERE key = ?', (key,))
+        except sqlite3.Error:
+            pass
 
     def write(self, key, value):
         if value is None:
@@ -155,16 +163,20 @@ class ScanCache:
         if self.db is None:
             return compute()
         key = key_for(self.revision, lane, inputs)
-        result = self.read(key)
-        if result is not None:
-            return result
+        if not self.refresh:
+            result = self.read(key)
+            if result is not None:
+                return result
         with self.lock(lane, key) as acquired:
             if not acquired:
                 return compute()
-            result = self.read(key)
-            if result is None:
-                result = compute()
-                self.write(key, save(result))
+            result = None if self.refresh else self.read(key)
+            if result is not None:
+                return result
+            if self.refresh:
+                self.discard(key)
+            result = compute()
+            self.write(key, save(result))
             return result
 
     def reuse_plan(self, lane, inputs, compute, models, endpoint):

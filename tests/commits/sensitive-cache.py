@@ -182,6 +182,24 @@ class CacheTests(BackgroundCommitFixture):
         self.assertEqual({row['category'] for row in result['findings']}, {'secret', 'pii'})
         self.assertFalse(result['issues'])
 
+    def test_fresh_rescan_replaces_previous_evidence_and_revokes_stale_clean_results(self):
+        def cached(cache, result):
+            return cache.reuse_plan('push', 'synthetic-snapshot', lambda: result, ('', ''), '')
+
+        clean = {'findings': [], 'issues': []}
+        detected = {'findings': ['fictional-detection'], 'issues': []}
+        failed = {'findings': [], 'issues': ['synthetic-scan-failure']}
+        with ScanCache(self.cache) as cache:
+            self.assertEqual(cached(cache, clean), clean)
+        with ScanCache(self.cache, refresh=True) as cache:
+            self.assertEqual(cached(cache, detected), detected)
+        with ScanCache(self.cache) as cache:
+            self.assertEqual(cached(cache, clean), detected)
+        with ScanCache(self.cache, refresh=True) as cache:
+            self.assertEqual(cached(cache, failed), failed)
+        with ScanCache(self.cache) as cache:
+            self.assertEqual(cached(cache, clean), clean)
+
 
 @contextmanager
 def local_fixture():

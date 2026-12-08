@@ -279,7 +279,7 @@ def publication_policy(scopes):
         vision_model=git_config_string('sweetiebot.sensitive-scan-vision-model', ''))
 
 
-def assess(real_git, roots, excluded, env, scopes=(), *, reuse=True):
+def assess(real_git, roots, excluded, env, scopes=(), *, refresh=False):
     from ai_commit import commit_jobs_directory, configured_ollama_endpoint, git_config_string
 
     policy = publication_policy(scopes)
@@ -293,7 +293,7 @@ def assess(real_git, roots, excluded, env, scopes=(), *, reuse=True):
     home = commit_jobs_directory()
     endpoint = configured_ollama_endpoint()
     fingerprints = {oid: object_fingerprint(oid, data) for oid, _, data in objects}
-    with ScanCache(home / 'sensitive-cache' if reuse else None) as cache:
+    with ScanCache(home / 'sensitive-cache', refresh=refresh) as cache:
         scanner = ObjectScanner(policy.scanner(rules), policy, cache)
 
         def collect():
@@ -470,7 +470,7 @@ def review_action(real_git, action, identifier):
     try:
         if git_read(real_git, ['rev-parse', '--is-shallow-repository'], env).strip() != b'false':
             raise ProtectionIncomplete('a shallow or unverifiable repository cannot provide complete history')
-        result = assess(real_git, roots, excluded, env, scopes, reuse=False)
+        result = assess(real_git, roots, excluded, env, scopes, refresh=True)
     except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as error:
         issue = str(error) if isinstance(error, ProtectionIncomplete) else 'required scanning could not complete'
         result = {'inventory': '', 'findings': [], 'issues': [issue]}
