@@ -5,6 +5,7 @@ const { execFileSync } = require("node:child_process");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
+const { inspectZip, validStellarSeed, validCard, textFromXml } = require("../../extension/privacy-audit-formats");
 const { auditRepository, scanBlob } = require("../../extension/privacy-audit");
 const { availableModels, createClassifier, parseCategories } = require("../../extension/privacy-audit-ai");
 
@@ -31,7 +32,7 @@ async function main() {
     const beforeStatus = git("status", "--porcelain");
     const calls = [];
     const request = async (endpoint, payload) => {
-      if (endpoint === "/api/v1/cloud") return { disabled: true };
+      if (endpoint === "/api/status") return { cloud: { disabled: true } };
       if (endpoint === "/api/tags") return { models: [{ name: "fixture:7b", size: 500 }, { name: "fixture:cloud", size: 500 }, { name: "remote:7b", size: 500 }] };
       if (endpoint === "/api/show") return payload.model === "remote:7b" ? { remote_host: "example.test", capabilities: ["completion"] } : { capabilities: ["completion", "vision"] };
       assert.equal(endpoint, "/api/chat");
@@ -50,7 +51,7 @@ async function main() {
     assert.throws(() => parseCategories({ message: { content: JSON.stringify({ categories: [email] }) } }));
     let sent = false;
     const blocked = createClassifier(models[0], { request: async endpoint => {
-      if (endpoint === "/api/v1/cloud") return { disabled: false };
+      if (endpoint === "/api/status") return { cloud: { disabled: false } };
       sent = true;
     } });
     await assert.rejects(blocked.classify({ text: email }), /cloud features/);
@@ -73,6 +74,38 @@ async function main() {
     controller.abort();
     await assert.rejects(auditRepository(root, { signal: controller.signal }), /cancelled/);
     assert.ok(scanBlob(Buffer.from("\ufeff" + email, "utf16le")).includes("email-address"));
+    assert.equal(validStellarSeed(seed), false);
+    assert.equal(validCard("4111 1111 1111 1111"), true);
+    assert.equal(validCard("4111 1111 1111 1112"), false);
+    assert.equal(textFromXml("<x>example&#64;example.test</x>").trim(), "example@example.test");
+    assert.equal(inspectZip(Buffer.from("not an archive")).incomplete, true);
+    const data = Buffer.from("<document>private fixture</document>");
+    const member = Buffer.from("word/document.xml");
+    const local = Buffer.alloc(30);
+    local.writeUInt32LE(0x04034b50, 0);
+    local.writeUInt32LE(data.length, 18);
+    local.writeUInt32LE(data.length, 22);
+    local.writeUInt16LE(member.length, 26);
+    const central = Buffer.alloc(46);
+    central.writeUInt32LE(0x02014b50, 0);
+    central.writeUInt32LE(data.length, 20);
+    central.writeUInt32LE(data.length, 24);
+    central.writeUInt16LE(member.length, 28);
+    const end = Buffer.alloc(22);
+    end.writeUInt32LE(0x06054b50, 0);
+    end.writeUInt16LE(1, 8);
+    end.writeUInt16LE(1, 10);
+    end.writeUInt32LE(central.length + member.length, 12);
+    end.writeUInt32LE(local.length + member.length + data.length, 16);
+    const archive = Buffer.concat([local, member, data, central, member, end]);
+    const extracted = inspectZip(archive);
+    assert.equal(extracted.incomplete, false);
+    assert.deepEqual(extracted.entries, [{ name: member.toString(), content: data }]);
+    central.writeUInt16LE(1, 8);
+    assert.equal(inspectZip(Buffer.concat([local, member, data, central, member, end])).incomplete, true);
+    const split = createClassifier({ name: "text:7b", vision: false }, { request, visionModel: models[0] });
+    await split.classify({ text: "fixture", image: Buffer.from([255, 216, 0, 255, 217]) });
+    assert.equal(calls.at(-1).model, "fixture:7b");
   } finally { fs.rmSync(root, { recursive: true, force: true }); }
 }
 main().catch(error => { console.error(error); process.exitCode = 1; });

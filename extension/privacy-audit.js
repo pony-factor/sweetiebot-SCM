@@ -4,6 +4,7 @@ const { execFile, spawn } = require("node:child_process");
 const { promisify } = require("node:util");
 const { createHash } = require("node:crypto");
 const { availableModels, createClassifier, categories: aiCategories } = require("./privacy-audit-ai");
+const { inspectZip, textFromXml, validCard, validStellarSeed } = require("./privacy-audit-formats");
 const run = promisify(execFile);
 const maxBlob = 8 * 1024 * 1024;
 const oidPattern = /^[a-f0-9]{40}(?:[a-f0-9]{24})?$/;
@@ -12,8 +13,10 @@ const rules = [
   ["private-key", /-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----/],
   ["stellar-secret", /\bS[A-Z2-7]{55}\b/],
   ["access-token", /\b(?:gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{40,}|sk-(?:proj-)?[A-Za-z0-9_-]{20,}|(?:AKIA|ASIA)[A-Z0-9]{16}|xox[baprs]-[A-Za-z0-9-]{15,}|AIza[A-Za-z0-9_-]{35})\b/],
+  ["additional-service-token", /\b(?:glpat-[A-Za-z0-9_-]{15,}|npm_[A-Za-z0-9]{30,}|pypi-[A-Za-z0-9_-]{30,}|sk_(?:live|test)_[A-Za-z0-9]{16,}|rk_live_[A-Za-z0-9]{16,}|SG\.[A-Za-z0-9_-]{15,}\.[A-Za-z0-9_-]{25,}|hf_[A-Za-z0-9]{20,}|dop_v1_[a-f0-9]{32,}|xapp-[A-Za-z0-9-]{20,}|eyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{12,})\b/],
   ["credential-assignment", /\b(?:password|passwd|api[_ -]?key|client[_ -]?secret|access[_ -]?token|secret[_ -]?key)\s*["']?\s*[:=]\s*["']?[^\s"'<>]{8,}/i],
   ["credential-url", /[a-z][a-z0-9+.-]*:\/\/[^/\s:@]+:[^/\s@]+@/i],
+  ["session-credential", /\b(?:authorization\s*:\s*(?:bearer|basic)\s+[A-Za-z0-9+/=_-]{12,}|(?:session[_-]?id|refresh[_-]?token|cookie[_-]?secret|webhook[_-]?secret)\s*["']?\s*[:=]\s*["']?[A-Za-z0-9+/=_-]{12,})/i],
   ["email-address", /\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b/i],
   ["personal-identifier", /\b\d{3}-\d{2}-\d{4}\b|\b(?:passport|social security|national id|driver.?s licen[cs]e|date of birth|taxpayer id)\s*[:=]\s*\S+/i],
   ["phone-or-address", /\b(?:\+1[-. ]?)?\(?\d{3}\)?[-. ]\d{3}[-. ]\d{4}\b|\b\d{1,6}\s+[A-Z0-9 .'-]{2,45}\s+(?:street|avenue|road|drive|lane|boulevard|court|way)\b/i],
@@ -27,6 +30,10 @@ const remediation = {
   "ai-identification-photo": "Review the suspected identity photograph privately, restrict access, and assess incident-response obligations.",
   "ai-confidential-document": "Confirm the classification privately, restrict access, and assess disclosure obligations.",
   "ai-sensitive-metadata": "Review the sensitive metadata privately and remove unnecessary fields from future copies.",
+  "stellar-secret-validated": "A seed-shaped value has a valid Stellar version and checksum. Treat it as compromised and review signing authority immediately.",
+  "payment-card-candidate": "Review the checksum-valid card-number candidate privately; restrict access and assess payment-data obligations.",
+  "additional-service-token": "Verify privately, revoke and rotate any real token, and review service access.",
+  "session-credential": "Invalidate affected sessions or rotate the signing secret and investigate access.",
   "private-key": "Revoke or replace the key immediately; investigate use and remove exposure through a separately authorized process.",
   "stellar-secret": "Treat the seed as compromised. Review account signers, rotate or migrate signing authority, and investigate activity.",
   "access-token": "Revoke and rotate the token, review access logs, and replace dependent credentials.",
@@ -46,7 +53,10 @@ const remediation = {
 };
 
 function scanText(text) {
-  return rules.filter(([, pattern]) => pattern.test(text)).map(([name]) => name);
+  const results = rules.filter(([, pattern]) => pattern.test(text)).map(([name]) => name);
+  if (validStellarSeed(text)) results.push("stellar-secret-validated");
+  if (validCard(text)) results.push("payment-card-candidate");
+  return results;
 }
 
 function scanPath(path) {
@@ -87,7 +97,7 @@ function scanBlob(buffer) {
 
 // Optional local format readers receive historical bytes over stdin. Never
 // materialize them in the checkout or send them to an external service.
-function localText(command, args, buffer, signal) {
+function localText(command, args, buffer, signal, binaryOutput = false) {
   return new Promise(resolve => {
     if (signal?.aborted) return resolve("");
     const child = spawn(command, args, { stdio: ["pipe", "pipe", "ignore"], windowsHide: true, signal });
@@ -104,7 +114,7 @@ function localText(command, args, buffer, signal) {
     child.on("error", () => { failed = true; clearTimeout(timer); resolve(""); });
     child.on("close", code => {
       clearTimeout(timer);
-      resolve(!failed && code === 0 ? Buffer.concat(chunks).toString("utf8") : "");
+      resolve(!failed && code === 0 ? (binaryOutput ? Buffer.concat(chunks) : Buffer.concat(chunks).toString("utf8")) : "");
     });
     child.stdin.end(buffer);
   });
@@ -112,17 +122,66 @@ function localText(command, args, buffer, signal) {
 
 async function inspectLocalFormats(buffer, kinds, signal) {
   let text = "";
-  if (buffer.subarray(0, 5).toString() === "%PDF-") {
-    text = await localText("pdftotext", ["-enc", "UTF-8", "-", "-"], buffer, signal);
+  let incomplete = false;
+  const images = [];
+  const detected = new Set();
+  const isPdf = buffer.subarray(0, 5).toString() === "%PDF-";
+  if (isPdf) {
+    const pdfText = await localText("pdftotext", ["-enc", "UTF-8", "-", "-"], buffer, signal);
+    const metadata = await localText("pdfinfo", ["-meta", "-"], buffer, signal);
+    const info = await localText("pdfinfo", ["-"], buffer, signal);
+    text = [pdfText, metadata, info].filter(Boolean).join("\n");
+    if (!pdfText) incomplete = true;
+    const pages = Number(/^Pages:\s*(\d+)/m.exec(info)?.[1]);
+    if (!pages || pages > 12) incomplete = true;
+    // Render up to twelve pages over stdin/stdout for scanned IDs, pictures,
+    // and confidential content invisible to PDF text extraction.
+    for (let page = 1; page <= Math.min(pages || 1, 12); page++) {
+      if (signal?.aborted) break;
+      const image = await localText("pdftoppm", ["-png", "-scale-to", "1500", "-f", String(page), "-l", String(page), "-singlefile", "-"], buffer, signal, true);
+      if (!Buffer.isBuffer(image) || !image.length) { incomplete = true; continue; }
+      images.push(image);
+      const ocr = await localText("tesseract", ["stdin", "stdout"], image, signal);
+      if (ocr) text += "\n" + ocr;
+    }
+  } else if (buffer.readUInt32LE?. && buffer.length >= 4 && buffer.readUInt32LE(0) === 0x04034b50) {
+    const archive = inspectZip(buffer);
+    incomplete = archive.incomplete;
+    for (const member of archive.entries) {
+      for (const kind of scanPath(member.name)) detected.add(kind);
+      for (const kind of scanBlob(member.content)) detected.add(kind);
+      const memberKinds = scanBlob(member.content);
+      if (memberKinds.includes("image-review")) {
+        if (images.length < 12 && isVisionImage(member.content)) {
+          images.push(member.content);
+          const ocr = await localText("tesseract", ["stdin", "stdout"], member.content, signal);
+          if (ocr) text += "\n" + ocr;
+          const meta = await localText("exiftool", ["-json", "-"], member.content, signal);
+          if (meta) text += "\n" + meta;
+        } else incomplete = true;
+      } else if (!memberKinds.includes("uninspected-object") && !memberKinds.includes("confidential-document-review")) {
+        const decoded = member.content.toString("utf8");
+        text += "\n" + member.name + "\n" + (/\.(?:xml|rels|html?)$/i.test(member.name) ? textFromXml(decoded) : decoded);
+      } else incomplete = true;
+      if (text.length > 2 * 1024 * 1024) { incomplete = true; break; }
+    }
   } else if (kinds.includes("image-review")) {
     text = await localText("tesseract", ["stdin", "stdout"], buffer, signal);
-  }
-  const detected = scanText(text);
-  if (kinds.includes("image-review") &&
+    const metadata = await localText("exiftool", ["-json", "-"], buffer, signal);
+    if (metadata) text += "\n" + metadata;
+  } else incomplete = true;
+  for (const kind of scanText(text)) detected.add(kind);
+  if ((kinds.includes("image-review") || images.length) &&
       /\b(?:passport|driver.?s licen[cs]e|identity card|identification card|national id|date of birth|document number|issuing authority)\b/i.test(text)) {
-    detected.push("identification-photo-review");
+    detected.add("identification-photo-review");
   }
-  return { categories: detected, text };
+  return { categories: [...detected], text, images, incomplete };
+}
+
+function isVisionImage(buffer) {
+  return buffer[0] === 255 && buffer[1] === 216 ||
+    buffer.subarray(0, 8).equals(Buffer.from([137,80,78,71,13,10,26,10])) ||
+    /^RIFF....WEBP/s.test(buffer.toString("latin1", 0, 12));
 }
 
 function refLabel(ref) {
@@ -158,7 +217,7 @@ async function auditRepository(root, { signal, progress = () => {}, inspect = in
       "No network fetch; remote refs may be stale. Reflog-only, dangling, inaccessible, and submodule histories are excluded.",
       "Pattern and local AI matches are candidates, not verified secrets or personal data; absence of findings is not proof of safety.",
       "AI classification uses bounded overlapping text chunks and locally supported image formats. Truncation or failed classification is reported as a coverage gap.",
-      "Optional local Tesseract OCR and pdftotext inspect supported images and PDFs when installed. No face recognition, archive expansion, or full office-document decoding. Images, documents, and unsupported objects remain review candidates.",
+      "Bounded in-memory ZIP/Office extraction, optional local OCR, PDF rendering/text, and metadata tools inspect supported documents and images. Nested, encrypted, oversized, or unsupported members remain review candidates. No identification of individuals.",
       "Nonstandard ref names and all file paths are fingerprinted; use their Git tip, commit, and blob IDs to locate them privately.",
       "To resolve a ref, run git for-each-ref --format='%(objectname) %(refname)' locally and match its tip. To locate a blob, use git ls-tree -r <commit> locally. Do not paste raw output into a shared report.",
       "No remediation is performed. Separately authorize any history cleanup and coordinate with repository hosts and clone owners."
@@ -166,13 +225,14 @@ async function auditRepository(root, { signal, progress = () => {}, inspect = in
   };
   const gap = name => { report.complete = false; if (!report.gaps.includes(name)) report.gaps.push(name); };
   if (!classifier) gap("AI classification unavailable");
+  let consecutiveAiFailures = 0;
   let aiStopped = false;
   async function classify(text, image) {
     const results = new Set();
     if (!classifier || aiStopped) return [];
     if (image && !classifier.vision) { gap("Local vision model unavailable"); return []; }
     // Bound model context and total work per object, retaining overlapping context.
-    const maxChars = 64000;
+    const maxChars = 256000;
     if (text.length > maxChars) gap("AI text limit exceeded; some content was not classified");
     const bounded = text.slice(0, maxChars);
     for (let offset = 0; offset < bounded.length || (offset === 0 && image); offset += 5500) {
@@ -182,12 +242,16 @@ async function auditRepository(root, { signal, progress = () => {}, inspect = in
         if (!Array.isArray(output) || output.some(kind => !aiCategories.includes(kind))) throw new Error("Invalid category");
         for (const kind of output) results.add(kind);
         report.ai.requestsCompleted++;
+        consecutiveAiFailures = 0;
       } catch {
         check();
         report.ai.requestsFailed++;
-        gap("Local AI classification failed; remaining content was not AI-classified");
-        aiStopped = true;
-        break;
+        gap("One or more local AI classifications failed");
+        if (++consecutiveAiFailures >= 3) {
+          gap("Repeated local AI failures; remaining content was not AI-classified");
+          aiStopped = true;
+          break;
+        }
       }
     }
     return [...results];
@@ -261,10 +325,13 @@ async function auditRepository(root, { signal, progress = () => {}, inspect = in
               const image = kinds.includes("image-review");
               const document = kinds.includes("confidential-document-review");
               let text = "";
+              let extractedImages = [];
               if (image || document) {
                 const extracted = await inspect(buffer, kinds, signal);
                 kinds = [...new Set([...kinds, ...extracted.categories])];
                 text = extracted.text || "";
+                extractedImages = extracted.images || [];
+                if (extracted.incomplete) gap("Archive or document extraction incomplete");
                 if (!text && document) gap("Document text extraction unavailable or empty");
                 check();
               } else if (buffer[0] === 255 && buffer[1] === 254) {
@@ -274,12 +341,14 @@ async function auditRepository(root, { signal, progress = () => {}, inspect = in
               } else if (!kinds.includes("uninspected-object")) {
                 text = buffer.toString("utf8");
               }
-              const visionImage = image && (buffer[0] === 255 && buffer[1] === 216 ||
-                buffer.subarray(0, 8).equals(Buffer.from([137,80,78,71,13,10,26,10])) ||
-                /^RIFF....WEBP/s.test(buffer.toString("latin1", 0, 12)));
+              const visionImage = image && isVisionImage(buffer);
               if (image && !visionImage) gap("Image format requires additional local vision inspection");
               if (image && !classifier?.vision) gap("Local vision model unavailable");
               kinds = [...new Set([...kinds, ...await classify(text, visionImage && classifier?.vision ? buffer : undefined)])];
+              if (extractedImages.length && !classifier?.vision) gap("Embedded images require local vision inspection");
+              if (classifier?.vision) for (const page of extractedImages) {
+                kinds = [...new Set([...kinds, ...await classify("", page)])];
+              }
               report.blobsScanned++;
             } catch { check(); kinds = ["uninspected-object"]; }
           }
@@ -331,7 +400,10 @@ function registerPrivacyAudit(vscode, context) {
       const modelChoices = models.map(model => ({ label: model.name, description: model.vision ? "Text and images" : "Text only; visual inspection incomplete", model }));
       const choice = modelChoices.length === 1 ? modelChoices[0] : await vscode.window.showQuickPick(modelChoices, { placeHolder: "Choose an installed local AI model" });
       if (!choice) return;
-      const classifier = createClassifier(choice.model);
+      const visionChoices = modelChoices.filter(item => item.model.vision);
+      const visionChoice = !choice.model.vision && visionChoices.length ? await vscode.window.showQuickPick(visionChoices, { placeHolder: "Choose a local vision model for photographs and document pages" }) : choice;
+      if (!visionChoice && visionChoices.length) return;
+      const classifier = createClassifier(choice.model, { visionModel: visionChoice?.model.vision ? visionChoice.model : undefined });
       const report = await vscode.window.withProgress({ location: vscode.ProgressLocation.Notification, title: "Repository privacy audit", cancellable: true }, async (progress, token) => {
         const controller = new AbortController();
         const subscription = token.onCancellationRequested(() => controller.abort());
