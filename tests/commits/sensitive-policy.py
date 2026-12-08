@@ -96,6 +96,10 @@ class PolicyTests(unittest.TestCase):
         self.assertIn('&lt;contributor@', rendered)
         self.assertNotIn(CONTRIBUTOR, rendered)
         self.assertNotIn('untrusted-garbage', render_policy_settings('untrusted-garbage'))
+        del values['sensitiveContentPolicies']
+        with patch.object(configurator, 'read_git_string', return_value=raw):
+            older_form = configurator.parse_submission(values)
+        self.assertEqual(older_form['sensitiveContentPolicies'], saved['sensitiveContentPolicies'])
 
 
 class PolicyPublicationTests(BackgroundCommitFixture):

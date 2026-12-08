@@ -54,13 +54,13 @@ def destination_scopes(url):
             host = parsed.hostname
             if parsed.port and parsed.port != {'https': 443, 'http': 80, 'ssh': 22, 'git': 9418}[parsed.scheme]:
                 host += ':' + str(parsed.port)
-            path = parsed.path.strip('/')
+            path = parsed.path.removeprefix('/').removesuffix('/')
         else:
             match = re.fullmatch(r'(?:[^@/:]+@)?(' + HOST + r'):([^:]+)', url)
             if not match:
                 return ()
             host, path = match.groups()
-            path = path.strip('/')
+            path = path.removeprefix('/').removesuffix('/')
         repository = canonical_scope(f'{host}/{path}', 2)
     except ValueError:
         return ()

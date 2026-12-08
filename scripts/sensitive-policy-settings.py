@@ -21,6 +21,7 @@ def render_policy_settings(raw):
             '<h3>Publication policies</h3>'
             '<p>Set global defaults and override them for a host-qualified organization or repository. '
             'The public policy can only add checks or raise enforcement. It also applies when visibility is unknown.</p>'
+            '<p>Use exact public addresses and contributor identities. These allowlists apply to built-in email findings.</p>'
             + invalid +
             '<input type="hidden" name="sensitiveContentPolicies">'
             '<div id="sensitive-policy-rows"></div>'

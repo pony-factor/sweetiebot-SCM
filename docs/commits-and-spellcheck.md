@@ -68,7 +68,7 @@ Under **Sensitive Content Protection**, choose a **Local vision model** to add c
 QR and barcode payloads are scanned as data, including supported authentication, Wi-Fi, location, and identification payloads. Reports show categories, file numbers, and available page, frame, or embedded-image numbers. They omit OCR text, decoded payloads, author names, and GPS coordinates. Commits with media use a generic automatic title and skip post-commit spellcheck, while explicit commit messages are preserved.
 
 Native extraction requires the macOS Swift toolchain on first use. Coverage is bounded to 12 MiB per media file, 24 media files per commit, six pages per PDF, and three frames per image. The report flags locked PDFs, unsupported legacy documents, extraction failures, and coverage limits. Visual classification uses up to 12 previews.
-To use [Gitleaks](https://github.com/gitleaks/gitleaks) alongside the built-in scanner, configure a trusted local Gitleaks executable. Optionally set `sweetiebot.sensitive-scan-gitleaks-config` globally to the path of a Gitleaks TOML configuration. Sweetiebot invokes Gitleaks locally against the commit patch and retains only rule and location metadata.
+To use [Gitleaks](https://github.com/gitleaks/gitleaks) alongside the built-in credential scanner, configure a trusted local Gitleaks executable. Optionally set `sweetiebot.sensitive-scan-gitleaks-config` globally to the path of a Gitleaks TOML configuration. Sweetiebot invokes Gitleaks locally when credential scanning is enabled. It retains only rule and location metadata.
 
 ```sh
 git config --global sweetiebot.sensitive-scan-gitleaks /absolute/path/to/gitleaks
