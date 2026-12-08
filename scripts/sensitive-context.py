@@ -106,7 +106,7 @@ class LocalOllama:
         finally:
             connection.close()
 
-    def models(self):
+    def models(self, capability=None):
         result = self.request('/api/tags')
         names = set()
         for item in result.get('models', []):
@@ -119,7 +119,28 @@ class LocalOllama:
                 except ValueError:
                     continue
                 names.add(name)
-        return sorted(names)
+        if capability is None:
+            return sorted(names)
+        supported = []
+        deadline = time.monotonic() + 4
+        for name in sorted(names):
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                break
+            try:
+                metadata = self.request('/api/show', {'model': local_model_tag(name) + ':local'},
+                                        timeout=min(remaining, 1))
+                if self.has_capability(metadata, capability):
+                    supported.append(name)
+            except (ContextUnavailable, OSError):
+                continue
+        return supported
+
+    @staticmethod
+    def has_capability(metadata, capability):
+        return (not metadata.get('remote_model') and not metadata.get('remote_host')
+                and isinstance(metadata.get('capabilities'), list)
+                and capability in metadata['capabilities'] and bool(metadata.get('model_info')))
 
     def verified_model(self, model, capability, recover=None):
         try:
@@ -136,9 +157,7 @@ class LocalOllama:
         if not any(local_model_tag(name) + ':local' == reference for name in installed):
             raise ContextUnavailable('contextual-model-unavailable')
         metadata = self.request('/api/show', {'model': reference})
-        if (metadata.get('remote_model') or metadata.get('remote_host')
-                or capability not in (metadata.get('capabilities') or [])
-                or not metadata.get('model_info')):
+        if not self.has_capability(metadata, capability):
             raise ContextUnavailable('contextual-model-not-local')
         return reference
 

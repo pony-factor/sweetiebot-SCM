@@ -246,7 +246,8 @@ def scan_native(scanner, report, documents, visuals, native, source, kind, data,
     add_text(scanner, report, documents, metadata_location, '\n'.join(extracted.get('metadata', [])))
     for page in extracted.get('pages', []):
         number = embedded or page['number']
-        location = Location(source, 1, 1, 'embedded-ocr' if embedded else 'ocr', number)
+        prefix = 'embedded-' if embedded else 'image-' if kind == 'image' else ''
+        location = Location(source, 1, 1, prefix + 'ocr', number)
         text = page.get('text', '')
         ocr = page.get('ocr', '')
         add_text(scanner, report, documents, replace(location, encoding='pdf-text'), text)
@@ -254,14 +255,14 @@ def scan_native(scanner, report, documents, visuals, native, source, kind, data,
             add_text(scanner, report, documents, location, ocr)
         document_findings(report, location, text + '\n' + ocr)
         for payload in page.get('barcodes', []):
-            code_location = replace(location, encoding='embedded-qr' if embedded else 'qr')
+            code_location = replace(location, encoding=prefix + 'qr')
             add_text(scanner, report, documents, code_location, payload)
             if QR_CREDENTIAL.search(payload):
                 report.add(Finding('barcode-credential', 'secret', 'high', code_location))
             if re.search(r'\bANSI\s*\d{6}', payload) and all(key in payload for key in ('DAQ', 'DBB', 'DCS')):
                 report.add(Finding('identification-barcode', 'pii', 'high', code_location))
         if page.get('image'):
-            visual_location = replace(location, encoding='embedded-vision' if embedded else 'vision')
+            visual_location = replace(location, encoding=prefix + 'vision')
             visuals.append(Visual(visual_location, page['image']))
 
 

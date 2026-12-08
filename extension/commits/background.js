@@ -261,11 +261,13 @@ function registerBackgroundCommit(vscode, context) {
             }
             scanOutput.appendLine(`Scanned ${report.filesScanned} changed files in ${report.commit}.`);
             for (const { rule, confidence, location, origin } of report.findings) {
-              const { source, line, column, encoding } = location;
+              const { source, line, column, encoding, page } = location;
               const position = encoding === 'path' ? 'filename' : `line ${line}, column ${column}`;
               const decoded = encoding === 'plain' || encoding === 'path' ? '' : ` (${encoding})`;
               const detector = origin === 'contextual' ? 'local model, ' : '';
-              scanOutput.appendLine(`  Changed file ${source}, ${position}${decoded} — ${rule} (${detector}${confidence} confidence)`);
+              const part = encoding.startsWith('embedded-') ? 'embedded image' : encoding.startsWith('image-') ? 'frame' : 'page';
+              const media = page ? `${part} ${page}, ` : '';
+              scanOutput.appendLine(`  Changed file ${source}, ${media}${position}${decoded} — ${rule} (${detector}${confidence} confidence)`);
             }
             for (const issue of report.issues) scanOutput.appendLine(`  Scan coverage: ${issue}`);
             scanOutput.appendLine('');

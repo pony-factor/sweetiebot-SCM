@@ -425,6 +425,7 @@ SETTINGS = (
     Setting("placeholderPrefix", "sweetiebot.placeholder-prefix", "Provisional commit prefix", "Customize the temporary title prefix used while background commit titles are generated. Include the trailing underscore; use 2–16 ASCII letters, digits, hyphens, or underscores, starting with a letter. Default: hoof_. Existing jobs retain the prefix they started with.", "Commits", "placeholder_prefix"),
     Setting("sensitiveScan", "sweetiebot.sensitive-scan", "Scan background commits for sensitive content", "Scan changed files locally after creating the commit or placeholder. Reports contain redacted secret and personal information findings. This setting is off by default. Findings are advisory and existing push settings still apply.", "Commits"),
     Setting("sensitiveScanModel", "sweetiebot.sensitive-scan-model", "Sensitive content scan model", "Choose an installed local Ollama model for contextual scanning. Leave empty for pattern scanning only. Contextual scans use a generic automatic commit title and skip post-commit spellcheck.", "Commits", "sensitive_model"),
+    Setting("sensitiveScanVisionModel", "sweetiebot.sensitive-scan-vision-model", "Sensitive content vision model", "Choose an installed local Ollama vision model to classify committed images and rendered document pages. Local OCR and metadata inspection also work without a vision model.", "Commits", "sensitive_model"),
     Setting("aiDetailedCommitStyle", "sweetiebot.ai-detailed-commit-style", "Detailed AI commit descriptions on all branches", "Opt in to generated explanatory commit bodies on topic branches as well as main. Your configured instructions, emoji priorities, and co-author settings apply in both fast and durable modes.", "AI"),
     Setting("aiTitleExplanations", "sweetiebot.ai-title-explanations", "Explain AI commit title choices", "Optional: ask the same Ollama generation request for a short explanation of the title wording. Diagnostics shows a collapsible Why this title? note. Explanations are stored locally in diagnostics logs and JSON exports, never in the Git commit. Off by default for speed and privacy.", "AI"),
     Setting("aiCommitFallback", "sweetiebot.ai-commit-fallback", "Fall back to simple commit messages", "After failed attempts or when the generation time budget expires, use a simple staged-file message instead of blocking the commit. Missing models fall back immediately. Disable for strict AI-only debugging.", "AI"),
@@ -1009,7 +1010,9 @@ def _setting_control(setting: Setting, current: object) -> str:
     elif setting.kind == "browser_url":
         required = ' placeholder="https://chatgpt.com/"'
     elif setting.kind == "sensitive_model":
-        required = ' placeholder="Pattern scanning only"'
+        placeholder = ('OCR and metadata only' if setting.name == 'sensitiveScanVisionModel'
+                       else 'Pattern scanning only')
+        required = f' placeholder="{placeholder}"'
     elif setting.kind == "optional_model":
         required = ' placeholder="Choose a chat model"'
     else:
@@ -1839,8 +1842,11 @@ if (packSearch) {{
 }}
 
 let installedModels = {models_json};
-let sensitiveScanModels;
-let loadingSensitiveScanModels = false;
+const scanModelEndpoints = {{
+  sensitiveScanModel: '/sensitive-scan-models', sensitiveScanVisionModel: '/sensitive-scan-vision-models'
+}};
+const scanModelCatalogs = new Map();
+const loadingScanModels = new Set();
 const normalizeModel = name => name.split('/').pop().includes(':') ? name : name + ':latest';
 const modelPickers = [...document.querySelectorAll('.model-picker')];
 
@@ -1868,14 +1874,14 @@ function renderModelOptions(picker, filter = '') {{
   const input = modelInput(picker);
   const options = picker.querySelector('.model-options');
   const needle = filter.trim().toLocaleLowerCase();
-  const contextual = input.id === 'sensitiveScanModel';
-  const catalog = contextual ? (sensitiveScanModels ?? []) : installedModels;
+  const scanEndpoint = scanModelEndpoints[input.id];
+  const catalog = scanEndpoint ? (scanModelCatalogs.get(scanEndpoint) ?? []) : installedModels;
   const matches = catalog.filter(name => !needle || name.toLocaleLowerCase().includes(needle));
   options.replaceChildren();
   if (!matches.length) {{
     const empty = document.createElement('div');
     empty.className = 'model-option-empty';
-    empty.textContent = contextual && loadingSensitiveScanModels ? 'Checking local models…' : catalog.length
+    empty.textContent = scanEndpoint && loadingScanModels.has(scanEndpoint) ? 'Checking local models…' : catalog.length
       ? 'No installed models match. You can still enter a model tag manually.'
       : 'No installed models. You can still enter a model tag manually.';
     options.append(empty);
@@ -1901,12 +1907,13 @@ function openModelPicker(picker, filter = '') {{
   const toggle = picker.querySelector('.model-picker-toggle');
   const options = picker.querySelector('.model-options');
   picker.dataset.modelFilter = filter;
-  if (input.id === 'sensitiveScanModel' && sensitiveScanModels === undefined && !loadingSensitiveScanModels) {{
-    loadingSensitiveScanModels = true;
-    fetch('/sensitive-scan-models' + location.search).then(response => response.json()).then(result => {{
-      sensitiveScanModels = Array.isArray(result.models) ? result.models : [];
-    }}).catch(() => {{ sensitiveScanModels = []; }}).finally(() => {{
-      loadingSensitiveScanModels = false;
+  const scanEndpoint = scanModelEndpoints[input.id];
+  if (scanEndpoint && !scanModelCatalogs.has(scanEndpoint) && !loadingScanModels.has(scanEndpoint)) {{
+    loadingScanModels.add(scanEndpoint);
+    fetch(scanEndpoint + location.search).then(response => response.json()).then(result => {{
+      scanModelCatalogs.set(scanEndpoint, Array.isArray(result.models) ? result.models : []);
+    }}).catch(() => {{ scanModelCatalogs.set(scanEndpoint, []); }}).finally(() => {{
+      loadingScanModels.delete(scanEndpoint);
       if (!options.hidden) renderModelOptions(picker, picker.dataset.modelFilter);
     }});
   }}
@@ -2240,10 +2247,11 @@ def run_configurator(
                 names, status = fetch_ollama_models()
                 self._send_json({"models": names, "status": status})
                 return
-            if path == "/sensitive-scan-models":
+            if path in ("/sensitive-scan-models", "/sensitive-scan-vision-models"):
                 from ai_commit import configured_ollama_endpoint
                 try:
-                    names = LocalOllama(configured_ollama_endpoint()).models()
+                    client = LocalOllama(configured_ollama_endpoint())
+                    names = client.models("vision") if path.endswith("-vision-models") else client.models()
                 except (ContextUnavailable, OSError, TypeError):
                     names = []
                 self._send_json({"models": names})
