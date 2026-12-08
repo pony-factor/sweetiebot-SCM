@@ -28,7 +28,39 @@ STORAGE_START = '/* sweetiebot-pr-storage:start */'
 STORAGE_END = '/* sweetiebot-pr-storage:end */'
 GLOBAL_STORAGE_START = '/* sweetiebot-global-storage:start */'
 GLOBAL_STORAGE_END = '/* sweetiebot-global-storage:end */'
-SHARED_BROWSER_PROFILE = 6
+CRASH_START = '/* sweetiebot-window-recovery:start */'
+CRASH_END = '/* sweetiebot-window-recovery:end */'
+SHARED_BROWSER_PROFILE = 7
+
+
+def transform_window_recovery(source, remove=False):
+    if source.count(CRASH_START) != source.count(CRASH_END) or source.count(CRASH_START) > 1:
+        raise ValueError('Incomplete Sweetiebot window recovery patch.')
+    if CRASH_START in source:
+        before, remainder = source.split(CRASH_START, 1)
+        _, after = remainder.split(CRASH_END, 1)
+        source = before + after
+    if remove or 'async onWindowError(' not in source:
+        return source
+
+    ident = r'[A-Za-z_$][\w$]*'
+    handler = re.compile(
+        rf'async onWindowError\({ident},(?P<failure>{ident})\)\{{'
+        rf'(?:(?!async destroyWindow\().)*?\.exitCode\?\?"<unknown>"\)'
+        rf'(?:(?!async destroyWindow\().)*?detail:(?P<detail>this\._config\?\.workspace\?'
+        rf'{ident}\(\d+,null\):{ident}\(\d+,null\)),checkboxLabel:[^}}]+'
+    )
+    matches = list(handler.finditer(source))
+    if len(matches) != 1:
+        raise ValueError('Unsupported VS Code window recovery dialog.')
+    match = matches[0]
+    formatter = ASSET.parent.parent.joinpath('workbench', 'window-crash-message.js').read_text().strip()
+    addition = (
+        CRASH_START + ',...(' + formatter + ')'
+        f'(this._win?.getTitle(),{match["failure"]},{match["detail"]},process.platform)'
+        + CRASH_END
+    )
+    return source[:match.end()] + addition + source[match.end():]
 
 
 def transform_storage(source, remove=False):
@@ -116,5 +148,6 @@ def patch_files(app, remove=False):
     old = path.read_text()
     main = app / 'Contents/Resources/app/out/mainImpl.js'
     main_old = main.read_text()
+    main_new = transform_storage(transform_background(main_old, remove), remove)
     return [(path, old, transform(old, remove)),
-            (main, main_old, transform_storage(transform_background(main_old, remove), remove))]
+            (main, main_old, transform_window_recovery(main_new, remove))]

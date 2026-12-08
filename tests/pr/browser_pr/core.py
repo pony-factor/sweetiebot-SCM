@@ -45,6 +45,9 @@ class BrowserPullRequestPatchTests(unittest.TestCase):
             installed = browser_pr.transform_storage(original)
             self.assertEqual(browser_pr.transform_storage(installed), installed)
             self.assertEqual(browser_pr.transform_storage(installed, remove=True), original)
+            previous = original.replace('Sessions.getOrCreate(', browser_pr.STORAGE_START
+                                        + 'legacy:' + browser_pr.STORAGE_END + 'Sessions.getOrCreate(')
+            self.assertEqual(browser_pr.transform_storage(previous), installed)
         for source in ('unknown main', browser_pr.STORAGE_START, browser_pr.STORAGE_END,
                        browser_pr.GLOBAL_STORAGE_START, browser_pr.GLOBAL_STORAGE_END,
                        original + original):
