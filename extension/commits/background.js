@@ -251,7 +251,7 @@ function registerBackgroundCommit(vscode, context) {
         for (const report of knownReports ? reports.filter(item => !knownReports.has(item.id)) : reports.slice(-1)) {
           const count = report.findings.length;
           const summary = count
-            ? `Sweetiebot found ${count} possible sensitive item${count === 1 ? '' : 's'} in the local commit.`
+            ? `Sweetiebot reported ${count} sensitive-content finding${count === 1 ? '' : 's'} in the local commit.`
             : 'Sweetiebot could only scan part of the local commit for sensitive content.';
           void vscode.window.showWarningMessage(summary, 'View scan report').then(choice => {
             if (choice !== 'View scan report') return;
@@ -259,7 +259,7 @@ function registerBackgroundCommit(vscode, context) {
               scanOutput = vscode.window.createOutputChannel('Sensitive Content Scan');
               context.subscriptions.push(scanOutput);
             }
-            scanOutput.appendLine(`Scanned ${report.filesScanned} changed files in ${report.commit.slice(0, 12)}.`);
+            scanOutput.appendLine(`Scanned ${report.filesScanned} changed files in ${report.commit}.`);
             for (const { rule, confidence, location } of report.findings) {
               const { source, line, column, encoding } = location;
               const position = encoding === 'path' ? 'filename' : `line ${line}, column ${column}`;

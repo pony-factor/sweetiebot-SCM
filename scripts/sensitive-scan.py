@@ -141,7 +141,8 @@ def jose(value):
         return False
     try:
         header = json.loads(b64url(parts[0]))
-        return isinstance(header, dict) and header.get('alg', 'none') != 'none' and all(
+        algorithm = header.get('alg') if isinstance(header, dict) else None
+        return isinstance(algorithm, str) and algorithm.casefold() not in ('', 'none') and all(
             b64url(part) for part in (parts[-1:] if len(parts) == 3 else parts[2:]))
     except (ValueError, RecursionError):
         return False

@@ -97,7 +97,7 @@ def scan_gitleaks(binary, config, root, sha, entries, env, report):
         return
     args = [str(executable), 'git', '--redact=100', '--no-banner', '--log-level=error',
             '--exit-code=42', '--report-format=json', '--report-path=/dev/stdout',
-            '--max-target-megabytes=2', '--max-decode-depth=2', '--timeout=17',
+            '--max-target-megabytes=2', '--max-decode-depth=2',
             f'--log-opts=--no-ext-diff --no-textconv -1 {sha}', root]
     try:
         # Use an isolated cwd and explicit config precedence. Repository contents
