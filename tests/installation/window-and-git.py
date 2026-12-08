@@ -488,6 +488,8 @@ const notifications = [];
         installed = install.transform_git_background(original)
         self.assertIn('sweetiebot.queuePush', installed)
         self.assertIn('if(!n&&!o&&!a)', installed)
+        self.assertIn('sweetiebot-protected-push-fallback:start', installed)
+        self.assertIn('throw new Error("Sensitive content protection is unavailable for this native Git push.")', installed)
         self.assertEqual(install.transform_git_background(installed), installed)
         self.assertEqual(install.transform_git_background(installed, remove=True), original)
 

@@ -241,8 +241,7 @@ async function run() {
   assert.match(prompt, /original human author appears before bots and AI/);
   assert.match(prompt, /cover the verified original human authors and other evidenced contributors in the requested priority order/);
   assert.match(prompt, /Codex Web trailer in the Codex Web position/);
-  assert.match(prompt, /custom commit message bypasses GitHub's default automatic co-author text/);
-  assert.match(prompt, /commit_title and commit_message/);
+  assert.match(prompt, /Use the exact selected PR title VERBATIM/);
   assert.match(prompt, /AFTER EACH COMPLETED MERGE/);
   assert.match(prompt, /first line exactly matches/);
   assert.match(prompt, /Resolve straightforward mechanical conflicts on the selected PR branch/);
@@ -254,8 +253,7 @@ async function run() {
   assert.match(prompt, /Do not substitute a top-level PR Conversation comment/);
   assert.match(prompt, /continue with unrelated safe selected PRs/);
 
-  // Complete stacks reach main with separate squash commits; partial stacks
-  // and ambiguous fork/branched/cyclic dependencies must not be assumed.
+  // Plan separate commits per selected stack layer and block native generation.
   const branchPr = (number, head, base, headRepo = 'owner/repo') => ({
     number, title: 'Layer ' + number, url: 'https://github.com/owner/repo/pull/' + number,
     head, base, headRepo, baseRepo: 'owner/repo', stack: { number: 7 }
