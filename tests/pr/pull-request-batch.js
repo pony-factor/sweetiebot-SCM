@@ -287,9 +287,9 @@ async function run() {
   assert(stackPrompt.indexOf('#41:') < stackPrompt.indexOf('#42:'));
   assert(stackPrompt.indexOf('#42:') < stackPrompt.indexOf('#43:'));
   assert.match(stackPrompt, /ONE separate squash commit per PR/);
-  assert.match(stackPrompt, /gh stack merge <highest-selected-PR-number> --yes --squash/);
-  assert.match(stackPrompt, /asynchronous stack-merge REST API/);
-  assert.match(stackPrompt, /Do NOT use gh pr merge/);
+  assert.match(stackPrompt, /exact outgoing Git objects can be scanned/);
+  assert.match(stackPrompt, /atomic merge would generate commits on the server/);
+  assert.doesNotMatch(stackPrompt, /gh stack merge|asynchronous stack-merge REST API/);
   assert.match(stackPrompt, /ONLY selected PRs/);
   assert.match(stackPrompt, /STOP the affected stack/);
   assert.match(stackPrompt, /complete ordered human\/bot\/AI co-author trailers/);
@@ -497,15 +497,15 @@ async function run() {
     'Complete selected stacks must not trigger the non-main warning');
   const stackChat = new URL(browserCalls.filter(call =>
     call.id === 'vscode.openFolder').at(-1).options.url);
-  assert.match(mergePromptFromUrl(stackChat), /gh stack merge/);
+  assert.match(mergePromptFromUrl(stackChat), /atomic merge would generate commits on the server/);
   assert(mergePromptFromUrl(stackChat).indexOf('#41:') <
     mergePromptFromUrl(stackChat).indexOf('#43:'));
-  // The bottom member of a native stack also needs asynchronous stack merge.
+  // The bottom member still needs a locally inspectable publication plan.
   pickerAction = 'first';
   await handler();
   const bottomChat = new URL(browserCalls.filter(call =>
     call.id === 'vscode.openFolder').at(-1).options.url);
-  assert.match(mergePromptFromUrl(bottomChat), /gh stack merge/);
+  assert.match(mergePromptFromUrl(bottomChat), /atomic merge would generate commits on the server/);
   const existingBrowserCalls = browserCalls.length;
   pickerAction = 'top';
   await handler();

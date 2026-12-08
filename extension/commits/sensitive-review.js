@@ -16,12 +16,14 @@ function groupRows(rows) {
   for (const [index, finding] of rows.entries()) {
     const { target, location, category, origin, rule, confidence } = finding;
     const commit = HEX_ID.test(target?.commit || '') ? target.commit : '';
-    const file = target?.pathId ? `File ${location.source}`
-      : target?.kind === 'commit' ? 'Commit message'
-      : target?.kind === 'tag' ? 'Annotated tag' : `Object ${location.source || 'location unavailable'}`;
     const byFile = commits.get(commit) || new Map();
     commits.set(commit, byFile);
+    const existingFile = target?.pathId && [...byFile].find(([, groups]) => groups.pathId === target.pathId);
+    const file = existingFile ? existingFile[0] : target?.pathId ? `File ${location.source}`
+      : target?.kind === 'commit' ? 'Commit message'
+      : target?.kind === 'tag' ? 'Annotated tag' : `Object ${location.source || 'location unavailable'}`;
     const categories = byFile.get(file) || new Map();
+    categories.pathId = target?.pathId;
     byFile.set(file, categories);
     const sensitivity = ({ secret: 'Secrets', pii: 'Personal information', financial: 'Financial information',
       confidential: 'Confidential material' })[category] || 'Sensitive content';
@@ -56,7 +58,7 @@ function reportHtml(record, message = '') {
               if (LABEL.test(confidence || '')) parts.push(`${confidence} confidence`);
               return `<li><strong>${escape(LABEL.test(rule || '') ? rule : 'Sensitive finding')}</strong>
                   <span>${escape(parts.join(' · '))}</span>
-                  ${target && HEX_ID.test(target.oid || '') ? `<button data-action="open" data-index="${index}">Open snapshot</button>` : ''}
+                  ${target && target.kind !== 'directory' && HEX_ID.test(target.oid || '') ? `<button data-action="open" data-index="${index}">Open snapshot</button>` : ''}
                   ${target?.pathId ? `<button data-action="edit" data-index="${index}">Open working file</button>` : ''}</li>`;
             }).join('')}</ul>`).join('')}</section>`).join('')}</details>`).join('')}</details>`).join('');
   return `<!doctype html><html lang="en"><meta charset="utf-8">

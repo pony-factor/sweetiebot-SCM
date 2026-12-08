@@ -324,7 +324,7 @@ async function humanSquashMerge(repository, number, {
     await checkBaseWritable();
   }
   if (operation === 'sync') await checkHeadWritable();
-  let temp, pushedSha, conflicts = [];
+  let temp, pushedSha, retainReview = false, conflicts = [];
   try { await git('check-ref-format', '--branch', base); await git('check-ref-format', '--branch', head); }
   catch { throw Error('Invalid Git branch name.'); }
   try {
@@ -418,7 +418,13 @@ async function humanSquashMerge(repository, number, {
       // a possibly published commit; reconcile against the remote ancestry.
       let pushError;
       try { await inRepo('push', 'origin', sha + ':refs/heads/' + base); }
-      catch (error) { pushError = error; }
+      catch (error) {
+        if (error.code === 'SWEETIEBOT_SENSITIVE_CONTENT') {
+          await fs.rm(receiptPath, { force: true });
+          throw error;
+        }
+        pushError = error;
+      }
       try {
         await inRepo('fetch', '--quiet', 'origin', 'refs/heads/' + base);
         await inRepo('merge-base', '--is-ancestor', sha, await inRepo('rev-parse', 'refs/remotes/origin/' + base));
@@ -688,6 +694,11 @@ async function humanSquashMerge(repository, number, {
           : 'Appended a base synchronization commit with a normal fast-forward push; existing PR history was retained.' };
     }
   } catch (error) {
+    if (error.code === 'SWEETIEBOT_SENSITIVE_CONTENT' && temp && error.reviewRoot === temp) {
+      retainReview = true;
+      setTimeout(() => void fs.rm(temp, { recursive: true, force: true }).catch(() => {}),
+        20 * 60 * 1000).unref();
+    }
     if (error.code === 'INVALID_RESOLUTION_PATCH' && !pushedSha) {
       return { merged: false, status: 'needs_resolution', number, headSha: originalSha, baseSha,
         conflictPaths: conflicts, reason: error.message +
@@ -700,7 +711,7 @@ async function humanSquashMerge(repository, number, {
     if (pushedSha) throw Object.assign(error, directLocal ? { publishedSha: pushedSha, originalHead: originalSha } : { preparedHead: pushedSha, originalHead: originalSha });
     throw error;
   } finally {
-    if (temp) await fs.rm(temp, { recursive: true, force: true });
+    if (temp && !retainReview) await fs.rm(temp, { recursive: true, force: true });
   }
 }
 

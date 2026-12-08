@@ -180,7 +180,8 @@ def review_targets(objects):
             visited.add(tree)
             for mode, name, child in tree_entries(tree, by_oid[tree][1]):
                 path = prefix + name
-                path_targets[(tree, name)] = target(commit, child, path, 'path')
+                path_kind = 'directory' if mode in (b'40000', b'040000', b'160000') else 'path'
+                path_targets[(tree, name)] = target(commit, child, path, path_kind)
                 if mode in (b'40000', b'040000'):
                     pending.append((child, path + b'/'))
                 elif mode != b'160000' and child in by_oid:
