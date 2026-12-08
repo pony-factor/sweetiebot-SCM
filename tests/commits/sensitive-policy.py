@@ -18,6 +18,7 @@ from push_protection import read_review, review_action, review_path, run_git_pus
 from sensitive_policy import POLICY_KEY, destination_scopes, parse_policies, resolve_policy
 from sensitive_policy_settings import render_policy_settings
 from tests.fixtures.background_commit_support import BackgroundCommitFixture
+from tests.fixtures.configurator_support import form_values
 
 
 ADDRESS = 'public@fictional-office.org'
@@ -84,10 +85,9 @@ class PolicyTests(unittest.TestCase):
                 parse_policies(json.dumps(invalid))
         raw = json.dumps({'repository': {'GitHub.com/Fictional/Office.git': {
             'contributorIdentities': [CONTRIBUTOR], 'visibility': 'public'}}})
-        saved = configurator.parse_submission({
-            key: ['true' if value is True else str(value)] for key, value in configurator.DEFAULT_SETTINGS.items()
-            if value is not False
-        } | {'sensitiveContentPolicies': [raw]})
+        values = form_values()
+        values['sensitiveContentPolicies'] = [raw]
+        saved = configurator.parse_submission(values)
         self.assertEqual(list(json.loads(saved['sensitiveContentPolicies'])['repository']), [REPO])
         rendered = render_policy_settings(saved['sensitiveContentPolicies'])
         self.assertIn('Add organization policy', rendered)

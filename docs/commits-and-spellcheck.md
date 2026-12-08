@@ -25,7 +25,7 @@ A co-author action adds `Co-authored-by` after a **blank line**, without replaci
 
 ## Sensitive content scanning
 
-Enable **Sweetiebot Settings → Commits → Scan background commits for sensitive content**, or run `git config --local sweetiebot.sensitive-scan true` in a repository. It is off by default. The detached worker scans the immutable snapshot after Sweetiebot creates the commit or placeholder. It scans complete added or changed Git blobs, including captured environment and configuration files, and leaves unstaged files alone.
+Enable **Sweetiebot Settings → Sensitive Content Protection → Advisory scans after local commits**, or run `git config --local sweetiebot.sensitive-scan true` in a repository that inherits this preference. Advisory scans are off by default. The detached worker scans the immutable snapshot after Sweetiebot creates the commit or placeholder. It scans complete added or changed Git blobs, including captured environment and configuration files, and leaves unstaged files alone.
 
 When Sweetiebot finds possible secrets or personal or financial information, **View scan report** shows rule names, confidence, and locations. Reports use numbered changed files in Git diff order and omit filenames, matched values, and snippets. Decoded findings point to the source of the encoded content. The worker uses a generic title for a placeholder with findings and skips post-commit spellcheck for that commit. The background report is advisory. When the Push checkbox is selected, the publication check also runs.
 
@@ -41,9 +41,19 @@ Sweetiebot checks outgoing Git objects before manual pushes, Commit & Push, back
 
 **Rescan snapshot** rechecks the recorded objects. After remediation, retry the push to check the updated history. Clearing a finding introduced in an unpublished commit may require removing it from that commit as well as the current file. For a completed scan with findings, **Authorize this push once** requires a separate confirmation and expires after 15 minutes. It applies only to the same destination, ref updates, outgoing objects, and findings. A paused Lindsey operation can resume from the review after it rechecks the PR and destination. Incomplete scans remain blocked.
 
+### Scoped policies
+
+In **Sensitive Content Protection**, set global defaults and add policies for a host-qualified organization such as `github.com/your-org` or a repository such as `github.com/your-org/your-repo`. Repository settings override organization settings, which override global settings. Policies apply to the actual Git push destination. Credential scanning, personal and financial information, standalone images, documents including embedded images, and local text and vision models can be set independently. Custom patterns run alongside built-in detectors and follow the same JSON rule format.
+
+Use the **Public and unknown visibility** policy to enable additional detectors or raise enforcement. Visibility is declared locally for each repository. Destinations with unknown visibility use the public policy when it is configured. This policy requires explicit allowlist entries for public addresses and contributor identities instead of accepting labels or Git attribution as public on their own.
+
+**Audit findings** records redacted results and permits a completed scan with findings. **Block with one-time authorization** is the default. **Block without bypass** requires remediation before publication. All modes block when an enabled check cannot complete. A policy change invalidates an earlier authorization for that push.
+
+Add exact public email addresses or exact `Name <email>` contributor identities at the narrowest applicable scope. Entries inherit from broader scopes. A contributor entry matches the exact name and address together. These allowlists apply to the built-in email detector. Credential rules, custom patterns, and contextual classifiers can still report the surrounding content.
+
 ### Local Ollama contextual scanning
 
-With sensitive content scanning enabled, choose **Sensitive content scan model** under **Commits**. The picker lists models from Sweetiebot's configured Ollama endpoint. Selecting a model adds a local review for private correspondence, customer records, employee information, internal business documents, and unfamiliar credential formats. The text-model setting is independent of the vision, commit-title, spellcheck, and search models. The corresponding global Git setting is `sweetiebot.sensitive-scan-model`.
+Choose a **Local text model** under **Sensitive Content Protection**. The picker lists models from Sweetiebot's configured Ollama endpoint. Selecting a model adds a local review for private correspondence, customer records, employee information, internal business documents, and unfamiliar credential formats. The text-model setting is independent of the vision, commit-title, spellcheck, and search models. The inherited fallback Git setting is `sweetiebot.sensitive-scan-model`.
 
 The contextual pass reviews up to 12 excerpts, one file at a time, using an installed Ollama model through a direct loopback connection and Ollama's local-only model reference. Its report contains predefined labels and source locations. A public or uncertain classification leaves deterministic evidence intact. If the model is unavailable or reaches a coverage limit, the report retains deterministic findings and flags the incomplete contextual pass.
 
@@ -53,7 +63,7 @@ When a contextual model is selected, Sweetiebot uses a generic automatic title a
 
 With sensitive content scanning enabled, Sweetiebot uses macOS Vision to read text and decode barcodes in images and PDF pages. It also reads PDF text and author attributes, inspects available image GPS and author metadata, and reads text, author metadata, and embedded images from Word, Excel, PowerPoint, and OpenDocument packages. Visible PDF images are inspected in the rendered page. The scanner also checks metadata retained in supported JPEG and JPEG 2000 images embedded in PDFs.
 
-In **Commits**, choose **Sensitive content vision model** to add classification by an installed local Ollama vision model. It can flag licenses, passports, identification cards, financial statements, screenshots of private conversations, medical records, and other confidential material. OCR, barcode decoding, and metadata inspection run with this field empty. This model is independent of the text scan model.
+Under **Sensitive Content Protection**, choose a **Local vision model** to add classification by an installed local Ollama vision model. It can flag licenses, passports, identification cards, financial statements, screenshots of private conversations, medical records, and other confidential material. Enabled image and document analysis still runs OCR, barcode decoding, and metadata inspection with the vision model off. This model is independent of the text scan model.
 
 QR and barcode payloads are scanned as data, including supported authentication, Wi-Fi, location, and identification payloads. Reports show categories, file numbers, and available page, frame, or embedded-image numbers. They omit OCR text, decoded payloads, author names, and GPS coordinates. Commits with media use a generic automatic title and skip post-commit spellcheck, while explicit commit messages are preserved.
 
