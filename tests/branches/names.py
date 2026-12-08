@@ -151,12 +151,11 @@ class BranchNamePackTests(unittest.TestCase):
                 f"{target} must occur exactly once across every built-in pony pack",
             )
         mares = next(pack for pack in catalog["packs"] if pack["id"] == "g4-mares")
-        self.assertIn("nasal-pony", mares["names"])
-        self.assertEqual(all_names.count("nasal-pony"), 1)
-        self.assertNotIn("nasal-pony", aliases)
+        self.assertIn("frazzle-rock", mares["names"])
+        self.assertEqual(all_names.count("frazzle-rock"), 1)
         self.assertIn("pretzel-twist", mares["names"])
         self.assertEqual(all_names.count("pretzel-twist"), 1)
-        for retired in ("pretzel", "nasal-ponypretzel"):
+        for retired in ("pretzel", "nasal-pony", "nasal-ponypretzel"):
             self.assertNotIn(retired, names)
             self.assertNotIn(retired, aliases)
         self.assertEqual(mares["displayNames"]["quake-masseuse"], "Quake")
