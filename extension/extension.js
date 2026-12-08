@@ -33,6 +33,8 @@ const { registerOpenFileOnGitHub } = require('./github/file');
 const { registerBranchMaintenance } = require('./branches/maintenance');
 const { registerCloudRepoSync } = require('./branches/cloud-repo-sync');
 const { registerWorkspaceCleanup } = require('./branches/workspace/prune');
+const { registerWindowOwnership } = require('./branches/workspace/ownership');
+let stopWindowOwnership;
 const { registerManagedWindowActivity, stopManagedWindowActivity } = require('./branches/workspace/activity');
 const { registerPushRecovery } = require('./commits/recovery/push');
 const { registerCodexRefresh } = require('./codex/refresh');
@@ -447,6 +449,12 @@ function settings() {
 }
 
 async function activate(context) {
+  try {
+    stopWindowOwnership = await registerWindowOwnership(vscode, context);
+  } catch (error) {
+    void vscode.window.showErrorMessage('Sweetiebot could not activate this workspace. ' + error.message);
+    throw error;
+  }
   require('./privacy-audit').registerPrivacyAudit(vscode, context);
   registerEditorWorkspaceHandoff(vscode, context);
   await migrateLegacySettings(vscode);
@@ -605,7 +613,8 @@ async function activate(context) {
 }
 
 async function deactivate() {
-  await stopManagedWindowActivity();
+  try { await stopManagedWindowActivity(); }
+  finally { await stopWindowOwnership?.(); }
   await stopSettingsServer();
 }
 
