@@ -35,7 +35,7 @@ from sweetiebot_async_commit import (write_journal as _write_journal, read_journ
 from sweetiebot_diagnostics import log_event
 from wrapper_dependencies import runtime_sources
 from sensitive_commit_scan import REPORT_FILE, scan_in_subprocess, scan_snapshot
-from push_protection import BLOCK_PREFIX, ProtectionIncomplete, run_git_push
+from push_protection import BLOCK_PREFIX, ProtectionIncomplete, git_adapter, run_git_push
 
 MARKER = 'sweetiebot-background-commit.json'
 OLLAMA_WARNING = 'sweetiebot-ollama-warning.json'
@@ -1352,8 +1352,10 @@ def sync_with_lindsey(job, remote_tip):
         check_worktrees()
         if not script or not node or job.get('publish_sha'):
             return merge_for_background_push(meta, job, before, remote_tip, env, check_worktrees)
-        result = subprocess.run([node, str(script), job['root'], before, remote_tip, core.REAL_GIT],
-                                capture_output=True, text=True, timeout=180, env=env)
+        with git_adapter(core.REAL_GIT) as guarded_git:
+            env['PATH'] = str(guarded_git.parent) + os.pathsep + env.get('PATH', '')
+            result = subprocess.run([node, str(script), job['root'], before, remote_tip, str(guarded_git)],
+                                    capture_output=True, text=True, timeout=540, env=env)
         if result.returncode:
             raise RuntimeError('Lindsey could not prepare the sync; your local commits and files are preserved.')
         plan = json.loads(result.stdout)

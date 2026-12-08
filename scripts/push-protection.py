@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import replace
+from contextlib import contextmanager
 from io import BytesIO
 import json
 import os
@@ -255,8 +255,12 @@ def protected_arguments(real_git, args, directory, env):
         elif option in {'-o', '--push-option', '--receive-pack', '--exec', '--repo'}:
             safe.append(option)
             pending_value = True
-        elif option.startswith('--no-veri') and '--no-verify'.startswith(option):
+        elif option.startswith('--no-veri') and '--no-verify'.startswith(option.split('=', 1)[0]):
             skip = True
+        elif option.startswith('--recurse') and '--recurse-submodules'.startswith(option.split('=', 1)[0]):
+            if option.partition('=')[2] not in ('no', 'check'):
+                raise ProtectionIncomplete('recursive submodule publication requires separate protected pushes')
+            safe.append(option)
         else:
             safe.append(option)
     if pending_value:
@@ -267,7 +271,10 @@ def protected_arguments(real_git, args, directory, env):
                         (sys.executable, Path(__file__).resolve(), '--hook', real_git, str(directory), 'skip' if skip else 'run'))
     hook.write_text(f'{HOOK_HEADER}exec {launcher} "$@"\n', encoding='utf-8')
     hook.chmod(0o700)
+    # Git can publish submodules before invoking the superproject hook.
+    # Keep it in checking mode unless the caller explicitly selects no recursion.
     return [*args[:index], '-c', 'core.hooksPath=' + str(directory), 'push', '--verify',
+            '--recurse-submodules=check',
             *safe, *options[delimiter:]]
 
 
@@ -276,6 +283,17 @@ def run_git_push(real_git, args, **kwargs):
     with tempfile.TemporaryDirectory(prefix='sweetiebot-protected-push-') as directory:
         protected = protected_arguments(real_git, args, directory, env)
         return subprocess.run([real_git, *protected], **kwargs)
+
+
+@contextmanager
+def git_adapter(real_git):
+    with tempfile.TemporaryDirectory(prefix='sweetiebot-git-adapter-') as directory:
+        executable = Path(directory) / 'git'
+        launcher = ' '.join(shlex.quote(str(value)) for value in
+                            (sys.executable, Path(__file__).resolve(), '--git', real_git))
+        executable.write_text(f'#!/bin/sh\nexec {launcher} "$@"\n', encoding='utf-8')
+        executable.chmod(0o700)
+        yield executable
 
 
 def hook(real_git, directory, original_policy, remote, url):
@@ -320,6 +338,13 @@ def main():
         return 0
     if sys.argv[1:2] == ['--push'] and len(sys.argv) >= 4:
         return run_git_push(sys.argv[2], sys.argv[3:]).returncode
+    if sys.argv[1:2] == ['--git'] and len(sys.argv) >= 3:
+        from ai_commit import git_command_index
+        real_git, *args = sys.argv[2:]
+        found = git_command_index(args)
+        if found and found[1] == 'push':
+            return run_git_push(real_git, args).returncode
+        os.execvp(real_git, [real_git, *args])
     raise ProtectionIncomplete('could not initialize the publication guard')
 
 
