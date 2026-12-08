@@ -83,6 +83,7 @@ class Rule:
     validate: Callable[[str], bool] = bool
     group: int = 0
     ignore_placeholders: bool = False
+    minimum_entropy: float = 0
 
 
 def rx(pattern, flags=0):
@@ -416,7 +417,7 @@ def custom_rules(config):
         names.add(name)
         result.append(Rule('custom.' + name, compiled, category,
                            validate=lambda value, threshold=minimum: entropy(value) >= threshold,
-                           group=group, ignore_placeholders=True))
+                           group=group, ignore_placeholders=True, minimum_entropy=minimum))
     return tuple(result)
 
 
