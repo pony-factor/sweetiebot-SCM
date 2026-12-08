@@ -4,7 +4,7 @@ The `extension/` directory contains Sweetiebot's VS Code companion extension. It
 
 ## Repository privacy audit
 
-Run **Sweetiebot: Audit Repository Privacy** from the Command Palette in a trusted workspace and select the repository if more than one is open. The audit is cancellable and runs against locally available historical Git objects, including files removed from the current checkout. It does not fetch, modify the worktree or index, change refs, rewrite history, publish reports, or perform remediation.
+Click the shield button in the Source Control Graph header, or run **Sweetiebot: Audit Repository Privacy** from the Command Palette in a trusted workspace and select the repository if more than one is open. The audit is cancellable and runs against locally available historical Git objects, including files removed from the current checkout. It does not fetch, modify the worktree or index, change refs, rewrite history, publish reports, or perform remediation.
 
 The read-only report lists candidate exposures with commit IDs, blob IDs, affected ref identifiers and captured tips, and category-specific remediation. Raw matched values, filenames, nonstandard ref names, commit messages, and document contents are intentionally excluded. Use the Git identifiers to investigate locally and privately. Normal Git author emails may be flagged for review.
 
