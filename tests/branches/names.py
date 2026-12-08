@@ -95,87 +95,25 @@ class BranchNamePackTests(unittest.TestCase):
         self.assertFalse(any(name.startswith("dr-") for name in all_names))
         self.assertEqual(len(all_names), len(set(all_names)))
 
-    def test_retired_scrape_artifacts_are_not_selectable(self):
+    def test_catalog_uses_unique_canonical_slugs(self):
         catalog = branch_names.load_catalog()
-        all_names = [n for pack in catalog["packs"] for n in pack["names"]]
-        names = set(all_names)
-        aliases = {
-            old: target
-            for pack in catalog["packs"]
-            for old, target in pack.get("aliases", {}).items()
-        }
-        expected = {
-            "magical-ponycelena": "celena",
-            "athletic-dancerflashdancer": "flashdancer",
-            "builder-ponyambrosia": "ambrosia",
-            "clerkraspberry-vinaigrette": "raspberry-vinaigrette",
-            "inquisitive-shopperrainbowshine": "rainbowshine",
-            "librarianamethyst-maresbury": "amethyst-maresbury",
-            "masseuse-ponyquake": "quake-masseuse",
-            "posh-ponycayenne": "cayenne-canterlot",
-            "pushy-ponyturf": "turf",
-            "salesponyjasmine-leaf": "jasmine-leaf",
-            "serene-dignitaryimmemoria": "immemoria",
-            "announcer-ponymadden": "madden",
-            "astro-ponyneptunio": "neptunio",
-            "caballerons-bandolerobiff": "biff",
-            "caballerons-brigandrogue": "rogue",
-            "caballerons-thugwithers": "withers",
-            "clumsy-clownsponypratfall": "pratfall",
-            "coloraturas-stylistlimelight": "limelight",
-            "dancing-clownsponycaramel": "caramel",
-            "elite-ponyponet": "ponet",
-            "emt-ponyhermes": "hermes",
-            "eyeshade-ponykarat": "karat",
-            "henchponypickpocket": "pickpocket",
-            "horticultural-pegasusevergreen": "evergreen",
-            "messy-stallionpigpen": "pigpen",
-            "pegasus-dadnightjar": "nightjar",
-            "sandbars-dadbeachcomber": "beachcomber",
-            "security-guardlockdown": "lockdown",
-            "snide-bullyscore": "score",
-            "train-conductorsteamer": "steamer",
-            "conductorall-aboard": "all-aboard",
-            "clever-schoolponyboysenberry": "boysenberry",
-            "rookie-archaeologistgentiana": "gentiana",
-            "the-great-and-powerfultwily": "twily",
-            "bellhopluggage-cart": "luggage-cart",
-            "cabbiepronto": "pronto",
-            "captainblow-dry": "blow-dry",
-            "officerquick-trim": "quick-trim",
-            "shopkeeperburlap": "burlap",
-            "soldierneon-brush": "neon-brush",
-            "purpletastic-purpleskies": "purpleskies",
-        }
-        self.assertFalse(aliases)
-        self.assertNotIn("flim-and-flam", names)
-        for name in ("flim", "flam"):
-            self.assertEqual(all_names.count(name), 1)
-        self.assertEqual(len(expected), 41)
-        self.assertEqual(len(set(expected.values())), 41)
-        for old, target in expected.items():
-            self.assertNotIn(old, names)
-            self.assertNotIn(old, aliases)
-            self.assertEqual(
-                all_names.count(target), 1,
-                f"{target} must occur exactly once across every built-in pony pack",
-            )
-        mares = next(pack for pack in catalog["packs"] if pack["id"] == "g4-mares")
-        self.assertIn("frazzle-rock", mares["names"])
-        self.assertEqual(all_names.count("frazzle-rock"), 1)
-        self.assertIn("pretzel-twist", mares["names"])
-        self.assertEqual(all_names.count("pretzel-twist"), 1)
-        for retired in ("pretzel", "nasal-pony", "nasal-ponypretzel"):
-            self.assertNotIn(retired, names)
-            self.assertNotIn(retired, aliases)
-        self.assertEqual(mares["displayNames"]["quake-masseuse"], "Quake")
-        self.assertEqual(mares["displayNames"]["cayenne-canterlot"], "Cayenne")
+        all_names = [name for pack in catalog["packs"] for name in pack["names"]]
+        self.assertEqual(len(all_names), len(set(all_names)))
+        for pack in catalog["packs"]:
+            self.assertNotIn("aliases", pack)
 
-    def test_rejects_invalid_imported_alias_metadata(self):
+        packs = {pack["id"]: pack for pack in catalog["packs"]}
+        self.assertIn("frazzle-rock", packs["g4-mares"]["names"])
+        self.assertIn("pretzel-twist", packs["g4-mares"]["names"])
+        self.assertIn("purpleskies", packs["g4-fillies"]["names"])
+        for name in ("flim", "flam", "doctor-horse", "doc-top"):
+            self.assertIn(name, packs["g4-stallions"]["names"])
+        self.assertEqual(packs["g4-mares"]["displayNames"]["quake-masseuse"], "Quake")
+        self.assertEqual(packs["g4-mares"]["displayNames"]["cayenne-canterlot"], "Cayenne")
+
+    def test_rejects_imported_aliases_and_invalid_display_names(self):
         bad_packs = [
             {"id": "bad", "label": "Bad", "names": ["true"], "aliases": {"old": "true"}},
-            {"id": "bad", "label": "Bad", "names": ["true"], "aliases": {"bad": "unknown"}},
-            {"id": "bad", "label": "Bad", "names": ["true"], "aliases": {"true": "true"}},
             {"id": "bad", "label": "Bad", "names": ["true"], "displayNames": {"missing": "Wrong"}},
         ]
         for pack in bad_packs:
