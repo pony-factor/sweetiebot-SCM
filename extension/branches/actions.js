@@ -1407,8 +1407,8 @@ async function syncBranch(repository, { branch, defaultBranch, remote, strategy 
     const publish = git ? await createPublisher(root, publishingRemote) : null;
     const commit = message => publish ? publish.commit(message) : git(['commit', '-m', message]);
     let conflictChoice, resolved = false, resolution, batchConflictReview = false;
-    const isAncestor = async () => promisify(execFile)('git',
-      ['merge-base', '--is-ancestor', target, 'HEAD'], { cwd: root })
+    const isAncestor = async (ancestor = target, descendant = 'HEAD') => promisify(execFile)('git',
+      ['merge-base', '--is-ancestor', ancestor, descendant], { cwd: root })
       .then(() => true, error => {
         if (error.code === 1) return false;
         throw error;
@@ -1591,7 +1591,13 @@ async function syncBranch(repository, { branch, defaultBranch, remote, strategy 
         console.warn('Sweetiebot could not queue the sync report:', error.message);
       }
     };
-    if (strategy === 'merge') {
+    if (git && !await isAncestor() && await isAncestor('HEAD', target)) {
+      // A branch without independent commits should track main's actual history.
+      // A fast-forward preserves that ancestry without a merge or squash marker.
+      const targetSha = await git(['rev-parse', target]);
+      await checkBranch();
+      await git(['merge', '--ff-only', '--no-autostash', targetSha]);
+    } else if (strategy === 'merge') {
       if (!git) {
         // Allow VS Code Git API fixtures that do not expose a real checkout.
         await repository.merge(`${remote}/${defaultBranch}`);
