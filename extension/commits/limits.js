@@ -20,9 +20,10 @@ const RENDERABLE_EXTENSIONS = new Set([
   '.tif', '.tiff', '.webp', '.pdf', '.geojson'
 ]);
 
-function gitBuffer(cwd, args, input) {
+function gitBuffer(cwd, args, input, indexFile) {
   return new Promise((resolve, reject) => {
-    const child = spawn('git', args, { cwd, stdio: ['pipe', 'pipe', 'pipe'] });
+    const child = spawn('git', args, { cwd, stdio: ['pipe', 'pipe', 'pipe'],
+      ...(indexFile ? { env: { ...process.env, GIT_INDEX_FILE: indexFile } } : {}) });
     const stdout = [];
     const stderr = [];
     child.stdout.on('data', chunk => stdout.push(chunk));
@@ -298,9 +299,9 @@ async function splitOversizedFile(cwd, item, partBytes = SPLIT_PART_BYTES) {
   }
 }
 
-async function stagedBlobSizes(cwd, files) {
+async function stagedBlobSizes(cwd, files, indexFile) {
   if (!files.length) return [];
-  const entries = await gitBuffer(cwd, ['ls-files', '--stage', '-z', '--', ...files]);
+  const entries = await gitBuffer(cwd, ['ls-files', '--stage', '-z', '--', ...files], undefined, indexFile);
   const shas = new Map();
   for (const entry of entries.toString('utf8').split('\0')) {
     if (!entry) continue;
@@ -317,7 +318,7 @@ async function stagedBlobSizes(cwd, files) {
     const checked = await gitBuffer(
       cwd,
       ['cat-file', '--batch-check=%(objectname) %(objectsize)'],
-      Buffer.from(unique.join('\n') + '\n')
+      Buffer.from(unique.join('\n') + '\n'), indexFile
     );
     for (const line of checked.toString('ascii').trim().split('\n')) {
       if (!line) continue;
@@ -328,10 +329,11 @@ async function stagedBlobSizes(cwd, files) {
   return files.map(file => ({ path: file, size: sizes.get(shas.get(file)) || 0 }));
 }
 
-function stagedDiffMetrics(cwd) {
+function stagedDiffMetrics(cwd, indexFile) {
   return new Promise((resolve, reject) => {
     const child = spawn('git', ['diff', '--cached', '--no-ext-diff', '--no-textconv', '--no-color'], {
-      cwd, stdio: ['ignore', 'pipe', 'pipe']
+      cwd, stdio: ['ignore', 'pipe', 'pipe'],
+      ...(indexFile ? { env: { ...process.env, GIT_INDEX_FILE: indexFile } } : {})
     });
     const scanner = createDiffMetricsScanner();
     const stderr = [];
@@ -348,16 +350,16 @@ function stagedDiffMetrics(cwd) {
   });
 }
 
-async function inspectCommitLimits(cwd) {
-  const names = await gitBuffer(cwd, ['diff', '--cached', '--name-only', '-z', '--no-ext-diff']);
+async function inspectCommitLimits(cwd, indexFile) {
+  const names = await gitBuffer(cwd, ['diff', '--cached', '--name-only', '-z', '--no-ext-diff'], undefined, indexFile);
   const files = names.toString('utf8').split('\0').filter(Boolean);
   if (!files.length) return {
     hardErrors: [], warnings: [],
     inspection: { files: [], diff: { totalBytes: 0, totalLines: 0, sections: [] } }
   };
   const [diffMetrics, blobs] = await Promise.all([
-    stagedDiffMetrics(cwd),
-    stagedBlobSizes(cwd, files)
+    stagedDiffMetrics(cwd, indexFile),
+    stagedBlobSizes(cwd, files, indexFile)
   ]);
   return {
     ...evaluateCommitLimits({ files, blobs, diffMetrics }),
@@ -365,7 +367,12 @@ async function inspectCommitLimits(cwd) {
   };
 }
 
-async function confirmCommitLimits(vscode, cwd, status) {
+async function confirmCommitLimits(vscode, cwd, status, indexFile) {
+  if (indexFile && status.oversized?.length) {
+    await vscode.window.showErrorMessage(status.hardErrors.join(' ') +
+      ' Split the file or use Git LFS, then restage and select its group again.');
+    return false;
+  }
   if (status.oversized?.length) {
     const splitLabel = status.oversized.length === 1 ? 'Split file' : 'Split files';
     const names = status.oversized.slice(0, 3)
@@ -431,7 +438,8 @@ function registerCommitLimitCommand(vscode, context) {
       const root = vscode.Uri.from(uri?.rootUri ?? uri);
       const captureTree = options.captureTree === true;
       if (root.scheme !== 'file') return captureTree ? { approved: false } : true;
-      const tree = async () => (await gitBuffer(root.fsPath, ['write-tree']))
+      const indexFile = options.indexFile;
+      const tree = async () => (await gitBuffer(root.fsPath, ['write-tree'], undefined, indexFile))
         .toString('ascii').trim();
       const parent = async () => gitBuffer(root.fsPath, ['rev-parse', '--verify', 'HEAD'])
         .then(bytes => bytes.toString('ascii').trim(), () => '');
@@ -443,7 +451,7 @@ function registerCommitLimitCommand(vscode, context) {
       // direct Git wrapper. Reuse its approved inspection only for the exact
       // same tree; an intervening stage change invalidates the approval.
       const approvedTree = options.approvedTree;
-      const cached = approvedByRepository.get(root.fsPath);
+      const cached = indexFile ? undefined : approvedByRepository.get(root.fsPath);
       if (typeof approvedTree === 'string' && cached?.tree === approvedTree
           && (await identity()).tree === cached.tree
           && (await parent()) === cached.parent) {
@@ -456,9 +464,9 @@ function registerCommitLimitCommand(vscode, context) {
       // actively changing index cannot keep a commit action alive forever.
       for (let attempt = 0; attempt < 3; attempt++) {
         const before = await identity();
-        const status = await inspectCommitLimits(root.fsPath);
+        const status = await inspectCommitLimits(root.fsPath, indexFile);
         if (JSON.stringify(await identity()) !== JSON.stringify(before)) continue;
-        const allowed = await confirmCommitLimits(vscode, root.fsPath, status);
+        const allowed = await confirmCommitLimits(vscode, root.fsPath, status, indexFile);
         if (!allowed) {
           approvedByRepository.delete(root.fsPath);
           return captureTree ? { approved: false } : false;
@@ -470,7 +478,7 @@ function registerCommitLimitCommand(vscode, context) {
           files: status.inspection.files, diff: status.inspection.diff,
           approvedWarnings: status.warnings
         };
-        approvedByRepository.set(root.fsPath, snapshot);
+        if (!indexFile) approvedByRepository.set(root.fsPath, snapshot);
         return approvedResult(snapshot);
       }
       approvedByRepository.delete(root.fsPath);
