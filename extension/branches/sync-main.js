@@ -8,6 +8,7 @@ const { separateAppsEnabled } = require('../github/app-identity');
 const { LINDSEY_COMMIT_IDENTITY, appCommitIdentity: syncIdentity } = require('../github/app-commit-identity');
 const { createLindseyTransport } = require('../merge/lindsey-transport');
 const { gitFailure } = require('../commits/git-failure');
+const { protectedGitPush } = require('../commits/push-protection');
 const exec = promisify(execFile);
 
 // Refresh the shared main without switching the topic checkout or disturbing
@@ -62,7 +63,7 @@ async function refreshMain(repository, { defaultBranch, remote, checkBranch, use
 // Prefer the Lindsey App for pushes. A repository without an installation
 // uses its normal Git transport while retaining Lindsey Pony commit attribution.
 async function syncPublisher(root, remote, { enabled = separateAppsEnabled, transport = createLindseyTransport,
-  run = exec, identity = syncIdentity } = {}) {
+  run = exec, identity = syncIdentity, push = protectedGitPush } = {}) {
   if (!enabled()) return null;
   const url = (await run('git', ['remote', 'get-url', '--push', remote], { cwd: root })).stdout.trim();
   const repo = githubRepository(url);
@@ -86,7 +87,7 @@ async function syncPublisher(root, remote, { enabled = separateAppsEnabled, tran
         GH_PROMPT_DISABLED: '1', GIT_ASKPASS: '', SSH_ASKPASS: '' });
     }
     try {
-      await run('git', args, { cwd: root, timeout: 120000, env });
+      await push(run, args, { cwd: root, env });
     } catch (error) { throw gitFailure(error, ['push']); }
   };
   publish.repository = repo;

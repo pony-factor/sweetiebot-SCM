@@ -201,9 +201,22 @@ def source_files(root: Path | None = None) -> dict[Path, Path]:
     files[Path("coreml-backend.py")] = here / "coreml-backend.py"
     files[Path("ollama-concurrency.py")] = here / "ollama-concurrency.py"
     files[Path("background-commit.py")] = here / "background-commit.py"
+    files[Path("sensitive-commit-scan.py")] = here / "sensitive-commit-scan.py"
+    files[Path("sensitive-context.py")] = here / "sensitive-context.py"
+    files[Path("sensitive-media.py")] = here / "sensitive-media.py"
+    files[Path("sensitive-media.swift")] = here / "sensitive-media.swift"
+    files[Path("sensitive-scan.py")] = here / "sensitive-scan.py"
+    files[Path("sensitive-cache.py")] = here / "sensitive-cache.py"
+    files[Path("sensitive-local.py")] = here / "sensitive-local.py"
+    files[Path("sensitive-policy.py")] = here / "sensitive-policy.py"
+    files[Path("sensitive-policy-settings.py")] = here / "sensitive-policy-settings.py"
+    files[Path("bip39-english.json")] = here / "bip39-english.json"
     files[Path("wrapper-dependencies.py")] = here / "wrapper-dependencies.py"
     files[Path("cloud-repo-sync.py")] = here / "cloud-repo-sync.py"
     files[Path("pony-git-publish.js")] = here.parent / "extension/commits/pony/publish.js"
+    files[Path("push-protection.js")] = here.parent / "extension/commits/push-protection.js"
+    files[Path("sensitive-review.js")] = here.parent / "extension/commits/sensitive-review.js"
+    files[Path("push-protection.py")] = here / "push-protection.py"
     files[Path("merged-branch.py")] = here / "merged-branch.py"
     files[Path("post-commit-spellcheck.py")] = here / "post-commit-spellcheck.py"
     files[Path("sweetiebot-async-commit.py")] = here / "sweetiebot-async-commit.py"
@@ -213,7 +226,7 @@ def source_files(root: Path | None = None) -> dict[Path, Path]:
     files[Path("branch-name-packs.json")] = here / "branch-name-packs.json"
     files[Path("local-setup.py")] = here / "local-setup.py"
     # Preserve the installer's relative asset layout for update-time repair.
-    for directory, suffixes in (("scripts", {".py", ".json"}), ("assets/codex", {".js", ".css"}), ("assets/imgs", {".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg", ".avif", ".ico", ".md"}), ("assets/browser", {".js"}), ("assets/github", {".js"}), ("assets/workbench", {".js", ".css"})):
+    for directory, suffixes in (("scripts", {".py", ".json", ".swift"}), ("assets/codex", {".js", ".css"}), ("assets/imgs", {".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg", ".avif", ".ico", ".md"}), ("assets/browser", {".js"}), ("assets/github", {".js"}), ("assets/workbench", {".js", ".css"})):
         for source in (here.parent / directory).rglob("*"):
             if source.is_file() and source.suffix.lower() in suffixes:
                 files[Path("codex-customizations") / source.relative_to(here.parent)] = source

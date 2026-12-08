@@ -33,7 +33,7 @@ THINKING_ASSET = Path('assets/browser/maximize-thinking.js')
 SHARED_PROFILE_SOURCE = Path('scripts/browser-pr.py')
 SHARED_PROFILE_MARKER = 'SHARED_BROWSER_PROFILE = 7'
 FORMATS = {
-    "scripts": {".py", ".json"},
+    "scripts": {".py", ".json", ".swift"},
     "extension": None,  # Archive the complete extension subtree; filter with the shared predicate.
     "assets/workbench": {".js", ".css"},
     "assets/codex": {".js", ".css"},

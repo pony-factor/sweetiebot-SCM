@@ -34,6 +34,9 @@ from sweetiebot_async_commit import (write_journal as _write_journal, read_journ
                                     BASE58_ID_PATTERN, PLACEHOLDER_SUBJECT_PATTERN)
 from sweetiebot_diagnostics import log_event
 from wrapper_dependencies import runtime_sources
+from sensitive_commit_scan import REPORT_FILE, scan_in_subprocess, scan_snapshot
+from push_protection import BLOCK_PREFIX, REVIEW_NAME, ProtectionIncomplete, git_adapter, read_review, run_git_push
+from sensitive_policy import configured_policy, destination_scopes
 
 MARKER = 'sweetiebot-background-commit.json'
 OLLAMA_WARNING = 'sweetiebot-ollama-warning.json'
@@ -388,7 +391,15 @@ def jobs_home():
 
 
 def git(*args, check=True, **kwargs):
-    result = subprocess.run([core.REAL_GIT, *args], capture_output=True, text=True, **kwargs)
+    parsed = core.git_command_index(args)
+    if parsed and parsed[1] == 'push':
+        try:
+            result = run_git_push(core.REAL_GIT, args, capture_output=True, text=True, **kwargs)
+        except (ProtectionIncomplete, OSError, subprocess.TimeoutExpired) as error:
+            detail = str(error) if isinstance(error, ProtectionIncomplete) else 'required scanning could not complete'
+            raise RuntimeError(f'{BLOCK_PREFIX}: {detail}.') from None
+    else:
+        result = subprocess.run([core.REAL_GIT, *args], capture_output=True, text=True, **kwargs)
     if check and result.returncode:
         # Raw Git output can contain private diffs, URLs, or hook output.
         raise RuntimeError('Git operation failed; inspect the repository before retrying.')
@@ -418,17 +429,20 @@ def runtime():
             os.replace(temporary, target / name)
         finally:
             Path(temporary).unlink(missing_ok=True)
-    pony_source = Path(__file__).with_name('pony-git-publish.js')
-    if not pony_source.exists():
-        pony_source = Path(__file__).resolve().parent.parent / 'extension' / 'commits' / 'pony' / 'publish.js'
-    if pony_source.resolve() != (target / pony_source.name).resolve():
-        fd, temporary = tempfile.mkstemp(dir=target)
-        try:
-            with os.fdopen(fd, 'wb') as output:
-                output.write(pony_source.read_bytes())
-            os.replace(temporary, target / pony_source.name)
-        finally:
-            Path(temporary).unlink(missing_ok=True)
+    extension = Path(__file__).resolve().parent.parent / 'extension' / 'commits'
+    for name, source in (('pony-git-publish.js', extension / 'pony' / 'publish.js'),
+                         ('push-protection.js', extension / 'push-protection.js')):
+        packaged = Path(__file__).with_name(name)
+        if packaged.exists():
+            source = packaged
+        if source.resolve() != (target / name).resolve():
+            fd, temporary = tempfile.mkstemp(dir=target)
+            try:
+                with os.fdopen(fd, 'wb') as output:
+                    output.write(source.read_bytes())
+                os.replace(temporary, target / name)
+            finally:
+                Path(temporary).unlink(missing_ok=True)
     return target / 'background-commit.py'
 
 def enqueue_pony(request, start=True):
@@ -499,7 +513,7 @@ def work_pony(directory):
             return
         file = directory / 'job.json'
         job = read_journal(file)
-        if not job or job['phase'] in ('done', 'cancelled') or job.get('nextAttemptAt', 0) > time.time():
+        if not job or job['phase'] in ('done', 'cancelled', 'blocked') or job.get('nextAttemptAt', 0) > time.time():
             return
         previous_cwd = os.getcwd()
         try:
@@ -519,9 +533,10 @@ def work_pony(directory):
                 env.pop('GIT_INDEX_FILE', None)
                 env['GIT_TERMINAL_PROMPT'] = '0'
                 env['SCM_TOOLKIT_REAL_GIT'] = core.REAL_GIT
+                env['SWEETIEBOT_PUSH_PYTHON'] = sys.executable
                 result = subprocess.run([job['node'], str(helper)],
                     input=json.dumps(dict(directory=job['root'], pony=job['pony'], path=job['path'])),
-                    capture_output=True, text=True, env=env, timeout=300)
+                    capture_output=True, text=True, env=env, timeout=600)
                 if result.returncode:
                     # The helper emits only its controlled error messages, not raw Git output.
                     raise RuntimeError(result.stderr.strip() or 'Pony publication will retry.')
@@ -531,7 +546,8 @@ def work_pony(directory):
                 write_journal(file, job)
         except Exception as error:
             attempts = job.get('attempts', 0) + 1
-            job.update(phase='retrying', error=str(error), attempts=attempts,
+            phase = 'blocked' if str(error).startswith(BLOCK_PREFIX) else 'retrying'
+            job.update(phase=phase, error=str(error), attempts=attempts,
                        nextAttemptAt=time.time() + min(60 * 2 ** min(attempts - 1, 3), 300))
             write_journal(file, job)
         finally:
@@ -982,6 +998,21 @@ def enqueue(request, start=True):
                    defer_diff_inspection=defer_diff,
                    include_description=core.should_add_default_branch_description(),
                    phase='preparing', enqueue_pid=os.getpid())
+        scan_background = git('config', '--type=bool', '--get', 'sweetiebot.sensitive-scan',
+                              check=False).stdout.strip() == 'true'
+        scopes = ()
+        if isinstance(remote, str) and remote and not remote.startswith('-'):
+            push_url = git('remote', 'get-url', '--push', remote, check=False).stdout.strip()
+            scopes = destination_scopes(push_url)
+        model = core.git_config_string('sweetiebot.sensitive-scan-model', '')
+        vision = core.git_config_string('sweetiebot.sensitive-scan-vision-model', '')
+        try:
+            policy = configured_policy(scopes, background=scan_background, text_model=model, vision_model=vision)
+        except (OSError, ValueError, RuntimeError):
+            policy = None
+        if policy is None or policy.background:
+            job.update(sensitive_scan=True, sensitive_scan_model=model, sensitive_vision_model=vision,
+                       sensitive_policy_scopes=scopes)
         if push_policy:
             job['push_policy'] = push_policy
         if window_policy:
@@ -1180,6 +1211,9 @@ def branch_recovery_candidate(job):
 def permanent_push_error(job, result):
     """Stop retrying deterministic rejections; never expose raw Git output."""
     output = '\n'.join((result.stderr or '', result.stdout or ''))
+    guarded = next((line for line in output.splitlines() if line.startswith(BLOCK_PREFIX)), '')
+    if guarded:
+        return guarded
     if re.search(r'(?:pre-push|husky)', output, re.IGNORECASE) and re.search(
             r'command not found|not found|cannot find', output, re.IGNORECASE):
         return ('Push blocked: a Git pre-push hook could not find a required tool. '
@@ -1330,9 +1364,14 @@ def sync_with_lindsey(job, remote_tip):
         check_worktrees()
         if not script or not node or job.get('publish_sha'):
             return merge_for_background_push(meta, job, before, remote_tip, env, check_worktrees)
-        result = subprocess.run([node, str(script), job['root'], before, remote_tip, core.REAL_GIT],
-                                capture_output=True, text=True, timeout=180, env=env)
+        with git_adapter(core.REAL_GIT) as guarded_git:
+            env['PATH'] = str(guarded_git.parent) + os.pathsep + env.get('PATH', '')
+            result = subprocess.run([node, str(script), job['root'], before, remote_tip, str(guarded_git)],
+                                    capture_output=True, text=True, timeout=540, env=env)
         if result.returncode:
+            guarded = next((line for line in result.stderr.splitlines() if line.startswith(BLOCK_PREFIX)), '')
+            if guarded:
+                raise RuntimeError(guarded)
             raise RuntimeError('Lindsey could not prepare the sync; your local commits and files are preserved.')
         plan = json.loads(result.stdout)
         if plan.get('status') == 'conflicts':
@@ -1492,6 +1531,28 @@ def start_spellcheck(job, journal):
             os.environ['GIT_INDEX_FILE'] = index
 
 
+def record_sensitive_scan(job, journal, meta):
+    if 'sensitiveScan' in job:
+        return job
+    model = job.get('sensitive_scan_model', '')
+    vision_model = job.get('sensitive_vision_model', '')
+    report = scan_in_subprocess(Path(__file__).resolve(), job['sha'], job['parent'], model, vision_model,
+                                scopes=job.get('sensitive_policy_scopes', ()))
+    with repository_lock(meta):
+        recover_finalization(meta)
+        job = read_journal(journal)
+        if job['phase'] == 'cancelled':
+            return job
+        if report['findings'] or report['issues']:
+            history_file = Path(meta) / REPORT_FILE
+            history = read_journal(history_file) or {}
+            recent = [item for item in history.get('reports', []) if item['id'] != job['id']]
+            write_journal(history_file, {'reports': [*recent[-9:], {'id': job['id'], **report}]})
+        job['sensitiveScan'] = report
+        write_journal(journal, job)
+    return job
+
+
 def work(directory, commit_only=False):
     if (read_journal(directory / 'job.json') or {}).get('kind') == 'pony-profile':
         return work_pony(directory)
@@ -1589,8 +1650,16 @@ def work(directory, commit_only=False):
                     raise RuntimeError('A hook changed the captured tree; push was paused.')
                 job.update(sha=sha, phase='committed')
                 write_journal(file, job)
-            if commit_only and job.get('defer_diff_inspection'):
+            if commit_only and (job.get('defer_diff_inspection') or job.get('sensitive_scan')):
                 return  # Acknowledge the durable placeholder before optional processing.
+            if job.get('sensitive_scan'):
+                job = record_sensitive_scan(job, file, marker.parent)
+                if job['phase'] == 'cancelled':
+                    return
+            scan_report = job.get('sensitiveScan', {})
+            protect_scan_content = bool(scan_report.get('findings') or scan_report.get('contextualEnabled')
+                                        or scan_report.get('mediaDetected')
+                                        or 'scanner-unavailable' in scan_report.get('issues', []))
             if job.get('defer_diff_inspection') and not job.get('diff_inspection_approved'):
                 warnings = captured_diff_warnings(job)
                 with repository_lock(job['gitdir']):
@@ -1604,7 +1673,8 @@ def work(directory, commit_only=False):
                     job['diff_inspection_approved'] = True
                     write_journal(file, job)
             try:
-                start_spellcheck(job, file)
+                if not protect_scan_content:
+                    start_spellcheck(job, file)
             except (OSError, RuntimeError) as error:
                 log_event('background_commit', 'spellcheck_start_pending', error_type=type(error).__name__, outcome='retry')
             if commit_only:
@@ -1624,20 +1694,23 @@ def work(directory, commit_only=False):
                             return
                         job['phase'] = 'generating'
                         write_journal(file, job)
-                    stat, diff, files = captured_diff(job)
                     def warn_ollama(message):
                         try:
                             write_journal(marker.with_name(OLLAMA_WARNING),
                                           {'message': message, 'time': time.time()})
                         except OSError:
                             pass  # Warning delivery must not hold a local commit.
-                    token = core.OLLAMA_WARNING.set(warn_ollama)
-                    try:
-                        title, description = core.generate_message(stat, diff, files,
-                            include_description=job.get('include_description', False),
-                            conversation_context=job['context'])
-                    finally:
-                        core.OLLAMA_WARNING.reset(token)
+                    if protect_scan_content:
+                        title, description = '📝 Record staged changes', ''
+                    else:
+                        stat, diff, files = captured_diff(job)
+                        token = core.OLLAMA_WARNING.set(warn_ollama)
+                        try:
+                            title, description = core.generate_message(stat, diff, files,
+                                include_description=job.get('include_description', False),
+                                conversation_context=job['context'])
+                        finally:
+                            core.OLLAMA_WARNING.reset(token)
                     with repository_lock(job['gitdir']):
                         recover_finalization(job['gitdir'])
                         # Earlier titles can reparent this commit while Ollama
@@ -1718,7 +1791,7 @@ def work(directory, commit_only=False):
                 env.setdefault('GIT_SSH_COMMAND', 'ssh -oBatchMode=yes')
                 publish_sha = job.get('publish_sha', job['sha'])
                 result = git('-c', 'credential.interactive=false', 'push', '--porcelain', job['remote'],
-                             publish_sha + ':' + job['destination'], check=False, timeout=120, env=env)
+                             publish_sha + ':' + job['destination'], check=False, timeout=540, env=env)
                 if result.returncode:
                     permanent = permanent_push_error(job, result)
                     if permanent:
@@ -1739,7 +1812,7 @@ def work(directory, commit_only=False):
                             # One recovery attempt per push; never force-push.
                             result = git('-c', 'credential.interactive=false', 'push', '--porcelain',
                                          job['remote'], job.get('publish_sha', job['sha']) + ':' + job['destination'],
-                                         check=False, timeout=120, env=env)
+                                         check=False, timeout=540, env=env)
                             if result.returncode:
                                 permanent = permanent_push_error(job, result)
                                 if permanent:
@@ -2214,7 +2287,25 @@ def pr_commit_status(branch):
 
 if __name__ == '__main__':
     try:
-        if len(sys.argv) == 3 and sys.argv[1] == '--branch-base':
+        if len(sys.argv) in (6, 8) and sys.argv[1] == '--scan-sensitive-snapshot':
+            # Scanner configuration comes from the user's Git configuration.
+            def recover_scan_ollama(endpoint):
+                if core.ollama_concurrency is not None:
+                    core.ollama_concurrency.recover(endpoint, 15, jobs_home())
+
+            def emit_scan_report(report):
+                print(json.dumps(report), flush=True)
+
+            emit_scan_report(scan_snapshot(core.REAL_GIT, *sys.argv[2:4],
+                rules_path=core.git_config_string('sweetiebot.sensitive-scan-rules', ''),
+                gitleaks=core.git_config_string('sweetiebot.sensitive-scan-gitleaks', ''),
+                gitleaks_config=core.git_config_string('sweetiebot.sensitive-scan-gitleaks-config', ''),
+                contextual_model=sys.argv[4], endpoint=core.configured_ollama_endpoint(),
+                recover=recover_scan_ollama, checkpoint=emit_scan_report,
+                inference_slot=core.title_generation_slot, vision_model=sys.argv[5],
+                media_cache=jobs_home() / 'media-runtime', evidence_cache=jobs_home() / 'sensitive-cache',
+                policy=configured_policy(sys.argv[6:], text_model=sys.argv[4], vision_model=sys.argv[5])))
+        elif len(sys.argv) == 3 and sys.argv[1] == '--branch-base':
             print(completed_branch_base(core.REAL_GIT, [], sys.argv[2]))
         elif len(sys.argv) == 5 and sys.argv[1] == '--fork-branch':
             print(fork_branch(*sys.argv[2:]))
@@ -2259,6 +2350,11 @@ if __name__ == '__main__':
             status = commit_status(job, marker.parent) if job else {}
             recoverable = status.get('recoverable', False)
             status['titleJobs'] = []
+            status['sensitiveScans'] = (read_journal(marker.with_name(REPORT_FILE)) or {}).get('reports', [])
+            push_review = read_review(marker.with_name(REVIEW_NAME))
+            if push_review and (push_review.get('issues') or
+                                (push_review.get('findings') and push_review.get('enforcement') != 'audit')):
+                status['sensitivePushReview'] = push_review.get('id')
             warning = read_journal(marker.with_name(OLLAMA_WARNING))
             if warning and time.time() - warning.get('time', 0) < 60:
                 status['ollamaWarning'] = warning.get('message')

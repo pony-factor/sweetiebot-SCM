@@ -40,7 +40,8 @@ function ciError(status, message) {
 
 // Legacy transport when distinct App mode is disabled. Configured Lindsey
 // workflows replace this transport before reading or writing the selected PR.
-function githubApi(endpoint, { method = 'GET', body } = {}, spawnProcess = spawn) {
+async function githubApi(endpoint, { method = 'GET', body } = {}, spawnProcess = spawn) {
+  require('../commits/push-protection').guardRemotePublication(endpoint, method, body);
   return new Promise((resolve, reject) => {
     const args = ['api', '--include', '--hostname', 'github.com', '--method', method, endpoint];
     if (body !== undefined) args.push('--input', '-');

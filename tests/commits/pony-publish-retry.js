@@ -18,6 +18,10 @@ async function fixture(check) {
   const state = { head: initial, remote: initial, status: `?? ${file}`, pushes: 0, commits: 0,
     adds: 0, failPush: false, failFetch: false, published: false, commands: [] };
   const run = async (_command, args) => {
+    if (args[1] === '--push') {
+      assert(args[0].endsWith('/push-protection.py'));
+      args = args.slice(3);
+    }
     const key = args.join(' ');
     state.commands.push(key);
     let stdout;

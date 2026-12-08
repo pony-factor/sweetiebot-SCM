@@ -341,10 +341,8 @@ class UpdateTests(unittest.TestCase):
             # Model a complete published runtime, not only the historically
             # hard-coded three modules. The updater checks every local import.
             script_dir = Path(update.__file__).resolve().parent
-            payload.update({f"scripts/{name}": source.read_text()
-                            for name, source in wrapper_dependencies.runtime_sources(script_dir).items()})
-            payload["extension/commits/pony/publish.js"] = (
-                script_dir.parent / "extension/commits/pony/publish.js").read_text()
+            payload.update({source.relative_to(script_dir.parent).as_posix(): source.read_text()
+                            for source in wrapper_dependencies.wrapper_files(script_dir, Path('git-wrapper')).values()})
             destination = extensions / 'pony-factor.sweetiebot-scm-0.3.2'
             installed = destination / 'codex-customizations'
             wrapper = root / 'bin/scm-toolkit-git'

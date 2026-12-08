@@ -1,7 +1,8 @@
 'use strict';
 
 const vscode = require('vscode');
-const { spawn } = require('child_process');
+const { execFile, spawn } = require('child_process');
+const { promisify } = require('node:util');
 const os = require('node:os');
 const path = require('node:path');
 const { SearchIndex } = require('./search/index');
@@ -11,6 +12,7 @@ const { registerGraphStartupRefresh } = require('./branches/graph-refresh');
 const { registerCodexCommitCommand } = require('./commits/codex/manual');
 const { registerCommitShortcut } = require('./commits/shortcut');
 const { registerBackgroundCommit } = require('./commits/background');
+const { registerNativePushProtection } = require('./commits/push-protection');
 const { getPushAfterCommit } = require('./commits/push-preference');
 const { registerAiReviewReply } = require('./codex/ai-review-reply');
 const { registerAutoPublish } = require('./branches/auto-publish');
@@ -522,6 +524,7 @@ async function activate(context) {
   void registerAutoPublish(vscode, context).catch(error => console.warn('Automatic branch publishing:', error.message));
   registerCodexCommitCommand(vscode, context);
   registerCommitShortcut(vscode, context);
+  registerNativePushProtection(vscode, context, promisify(execFile));
   registerBackgroundCommit(vscode, context);
   registerAiReviewReply(vscode, context);
   registerPullRequestCommand(vscode, context);

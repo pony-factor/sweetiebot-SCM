@@ -1543,6 +1543,12 @@ def coreml_command() -> str:
         "~/Library/Application Support/Sweetiebot/ANE/sweetiebot-ane")
 
 
+def configured_ollama_endpoint():
+    return os.environ.get("SCM_TOOLKIT_AI_OLLAMA_URL") or git_config_string(
+        "sweetiebot.ai-ollama-url", OLLAMA_BASE
+    )
+
+
 def ollama_json(path: str, payload: dict | None = None, timeout: int | None = None) -> dict:
     remaining = remaining_generation_time()
     if timeout is None:
@@ -1559,9 +1565,7 @@ def ollama_json(path: str, payload: dict | None = None, timeout: int | None = No
         if path == "/api/generate" and isinstance(payload, dict):
             return coreml_backend.generate(coreml_command(), payload, timeout)
         raise ValueError("Core ML commit backend does not support " + path)
-    base = os.environ.get("SCM_TOOLKIT_AI_OLLAMA_URL") or git_config_string(
-        "sweetiebot.ai-ollama-url", OLLAMA_BASE
-    )
+    base = configured_ollama_endpoint()
     parsed = urlsplit(base)
     if (parsed.scheme != "http" or parsed.hostname not in {"127.0.0.1", "localhost", "::1"}
             or parsed.username or parsed.password or parsed.query or parsed.fragment
@@ -2495,6 +2499,10 @@ def main() -> None:
     index, subcommand = found
 
     GIT_GLOBAL_ARGS = argv[:index]
+    if subcommand in {'send-pack', 'http-push'}:
+        print('Sweetiebot sensitive content protection blocked publication: use Git push so the outgoing objects can be inspected.',
+              file=sys.stderr)
+        raise SystemExit(1)
     if subcommand in {'commit', 'push', 'pull', 'merge', 'rebase', 'cherry-pick'}:
         os.environ.update(hook_environment())
     if subcommand == "reset" and "--" in argv[index + 1:]:
@@ -2593,6 +2601,14 @@ def main() -> None:
         except RuntimeError as exc:
             print(f"Sweetiebot: {exc}", file=sys.stderr)
             raise SystemExit(1) from exc
+    if subcommand == "push":
+        from push_protection import BLOCK_PREFIX, ProtectionIncomplete, run_git_push
+        try:
+            raise SystemExit(run_git_push(REAL_GIT, argv).returncode)
+        except (ProtectionIncomplete, OSError, subprocess.SubprocessError) as exc:
+            detail = str(exc) if isinstance(exc, ProtectionIncomplete) else 'required scanning could not complete'
+            print(f"{BLOCK_PREFIX}: {detail}.", file=sys.stderr)
+            raise SystemExit(1) from None
     if subcommand != "commit":
         os.execv(REAL_GIT, [REAL_GIT, *argv])
     commit_args = argv[index + 1 :]

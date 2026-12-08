@@ -19,6 +19,7 @@
     }
   },
   "activationEvents": [
+    "onCommand:sweetiebot.reviewSensitivePush",
     "onCommand:sweetiebot.allowCheckoutEditor",
     "onCommand:sweetiebot.codexHandoff.pendingQueue",
     "onCommand:sweetiebot.returnHome",
@@ -112,6 +113,11 @@
       ]
     },
     "commands": [
+      {
+        "command": "sweetiebot.reviewSensitivePush",
+        "title": "Review Sensitive Content",
+        "category": "Sweetiebot"
+      },
       {
         "command": "sweetiebot.moveStagingGroup",
         "title": "Increase Stage",

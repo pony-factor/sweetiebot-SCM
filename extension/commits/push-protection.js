@@ -1,0 +1,138 @@
+'use strict';
+
+const fs = require('node:fs/promises');
+const { existsSync } = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+
+const candidates = [
+  path.join(__dirname, 'push-protection.py'),
+  path.join(__dirname, '../push-protection.py'),
+  path.join(__dirname, '../../scripts/push-protection.py')
+];
+const scanner = () => {
+  const script = candidates.find(existsSync);
+  if (!script) throw new Error('Sensitive content protection is unavailable. Repair Sweetiebot before pushing.');
+  return script;
+};
+function pythonExecutable() {
+  const runtime = path.join(__dirname, '../ui/python-runtime.js');
+  if (existsSync(runtime)) return require(runtime).resolvePythonExecutable();
+  return process.env.SWEETIEBOT_PUSH_PYTHON || 'python3';
+}
+
+const defaultGit = () => process.env.SCM_TOOLKIT_REAL_GIT || (existsSync('/usr/bin/git') ? '/usr/bin/git' : 'git');
+const blockPrefix = 'Sweetiebot sensitive content protection blocked publication';
+let showBlocked;
+
+async function protectedGitPush(run, args, options, git = defaultGit()) {
+  const { beforeReviewRetry, ...execution } = options;
+  try {
+    return await run(pythonExecutable(), [scanner(), '--push', git, ...args], { ...execution, timeout: 540000 });
+  } catch (error) {
+    const detail = String(error.stderr || '').split(/\r?\n/).find(line => line.startsWith(blockPrefix));
+    if (detail) {
+      const directory = args.lastIndexOf('-C');
+      const root = directory < 0 ? options.cwd : args[directory + 1];
+      const review = root ? await createReviewAccess(run).read(root).catch(() => null) : null;
+      const blocked = Object.assign(new Error(detail),
+        { code: 'SWEETIEBOT_SENSITIVE_CONTENT', reviewRoot: review ? root : undefined });
+      if (showBlocked && beforeReviewRetry && review?.findings.length && !review.issues.length
+          && review.enforcement !== 'block') {
+        let timer;
+        const authorized = await new Promise(resolve => {
+          timer = setTimeout(resolve, 10 * 60 * 1000, false);
+          timer.unref();
+          void showBlocked(root, review, resolve).catch(() => resolve(false));
+        });
+        clearTimeout(timer);
+        if (authorized) {
+          try { await beforeReviewRetry(); } catch { throw blocked; }
+          return protectedGitPush(run, args, execution, git);
+        }
+      } else if (showBlocked) {
+        await showBlocked(root, review || { unavailable: true }).catch(() => {});
+      }
+      throw blocked;
+    }
+    throw error;
+  }
+}
+
+function guardRemotePublication(endpoint, method, body) {
+  const verb = method.toUpperCase();
+  if (verb === 'GET' || verb === 'HEAD') return;
+  const route = decodeURIComponent(endpoint.split('?')[0]).replace(/^\/+/, '');
+  if (verb === 'DELETE' && /\/git\/refs\//i.test(route)) return;
+  const createsObjects = /\/(?:pulls\/\d+\/(?:merge(?:-async)?|update-branch)|git\/(?:refs|commits|trees|blobs|tags)|contents|stacks?\/[^/]+\/merge)(?:\/|$)/i;
+  const publishesGraphQL = route === 'graphql' &&
+    /\b(?:mergePullRequest|enqueuePullRequest|enablePullRequestAutoMerge|createCommitOnBranch|createRef|updateRefs?)\b/.test(body?.query || '');
+  if (createsObjects.test(route) || publishesGraphQL) requireInspectablePublication();
+}
+
+function requireInspectablePublication() {
+  if (showBlocked) void showBlocked(undefined, { unavailable: true }).catch(() => {});
+  throw Object.assign(new Error(blockPrefix + ': this operation has no locally inspectable push.'),
+    { code: 'SWEETIEBOT_SENSITIVE_CONTENT' });
+}
+
+function createReviewAccess(run) {
+  const call = async (root, action, ...args) => {
+    const result = await run(pythonExecutable(), [scanner(), action, defaultGit(), ...args.map(String)],
+      { cwd: root, timeout: 540000, maxBuffer: 2 * 1024 * 1024 });
+    return JSON.parse(result.stdout);
+  };
+  const object = async (root, oid, kind, size) => {
+    if (!/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(oid) || !['blob', 'commit', 'tag'].includes(kind)) {
+      throw new Error('Invalid review snapshot object.');
+    }
+    const options = { cwd: root, timeout: 15000, maxBuffer: 12 * 1024 * 1024,
+      env: { ...process.env, GIT_NO_REPLACE_OBJECTS: '1', GIT_NO_LAZY_FETCH: '1', GIT_ALLOW_PROTOCOL: '' } };
+    const args = size ? ['cat-file', '-s', oid] : ['cat-file', kind, oid];
+    const { stdout } = await run(defaultGit(), args, { ...options, ...(!size && { encoding: 'buffer' }) });
+    return size ? Number(stdout) : Buffer.from(stdout);
+  };
+  return {
+    read: root => call(root, '--review'),
+    rescan: (root, id) => call(root, '--rescan', id),
+    authorize: (root, id) => call(root, '--authorize', id),
+    navigate: (root, id, index) => call(root, '--navigate', id, index),
+    size: (root, oid, kind) => object(root, oid, kind, true),
+    content: (root, oid, kind) => object(root, oid, kind, false)
+  };
+}
+
+function registerNativePushProtection(vscode, context, run) {
+  const show = require('./sensitive-review').registerSensitiveReview(vscode, context, createReviewAccess(run));
+  showBlocked = (root, review, resolve) => show(root ? vscode.Uri.file(root) : undefined, review, resolve);
+  const leases = new Map();
+  const remove = directory => fs.rm(directory, { recursive: true, force: true });
+  context.subscriptions.push(vscode.commands.registerCommand('sweetiebot.prepareProtectedPush',
+    async (uri, args, git) => {
+      const root = vscode.Uri.from(uri);
+      if (root.scheme !== 'file' || !root.fsPath || !Array.isArray(args)
+          || args[0] !== 'push' || !args.every(arg => typeof arg === 'string')) {
+        throw new Error('Sensitive content protection requires a local Git push.');
+      }
+      const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'sweetiebot-protected-push-'));
+      try {
+        const result = await run(pythonExecutable(),
+          [scanner(), '--prepare', git || defaultGit(), directory, ...args], { cwd: root.fsPath });
+        const protectedArgs = JSON.parse(result.stdout);
+        leases.set(directory, true);
+        return { directory, args: protectedArgs };
+      } catch (error) {
+        await remove(directory);
+        if (String(error.stderr || '').includes(blockPrefix)) {
+          await show(root, { unavailable: true });
+        }
+        throw error;
+      }
+    }));
+  context.subscriptions.push(vscode.commands.registerCommand('sweetiebot.releaseProtectedPush', async directory => {
+    if (leases.delete(directory)) await remove(directory);
+  }));
+}
+
+module.exports = { createReviewAccess, guardRemotePublication, protectedGitPush, registerNativePushProtection,
+  requireInspectablePublication };

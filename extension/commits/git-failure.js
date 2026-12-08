@@ -32,6 +32,7 @@ function safeGitFailure(error, args) {
 }
 
 function gitFailure(error, args) {
+  if (error?.code === 'SWEETIEBOT_SENSITIVE_CONTENT') return error;
   const failure = Error(safeGitFailure(error, args));
   if (args.includes('apply') && /patch failed|patch does not apply|corrupt patch|patch fragment without header|unrecognized input/i.test(String(error?.stderr || ''))) {
     failure.code = 'INVALID_RESOLUTION_PATCH';

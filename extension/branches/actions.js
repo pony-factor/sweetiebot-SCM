@@ -19,6 +19,7 @@ const { listBranchStrip, checkoutBranchStrip } = require('./strip');
 const { preparePullRequestBranch } = require('./pr-checkout');
 const { resolvePythonExecutable } = require('../ui/python-runtime');
 const { recoveryPlan } = require('../commits/recovery/finalized');
+const { protectedGitPush } = require('../commits/push-protection');
 const { mergedBranchAction, mergedBranchStatus, warnMergedBranch } = require('./merged-branch');
 const { routeBranch, routeExistingBranchWorktree, recordDeletedBranchReturn } = require('./shared-main');
 const { createStackedBranch } = require('./stacked-branch');
@@ -743,7 +744,8 @@ async function syncDefaultBranchInBackground(repository, defaultBranch, remote) 
       if (ahead === '0') return tip;
       await checkBranch();
       try {
-        await retryConnection(() => git(worktree, ['push', remote, `${defaultBranch}:${upstream.slice(prefix.length)}`]));
+        await retryConnection(() => protectedGitPush(run, ['push', remote, `${defaultBranch}:${upstream.slice(prefix.length)}`],
+          { cwd: worktree, env: { ...process.env, GIT_TERMINAL_PROMPT: '0' } }));
         return tip;
       } catch (error) {
         if (attempt >= 2 || !/non-fast-forward|fetch first/i.test(errorText(error))) throw error;
@@ -932,8 +934,8 @@ async function pushCommittedBranch(repository, { branch, remote, defaultBranch, 
     if (!repository.rootUri?.fsPath) throw new Error('No local repository selected for sending commits.');
     // Use Git directly so the native rejected-push recovery cannot merge the
     // branch while this background operation is only authorized to send.
-    await promisify(execFile)(existsSync('/usr/bin/git') ? '/usr/bin/git' : 'git',
-      ['push', remote, refspec], { cwd: repository.rootUri.fsPath, timeout: 120000,
+    await protectedGitPush(promisify(execFile),
+      ['push', remote, refspec], { cwd: repository.rootUri.fsPath,
         env: { ...process.env, GIT_TERMINAL_PROMPT: '0' } });
   } }) {
   const ready = () => {
@@ -1156,8 +1158,8 @@ async function deleteEmptyBranch(repository, { branch, defaultBranch, remote = '
   // Git compares the exact expected remote tip before accepting the deletion.
   // Never delete a newer remote branch even if another user pushes meanwhile.
   if (remoteTip) {
-    await git('push', `--force-with-lease=${remoteRef}:${remoteTip}`,
-      remote, `:${remoteRef}`);
+    await protectedGitPush(promisify(execFile), ['push', `--force-with-lease=${remoteRef}:${remoteTip}`,
+      remote, `:${remoteRef}`], { cwd: root, env: { ...process.env, GIT_TERMINAL_PROMPT: '0' } });
   }
   if (homeCheckout.detachedTip) {
     await verifyCurrent();
@@ -1265,8 +1267,8 @@ async function deletePublishedBranch(repository, {
     throw new Error('Checkout or branch verification changed; remote deletion was cancelled.');
   }
   // The remote must still point to the exact SHA confirmed by the user.
-  await git('push', `--force-with-lease=${remoteRef}:${expectedRemoteTip}`,
-    remote, `:${remoteRef}`);
+  await protectedGitPush(promisify(execFile), ['push', `--force-with-lease=${remoteRef}:${expectedRemoteTip}`,
+    remote, `:${remoteRef}`], { cwd, env: { ...process.env, GIT_TERMINAL_PROMPT: '0' } });
   try {
     if (homeCheckout.detachedTip) {
       await checkActive();
