@@ -6,6 +6,7 @@ const { randomUUID } = require('node:crypto');
 const { execFile } = require('node:child_process');
 const { promisify } = require('node:util');
 const { renderSpellcheckDiff, spellcheckDiffFiles } = require('./diff');
+const { getPushAfterCommit } = require('../push-preference');
 const { resolvePythonExecutable, pythonLaunchError } = require('../../ui/python-runtime');
 
 const execFileAsync = promisify(execFile);
@@ -278,11 +279,9 @@ async function finishSpellcheckPreview(vscode, sessionId, action, message, runAc
   if (action === 'accept' && (typeof message !== 'string' || message.includes('\0'))) {
     throw new Error('The optional commit description is invalid.');
   }
-  // The Source Control push checkbox controls Git's post-commit command.
   // Read it when Accept is clicked, not when the preview was first shown.
   const commitAndPush = action === 'accept'
-    && vscode.workspace?.getConfiguration?.('sweetiebot')
-      ?.get('repositoryPushPreferences', {})?.[session.root] === true;
+    && getPushAfterCommit(vscode, vscode.Uri.file(session.root));
   session.acting = true;
   let queuedCommit = false;
   try {

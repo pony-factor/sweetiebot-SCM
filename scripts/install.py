@@ -40,6 +40,7 @@ import codex_startup
 import codex_sticker
 import codex_button_icon
 import github_pr
+import github_bot_avatars
 import browser_pr
 from pathlib import Path
 from toolkit_settings import DEFAULT_SETTINGS, DEFAULT_WORKBENCH_CSS_PATH, load_settings, persist_message_bar_layout, read_git_bool, read_git_string, migrate_legacy_git_settings, resolve_workbench_css_path
@@ -1438,6 +1439,38 @@ def transform_git_refresh(source, remove=False):
     return source
 
 
+def transform_git_history_attach(source, remove=False):
+    """Publish cached history refs when a Git repository gets a new SCM view."""
+    start = '/* sweetiebot-git-history-attach:start */'
+    end = '/* sweetiebot-git-history-attach:end */'
+    if (source.count(start), source.count(end)) not in ((0, 0), (2, 2)):
+        raise ValueError('Incomplete Git history attachment patch.')
+    source = re.sub(re.escape(start) + r'.*?' + re.escape(end), '', source, flags=re.DOTALL)
+    if start in source or end in source:
+        raise ValueError('Incomplete Git history attachment patch.')
+    if remove:
+        return source
+
+    provider_method = 'async provideHistoryItemRefs('
+    attachment = re.compile(r'this\.sourceControl\.historyProvider=([\w$]+)\.historyProvider,')
+    attachments = list(attachment.finditer(source))
+    if (source.count(provider_method) != 1 or len(attachments) != 1
+            or 'this._onDidChangeCurrentHistoryItemRefs.fire()' not in source):
+        raise ValueError('Unsupported native Git history provider attachment.')
+    # The extension host subscribes during the assignment but only forwards
+    # later events. Replaying the refs also handles reattaching a warm worktree.
+    method = ('publishAttachedHistoryRefs(){if(this.currentHistoryItemRef)'
+              'this._onDidChangeCurrentHistoryItemRefs.fire()}')
+    match = attachments[0]
+    edits = (
+        (source.index(provider_method), method),
+        (match.end(), f'{match[1]}.historyProvider.publishAttachedHistoryRefs(),'),
+    )
+    for offset, code in sorted(edits, reverse=True):
+        source = source[:offset] + start + code + end + source[offset:]
+    return source
+
+
 def transform_git_background(source, remove=False):
     for start, end in ((BACKGROUND_GIT_START, BACKGROUND_GIT_END),
                        ('/* sweetiebot-background-push:start */', '/* sweetiebot-background-push:end */'),
@@ -1477,9 +1510,9 @@ def transform_git_background(source, remove=False):
         + '});if(sweetiebotResult?.queued||sweetiebotResult?.cancelled){'
         + f'if(sweetiebotResult.queued){draft}=await this.getInputTemplate();'
         + 'return}'
-        + f'if({options}.postCommitCommand!==null){{'
-        + f'{options}={{...{options},postCommitCommand:{vscode}.workspace.getConfiguration("sweetiebot").get("repositoryPushPreferences",{{}})?.[this.root]===true?"push":null}}'
-        + '}}'
+        + f'if(typeof sweetiebotResult?.pushAfterCommit==="boolean"){options}={{...{options},postCommitCommand:sweetiebotResult.pushAfterCommit?"git.push":null}};'
+        + f'else if({options}.postCommitCommand!==null){options}={{...{options},postCommitCommand:{vscode}.workspace.getConfiguration("sweetiebot")?.get("repositoryPushPreferences",{{}})?.[this.root]===true?"git.push":null}};'
+        + '}'
         + BACKGROUND_GIT_END)
     source = source[:offset] + injection + source[offset:]
     push = re.search(rf'async _push\(({ident}),({ident}),({ident})=!1,({ident})=!1,({ident}),({ident})=!1\)\{{', source)
@@ -1761,6 +1794,8 @@ def transform(js, css, remove=False, settings=None):
         )
     if settings.get("hideSCMProgress", True):
         toolkit_css += "\n" + (WORKBENCH_ASSETS / "hide-progress.css").read_text()
+    if settings.get("hideBottomPanelControls", False):
+        toolkit_css += "\n" + (WORKBENCH_ASSETS / "hide-bottom-panel-controls.css").read_text()
     if not settings["filledButtons"]:
         toolkit_css += "\n" + (WORKBENCH_ASSETS / "outlined-buttons.css").read_text()
     css += START + toolkit_css + END
@@ -2005,6 +2040,22 @@ def repair_core(app, settings, *, check=False):
         workbench_error = error
         print(f"Warning: workbench repair skipped: {error}; continuing browser repair.", flush=True)
     repair_browser(app, check=check)
+    # Avatar compatibility must not prevent independent workbench or browser recovery.
+    try:
+        avatar_patches = github_bot_avatars.patch_files(app)
+    except (ValueError, OSError) as error:
+        print(f"Warning: GitHub history avatar repair skipped: {error}", flush=True)
+    else:
+        if avatar_patches:
+            paths, old, new = map(list, zip(*avatar_patches))
+            if not check and old != new:
+                if old != [path.read_text() for path in paths]:
+                    raise RuntimeError("VS Code changed during validation; retry the command.")
+                backup = Path(tempfile.mkdtemp(prefix="sweetiebot-avatar-repair-"))
+                for path in paths:
+                    shutil.copy2(path, backup / path.name)
+                write_pair(paths, new, old)
+                print(f"Previous GitHub history avatar files saved to {backup}")
     if workbench_error is not None:
         # Preserve the failure status rather than claiming the entire repair
         # succeeded; the independent browser patch above is still usable.
@@ -2085,9 +2136,10 @@ def plan_codex_patches(args, settings):
 
     # Draft isolation runs even when read-only Codex commit context is disabled.
     # Compose with the context patch rather than overwriting its webview edits.
+    keep_ide_context = settings.get("codexAlwaysIdeContext", True) and not args.uninstall
     try:
         draft_patches = codex_drafts.patch_files(
-            extension_path, enabled=not args.uninstall
+            extension_path, enabled=not args.uninstall, keep_ide_context=keep_ide_context
         )
     except ValueError as error:
         if args.codex_only or not str(error).startswith('Unsupported Codex '):
@@ -2100,7 +2152,10 @@ def plan_codex_patches(args, settings):
             draft_transform = (codex_drafts.transform_host if draft_path.name == 'extension.js'
                                else codex_drafts.transform_attachments if draft_path.name.startswith('composer-view-state-')
                                else codex_drafts.transform_webview)
-            new[index] = draft_transform(new[index], enabled=not args.uninstall)
+            kwargs = {} if draft_transform is codex_drafts.transform_attachments else {
+                'keep_ide_context': keep_ide_context,
+            }
+            new[index] = draft_transform(new[index], enabled=not args.uninstall, **kwargs)
         else:
             paths.append(draft_path)
             old.append(draft_old)
@@ -2143,7 +2198,7 @@ def plan_codex_patches(args, settings):
     reset_time_pie = settings.get("codexResetTimePieIndicator", False) and not hide_reset_times
     for usage_path, usage_old, usage_new in codex_usage.patch_files(
         extension_path,
-        enabled=(settings["codexUsageResetCountdown"] or usage_pie or reset_time_pie or hide_reset_times or not settings.get("codexCloudTasks", False)) and not args.uninstall,
+        enabled=not args.uninstall,
         hide_reset_times=hide_reset_times,
         pie_indicator=usage_pie,
         reset_countdown=settings["codexUsageResetCountdown"] and not hide_reset_times,
@@ -2399,10 +2454,14 @@ def install_toolkit(args, settings):
         paths.append(git_extension)
         old.append(git_old)
         git_new = git_old
-        for transform_git in (transform_git_background, transform_git_refresh,
+        for transform_git in (transform_git_background, transform_git_refresh, transform_git_history_attach,
                               transform_git_offline_notifications, transform_git_repository_limit):
             git_new = transform_git(git_new, remove=args.uninstall)
         new.append(git_new)
+        for avatar_path, avatar_old, avatar_new in github_bot_avatars.patch_files(args.app, remove=args.uninstall):
+            paths.append(avatar_path)
+            old.append(avatar_old)
+            new.append(avatar_new)
         for browser_path, browser_old, browser_new in browser_pr.patch_files(args.app, remove=args.uninstall):
             paths.append(browser_path)
             old.append(browser_old)
