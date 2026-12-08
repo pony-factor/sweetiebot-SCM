@@ -11,6 +11,7 @@ async function run() {
   const workspaceState = new Map();
   let available = true, failOpen = false;
   let extensionAutoUpdate = 'off';
+  let pushAfterCommit = false;
   const vscode = {
     ConfigurationTarget: { Global: 1 },
     workspace: { getConfiguration(root) {
@@ -41,7 +42,13 @@ async function run() {
       showInformationMessage: async message => { notices.push(message); } },
     commands: {
       async getCommands() { return available ? ['workbench.action.browser.open'] : []; },
-      async executeCommand(id, options) {
+      async executeCommand(id, options, value) {
+        if (id === 'sweetiebot.pushAfterCommit') {
+          assert.equal(options, undefined);
+          assert.equal(typeof value, 'boolean');
+          pushAfterCommit = value;
+          return;
+        }
         calls.push({ id, options });
         if (failOpen) throw new Error('Browser failed');
       }
@@ -54,6 +61,7 @@ async function run() {
       if (name === 'node:os') return { homedir: () => '/stable-home' };
       if (name === 'node:path') return require('node:path');
       if (name === './codex/kefania/close-position') return require('../../extension/codex/kefania/close-position');
+      if (name === './commits/push-preference') return { getPushAfterCommit: () => pushAfterCommit };
       if (name === './ui/extension-cache') return { invalidateUserExtensionCache() {} };
       if (name === './branches/workspace/activity') {
         return { stopManagedWindowActivity: async () => { managedActivityStops++; } };
@@ -87,7 +95,7 @@ async function run() {
         assert.equal(current.extensionUpdateSettings.autoCheckUpdates, false);
         assert.equal(current.workspaceSearch.resultLimit, 35);
         assert.equal(current.editorSettings['inlineSuggest.enabled'], true);
-        assert.equal(current.gitSettings.postCommitCommand, 'none');
+        assert.equal(current.gitSettings.postCommitCommand, pushAfterCommit ? 'push' : 'none');
         assert.equal(options.cwd, '/stable-home', 'The settings server must outlive extension directory replacement');
         assert.equal(options.stdio[1], 'pipe');
         const child = new EventEmitter();
@@ -187,9 +195,9 @@ async function run() {
     {root: 'update', key: 'mode', value: 'manual', target: 1},
     {root: 'extensions', key: 'autoCheckUpdates', value: true, target: 1},
     {root: 'extensions', key: 'autoUpdate', value: 'on', target: 1},
-    {root: 'editor', key: 'inlineSuggest.enabled', value: false, target: 1},
-    {root: 'git', key: 'postCommitCommand', value: 'push', target: 1}
+    {root: 'editor', key: 'inlineSuggest.enabled', value: false, target: 1}
   ]);
+  assert.equal(pushAfterCommit, true, 'Saving Push updates the workspace preference without writing Git configuration');
   assert.equal(calls.length, 2, 'Saving settings must apply them without reopening the browser');
   updates.length = 0;
   extensionAutoUpdate = false;
