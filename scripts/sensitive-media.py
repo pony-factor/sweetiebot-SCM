@@ -19,7 +19,9 @@ from xml.etree import ElementTree
 from zipfile import BadZipFile, ZipFile
 
 from sensitive_context import ContextUnavailable, LocalOllama
-from sensitive_scan import Finding, Location
+from sensitive_cache import evidence_report, evidence_rows, key_for
+from sensitive_local import detector_command
+from sensitive_scan import Finding, Location, Report
 
 MEDIA_BYTES = 12 * 1024 * 1024
 MEDIA_SECONDS = 100
@@ -155,7 +157,7 @@ class NativeMedia:
         args = [str(self.executable()), kind]
         if self.render_images:
             args.append('--render')
-        result = subprocess.run(args, input=data, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+        result = subprocess.run(detector_command(args), input=data, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                                 timeout=self.remaining(25), check=True)
         return json.loads(result.stdout)
 
@@ -316,7 +318,7 @@ def scan_office(scanner, report, documents, visuals, native, source, data):
             document_findings(report, location, text)
 
 
-def scan_media(media, scanner, report, *, vision=False, contextual=False, cache=None):
+def scan_media(media, scanner, report, *, vision=False, contextual=False, cache=None, evidence=None):
     documents, visuals = ([] if contextual else None), []
     if not media:
         return [], visuals
@@ -326,21 +328,36 @@ def scan_media(media, scanner, report, *, vision=False, contextual=False, cache=
         native = NativeMedia(directory, deadline, vision)
         if len(media) > MAX_MEDIA_FILES:
             report.issues.add('media-content-limit')
-        for source, kind, data in media[:MAX_MEDIA_FILES]:
+        def scan_one(source, kind, data, result):
             if time.monotonic() >= deadline:
-                report.issues.add('media-time-limit')
-                break
+                result.issues.add('media-time-limit')
+                return
             try:
                 if kind == 'office':
-                    scan_office(scanner, report, documents, visuals, native, source, data)
+                    scan_office(scanner, result, documents, visuals, native, source, data)
                 elif kind == 'unsupported':
-                    report.issues.add('unsupported-document')
+                    result.issues.add('unsupported-document')
                 else:
-                    scan_native(scanner, report, documents, visuals, native, source, kind, data)
+                    scan_native(scanner, result, documents, visuals, native, source, kind, data)
             except (TimeoutError, subprocess.TimeoutExpired):
-                report.issues.add('media-time-limit')
+                result.issues.add('media-time-limit')
             except (OSError, ValueError, KeyError, TypeError, BadZipFile, subprocess.CalledProcessError):
-                report.issues.add('media-extraction-incomplete')
+                result.issues.add('media-extraction-incomplete')
+
+        for source, kind, data, oid in media[:MAX_MEDIA_FILES]:
+            if evidence is None or vision or contextual:
+                scan_one(source, kind, data, report)
+                continue
+
+            def extract():
+                result = Report(accept=report.accept)
+                scan_one(0, kind, data, result)
+                return {'findings': evidence_rows(result), 'issues': sorted(result.issues)}
+
+            result = evidence.reuse('media', (scanner.signature, kind, oid.decode('ascii')), extract,
+                                    save=lambda value: value if not value['issues'] else None)
+            report.extend(evidence_report(result['findings'], source))
+            report.issues.update(result['issues'])
     return documents or [], visuals
 
 
@@ -361,7 +378,7 @@ def visual_kinds(response):
         raise ContextUnavailable('vision-response-invalid') from None
 
 
-def scan_visuals(visuals, model, endpoint, recover, report):
+def scan_visuals(visuals, model, endpoint, recover, report, *, evidence=None):
     if not visuals:
         return
     deadline = time.monotonic() + VISION_SECONDS
@@ -382,7 +399,13 @@ def scan_visuals(visuals, model, endpoint, recover, report):
                               'images': [visual.image]}],
             }
             try:
-                labels = visual_kinds(client.request('/api/chat', payload, timeout=remaining))
+                def infer():
+                    return list(visual_kinds(client.request('/api/chat', payload, timeout=remaining)))
+
+                digest = client.model_digest(reference)
+                labels = (evidence.reuse('vision', (client.endpoint, digest, key_for(payload)), infer,
+                          save=lambda result: result if client.model_digest(reference, refresh=True) == digest else None)
+                          if evidence is not None and digest else infer())
             except ContextUnavailable as error:
                 if str(error) not in {'vision-response-invalid', 'contextual-response-invalid'}:
                     raise

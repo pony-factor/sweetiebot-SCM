@@ -14,6 +14,7 @@ import sys
 import tempfile
 
 from sensitive_context import TOTAL_SECONDS, classify
+from sensitive_local import detector_command
 from sensitive_media import MEDIA_BYTES, MEDIA_SECONDS, VISION_SECONDS, media_extension, media_kind, scan_media, scan_visuals
 from sensitive_scan import Finding, Location, MAX_BYTES, Report, RULE_ID, binary_key, custom_rules, text_content
 from sensitive_policy import ScanPolicy
@@ -121,7 +122,7 @@ def scan_gitleaks(binary, config, root, sha, entries, env, report, *, revisions=
             template.write_text(GITLEAKS_HISTORY_TEMPLATE if locate else GITLEAKS_TEMPLATE, encoding='ascii')
             output = Path(directory) / 'metadata.tsv'
             args.extend(('--report-template', str(template), '--report-path', str(output)))
-            result = subprocess.run(args, cwd=directory, env=gitleaks_env, stdout=subprocess.DEVNULL,
+            result = subprocess.run(detector_command(args), cwd=directory, env=gitleaks_env, stdout=subprocess.DEVNULL,
                                     stderr=subprocess.PIPE, timeout=20, check=False)
             if result.stderr and result.returncode in (0, 42):
                 # Some Gitleaks versions exit successfully after a Git source error.
