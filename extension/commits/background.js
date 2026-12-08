@@ -8,7 +8,7 @@ const path = require('node:path');
 const { createHash } = require('node:crypto');
 const { resolvePythonExecutable, pythonLaunchError } = require('../ui/python-runtime');
 const { warnMergedBranch } = require('../branches/merged-branch');
-const { getPushAfterCommit, getWindowPushAfterCommit, pushPolicyDirectory, writePushPolicy } = require('./push-preference');
+const { getPushAfterCommit, getRepositoryPushAfterCommit, getWindowPushAfterCommit, windowPushPolicyPath, pushPolicyDirectory, writePushPolicy } = require('./push-preference');
 
 function enqueue(script, cwd, request, action = '--enqueue') {
   return new Promise((resolve, reject) => {
@@ -35,10 +35,11 @@ function enqueue(script, cwd, request, action = '--enqueue') {
   });
 }
 
-function normalizeStage(script, cwd) {
+function normalizeStage(script, cwd, preserveWhitespace = false) {
   return new Promise((resolve, reject) => {
     // Staged content is normalized before its final diff and limit inspection.
-    execFile(resolvePythonExecutable(), [script, '--prepare-stage'], {
+    const args = [script, '--prepare-stage', ...(preserveWhitespace ? ['--preserve-whitespace'] : [])];
+    execFile(resolvePythonExecutable(), args, {
       cwd, timeout: 120000
     }, (error, stdout, stderr) => {
       if (error) {
@@ -125,17 +126,20 @@ function registerBackgroundCommit(vscode, context) {
     child.on('error', () => {});
     child.unref();
   };
-  // The detached worker reads the window override and its captured Git fallback
-  // from disk. Track roots after closing their SCM view too.
+  // Use separate checkout-specific files in each originating window. Old
+  // jobs retain their recorded policy paths, including legacy window.json.
   const directory = pushPolicyDirectory(vscode, context);
-  const windowPolicy = path.join(directory, 'window.json');
   context.subscriptions.push(vscode.commands.registerCommand(
     'sweetiebot.pushAfterCommit', async (uri, enabled) => {
-      if (enabled === 'override') return getWindowPushAfterCommit(vscode);
-      const root = uri && vscode.Uri.from(uri);
+      const root = uri ? vscode.Uri.from(uri) : vscode.workspace.workspaceFolders?.[0]?.uri;
+      if (enabled === 'override') return getWindowPushAfterCommit(vscode, root);
+      if (!root?.fsPath) return false;
       if (typeof enabled === 'boolean') {
-        writePushPolicy(windowPolicy, enabled);
-        await vscode.commands.executeCommand('setContext', 'sweetiebot.pushAfterCommit', enabled);
+        const configuration = vscode.workspace.getConfiguration('sweetiebot');
+        const preferences = configuration.get('repositoryPushPreferences', {}) ?? {};
+        await configuration.update('repositoryPushPreferences', { ...preferences, [root.fsPath]: enabled }, true);
+        writePushPolicy(windowPushPolicyPath(vscode, root), enabled);
+        await vscode.commands.executeCommand('setContext', 'sweetiebot.pushAfterCommit', { root: root.fsPath, enabled });
       }
       return getPushAfterCommit(vscode, root);
     }
@@ -143,11 +147,11 @@ function registerBackgroundCommit(vscode, context) {
   const policyRoots = new Map();
   const savePushPolicy = root => {
     if (root.scheme !== 'file') return undefined;
-    const name = createHash('sha256').update(root.fsPath).digest('hex') + '.json';
+    const name = 'repository-' + createHash('sha256').update(root.fsPath).digest('hex') + '.json';
     const target = path.join(directory, name);
     policyRoots.set(root.fsPath, root);
     try {
-      writePushPolicy(target, vscode.workspace.getConfiguration('git', root).get('postCommitCommand') === 'push');
+      writePushPolicy(target, getRepositoryPushAfterCommit(vscode, root));
     } catch (error) {
       // Do not retain a stale affirmative permission after a failed update.
       try { fs.unlinkSync(target); } catch {}
@@ -161,7 +165,7 @@ function registerBackgroundCommit(vscode, context) {
   };
   const configurationListener = vscode.workspace.onDidChangeConfiguration(event => {
     for (const root of policyRoots.values()) {
-      if (event.affectsConfiguration('git.postCommitCommand', root)) refreshPushPolicy(root);
+      if (event.affectsConfiguration('sweetiebot.repositoryPushPreferences')) refreshPushPolicy(root);
     }
   });
   context.subscriptions.push(configurationListener);
@@ -379,7 +383,7 @@ function registerBackgroundCommit(vscode, context) {
       const policy = options.followPushCheckbox === true || options.push === undefined
         ? savePushPolicy(root) : undefined;
       return {
-        ...(policy ? { pushPolicy: policy.path, windowPushPolicy: windowPolicy } : {}),
+        ...(policy ? { pushPolicy: policy.path, windowPushPolicy: windowPushPolicyPath(vscode, root) } : {}),
         message: options.message ?? '', context: typeof snapshot === 'string' ? snapshot.slice(-6000) : '',
         trailer: options.trailer ?? '', push: policy?.enabled ?? options.push ?? getPushAfterCommit(vscode, root),
         sign: options.sign ?? configuration.get('enableCommitSigning') === true,
@@ -405,8 +409,8 @@ function registerBackgroundCommit(vscode, context) {
     // pair; no approval can be reused across distinct trees.
     for (let attempt = 0; !result && attempt < 3; attempt++) {
       const preparedGroup = group
-        ? await enqueue(script, root.fsPath, group, '--prepare-group') : undefined;
-      const normalizedTree = preparedGroup?.tree ?? await normalizeStage(script, root.fsPath);
+        ? await enqueue(script, root.fsPath, { ...group, preserveWhitespace: options.skipSpellcheck === true }, '--prepare-group') : undefined;
+      const normalizedTree = preparedGroup?.tree ?? await normalizeStage(script, root.fsPath, options.skipSpellcheck === true);
       const limits = preparedGroup
         ? await inspectGroup(vscode, root, normalizedTree)
         : await vscode.commands.executeCommand('sweetiebot.checkCommitLimits', root, { captureTree: true });
@@ -441,7 +445,7 @@ function registerBackgroundCommit(vscode, context) {
           if (group) throw new Error('The selected group must be split into smaller staging groups before committing.');
           // The worker declined after a validated preflight. The direct Git
           // path can reuse approval only if the staged tree is still identical.
-          const pushOverride = request.pushPolicy ? getWindowPushAfterCommit(vscode) : undefined;
+          const pushOverride = request.pushPolicy ? getPushAfterCommit(vscode, root) : undefined;
           return {
             ...result, preflightApproved: true, stagedTree: limits.stagedTree,
             ...(pushOverride !== undefined
