@@ -108,6 +108,9 @@ async function run() {
           run: async (command, args, opts) => {
             if (args[0] === 'remote') return { stdout: 'https://github.com/owner/repo.git' };
             if (args.includes('push')) {
+              assert.equal(args[1], '--push');
+              assert(args[0].endsWith('/push-protection.py'));
+              args = args.slice(3);
               pushed++;
               assert(args.includes(git('rev-parse', 'HEAD') + ':refs/heads/topic'));
               if (missingApp) {

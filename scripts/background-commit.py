@@ -512,7 +512,7 @@ def work_pony(directory):
             return
         file = directory / 'job.json'
         job = read_journal(file)
-        if not job or job['phase'] in ('done', 'cancelled') or job.get('nextAttemptAt', 0) > time.time():
+        if not job or job['phase'] in ('done', 'cancelled', 'blocked') or job.get('nextAttemptAt', 0) > time.time():
             return
         previous_cwd = os.getcwd()
         try:
@@ -545,7 +545,8 @@ def work_pony(directory):
                 write_journal(file, job)
         except Exception as error:
             attempts = job.get('attempts', 0) + 1
-            job.update(phase='retrying', error=str(error), attempts=attempts,
+            phase = 'blocked' if str(error).startswith(BLOCK_PREFIX) else 'retrying'
+            job.update(phase=phase, error=str(error), attempts=attempts,
                        nextAttemptAt=time.time() + min(60 * 2 ** min(attempts - 1, 3), 300))
             write_journal(file, job)
         finally:

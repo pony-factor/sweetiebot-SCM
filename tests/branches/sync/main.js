@@ -114,7 +114,10 @@ async function run() {
       return { async gitToken() { tokens++; return 'fixture-token'; } };
     },
     run: async (command, args, options) => {
-      assert.equal(command, 'git');
+      if (args[1] === '--push') {
+        assert(args[0].endsWith('/push-protection.py'));
+        args = args.slice(3);
+      } else assert.equal(command, 'git');
       if (args[0] === 'remote') return { stdout: 'git@github.com:owner/fork.git\n' };
       if (args[0] === 'commit') {
         commits++;

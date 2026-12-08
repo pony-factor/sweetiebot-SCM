@@ -36,6 +36,7 @@
         "commits/sensitive-scan.py",
         "commits/sensitive-context.py",
         "commits/sensitive-media.py",
+        "commits/push-protection.py",
         "commits/drafts.js",
         "commits/shortcut.js",
         "commits/finalized-commit-recovery.js",
@@ -67,6 +68,7 @@
         "scripts/sensitive-commit-scan.py",
         "scripts/sensitive-context.py",
         "scripts/sensitive-media.py",
+        "scripts/push-protection.py",
         "scripts/coreml-backend.py"
       ]
     },
