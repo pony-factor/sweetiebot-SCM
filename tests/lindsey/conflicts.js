@@ -397,13 +397,14 @@ async function run() {
     assert.equal(fs.readFileSync(path.join(root, 'empty.txt'), 'utf8'), '');
     for (const { name } of deleteConflicts) assert(git('ls-files', '-u', '--', name));
 
-    // Reproduce an oversized generated-document sync with valid individual files.
+    // Reproduce a multi-run audited sync with individually transportable files.
+    // Source snapshots and token inventories now count toward the prompt budget.
     const generated = Array.from({ length: 12 }, (_, i) => 'generated-' + i + '.mdx');
     const hash = text => execFileSync('git', ['hash-object', '-w', '--stdin'], {
       cwd: root, input: text, encoding: 'utf8'
     }).trim();
-    const oldDoc = hash('{"generated":"base"}\n'.repeat(1200));
-    const topicDoc = '📝 {"generated":"topic"}\n'.repeat(1200);
+    const oldDoc = hash('{"generated":"base"}\n'.repeat(80));
+    const topicDoc = '📝 {"generated":"topic"}\n'.repeat(80);
     const editedDoc = hash(topicDoc);
     for (const name of generated) {
       fs.writeFileSync(path.join(root, name), topicDoc);
@@ -422,7 +423,7 @@ async function run() {
       const raw = await (await fetch(callback + '/prompt')).text();
       assert(Buffer.byteLength(raw) <= 96 * 1024);
       const { prompt } = JSON.parse(raw);
-      const { files } = JSON.parse(prompt.slice(prompt.lastIndexOf('\n\n') + 2));
+      const { files, changeInventory } = JSON.parse(prompt.slice(prompt.lastIndexOf('\n\n') + 2));
       batches.push(files.map(file => file.path));
       assert.deepEqual(fs.readdirSync(batchOutput), [], 'Candidates wait for every run');
       if (abortSecondRun && batches.length === 2) return cancel();
@@ -432,6 +433,10 @@ async function run() {
           index: 0, choice: file.missingSide ? file.missingSide : 'custom',
           ...(file.missingSide ? { reason: 'Upstream replaced the generated document.' } : { resolved: 'Combined.\n' })
         }] })),
+        changeAudit: changeInventory.files.flatMap(file => file.changes.map(change => ({
+          id: change.id, disposition: 'superseded',
+          reason: 'The generated fixture explicitly selects deletion of the superseded document.'
+        }))),
         decisions: files.map((file, i) => ({ path: file.path, title: '🛠️ Reconcile docs',
           description: 'Preserve the intended document changes.',
           ...(i === 0 ? { groupDescription: 'Reconcile documents in run ' + batches.length + '.' } : {}) }))
@@ -446,7 +451,7 @@ async function run() {
           { ...hunks[0], path: batches[0][0] }, ...hunks.slice(1)
         ] })).status, 400, 'A run cannot resolve paths assigned to another run');
       }
-      assert.equal((await post(result)).status, 200);
+      await secondPass(await post(result), result);
     };
     const batchPreview = () => prepareChatGPTSyncPreview(webUI, repository, details, root, batchOutput);
     assert.equal(await batchPreview(), undefined);
