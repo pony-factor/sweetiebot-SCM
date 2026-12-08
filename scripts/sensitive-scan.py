@@ -13,6 +13,7 @@ import json
 import math
 from pathlib import Path
 import re
+import unicodedata
 from typing import Callable
 from urllib.parse import unquote
 
@@ -255,7 +256,11 @@ def phone(value):
 
 
 def email(value):
-    domain = value.rpartition('@')[2].lower()
+    local, _, domain = value.rpartition('@')
+    domain = domain.lower()
+    if ((domain == 'github.com' and local.lower() == 'noreply') or
+            (domain == 'users.noreply.github.com' and re.fullmatch(r'(?:\d+\+)?[a-z0-9][a-z0-9-]*', local, re.I))):
+        return False
     return (domain not in {'example.com', 'example.org', 'example.net', 'localhost'}
             and not domain.endswith(('.example', '.invalid', '.test', '.localhost')))
 
@@ -334,8 +339,14 @@ RULES = (
     field_rule('generic-secret', r'(?:[\w-]+[_-])?(?:api[_-]?key|(?:access|refresh|session|auth)[_-]?token|'
                r'auth[_-]?key|secret[_-]?key|signing[_-]?secret|token|secret)', VALUE,
                confidence='medium', validate=generic_token),
-    Rule('private-email', rx(r'(?i)(?<![\w.+@%-])[\w.+%\x27-]{1,64}@(?:[a-z0-9-]{1,63}\.){1,8}'
-                              r'[a-z]{2,24}(?![\w@-])'), 'pii', 'medium', email),
+    Rule('private-email', rx(r"(?i)(?<![\w.!#$%&'*+/=?^\x60{|}~@-])"
+                              r"[\w.!#$%&'*+/=?^\x60{|}~-]{1,64}@"
+                              r"(?:[^\W_](?:[\w-]{0,61}[^\W_])?\.){1,8}"
+                              r"(?:[^\W\d_]{2,63}|xn--[a-z0-9-]{2,59})(?![\w@-])"),
+         'pii', 'medium', email),
+    Rule('obfuscated-email', rx(r'(?i)\b[\w.%+-]{1,64}\s*(?:\[\s*at\s*\]|\(\s*at\s*\)|\s+at\s+)'
+                                 r'\s*[\w-]{1,63}(?:\s*(?:\[\s*dot\s*\]|\(\s*dot\s*\)|\s+dot\s+|\.)'
+                                 r'\s*[\w-]{1,63})+\b'), 'pii', 'medium'),
     Rule('telephone', rx(r'(?<![\w.])(?:\+\d{1,3}[ .-]?)?(?:\([2-9]\d{2}\)|[2-9]\d{2})'
                          r'[ .-]?[2-9]\d{2}[ .-]\d{4}(?![\d.+-])'), 'pii', 'medium', phone),
     field_rule('telephone', r'(?:private[_-]?|mobile[_-]?|home[_-]?)phone(?:[_-]?number)?|telephone|mobile',
@@ -386,7 +397,7 @@ def rule_matches(rule, value, prefix, *, trust_public_labels=True):
     if rule.ignore_placeholders and placeholder(value):
         return False
     if trust_public_labels and rule.category == 'pii' and rule.id in {
-            'private-email', 'telephone', 'international-telephone', 'residential-address'}:
+            'private-email', 'obfuscated-email', 'telephone', 'international-telephone', 'residential-address'}:
         if PUBLIC_LABEL.search(prefix):
             return False
     return rule.validate(value)
@@ -548,6 +559,8 @@ class Scanner:
         return report
 
     def scan_text(self, plain, source, report):
+        # Normalize compatibility characters; columns refer to normalized text.
+        plain = unicodedata.normalize('NFKC', plain)
         line_starts = [0, *(match.end() for match in re.finditer('\n', plain))]
         seen = set()
         remaining = len(plain) * 4 + 65536
@@ -630,6 +643,6 @@ class Scanner:
                 if decoded_count > 1024 or remaining < 0:
                     report.issues.add('decode-limit')
                     break
-                inspect(decoded, codec, loc, depth + 1)
+                inspect(unicodedata.normalize('NFKC', decoded), codec, loc, depth + 1)
 
         inspect(plain)
