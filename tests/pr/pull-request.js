@@ -135,7 +135,6 @@ async function run() {
     'inquisitive-shopperrainbowshine': 'rainbowshine',
     'librarianamethyst-maresbury': 'amethyst-maresbury',
     'masseuse-ponyquake': 'quake-masseuse',
-    'nasal-ponypretzel': 'pretzel',
     'posh-ponycayenne': 'cayenne-canterlot',
     'pushy-ponyturf': 'turf',
     'salesponyjasmine-leaf': 'jasmine-leaf',
@@ -164,10 +163,10 @@ async function run() {
     'rookie-archaeologistgentiana': 'gentiana',
     'the-great-and-powerfultwily': 'twily',
   };
-  assert.equal(Object.keys(legacyNames).length + 1, 35); // Celena is tested above.
+  assert.equal(Object.keys(legacyNames).length + 1, 34); // Celena is tested above.
   const allSelectableNames = ponyCatalog.packs.flatMap(pack => pack.names);
   const correctedNames = new Set([...Object.values(legacyNames), 'celena']);
-  assert.equal(correctedNames.size, 35);
+  assert.equal(correctedNames.size, 34);
   for (const name of correctedNames) {
     assert.equal(allSelectableNames.filter(candidate => candidate === name).length, 1,
       `${name} must be offered in exactly one built-in pony pack`);
@@ -182,6 +181,12 @@ async function run() {
     assert.equal(legacy.name, canonical.name || target.split('-').map(part => part[0].toUpperCase() + part.slice(1)).join(' '));
     assert.equal(legacy.source, canonical.source);
     assert(!ponyCatalog.packs.some(pack => pack.names.includes(old)));
+  }
+  assert.equal(matchSweetiebotPonyCatalog('pretzel-twist', ponyCatalog).name, 'Pretzel Twist');
+  assert.equal(allSelectableNames.filter(name => name === 'pretzel-twist').length, 1);
+  for (const retired of ['pretzel', 'nasal-ponypretzel']) {
+    assert.equal(matchSweetiebotPonyCatalog(retired, ponyCatalog), undefined);
+    assert(!allSelectableNames.includes(retired));
   }
   assert.equal(matchSweetiebotPonyCatalog('quake-masseuse', ponyCatalog).name, 'Quake');
   assert.equal(matchSweetiebotPonyCatalog('cayenne-canterlot', ponyCatalog).name, 'Cayenne');

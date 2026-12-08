@@ -113,7 +113,6 @@ class BranchNamePackTests(unittest.TestCase):
             "inquisitive-shopperrainbowshine": "rainbowshine",
             "librarianamethyst-maresbury": "amethyst-maresbury",
             "masseuse-ponyquake": "quake-masseuse",
-            "nasal-ponypretzel": "pretzel",
             "posh-ponycayenne": "cayenne-canterlot",
             "pushy-ponyturf": "turf",
             "salesponyjasmine-leaf": "jasmine-leaf",
@@ -143,8 +142,8 @@ class BranchNamePackTests(unittest.TestCase):
             "the-great-and-powerfultwily": "twily",
         }
         self.assertTrue(expected.items() <= aliases.items())
-        self.assertEqual(len(expected), 35)
-        self.assertEqual(len(set(expected.values())), 35)
+        self.assertEqual(len(expected), 34)
+        self.assertEqual(len(set(expected.values())), 34)
         for old, target in expected.items():
             self.assertNotIn(old, names)
             self.assertEqual(
@@ -152,6 +151,11 @@ class BranchNamePackTests(unittest.TestCase):
                 f"{target} must occur exactly once across every built-in pony pack",
             )
         mares = next(pack for pack in catalog["packs"] if pack["id"] == "g4-mares")
+        self.assertIn("pretzel-twist", mares["names"])
+        self.assertEqual(all_names.count("pretzel-twist"), 1)
+        for retired in ("pretzel", "nasal-ponypretzel"):
+            self.assertNotIn(retired, names)
+            self.assertNotIn(retired, aliases)
         self.assertEqual(mares["displayNames"]["quake-masseuse"], "Quake")
         self.assertEqual(mares["displayNames"]["cayenne-canterlot"], "Cayenne")
 
