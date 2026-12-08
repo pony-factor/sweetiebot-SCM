@@ -57,7 +57,7 @@ Every Sweetiebot push checks the paths introduced or changed in outgoing history
 
 | Rule | Built-in restriction |
 | --- | --- |
-| Prohibited file extensions | `.key`, `.p12`, `.pfx`, `.jks`, `.keystore`, `.kdbx`, `.ppk`, and `.pvk`. Environment files such as `.env` and `.env.production` are also blocked. Example, sample, template, and dist variants still go through content scanning. |
+| Prohibited file extensions | `.key`, `.p12`, `.pfx`, `.jks`, `.keystore`, `.kdbx`, `.ppk`, and `.pvk`. The patterns `**/.env` and `**/.env.*` apply at the repository root and at any nesting depth, including example, sample, template, and dist files. |
 | Prohibited directories | `.ssh`, `.gnupg`, `.aws`, and `.kube` at any depth. |
 | Maximum file size | 12 MiB per Git blob. Individual detectors may impose smaller scan limits. |
 | Maximum file path length | 260 bytes for the entire repository-relative path, including directory separators. |

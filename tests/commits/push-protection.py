@@ -66,10 +66,9 @@ class PublicationTests(BackgroundCommitFixture):
         self.assertEqual(self.git('ls-remote', 'origin', 'refs/heads/main'), '')
 
     def test_file_defaults_block_deleted_paths_and_oversized_blobs_without_bypass(self):
-        (self.repo / '.env.example').write_text('PORT=8000\n')
         (self.repo / 'public-cert.pem').write_text('Fictional public certificate documentation\n')
-        self.git('add', '.env.example', 'public-cert.pem')
-        self.git('commit', '-qm', 'Safe baseline and environment template')
+        self.git('add', 'public-cert.pem')
+        self.git('commit', '-qm', 'Safe baseline')
         self.assertEqual(self.push('origin', 'main').returncode, 0)
         baseline = self.git('rev-parse', 'HEAD')
         config = self.root / 'audit-policy'
@@ -105,6 +104,23 @@ class PublicationTests(BackgroundCommitFixture):
             with self.assertRaisesRegex(RuntimeError, 'can be authorized'):
                 review_action('/usr/bin/git', 'authorize', review['id'])
         self.assertEqual(self.git('ls-remote', 'origin', 'refs/heads/main').split()[0], baseline)
+
+    def test_default_blocks_env_files_and_templates_at_any_depth(self):
+        names = {'.env', '.env.example', 'config/.env', 'config/nested/.env.production',
+                 'config/.env.sample', 'config/.env.template', 'config/.env.dist'}
+        for name in sorted(names):
+            file = self.repo / name
+            file.parent.mkdir(parents=True, exist_ok=True)
+            file.write_text('PORT=8000\n')
+            self.git('add', name)
+        self.git('commit', '-qm', 'Add fictional environment files at several depths')
+        self.assert_blocked(self.push('origin', 'main'))
+        self.assertFalse(self.git('ls-remote', 'origin', 'refs/heads/main'))
+        review = read_review(review_path('/usr/bin/git'))
+        self.assertEqual(review['enforcement'], 'block')
+        found = {navigate_review('/usr/bin/git', review['id'], index)['path']
+                 for index, item in enumerate(review['findings']) if item['rule'] == 'prohibited-file-extension'}
+        self.assertEqual(found, names)
 
     def test_custom_file_policy_checks_reused_blob_moved_into_new_path(self):
         (self.repo / 'public.txt').write_text('Safe previously published fixture.\n')

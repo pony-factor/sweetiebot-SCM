@@ -248,8 +248,7 @@ def file_policy_findings(real_git, roots, inventory, env, policy):
         if directory:
             continue
         name = components[-1]
-        env_file = name.endswith(b'.env') or (name.startswith(b'.env.') and not
-                   name.endswith((b'.example', b'.sample', b'.template', b'.dist')))
+        env_file = name.endswith(b'.env') or name.startswith(b'.env.')
         if env_file or name.endswith(extensions):
             add('prohibited-file-extension', oid, path=path, revision=revision)
         kind, size = objects[oid]
