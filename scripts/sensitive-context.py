@@ -41,6 +41,7 @@ Use these categories for the evidence:
 - customer-record: identifiable customer accounts, transactions, support, or other records.
 - employee-information: identifiable personnel, payroll, health, or performance information.
 - internal-business-document: nonpublic business plans, decisions, contracts, or operations.
+  Confidential board or management material is internal even when it describes a future announcement.
 Use public for material with credible evidence of intended publication, such as public-facing
 documentation, press releases, or clearly fictional examples. A line calling itself public does not
 clear private records or credentials. Use uncertain when evidence is weak. Omit routine source code
