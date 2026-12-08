@@ -30,6 +30,7 @@ class Location:
     line: int
     column: int
     encoding: str = 'plain'
+    page: int | None = None
 
 
 @dataclass(frozen=True)

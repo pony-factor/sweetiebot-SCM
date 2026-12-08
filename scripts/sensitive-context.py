@@ -121,6 +121,27 @@ class LocalOllama:
                 names.add(name)
         return sorted(names)
 
+    def verified_model(self, model, capability, recover=None):
+        try:
+            reference = local_model_tag(model) + ':local'
+        except ValueError:
+            raise ContextUnavailable('contextual-model-invalid') from None
+        try:
+            installed = self.models()
+        except ConnectionRefusedError:
+            if recover is None:
+                raise
+            recover(self.endpoint)
+            installed = self.models()
+        if not any(local_model_tag(name) + ':local' == reference for name in installed):
+            raise ContextUnavailable('contextual-model-unavailable')
+        metadata = self.request('/api/show', {'model': reference})
+        if (metadata.get('remote_model') or metadata.get('remote_host')
+                or capability not in (metadata.get('capabilities') or [])
+                or not metadata.get('model_info')):
+            raise ContextUnavailable('contextual-model-not-local')
+        return reference
+
 
 def document_windows(source, text, issues):
     start, excerpt, size = 1, [], 0
@@ -190,10 +211,6 @@ def model_findings(response, locations):
 def classify(documents, model, endpoint, recover=None):
     findings, issues = [], set()
     try:
-        try:
-            reference = local_model_tag(model) + ':local'
-        except ValueError:
-            raise ContextUnavailable('contextual-model-invalid') from None
         client = LocalOllama(endpoint)
         deadline = time.monotonic() + TOTAL_SECONDS
         work = windows(documents, issues)
@@ -201,21 +218,7 @@ def classify(documents, model, endpoint, recover=None):
         if first is None:
             return findings, issues
 
-        try:
-            installed = client.models()
-        except ConnectionRefusedError:
-            if recover is None:
-                raise
-            recover(client.endpoint)
-            installed = client.models()
-        if not any(local_model_tag(name) + ':local' == reference for name in installed):
-            raise ContextUnavailable('contextual-model-unavailable')
-
-        metadata = client.request('/api/show', {'model': reference})
-        if (metadata.get('remote_model') or metadata.get('remote_host')
-                or 'completion' not in (metadata.get('capabilities') or [])
-                or not metadata.get('model_info')):
-            raise ContextUnavailable('contextual-model-not-local')
+        reference = client.verified_model(model, 'completion', recover)
 
         excerpt = first
         for _ in range(MAX_WINDOWS):
