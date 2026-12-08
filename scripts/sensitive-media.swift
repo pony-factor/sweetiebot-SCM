@@ -25,6 +25,7 @@ struct Extraction: Encodable {
 
 let mode = CommandLine.arguments.dropFirst().first ?? ""
 let includeImage = CommandLine.arguments.contains("--render")
+let pdfTextOnly = CommandLine.arguments.contains("--pdf-text-only")
 let input = FileHandle.standardInput.readDataToEndOfFile()
 let previewSize = 1800
 let textLimit = 48_000
@@ -247,6 +248,11 @@ if mode == "image", let source = CGImageSourceCreateWithData(input as CFData, ni
             }
             if let pageRef = pdfPage.pageRef { readEmbeddedPDFImageMetadata(pageRef) }
             var page = Page(number: index + 1, text: bounded(pdfPage.string ?? ""))
+            if pdfTextOnly {
+                extraction.visionIncomplete = true
+                extraction.pages.append(page)
+                return
+            }
             let bounds = pdfPage.bounds(for: .cropBox)
             if bounds.width.isFinite, bounds.height.isFinite, min(bounds.width, bounds.height) > 0 {
                 let longestSide = max(bounds.width, bounds.height)

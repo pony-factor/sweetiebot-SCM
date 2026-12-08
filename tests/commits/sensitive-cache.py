@@ -24,6 +24,7 @@ from sensitive_cache import ScanCache, TTL
 from sensitive_commit_scan import scan_snapshot
 from sensitive_context import classify
 from sensitive_local import detector_command
+from sensitive_media import NativeMedia, MEDIA_SECONDS
 from sensitive_scan import Scanner
 from tests.fixtures.background_commit_support import BackgroundCommitFixture
 
@@ -374,7 +375,11 @@ sys.exit(0)
         self.git('add', 'fictional-passport.pdf')
         self.git('commit', '-qm', 'Capture a synthetic passport PDF')
         sha = self.git('rev-parse', 'HEAD')
-        result = scan_snapshot('/usr/bin/git', sha, '', media_cache=self.root / 'media-runtime',
+        # Build the bundled source first so compiler errors appear before the
+        # scanner translates operational failures into redacted issue codes.
+        media_cache = self.root / 'media-runtime'
+        NativeMedia(media_cache, time.monotonic() + MEDIA_SECONDS, False, build_stderr=None).executable()
+        result = scan_snapshot('/usr/bin/git', sha, '', media_cache=media_cache,
                                evidence_cache=self.root / 'jobs' / 'sensitive-cache')
         self.assertTrue({'passport', 'document-author-metadata'} <= {item['rule'] for item in result['findings']},
                         result)

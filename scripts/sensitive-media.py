@@ -114,11 +114,12 @@ def media_kind(path, data):
 
 
 class NativeMedia:
-    def __init__(self, cache, deadline, render_images):
+    def __init__(self, cache, deadline, render_images, *, build_stderr=subprocess.DEVNULL):
         self.cache = Path(cache)
         self.deadline = deadline
         self.render_images = render_images
         self.binary = None
+        self.build_stderr = build_stderr
 
     def remaining(self, cap):
         remaining = self.deadline - time.monotonic()
@@ -148,7 +149,7 @@ class NativeMedia:
                     target = Path(directory) / 'helper'
                     subprocess.run(['/usr/bin/swiftc', '-module-cache-path', str(self.cache / 'swift-modules'),
                                     str(source), '-o', str(target)], stdout=subprocess.DEVNULL,
-                                   stderr=subprocess.DEVNULL, timeout=self.remaining(65), check=True)
+                                    stderr=self.build_stderr, timeout=self.remaining(65), check=True)
                     os.replace(target, binary)
         self.binary = binary
         return binary
@@ -157,6 +158,19 @@ class NativeMedia:
         args = [str(self.executable()), kind]
         if self.render_images:
             args.append('--render')
+        try:
+            return self.run_extractor(args, data)
+        except (subprocess.CalledProcessError, subprocess.TimeoutExpired, ValueError) as primary:
+            if kind != 'pdf':
+                raise
+            # Preserve searchable text and metadata when the rasterizer or
+            # Vision terminates the helper. Coverage remains incomplete.
+            try:
+                return self.run_extractor(args + ['--pdf-text-only'], data)
+            except (OSError, subprocess.SubprocessError, ValueError):
+                raise primary from None
+
+    def run_extractor(self, args, data):
         result = subprocess.run(detector_command(args), input=data, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                                 timeout=self.remaining(25), check=True)
         return json.loads(result.stdout)
