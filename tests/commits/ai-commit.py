@@ -494,7 +494,9 @@ class SharedInferenceAdmissionTests(unittest.TestCase):
         payload = {"model": "shared:test", "options": {"num_ctx": 4096}}
         with tempfile.TemporaryDirectory() as tmp, patch.object(
             scheduler, "scheduler_directory", return_value=Path(tmp)
-        ), patch.object(scheduler.subprocess, "run", side_effect=OSError("No memory reading")):
+        ), patch.dict(ai_commit.os.environ, {"SWEETIEBOT_AI_BACKEND": "ollama"}), patch.object(
+            scheduler.subprocess, "run", side_effect=OSError("No memory reading")
+        ):
             with self.assertRaisesRegex(RuntimeError, "generation failed"):
                 with ai_commit.shared_request_slot("/api/generate", payload):
                     self.assertEqual(scheduler.active_reservations(Path(tmp)),
