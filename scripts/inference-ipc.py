@@ -1,0 +1,140 @@
+"""Private, versioned local inference IPC for a single OS account."""
+from contextlib import contextmanager
+import json
+import os
+from pathlib import Path
+import socket
+import stat
+import time
+
+VERSION = 1
+MAX_FRAME = 16 * 1024 * 1024
+DEFAULT_TIMEOUT = 300
+
+
+class IPCError(Exception):
+    """An IPC failure; never includes model input or output."""
+
+
+def endpoint():
+    return Path('/tmp') / f'sweetiebot-inference-{os.getuid()}' / 'manager.sock'
+
+
+def check_directory(path, create=False):
+    # /tmp is a system-owned sticky directory on supported POSIX systems.
+    root = path.parent.parent.stat()
+    if root.st_uid != 0 or not root.st_mode & stat.S_ISVTX:
+        raise IPCError('Unsafe inference IPC root')
+    if create:
+        path.parent.mkdir(mode=0o700, exist_ok=True)
+    info = path.parent.lstat()
+    if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or stat.S_IMODE(info.st_mode) != 0o700:
+        raise IPCError('Unsafe inference IPC directory')
+
+
+def check_socket(path):
+    check_directory(path)
+    info = path.lstat()
+    if not stat.S_ISSOCK(info.st_mode) or info.st_uid != os.getuid() or stat.S_IMODE(info.st_mode) != 0o600:
+        raise IPCError('Unsafe inference IPC socket')
+
+
+@contextmanager
+def listener(socket_path=None):
+    """The manager owns this listener; never remove another instance's socket."""
+    path = Path(socket_path) if socket_path is not None else endpoint()
+    check_directory(path, create=True)
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as server:
+        server.bind(str(path))  # Existing or stale endpoints fail closed.
+        info = path.lstat()
+        try:
+            path.chmod(0o600)
+            server.listen(16)
+            yield server
+        finally:
+            try:
+                current = path.lstat()
+                if (current.st_dev, current.st_ino) == (info.st_dev, info.st_ino):
+                    path.unlink()
+            except FileNotFoundError:
+                pass
+
+
+def remaining(deadline):
+    value = deadline - time.monotonic()
+    if value <= 0:
+        raise TimeoutError('Inference IPC deadline exceeded')
+    return value
+
+
+def write_frame(connection, value, deadline):
+    data = json.dumps(value, ensure_ascii=True, allow_nan=False, separators=(',', ':')).encode('utf-8')
+    if len(data) > MAX_FRAME:
+        raise IPCError('Inference IPC frame too large')
+    connection.settimeout(remaining(deadline))
+    connection.sendall(data + b'\n')
+
+
+def reject_constant(_value):
+    raise ValueError('Invalid JSON constant')
+
+
+def read_frame(connection, deadline):
+    data = bytearray()
+    while True:
+        connection.settimeout(remaining(deadline))
+        chunk = connection.recv(min(65536, MAX_FRAME + 1 - len(data)))
+        if not chunk:
+            raise IPCError('Incomplete inference IPC frame')
+        data.extend(chunk)
+        if b'\n' in chunk:
+            if data[-1] != 10 or data.count(b'\n') != 1:
+                raise IPCError('Invalid inference IPC framing')
+            try:
+                return json.loads(data[:-1].decode('utf-8'), parse_constant=reject_constant)
+            except (ValueError, RecursionError):
+                raise IPCError('Invalid inference IPC JSON') from None
+        if len(data) > MAX_FRAME:
+            raise IPCError('Inference IPC frame too large')
+
+
+def valid_request(value):
+    return (isinstance(value, dict) and set(value) == {'version', 'operation', 'payload'}
+            and type(value['version']) is int and value['version'] == VERSION
+            and isinstance(value['operation'], str) and isinstance(value['payload'], dict))
+
+
+def serve_connection(connection, handlers, timeout=DEFAULT_TIMEOUT):
+    """Handle one connection using only the manager's explicitly registered operations."""
+    deadline = time.monotonic() + timeout
+    with connection:
+        try:
+            message = read_frame(connection, deadline)
+            if not valid_request(message) or message['operation'] not in handlers:
+                raise IPCError('Unsupported inference IPC request')
+            result = handlers[message['operation']](message['payload'])
+            write_frame(connection, {'version': VERSION, 'ok': True, 'result': result}, deadline)
+        except Exception:
+            # Do not expose exception details, model data, or arbitrary paths.
+            try:
+                write_frame(connection, {'version': VERSION, 'ok': False}, deadline)
+            except (OSError, IPCError):
+                pass
+
+
+def request(operation, payload, timeout=DEFAULT_TIMEOUT, *, socket_path=None):
+    message = {'version': VERSION, 'operation': operation, 'payload': payload}
+    if not valid_request(message):
+        raise IPCError('Invalid inference IPC request')
+    deadline = time.monotonic() + timeout
+    path = Path(socket_path) if socket_path is not None else endpoint()
+    check_socket(path)
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as connection:
+        connection.settimeout(remaining(deadline))
+        connection.connect(str(path))
+        write_frame(connection, message, deadline)
+        response = read_frame(connection, deadline)
+    if (not isinstance(response, dict) or set(response) != {'version', 'ok', 'result'}
+            or type(response['version']) is not int or response['version'] != VERSION or response['ok'] is not True):
+        raise IPCError('Inference IPC request failed')
+    return response['result']

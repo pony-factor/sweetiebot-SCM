@@ -54,7 +54,8 @@
         "commits/push-recovery.js",
         "commits/push-retry.js",
         "commits/spellcheck-preview.js",
-        "commits/coreml-backend.py"
+        "commits/coreml-backend.py",
+        "search/inference-ipc.py"
       ],
       "syntax": [
         "extension/codex/attribution.js",
@@ -64,6 +65,8 @@
         "extension/search/ollama.js",
         "extension/search/ollama-scheduler.js",
         "scripts/ollama-scheduler.py",
+        "scripts/inference-ipc.py",
+        "extension/search/inference-ipc.js",
         "extension/commits/spellcheck/native-bridge.js",
         "assets/browser/spellcheck-bridge.js",
         "scripts/ai-commit.py",
