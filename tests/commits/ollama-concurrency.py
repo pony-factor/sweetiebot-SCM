@@ -186,6 +186,52 @@ class WorkerTests(unittest.TestCase):
             self.assertFalse(agent.exists())
             self.assertEqual(run.call_count, 3)
 
+    def test_interrupted_retirement_can_resume_without_restoring_legacy_setting(self):
+        for bootout_failed in (True, False):
+            with self.subTest(bootout_failed=bootout_failed), tempfile.TemporaryDirectory() as folder:
+                home = Path(folder)
+                agent = self.agent(home)
+                model = home / ".ollama/models/blobs/model"
+                model.parent.mkdir(parents=True)
+                model.write_text("weights")
+                custom = "http://127.0.0.1:35434"
+                registered = self.result(stdout=f"path = {agent}")
+                # First attempt removes only the exact generated setting. It
+                # then either fails to unload or cannot confirm the unload.
+                initial = [
+                    self.result(stdout=worker.LEGACY_URL + "\n" + custom),
+                    registered, self.result(),
+                ]
+                if bootout_failed:
+                    initial.append(subprocess.CalledProcessError(1, ["launchctl", "bootout"]))
+                else:
+                    initial.extend([self.result(), registered])
+                # The next invocation observes the actual remaining state.
+                retry = [self.result(stdout=custom),
+                         registered if bootout_failed else self.result(113)]
+                if bootout_failed:
+                    retry.extend([self.result(), self.result(113)])
+                with patch.object(worker.sys, "platform", "darwin"), \
+                        patch.dict(worker.os.environ, {"SCM_TOOLKIT_AI_OLLAMA_URL": ""}), \
+                        patch.object(worker, "ready", return_value=True), \
+                        patch.object(worker, "api_models", return_value={}), \
+                        patch.object(worker.subprocess, "run", side_effect=initial) as run:
+                    with self.assertRaises((RuntimeError, subprocess.CalledProcessError)):
+                        worker.migrate(home)
+                    self.assertEqual(run.call_args_list[2].args[0][-4:],
+                                     ["--fixed-value", "--unset-all", worker.CONFIG_KEY, worker.LEGACY_URL])
+                    self.assertTrue(agent.exists())
+                    run.reset_mock()
+                    run.side_effect = retry
+                    self.assertTrue(worker.migrate(home))
+                    self.assertFalse(agent.exists())
+                    self.assertFalse(any("--unset-all" in call.args[0] for call in run.call_args_list))
+                    run.reset_mock()
+                    run.side_effect = [self.result(stdout=custom), self.result(113)]
+                    self.assertFalse(worker.migrate(home))
+                    self.assertEqual(run.call_count, 2)
+                    self.assertEqual(model.read_text(), "weights")
+
     def test_recovery_never_recreates_retired_worker(self):
         with tempfile.TemporaryDirectory() as folder, \
                     patch.object(worker.sys, "platform", "darwin"), \
