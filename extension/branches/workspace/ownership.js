@@ -35,6 +35,12 @@ async function checkoutAt(location) {
   // Identify the checkout represented by the folder, even when VS Code was
   // launched from a shell with Git plumbing overrides.
   for (const key of ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_COMMON_DIR', 'GIT_INDEX_FILE']) delete env[key];
+  // Git's command-line config is a separate inherited environment protocol.
+  // Strip the whole protocol so an incomplete pair cannot break discovery.
+  for (const key of Object.keys(env)) {
+    if (key === 'GIT_CONFIG_COUNT' || key === 'GIT_CONFIG_PARAMETERS' ||
+        /^GIT_CONFIG_(KEY|VALUE)_\d+$/.test(key)) delete env[key];
+  }
   try {
     ({ stdout: output } = await exec('git', ['-C', location, 'rev-parse',
       '--show-toplevel', '--absolute-git-dir'], { timeout: 10000, env }));
