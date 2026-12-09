@@ -8,6 +8,86 @@ All Sweetiebot Ollama inference, discovery, and model downloads use the standard
 
 If retirement is deferred, start Ollama normally, let pending legacy jobs and model keep-alive finish, and rerun repair. For a customized LaunchAgent or explicit port-11435 override, review the configuration manually first. You can also retry just the migration with `python3 scripts/ollama-concurrency.py`; the old `--uninstall` option performs the same safe retirement. Validation with `--check` never performs migration.
 
+### Migration recovery and rollback
+
+Prefer completing the migration rather than restoring the dedicated worker. The
+current release routes Ollama clients to port 11434; restoring a port-11435
+setting or LaunchAgent alone will not restore the previous architecture.
+
+**Before upgrading:** finish inference, downloads, and pending background commit
+jobs, and fully quit every VS Code window. Keep the exact previously working
+Sweetiebot revision and its installer available. If the legacy LaunchAgent
+exists, retain a private copy of its original plist
+(`~/Library/LaunchAgents/dev.ponyfactor.sweetiebot-ollama.plist`) outside
+LaunchAgents, preserving permissions. Record whether it was registered and
+whether the global Git key `sweetiebot.ai-ollama-url` contained the exact
+generated value `http://127.0.0.1:11435` (including repeated occurrences).
+Record any deliberate custom endpoint settings separately in private local
+notes. Do not copy the entire Git configuration, publish settings or logs,
+or copy model weights as part of this migration.
+
+**Recover an interrupted migration:** first inspect the shared service and
+legacy registration without changing either:
+
+```sh
+curl --noproxy '*' --fail --silent --show-error --max-time 3 http://127.0.0.1:11434/api/version
+launchctl print "gui/$(id -u)/dev.ponyfactor.sweetiebot-ollama"
+```
+
+Inspect the registration locally; do not paste its full output into an issue.
+A missing registration can be expected after retirement, but a permission or
+other launchctl error requires investigation. Compare installed model names
+and digests from the two local `/api/tags` endpoints while both are running;
+inspect `/api/ps` on the legacy endpoint for loaded models. If the shared
+service is unavailable, start it using its normal owner (the Ollama app or
+your existing service manager), not another parallel `ollama serve` process.
+
+| Observed state | Safe next action |
+| --- | --- |
+| Shared service unavailable, legacy models missing from shared inventory, or legacy models still loaded | Leave the agent and models untouched; restore shared availability, correct its model-directory configuration, or wait for legacy work and retention to finish. |
+| Customized or symlinked plist, mismatched registration, or explicit legacy-port override | Stop and review the local customization; do not force retirement or replace the plist. |
+| Generated endpoint setting gone, but owned legacy agent still registered | The configuration step may have succeeded before bootout failed. Once idle and the shared inventory matches, rerun migration; no need to restore the old setting. |
+| Owned plist remains but legacy registration is gone | Bootout may have completed before plist removal. Verify the shared service and rerun migration; do not bootstrap the old agent just to finish retirement. |
+| No legacy plist, registration, or generated endpoint setting remains | Retirement is complete; a retry is a no-op. |
+
+From the same supported checkout, run `python3 scripts/ollama-concurrency.py`
+after correcting the reported condition. Do not run multiple migration commands
+concurrently. If the command still fails, keep the backup and stop; do not
+delete a plist manually, kill a process by port, clear scheduler lock files,
+or remove `~/.ollama/models`. Validate with `python3 scripts/install.py --check`,
+fully reopen VS Code, and verify local commit generation, spellcheck, search,
+and any enabled inference features with their existing model selections.
+
+**Rollback only if the new release cannot be used:** this is a deliberate
+return to the previous Sweetiebot revision, not a second inference service for
+the current release.
+
+1. Drain inference and background jobs and quit all Sweetiebot/VS Code
+   processes. Disable automatic Sweetiebot updates through the supported
+   settings before returning to the previous release.
+2. Use the previous revision's supported installer/repair procedure. Check its
+   compatibility with the installed VS Code version first. Do not reset a
+   working repository or overwrite a newer workbench with old patched files.
+3. If that release needs the legacy worker, use its documented setup procedure
+   with the recorded original agent and endpoint settings. If restoring the
+   saved plist manually, first verify that no service with that label or on
+   port 11435 is running and no destination plist exists. Never overwrite a
+   customized agent or bootstrap a duplicate. Restore only the recorded
+   Sweetiebot endpoint value(s), preserving unrelated Git configuration; if
+   the endpoint key now contains custom values, resolve the change manually
+   instead of replacing all values.
+4. Verify the expected legacy service registration, endpoint health, model
+   inventory, and previous-version inference behavior before resuming jobs.
+   Preserve the existing shared model directory, current settings, and any
+   independently managed shared Ollama service. Do not stop an unrelated
+   service to make rollback work. If compatibility or ownership cannot be
+   established, stop and keep the backups rather than starting another worker.
+
+The migration does not create an automatic rollback snapshot, restore a
+retired agent, or downgrade the installed extension. Keep backups until the
+chosen release is verified. These steps are for the macOS legacy LaunchAgent
+migration; other backends, including Core ML, require no agent rollback.
+
 ### Shared Ollama request admission
 
 All Sweetiebot VS Code windows, worktrees, Git wrappers, and background processes use one account-wide scheduler in `~/Library/Application Support/Sweetiebot/ollama-scheduler`. The queue is independent of the configured commit-job directory and stores only priority, arrival, and numeric memory reservation metadata; prompts and responses remain in their originating process. Interactive requests (direct commit generation, manual spellcheck, PR review, live search-query embeddings, and Ask Ollama) go ahead of queued background commits, index-maintenance embedding batches, and model downloads. Work is classified by its caller, not its model or endpoint. Within a priority class the oldest request goes first; background tickets age into foreground eligibility after 30 seconds to avoid starvation. Index maintenance releases its lease between batches. Admission adapts to measured memory headroom; active requests are never preempted, and process exit releases their kernel leases. Network timeouts begin after admission. Service readiness and legacy retirement probes remain outside the inference queue; server startup uses a separate lock in the same shared directory. Core ML commit inference also uses the shared memory admission budget, while retaining its worker-protocol lock and backend-specific model settings. There are no separate title or privacy-scan inference slots. Git mutation locks, job-dispatch limits, indexing deduplication, and worker protocol locks remain independent because they protect different resources. Reload all existing VS Code windows after upgrading to replace old extension hosts.
