@@ -135,11 +135,20 @@ class TitleTests(unittest.TestCase):
                     ai_commit.generate_message("", "", ["a.py"], require_model=True)
                 self.assertEqual(generate.call_count, 3)
 
-    def test_ollama_request_allows_time_queued_behind_ocr(self):
+    def test_generated_context_uses_stable_tiers_without_overriding_user_choice(self):
+        with patch.dict(ai_commit.os.environ):
+            ai_commit.os.environ.pop("SCM_TOOLKIT_AI_NUM_CTX", None)
+            self.assertEqual(ai_commit.generated_context(5000), 8192)
+            self.assertEqual(ai_commit.generated_context(6000), 8192)
+            ai_commit.os.environ["SCM_TOOLKIT_AI_NUM_CTX"] = "5000"
+            self.assertEqual(ai_commit.generated_context(5000), 5000)
+
+    def test_ollama_request_uses_default_transport_timeout(self):
         with patch.object(ai_commit.OLLAMA_OPENER, "open") as request:
             request.return_value.__enter__.return_value.read.return_value = b'{"response":"ok"}'
             self.assertEqual(ai_commit.ollama_json("/api/generate", {"model": "local"}), {"response": "ok"})
             self.assertEqual(request.call_args.kwargs["timeout"], 300)
+            self.assertEqual(json.loads(request.call_args.args[0].data), {"model": "local", "keep_alive": "30m"})
 
     def test_expired_budget_falls_back_before_retrying(self):
         clock = [0.0]
@@ -163,28 +172,31 @@ class TitleTests(unittest.TestCase):
             self.assertEqual(logs.call_args_list[-1].kwargs['reason'], 'deadline_exceeded')
             self.assertIsNone(ai_commit.GENERATION_DEADLINE.get())
 
-    def test_commit_endpoint_routes_locally_and_rejects_remote_addresses(self):
-        with patch.dict(ai_commit.os.environ, {"SCM_TOOLKIT_AI_OLLAMA_URL": "http://127.0.0.1:11435"}), patch.object(ai_commit.OLLAMA_OPENER, "open") as request:
+    def test_commit_endpoint_normalizes_legacy_ports_and_rejects_remote_addresses(self):
+        with patch.dict(ai_commit.os.environ, {"SCM_TOOLKIT_AI_OLLAMA_URL": "http://127.0.0.1:35434"}), patch.object(ai_commit.OLLAMA_OPENER, "open") as request:
             request.return_value.__enter__.return_value.read.return_value = b'{}'
             ai_commit.ollama_json("/api/tags")
-            self.assertEqual(request.call_args.args[0].full_url, "http://127.0.0.1:11435/api/tags")
-        for url in ["https://example.com", "http://example.com", "http://user:password@localhost:11435", "http://localhost:11435/path"]:
+            self.assertEqual(request.call_args.args[0].full_url, "http://127.0.0.1:11434/api/tags")
+        for url in ["https://example.com", "http://example.com", "http://user:password@localhost:35434", "http://localhost:35434/path"]:
             with self.subTest(url=url), patch.dict(ai_commit.os.environ, {"SCM_TOOLKIT_AI_OLLAMA_URL": url}), patch.object(ai_commit.OLLAMA_OPENER, "open") as request:
                 with self.assertRaisesRegex(ValueError, "local HTTP"):
                     ai_commit.ollama_json("/api/tags")
                 request.assert_not_called()
 
+    def test_commit_endpoint_rejects_redirects(self):
+        handler = ai_commit.NoOllamaRedirect()
+        self.assertIsNone(handler.redirect_request(None, None, 302, "", {}, "http://localhost:11435"))
+
     def test_refused_model_discovery_starts_ollama_and_retries(self):
         refused = ai_commit.urllib.error.URLError(ConnectionRefusedError())
-        with patch.dict(ai_commit.os.environ, {"SCM_TOOLKIT_AI_OLLAMA_URL": "http://127.0.0.1:11435"}), \
+        with patch.dict(ai_commit.os.environ, {"SCM_TOOLKIT_AI_OLLAMA_URL": "http://127.0.0.1:11434"}), \
                 patch.object(ai_commit.OLLAMA_OPENER, 'open') as request, \
                 patch.object(ai_commit.ollama_concurrency, 'recover') as recover:
             response = request.return_value
             response.__enter__.return_value.read.return_value = b'{"models":[{"name":"local"}]}'
             request.side_effect = [refused, response]
             self.assertEqual(ai_commit.installed_local_model_names(require_service=True), {'local'})
-            recover.assert_called_once_with("http://127.0.0.1:11435", 15,
-                                            ai_commit.commit_jobs_directory())
+            recover.assert_called_once_with("http://127.0.0.1:11434", 15)
             self.assertEqual(request.call_count, 2)
 
     def test_busy_ollama_does_not_restart(self):
@@ -212,11 +224,19 @@ class TitleTests(unittest.TestCase):
             ai_commit.OLLAMA_WARNING.reset(token)
         self.assertEqual(warnings, ['Install Ollama.', 'Install Ollama.'])
 
-    def test_commit_endpoint_uses_git_setting_without_environment_override(self):
-        with patch.dict(ai_commit.os.environ, {"SCM_TOOLKIT_AI_OLLAMA_URL": ""}), patch.object(ai_commit, "git_config_string", return_value="http://127.0.0.1:11435"), patch.object(ai_commit.OLLAMA_OPENER, "open") as request:
+    def test_commit_endpoint_defaults_to_shared_ollama(self):
+        with patch.dict(ai_commit.os.environ, {"SCM_TOOLKIT_AI_OLLAMA_URL": ""}), \
+                patch.object(ai_commit, "git_config_string", side_effect=lambda key, default: default), \
+                patch.object(ai_commit.OLLAMA_OPENER, "open") as request:
             request.return_value.__enter__.return_value.read.return_value = b'{}'
             ai_commit.ollama_json("/api/tags")
-            self.assertEqual(request.call_args.args[0].full_url, "http://127.0.0.1:11435/api/tags")
+            self.assertEqual(request.call_args.args[0].full_url, "http://127.0.0.1:11434/api/tags")
+
+    def test_commit_endpoint_normalizes_git_setting_without_environment_override(self):
+        with patch.dict(ai_commit.os.environ, {"SCM_TOOLKIT_AI_OLLAMA_URL": ""}), patch.object(ai_commit, "git_config_string", return_value="http://127.0.0.1:35434"), patch.object(ai_commit.OLLAMA_OPENER, "open") as request:
+            request.return_value.__enter__.return_value.read.return_value = b'{}'
+            ai_commit.ollama_json("/api/tags")
+            self.assertEqual(request.call_args.args[0].full_url, "http://127.0.0.1:11434/api/tags")
 
 if __name__ == "__main__":
     unittest.main()

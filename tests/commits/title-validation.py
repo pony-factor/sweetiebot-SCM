@@ -187,7 +187,7 @@ class TitleTests(unittest.TestCase):
             output.write.assert_not_called()
 
     def test_refine_heading_summary_is_accepted_without_retry(self):
-        title = "🔧 Refine heading detection in tag-ocr-pdf.py"
+        title = "🔧 Refine heading detection in tag-document-headings.py"
         with ExitStack() as stack:
             for name, value in [
                 ("installed_local_model_names", {"local"}), ("selected_model", ("local", False)),
@@ -200,7 +200,7 @@ class TitleTests(unittest.TestCase):
             }))
             self.assertEqual(ai_commit.generate_message(
                 "1 file changed", "+Promote only paragraphs matching recognized headings.",
-                ["tag-ocr-pdf.py"], require_model=True,
+                ["tag-document-headings.py"], require_model=True,
             ), (title, ""))
             self.assertEqual(generate.call_count, 1)
 
@@ -219,7 +219,7 @@ class TitleTests(unittest.TestCase):
                 return {"response": json.dumps({"subject": next(responses), "description": ""})}
             stack.enter_context(patch.object(ai_commit, "ollama_json", side_effect=respond))
             self.assertEqual(ai_commit.generate_message(
-                "1 file changed", "+Match recognized headings exactly.", ["tag-ocr-pdf.py"],
+                "1 file changed", "+Match recognized headings exactly.", ["tag-document-headings.py"],
             ), ("🔧 Improve heading detection", ""))
             self.assertIn("Begin the subject wording with Add, Fix, Update", prompts[1])
 

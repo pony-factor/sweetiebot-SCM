@@ -2291,7 +2291,7 @@ if __name__ == '__main__':
             # Scanner configuration comes from the user's Git configuration.
             def recover_scan_ollama(endpoint):
                 if core.ollama_concurrency is not None:
-                    core.ollama_concurrency.recover(endpoint, 15, jobs_home())
+                    core.ollama_concurrency.recover(endpoint, 15)
 
             def emit_scan_report(report):
                 print(json.dumps(report), flush=True)
@@ -2302,7 +2302,7 @@ if __name__ == '__main__':
                 gitleaks_config=core.git_config_string('sweetiebot.sensitive-scan-gitleaks-config', ''),
                 contextual_model=sys.argv[4], endpoint=core.configured_ollama_endpoint(),
                 recover=recover_scan_ollama, checkpoint=emit_scan_report,
-                inference_slot=core.title_generation_slot, vision_model=sys.argv[5],
+                vision_model=sys.argv[5],
                 media_cache=jobs_home() / 'media-runtime', evidence_cache=jobs_home() / 'sensitive-cache',
                 policy=configured_policy(sys.argv[6:], text_model=sys.argv[4], vision_model=sys.argv[5])))
         elif len(sys.argv) == 3 and sys.argv[1] == '--branch-base':

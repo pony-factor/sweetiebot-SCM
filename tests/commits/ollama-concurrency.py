@@ -12,6 +12,11 @@ for _sb_parent in _sb_path(__file__).resolve().parents:
         break
 
 import unittest
+import json
+import subprocess
+import sys
+import time
+from contextlib import ExitStack
 import tempfile
 import plistlib
 from pathlib import Path
@@ -19,82 +24,220 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 import ollama_concurrency as worker
+import ollama_scheduler as scheduler
 
 
 class WorkerTests(unittest.TestCase):
-    def test_worker_is_isolated_with_shared_weights_and_bounded_memory(self):
-        definition = worker.service_definition("/opt/homebrew/bin/ollama", Path("/Users/test"))
-        env = definition["EnvironmentVariables"]
-        self.assertEqual(env["OLLAMA_HOST"], "127.0.0.1:11435")
-        self.assertEqual(env["OLLAMA_MODELS"], "/Users/test/.ollama/models")
-        self.assertEqual(env["OLLAMA_MAX_LOADED_MODELS"], "1")
-        self.assertEqual(env["OLLAMA_NUM_PARALLEL"], "6")
-        self.assertEqual(env["OLLAMA_KV_CACHE_TYPE"], "q8_0")
-        self.assertEqual(definition["ProgramArguments"], ["/opt/homebrew/bin/ollama", "serve"])
+    def agent(self, home, **changes):
+        agent = home / "Library/LaunchAgents" / (worker.LABEL + ".plist")
+        agent.parent.mkdir(parents=True)
+        definition = {
+            "Label": worker.LABEL,
+            "ProgramArguments": ["/opt/homebrew/bin/ollama", "serve"],
+            "RunAtLoad": True,
+            "KeepAlive": True,
+            "EnvironmentVariables": {
+                "HOME": str(home),
+                "OLLAMA_HOST": "127.0.0.1:11435",
+                "OLLAMA_MODELS": str(home / ".ollama/models"),
+                "OLLAMA_MAX_LOADED_MODELS": "1",
+                "OLLAMA_NUM_PARALLEL": "6",
+                "OLLAMA_CONTEXT_LENGTH": "4096",
+                "OLLAMA_FLASH_ATTENTION": "1",
+                "OLLAMA_KV_CACHE_TYPE": "q8_0",
+                "OLLAMA_NO_CLOUD": "1",
+            },
+            # Do not persist prompts or inherited environment values in logs.
+            "StandardOutPath": "/dev/null",
+            "StandardErrorPath": "/dev/null",
+        }
+        definition.update(changes)
+        agent.write_bytes(plistlib.dumps(definition))
+        return agent
 
-    def test_existing_worker_is_not_restarted_and_endpoint_changes_only_when_ready(self):
-        with patch.object(worker.sys, "platform", "darwin"), patch.object(worker.subprocess, "run", return_value=SimpleNamespace(returncode=0)) as run, patch.object(worker, "ready", return_value=True):
-            worker.install(Path("/Users/test"), "/opt/homebrew/bin/ollama")
-        self.assertEqual(len(run.call_args_list), 2)
-        self.assertEqual(run.call_args_list[0].args[0][1], "print")
-        self.assertEqual(run.call_args_list[1].args[0], ["/usr/bin/git", "config", "--global", worker.CONFIG_KEY, worker.URL])
+    def result(self, code=0, stdout=""):
+        return SimpleNamespace(returncode=code, stdout=stdout)
 
-    def test_failed_worker_does_not_change_commit_endpoint(self):
-        with patch.object(worker.sys, "platform", "darwin"), patch.object(worker.subprocess, "run", return_value=SimpleNamespace(returncode=0)) as run, patch.object(worker, "ready", return_value=False), patch.object(worker.time, "sleep"):
-            with self.assertRaisesRegex(RuntimeError, "endpoint was not changed"):
-                worker.install(Path("/Users/test"), "/opt/homebrew/bin/ollama")
-        self.assertEqual(len(run.call_args_list), 1)
-
-    def test_existing_four_slot_commit_service_is_upgraded_once(self):
+    def test_migrates_only_owned_idle_worker_and_preserves_model_files(self):
         with tempfile.TemporaryDirectory() as folder:
             home = Path(folder)
-            agent = home / 'Library/LaunchAgents' / (worker.LABEL + '.plist')
-            agent.parent.mkdir(parents=True)
-            previous = worker.service_definition('/opt/homebrew/bin/ollama', home)
-            previous['EnvironmentVariables']['OLLAMA_NUM_PARALLEL'] = '4'
-            agent.write_bytes(plistlib.dumps(previous))
-            with patch.object(worker.sys, 'platform', 'darwin'), patch.object(worker.subprocess, 'run', return_value=SimpleNamespace(returncode=0)) as run, patch.object(worker, 'ready', return_value=True):
-                worker.install(home, '/opt/homebrew/bin/ollama')
-                calls = [call.args[0] for call in run.call_args_list]
-                self.assertEqual(calls[1], ['/bin/launchctl', 'bootout', f'gui/{worker.os.getuid()}/{worker.LABEL}'])
-                self.assertEqual(calls[2][-1], str(agent))
-                self.assertEqual(plistlib.loads(agent.read_bytes())['EnvironmentVariables']['OLLAMA_NUM_PARALLEL'], '6')
-                run.reset_mock()
-                worker.install(home, '/opt/homebrew/bin/ollama')
-                self.assertEqual(len(run.call_args_list), 2, 'unchanged parallel settings do not restart the service')
-
-    def test_bootstrap_retries_while_launchd_finishes_removing_the_old_service(self):
-        with patch.object(worker.subprocess, 'run', side_effect=[SimpleNamespace(returncode=5), SimpleNamespace(returncode=0)]) as run, patch.object(worker.time, 'sleep') as sleep:
-            worker.bootstrap(Path('/test/worker.plist'))
-        self.assertEqual(run.call_count, 2)
-        sleep.assert_called_once_with(.25)
-
-    def test_recovery_bootstraps_an_installed_but_unloaded_commit_agent(self):
-        with tempfile.TemporaryDirectory() as folder:
-            home = Path(folder)
-            agent = home / 'Library/LaunchAgents' / (worker.LABEL + '.plist')
-            agent.parent.mkdir(parents=True)
-            agent.touch()
-            with patch.object(worker.sys, 'platform', 'darwin'), patch.object(Path, 'home', return_value=home), \
-                    patch.object(worker, 'ready', side_effect=[False, True]), \
-                    patch.object(worker.subprocess, 'Popen') as spawn, \
-                    patch.object(worker.subprocess, 'run', side_effect=[
-                        SimpleNamespace(returncode=1), SimpleNamespace(returncode=0),
+            agent = self.agent(home)
+            model = home / ".ollama/models/blobs/model"
+            model.parent.mkdir(parents=True)
+            model.write_text("weights")
+            with patch.object(worker.sys, "platform", "darwin"), \
+                    patch.dict(worker.os.environ, {"SCM_TOOLKIT_AI_OLLAMA_URL": ""}), \
+                    patch.object(worker, "ready", return_value=True), \
+                    patch.object(worker, "api_models", side_effect=[{"local": "digest"}, {"local": "digest"}, {}]), \
+                    patch.object(worker.subprocess, "run", side_effect=[
+                        self.result(stdout=worker.LEGACY_URL + "\nhttp://127.0.0.1:35434\n"),
+                        self.result(stdout=f"  path = {agent}\n"),
+                        self.result(), self.result(), self.result(113),
                     ]) as run:
-                worker.recover(worker.URL, 2, home / 'jobs')
-            spawn.assert_not_called()
-            self.assertEqual(run.call_args.args[0],
-                             ['/bin/launchctl', 'bootstrap', f'gui/{worker.os.getuid()}', str(agent)])
+                self.assertTrue(worker.migrate(home))
+            calls = [call.args[0] for call in run.call_args_list]
+            self.assertEqual(calls[2][-4:], ["--fixed-value", "--unset-all", worker.CONFIG_KEY, worker.LEGACY_URL])
+            self.assertEqual(calls[3][1:3], ["bootout", f"gui/{worker.os.getuid()}/{worker.LABEL}"])
+            self.assertFalse(agent.exists())
+            self.assertEqual(model.read_text(), "weights")
 
-    def test_recovery_starts_the_cli_on_the_configured_port(self):
+    def test_defers_if_shared_service_unavailable_or_models_missing_or_loaded(self):
+        for shared_ready, inventories in [
+            (False, []),
+            (True, [{}, {"local": "digest"}]),
+            (True, [{"local": "digest"}, {"local": "digest"}, {"local": "digest"}]),
+        ]:
+            with self.subTest(shared_ready=shared_ready, inventories=inventories), tempfile.TemporaryDirectory() as folder:
+                home = Path(folder)
+                agent = self.agent(home)
+                with patch.object(worker.sys, "platform", "darwin"), \
+                        patch.dict(worker.os.environ, {"SCM_TOOLKIT_AI_OLLAMA_URL": ""}), \
+                        patch.object(worker, "ready", return_value=shared_ready), \
+                        patch.object(worker, "api_models", side_effect=inventories), \
+                        patch.object(worker.subprocess, "run", side_effect=[
+                            self.result(stdout=worker.LEGACY_URL), self.result(stdout=f"path = {agent}"),
+                        ]) as run:
+                    with self.assertRaises(RuntimeError):
+                        worker.migrate(home)
+                self.assertEqual(run.call_count, 2)
+                self.assertTrue(agent.exists())
+
+    def test_fresh_install_is_noop(self):
+        with tempfile.TemporaryDirectory() as folder, \
+                    patch.object(worker.sys, "platform", "darwin"), \
+                patch.object(worker.subprocess, "run", side_effect=[self.result(1), self.result(113)]) as run, \
+                patch.object(worker, "ready") as ready:
+            self.assertFalse(worker.migrate(Path(folder)))
+            self.assertEqual(run.call_count, 2)
+            ready.assert_not_called()
+
+    def test_customized_and_symlinked_agents_are_preserved(self):
+        for symlink in (False, True):
+            with self.subTest(symlink=symlink), tempfile.TemporaryDirectory() as folder:
+                home = Path(folder)
+                agent = self.agent(home, ProgramArguments=["/bin/other", "serve"])
+                if symlink:
+                    target = home / "other.plist"
+                    agent.rename(target)
+                    agent.symlink_to(target)
+                with patch.object(worker.sys, "platform", "darwin"), \
+                        patch.object(worker.subprocess, "run", side_effect=[self.result(1), self.result(113)]) as run:
+                    with self.assertRaisesRegex(RuntimeError, "preserved"):
+                        worker.migrate(home)
+                self.assertEqual(run.call_count, 2)
+                self.assertTrue(agent.exists())
+
+    def test_known_historical_parallel_counts_are_recognized(self):
         with tempfile.TemporaryDirectory() as folder:
+            home = Path(folder)
+            agent = self.agent(home)
+            self.assertTrue(worker.legacy_agent_owned(agent, home))
+            definition = plistlib.loads(agent.read_bytes())
+            definition["EnvironmentVariables"]["OLLAMA_NUM_PARALLEL"] = "4"
+            agent.write_bytes(plistlib.dumps(definition))
+            self.assertTrue(worker.legacy_agent_owned(agent, home))
+
+    def test_custom_environment_and_launchd_keys_are_preserved(self):
+        for change in ("environment", "logging", "extra"):
+            with self.subTest(change=change), tempfile.TemporaryDirectory() as folder:
+                home = Path(folder)
+                agent = self.agent(home)
+                definition = plistlib.loads(agent.read_bytes())
+                if change == "environment":
+                    definition["EnvironmentVariables"]["OLLAMA_CONTEXT_LENGTH"] = "8192"
+                elif change == "logging":
+                    definition["StandardOutPath"] = str(home / "ollama.log")
+                else:
+                    definition["WorkingDirectory"] = str(home)
+                agent.write_bytes(plistlib.dumps(definition))
+                with patch.object(worker.sys, "platform", "darwin"), \
+                        patch.object(worker.subprocess, "run", side_effect=[
+                            self.result(1), self.result(113),
+                        ]) as run:
+                    with self.assertRaisesRegex(RuntimeError, "preserved"):
+                        worker.migrate(home)
+                self.assertEqual(run.call_count, 2)
+                self.assertTrue(agent.exists())
+
+    def test_explicit_legacy_port_override_is_preserved(self):
+        with tempfile.TemporaryDirectory() as folder:
+            home = Path(folder)
+            agent = self.agent(home)
+            with patch.object(worker.sys, "platform", "darwin"), \
+                    patch.dict(worker.os.environ, {"SCM_TOOLKIT_AI_OLLAMA_URL": "http://localhost:11435"}), \
+                    patch.object(worker.subprocess, "run", side_effect=[self.result(1), self.result(113)]) as run:
+                with self.assertRaisesRegex(RuntimeError, "explicit"):
+                    worker.migrate(home)
+            self.assertTrue(agent.exists())
+            self.assertEqual(run.call_count, 2)
+
+    def test_unloaded_agent_and_stale_setting_are_retired_without_starting_worker(self):
+        with tempfile.TemporaryDirectory() as folder:
+            home = Path(folder)
+            agent = self.agent(home)
+            with patch.object(worker.sys, "platform", "darwin"), \
+                    patch.dict(worker.os.environ, {"SCM_TOOLKIT_AI_OLLAMA_URL": ""}), \
+                    patch.object(worker, "ready", return_value=True), \
+                    patch.object(worker, "api_models", return_value={}), \
+                    patch.object(worker.subprocess, "run", side_effect=[
+                        self.result(stdout=worker.LEGACY_URL), self.result(113), self.result(),
+                    ]) as run:
+                self.assertTrue(worker.migrate(home))
+            self.assertFalse(agent.exists())
+            self.assertEqual(run.call_count, 3)
+
+    def test_recovery_never_recreates_retired_worker(self):
+        with tempfile.TemporaryDirectory() as folder, \
+                    patch.object(worker.sys, "platform", "darwin"), \
+                patch.object(worker, "ready", return_value=False), \
+                patch.object(worker.subprocess, "Popen") as spawn:
+            with self.assertRaisesRegex(worker.OllamaUnavailable, "retired"):
+                worker.recover(worker.LEGACY_URL, 2, Path(folder))
+            spawn.assert_not_called()
+
+    def test_recovery_starts_the_cli_on_the_shared_port(self):
+        with tempfile.TemporaryDirectory() as folder, \
+                    patch.dict(worker.os.environ):
+            worker.os.environ.pop("OLLAMA_MAX_LOADED_MODELS", None)
             with patch.object(worker.sys, 'platform', 'linux'), \
                     patch.object(worker.shutil, 'which', return_value='/bin/echo'), \
                     patch.object(worker, 'ready', side_effect=[False, True]), \
                     patch.object(worker.subprocess, 'Popen') as spawn:
-                worker.recover('http://127.0.0.1:35434', 2, Path(folder))
+                worker.recover(worker.URL, 2, Path(folder))
             self.assertEqual(spawn.call_args.args[0], ['/bin/echo', 'serve'])
-            self.assertEqual(spawn.call_args.kwargs['env']['OLLAMA_HOST'], '127.0.0.1:35434')
+            self.assertEqual(spawn.call_args.kwargs['env']['OLLAMA_HOST'], '127.0.0.1:11434')
+            self.assertEqual(spawn.call_args.kwargs['env']['OLLAMA_MAX_LOADED_MODELS'], '3')
+            self.assertNotIn("OLLAMA_MAX_LOADED_MODELS", worker.os.environ)
+
+    def test_recovery_preserves_explicit_residency_limit_and_other_settings(self):
+        for limit in ("1", "5", "0"):
+            with self.subTest(limit=limit), tempfile.TemporaryDirectory() as folder, \
+                    patch.dict(worker.os.environ, {"OLLAMA_MAX_LOADED_MODELS": limit,
+                                                   "OLLAMA_NUM_PARALLEL": "2"}), \
+                    patch.object(worker, "installed_binary", return_value="/bin/echo"), \
+                    patch.object(worker, "ready", side_effect=[False, True]), \
+                    patch.object(worker.subprocess, "Popen") as spawn:
+                worker.recover(worker.URL, 2, Path(folder))
+                self.assertEqual(spawn.call_args.kwargs["env"]["OLLAMA_MAX_LOADED_MODELS"], limit)
+                self.assertEqual(spawn.call_args.kwargs["env"]["OLLAMA_NUM_PARALLEL"], "2")
+
+    def test_recovery_never_restarts_running_shared_server_to_change_residency(self):
+        with tempfile.TemporaryDirectory() as folder, \
+                patch.object(worker, "ready", return_value=True), \
+                patch.object(worker, "installed_binary") as binary, \
+                patch.object(worker.subprocess, "Popen") as spawn:
+            worker.recover(worker.URL, 2, Path(folder))
+            binary.assert_not_called()
+            spawn.assert_not_called()
+
+    def test_recovery_defaults_to_the_shared_scheduler_directory(self):
+        with tempfile.TemporaryDirectory() as folder, \
+                patch.object(scheduler, "scheduler_directory", return_value=Path(folder)), \
+                patch.object(worker, "ready", return_value=True), \
+                patch.dict(worker.os.environ, {"SWEETIEBOT_COMMIT_JOBS": str(Path(folder) / "unrelated")}):
+            worker.recover(worker.URL, 2)
+            self.assertTrue((Path(folder) / ".ollama-start-11434.lock").is_file())
+            self.assertFalse((Path(folder) / "unrelated").exists())
 
     def test_recovery_reports_missing_ollama(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -104,18 +247,266 @@ class WorkerTests(unittest.TestCase):
                     self.assertRaisesRegex(worker.OllamaUnavailable, 'Install Ollama'):
                 worker.recover(worker.URL, 2, Path(folder))
 
-    def test_recovery_reports_missing_ollama_with_a_leftover_launch_agent(self):
+
+class SharedSchedulerTests(unittest.TestCase):
+    def test_diagnostics_correlate_admission_completion_and_failure_without_content(self):
         with tempfile.TemporaryDirectory() as folder:
-            home = Path(folder)
-            agent = home / 'Library/LaunchAgents' / (worker.LABEL + '.plist')
-            agent.parent.mkdir(parents=True)
-            agent.touch()
-            with patch.object(worker.sys, 'platform', 'darwin'), patch.object(Path, 'home', return_value=home), \
-                    patch.object(worker, 'installed_binary', return_value=None), \
-                    patch.object(worker, 'ready', return_value=False), \
-                    patch.object(worker.subprocess, 'run', return_value=SimpleNamespace(returncode=0)), \
-                    self.assertRaisesRegex(worker.OllamaUnavailable, 'Install Ollama'):
-                worker.recover(worker.URL, 0.1, home / 'jobs')
+            directory = Path(folder)
+            with scheduler.request_slot(directory=directory, source="search", operation="/api/embed",
+                                        reserve_mib=8192, memory_probe=lambda: 32768):
+                with self.assertRaises(TimeoutError):
+                    with scheduler.request_slot(directory=directory, source="privacy", operation="/api/chat", wait_timeout=.05):
+                        self.fail("Exclusive request bypassed active lease")
+            with self.assertRaisesRegex(RuntimeError, "private failure text"):
+                with scheduler.request_slot(directory=directory, source="coreml", operation="/api/generate"):
+                    raise RuntimeError("private failure text")
+            with self.assertRaises(InterruptedError):
+                with scheduler.request_slot(directory=directory, cancelled=lambda: True):
+                    self.fail("Cancelled request was admitted")
+            records = scheduler.read_inference_diagnostics(directory)
+            finished = [r for r in records if r["event"] == "inference_finished"]
+            self.assertEqual({r["outcome"] for r in finished}, {"completed", "failed", "queue_timeout", "cancelled"})
+            completed = next(r for r in finished if r["outcome"] == "completed")
+            admitted = next(r for r in records if r["event"] == "inference_admitted" and r["request_id"] == completed["request_id"])
+            self.assertEqual(admitted["source"], "search")
+            self.assertEqual(admitted["available_mib"], 32768)
+            self.assertEqual(admitted["active_count"], 1)
+            self.assertEqual(completed["reserve_mib"], 8192)
+            self.assertIn("queue_ms", completed)
+            self.assertIn("duration_ms", completed)
+            self.assertNotIn("private failure text", (directory / "inference.jsonl").read_text())
+
+    def test_diagnostics_rotation_and_malformed_record_rejection(self):
+        with tempfile.TemporaryDirectory() as folder:
+            directory = Path(folder)
+            with patch.object(scheduler, "DIAGNOSTIC_BYTES", 1024):
+                for _ in range(8):
+                    with scheduler.request_slot(directory=directory):
+                        pass
+                for name in ("inference.jsonl", "inference.jsonl.1"):
+                    self.assertLessEqual((directory / name).stat().st_size, 1024)
+                    self.assertEqual((directory / name).stat().st_mode & 0o777, 0o600)
+                self.assertTrue(scheduler.read_inference_diagnostics(directory))
+            path = directory / "inference.jsonl"
+            valid = scheduler.read_inference_diagnostics(directory)[0]
+            with path.open("a") as handle:
+                handle.write(json.dumps({**valid, "source": ["invalid"]}) + "\n")
+                handle.write(json.dumps({**valid, "prompt": "PRIVATE", "model": "PRIVATE", "reserve_mib": "PRIVATE"}) + "\n")
+            self.assertNotIn("PRIVATE", json.dumps(scheduler.read_inference_diagnostics(directory)))
+
+    def test_diagnostic_failure_cannot_block_inference(self):
+        with tempfile.TemporaryDirectory() as folder:
+            directory = Path(folder)
+            (directory / "inference.jsonl").symlink_to(directory / "protected")
+            with scheduler.request_slot(directory=directory):
+                pass
+            self.assertFalse((directory / "protected").exists())
+
+    def test_helper_reports_completion_failure_and_abandonment(self):
+        code = (
+            "import importlib.util, sys; from pathlib import Path; "
+            "spec=importlib.util.spec_from_file_location('scheduler', sys.argv[1]); "
+            "module=importlib.util.module_from_spec(spec); spec.loader.exec_module(module); "
+            "directory=Path(sys.argv[2]); module.scheduler_directory=lambda: directory; "
+            "sys.argv=['scheduler','--lease','interactive','--source','search','--operation','/api/embed']; "
+            "raise SystemExit(module.main())"
+        )
+        import select
+        with tempfile.TemporaryDirectory() as folder:
+            for status in (b"1", b"0", b""):
+                with subprocess.Popen([sys.executable, "-c", code, scheduler.__file__, folder],
+                                      stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as proc:
+                    self.assertTrue(select.select([proc.stdout], [], [], 5)[0])
+                    self.assertEqual(proc.stdout.readline(), b"ready\n")
+                    proc.communicate(input=status, timeout=5)
+                    self.assertEqual(proc.returncode, 0)
+            records = scheduler.read_inference_diagnostics(Path(folder))
+            self.assertEqual({r["outcome"] for r in records if r["event"] == "inference_finished"},
+                             {"completed", "failed", "abandoned"})
+
+    def test_cross_feature_model_residency_preserves_model_and_options(self):
+        for endpoint in ("/api/generate", "/api/chat", "/api/embed"):
+            options = {"num_ctx": 8192, "num_predict": 32, "temperature": .2}
+            payload = {"model": "shared:local", "options": options, "stream": False}
+            prepared = scheduler.inference_payload(endpoint, payload)
+            self.assertEqual(prepared, {**payload, "keep_alive": "30m"})
+            self.assertIs(prepared["options"], options)
+            self.assertNotIn("keep_alive", payload)
+            self.assertEqual(scheduler.inference_payload(endpoint, {**payload, "keep_alive": 0})["keep_alive"], 0)
+        metadata = {"model": "shared"}
+        self.assertIs(scheduler.inference_payload("/api/show", metadata), metadata)
+        self.assertIsNone(scheduler.inference_payload("/api/ps", None))
+
+
+    def test_adaptive_context_keeps_explicit_options_and_embedding_identity(self):
+        small = {"model": "shared", "prompt": "short", "options": {"num_predict": 128}}
+        large = {**small, "prompt": "é" * 5000}
+        a = scheduler.inference_payload("/api/generate", small)
+        b = scheduler.inference_payload("/api/generate", large)
+        self.assertEqual(a["options"]["num_ctx"], 4096)
+        self.assertEqual(b["options"]["num_ctx"], 16384)
+        self.assertEqual(b["options"]["num_predict"], 128)
+        self.assertNotIn("num_ctx", small["options"])
+        explicit = {**large, "options": {"num_ctx": 16384, "num_predict": 200}}
+        self.assertEqual(scheduler.inference_payload("/api/generate", explicit)["options"], explicit["options"])
+        self.assertGreater(scheduler.reservation_mib("/api/generate", b),
+                           scheduler.reservation_mib("/api/generate", a))
+        embed = {"model": "vectors", "input": ["one", "two"]}
+        self.assertNotIn("options", scheduler.inference_payload("/api/embed", embed))
+        self.assertEqual(scheduler.reservation_mib("/api/pull", embed), 0)
+
+    def test_warm_context_tiers_and_retention(self):
+        for required, expected in ((1, 4096), (4096, 4096), (4097, 8192),
+                                   (6000, 8192), (8192, 8192), (8193, 16384)):
+            self.assertEqual(scheduler.warm_context(required), expected)
+        for endpoint in ("/api/generate", "/api/chat", "/api/embed"):
+            payload = {"model": "warm:latest"}
+            self.assertEqual(scheduler.inference_payload(endpoint, payload)["keep_alive"], "30m")
+            for lifetime in (0, -1, "2m"):
+                explicit = {**payload, "keep_alive": lifetime}
+                self.assertEqual(scheduler.inference_payload(endpoint, explicit)["keep_alive"], lifetime)
+
+    def test_memory_pressure_probe_validates_real_readings(self):
+        result = SimpleNamespace(returncode=0, stdout="The system has 51539607552 bytes.\nSystem-wide memory free percentage: 50%\n", stderr="")
+        with patch.object(scheduler.subprocess, "run", return_value=result):
+            self.assertEqual(scheduler.available_memory_bytes(), 24576 * 1024**2)
+            self.assertEqual(scheduler.available_memory_mib(), 24576)
+            result.stdout = "System-wide memory free percentage: 50%"
+            self.assertIsNone(scheduler.available_memory_mib())
+            result.stdout = "The system has 51539607552 bytes.\nSystem-wide memory free percentage: 101%"
+            self.assertIsNone(scheduler.available_memory_mib())
+
+    def test_memory_budget_restricts_concurrency_without_preempting_active_work(self):
+        self.assertTrue(scheduler.can_admit([], 65536, None))
+        self.assertFalse(scheduler.can_admit([8192], 8192, None))
+        self.assertFalse(scheduler.can_admit([8192], 8192, 16384))
+        self.assertTrue(scheduler.can_admit([8192], 8192, 24576))
+        self.assertFalse(scheduler.can_admit([8192] * scheduler.MAX_ACTIVE, 1, 1000000))
+        with tempfile.TemporaryDirectory() as folder:
+            directory = Path(folder)
+            memory = [65536]
+            kwargs = dict(directory=directory, reserve_mib=8192, memory_probe=lambda: memory[0])
+            with scheduler.request_slot(**kwargs):
+                with scheduler.request_slot(**kwargs):
+                    self.assertEqual(sorted(scheduler.active_reservations(directory)), [8192, 8192])
+                    memory[0] = 4096
+                    with self.assertRaises(TimeoutError):
+                        with scheduler.request_slot(**kwargs, wait_timeout=.05):
+                            self.fail("Memory pressure admitted an additional request.")
+                    self.assertEqual(len(scheduler.active_reservations(directory)), 2)
+                with self.assertRaises(TimeoutError):
+                    with scheduler.request_slot(directory=directory, wait_timeout=.05):
+                        self.fail("An exclusive request overlapped an adaptive request.")
+                memory[0] = None
+                with self.assertRaises(TimeoutError):
+                    with scheduler.request_slot(**kwargs, wait_timeout=.05):
+                        self.fail("Unknown memory admitted an additional request.")
+            self.assertEqual(scheduler.active_reservations(directory), [])
+            with scheduler.request_slot(**kwargs):
+                self.assertEqual(scheduler.active_reservations(directory), [8192])
+            # A crashed process leaves unlocked metadata, not a reservation.
+            stale = directory / ("active-8192-" + "a" * 32)
+            stale.touch(mode=0o600)
+            with scheduler.request_slot(**kwargs):
+                self.assertFalse(stale.exists())
+                self.assertEqual(scheduler.active_reservations(directory), [8192])
+
+    def test_priority_fifo_and_aging_across_workloads(self):
+        with tempfile.TemporaryDirectory() as folder, ExitStack() as stack:
+            directory = Path(folder)
+            # Hold real ticket locks while controlling only the clock, so the
+            # queue sees independent live requests with deterministic ages.
+            now = 100 * 10**9
+            def ticket(rank, arrival, suffix):
+                path = directory / f"ticket-{rank}-{arrival}-{suffix:032x}"
+                fd = scheduler.open_lock(path, exclusive=True)
+                stack.callback(scheduler.os.close, fd)
+                self.assertTrue(scheduler.try_lock(fd))
+                return path
+
+            background = ticket(1, now - 10 * 10**9, 1)
+            foreground = ticket(0, now - 2 * 10**9, 2)
+            later_foreground = ticket(0, now - 10**9, 3)
+            with patch.object(scheduler.time, "monotonic_ns", return_value=now):
+                self.assertEqual(scheduler.next_ticket(directory, background), foreground)
+                self.assertEqual(scheduler.next_ticket(directory, later_foreground), foreground)
+            # Older background work becomes eligible rather than starving
+            # under a continuous sequence of newer interactive requests.
+            with patch.object(scheduler.time, "monotonic_ns", return_value=now + scheduler.AGING_NS):
+                self.assertEqual(scheduler.next_ticket(directory, later_foreground), background)
+
+    def test_detached_commit_work_is_background_and_direct_work_is_interactive(self):
+        with patch.dict(scheduler.os.environ, clear=True):
+            self.assertEqual(scheduler.workload_priority(), "interactive")
+            scheduler.os.environ["SWEETIEBOT_BACKGROUND_JOB"] = "queued-job"
+            self.assertEqual(scheduler.workload_priority(), "background")
+
+    def test_queue_uses_one_slot_across_processes_and_recovers_abandoned_tickets(self):
+        code = (
+            "import importlib.util, sys; from pathlib import Path; "
+            "spec=importlib.util.spec_from_file_location('scheduler', sys.argv[1]); "
+            "module=importlib.util.module_from_spec(spec); spec.loader.exec_module(module); "
+            "lease=module.request_slot(sys.argv[3], directory=Path(sys.argv[2])); "
+            "lease.__enter__(); print('ready', flush=True); sys.stdin.read(1); lease.__exit__(None,None,None)"
+        )
+        with tempfile.TemporaryDirectory() as folder, ExitStack() as stack:
+            directory = Path(folder)
+            def child(priority):
+                proc = subprocess.Popen([sys.executable, "-c", code, scheduler.__file__, folder, priority],
+                                        stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+                def cleanup():
+                    if proc.poll() is None:
+                        proc.kill()
+                    proc.communicate()
+                stack.callback(cleanup)
+                return proc
+            def await_ticket(rank):
+                until = time.monotonic() + 5
+                while not list(directory.glob(f"ticket-{rank}-*")):
+                    if time.monotonic() >= until:
+                        self.fail("The scheduler did not register the queued request.")
+                    time.sleep(.02)
+            def read_ready(proc):
+                import select
+                self.assertTrue(select.select([proc.stdout], [], [], 5)[0])
+                self.assertEqual(proc.stdout.readline().strip(), "ready")
+            with scheduler.request_slot(directory=directory):
+                abandoned = child("background")
+                await_ticket(1)
+                abandoned_ticket, = directory.glob("ticket-1-*")
+                abandoned.kill()
+                abandoned.wait(timeout=5)
+                background = child("background")
+                until = time.monotonic() + 5
+                while not any(ticket != abandoned_ticket for ticket in directory.glob("ticket-1-*")):
+                    if time.monotonic() >= until:
+                        self.fail("Background request did not queue.")
+                    time.sleep(.02)
+                interactive = child("interactive")
+                await_ticket(0)
+                import select
+                self.assertFalse(select.select([interactive.stdout, background.stdout], [], [], .1)[0])
+            read_ready(interactive)
+            self.assertFalse(select.select([background.stdout], [], [], .1)[0])
+            interactive.kill()
+            interactive.wait(timeout=5)
+            read_ready(background)
+            background.stdin.close()
+            background.stdin = None
+            background.wait(timeout=5)
+            with scheduler.request_slot(directory=directory):
+                self.assertFalse(list(directory.glob("ticket-*")))
+
+    def test_queue_timeout_cancels_and_releases_metadata(self):
+        with tempfile.TemporaryDirectory() as folder:
+            directory = Path(folder)
+            with scheduler.request_slot(directory=directory):
+                with self.assertRaises(TimeoutError):
+                    with scheduler.request_slot(directory=directory, wait_timeout=.05):
+                        self.fail("Concurrent request bypassed the scheduler.")
+                self.assertFalse(list(directory.glob("ticket-*")))
+            with scheduler.request_slot(directory=directory):
+                pass
 
 
 if __name__ == "__main__":

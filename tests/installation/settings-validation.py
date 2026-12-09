@@ -239,13 +239,14 @@ class SettingsValidationTests(unittest.TestCase):
         self.assertIn('data-model-picker="aiReviewModel"', page)
         self.assertIn('name="aiReviewModel" value="custom:review"', page)
 
-    def test_ask_ollama_requires_chat_model_when_enabled(self):
+    def test_ask_ollama_accepts_automatic_model_reuse_when_enabled(self):
         values = form_values()
         values["workspaceSearchAskOllama"] = ["true"]
         values["workspaceSearchChatModel"] = [""]
 
-        with self.assertRaisesRegex(ValueError, "requires a chat model"):
-            configurator.parse_submission(values)
+        parsed = configurator.parse_submission(values)
+        self.assertTrue(parsed["workspaceSearchAskOllama"])
+        self.assertEqual(parsed["workspaceSearchChatModel"], "")
 
     def test_ask_ollama_accepts_selected_chat_model(self):
         values = form_values()
@@ -349,7 +350,8 @@ class SettingsValidationTests(unittest.TestCase):
         self.assertIn('name="workspaceSearchChatModel"', page)
         self.assertNotIn('name="aiCommitCustomInstructions"', page)
         self.assertNotIn("Sync AI commits with Codex instructions", page)
-        self.assertIn("updateAskOllamaRequirement", page)
+        self.assertNotIn("updateAskOllamaRequirement", page)
+        self.assertIn("Leave blank to reuse a compatible loaded local model automatically.", page)
         self.assertIn('name="commitInstructions"', page)
         self.assertIn('id="generate-signing-key"', page)
         self.assertIn('id="open-signing-key-manager"', page)

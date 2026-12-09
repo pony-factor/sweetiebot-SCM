@@ -121,7 +121,7 @@ Describe the staged change.
                                     ('selected_model', ('local', False)),
                                     ('configured_models', ('local', 'small')),
                                     ('staged_file_context', ''), ('commit_fallback_enabled', True),
-                                    ('git_config_string', 'http://127.0.0.1:11435')]:
+                                    ('git_config_string', 'http://127.0.0.1:11434')]:
                     stack.enter_context(patch.object(ai_commit, name, return_value=value))
                 stack.enter_context(patch.object(ai_commit.time, 'monotonic', side_effect=lambda: clock[0]))
                 stack.enter_context(patch.object(ai_commit.OLLAMA_OPENER, 'open', side_effect=response))

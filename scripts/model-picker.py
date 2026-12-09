@@ -22,7 +22,12 @@ import urllib.request
 
 REAL_GIT = os.environ.get("SCM_TOOLKIT_REAL_GIT", "/usr/bin/git")
 OLLAMA_BASE = "http://127.0.0.1:11434"
-OLLAMA_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+class NoOllamaRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+OLLAMA_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoOllamaRedirect())
 COMMON_MODELS = (
     "qwen2.5-coder:0.5b",
     "qwen2.5-coder:1.5b",
@@ -100,7 +105,17 @@ def recommend_models(total_gib: float | None) -> tuple[str, str]:
 def installed_local_models() -> set[str]:
     try:
         request = urllib.request.Request(f"{OLLAMA_BASE}/api/tags", method="GET")
-        with OLLAMA_OPENER.open(request, timeout=3) as response:
+        try:
+            from ollama_scheduler import request_slot
+        except ImportError:
+            # Custom picker installations can live outside the wrapper directory.
+            import importlib.util
+            wrapper = _sb_path(os.environ.get("SCM_TOOLKIT_AI_WRAPPER_PATH", "~/.local/bin/scm-toolkit-git")).expanduser()
+            spec = importlib.util.spec_from_file_location("ollama_scheduler", wrapper.parent / "ollama-scheduler.py")
+            scheduler = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(scheduler)
+            request_slot = scheduler.request_slot
+        with request_slot(source="picker", operation="/api/tags"), OLLAMA_OPENER.open(request, timeout=3) as response:
             payload = json.loads(response.read().decode("utf-8"))
     except Exception:
         return set()

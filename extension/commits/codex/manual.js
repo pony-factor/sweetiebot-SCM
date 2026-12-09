@@ -16,7 +16,7 @@ function generateMessage(script, cwd, context) {
     let stderr = '';
     // Python enforces the configured timeout × attempts budget (up to 9000s).
     // Leave an extra minute for context collection and process shutdown.
-    const timeout = setTimeout(() => { child.kill(); reject(new Error('Local commit-message generation timed out. Ollama may be busy with OCR or another model.')); }, 9060000);
+    const timeout = setTimeout(() => { child.kill(); reject(new Error('Local commit-message generation timed out. Ollama may be busy processing other requests.')); }, 9060000);
     child.stdout.setEncoding('utf8');
     child.stderr.setEncoding('utf8');
     child.stdout.on('data', data => { stdout += data; });

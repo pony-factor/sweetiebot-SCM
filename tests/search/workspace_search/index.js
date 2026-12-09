@@ -9,6 +9,7 @@ async function run() {
   let model = 'first:embed', unavailable = false, persisted;
   const cache = new Map();
   const calls = [];
+  const priorities = [];
   const exampleUri = {toString: () => 'file:///example.txt'};
   const emptyUri = {toString: () => 'file:///notes/empty-notes.md'};
   const overlookedUri = {toString: () => 'file:///drafts/apa-nondeference.md'};
@@ -59,8 +60,9 @@ async function run() {
     if (name === './core') return require('../../../extension/search/core');
     if (name === './extract') return {extractText: async uri =>
       uri.toString() === emptyUri.toString() ? '' : `Header.\nA meaningful example passage.\nFooter.\nReference: ${exactUrl}`};
-    if (name === './ollama') return {embedTexts: async (settings, texts) => {
+    if (name === './ollama') return {embedTexts: async (settings, texts, priority) => {
       calls.push(settings.embeddingModel);
+      priorities.push(priority);
       if (unavailable) throw new Error('Model missing');
       return texts.map(() => normalizeVector(settings.embeddingModel === 'first:embed' ? [1, 0] : [0, 1]));
     }};
@@ -95,10 +97,16 @@ async function run() {
     fs.rmSync(githubFolder, {recursive: true, force: true});
   }
   unavailable = true;
+  priorities.length = 0;
   await index.refresh();
+  assert.ok(priorities.length > 0);
+  assert.ok(priorities.every(priority => priority === 'background'), 'Maintenance embeddings must enter the background queue');
   assert.match(index.embeddingWarning, /Model missing/);
   unavailable = false;
+  priorities.length = 0;
   let result = await index.search('passage', 'semantic');
+  assert.equal(priorities[0], 'interactive', 'A user query must enter the foreground queue');
+  assert.ok(priorities.slice(1).includes('background'), 'Repairing missing index vectors remains maintenance work');
   assert.equal(result.warning, '');
   assert.equal(result.results.length, 1, 'Installing a model must recover previously unembedded passages');
   assert.equal(result.results[0].line, 1, 'Search results should point at the matching line inside the indexed chunk');

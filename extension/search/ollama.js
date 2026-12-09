@@ -1,10 +1,10 @@
 'use strict';
 
 const http = require('http');
-const https = require('https');
 const { execFile } = require('child_process');
 const { promisify } = require('util');
 const { normalizeVector } = require('./core');
+const { withOllamaLease, inferencePayload, reservationMiB } = require('./ollama-scheduler');
 
 const execFileAsync = promisify(execFile);
 
@@ -14,30 +14,32 @@ function normalizeBaseUrl(raw) {
   if (!['127.0.0.1', 'localhost', '::1', '[::1]'].includes(host)) {
     throw new Error('Workspace Search only connects to a local Ollama server.');
   }
-  if (!['http:', 'https:'].includes(url.protocol)) throw new Error('Ollama URL must use http or https.');
-  url.pathname = url.pathname.replace(/\/$/, '');
-  return url;
+  if (url.protocol !== 'http:' || url.username || url.password ||
+      url.pathname !== '/' || url.search || url.hash) {
+    throw new Error('Ollama URL must be a local HTTP origin without credentials, path, or query.');
+  }
+  return new URL('http://127.0.0.1:11434');
 }
 
-function clientFor(url) {
-  return url.protocol === 'https:' ? https : http;
-}
-
-function requestJson(baseUrl, endpoint, payload, timeoutMs = 120000) {
+function requestJson(baseUrl, endpoint, payload, timeoutMs = 120000, priority = 'interactive') {
   const base = normalizeBaseUrl(baseUrl);
-  const url = new URL(endpoint, `${base.toString().replace(/\/$/, '')}/`);
-  const body = Buffer.from(JSON.stringify(payload));
-  return new Promise((resolve, reject) => {
-    const request = clientFor(url).request({
+  const url = new URL(endpoint, base);
+  if (url.origin !== base.origin) throw new Error('Ollama requests must use the shared local origin.');
+  const prepared = inferencePayload(url.pathname, payload);
+  const body = Buffer.from(JSON.stringify(prepared));
+  return withOllamaLease(priority, signal => new Promise((resolve, reject) => {
+    const request = http.request({
       protocol: url.protocol,
       hostname: url.hostname,
       port: url.port,
       path: `${url.pathname}${url.search}`,
       method: 'POST',
       headers: { 'content-type': 'application/json', 'content-length': body.length },
-      timeout: timeoutMs
+      timeout: timeoutMs, signal
     }, response => {
       const chunks = [];
+      response.on('error', reject);
+      response.on('aborted', () => reject(new Error('Ollama response was interrupted.')));
       response.on('data', chunk => chunks.push(chunk));
       response.on('end', () => {
         const text = Buffer.concat(chunks).toString('utf8');
@@ -51,15 +53,18 @@ function requestJson(baseUrl, endpoint, payload, timeoutMs = 120000) {
     request.on('timeout', () => request.destroy(new Error('Ollama request timed out.')));
     request.on('error', reject);
     request.end(body);
-  });
+  }), reservationMiB(url.pathname, prepared), 'search', url.pathname);
 }
 
 function getJson(baseUrl, endpoint, timeoutMs = 5000) {
   const base = normalizeBaseUrl(baseUrl);
-  const url = new URL(endpoint, `${base.toString().replace(/\/$/, '')}/`);
-  return new Promise((resolve, reject) => {
-    const request = clientFor(url).get(url, { timeout: timeoutMs }, response => {
+  const url = new URL(endpoint, base);
+  if (url.origin !== base.origin) throw new Error('Ollama requests must use the shared local origin.');
+  return withOllamaLease('interactive', signal => new Promise((resolve, reject) => {
+    const request = http.get(url, { timeout: timeoutMs, signal }, response => {
       const chunks = [];
+      response.on('error', reject);
+      response.on('aborted', () => reject(new Error('Ollama response was interrupted.')));
       response.on('data', chunk => chunks.push(chunk));
       response.on('end', () => {
         const text = Buffer.concat(chunks).toString('utf8');
@@ -69,16 +74,17 @@ function getJson(baseUrl, endpoint, timeoutMs = 5000) {
     });
     request.on('timeout', () => request.destroy(new Error('Ollama request timed out.')));
     request.on('error', reject);
-  });
+  }), 0, 'search', url.pathname);
 }
 
-async function embedTexts(settings, texts) {
-  const response = await requestJson(settings.ollamaUrl, '/api/embed', {
+// Query embeddings are interactive even though they use the same endpoint as
+// maintenance batches. Classify the caller's work, not the HTTP endpoint.
+async function embedTexts(settings, texts, priority = 'background', request = requestJson) {
+  const response = await request(settings.ollamaUrl, '/api/embed', {
     model: settings.embeddingModel,
     input: texts,
-    truncate: true,
-    keep_alive: '30m'
-  });
+    truncate: true
+  }, undefined, priority);
   if (!Array.isArray(response.embeddings) || response.embeddings.length !== texts.length) {
     throw new Error(`Ollama model ${settings.embeddingModel} did not return one embedding per input.`);
   }
@@ -92,21 +98,50 @@ async function readGitConfig(key) {
   } catch { return ''; }
 }
 
-async function resolveChatModel(settings) {
-  if (settings.chatModel) return settings.chatModel;
-  try {
-    const running = await getJson(settings.ollamaUrl, '/api/ps');
-    const candidates = (Array.isArray(running.models) ? running.models : []).filter(item => {
-      const name = String(item.name || item.model || '').toLowerCase();
-      return name && !name.includes('embed');
-    });
-    candidates.sort((a, b) => (b.size_vram || b.size || 0) - (a.size_vram || a.size || 0));
-    const loaded = candidates[0]?.name || candidates[0]?.model;
-    if (loaded) return loaded;
-  } catch {
-    // Fall through to the SCM toolkit's configured commit model.
+function localModelName(name) {
+  if (typeof name !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9._/-]*(?::[A-Za-z0-9][A-Za-z0-9._-]*)?$/.test(name)) return '';
+  const tag = name.slice(name.lastIndexOf(':') + 1).toLowerCase();
+  if (name.includes(':') && (tag === 'cloud' || tag === 'local' || tag.endsWith('-cloud'))) return '';
+  return name.includes(':') ? name : name + ':latest';
+}
+
+// The running inventory is shared by all features and windows. Only automatic
+// selection may change models; verify local completion capability, not names.
+async function resolveChatModel(settings, {
+  get = getJson, show = requestJson, config = readGitConfig
+} = {}) {
+  const explicit = String(settings.chatModel || '').trim();
+  if (explicit) return explicit;
+  const preferred = (await config('sweetiebot.ai-commit-model')) || 'qwen2.5-coder:7b';
+  const preferredName = localModelName(preferred);
+  const isCompletion = async name => {
+    try {
+      const metadata = await show(settings.ollamaUrl, '/api/show', { model: name }, 3000);
+      return Boolean(metadata && !metadata.remote_host && !metadata.remote_model &&
+        metadata.model_info && Object.keys(metadata.model_info).length &&
+        Array.isArray(metadata.capabilities) && metadata.capabilities.includes('completion'));
+    } catch { return false; }
+  };
+  let running;
+  try { running = await get(settings.ollamaUrl, '/api/ps', 3000); } catch { running = {}; }
+  const candidates = (Array.isArray(running?.models) ? running.models : [])
+    .filter(item => item && !item.remote_host && !item.remote_model)
+    .map(item => ({
+      name: localModelName(item.name || item.model),
+      expires: Date.parse(item.expires_at) || 0
+    }))
+    .filter(item => item.name);
+  candidates.sort((a, b) =>
+    Number(b.name === preferredName) - Number(a.name === preferredName) ||
+    b.expires - a.expires || a.name.localeCompare(b.name));
+  const checked = new Set();
+  for (const { name } of candidates) {
+    if (checked.has(name)) continue;
+    checked.add(name);
+    if (await isCompletion(name)) return name;
   }
-  return (await readGitConfig('sweetiebot.ai-commit-model')) || 'qwen2.5-coder:7b';
+  if (preferredName && !checked.has(preferredName) && await isCompletion(preferredName)) return preferred;
+  throw new Error('No compatible local chat model is available. Load a completion model or choose an Ask Ollama chat model in Sweetiebot settings.');
 }
 
 async function ask(settings, model, query, results) {
@@ -116,7 +151,6 @@ async function ask(settings, model, query, results) {
   const response = await requestJson(settings.ollamaUrl, '/api/chat', {
     model,
     stream: false,
-    keep_alive: '30m',
     messages: [
       { role: 'system', content: 'Answer only from the supplied workspace search passages. Cite passages with [n]. If the passages do not answer the question, say so.' },
       { role: 'user', content: `Question: ${query}\n\nWorkspace passages:\n${context}` }

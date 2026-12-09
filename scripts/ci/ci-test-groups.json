@@ -62,6 +62,8 @@
         "extension/commits/staging-groups.js",
         "extension/commits/chatgpt-title.js",
         "extension/search/ollama.js",
+        "extension/search/ollama-scheduler.js",
+        "scripts/ollama-scheduler.py",
         "extension/commits/spellcheck/native-bridge.js",
         "assets/browser/spellcheck-bridge.js",
         "scripts/ai-commit.py",

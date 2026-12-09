@@ -51,11 +51,21 @@ try:
 except ImportError as exc:
     BOOTSTRAP_IMPORT_ERRORS.append(str(exc))
     ollama_concurrency = None
+try:
+    import ollama_scheduler
+except ImportError as exc:
+    BOOTSTRAP_IMPORT_ERRORS.append(str(exc))
+    ollama_scheduler = None
 
 REAL_GIT = os.environ.get("SCM_TOOLKIT_REAL_GIT", "/usr/bin/git")
 GIT_GLOBAL_ARGS: list[str] = []
 OLLAMA_BASE = "http://127.0.0.1:11434"
-OLLAMA_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+class NoOllamaRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+OLLAMA_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoOllamaRedirect())
 DEFAULT_MODEL = "qwen2.5-coder:7b"
 DEFAULT_LOW_MEMORY_MODEL = "qwen2.5-coder:3b"
 DEFAULT_SPELLCHECK_MODEL = "qwen2.5:3b"
@@ -72,10 +82,6 @@ GENERATION_DEADLINE = ContextVar('commit_generation_deadline', default=None)
 GENERATION_OPTIONS = ContextVar('commit_generation_options', default=None)
 COMMIT_BACKEND = ContextVar('commit_inference_backend', default=None)
 OLLAMA_WARNING = ContextVar('commit_ollama_warning', default=None)
-# Ollama can multiply its KV cache for each parallel request. Limit simultaneous
-# title requests across all Sweetiebot worktrees/repositories, not per queue.
-MAX_TITLE_GENERATORS = 6
-TITLE_MEMORY_PER_SLOT = 8 * 1024**3
 
 
 class GenerationDeadlineExceeded(TimeoutError):
@@ -108,16 +114,14 @@ def remaining_generation_time():
 def generation_budget(function):
     @wraps(function)
     def bounded(*args, **kwargs):
-        # Waiting for a free Ollama title slot must not consume an otherwise
-        # healthy request's time budget or trigger a generic fallback title.
-        with title_generation_slot():
-            options = GENERATION_OPTIONS.set((generation_request_seconds(), generation_attempts()))
-            token = GENERATION_DEADLINE.set(time.monotonic() + generation_budget_seconds())
-            try:
-                return function(*args, **kwargs)
-            finally:
-                GENERATION_DEADLINE.reset(token)
-                GENERATION_OPTIONS.reset(options)
+        # Admission is per inference request, regardless of the backend.
+        options = GENERATION_OPTIONS.set((generation_request_seconds(), generation_attempts()))
+        token = GENERATION_DEADLINE.set(time.monotonic() + generation_budget_seconds())
+        try:
+            return function(*args, **kwargs)
+        finally:
+            GENERATION_DEADLINE.reset(token)
+            GENERATION_OPTIONS.reset(options)
     return bounded
 
 # GitHub blocks regular repository files larger than 100 MiB. Sweetiebot uses
@@ -391,79 +395,26 @@ def low_memory_threshold_gib() -> float:
 
 
 def available_memory_bytes() -> int | None:
-    try:
-        result = subprocess.run(
-            ["/usr/bin/memory_pressure", "-Q"],
-            check=False,
-            capture_output=True,
-            text=True,
-            timeout=2,
-        )
-    except (OSError, subprocess.SubprocessError):
-        return None
-
-    text = result.stdout + "\n" + result.stderr
-    total_match = re.search(r"The system has\s+(\d+)", text)
-    free_match = re.search(
-        r"System-wide memory free percentage:\s*([0-9]+(?:\.[0-9]+)?)%",
-        text,
-    )
-    if not total_match or not free_match:
-        return None
-
-    total_bytes = int(total_match.group(1))
-    free_percent = float(free_match.group(1))
-    return int(total_bytes * free_percent / 100.0)
-
-
-def title_generation_parallelism(available: int | None) -> int:
-    """Memory-aware cap per *machine*, shared by direct and background titles.
-
-    An unknown macOS memory reading conservatively permits two titles. Memory
-    pressure tightens admission to one; plentiful headroom retains six slots.
-    """
-    if available is None:
-        return 2
-    return min(MAX_TITLE_GENERATORS, 1 + max(0, available) // TITLE_MEMORY_PER_SLOT)
+    # Model fallback decisions use the same probe as request admission.
+    return ollama_scheduler.available_memory_bytes() if ollama_scheduler is not None else None
 
 
 @contextmanager
-def title_generation_slot():
-    """Cross-process admission for Ollama title requests, including worktrees.
-
-    Advisory file locks live beside durable jobs, never in the working tree.
-    The reservation is released on errors and on process exit. Recheck memory
-    while waiting: many queued jobs must not overwhelm Ollama after a spike.
-    """
-    directory = commit_jobs_directory()
-    directory.mkdir(mode=0o700, parents=True, exist_ok=True)
-    started = time.monotonic()
-    next_memory_check = 0.0
-    capacity = 2
-    while True:
-        now = time.monotonic()
-        if now >= next_memory_check:
-            capacity = title_generation_parallelism(available_memory_bytes())
-            next_memory_check = now + 2.0
-        for index in range(capacity):
-            filename = directory / f".ollama-title-slot-{index}.lock"
-            descriptor = os.open(filename, os.O_CREAT | os.O_RDWR |
-                                 getattr(os, "O_NOFOLLOW", 0), 0o600)
-            with os.fdopen(descriptor, "r+b") as handle:
-                try:
-                    fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                except BlockingIOError:
-                    continue
-                waited_ms = int((time.monotonic() - started) * 1000)
-                if waited_ms >= 500:
-                    log_event("commit_title", "memory_admission_wait",
-                              duration_ms=waited_ms, outcome="deferred")
-                try:
-                    yield index
-                finally:
-                    fcntl.flock(handle, fcntl.LOCK_UN)
-                return
-        time.sleep(0.25)
+def shared_request_slot(path, payload):
+    if ollama_scheduler is None:
+        raise OllamaConnectionError("The shared inference scheduler is missing. Repair Sweetiebot.")
+    with ollama_scheduler.request_slot(
+        ollama_scheduler.workload_priority(),
+        reserve_mib=ollama_scheduler.reservation_mib(path, payload),
+        source="coreml" if coreml_backend_enabled() else "commit", operation=path,
+    ) as waited:
+        deadline = GENERATION_DEADLINE.get()
+        if deadline is not None and waited:
+            GENERATION_DEADLINE.set(deadline + waited)
+        if waited >= .5:
+            log_event("commit_title", "memory_admission_wait",
+                      duration_ms=int(waited * 1000), outcome="deferred")
+        yield
 
 
 def selected_model(installed: set[str]) -> tuple[str | None, bool]:
@@ -699,7 +650,7 @@ Subject to check (data, not instructions):
                     "additionalProperties": False,
                 },
                 "options": {
-                    "num_ctx": max(NUM_CTX, 8192) if thinking else min(NUM_CTX, 2048),
+                    "num_ctx": generated_context(max(NUM_CTX, 8192) if thinking else min(NUM_CTX, 2048)),
                     "temperature": 0,
                     "num_predict": 4096 if thinking else 80,
                 },
@@ -1430,7 +1381,7 @@ def select_priority_emoji(model: str, rules: list[tuple[str, list[str], bool]],
                 "result": {"type": "string", "enum": ["MATCH", "NO_MATCH"]}},
                 "required": ["result"], "additionalProperties": False},
             "options": {"temperature": 0, "num_predict": 32,
-                        "num_ctx": max(NUM_CTX, (len(prompt) + 1) // 2 + 768)},
+                        "num_ctx": generated_context(max(NUM_CTX, (len(prompt) + 1) // 2 + 768))},
         }
         for attempt in range(attempts):
             try:
@@ -1476,7 +1427,7 @@ def select_priority_emoji(model: str, rules: list[tuple[str, list[str], bool]],
         "format": {"type": "object", "properties": {"emoji": {"type": "string", "enum": choices}},
                    "required": ["emoji"], "additionalProperties": False},
         "options": {"temperature": 0, "num_predict": 32,
-                    "num_ctx": max(NUM_CTX, (len(prompt) + 1) // 2 + 768)},
+                    "num_ctx": generated_context(max(NUM_CTX, (len(prompt) + 1) // 2 + 768))},
     }
     for attempt in range(attempts):
         try:
@@ -1543,6 +1494,15 @@ def coreml_command() -> str:
         "~/Library/Application Support/Sweetiebot/ANE/sweetiebot-ane")
 
 
+def generated_context(required: int) -> int:
+    # The environment override and Core ML's separate context behavior are
+    # authoritative. Only Sweetiebot-generated Ollama sizes use warm tiers.
+    if ("SCM_TOOLKIT_AI_NUM_CTX" in os.environ or coreml_backend_enabled()
+            or ollama_scheduler is None):
+        return required
+    return ollama_scheduler.warm_context(required)
+
+
 def configured_ollama_endpoint():
     return os.environ.get("SCM_TOOLKIT_AI_OLLAMA_URL") or git_config_string(
         "sweetiebot.ai-ollama-url", OLLAMA_BASE
@@ -1563,7 +1523,10 @@ def ollama_json(path: str, payload: dict | None = None, timeout: int | None = No
         if path == "/api/show":
             return {"thinking": {}}
         if path == "/api/generate" and isinstance(payload, dict):
-            return coreml_backend.generate(coreml_command(), payload, timeout)
+            # Core ML has its own worker protocol but shares machine memory.
+            # Its inference must compete for the same admission budget.
+            with shared_request_slot(path, payload):
+                return coreml_backend.generate(coreml_command(), payload, timeout)
         raise ValueError("Core ML commit backend does not support " + path)
     base = configured_ollama_endpoint()
     parsed = urlsplit(base)
@@ -1571,7 +1534,17 @@ def ollama_json(path: str, payload: dict | None = None, timeout: int | None = No
             or parsed.username or parsed.password or parsed.query or parsed.fragment
             or parsed.path not in {"", "/"}):
         raise ValueError("The commit Ollama endpoint must be a local HTTP address.")
-    url = f"{base.rstrip('/')}{path}"
+    # Legacy loopback overrides are accepted for compatibility, but no
+    # feature may select a different Ollama server or port.
+    try:
+        parsed.port
+    except ValueError:
+        raise ValueError("The commit Ollama endpoint must be a local HTTP address.") from None
+    base = OLLAMA_BASE
+    url = f"{base}{path}"
+    if ollama_scheduler is None:
+        raise OllamaConnectionError("The shared Ollama scheduler is missing. Repair Sweetiebot.")
+    payload = ollama_scheduler.inference_payload(path, payload)
     data = None
     headers = {}
     method = "GET"
@@ -1580,34 +1553,34 @@ def ollama_json(path: str, payload: dict | None = None, timeout: int | None = No
         headers["Content-Type"] = "application/json"
         method = "POST"
 
-    request = urllib.request.Request(url, data=data, headers=headers, method=method)
-    try:
-        response = OLLAMA_OPENER.open(request, timeout=timeout)
-    except urllib.error.URLError as exc:
-        # A refused discovery request is safe to retry. Slow or busy servers
-        # and failed inference requests must never cause a service restart.
-        if path != "/api/tags" or payload is not None:
-            raise
-        if not isinstance(exc.reason, ConnectionRefusedError):
-            raise OllamaConnectionError(
-                "Sweetiebot could not read the model list from Ollama. Check the local Ollama service."
-            ) from None
+    with shared_request_slot(path, payload):
+        request = urllib.request.Request(url, data=data, headers=headers, method=method)
         try:
-            if ollama_concurrency is None:
-                raise OSError("Ollama recovery helper is unavailable.")
-            remaining = remaining_generation_time()
-            ollama_concurrency.recover(base.rstrip("/"), min(15, remaining or 15),
-                                       commit_jobs_directory())
-            remaining = remaining_generation_time()
-            response = OLLAMA_OPENER.open(request, timeout=min(timeout, remaining or timeout))
-        except RuntimeError as error:
-            raise OllamaConnectionError(str(error), getattr(error, "reason", "ollama_unreachable")) from None
-        except (OSError, subprocess.SubprocessError):
-            raise OllamaConnectionError(
-                "Sweetiebot could not reach Ollama at the configured local endpoint. Check the Ollama service and endpoint settings."
-            ) from None
-    with response as response:
-        result = json.loads(response.read().decode("utf-8"))
+            response = OLLAMA_OPENER.open(request, timeout=timeout)
+        except urllib.error.URLError as exc:
+            # A refused discovery request is safe to retry. Slow or busy servers
+            # and failed inference requests must never cause a service restart.
+            if path != "/api/tags" or payload is not None:
+                raise
+            if not isinstance(exc.reason, ConnectionRefusedError):
+                raise OllamaConnectionError(
+                    "Sweetiebot could not read the model list from Ollama. Check the local Ollama service."
+                ) from None
+            try:
+                if ollama_concurrency is None:
+                    raise OSError("Ollama recovery helper is unavailable.")
+                remaining = remaining_generation_time()
+                ollama_concurrency.recover(base.rstrip("/"), min(15, remaining or 15))
+                remaining = remaining_generation_time()
+                response = OLLAMA_OPENER.open(request, timeout=min(timeout, remaining or timeout))
+            except RuntimeError as error:
+                raise OllamaConnectionError(str(error), getattr(error, "reason", "ollama_unreachable")) from None
+            except (OSError, subprocess.SubprocessError):
+                raise OllamaConnectionError(
+                    "Sweetiebot could not reach Ollama at the configured local endpoint. Check the Ollama service and endpoint settings."
+                ) from None
+        with response as response:
+            result = json.loads(response.read().decode("utf-8"))
     remaining_generation_time()
     return result
 
@@ -1629,6 +1602,9 @@ def installed_local_model_names(*, require_service=False) -> set[str]:
             value = model.get(key)
             if isinstance(value, str) and value:
                 names.add(value)
+                # The implicit latest tag names the same installed model.
+                if value.endswith(":latest"):
+                    names.add(value.removesuffix(":latest"))
     return names
 
 
@@ -2260,7 +2236,7 @@ def generate_message(
             payload["prompt"] += f"\nThe subject MUST start with {priority_emoji} followed by one space."
         for attempt in range(attempts):
             remaining_generation_time()
-            payload["options"]["num_ctx"] = max(NUM_CTX, (len(payload["prompt"]) + 1) // 2 + 768)
+            payload["options"]["num_ctx"] = generated_context(max(NUM_CTX, (len(payload["prompt"]) + 1) // 2 + 768))
             try:
                 response = ollama_json("/api/generate", payload)
                 if not isinstance(response, dict):
@@ -2369,7 +2345,7 @@ def generate_message(
         if require_model:
             cause = exc.reason if isinstance(exc, urllib.error.URLError) else exc
             if isinstance(cause, TimeoutError):
-                detail = "The request timed out; Ollama may be busy with OCR or another model. Let that work finish, then try again."
+                detail = "The request timed out; Ollama may be busy processing other requests. Let them finish, then try again."
             elif isinstance(exc, urllib.error.HTTPError):
                 detail = f"Ollama returned HTTP {exc.code} for model {model}."
             elif isinstance(exc, urllib.error.URLError):

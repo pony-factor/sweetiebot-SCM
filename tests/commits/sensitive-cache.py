@@ -275,7 +275,10 @@ def local_fixture():
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     try:
-        yield server, f'http://localhost:{server.server_port}'
+        # The real transport fixture uses an isolated ephemeral listener;
+        # production always uses port 11434.
+        with patch('sensitive_context.OLLAMA_PORT', server.server_port):
+            yield server, f'http://localhost:{server.server_port}'
     finally:
         server.shutdown()
         server.server_close()

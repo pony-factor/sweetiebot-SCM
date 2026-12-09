@@ -97,7 +97,7 @@ class ContextTests(unittest.TestCase):
             connection.getresponse.return_value = response
             _, issues = classify([(1, EXCERPT)], MODEL, ENDPOINT)
             self.assertEqual(issues, {'contextual-redirect-rejected'})
-            connect.assert_called_once_with('127.0.0.1', 11435, timeout=3)
+            connect.assert_called_once_with('127.0.0.1', 11434, timeout=3)
             connection.request.assert_called_once_with('GET', '/api/tags')
 
         with patch('sensitive_context.LocalOllama.request') as request:
@@ -164,7 +164,7 @@ class ContextTests(unittest.TestCase):
         self.assertEqual((findings, issues), ([], {'contextual-redirect-rejected'}))
         self.assertEqual([call.args[:2] for call in connection.request.call_args_list],
                          [('GET', '/api/tags'), ('POST', '/api/show'), ('POST', '/api/chat')])
-        self.assertTrue(all(call.args[:2] == ('127.0.0.1', 11435) for call in connect.call_args_list))
+        self.assertTrue(all(call.args[:2] == ('127.0.0.1', 11434) for call in connect.call_args_list))
 
     def test_timeout_preserves_checkpointed_deterministic_evidence(self):
         report = {'commit': 'a' * 40, 'findings': [{'rule': 'fixture-secret'}], 'issues': [],

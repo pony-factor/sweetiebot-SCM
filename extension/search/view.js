@@ -7,7 +7,7 @@ const { execFile } = require('node:child_process');
 const { promisify } = require('node:util');
 const execFileAsync = promisify(execFile);
 const { TEXT_EXTENSIONS } = require('./extract');
-const { ask } = require('./ollama');
+const { ask, resolveChatModel } = require('./ollama');
 
 function groupSearchResults(items) {
   const groups = [];
@@ -268,8 +268,8 @@ class WorkspaceSearchViewProvider {
     this.post({ type: 'busy', label: 'Asking Ollama…' });
     try {
       const settings = this.getSettings();
-      const model = String(settings.chatModel || '').trim();
-      if (!settings.askOllama || !model) throw new Error('Choose an Ask Ollama chat model in Sweetiebot settings.');
+      if (!settings.askOllama) throw new Error('Enable Ask Ollama in Sweetiebot settings.');
+      const model = await resolveChatModel(settings);
       const answer = await ask(settings, model, this.lastQuery, this.lastResults);
       this.post({ type: 'answer', answer: answer || 'Ollama returned an empty answer.', model });
     } catch (error) {

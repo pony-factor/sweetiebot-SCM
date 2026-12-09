@@ -83,7 +83,8 @@ class CoreMLBackendTests(unittest.TestCase):
         with patch.dict(os.environ, {"SWEETIEBOT_AI_BACKEND": "coreml"}):
             with patch.object(ai_commit.coreml_backend, "available", return_value=True), \
                     patch.object(ai_commit.coreml_backend, "generate",
-                                 return_value={"response": "ok", "done_reason": "stop"}) as generate:
+                                 return_value={"response": "ok", "done_reason": "stop"}) as generate, \
+                    patch.object(ai_commit.ollama_scheduler, "request_slot", return_value=nullcontext(0.0)) as slot:
                 self.assertEqual(ai_commit.configured_models(), ("qwen3.5-2b", "qwen3.5-0.8b"))
                 self.assertEqual(ai_commit.installed_local_model_names(),
                                  {"qwen3.5-2b", "qwen3.5-0.8b"})
@@ -91,6 +92,10 @@ class CoreMLBackendTests(unittest.TestCase):
                     "/api/generate", {"model": "qwen3.5-2b", "prompt": "test"}, timeout=3)
                 self.assertEqual(result["response"], "ok")
                 generate.assert_called_once()
+                slot.assert_called_once_with(ai_commit.ollama_scheduler.workload_priority(),
+                    reserve_mib=ai_commit.ollama_scheduler.reservation_mib(
+                        "/api/generate", {"model": "qwen3.5-2b", "prompt": "test"}),
+                    source="coreml", operation="/api/generate")
         with patch.dict(os.environ, {"SWEETIEBOT_AI_BACKEND": "ollama"}):
             self.assertFalse(ai_commit.coreml_backend_enabled())
 
@@ -116,7 +121,7 @@ class CoreMLBackendTests(unittest.TestCase):
                                     ("generation_attempts", 1), ("commit_fallback_enabled", True),
                                     ("commit_custom_instructions", ""), ("recent_subjects", ""),
                                     ("emoji_priority_enabled", False), ("title_explanations_enabled", False),
-                                    ("log_event", None), ("title_generation_slot", nullcontext())]:
+                                    ("log_event", None)]:
                     if name == "git_config_string":
                         stack.enter_context(patch.object(ai_commit, name, side_effect=lambda key, default="": default))
                     else:

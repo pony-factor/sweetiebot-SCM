@@ -14,7 +14,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import importaliases
 importaliases.install()
 
-from ai_commit import commit_jobs_directory, configured_ollama_endpoint, title_generation_slot
+from ai_commit import commit_jobs_directory, configured_ollama_endpoint
 from sensitive_cache import ObjectScanner, ScanCache, object_fingerprint, path_fingerprint
 from sensitive_context import ContextUnavailable, LocalOllama, classify
 from sensitive_media import MEDIA_BYTES, media_kind, scan_media, scan_visuals
@@ -58,14 +58,14 @@ def audit_object(data, path, kind, model, vision_model, endpoint, cache, media_c
     def classify_batch(documents, visuals):
         try:
             require_local_only(endpoint)
-            with title_generation_slot():
-                if documents:
-                    findings, issues = classify(documents, model, endpoint, evidence=cache)
-                    for finding in findings:
-                        report.add(finding)
-                    report.issues.update(issues)
-                if visuals:
-                    scan_visuals(visuals, vision_model, endpoint, None, report, evidence=cache)
+            # LocalOllama.request already holds the shared inference lease.
+            if documents:
+                findings, issues = classify(documents, model, endpoint, evidence=cache)
+                for finding in findings:
+                    report.add(finding)
+                report.issues.update(issues)
+            if visuals:
+                scan_visuals(visuals, vision_model, endpoint, None, report, evidence=cache)
         except (ContextUnavailable, OSError, RuntimeError, ValueError, TypeError):
             report.issues.add('audit-local-ai-unavailable')
 

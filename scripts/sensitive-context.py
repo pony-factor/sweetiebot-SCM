@@ -9,9 +9,11 @@ import re
 import time
 from urllib.parse import urlsplit
 
+from ollama_scheduler import inference_payload, request_slot, reservation_mib, workload_priority
 from sensitive_cache import key_for
 from sensitive_scan import Finding, Location
 
+OLLAMA_PORT = 11434
 WINDOW_CHARS = 5500
 MAX_WINDOWS = 12
 TOTAL_SECONDS = 120
@@ -76,43 +78,46 @@ class LocalOllama:
     def __init__(self, endpoint):
         try:
             parsed = urlsplit(endpoint)
-            self.port = parsed.port or 80
+            parsed.port  # Reject malformed legacy endpoint values.
         except ValueError:
             raise ContextUnavailable('contextual-endpoint-invalid') from None
         if (parsed.scheme != 'http' or parsed.hostname not in ('localhost', '127.0.0.1', '::1')
                 or parsed.username is not None or parsed.password is not None
                 or parsed.path not in ('', '/') or parsed.query or parsed.fragment):
             raise ContextUnavailable('contextual-endpoint-invalid')
-        self.host = '127.0.0.1' if parsed.hostname == 'localhost' else parsed.hostname
-        address = '[::1]' if self.host == '::1' else self.host
-        self.endpoint = f'http://{address}:{self.port}'
+        self.host = '127.0.0.1'
+        self.port = OLLAMA_PORT
+        self.endpoint = f'http://{self.host}:{self.port}'
         self.digests = {}
 
     def request(self, path, payload=None, timeout=3):
         # A direct TCP connection to a numeric loopback address bypasses DNS,
         # proxy environment variables, and HTTP redirect handling.
-        connection = http.client.HTTPConnection(self.host, self.port, timeout=timeout)
-        try:
-            if payload is None:
-                connection.request('GET', path)
-            else:
-                connection.request('POST', path, json.dumps(payload, ensure_ascii=True),
-                                   {'Content-Type': 'application/json'})
-            with connection.getresponse() as response:
-                if response.status != 200:
-                    issue = 'contextual-redirect-rejected' if 300 <= response.status < 400 else 'contextual-ollama-unavailable'
-                    raise ContextUnavailable(issue)
-                body = response.read(MAX_RESPONSE_BYTES + 1)
-            if len(body) > MAX_RESPONSE_BYTES:
-                raise ContextUnavailable('contextual-response-invalid')
-            result = json.loads(body)
-            if not isinstance(result, dict):
-                raise ContextUnavailable('contextual-response-invalid')
-            return result
-        except (http.client.HTTPException, ValueError, RecursionError):
-            raise ContextUnavailable('contextual-response-invalid') from None
-        finally:
-            connection.close()
+        payload = inference_payload(path, payload)
+        with request_slot(workload_priority(), reserve_mib=reservation_mib(path, payload),
+                          source="privacy", operation=path):
+            connection = http.client.HTTPConnection(self.host, self.port, timeout=timeout)
+            try:
+                if payload is None:
+                    connection.request('GET', path)
+                else:
+                    connection.request('POST', path, json.dumps(payload, ensure_ascii=True),
+                                       {'Content-Type': 'application/json'})
+                with connection.getresponse() as response:
+                    if response.status != 200:
+                        issue = 'contextual-redirect-rejected' if 300 <= response.status < 400 else 'contextual-ollama-unavailable'
+                        raise ContextUnavailable(issue)
+                    body = response.read(MAX_RESPONSE_BYTES + 1)
+                if len(body) > MAX_RESPONSE_BYTES:
+                    raise ContextUnavailable('contextual-response-invalid')
+                result = json.loads(body)
+                if not isinstance(result, dict):
+                    raise ContextUnavailable('contextual-response-invalid')
+                return result
+            except (http.client.HTTPException, ValueError, RecursionError):
+                raise ContextUnavailable('contextual-response-invalid') from None
+            finally:
+                connection.close()
 
     def models(self, capability=None):
         result = self.request('/api/tags')
@@ -279,7 +284,7 @@ def classify(documents, model, endpoint, recover=None, *, evidence=None):
                 raise ContextUnavailable('contextual-time-limit')
             lines, locations = numbered_lines(excerpt)
             payload = {
-                'model': reference, 'stream': False, 'format': SCHEMA, 'think': False, 'keep_alive': '2m',
+                'model': reference, 'stream': False, 'format': SCHEMA, 'think': False,
                 'options': {'temperature': 0, 'num_ctx': 8192, 'num_predict': 1024},
                 'messages': [
                     {'role': 'system', 'content': INSTRUCTIONS},

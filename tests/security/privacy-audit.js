@@ -37,10 +37,13 @@ async function main() {
       response.end(JSON.stringify(result));
     });
   });
-  await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
+  await new Promise((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(11434, "127.0.0.1", resolve);
+  });
   const priorEndpoint = process.env.SCM_TOOLKIT_AI_OLLAMA_URL;
   const priorJobs = process.env.SWEETIEBOT_COMMIT_JOBS;
-  process.env.SCM_TOOLKIT_AI_OLLAMA_URL = "http://127.0.0.1:" + server.address().port;
+  process.env.SCM_TOOLKIT_AI_OLLAMA_URL = "http://127.0.0.1:11434";
   process.env.SWEETIEBOT_COMMIT_JOBS = jobs;
   let scanner;
   try {

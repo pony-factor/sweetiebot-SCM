@@ -21,6 +21,7 @@ from pathlib import Path
 import re
 
 from sweetiebot_diagnostics import log_path
+from ollama_scheduler import read_inference_diagnostics
 
 MARKER = "sweetiebot-background-commit.json"
 MAX_FILE_BYTES = 2 * 1024 * 1024
@@ -113,6 +114,10 @@ def _events():
 def read_diagnostics():
     """Never expose messages, prompts, diffs, or raw job journal contents."""
     jobs, events = _active_jobs(), _events()
+    inference = read_inference_diagnostics()
+    finished = [e for e in inference if e["event"] == "inference_finished"]
+    queue_times = [e["queue_ms"] for e in finished if "queue_ms" in e]
+    recent = sorted(events + inference, key=lambda e: e["timestamp"], reverse=True)
     counts = Counter(event["event"] for event in events)
     durations = [e["duration_ms"] for e in events
                  if e["event"] == "generation_completed"
@@ -120,7 +125,7 @@ def read_diagnostics():
                  and 0 <= e["duration_ms"] <= 3600000]
     return {
         "jobs": jobs,
-        "events": events[:60],
+        "events": recent[:60],
         "summary": {
             "pending": len(jobs),
             "generating": sum(j["phase"] == "generating" for j in jobs),
@@ -129,7 +134,11 @@ def read_diagnostics():
             "fallbacks": counts["fallback_used"] + counts["async_fallback"],
             "generated": counts["generation_completed"],
             "averageGenerationMs": round(sum(durations) / len(durations)) if durations else None,
-            "eventsRetained": len(events),
+            "eventsRetained": len(recent),
+            "inferenceCompleted": sum(e["outcome"] == "completed" for e in finished),
+            "inferenceFailed": sum(e["outcome"] in ("failed", "queue_timeout", "cancelled", "abandoned") for e in finished),
+            "inferenceQueueTimeouts": sum(e["outcome"] == "queue_timeout" for e in finished),
+            "averageInferenceQueueMs": round(sum(queue_times) / len(queue_times)) if queue_times else None,
         },
     }
 
@@ -157,7 +166,7 @@ DIAGNOSTICS_STYLE = """
 
 DIAGNOSTICS_PANEL = """
 <div class="diagnostics" id="diagnostics-dashboard">
-<p class="status">Live background commit queues across repositories and retained Ollama failure/performance events. This view is read-only.</p>
+<p class="status">Live background commit queues and retained shared inference admission, timing, and outcome events across features. This view is read-only.</p>
 <div class="diagnostics-toolbar">
 <small>Validated AI titles and opt-in explanations are logged locally and included in exports; prompts, diffs and commit bodies are not. Queue errors may include local paths.</small>
 <label><input type="checkbox" id="diagnostics-auto-refresh" checked> Auto-refresh (10s)</label>
@@ -171,12 +180,15 @@ DIAGNOSTICS_PANEL = """
 <div class="diagnostics-stat"><strong id="diag-blocked">—</strong><small>Blocked</small></div>
 <div class="diagnostics-stat"><strong id="diag-retries">—</strong><small>Logged retries</small></div>
 <div class="diagnostics-stat"><strong id="diag-duration">—</strong><small>Average generation</small></div>
+<div class="diagnostics-stat"><strong id="diag-inference-completed">—</strong><small>Inference requests completed</small></div>
+<div class="diagnostics-stat"><strong id="diag-inference-failed">—</strong><small>Inference requests failed or cancelled</small></div>
+<div class="diagnostics-stat"><strong id="diag-inference-queue">—</strong><small>Average inference queue wait</small></div>
 </div>
 <p id="diagnostics-status" role="status" aria-live="polite">Loading diagnostics…</p>
 <h3>Queued commits — all repositories</h3>
 <div class="diagnostics-scroll"><table class="diagnostics-table"><thead><tr><th>Repository</th><th>Branch</th><th>Phase / issue</th><th>Job ID</th><th>Commit</th></tr></thead><tbody id="diagnostics-jobs"></tbody></table></div>
 <h3>Recent diagnostic events</h3>
-<p class="status">Counts and averages use only retained logs (up to four rotating files). New successful AI generations show their final title and duration. Enable Explain AI commit title choices in AI settings for optional notes; earlier events cannot be reconstructed.</p>
+<p class="status">Counts and averages use only retained logs (up to four commit log files and two inference log files). Inference diagnostics report request lifecycle, not model answer quality; an admission without a finish can indicate an interrupted process or a dropped/rotated record. New successful AI generations show their final title and duration. Enable Explain AI commit title choices in AI settings for optional notes; earlier events cannot be reconstructed.</p>
 <div class="diagnostics-scroll"><table class="diagnostics-table"><thead><tr><th>Time</th><th>Repository</th><th>Job ID</th><th>Commit</th><th>Event</th><th>Final title</th><th>Duration</th><th>Details</th></tr></thead><tbody id="diagnostics-events"></tbody></table></div>
 </div>
 """
@@ -263,7 +275,13 @@ if (diagnosticsRoot) {
         cell(row, [
           event.outcome, event.reason, event.error_type, event.model,
           event.attempt && ('attempt ' + event.attempt + (event.attempts ? '/' + event.attempts : '')),
-          event.http_status && ('HTTP ' + event.http_status)
+          event.http_status && ('HTTP ' + event.http_status),
+          event.source, event.operation, event.priority,
+          event.request_id && ('request ' + event.request_id.slice(0, 8)),
+          Number.isFinite(event.queue_ms) && ('queue ' + event.queue_ms + 'ms'),
+          Number.isFinite(event.reserve_mib) && ('reserved ' + event.reserve_mib + ' MiB'),
+          Number.isFinite(event.available_mib) && ('available ' + event.available_mib + ' MiB'),
+          Number.isFinite(event.active_count) && ('active at admission ' + event.active_count)
         ].filter(Boolean).join(' · ') || '—');
         eventRows.appendChild(row);
     }
@@ -282,7 +300,10 @@ if (diagnosticsRoot) {
         ['diag-generating', summary.generating],
         ['diag-blocked', summary.blocked],
         ['diag-retries', summary.retries],
-        ['diag-duration', summary.averageGenerationMs === null ? '—' : (summary.averageGenerationMs / 1000).toFixed(1) + 's']
+        ['diag-duration', summary.averageGenerationMs === null ? '—' : (summary.averageGenerationMs / 1000).toFixed(1) + 's'],
+        ['diag-inference-completed', summary.inferenceCompleted ?? '—'],
+        ['diag-inference-failed', summary.inferenceFailed ?? '—'],
+        ['diag-inference-queue', Number.isFinite(summary.averageInferenceQueueMs) ? (summary.averageInferenceQueueMs / 1000).toFixed(2) + 's' : '—']
       ]) document.getElementById(id).textContent = String(value);
       jobRows.replaceChildren();
       if (!diagnosticsReport.jobs.length) placeholder(jobRows, 5, 'No pending background commits.');
