@@ -9,6 +9,7 @@ async function run() {
   const commands = new Map(), preparations = [], jobs = [], events = [];
   let poll, configurationChanged;
   let pushEnabled = false, preferences = {};
+  const globalState = new Map();
   const policyFiles = new Map();
   const policyFs = {
     mkdirSync() {},
@@ -189,7 +190,11 @@ async function run() {
   };
   const context = {
     extensionUri: root, globalStorageUri: { fsPath: '/storage' },
-    storageUri: { fsPath: '/workspace-storage/first' }, subscriptions: []
+    storageUri: { fsPath: '/workspace-storage/first' }, subscriptions: [],
+    globalState: {
+      get(key, fallback) { return globalState.has(key) ? globalState.get(key) : fallback; },
+      async update(key, value) { globalState.set(key, value); }
+    }
   };
   sandbox.module.exports.registerBackgroundCommit(vscode, context);
   await new Promise(setImmediate);
@@ -441,7 +446,7 @@ async function run() {
   const secondPreference = otherCommands.get('sweetiebot.pushAfterCommit');
   await firstPreference(root, true);
   const otherRoot = { scheme: 'file', fsPath: '/other-repo' };
-  assert.equal(await firstPreference(otherRoot), false, 'a different checkout starts unchecked');
+  assert.equal(await firstPreference(otherRoot), true, 'a new checkout inherits the last push choice');
   await firstPreference(otherRoot, true);
   await secondPreference(root, false);
   assert.equal(await secondPreference(otherRoot), true, 'a new window inherits the remembered checkout choice');
@@ -465,6 +470,7 @@ async function run() {
   assert.equal(await commands.get('sweetiebot.pushAfterCommit')(otherRoot), true, 'each checkout choice survives reload');
   assert.equal(preferences['/repo'], false);
   assert.equal(preferences['/other-repo'], true);
+  assert.equal(globalState.get('sweetiebot.lastPushAfterCommit'), false, 'the last push choice survives as the default');
   console.log('Background smart commit and notification lifecycle checks passed.');
 }
 run().catch(error => { console.error(error); process.exitCode = 1; });

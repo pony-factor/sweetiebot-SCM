@@ -139,6 +139,7 @@ function registerBackgroundCommit(vscode, context) {
         const preferences = configuration.get('repositoryPushPreferences', {}) ?? {};
         await configuration.update('repositoryPushPreferences', { ...preferences, [root.fsPath]: enabled }, true);
         writePushPolicy(windowPushPolicyPath(vscode, root), enabled);
+        await context.globalState?.update?.('sweetiebot.lastPushAfterCommit', enabled);
         await vscode.commands.executeCommand('setContext', 'sweetiebot.pushAfterCommit', { root: root.fsPath, enabled });
       }
       return getPushAfterCommit(vscode, root);
@@ -151,7 +152,7 @@ function registerBackgroundCommit(vscode, context) {
     const target = path.join(directory, name);
     policyRoots.set(root.fsPath, root);
     try {
-      writePushPolicy(target, getRepositoryPushAfterCommit(vscode, root));
+      writePushPolicy(target, getRepositoryPushAfterCommit(vscode, root) === true);
     } catch (error) {
       // Do not retain a stale affirmative permission after a failed update.
       try { fs.unlinkSync(target); } catch {}

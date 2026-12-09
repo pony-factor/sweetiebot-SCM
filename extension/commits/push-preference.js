@@ -5,6 +5,8 @@ const path = require('node:path');
 const { createHash, randomUUID } = require('node:crypto');
 
 const windowPolicies = new WeakMap();
+const globalStates = new WeakMap();
+const LAST_PUSH_AFTER_COMMIT = 'sweetiebot.lastPushAfterCommit';
 
 function pushPolicyDirectory(vscode, context) {
   // VS Code gives independent workspace windows separate storage, even when
@@ -14,6 +16,7 @@ function pushPolicyDirectory(vscode, context) {
   const key = createHash('sha256').update(workspace).digest('hex');
   const directory = path.join(context.globalStorageUri.fsPath, 'push-checkbox', key);
   windowPolicies.set(vscode, directory);
+  globalStates.set(vscode, context.globalState);
   return directory;
 }
 
@@ -35,12 +38,21 @@ function getWindowPushAfterCommit(vscode, root) {
 }
 
 function getRepositoryPushAfterCommit(vscode, root) {
-  return Boolean(root?.fsPath)
-    && vscode.workspace?.getConfiguration?.('sweetiebot')?.get('repositoryPushPreferences', {})?.[root.fsPath] === true;
+  if (!root?.fsPath) return undefined;
+  const preferences = vscode.workspace?.getConfiguration?.('sweetiebot')
+    ?.get('repositoryPushPreferences', {});
+  if (!preferences || !Object.prototype.hasOwnProperty.call(preferences, root.fsPath)) return undefined;
+  return preferences[root.fsPath] === true;
+}
+
+function getLastPushAfterCommit(vscode) {
+  const value = globalStates.get(vscode)?.get?.(LAST_PUSH_AFTER_COMMIT);
+  return typeof value === 'boolean' ? value : undefined;
 }
 
 function getPushAfterCommit(vscode, root) {
-  return getWindowPushAfterCommit(vscode, root) ?? getRepositoryPushAfterCommit(vscode, root);
+  return getWindowPushAfterCommit(vscode, root) ?? getRepositoryPushAfterCommit(vscode, root)
+    ?? getLastPushAfterCommit(vscode) ?? false;
 }
 
 function writePushPolicy(target, enabled) {
@@ -54,4 +66,5 @@ function writePushPolicy(target, enabled) {
   }
 }
 
-module.exports = { getPushAfterCommit, getRepositoryPushAfterCommit, getWindowPushAfterCommit, windowPushPolicyPath, pushPolicyDirectory, writePushPolicy };
+module.exports = { getPushAfterCommit, getLastPushAfterCommit, getRepositoryPushAfterCommit,
+  getWindowPushAfterCommit, windowPushPolicyPath, pushPolicyDirectory, writePushPolicy };
