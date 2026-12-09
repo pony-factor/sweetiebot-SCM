@@ -25,7 +25,7 @@ import subprocess
 from pathlib import Path
 
 from toolkit_settings import load_settings, VSCODE_SETTINGS
-from extension_assets import runtime_files
+from extension_assets import runtime_files, script_runtime_files
 
 HERE = Path(__file__).resolve().parent
 SOURCE = HERE.parent / "extension"
@@ -226,8 +226,16 @@ def source_files(root: Path | None = None) -> dict[Path, Path]:
     files[Path("branch-names.py")] = here / "branch-names.py"
     files[Path("branch-name-packs.json")] = here / "branch-name-packs.json"
     files[Path("local-setup.py")] = here / "local-setup.py"
+    # Preserve all managed script resources for update-time repair.
+    for relative, source in script_runtime_files(here).items():
+        files[Path("codex-customizations/scripts") / relative] = source
+    if root is None:
+        # The executable extension also needs the complete wrapper closure.
+        from wrapper_dependencies import runtime_sources
+        for name, source in runtime_sources(here).items():
+            files.setdefault(Path(name), source)
     # Preserve the installer's relative asset layout for update-time repair.
-    for directory, suffixes in (("scripts", {".py", ".json", ".swift"}), ("assets/codex", {".js", ".css"}), ("assets/imgs", {".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg", ".avif", ".ico", ".md"}), ("assets/browser", {".js"}), ("assets/github", {".js"}), ("assets/workbench", {".js", ".css"})):
+    for directory, suffixes in (("assets/codex", {".js", ".css"}), ("assets/imgs", {".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg", ".avif", ".ico", ".md"}), ("assets/browser", {".js"}), ("assets/github", {".js"}), ("assets/workbench", {".js", ".css"})):
         for source in (here.parent / directory).rglob("*"):
             if source.is_file() and source.suffix.lower() in suffixes:
                 files[Path("codex-customizations") / source.relative_to(here.parent)] = source

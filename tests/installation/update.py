@@ -109,7 +109,77 @@ class UpdateTests(unittest.TestCase):
             installer.write_text('raise TypeError("unsupported annotation")\n')
             self.assertFalse(self.real_import_check(root))
             installer.write_text('if __name__ == "__main__":\n    raise RuntimeError("must not install")\n')
+            scripts = installer.parent
+            (scripts / 'wrapper_dependencies.py').write_text(
+                'def wrapper_files(*args):\n    return {}\n')
+            manifest = root / 'package.json'
+            manifest.write_text('{}')
+            (scripts / 'workspace_search.py').write_text(
+                'from pathlib import Path\n'
+                'def source_files():\n    return {Path("package.json"): Path("../package.json")}\n')
             self.assertTrue(self.real_import_check(root))
+            manifest.unlink()
+            self.assertFalse(self.real_import_check(root))
+
+    def test_candidate_preflight_rejects_missing_wrapper_resource(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            scripts = root / 'scripts'
+            scripts.mkdir()
+            repo = Path(update.__file__).resolve().parent.parent
+            for source in wrapper_dependencies.wrapper_files(
+                    repo / 'scripts', Path('git-wrapper')).values():
+                target = root / source.relative_to(repo)
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_bytes(source.read_bytes())
+            (scripts / 'install.py').write_text(
+                'import importaliases\nimportaliases.install()\n')
+            (root / 'package.json').write_text('{}')
+            (scripts / 'workspace_search.py').write_text(
+                'from pathlib import Path\n'
+                'def source_files():\n    return {Path("package.json"): Path("../package.json")}\n')
+            self.assertTrue(self.real_import_check(root))
+            (scripts / 'sensitive-media.swift').unlink()
+            self.assertFalse(self.real_import_check(root))
+
+    def test_new_script_resource_formats_survive_all_packaging_paths(self):
+        import build_installer_app
+        entries = {
+            'scripts/future/renderer.wasm': 'runtime bytes',
+            'scripts/future/helper': 'extensionless resource',
+            'scripts/sensitive-media.swift': 'native helper',
+            'scripts/config.env': 'local config',
+            'scripts/.env.local': 'local config',
+            'scripts/__pycache__/cache.pyc': 'cache',
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            update.extract_sources(archive(entries), root)
+            repair = update.source_files(root)
+            with patch.object(build_installer_app, 'ROOT', root):
+                signed = build_installer_app.source_files()
+            for name, content in entries.items():
+                relative = Path(name)
+                if name in ('scripts/config.env', 'scripts/.env.local',
+                            'scripts/__pycache__/cache.pyc'):
+                    self.assertFalse((root / relative).exists())
+                    continue
+                self.assertEqual((root / relative).read_text(), content)
+                self.assertEqual(repair[Path('codex-customizations') / relative], root / relative)
+                self.assertEqual(signed[relative], root / relative)
+
+    def test_local_script_packaging_excludes_untracked_files(self):
+        import extension_assets
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            scripts = root / 'scripts'
+            scripts.mkdir()
+            subprocess.run(['git', 'init', '-q', str(root)], check=True)
+            (scripts / 'runtime.wasm').write_text('tracked resource')
+            (scripts / 'private.json').write_text('untracked local file')
+            subprocess.run(['git', '-C', str(root), 'add', 'scripts/runtime.wasm'], check=True)
+            self.assertEqual(extension_assets.script_runtime_files(scripts),
+                             {Path('runtime.wasm'): scripts / 'runtime.wasm'})
 
     def test_manual_rebuild_rejects_an_unloadable_release(self):
         with tempfile.TemporaryDirectory() as directory:

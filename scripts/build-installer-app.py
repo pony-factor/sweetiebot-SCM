@@ -24,14 +24,13 @@ import subprocess
 import tempfile
 from pathlib import Path
 
-from extension_assets import runtime_files
+from extension_assets import runtime_files, script_runtime_files
 from workspace_search import build_revision_bytes
 
 ROOT = Path(__file__).resolve().parent.parent
 APP_NAME = "Sweetiebot Installer.app"
 SIGNING_IDENTITY = "Sweetiebot Installer Local Signing"
 FORMATS = (
-    ("scripts", {".py", ".json", ".swift"}),
     ("assets/workbench", {".js", ".css"}),
     ("assets/codex", {".js", ".css"}),
     ("assets/imgs", {".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg", ".avif", ".ico", ".md"}),
@@ -43,6 +42,8 @@ def source_files():
     files = {
         Path("assets/commit-instructions.md"): ROOT / "assets/commit-instructions.md",
     }
+    for relative, source in script_runtime_files(ROOT / "scripts").items():
+        files[Path("scripts") / relative] = source
     for directory, suffixes in FORMATS:
         for source in (ROOT / directory).rglob("*"):
             if source.is_file() and source.suffix.lower() in suffixes:
