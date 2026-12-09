@@ -61,6 +61,40 @@ async function suite() {
     await fs.symlink(topic, alias);
     await Promise.all([saved, alternate].map(file => fs.writeFile(file, '{}')));
 
+    // An extension host can inherit incomplete Git command-line config.
+    // Workspace discovery must ignore it without changing the host environment.
+    const configKeys = ['GIT_CONFIG_COUNT', 'GIT_CONFIG_KEY_0', 'GIT_CONFIG_VALUE_0', 'GIT_CONFIG_PARAMETERS'];
+    const originalConfig = Object.fromEntries(configKeys.map(key => [key, process.env[key]]));
+    try {
+      process.env.GIT_CONFIG_COUNT = '1';
+      process.env.GIT_CONFIG_KEY_0 = 'core.bare';
+      delete process.env.GIT_CONFIG_VALUE_0;
+      delete process.env.GIT_CONFIG_PARAMETERS;
+      assert.throws(() => git('-C', main, 'rev-parse', '--show-toplevel'), /missing config value GIT_CONFIG_VALUE_0/);
+      const pollutedWindow = { workspace: { workspaceFolders: [{ uri: { scheme: 'file', fsPath: main } }] } };
+      const stopPolluted = await registerWindowOwnership(pollutedWindow, { subscriptions: [] });
+      try {
+        assert.equal(process.env.GIT_CONFIG_COUNT, '1');
+        assert.equal(process.env.GIT_CONFIG_VALUE_0, undefined);
+      } finally {
+        await stopPolluted();
+      }
+      delete process.env.GIT_CONFIG_COUNT;
+      process.env.GIT_CONFIG_PARAMETERS = 'malformed';
+      assert.throws(() => git('-C', main, 'rev-parse', '--show-toplevel'), /command-line config/);
+      const legacyOwner = createWindowOwner();
+      try {
+        await legacyOwner.activate([main]);
+      } finally {
+        await legacyOwner.release();
+      }
+    } finally {
+      for (const key of configKeys) {
+        if (originalConfig[key] === undefined) delete process.env[key];
+        else process.env[key] = originalConfig[key];
+      }
+    }
+
     const first = host(), second = host();
     assert.deepEqual(await Promise.all([first('ready'), second('ready')]), ['ready', 'ready']);
     const contenders = await Promise.all([
