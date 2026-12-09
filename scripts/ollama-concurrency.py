@@ -77,18 +77,22 @@ def recover(url, timeout, state_directory=None):
     home = Path.home()
     # Service recovery is independent of repository/job storage and shares
     # a startup lock across every Sweetiebot client.
-    from ollama_scheduler import private_directory, scheduler_directory
+    from ollama_scheduler import open_lock, private_directory, scheduler_directory
     state_directory = Path(state_directory) if state_directory is not None else scheduler_directory()
     private_directory(state_directory)
     lock = state_directory / f".ollama-start-{port}.lock"
-    fd = os.open(lock, os.O_CREAT | os.O_RDWR | getattr(os, "O_NOFOLLOW", 0), 0o600)
+    fd = open_lock(lock)
     with os.fdopen(fd, "r+b") as handle:
         while (remaining := deadline - time.monotonic()) > 0:
             try:
                 fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
                 break
             except BlockingIOError:
-                time.sleep(min(0.1, remaining))
+                # A previous caller may have timed out while its server is
+                # still starting, or that server may already be ready.
+                if ready(url, min(0.5, remaining)):
+                    return
+                time.sleep(min(0.1, max(0, deadline - time.monotonic())))
         else:
             raise OllamaUnavailable("ollama_unreachable", "Ollama is still starting. Check the local Ollama service.")
         if ready(url, min(0.5, remaining)):
@@ -105,9 +109,13 @@ def recover(url, timeout, state_directory=None):
         # Ollama checks model and context memory requirements and evicts idle
         # runners when necessary. Do not reserve memory or force preloads.
         environment.setdefault("OLLAMA_MAX_LOADED_MODELS", DEFAULT_MAX_LOADED_MODELS)
+        # Share the locked open file description with the detached server.
+        # Closing this caller's descriptor (even on timeout or process exit)
+        # must not permit another launch while the child is still alive.
         process = subprocess.Popen([binary, "serve"], cwd=home, env=environment,
                                    stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                                   stderr=subprocess.DEVNULL, start_new_session=True)
+                                   stderr=subprocess.DEVNULL, start_new_session=True,
+                                   pass_fds=(handle.fileno(),))
         while (remaining := deadline - time.monotonic()) > 0:
             if ready(url, min(0.5, remaining)):
                 return
