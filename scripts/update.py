@@ -25,7 +25,7 @@ import tarfile
 import tempfile
 from pathlib import Path
 from workspace_search import default_extensions_dir, source_files
-from extension_assets import include_runtime_relative
+from extension_assets import include_runtime_relative, include_script_relative
 from wrapper_dependencies import wrapper_files
 
 REMOTE = "https://github.com/pony-factor/sweetiebot-SCM.git"
@@ -33,7 +33,7 @@ THINKING_ASSET = Path('assets/browser/maximize-thinking.js')
 SHARED_PROFILE_SOURCE = Path('scripts/browser-pr.py')
 SHARED_PROFILE_MARKER = 'SHARED_BROWSER_PROFILE = 7'
 FORMATS = {
-    "scripts": {".py", ".json", ".swift"},
+    "scripts": None,  # Tracked resources may have any format.
     "extension": None,  # Archive the complete extension subtree; filter with the shared predicate.
     "assets/workbench": {".js", ".css"},
     "assets/codex": {".js", ".css"},
@@ -57,6 +57,8 @@ def extract_sources(archive, destination):
             if relative.is_absolute() or ".." in relative.parts or not member.isfile():
                 continue
             if not any(relative.is_relative_to(folder) and (
+                    include_script_relative(relative.relative_to(folder))
+                    if folder == "scripts" else
                     include_runtime_relative(relative.relative_to(folder))
                     if folder == "extension" else relative.suffix.lower() in suffixes)
                     for folder, suffixes in FORMATS.items()):
@@ -112,11 +114,30 @@ def installed_sources_match(candidate, extensions_dir):
 
 
 def installer_imports(candidate):
-    """Check runtime compatibility before an installer can change the app."""
+    """Validate the candidate's own dependency and packaging inventories."""
+    code = """
+import sys
+from pathlib import Path
+sys.path.insert(0, str(Path.cwd()))
+import install
+from wrapper_dependencies import wrapper_files
+from workspace_search import source_files
+wrapper_files(Path.cwd(), Path("git-wrapper"))
+sources = source_files()
+for relative, source in sources.items():
+    if not source.is_file():
+        raise RuntimeError(f"Installer resource is missing: {relative}")
+if Path("package.json") not in sources:
+    raise RuntimeError("Installer extension manifest is missing")
+"""
     result = subprocess.run(
-        [sys.executable, "-B", "-c", "import install"],
-        cwd=candidate / "scripts", capture_output=True, timeout=30,
+        [sys.executable, "-I", "-B", "-c", code],
+        cwd=candidate / "scripts", capture_output=True, timeout=30, text=True,
     )
+    if result.returncode:
+        lines = result.stderr.strip().splitlines()
+        print(f"Published installer preflight failed: {lines[-1] if lines else 'unknown error'}",
+              flush=True)
     return result.returncode == 0
 
 
