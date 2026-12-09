@@ -1,0 +1,76 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Sweetiebot inference request (version 1)",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["version", "requestId", "source", "priority", "operation", "backend", "timeoutMs", "payload"],
+  "properties": {
+    "version": { "const": 1 },
+    "requestId": { "type": "string", "minLength": 32, "maxLength": 32, "pattern": "^[a-f0-9]{32}$" },
+    "source": { "enum": ["commit", "coreml", "privacy", "search", "review", "settings", "picker", "unknown"] },
+    "priority": { "enum": ["interactive", "background"] },
+    "operation": { "enum": ["/api/generate", "/api/chat", "/api/embed", "/api/embeddings", "/api/tags", "/api/ps", "/api/show", "/api/pull"] },
+    "backend": { "enum": ["auto", "ollama", "coreml"] },
+    "timeoutMs": { "type": "integer", "minimum": 1, "maximum": 2147483647 },
+    "payload": {
+      "type": "object",
+      "properties": {
+        "model": { "type": "string", "pattern": "\\S" },
+        "stream": { "type": "boolean" },
+        "options": { "type": "object" },
+        "keep_alive": { "type": ["string", "number"] }
+      }
+    }
+  },
+  "allOf": [
+    {
+      "if": { "properties": { "operation": { "enum": ["/api/tags", "/api/ps"] } } },
+      "then": { "properties": { "payload": { "maxProperties": 0 } } },
+      "else": { "properties": { "payload": { "required": ["model"] } } }
+    },
+    {
+      "if": { "properties": { "operation": { "const": "/api/generate" } } },
+      "then": { "properties": { "payload": { "properties": { "prompt": { "type": "string" } } } } }
+    },
+    {
+      "if": { "properties": { "operation": { "const": "/api/chat" } } },
+      "then": {
+        "properties": {
+          "payload": {
+            "properties": {
+              "messages": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "required": ["role"],
+                  "properties": {
+                    "role": { "enum": ["system", "user", "assistant", "tool"] },
+                    "content": { "type": "string" },
+                    "images": { "type": "array", "items": { "type": "string" } }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": { "properties": { "operation": { "const": "/api/embed" } } },
+      "then": {
+        "properties": {
+          "payload": {
+            "required": ["input"],
+            "properties": {
+              "input": { "anyOf": [{ "type": "string" }, { "type": "array", "minItems": 1, "items": { "type": "string" } }] }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": { "properties": { "operation": { "const": "/api/embeddings" } } },
+      "then": { "properties": { "payload": { "required": ["prompt"], "properties": { "prompt": { "type": "string" } } } } }
+    }
+  ]
+}
