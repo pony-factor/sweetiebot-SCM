@@ -72,6 +72,7 @@ CODEX_LABELS_START = '\n/* scm-toolkit-codex-model-labels:start */\n'
 CODEX_LABELS_END = '\n/* scm-toolkit-codex-model-labels:end */\n'
 CODEX_WINDOW_LABEL_START = '\n/* scm-toolkit-codex-window-label:start */\n'
 CODEX_WINDOW_LABEL_END = '\n/* scm-toolkit-codex-window-label:end */\n'
+CODEX_EXTENSION_ID = 'openai.chatgpt'
 
 
 def ai_wrapper_path():
@@ -1982,12 +1983,41 @@ def codex_bundle_matches(text):
     return "Enable Fast mode" in text
 
 
+def _codex_registry_entries(extensions):
+    try:
+        installed = json.loads((extensions / "extensions.json").read_text())
+    except (FileNotFoundError, json.JSONDecodeError):
+        return []
+    return [entry for entry in installed
+            if entry.get("identifier", {}).get("id", "").lower() == CODEX_EXTENSION_ID]
+
+
+def _codex_registry_entry(extensions, extension_path):
+    candidate = Path(extension_path).resolve()
+    for entry in _codex_registry_entries(extensions):
+        location = entry.get("relativeLocation", "")
+        if (location.startswith("openai.chatgpt-") and Path(location).name == location
+                and (extensions / location).resolve() == candidate):
+            return entry
+    return None
+
+
+def _codex_extension_is_stable(extension_path, metadata=None):
+    try:
+        package = json.loads((Path(extension_path) / "package.json").read_text())
+    except (FileNotFoundError, json.JSONDecodeError):
+        return False
+    if package.get("preview") is True:
+        return False
+    metadata = metadata or {}
+    return not (metadata.get("isPreReleaseVersion") is True
+                or metadata.get("preRelease") is True)
+
+
 def codex_bundle_paths(extension_path=None):
     if extension_path is None:
-        extensions = Path.home() / ".vscode/extensions"
-        candidates = sorted(extensions.glob("openai.chatgpt-*"), reverse=True)
-    else:
-        candidates = [extension_path]
+        extension_path = registered_codex_extension(Path.home() / ".vscode/extensions")
+    candidates = [extension_path] if extension_path is not None else []
 
     matches = []
     for candidate in candidates:
@@ -2149,17 +2179,12 @@ def repair_core(app, settings, *, check=False):
 
 
 def registered_codex_extension(extensions):
-    try:
-        installed = json.loads((extensions / "extensions.json").read_text())
-    except (FileNotFoundError, json.JSONDecodeError):
-        return None
-    for entry in installed:
-        if entry.get("identifier", {}).get("id", "").lower() != "openai.chatgpt":
-            continue
+    for entry in _codex_registry_entries(extensions):
         location = entry.get("relativeLocation", "")
         if location.startswith("openai.chatgpt-") and Path(location).name == location:
             candidate = extensions / location
-            if (candidate / "package.json").is_file():
+            if (candidate / "package.json").is_file() and _codex_extension_is_stable(
+                    candidate, entry.get("metadata")):
                 return candidate
     return None
 
@@ -2169,7 +2194,15 @@ def plan_codex_patches(args, settings):
     paths, old, new = [], [], []
     # VS Code can retain an older build whose directory sorts above the active
     # build when the numeric build number gains a digit.
-    extension_path = args.codex_extension or registered_codex_extension(Path.home() / ".vscode/extensions")
+    extensions = Path.home() / ".vscode/extensions"
+    extension_path = args.codex_extension or registered_codex_extension(extensions)
+    if args.codex_extension is not None:
+        entry = _codex_registry_entry(extensions, extension_path)
+        has_manifest = (Path(extension_path) / "package.json").is_file()
+        if ((has_manifest or entry is not None)
+                and not _codex_extension_is_stable(
+                    extension_path, entry.get("metadata") if entry else None)):
+            raise ValueError("The selected OpenAI Codex extension is a pre-release; use the stable extension.")
 
     label_patch = codex_label.patch_file(
         extension_path,

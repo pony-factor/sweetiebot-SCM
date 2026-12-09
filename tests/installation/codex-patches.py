@@ -50,7 +50,9 @@ class RegisteredCodexExtensionTests(unittest.TestCase):
             active = extensions / "openai.chatgpt-26.1123.101703-darwin-arm64"
             for candidate in (stale, active):
                 candidate.mkdir(parents=True)
-                (candidate / "package.json").write_text("{}")
+                (candidate / "package.json").write_text(json.dumps({
+                    "name": "chatgpt", "publisher": "openai", "version": "26.1123.101703",
+                }))
             (extensions / "extensions.json").write_text(json.dumps([{
                 "identifier": {"id": "openai.chatgpt"}, "relativeLocation": active.name,
             }]))
@@ -65,6 +67,33 @@ class RegisteredCodexExtensionTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "stop"):
                     install.plan_codex_patches(args, settings)
                 self.assertEqual(label.call_args.args[0], stale)
+
+    def test_registered_pre_release_build_is_not_selected(self):
+        with tempfile.TemporaryDirectory() as home:
+            extensions = Path(home) / ".vscode/extensions"
+            preview = extensions / "openai.chatgpt-26.1205.1-darwin-arm64"
+            preview.mkdir(parents=True)
+            (preview / "package.json").write_text(json.dumps({
+                "name": "chatgpt", "publisher": "openai", "version": "26.1205.1",
+            }))
+            (extensions / "extensions.json").write_text(json.dumps([{
+                "identifier": {"id": "openai.chatgpt"}, "relativeLocation": preview.name,
+                "metadata": {"isPreReleaseVersion": True, "preRelease": True},
+            }]))
+            self.assertIsNone(install.registered_codex_extension(extensions))
+
+    def test_explicit_pre_release_build_is_rejected(self):
+        with tempfile.TemporaryDirectory() as home:
+            extensions = Path(home) / ".vscode/extensions"
+            preview = extensions / "openai.chatgpt-26.1205.1-darwin-arm64"
+            preview.mkdir(parents=True)
+            (preview / "package.json").write_text(json.dumps({
+                "name": "chatgpt", "publisher": "openai", "version": "26.1205.1", "preview": True,
+            }))
+            args = types.SimpleNamespace(codex_extension=preview, uninstall=False, codex_only=True)
+            with patch.object(Path, "home", return_value=Path(home)):
+                with self.assertRaisesRegex(ValueError, "pre-release"):
+                    install.plan_codex_patches(args, {"codexWindowLabel": "Codex"})
 
     @patch.object(install.codex_context, "patch_files", return_value=[])
     def test_repairs_async_composer_and_inline_appearance_without_native_stylesheet(self, _context):
