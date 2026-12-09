@@ -239,6 +239,47 @@ class WorkerTests(unittest.TestCase):
             self.assertTrue((Path(folder) / ".ollama-start-11434.lock").is_file())
             self.assertFalse((Path(folder) / "unrelated").exists())
 
+    def test_recovery_keeps_startup_lease_after_caller_timeout(self):
+        # Use a real detached child so this covers kernel lock lifetime, not
+        # merely the number of calls made to a mocked subprocess.
+        with tempfile.TemporaryDirectory() as folder:
+            children = []
+            real_popen = subprocess.Popen
+
+            def spawn_child(_args, **kwargs):
+                child = real_popen([sys.executable, "-c", "import time; time.sleep(60)"], **kwargs)
+                children.append(child)
+                return child
+
+            try:
+                with patch.object(worker, "installed_binary", return_value=sys.executable), \
+                        patch.object(worker, "ready", return_value=False) as ready, \
+                        patch.object(worker.subprocess, "Popen", side_effect=spawn_child) as spawn:
+                    with self.assertRaises(worker.OllamaUnavailable):
+                        worker.recover(worker.URL, 0.3, Path(folder))
+                    self.assertIsNone(children[0].poll())
+                    # Another application startup must not launch a duplicate
+                    # even though the original caller has released its fd.
+                    with self.assertRaises(worker.OllamaUnavailable):
+                        worker.recover(worker.URL, 0.3, Path(folder))
+                    self.assertEqual(spawn.call_count, 1)
+                    # Once ready, callers can reuse the server without waiting
+                    # for its lifetime lease to be released.
+                    ready.return_value = True
+                    worker.recover(worker.URL, 2, Path(folder))
+                    self.assertEqual(spawn.call_count, 1)
+                    children[0].terminate()
+                    children[0].wait(timeout=5)
+                    # Exiting releases the kernel lock, allowing recovery.
+                    ready.side_effect = [False, True]
+                    worker.recover(worker.URL, 2, Path(folder))
+                    self.assertEqual(spawn.call_count, 2)
+            finally:
+                for child in children:
+                    if child.poll() is None:
+                        child.kill()
+                    child.wait(timeout=5)
+
     def test_recovery_reports_missing_ollama(self):
         with tempfile.TemporaryDirectory() as folder:
             with patch.object(worker.sys, 'platform', 'linux'), \
