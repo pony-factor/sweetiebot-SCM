@@ -451,6 +451,7 @@
       "label": "Security and workspace trust",
       "tests": [
         "security/git-errors.js",
+        "security/privacy-audit.js",
         "security/trailing-newlines.py",
         "security/trailing-whitespace.py",
         "security/trust-activation.js",

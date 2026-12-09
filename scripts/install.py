@@ -256,6 +256,50 @@ def graph_open_working_file_edits(js):
     return [(original, replacement)]
 
 
+def graph_privacy_audit_edits(js, command):
+    """Add a native Graph header action without enabling proposed extension APIs."""
+    ident = r"[A-Za-z_$][\w$]*"
+    member = rf"{ident}(?:\.{ident})*"
+    # Anchor the action to the native refresh registration, not the SCM view
+    # title or a DOM label. Capture the actual register function, base class,
+    # view ID, icon namespace, and menu ID from the same compiled registration.
+    pattern = re.compile(
+        rf"(?P<register>{ident})\(class extends (?P<base>{member})\s*"
+        rf"\{{constructor\(\)\{{super\(\{{id:[\x22\x27]workbench\.scm\.action\.graph\.refresh[\x22\x27],"
+        rf"[^{{}}]{{0,400}}?viewId:(?P<view>{member}),"
+        rf"[^{{}}]{{0,200}}?icon:(?P<icons>{member})\.refresh,"
+        rf"menu:\{{id:(?P<menu>{member}),group:[\x22\x27]navigation[\x22\x27],"
+    )
+    matches = list(pattern.finditer(js))
+    if len(matches) != 1:
+        if "workbench.scm.action.graph.refresh" in js:
+            print("Warning: native Graph privacy audit button anchor unavailable; use the Command Palette.", flush=True)
+        return []
+    match = matches[0]
+    # The repository picker uses the context-key expression factory in the
+    # immediately preceding native Graph actions. Reuse it for workspace trust.
+    nearby = js[max(0, match.start() - 12000):match.start()]
+    factories = set(re.findall(
+        rf"(?P<factory>{member})\.has\([\x22\x27]scm\.providerCount[\x22\x27]\)",
+        nearby,
+    ))
+    if len(factories) != 1:
+        print("Warning: Graph privacy audit workspace-trust anchor unavailable; use the Command Palette.", flush=True)
+        return []
+    factory = factories.pop()
+    action = (
+        f'{match["register"]}(class extends {match["base"]}{{constructor(){{super({{'
+        'id:"sweetiebot.graph.auditRepositoryPrivacy",title:"Audit Repository Privacy",'
+        f'viewId:{match["view"]},f1:!1,icon:{match["icons"]}.shield,'
+        f'precondition:{factory}.has("isWorkspaceTrusted"),'
+        f'menu:{{id:{match["menu"]},when:{factory}.has("isWorkspaceTrusted"),'
+        'group:"navigation",order:900}})}'
+        f'async runInView(accessor){{await accessor.get({command}).executeCommand("sweetiebot.auditRepositoryPrivacy")}}'
+        '});'
+    )
+    return [(match.group(0), action + match.group(0))]
+
+
 def graph_open_commit_action_edits(js):
     """Replace only the native graph row's inline action; keep its context menu."""
     ident = r"[A-Za-z_$][\w$]*"
@@ -946,6 +990,9 @@ def edits(js=None, settings=None):
 
     if js is not None and settings and settings.get("graphOpenWorkingFile"):
         changes.extend(graph_open_working_file_edits(js))
+
+    if js is not None:
+        changes.extend(graph_privacy_audit_edits(js, command))
 
     if js is not None and settings and settings.get("graphPreferOpenCommit"):
         changes.extend(graph_open_commit_action_edits(js))

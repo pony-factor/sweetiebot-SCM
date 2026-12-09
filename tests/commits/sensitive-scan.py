@@ -174,6 +174,22 @@ class ScannerTests(unittest.TestCase):
         self.assert_rules('{"public_email":"press@fictional-scan-fixture.dev",'
                           '"private_email":"ada@fictional-scan-fixture.dev"}', 'private-email')
 
+    def test_unicode_and_obfuscated_email_detection(self):
+        self.assert_rules('fixture@例子.公司', 'private-email')
+        self.assert_rules('用户@例子.公司', 'private-email')
+        self.assert_rules('kontakt@büro.公司', 'private-email')
+        self.assert_rules('fictional [at] mailbox [dot] dev', 'obfuscated-email')
+        self.assert_rules('ｆｉｃｔｉｏｎａｌ＠ｍａｉｌｂｏｘ．ｄｅｖ', 'private-email')
+        self.assertFalse(self.scan('noreply@github.com').findings)
+        self.assertFalse(self.scan('123456+fixture@users.noreply.github.com').findings)
+        self.assert_rules('noreply@mailbox.dev', 'private-email')
+
+    def test_international_postal_addresses(self):
+        for address in ('123 Fictional Ave.', '12 rue Fictionnelle', 'Musterstraße 12',
+                        'PO Box 123', 'address_line_1: 123 Fictional Building'):
+            with self.subTest(address=address):
+                self.assert_rules(address, 'residential-address')
+
     def test_encoded_content_and_origin_locations(self):
         blob = ('API_TOKEN=' + TOKEN_BODY).encode()
         for encoding, text in (

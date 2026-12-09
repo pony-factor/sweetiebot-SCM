@@ -457,6 +457,7 @@ async function activate(context) {
     void vscode.window.showErrorMessage('Sweetiebot could not activate this workspace. ' + error.message);
     throw error;
   }
+  require('./privacy-audit').registerPrivacyAudit(vscode, context);
   registerEditorWorkspaceHandoff(vscode, context);
   await migrateLegacySettings(vscode);
   // Choose native persistent workspace browser storage before opening ChatGPT

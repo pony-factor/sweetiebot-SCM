@@ -33,6 +33,9 @@ EXCERPT = (
     'Employee record: Rowan Fictional is taking additional medical leave.\n'
     'Internal planning memo: we will close the fictional warehouse before announcing it.\n'
     'Copy this unfamiliar value into the gateway identity field to authenticate.\n'
+    'Private correspondence address: contact@fictional-office.org.\n'
+    'Private delivery location: 12 rue Fictionnelle.\n'
+    'Private record: Fictional Rowan, internal account details.\n'
     'Public release announcement: the fictional community garden opens on Saturday.\n'
 )
 
@@ -54,7 +57,7 @@ class ContextTests(unittest.TestCase):
             findings, issues = classify([(7, EXCERPT)], MODEL, ENDPOINT)
         self.assertEqual(issues, set())
         self.assertEqual({f.rule for f in findings}, set(LABELS) - {'public', 'uncertain'})
-        self.assertEqual([f.location.line for f in findings], list(range(2, 7)))
+        self.assertEqual([f.location.line for f in findings], list(range(2, len(LABELS))))
         self.assertTrue(all(f.location.source == 7 and f.origin == 'contextual' for f in findings))
         self.assertFalse(any(f.confirmed_secret for f in findings))
         self.assertEqual(request.call_args_list[1].args, ('/api/show', {'model': REFERENCE}))
@@ -195,7 +198,8 @@ class ContextCommitTests(BackgroundCommitFixture):
         ]):
             report = scan_snapshot(worker.core.REAL_GIT, sha, '', contextual_model=MODEL, endpoint=ENDPOINT)
         self.assertEqual(report['issues'], [])
-        self.assertEqual({f['rule'] for f in report['findings']}, {'password', 'customer-record'})
+        self.assertEqual({f['rule'] for f in report['findings']},
+                         {'password', 'customer-record', 'private-email', 'residential-address'})
         self.assertNotIn(marker, json.dumps(report))
         self.assertNotIn('Lantern Workshop', json.dumps(report))
 
