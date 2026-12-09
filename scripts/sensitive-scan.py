@@ -13,6 +13,7 @@ import json
 import math
 from pathlib import Path
 import re
+import unicodedata
 from typing import Callable
 from urllib.parse import unquote
 
@@ -255,7 +256,11 @@ def phone(value):
 
 
 def email(value):
-    domain = value.rpartition('@')[2].lower()
+    local, _, domain = value.rpartition('@')
+    domain = domain.lower()
+    if ((domain == 'github.com' and local.lower() == 'noreply') or
+            (domain == 'users.noreply.github.com' and re.fullmatch(r'(?:\d+\+)?[a-z0-9][a-z0-9-]*', local, re.I))):
+        return False
     return (domain not in {'example.com', 'example.org', 'example.net', 'localhost'}
             and not domain.endswith(('.example', '.invalid', '.test', '.localhost')))
 
@@ -275,9 +280,18 @@ PEM = rx(r'-----BEGIN ((?:[A-Z0-9]+ )*PRIVATE KEY(?: BLOCK)?)-----[ \t\r\n]+'
          r'[\s\S]{20,131072}?-----END \1-----')
 VALUE = r'[^\s"\x27`;,<>]{4,256}'
 PHONE = r'(?:\+\d{1,3}[ .-]?)?(?:\(\d{2,4}\)|\d{2,4})[ .-]?\d{2,4}[ .-]?\d{3,5}(?![\d.+-])'
-STREET = (r'\b\d{1,6}[ \t]+(?:[A-Za-z0-9.\x27-]+[ \t]+){1,6}'
-          r'(?:Street|St|Road|Rd|Avenue|Ave|Boulevard|Blvd|Lane|Ln|Drive|Dr|Court|Ct|'
-          r'Way|Terrace|Pl|Place|Crescent|Close)\b\.?')
+STREET = (
+    r'(?:\b\d{1,6}[A-Z]?(?:[-/]\d{1,6})?[ \t]+(?:[\w.\x27’#-]+[ \t]+){1,7}'
+    r'(?:Street|St|Road|Rd|Avenue|Ave|Boulevard|Blvd|Lane|Ln|Drive|Dr|Court|Ct|Way|'
+    r'Terrace|Ter|Pl|Place|Crescent|Cres|Close|Circle|Cir|Parkway|Pkwy|Highway|Hwy|'
+    r'Trail|Trl|Square|Sq|Rue|Strasse|Straße)\b\.?'
+    r'|\b(?:p\.?[ \t]*o\.?[ \t]*box|post office box|apartado postal|case postale)[ \t]+\d+\b'
+    r'|\b(?:rue|avenue|boulevard|chemin|calle|avenida|via|viale|rua|estrada|strada|straat)'
+    r'[ \t]+(?:[^\W\d_][\w.\x27’-]*[ \t]+){1,6}\d{1,6}[A-Z]?\b'
+    r'|\b\d{1,6}[ \t]+(?:rue|avenue|boulevard|chemin|calle|avenida|via|rua)'
+    r'[ \t]+[^\W\d_][\w.\x27’-]*(?:[ \t]+[^\W\d_][\w.\x27’-]*){0,5}'
+    r'|\b[\w.\x27’-]+(?:straße|strasse|weg|gasse|platz|straat|laan|plein)[ \t]+\d{1,6}[A-Z]?\b)'
+)
 SEPARATOR = r'[ _-]*'
 
 RULES = (
@@ -334,18 +348,24 @@ RULES = (
     field_rule('generic-secret', r'(?:[\w-]+[_-])?(?:api[_-]?key|(?:access|refresh|session|auth)[_-]?token|'
                r'auth[_-]?key|secret[_-]?key|signing[_-]?secret|token|secret)', VALUE,
                confidence='medium', validate=generic_token),
-    Rule('private-email', rx(r'(?i)(?<![\w.+@%-])[\w.+%\x27-]{1,64}@(?:[a-z0-9-]{1,63}\.){1,8}'
-                              r'[a-z]{2,24}(?![\w@-])'), 'pii', 'medium', email),
+    Rule('private-email', re.compile(r"(?i)(?<![\w.!#$%&'*+/=?^\x60{|}~@-])"
+                              r"[\w.!#$%&'*+/=?^\x60{|}~-]{1,64}@"
+                              r"(?:[^\W_](?:[\w-]{0,61}[^\W_])?\.){1,8}"
+                              r"(?:[^\W\d_]{2,63}|xn--[a-z0-9-]{2,59})(?![\w@-])"),
+         'pii', 'medium', email),
+    Rule('obfuscated-email', re.compile(r'(?i)\b[\w.%+-]{1,64}\s*(?:\[\s*at\s*\]|\(\s*at\s*\)|\s+at\s+)'
+                                 r'\s*[\w-]{1,63}(?:\s*(?:\[\s*dot\s*\]|\(\s*dot\s*\)|\s+dot\s+|\.)'
+                                 r'\s*[\w-]{1,63})+\b'), 'pii', 'medium'),
     Rule('telephone', rx(r'(?<![\w.])(?:\+\d{1,3}[ .-]?)?(?:\([2-9]\d{2}\)|[2-9]\d{2})'
                          r'[ .-]?[2-9]\d{2}[ .-]\d{4}(?![\d.+-])'), 'pii', 'medium', phone),
     field_rule('telephone', r'(?:private[_-]?|mobile[_-]?|home[_-]?)phone(?:[_-]?number)?|telephone|mobile',
                PHONE, category='pii', confidence='medium', validate=phone),
     Rule('international-telephone', rx(r'(?<![\w+])\+[1-9]\d{0,2}(?:[ .-]?\d){7,14}(?![\d.+-])'),
          'pii', 'medium', phone),
-    Rule('residential-address', rx(STREET, re.I), 'pii', 'medium'),
-    field_rule('residential-address', r'(?:home|residential|street|mailing)[_-]?address',
+    Rule('residential-address', re.compile(STREET, re.I), 'pii', 'medium'),
+    field_rule('residential-address', r'(?:home|residential|street|mailing|physical|postal|billing|shipping)[ _-]?address|address[ _-]?line[ _-]?[12]',
                r'[^\r\n"\x27;}]{8,180}', category='pii', confidence='medium',
-               validate=lambda value: bool(re.search(r'\d', value) and re.search(r'[a-z]', value, re.I))),
+               validate=lambda value: any(char.isdigit() for char in value) and any(char.isalpha() for char in value)),
     Rule('us-ssn', rx(r'(?<![\d-])\d{3}-\d{2}-\d{4}(?![\d-])'), 'pii', 'high', ssn),
     field_rule('us-ssn', r'ssn|social[ _-]?security(?:[ _-]?number)?', r'\d{9}(?!\d)',
                category='pii', validate=ssn),
@@ -386,7 +406,7 @@ def rule_matches(rule, value, prefix, *, trust_public_labels=True):
     if rule.ignore_placeholders and placeholder(value):
         return False
     if trust_public_labels and rule.category == 'pii' and rule.id in {
-            'private-email', 'telephone', 'international-telephone', 'residential-address'}:
+            'private-email', 'obfuscated-email', 'telephone', 'international-telephone', 'residential-address'}:
         if PUBLIC_LABEL.search(prefix):
             return False
     return rule.validate(value)
@@ -548,6 +568,8 @@ class Scanner:
         return report
 
     def scan_text(self, plain, source, report):
+        # Normalize compatibility characters; columns refer to normalized text.
+        plain = unicodedata.normalize('NFKC', plain)
         line_starts = [0, *(match.end() for match in re.finditer('\n', plain))]
         seen = set()
         remaining = len(plain) * 4 + 65536
@@ -630,6 +652,6 @@ class Scanner:
                 if decoded_count > 1024 or remaining < 0:
                     report.issues.add('decode-limit')
                     break
-                inspect(decoded, codec, loc, depth + 1)
+                inspect(unicodedata.normalize('NFKC', decoded), codec, loc, depth + 1)
 
         inspect(plain)

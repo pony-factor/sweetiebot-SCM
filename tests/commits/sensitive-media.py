@@ -19,8 +19,8 @@ importaliases.install()
 import background_commit as worker
 from push_protection import ProtectionIncomplete, read_review, review_path, verify_outgoing
 from sensitive_commit_scan import MAX_FILES, scan_snapshot, scan_in_subprocess
-from sensitive_media import NativeMedia, Visual, scan_visuals
-from sensitive_scan import Finding, Location, Report
+from sensitive_media import NativeMedia, Visual, scan_media, scan_visuals
+from sensitive_scan import Finding, Location, Report, Scanner
 from tests.fixtures.background_commit_support import BackgroundCommitFixture
 
 PREVIEW = 'ZmFrZS1pbWFnZS1maXh0dXJl'
@@ -43,6 +43,44 @@ def vision_reply(labels):
 
 
 class MediaTests(BackgroundCommitFixture):
+    def test_native_batches_scan_late_pages_and_stream_all_previews(self):
+        responses = []
+        for offset in range(0, 17, 4):
+            pages = [{'number': number, 'ocr': 'contact@fictional-office.org', 'image': PREVIEW}
+                     for number in range(offset + 1, min(offset + 5, 18))]
+            result = {'pages': pages}
+            if offset + 4 < 17:
+                result['nextOffset'] = offset + 4
+            responses.append(result)
+        report = Report()
+        batches = []
+
+        def consume(documents, visuals):
+            batches.append(([item.location.page for item in documents],
+                            [item.location.page for item in visuals]))
+
+        with patch('sensitive_media.NativeMedia.extract', side_effect=responses) as extract:
+            docs, visuals = scan_media([(1, 'pdf', b'%PDF-1.4', b'fixture')], Scanner(), report,
+                                       contextual=True, vision=True, exhaustive=True, consume=consume)
+        self.assertEqual([call.kwargs.get('offset', 0) for call in extract.call_args_list], [0, 4, 8, 12, 16])
+        self.assertEqual([page for _, images in batches for page in images], list(range(1, 18)))
+        self.assertEqual([page for texts, _ in batches for page in texts], list(range(1, 18)))
+        self.assertEqual((docs, visuals), ([], []))
+        self.assertEqual(report.issues, set())
+        self.assertEqual({item.location.page for item in report.findings if item.rule == 'private-email'},
+                         set(range(1, 18)))
+
+    def test_ocr_continues_beyond_previous_media_file_count(self):
+        report = Report()
+        extraction = {'pages': [{'number': 1, 'ocr': 'contact@fictional-office.org'}]}
+        with patch('sensitive_media.NativeMedia.extract', return_value=extraction) as extract:
+            scan_media([(source, 'image', b'fixture', b'fixture') for source in range(1, 31)],
+                       Scanner(), report, exhaustive=True)
+        self.assertEqual(extract.call_count, 30)
+        self.assertEqual(report.issues, set())
+        self.assertEqual({item.location.source for item in report.findings if item.rule == 'private-email'},
+                         set(range(1, 31)))
+
     def test_pdf_helper_failure_retries_text_only_and_marks_vision_incomplete(self):
         path = self.repo / 'fictional-passport.pdf'
         path.write_bytes(b'%PDF-1.4\nFictional content rendered by the mock helper')

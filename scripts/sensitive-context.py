@@ -24,6 +24,9 @@ KINDS = {
     'employee-information': 'pii',
     'internal-business-document': 'confidential',
     'unknown-credential': 'secret',
+    'private-email-address': 'pii',
+    'private-physical-address': 'pii',
+    'personal-information': 'pii',
 }
 LABELS = [*KINDS, 'public', 'uncertain']
 SCHEMA = {
@@ -43,6 +46,9 @@ Use these categories for the evidence:
 - private-correspondence: personal or confidential messages between people.
 - customer-record: identifiable customer accounts, transactions, support, or other records.
 - employee-information: identifiable personnel, payroll, health, or performance information.
+- private-email-address: a concrete nonpublic email address, including obfuscated forms and international addresses. Omit known public and service-generated attribution addresses.
+- private-physical-address: a concrete private residential, postal, or business address, including international formats.
+- personal-information: identifiable personal data linked to private records or communications.
 - internal-business-document: nonpublic business plans, decisions, contracts, or operations.
   Confidential board or management material is internal even when it describes a future announcement.
 Use public for material with credible evidence of intended publication, such as public-facing

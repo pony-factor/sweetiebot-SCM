@@ -1,0 +1,125 @@
+# Local inference inventory
+
+This is the pre-migration source inventory for checklist-0001, based on main at
+`cba504c08240fb570dd9914ab94871bbc9c3470c`. It records configured defaults and call paths, not the
+models, services, or private settings actually present on a particular machine.
+Do not treat this as the desired unified architecture: the separate clients,
+admission policies, and legacy worker below are migration inputs.
+
+## Consumers and transports
+
+| Consumer / entry points | Backend and requests | Model selection / settings |
+| --- | --- | --- |
+| Automatic foreground, background, async, and Codex-context commit messages; title/description generation, priority/custom emoji selection, title validation and retries; [AI wrapper](../scripts/ai-commit.py), [background worker](../scripts/background-commit.py), [async wrapper](../scripts/sweetiebot-async-commit.py), [local Codex wrapper](../scripts/local-codex-commit.py) | Ollama `GET /api/tags`, `POST /api/generate` or optional Core ML adapter; shared commit request budget and title slots; fallback can be non-AI | Commit primary and low-memory models, backend order, memory threshold, context and retry settings below |
+| Manual commit-subject spelling and automatic draft preview; [AI wrapper](../scripts/ai-commit.py), [extension preview](../extension/commits/spellcheck/preview.js) | Commit wrapper transport; `/api/show` capability probe and `/api/generate`; preserve body and attribution; deterministic emoji path is not an extra inference call | `sweetiebot.spellcheck-model`, `sweetiebot.spellcheck-thinking-effort`, `sweetiebot.spellcheck-preview` |
+| Filename spelling; [filename action](../extension/commits/spellcheck/filename.js) | Direct extension HTTP client, hard-coded `http://127.0.0.1:11434/api/generate` (non-streaming JSON) | Global `sweetiebot.spellcheck-model`, fallback `qwen2.5:3b` |
+| Workspace semantic/hybrid indexing and query embeddings; [index](../extension/search/index.js), [transport](../extension/search/ollama.js) | Loopback HTTP(S), `POST /api/embed`, batched input, 30-minute keep-alive | Search embedding model and independent search URL |
+| Workspace Ask Ollama; [view](../extension/search/view.js), [transport](../extension/search/ollama.js) | `POST /api/chat`, non-streaming, 30-minute keep-alive; helper can discover loaded models with `GET /api/ps` | Ask toggle and explicit chat model required by view; helper fallback to running non-embedding model then global commit model/default |
+| Inline PR review assessment and replies; [review reply](../extension/codex/ai-review-reply.js) | Direct extension fetch, loopback search URL, `POST /api/generate`, independent deadline | `sweetiebot.aiReviewModel`, independent of search and commit models |
+| Sensitive content text classification for background commit scans and push protection; [commit scan](../scripts/sensitive-commit-scan.py), [push guard](../scripts/push-protection.py), [classifier](../scripts/sensitive-context.py) | Local-only Ollama client, commit endpoint, `/api/tags`, `/api/show`, `/api/chat`; explicit local model verification, bounded calls, evidence reuse; background scan takes title slot | Effective policy `textModel` or inherited `sweetiebot.sensitive-scan-model`; empty disables contextual inference |
+| Sensitive image/document visual classification on those same scan paths; [media scanner](../scripts/sensitive-media.py) | Same local-only Ollama client and metadata verification, `/api/chat` with images, schema, non-streaming and two-minute keep-alive; separate vision deadline | Effective policy `visionModel` or inherited `sweetiebot.sensitive-scan-vision-model`; empty disables model classification, not OCR |
+| Native OCR, barcode and media inspection; [Swift helper](../scripts/sensitive-media.swift), [Python caller](../scripts/sensitive-media.py) | Native macOS Vision and media frameworks through a subprocess, not Ollama; OCR uses VNRecognizeTextRequest | No Ollama model setting for native OCR; policy determines scan scope |
+| Post-commit changed-Markdown spellchecking; [handoff](../scripts/post-commit-spellcheck.py) | External Inkwell Node subprocess; checks returned model and corrections; no direct Ollama endpoint in this handoff | `sweetiebot.inkwell-checkout`; model reported by Inkwell; external internals not audited here |
+| Settings model inventory, embedding capability validation, and model installation; [configurator](../scripts/configurator.py) | Fixed port 11434 `GET /api/tags`, `POST /api/show`, streaming `POST /api/pull`; sensitive-model picker uses local-only client at commit endpoint | Reads configured models; sensitive text/vision selectors require appropriate local capability |
+| Standalone model picker; [model picker](../scripts/model-picker.py) | Fixed port 11434 `GET /api/tags`; missing models produce pull instructions | Writes global primary and low-memory commit model settings |
+| Commit service provisioning/recovery; [worker](../scripts/ollama-concurrency.py) | macOS LaunchAgent and Ollama executable; legacy port 11435; can recover configured loopback service | Legacy commit URL, Ollama environment and shared weights below |
+| Core ML bridge; [Python adapter](../scripts/coreml-backend.py), [Swift runtime](../native/coreml-llm-bridge/Sources/SweetiebotANE/main.swift), [setup](../native/coreml-llm-bridge/README.md) | Long-lived local subprocess using newline-delimited JSON on stdin/stdout; CoreML-LLM, no HTTP port; Ollama-shaped generation adapter and model preparation | Core ML bridge command, normal and low-memory registered models; explicit preparation |
+
+Manual ChatGPT title suggestions, interactive reviews, Codex, and ChatGPT-backed PR
+drafting are external chat workflows rather than local Ollama calls. The
+[manual ChatGPT entry point](../extension/commits/chatgpt-title.js) must not be
+conflated with automatic local titles. Kefania is a separate integration with
+its own optional Ollama fallback, documented in [settings](settings-reference.md);
+its bootstrap is not an inference endpoint. Its internal backend, and Inkwell's
+internal backend, are out of repository scope and require an integration contract
+before a machine-wide scheduler can cover them. Attribution-only mentions of
+Ollama are not inference consumers.
+
+## Endpoints and model lifecycle
+
+- Commit wrapper: default `http://127.0.0.1:11434`; precedence
+  `SCM_TOOLKIT_AI_OLLAMA_URL`, `sweetiebot.ai-ollama-url`, then default.
+  The dedicated worker installer can set the Git key to
+  `http://127.0.0.1:11435`. Sensitive classification inherits that endpoint;
+  the local-only scanner rejects nonlocal models and redirects.
+- Search and inline review: `sweetiebot.workspaceSearch.ollamaUrl`
+  (Git key `sweetiebot.workspace-search-ollama-url`), default port 11434.
+  Filename spelling and ordinary model discovery do not inherit this setting.
+- Core ML: private process pipes rather than an Ollama server. Its adapter
+  implements the subset of Ollama-shaped requests needed by commit generation.
+  Model download/preparation is explicit, separate from inference.
+- Legacy worker: LaunchAgent `dev.ponyfactor.sweetiebot-ollama`,
+  `OLLAMA_HOST=127.0.0.1:11435`, shared `~/.ollama/models`,
+  `OLLAMA_MAX_LOADED_MODELS=1`, `OLLAMA_NUM_PARALLEL=6`,
+  `OLLAMA_CONTEXT_LENGTH=4096`, `OLLAMA_FLASH_ATTENTION=1`,
+  `OLLAMA_KV_CACHE_TYPE=q8_0`, and `OLLAMA_NO_CLOUD=1`.
+  Ordinary service recovery also exists. Do not delete shared weights during
+  retirement or assume port 11434 is already managed by Sweetiebot.
+- Existing admission is not universal: the commit title slot locks cover
+  cooperating commit processes and background scans, but not extension search,
+  direct filename spelling, review reply, settings pulls, or native/external
+  subprocesses. Cache hits may skip inference; model metadata requests and
+  model installation are distinct from generation. Do not infer actual model
+  residency from installed model tags.
+
+## Configured model settings
+
+Defaults below come from [settings defaults and mappings](../scripts/toolkit-settings.py),
+[configuration UI](../scripts/configurator.py), and
+[extension configuration](../extension/package.json). Git keys use the
+`sweetiebot.` prefix; VS Code setting names are shown where applicable.
+
+| Setting (Git key unless stated otherwise) | Default / behavior |
+| --- | --- |
+| `ai-commit-model` | `qwen2.5-coder:7b`; `SCM_TOOLKIT_AI_MODEL` overrides |
+| `ai-commit-low-memory-model` | `qwen2.5-coder:3b`; `SCM_TOOLKIT_AI_LOW_MEMORY_MODEL` overrides |
+| `ai-low-memory-gib` | 4 GiB; `SCM_TOOLKIT_AI_LOW_MEMORY_GIB` overrides |
+| `ai-backend` | `ollama`; choices `coreml`, `coreml,ollama`, `ollama,coreml` |
+| `ai-coreml-model` | `qwen3.5-2b` |
+| `ai-coreml-low-memory-model` | `qwen3.5-0.8b` |
+| `ai-coreml-command` | `~/Library/Application Support/Sweetiebot/ANE/sweetiebot-ane` |
+| `ai-ollama-url` | port 11434 default, legacy worker may persist 11435; environment override above |
+| `spellcheck-model` | `qwen2.5:3b` |
+| `spellcheck-thinking-effort` | `default`; optional low, medium, or high, capability-dependent |
+| `workspace-search-embedding-model` / VS Code `sweetiebot.workspaceSearch.embeddingModel` | `qwen3-embedding:0.6b` |
+| `workspace-search-chat-model` / VS Code `sweetiebot.workspaceSearch.chatModel` | Empty; required for Ask Ollama |
+| `workspace-search-ask-ollama` / VS Code `sweetiebot.workspaceSearch.askOllama` | False |
+| `workspace-search-ollama-url` / VS Code `sweetiebot.workspaceSearch.ollamaUrl` | `http://127.0.0.1:11434` |
+| `ai-review-model` / VS Code `sweetiebot.aiReviewModel` | `qwen2.5-coder:7b` |
+| `sensitive-scan-model` / policy `textModel` | Empty; inherited fallback, local text model |
+| `sensitive-scan-vision-model` / policy `visionModel` | Empty; inherited fallback, local vision model |
+| `sensitive-scan` / policy background option | False; contextual/vision settings are independent |
+| `inkwell-checkout` | `~/GitHub/pony-factor/inkwell-SO`; external model selection |
+| `ai-commit`, `ai-commit-fallback`, `ai-title-explanations` | True, true, false respectively |
+| `ai-commit-request-timeout-seconds`, `ai-commit-attempts` | 45 seconds and 3; overall generation budget spans model steps and retries |
+| `ai-model-picker` | Enables standalone model-selection helper |
+
+Commit context limits also use `SCM_TOOLKIT_AI_NUM_CTX` (4096),
+`SCM_TOOLKIT_AI_MAX_DIFF_CHARS` (14000),
+`SCM_TOOLKIT_AI_MAX_FILE_CONTEXT_CHARS` (5000), and
+`SCM_TOOLKIT_AI_MAX_DIFF_SECTIONS` (20). Model-specific payload options,
+timeouts, keep-alive, streaming behavior, and memory fallback must survive
+migration rather than being replaced by a single global model selection.
+
+## Verification and migration follow-up
+
+Existing coverage includes [commit generation](../tests/commits/title-generation.py),
+[Core ML](../tests/commits/coreml-backend.py),
+[worker lifecycle](../tests/commits/ollama-concurrency.py),
+[manual spelling](../tests/commits/manual-spellcheck.py),
+[filename spelling](../tests/spellcheck/filename-spellcheck.js),
+[search](../tests/search/workspace_search/core.js),
+[review reply](../tests/pr/ai-review-reply.js),
+[sensitive text](../tests/commits/sensitive-context.py),
+[sensitive media](../tests/commits/sensitive-media.py), and
+[settings model setup](../tests/installation/model-setup.py).
+See the [CI test inventory](../scripts/ci/ci-test-groups.json).
+
+For subsequent migration changes, reconcile each row with the scheduler's
+entry points and test that all managed clients enter the shared admission
+boundary. Check both installed and running model inventory, explicit endpoint
+overrides, external handoffs, fallback behavior, and sensitive local-only
+constraints. Native OCR and deterministic scanning should remain distinct
+from model-server requests. This documentation-only audit does not claim that
+runtime migration, live concurrency, or external model residency has been
+verified; those require a running supported installation and later tasks.
