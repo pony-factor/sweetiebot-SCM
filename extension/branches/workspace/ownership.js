@@ -13,9 +13,25 @@ const exec = promisify(execFile);
 const windows = new WeakMap();
 const database = () => path.join(path.dirname(independentWorkspaceParent()), 'worktree-ownership.sqlite3');
 
+function sanitizeGitEnvironment(environment = process.env) {
+  // VS Code can inherit Git's inline-config protocol from a launcher or an
+  // extension host. A stale count with a missing value makes every Git command
+  // fail before it can inspect the workspace.
+  for (const key of Object.keys(environment)) {
+    if (/^GIT_CONFIG_(?:KEY|VALUE)_\d+$/.test(key) || key === 'GIT_CONFIG_COUNT') {
+      delete environment[key];
+    }
+  }
+  return environment;
+}
+
+function gitEnvironment() {
+  return sanitizeGitEnvironment({ ...process.env, LC_ALL: 'C' });
+}
+
 async function checkoutAt(location) {
   let output;
-  const env = { ...process.env, LC_ALL: 'C' };
+  const env = gitEnvironment();
   // Identify the checkout represented by the folder, even when VS Code was
   // launched from a shell with Git plumbing overrides.
   for (const key of ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_COMMON_DIR', 'GIT_INDEX_FILE']) delete env[key];
@@ -175,5 +191,5 @@ async function withCheckoutMaintenance(location, work, { vscode, throwOnBusy = B
   finally { await transact({ action: 'release', owner }); }
 }
 
-module.exports = { createWindowOwner, registerWindowOwnership, assertWindowOwnership,
+module.exports = { createWindowOwner, gitEnvironment, sanitizeGitEnvironment, registerWindowOwnership, assertWindowOwnership,
   withWindowOpening, waitForWindowActivation, withCheckoutMaintenance };

@@ -35,7 +35,7 @@ const { registerOpenFileOnGitHub } = require('./github/file');
 const { registerBranchMaintenance } = require('./branches/maintenance');
 const { registerCloudRepoSync } = require('./branches/cloud-repo-sync');
 const { registerWorkspaceCleanup } = require('./branches/workspace/prune');
-const { registerWindowOwnership } = require('./branches/workspace/ownership');
+const { registerWindowOwnership, sanitizeGitEnvironment } = require('./branches/workspace/ownership');
 let stopWindowOwnership;
 const { registerManagedWindowActivity, stopManagedWindowActivity } = require('./branches/workspace/activity');
 const { registerPushRecovery } = require('./commits/recovery/push');
@@ -452,6 +452,7 @@ function settings() {
 
 async function activate(context) {
   try {
+    sanitizeGitEnvironment();
     stopWindowOwnership = await registerWindowOwnership(vscode, context);
   } catch (error) {
     void vscode.window.showErrorMessage('Sweetiebot could not activate this workspace. ' + error.message);

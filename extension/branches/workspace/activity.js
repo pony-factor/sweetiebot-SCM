@@ -8,7 +8,7 @@ const { spawn } = require('node:child_process');
 const { promisify } = require('node:util');
 const { independentWorkspaceParent } = require('./trust');
 const { isWorkspaceDirectory, workspaceFileName } = require('./layout');
-const { assertWindowOwnership } = require('./ownership');
+const { assertWindowOwnership, gitEnvironment } = require('./ownership');
 const { MANIFEST, ACTIVATED, SESSION_PREFIX } = require('./prune');
 
 const exec = promisify(execFile);
@@ -37,7 +37,9 @@ async function findManagedGroups(vscode, {
   baseDirectory = independentWorkspaceParent(), io = fs, gitRoot
 } = {}) {
   const rootOf = gitRoot || (async location =>
-    (await exec('git', ['-C', location, 'rev-parse', '--show-toplevel'], { timeout: 10000 })).stdout.trim());
+    (await exec('git', ['-C', location, 'rev-parse', '--show-toplevel'], {
+      timeout: 10000, env: gitEnvironment()
+    })).stdout.trim());
   const groups = new Set();
   // Saved shared-main windows have their own workspace file, but their Git
   // folders point outside Sweetiebot storage. Track that file independently.

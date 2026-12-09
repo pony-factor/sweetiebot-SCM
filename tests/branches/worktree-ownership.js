@@ -164,6 +164,11 @@ async function suite() {
 }
 
 if (process.argv[2] === 'host') {
+  // Simulate VS Code inheriting an incomplete inline Git config from its
+  // launcher. The ownership probe must sanitize it before invoking Git.
+  process.env.GIT_CONFIG_COUNT = '1';
+  process.env.GIT_CONFIG_KEY_0 = 'core.hooksPath';
+  delete process.env.GIT_CONFIG_VALUE_0;
   const owner = createWindowOwner();
   process.on('message', async ({ action, args }) => {
     try {
