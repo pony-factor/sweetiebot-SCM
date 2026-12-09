@@ -325,7 +325,13 @@ def load_settings():
             settings[name] = read_git_string(
                 git_key,
                 default,
-                preserve_empty=name in {"branchNameDisabledPacks", "customWorkbenchCssPath"},
+                preserve_empty=name in {
+                    "branchNameDisabledPacks", "customWorkbenchCssPath",
+                    # An explicit empty optional model is a user selection, not
+                    # permission to substitute a future shared backend default.
+                    "workspaceSearchChatModel", "sensitiveScanModel",
+                    "sensitiveScanVisionModel",
+                },
             )
     # Honor an existing right-hand preference until the user saves a dropdown choice.
     new_position = read_git_string(SETTING_KEYS["kefaniaCloseButtonPosition"], None)

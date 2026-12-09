@@ -82,6 +82,53 @@ class GitConfigTests(unittest.TestCase):
                 toolkit_settings.migrate_legacy_git_settings()
                 self.assertEqual(config.read_bytes(), before)
 
+    def test_model_preferences_survive_namespace_migration(self):
+        selections = {
+            "aiBackend": "coreml",
+            "aiCoremlModel": "custom-coreml",
+            "aiCoremlLowMemoryModel": "custom-small-coreml",
+            "aiCommitModel": "custom:commit",
+            "aiCommitLowMemoryModel": "custom:small",
+            "spellcheckModel": "custom:spell",
+            "spellcheckThinkingEffort": "default",
+            "aiReviewModel": "custom:review",
+            "workspaceSearchEmbeddingModel": "custom:embed",
+            "workspaceSearchChatModel": "",
+            "sensitiveScanModel": "custom:scan",
+            "sensitiveScanVisionModel": "",
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            config = Path(directory) / "gitconfig"
+            with patch.dict(os.environ, {"GIT_CONFIG_GLOBAL": str(config),
+                                         "GIT_CONFIG_NOSYSTEM": "1"}):
+                def set_value(key, value):
+                    subprocess.run(["git", "config", "--global", key, value],
+                                   check=True, capture_output=True, text=True)
+
+                for name, value in selections.items():
+                    key = toolkit_settings.SETTING_KEYS[name]
+                    set_value(key.replace("sweetiebot.", "scm-toolkit.", 1), value)
+                set_value("sweetiebot.ai-review-model", "current:review")
+                selections["aiReviewModel"] = "current:review"
+                set_value("scm-toolkit.workspace-search-ask-ollama", "false")
+                set_value("scm-toolkit.ai-commit-fallback", "false")
+                set_value("user.name", "Unrelated")
+                with patch.dict(toolkit_settings.DEFAULT_SETTINGS, {
+                    "workspaceSearchChatModel": "future:chat",
+                    "sensitiveScanVisionModel": "future:vision",
+                }):
+                    for phase in ("before", "after", "repeated"):
+                        with self.subTest(phase=phase):
+                            settings = toolkit_settings.load_settings()
+                            for name, value in selections.items():
+                                self.assertEqual(settings[name], value, name)
+                            self.assertFalse(settings["workspaceSearchAskOllama"])
+                            self.assertFalse(settings["aiCommitFallback"])
+                        toolkit_settings.migrate_legacy_git_settings()
+                self.assertEqual(subprocess.check_output(
+                    ["git", "config", "--global", "--get", "user.name"],
+                    text=True).strip(), "Unrelated")
+
     def test_every_default_has_a_git_config_key(self):
         self.assertEqual(
             set(toolkit_settings.DEFAULT_SETTINGS),
