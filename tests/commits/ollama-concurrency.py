@@ -336,6 +336,81 @@ class WorkerTests(unittest.TestCase):
 
 
 class SharedSchedulerTests(unittest.TestCase):
+    def setUp(self):
+        # Scheduler lease tests must not depend on a real local Ollama service.
+        probe = patch.object(scheduler, "probe_running_models", return_value={"models": []})
+        probe.start()
+        self.addCleanup(probe.stop)
+
+    def test_residency_reconciles_external_loads_evictions_and_restarts(self):
+        first = {"name": "shared:latest", "digest": "a" * 64, "context_length": 4096}
+        second = {"name": "external:latest", "digest": "b" * 64, "context_length": 8192}
+        alias = {**first, "name": "alias:latest"}
+        with tempfile.TemporaryDirectory() as folder:
+            directory = Path(folder)
+            def refresh(*models):
+                snapshot = scheduler.refresh_ollama_residency(
+                    directory, probe=lambda: {"models": list(models)})
+                path = directory / "residency.json"
+                self.assertEqual(json.loads(path.read_text()), snapshot)
+                self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+                return snapshot["models"]
+            self.assertEqual(refresh(first), [first])
+            self.assertEqual(refresh(first, alias, second), [alias, second, first])
+            # Same name with a different artifact must replace old evidence.
+            changed = {**first, "digest": "c" * 64, "context_length": 16384}
+            self.assertEqual(refresh(changed, second), [second, changed])
+            self.assertEqual(refresh(), [])  # A successful empty response is authoritative.
+
+    def test_residency_unavailable_is_not_an_empty_running_inventory(self):
+        with tempfile.TemporaryDirectory() as folder:
+            directory = Path(folder)
+            model = {"name": "shared", "digest": "a" * 64}
+            scheduler.refresh_ollama_residency(directory, probe=lambda: {"models": [model]})
+            def unavailable():
+                raise TimeoutError("private detail")
+            def broken_transport():
+                raise RuntimeError("private transport detail")
+            for probe in (unavailable, broken_transport, lambda: {},
+                          lambda: {"models": [model, {"name": "bad"}]}):
+                snapshot = scheduler.refresh_ollama_residency(directory, probe=probe)
+                self.assertIsNone(snapshot["models"])
+                self.assertEqual(json.loads((directory / "residency.json").read_text()), snapshot)
+                self.assertNotIn("private detail", json.dumps(snapshot))
+            self.assertEqual(scheduler.refresh_ollama_residency(
+                directory, probe=lambda: {"models": [model]})["models"], [model])
+
+    def test_residency_refresh_is_serialized_and_does_not_hold_admission_guard(self):
+        with tempfile.TemporaryDirectory() as folder:
+            directory = Path(folder)
+            fd = scheduler.open_lock(directory / "residency.lock")
+            try:
+                self.assertTrue(scheduler.try_lock(fd))
+                def unexpected():
+                    self.fail("Concurrent refresh started a second probe")
+                self.assertIsNone(scheduler.refresh_ollama_residency(directory, probe=unexpected))
+            finally:
+                scheduler.os.close(fd)
+            def probe():
+                # Probe may run while another client acquires admission.
+                with scheduler.request_slot(directory=directory):
+                    return {"models": []}
+            self.assertEqual(scheduler.refresh_ollama_residency(directory, probe=probe)["models"], [])
+
+    def test_admitted_ollama_work_reconciles_without_assuming_residency(self):
+        with tempfile.TemporaryDirectory() as folder:
+            directory = Path(folder)
+            with patch.object(scheduler, "probe_running_models", return_value={"models": []}) as probe:
+                with scheduler.request_slot(directory=directory, source="search", operation="/api/chat"):
+                    self.assertFalse((directory / "residency.json").exists())
+                self.assertEqual(json.loads((directory / "residency.json").read_text())["models"], [])
+                with self.assertRaises(RuntimeError):
+                    with scheduler.request_slot(directory=directory, source="commit", operation="/api/generate"):
+                        raise RuntimeError("inference failed")
+                with scheduler.request_slot(directory=directory, source="coreml", operation="/api/generate"):
+                    pass
+                self.assertEqual(probe.call_count, 2)
+
     def test_diagnostics_correlate_admission_completion_and_failure_without_content(self):
         with tempfile.TemporaryDirectory() as folder:
             directory = Path(folder)
@@ -395,6 +470,7 @@ class SharedSchedulerTests(unittest.TestCase):
             "spec=importlib.util.spec_from_file_location('scheduler', sys.argv[1]); "
             "module=importlib.util.module_from_spec(spec); spec.loader.exec_module(module); "
             "directory=Path(sys.argv[2]); module.scheduler_directory=lambda: directory; "
+            "module.probe_running_models=lambda: {'models': []}; "
             "sys.argv=['scheduler','--lease','interactive','--source','search','--operation','/api/embed']; "
             "raise SystemExit(module.main())"
         )
