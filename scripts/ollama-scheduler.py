@@ -25,7 +25,10 @@ BASE_RESERVATION_MIB = 8192
 ACTIVE = re.compile(r"^active-(\d+)-([0-9a-f]{32})$")
 INFERENCE_ENDPOINTS = frozenset({"/api/generate", "/api/chat", "/api/embed", "/api/embeddings"})
 AGING_NS = 30 * 10**9
-TICKET = re.compile(r"^ticket-([01])-(\d+)-([0-9a-f]{32})$")
+PRIORITY_ORDER = ("interactive", "normal", "background")
+# Keep legacy ticket codes stable while inserting normal between existing classes.
+TICKET_PRIORITIES = ("interactive", "background", "normal")
+TICKET = re.compile(r"^ticket-([012])-(\d+)-([0-9a-f]{32})$")
 
 
 DIAGNOSTIC_BYTES = 1024 * 1024
@@ -50,7 +53,7 @@ def diagnostic_record(item):
         return None
     if (item.get("event") not in DIAGNOSTIC_EVENTS or item.get("source") not in DIAGNOSTIC_SOURCES
             or item.get("operation") not in DIAGNOSTIC_OPERATIONS or item.get("outcome") not in DIAGNOSTIC_OUTCOMES
-            or item.get("priority") not in ("interactive", "background")):
+            or item.get("priority") not in PRIORITY_ORDER):
         return None
     stamp = item.get("timestamp")
     request_id = item.get("request_id")
@@ -291,8 +294,8 @@ def next_ticket(directory, mine):
                     continue
             finally:
                 os.close(fd)
-        priority, arrival = int(match[1]), int(match[2])
-        effective = 0 if now - arrival >= AGING_NS else priority
+        priority, arrival = TICKET_PRIORITIES[int(match[1])], int(match[2])
+        effective = 0 if now - arrival >= AGING_NS else PRIORITY_ORDER.index(priority)
         pending.append((effective, arrival, entry.name, entry))
     return min(pending)[-1] if pending else None
 
@@ -310,7 +313,7 @@ def request_slot(priority="interactive", *, wait_timeout=WAIT_SECONDS,
     Persist only priority, arrival, and numeric reservation metadata. A
     legacy/exclusive request still conflicts with every adaptive lease.
     """
-    if priority not in ("interactive", "background"):
+    if priority not in PRIORITY_ORDER:
         raise ValueError("Unknown Ollama request priority.")
     if type(reserve_mib) is not int or not 0 <= reserve_mib <= 2**31 - 1:
         raise ValueError("Invalid Ollama memory reservation.")
@@ -342,7 +345,7 @@ def request_slot(priority="interactive", *, wait_timeout=WAIT_SECONDS,
     try:
         with guard(directory):
             arrival = time.monotonic_ns()
-            rank = 0 if priority == "interactive" else 1
+            rank = TICKET_PRIORITIES.index(priority)
             ticket = directory / f"ticket-{rank}-{arrival}-{uuid.uuid4().hex}"
             ticket_fd = open_lock(ticket, exclusive=True)
             fcntl.flock(ticket_fd, fcntl.LOCK_EX)
@@ -413,7 +416,7 @@ def request_slot(priority="interactive", *, wait_timeout=WAIT_SECONDS,
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--lease", choices=("interactive", "background"), required=True)
+    parser.add_argument("--lease", choices=PRIORITY_ORDER, required=True)
     parser.add_argument("--reserve-mib", type=int, default=0)
     parser.add_argument("--source", choices=sorted(DIAGNOSTIC_SOURCES), default="unknown")
     parser.add_argument("--operation", choices=sorted(DIAGNOSTIC_OPERATIONS), default="unknown")

@@ -1,11 +1,14 @@
 """Private, versioned local inference IPC for a single OS account."""
 from concurrent.futures import Future
 from contextlib import contextmanager
+import errno
+import fcntl
 import json
 import os
 from pathlib import Path
 import socket
 import stat
+import subprocess
 import threading
 import time
 
@@ -16,7 +19,6 @@ DEFAULT_TIMEOUT = 300
 
 class IPCError(Exception):
     """An IPC failure; never includes model input or output."""
-
 
 
 class ColdStartCoordinator:
@@ -92,12 +94,46 @@ def check_socket(path):
 
 
 @contextmanager
+def manager_lease(path):
+    """Serialize listener ownership across processes; never unlink the lease file."""
+    lock = path.with_name(path.name + '.lock')
+    fd = os.open(lock, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
+    try:
+        info = os.fstat(fd)
+        if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid()
+                or stat.S_IMODE(info.st_mode) != 0o600 or info.st_nlink != 1):
+            raise IPCError('Unsafe inference manager lease')
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        yield
+    finally:
+        os.close(fd)
+
+
+def remove_stale_socket(path):
+    try:
+        check_socket(path)
+    except FileNotFoundError:
+        return
+    # A live legacy listener might not yet hold the new lease. Never remove a
+    # responsive endpoint or treat timeouts/permission errors as termination.
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as probe:
+        probe.settimeout(0.25)
+        try:
+            probe.connect(str(path))
+        except ConnectionRefusedError:
+            path.unlink()
+        else:
+            raise OSError(errno.EADDRINUSE, 'Inference manager already listening')
+
+
+@contextmanager
 def listener(socket_path=None):
-    """The manager owns this listener; never remove another instance's socket."""
+    """Own the listener and recover a stale endpoint after manager termination."""
     path = Path(socket_path) if socket_path is not None else endpoint()
     check_directory(path, create=True)
-    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as server:
-        server.bind(str(path))  # Existing or stale endpoints fail closed.
+    with manager_lease(path), socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as server:
+        remove_stale_socket(path)
+        server.bind(str(path))
         info = path.lstat()
         try:
             path.chmod(0o600)
@@ -110,6 +146,37 @@ def listener(socket_path=None):
                     path.unlink()
             except FileNotFoundError:
                 pass
+
+
+def supervise_manager(command, stop, *, initial_delay=0.25, maximum_delay=5, stable_after=30):
+    """Restart a trusted manager command after exit; stop only on supervisor shutdown.
+
+    The caller owns the supervisor and supplies a threading.Event. The command
+    must be a trusted local installation command, never IPC request data.
+    In-flight requests are not replayed by the supervisor.
+    """
+    if not 0 < initial_delay <= maximum_delay or stable_after <= 0:
+        raise ValueError('Invalid manager restart policy')
+    delay = initial_delay
+    while not stop.is_set():
+        started = time.monotonic()
+        child = subprocess.Popen(command, stdin=subprocess.DEVNULL, close_fds=True)
+        try:
+            while child.poll() is None and not stop.wait(0.05):
+                pass
+        finally:
+            if child.poll() is None:
+                child.terminate()
+                try:
+                    child.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    child.kill()
+                    child.wait()
+        if time.monotonic() - started >= stable_after:
+            delay = initial_delay
+        if stop.wait(delay):
+            break
+        delay = min(maximum_delay, delay * 2)
 
 
 def remaining(deadline):

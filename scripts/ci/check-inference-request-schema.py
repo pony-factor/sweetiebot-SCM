@@ -45,6 +45,11 @@ class InferenceRequestSchemaTests(unittest.TestCase):
             with self.subTest(operation=example["operation"], source=example["source"]):
                 VALIDATOR.validate(json.loads(json.dumps(example, allow_nan=False)))
 
+    def test_all_priority_classes(self):
+        for priority in ("interactive", "normal", "background"):
+            with self.subTest(priority=priority):
+                VALIDATOR.validate(request(priority=priority))
+
     def test_invalid_envelopes(self):
         invalid = [
             request(version=2), request(requestId="a" * 32 + "\n"), request(requestId="A" * 32),
@@ -84,7 +89,7 @@ class InferenceRequestSchemaTests(unittest.TestCase):
         wire = subprocess.check_output(["node", "-e", """
 const request = {
   version: 1, requestId: 'b'.repeat(32), source: 'search',
-  priority: 'interactive', operation: '/api/chat', backend: 'ollama',
+  priority: 'normal', operation: '/api/chat', backend: 'ollama',
   timeoutMs: 120000, payload: { model: 'model', stream: false,
     messages: [{ role: 'user', content: '你好' }], options: { num_ctx: 4096 } }
 };
@@ -92,6 +97,7 @@ process.stdout.write(JSON.stringify(request));
 """], text=True, encoding="utf-8")
         example = json.loads(wire)
         VALIDATOR.validate(example)
+        self.assertEqual(example["priority"], "normal")
         self.assertEqual(example["payload"]["messages"][0]["content"], "你好")
         self.assertEqual(example["payload"]["options"]["num_ctx"], 4096)
 

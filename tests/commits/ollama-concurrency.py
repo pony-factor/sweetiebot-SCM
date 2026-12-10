@@ -395,7 +395,7 @@ class SharedSchedulerTests(unittest.TestCase):
             "spec=importlib.util.spec_from_file_location('scheduler', sys.argv[1]); "
             "module=importlib.util.module_from_spec(spec); spec.loader.exec_module(module); "
             "directory=Path(sys.argv[2]); module.scheduler_directory=lambda: directory; "
-            "sys.argv=['scheduler','--lease','interactive','--source','search','--operation','/api/embed']; "
+            "sys.argv=['scheduler','--lease','normal','--source','search','--operation','/api/embed']; "
             "raise SystemExit(module.main())"
         )
         import select
@@ -410,6 +410,7 @@ class SharedSchedulerTests(unittest.TestCase):
             records = scheduler.read_inference_diagnostics(Path(folder))
             self.assertEqual({r["outcome"] for r in records if r["event"] == "inference_finished"},
                              {"completed", "failed", "abandoned"})
+            self.assertEqual({r["priority"] for r in records}, {"normal"})
 
     def test_cross_feature_model_residency_preserves_model_and_options(self):
         for endpoint in ("/api/generate", "/api/chat", "/api/embed"):
@@ -512,15 +513,31 @@ class SharedSchedulerTests(unittest.TestCase):
                 return path
 
             background = ticket(1, now - 10 * 10**9, 1)
+            normal = ticket(2, now - 5 * 10**9, 4)
+            later_normal = ticket(2, now - 4 * 10**9, 5)
             foreground = ticket(0, now - 2 * 10**9, 2)
             later_foreground = ticket(0, now - 10**9, 3)
             with patch.object(scheduler.time, "monotonic_ns", return_value=now):
                 self.assertEqual(scheduler.next_ticket(directory, background), foreground)
                 self.assertEqual(scheduler.next_ticket(directory, later_foreground), foreground)
+                # Keep legacy background code 1 below new normal code 2.
+                self.assertEqual(scheduler.next_ticket(directory, normal), foreground)
+                foreground.unlink()
+                self.assertEqual(scheduler.next_ticket(directory, normal), later_foreground)
+                later_foreground.unlink()
+                self.assertEqual(scheduler.next_ticket(directory, later_normal), normal)
             # Older background work becomes eligible rather than starving
             # under a continuous sequence of newer interactive requests.
             with patch.object(scheduler.time, "monotonic_ns", return_value=now + scheduler.AGING_NS):
-                self.assertEqual(scheduler.next_ticket(directory, later_foreground), background)
+                self.assertEqual(scheduler.next_ticket(directory, later_normal), background)
+                background.unlink()
+                self.assertEqual(scheduler.next_ticket(directory, later_normal), normal)
+
+    def test_invalid_priority_is_rejected(self):
+        with tempfile.TemporaryDirectory() as folder:
+            with self.assertRaisesRegex(ValueError, "Unknown Ollama request priority"):
+                with scheduler.request_slot("urgent", directory=Path(folder)):
+                    self.fail("Unknown priority was admitted")
 
     def test_detached_commit_work_is_background_and_direct_work_is_interactive(self):
         with patch.dict(scheduler.os.environ, clear=True):
@@ -569,14 +586,21 @@ class SharedSchedulerTests(unittest.TestCase):
                     if time.monotonic() >= until:
                         self.fail("Background request did not queue.")
                     time.sleep(.02)
+                normal = child("normal")
+                await_ticket(2)
                 interactive = child("interactive")
                 await_ticket(0)
                 import select
-                self.assertFalse(select.select([interactive.stdout, background.stdout], [], [], .1)[0])
+                self.assertFalse(select.select([interactive.stdout, normal.stdout, background.stdout], [], [], .1)[0])
             read_ready(interactive)
-            self.assertFalse(select.select([background.stdout], [], [], .1)[0])
+            self.assertFalse(select.select([normal.stdout, background.stdout], [], [], .1)[0])
             interactive.kill()
             interactive.wait(timeout=5)
+            read_ready(normal)
+            self.assertFalse(select.select([background.stdout], [], [], .1)[0])
+            normal.stdin.close()
+            normal.stdin = None
+            normal.wait(timeout=5)
             read_ready(background)
             background.stdin.close()
             background.stdin = None
