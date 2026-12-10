@@ -4,6 +4,7 @@ from __future__ import annotations
 import argparse
 from contextlib import contextmanager
 from datetime import datetime, timezone
+import hashlib
 import json
 import fcntl
 import os
@@ -29,6 +30,16 @@ PRIORITY_ORDER = ("interactive", "normal", "background")
 # Keep legacy ticket codes stable while inserting normal between existing classes.
 TICKET_PRIORITIES = ("interactive", "background", "normal")
 TICKET = re.compile(r"^ticket-([012])-(\d+)-([0-9a-f]{32})$")
+GROUP_KEY = re.compile(r"[0-9a-f]{64}")
+MODEL_TAG = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/-]{0,255}")
+MAX_GROUP_ADMISSIONS = 3
+GROUP_IDLE_NS = 60 * 10**9
+RUNNER_OPTIONS = frozenset({"num_ctx", "num_batch", "num_gpu", "main_gpu",
+                            "num_thread", "use_mmap", "use_mlock"})
+REQUEST_OPTIONS = frozenset({"num_predict", "temperature", "top_k", "top_p", "min_p",
+                             "seed", "stop", "repeat_penalty", "repeat_last_n",
+                             "presence_penalty", "frequency_penalty", "typical_p",
+                             "mirostat", "mirostat_eta", "mirostat_tau"})
 
 
 DIAGNOSTIC_BYTES = 1024 * 1024
@@ -157,6 +168,29 @@ def inference_payload(endpoint, payload):
     return prepared
 
 
+def model_group_key(endpoint, payload):
+    """Conservative scheduling affinity, not a model alias or residency claim."""
+    if endpoint not in INFERENCE_ENDPOINTS or not isinstance(payload, dict):
+        return ""
+    model = payload.get("model")
+    if (not isinstance(model, str) or not MODEL_TAG.fullmatch(model)
+            or payload.get("keep_alive", MODEL_KEEP_ALIVE) != MODEL_KEEP_ALIVE
+            or not any(key in payload for key in ("prompt", "messages", "input"))):
+        return ""
+    options = payload.get("options", {})
+    if not isinstance(options, dict) or set(options) - RUNNER_OPTIONS - REQUEST_OPTIONS:
+        return ""
+    runner = []
+    for key in sorted(RUNNER_OPTIONS & options.keys()):
+        value = options[key]
+        if type(value) is not bool and (type(value) is not int or abs(value) > 2**53 - 1):
+            return ""
+        runner.append([key, value])
+    family = "embedding" if endpoint in ("/api/embed", "/api/embeddings") else "generation"
+    data = json.dumps([family, model, runner], separators=(",", ":")).encode("ascii")
+    return hashlib.sha256(data).hexdigest()
+
+
 def input_bytes(payload):
     def size(value):
         if isinstance(value, str):
@@ -278,6 +312,48 @@ def try_lock(fd, shared=False):
         return False
 
 
+def read_group(directory, now):
+    """Read bounded, advisory affinity state under the queue guard."""
+    try:
+        fd = open_lock(directory / "last-group")
+        try:
+            data = os.pread(fd, 128, 0).decode("ascii")
+        finally:
+            os.close(fd)
+        key, count, stamp = data.split()
+        count, stamp = int(count), int(stamp)
+        if (GROUP_KEY.fullmatch(key) and 1 <= count <= MAX_GROUP_ADMISSIONS
+                and 0 <= now - stamp <= GROUP_IDLE_NS):
+            return key, count
+    except (OSError, ValueError, UnicodeError):
+        pass
+    return "", 0
+
+
+def record_group(directory, key, now):
+    """Only admitted requests update the group; errors leave normal FIFO available."""
+    old_key, count = read_group(directory, now)
+    try:
+        fd = open_lock(directory / "last-group")
+        try:
+            data = (f"{key} {min(MAX_GROUP_ADMISSIONS, count + 1) if key == old_key else 1} {now}"
+                    .encode("ascii") if key else b"")
+            os.ftruncate(fd, 0)
+            os.write(fd, data)
+        finally:
+            os.close(fd)
+    except OSError:
+        pass
+
+
+def ticket_group(fd):
+    try:
+        data = os.pread(fd, 65, 0).decode("ascii")
+        return data if GROUP_KEY.fullmatch(data) else ""
+    except (OSError, UnicodeError):
+        return ""
+
+
 def next_ticket(directory, mine):
     """Called under the queue guard; reclaim unlocked stale tickets."""
     now = time.monotonic_ns()
@@ -286,18 +362,32 @@ def next_ticket(directory, mine):
         match = TICKET.fullmatch(entry.name)
         if not match:
             continue
-        if entry != mine:
-            fd = open_lock(entry)
-            try:
-                if try_lock(fd):
-                    entry.unlink(missing_ok=True)
-                    continue
-            finally:
-                os.close(fd)
+        fd = open_lock(entry)
+        try:
+            if entry != mine and try_lock(fd):
+                entry.unlink(missing_ok=True)
+                continue
+            key = ticket_group(fd)
+        finally:
+            os.close(fd)
         priority, arrival = TICKET_PRIORITIES[int(match[1])], int(match[2])
         effective = 0 if now - arrival >= AGING_NS else PRIORITY_ORDER.index(priority)
-        pending.append((effective, arrival, entry.name, entry))
-    return min(pending)[-1] if pending else None
+        pending.append((effective, arrival, entry.name, entry, key))
+    if not pending:
+        return None
+    pending.sort()
+    oldest = pending[0]
+    # Aged requests, unknown/legacy leases, and higher priorities always win.
+    # Grouping is bounded even when the preferred model has an endless queue.
+    if oldest[4] and now - oldest[1] < AGING_NS:
+        key, count = read_group(directory, now)
+        if key and count < MAX_GROUP_ADMISSIONS:
+            for candidate in pending:
+                if candidate[0] != oldest[0]:
+                    break
+                if candidate[4] == key:
+                    return candidate[3]
+    return oldest[3]
 
 
 def workload_priority():
@@ -307,16 +397,21 @@ def workload_priority():
 @contextmanager
 def request_slot(priority="interactive", *, wait_timeout=WAIT_SECONDS,
                  cancelled=lambda: False, directory=None, reserve_mib=0,
-                 memory_probe=available_memory_mib, source="unknown", operation="unknown"):
+                 memory_probe=available_memory_mib, source="unknown", operation="unknown",
+                 group_key=""):
     """Hold a request lease and optional conservative memory reservation.
 
-    Persist only priority, arrival, and numeric reservation metadata. A
-    legacy/exclusive request still conflicts with every adaptive lease.
+    Persist priority, arrival, numeric reservation metadata, and optional
+    hashed compatibility affinity. Legacy/exclusive requests retain FIFO and
+    still conflict with every adaptive lease.
     """
     if priority not in PRIORITY_ORDER:
         raise ValueError("Unknown Ollama request priority.")
     if type(reserve_mib) is not int or not 0 <= reserve_mib <= 2**31 - 1:
         raise ValueError("Invalid Ollama memory reservation.")
+    if not isinstance(group_key, str) or (group_key and not GROUP_KEY.fullmatch(group_key)):
+        raise ValueError("Invalid Ollama request group.")
+    group_key = group_key if reserve_mib else ""
     directory = Path(directory) if directory is not None else scheduler_directory()
     private_directory(directory)
     ticket = None
@@ -349,6 +444,8 @@ def request_slot(priority="interactive", *, wait_timeout=WAIT_SECONDS,
             ticket = directory / f"ticket-{rank}-{arrival}-{uuid.uuid4().hex}"
             ticket_fd = open_lock(ticket, exclusive=True)
             fcntl.flock(ticket_fd, fcntl.LOCK_EX)
+            if group_key:
+                os.write(ticket_fd, group_key.encode("ascii"))
         while True:
             if cancelled():
                 raise InterruptedError("Ollama request was cancelled while queued.")
@@ -370,6 +467,7 @@ def request_slot(priority="interactive", *, wait_timeout=WAIT_SECONDS,
                                 reservation_fd = open_lock(reservation, exclusive=True)
                                 fcntl.flock(reservation_fd, fcntl.LOCK_EX)
                             active_count = len(weights) + 1
+                            record_group(directory, group_key, time.monotonic_ns())
                             ticket.unlink()
                             os.close(ticket_fd)
                             ticket_fd = None
@@ -420,13 +518,14 @@ def main():
     parser.add_argument("--reserve-mib", type=int, default=0)
     parser.add_argument("--source", choices=sorted(DIAGNOSTIC_SOURCES), default="unknown")
     parser.add_argument("--operation", choices=sorted(DIAGNOSTIC_OPERATIONS), default="unknown")
+    parser.add_argument("--group-key", default="")
     args = parser.parse_args()
     # The extension holds stdin open during its HTTP request. Parent exit
     # closes the pipe even if its request was still queued.
     cancelled = lambda: bool(select.select([sys.stdin], [], [], 0)[0])
     try:
         with request_slot(args.lease, cancelled=cancelled, reserve_mib=args.reserve_mib,
-                          source=args.source, operation=args.operation):
+                          source=args.source, operation=args.operation, group_key=args.group_key):
             print("ready", flush=True)
             status = sys.stdin.buffer.read(1)
             if status == b"0":

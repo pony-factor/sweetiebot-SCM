@@ -533,6 +533,86 @@ class SharedSchedulerTests(unittest.TestCase):
                 background.unlink()
                 self.assertEqual(scheduler.next_ticket(directory, later_normal), normal)
 
+    def test_group_key_matches_javascript_and_preserves_compatibility(self):
+        payload = {"model": "shared:local", "prompt": "first", "options": {
+            "num_ctx": 8192, "num_gpu": 1, "temperature": .2, "num_predict": 32}}
+        key = scheduler.model_group_key("/api/generate", payload)
+        self.assertRegex(key, r"^[0-9a-f]{64}$")
+        self.assertEqual(key, scheduler.model_group_key("/api/chat", {
+            **payload, "prompt": "different", "options": {
+                "num_ctx": 8192, "num_gpu": 1, "temperature": .9, "num_predict": 64}}))
+        for changed in (
+            {**payload, "model": "other"},
+            {**payload, "options": {"num_ctx": 4096, "num_gpu": 1}},
+            {**payload, "keep_alive": 0},
+            {**payload, "options": {"unknown_runner_option": True}},
+        ):
+            self.assertNotEqual(key, scheduler.model_group_key("/api/generate", changed))
+        self.assertEqual(scheduler.model_group_key("/api/generate", {**payload, "keep_alive": 0}), "")
+        self.assertEqual(scheduler.model_group_key("/api/generate", {
+            **payload, "options": {"unknown_runner_option": True}}), "")
+        self.assertNotEqual(key, scheduler.model_group_key("/api/embed", payload))
+        self.assertEqual(scheduler.model_group_key("/api/show", payload), "")
+        js = Path(scheduler.__file__).resolve().parents[1] / "extension/search/ollama-scheduler.js"
+        result = subprocess.run(["node", "-e",
+            "console.log(require(process.argv[1]).modelGroupKey('/api/generate', JSON.parse(process.argv[2])))",
+            str(js), json.dumps(payload)], capture_output=True, text=True, check=True, timeout=10)
+        self.assertEqual(result.stdout.strip(), key)
+
+    def test_grouping_is_bounded_by_priority_aging_and_admission_count(self):
+        with tempfile.TemporaryDirectory() as folder, ExitStack() as stack:
+            directory = Path(folder)
+            now = 100 * 10**9
+            key_a, key_b = "a" * 64, "b" * 64
+            def ticket(rank, arrival, suffix, key):
+                path = directory / f"ticket-{rank}-{arrival}-{suffix:032x}"
+                fd = scheduler.open_lock(path, exclusive=True)
+                stack.callback(scheduler.os.close, fd)
+                self.assertTrue(scheduler.try_lock(fd))
+                scheduler.os.write(fd, key.encode("ascii"))
+                return path
+
+            oldest = ticket(2, now - 5 * 10**9, 1, key_b)
+            same = ticket(2, now - 4 * 10**9, 2, key_a)
+            newer = ticket(2, now - 3 * 10**9, 3, key_a)
+            with patch.object(scheduler.time, "monotonic_ns", return_value=now):
+                self.assertEqual(scheduler.next_ticket(directory, same), oldest)
+                scheduler.record_group(directory, key_a, now)
+                self.assertEqual(scheduler.next_ticket(directory, oldest), same)
+                # A higher priority still wins regardless of model affinity.
+                foreground = ticket(0, now - 10**9, 4, key_b)
+                self.assertEqual(scheduler.next_ticket(directory, same), foreground)
+                foreground.unlink()
+                # Unknown/exclusive legacy work cannot be skipped.
+                unknown = ticket(2, now - 6 * 10**9, 5, "")
+                self.assertEqual(scheduler.next_ticket(directory, same), unknown)
+                unknown.unlink()
+                scheduler.record_group(directory, key_a, now)
+                same.unlink()
+                self.assertEqual(scheduler.next_ticket(directory, oldest), newer)
+                scheduler.record_group(directory, key_a, now)
+                self.assertEqual(scheduler.next_ticket(directory, newer), oldest)
+                scheduler.record_group(directory, key_b, now)
+                self.assertEqual(scheduler.next_ticket(directory, newer), oldest)
+                scheduler.record_group(directory, key_a, now)
+            with patch.object(scheduler.time, "monotonic_ns", return_value=now + 26 * 10**9):
+                self.assertEqual(scheduler.next_ticket(directory, newer), oldest)
+
+    def test_group_state_records_only_admission_and_expires(self):
+        with tempfile.TemporaryDirectory() as folder:
+            directory = Path(folder)
+            key = "a" * 64
+            with scheduler.request_slot(directory=directory, reserve_mib=1, group_key=key):
+                self.assertEqual(scheduler.read_group(directory, time.monotonic_ns()), (key, 1))
+                with self.assertRaises(TimeoutError):
+                    with scheduler.request_slot(directory=directory, reserve_mib=1, group_key="b" * 64,
+                                                wait_timeout=.05, memory_probe=lambda: 0):
+                        self.fail("Blocked request changed the active group")
+                self.assertEqual(scheduler.read_group(directory, time.monotonic_ns()), (key, 1))
+            self.assertEqual(scheduler.read_group(directory, time.monotonic_ns() + scheduler.GROUP_IDLE_NS + 1), ("", 0))
+            with scheduler.request_slot(directory=directory):
+                self.assertEqual(scheduler.read_group(directory, time.monotonic_ns()), ("", 0))
+
     def test_invalid_priority_is_rejected(self):
         with tempfile.TemporaryDirectory() as folder:
             with self.assertRaisesRegex(ValueError, "Unknown Ollama request priority"):

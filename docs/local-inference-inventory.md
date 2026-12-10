@@ -123,3 +123,21 @@ constraints. Native OCR and deterministic scanning should remain distinct
 from model-server requests. This documentation-only audit does not claim that
 runtime migration, live concurrency, or external model residency has been
 verified; those require a running supported installation and later tasks.
+
+### Bounded model-affinity grouping
+
+The shared Ollama queue can prefer a queued request matching the most recently
+admitted compatible model group, without modifying the request, combining its
+payload with another request, or making a new residency claim. Python and
+JavaScript compute the same SHA-256 affinity key from the exact model tag,
+operation family, and known runner settings. Sampling differences do not
+split groups. Unknown options, unload requests, Core ML, and legacy/exclusive
+leases do not receive affinity. Only the opaque key and bounded admission
+metadata are stored in the private scheduler directory; prompts and model
+outputs never enter the queue.
+
+Affinity is subordinate to priority and aging, cannot bypass an unknown
+FIFO head, and permits at most three consecutive admissions before reverting
+to FIFO. It expires after 60 seconds without admission. Memory limits and
+cancellation continue to apply to each individual request. Aliases are not
+assumed compatible merely because their names resemble each other.
