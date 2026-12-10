@@ -43,3 +43,24 @@ installed:
 ```sh
 python scripts/ci/check-inference-request-schema.py
 ```
+
+## Model artifact aliases
+
+The manager-side [alias resolver](../scripts/inference-model-aliases.py)
+resolves a requested Ollama model against a current `/api/tags` inventory
+from the selected local backend. Equal complete manifest SHA-256 digests
+produce the same artifact identity, including when distinct installed tags
+reference that manifest. A missing tag suffix means `:latest`; names and
+digests are not guessed from the model family, size, or quantization.
+
+Absent, malformed, remote, and conflicting metadata never establish alias
+compatibility. Core ML registered names do not yet supply immutable artifact
+digests. Do not treat two unresolved identities as equal.
+
+The resolver returns an artifact identity, not a complete runner identity.
+A residency registry must also compare backend instance and effective runner
+configuration before reusing a runner. Refresh inventory on tag changes and
+preserve the caller's original model selection and request payload. The
+resolver does not change existing client routing or start or stop models.
+
+Run its regression tests with `python tests/search/model-aliases.py`.
