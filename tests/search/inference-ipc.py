@@ -2,10 +2,13 @@
 import importlib.util
 import json
 from pathlib import Path
+import os
 import socket
 import subprocess
+import sys
 import tempfile
 import threading
+import time
 import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -67,6 +70,78 @@ class InferenceIPCTests(unittest.TestCase):
         self.path.symlink_to('/dev/null')
         with self.assertRaises(ipc.IPCError):
             ipc.request('echo', {}, socket_path=self.path)
+
+    def test_supervisor_recovers_terminated_manager(self):
+        child_code = """import runpy, sys, os
+ipc = runpy.run_path(sys.argv[1])
+with ipc['listener'](sys.argv[2]) as server:
+    while True:
+        ipc['serve_connection'](server.accept()[0], {
+            'pid': lambda payload: os.getpid(),
+            'terminate': lambda payload: os._exit(17),
+        })
+"""
+        stop = threading.Event()
+        supervisor = threading.Thread(
+            target=ipc.supervise_manager,
+            args=([sys.executable, '-c', child_code, str(ROOT / 'scripts/inference-ipc.py'),
+                   str(self.path)], stop),
+            kwargs={'initial_delay': 0.05, 'maximum_delay': 0.1},
+        )
+        supervisor.start()
+
+        def ready(previous=None):
+            deadline = time.monotonic() + 5
+            while time.monotonic() < deadline:
+                try:
+                    pid = ipc.request('pid', {}, 1, socket_path=self.path)
+                    if pid != previous:
+                        return pid
+                except (FileNotFoundError, ConnectionRefusedError):
+                    pass
+                time.sleep(0.02)
+            self.fail('Manager did not become ready')
+
+        try:
+            first = ready()
+            with self.assertRaises(OSError):
+                with ipc.listener(self.path):
+                    self.fail('Replaced an active manager')
+            with self.assertRaises(ipc.IPCError):
+                ipc.request('terminate', {}, 1, socket_path=self.path)
+            second = ready(first)
+            self.assertNotEqual(first, second)
+            self.assertEqual(ipc.request('pid', {}, 1, socket_path=self.path), second)
+            result = subprocess.run([
+                'node', '-e',
+                'require(process.argv[1]).request("pid", {}, 1000, process.argv[2])'
+                '.then(value => console.log(value), () => process.exitCode = 1);',
+                str(ROOT / 'extension/search/inference-ipc.js'), str(self.path)
+            ], check=True, capture_output=True, text=True, timeout=5)
+            self.assertEqual(int(result.stdout), second)
+        finally:
+            stop.set()
+            supervisor.join(7)
+            self.assertFalse(supervisor.is_alive())
+
+    def test_recovery_refuses_unsafe_endpoint_and_live_legacy_listener(self):
+        self.path.write_text('not a socket')
+        with self.assertRaises(ipc.IPCError):
+            with ipc.listener(self.path):
+                self.fail('Replaced a regular file')
+        self.assertEqual(self.path.read_text(), 'not a socket')
+        self.path.unlink()
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as legacy:
+            legacy.bind(str(self.path))
+            os.chmod(self.path, 0o600)
+            legacy.listen(1)
+            with self.assertRaises(OSError):
+                with ipc.listener(self.path):
+                    self.fail('Replaced a live legacy listener')
+            self.assertTrue(self.path.is_socket())
+        # Once the legacy listener closes, its stale socket is recoverable.
+        with ipc.listener(self.path):
+            self.assertTrue(self.path.is_socket())
 
     def test_invalid_requests_do_not_dispatch(self):
         calls = []
