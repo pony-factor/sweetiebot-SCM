@@ -21,7 +21,9 @@ single wire contract for Python and JavaScript inference clients. An example:
 ```
 
 - `requestId` is a caller-generated, 32-character lowercase hexadecimal identifier.
-- `source` and `priority` use the existing shared scheduler's diagnostic vocabulary.
+- `source` uses the shared scheduler's diagnostic vocabulary. `priority` is
+  `interactive`, `normal`, or `background`, in descending admission priority.
+  Existing explicit priorities remain valid; FIFO and aging apply in the scheduler.
 - `operation` is one of the supported operations, not an arbitrary URL or HTTP path.
 - `backend` is `auto`, `ollama`, or `coreml`. `auto` leaves backend selection to the manager.
 - `timeoutMs` is a positive execution timeout after admission, not a queue deadline.
@@ -43,3 +45,24 @@ installed:
 ```sh
 python scripts/ci/check-inference-request-schema.py
 ```
+
+## Model artifact aliases
+
+The manager-side [alias resolver](../scripts/inference-model-aliases.py)
+resolves a requested Ollama model against a current `/api/tags` inventory
+from the selected local backend. Equal complete manifest SHA-256 digests
+produce the same artifact identity, including when distinct installed tags
+reference that manifest. A missing tag suffix means `:latest`; names and
+digests are not guessed from the model family, size, or quantization.
+
+Absent, malformed, remote, and conflicting metadata never establish alias
+compatibility. Core ML registered names do not yet supply immutable artifact
+digests. Do not treat two unresolved identities as equal.
+
+The resolver returns an artifact identity, not a complete runner identity.
+A residency registry must also compare backend instance and effective runner
+configuration before reusing a runner. Refresh inventory on tag changes and
+preserve the caller's original model selection and request payload. The
+resolver does not change existing client routing or start or stop models.
+
+Run its regression tests with `python tests/search/model-aliases.py`.
