@@ -407,8 +407,14 @@ class SharedSchedulerTests(unittest.TestCase):
                 with self.assertRaises(RuntimeError):
                     with scheduler.request_slot(directory=directory, source="commit", operation="/api/generate"):
                         raise RuntimeError("inference failed")
+                self.assertIsNone(json.loads((directory / "residency.json").read_text())["models"])
+                probe.assert_called_once()
                 with scheduler.request_slot(directory=directory, source="coreml", operation="/api/generate"):
                     pass
+                probe.assert_called_once()
+                with scheduler.request_slot(directory=directory, source="search", operation="/api/chat"):
+                    pass
+                self.assertEqual(json.loads((directory / "residency.json").read_text())["models"], [])
                 self.assertEqual(probe.call_count, 2)
 
     def test_diagnostics_correlate_admission_completion_and_failure_without_content(self):

@@ -113,11 +113,12 @@ Sweetiebot's recovery-started Ollama server permits up to three resident models 
 An already-running Ollama server is never restarted or reconfigured by Sweetiebot. For an externally managed server with a restrictive limit, configure `OLLAMA_MAX_LOADED_MODELS` in the server's own startup environment and restart it only after its work finishes. For the macOS Ollama app, quit it when idle, run `launchctl setenv OLLAMA_MAX_LOADED_MODELS 3`, and reopen the app. Use `ollama ps` after requesting different compatible models to inspect actual residency and memory use. See [Ollama's concurrency documentation](https://docs.ollama.com/faq#how-does-ollama-handle-concurrent-requests) for server memory and eviction behavior.
 
 The shared scheduler records an account-private, timestamped snapshot of actual
-local Ollama runners in its state directory. After admitted Ollama inference,
-it reconciles the snapshot against `GET /api/ps`, replacing evicted or changed
-models and discovering externally loaded models. A failed or malformed inventory
-is recorded as unknown (`models: null`), distinct from a successful empty
-inventory. To refresh on demand, run `python3 scripts/ollama-scheduler.py --residency`
+local Ollama runners in its state directory. After successful admitted Ollama
+inference, it reconciles the snapshot against `GET /api/ps`, replacing evicted or
+changed models and discovering externally loaded models. Failed or abandoned
+inference invalidates the snapshot without another HTTP request. A failed or
+malformed inventory is also recorded as unknown (`models: null`), distinct
+from a successful empty inventory. To refresh on demand, run `python3 scripts/ollama-scheduler.py --residency`
 from the source checkout. Stored observations are historical, not a guarantee
 that models remain loaded: refresh before using residency as evidence. The
 snapshot does not drive admission or model selection, does not probe installed

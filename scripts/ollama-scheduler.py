@@ -511,11 +511,14 @@ def request_slot(priority="interactive", *, wait_timeout=WAIT_SECONDS,
             finally:
                 os.close(ticket_fd)
         report("inference_finished", outcome)
-        # Failed/abandoned admitted requests can also trigger Ollama eviction.
-        # Refresh only after releasing all admission leases; never infer warmth
-        # from the fact that an inference request succeeded.
+        # Only a completed request permits an automatic inventory probe.
+        # Failure (including a rejected redirect) can still change residency,
+        # but must not cause another HTTP request. Record unknown instead.
         if admitted is not None and operation in INFERENCE_ENDPOINTS and source != "coreml":
-            refresh_ollama_residency(directory)
+            if outcome == "completed":
+                refresh_ollama_residency(directory)
+            else:
+                refresh_ollama_residency(directory, probe=lambda: None)
 
 
 def main():
