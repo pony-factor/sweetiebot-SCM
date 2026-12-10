@@ -1,10 +1,12 @@
 """Private, versioned local inference IPC for a single OS account."""
+from concurrent.futures import Future
 from contextlib import contextmanager
 import json
 import os
 from pathlib import Path
 import socket
 import stat
+import threading
 import time
 
 VERSION = 1
@@ -14,6 +16,56 @@ DEFAULT_TIMEOUT = 300
 
 class IPCError(Exception):
     """An IPC failure; never includes model input or output."""
+
+
+
+class ColdStartCoordinator:
+    """Share only in-flight runner acquisition within one inference manager.
+
+    The manager supplies a hashable, resolved runner identity and a loader
+    that checks its residency registry before starting a runner. This class
+    owns no resident models and does not cache failures or completed loads.
+    """
+
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._pending = {}
+
+    def acquire(self, identity, load_runner):
+        with self._lock:
+            pending = self._pending.get(identity)
+            leader = pending is None
+            if leader:
+                pending = Future()
+                self._pending[identity] = pending
+        if not leader:
+            return pending.result()
+
+        # Loading one runner must not block acquisition of other identities.
+        try:
+            runner = load_runner(identity)
+        except BaseException as error:
+            with self._lock:
+                pending.set_exception(error)
+                del self._pending[identity]
+            raise
+        with self._lock:
+            pending.set_result(runner)
+            del self._pending[identity]
+        return runner
+
+    def model_handler(self, resolve_identity, load_runner, execute):
+        """Register model-backed IPC operations against the same coordinator.
+
+        Identity resolution is independent of the request's inference inputs.
+        Every caller executes its own operation after obtaining the runner;
+        execution results, errors, and payloads are never coalesced.
+        """
+        def handle(payload):
+            identity = resolve_identity(payload)
+            runner = self.acquire(identity, load_runner)
+            return execute(runner, payload)
+        return handle
 
 
 def endpoint():

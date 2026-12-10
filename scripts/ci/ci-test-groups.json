@@ -55,7 +55,8 @@
         "commits/push-retry.js",
         "commits/spellcheck-preview.js",
         "commits/coreml-backend.py",
-        "search/inference-ipc.py"
+        "search/inference-ipc.py",
+        "search/inference-cold-start.py"
       ],
       "syntax": [
         "extension/codex/attribution.js",
