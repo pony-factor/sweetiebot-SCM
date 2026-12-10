@@ -15,7 +15,9 @@ import select
 import stat
 import subprocess
 import sys
+import tempfile
 import time
+import urllib.request
 import uuid
 
 WAIT_SECONDS = 300
@@ -142,6 +144,106 @@ def read_inference_diagnostics(directory=None):
         except OSError:
             continue
     return records
+
+
+RESIDENCY_BYTES = 1024 * 1024
+
+
+class NoResidencyRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+def probe_running_models():
+    """Read actual local runners, never installed tags or requested models."""
+    opener = urllib.request.build_opener(
+        urllib.request.ProxyHandler({}), NoResidencyRedirect())
+    with opener.open("http://127.0.0.1:11434/api/ps", timeout=0.5) as response:
+        data = response.read(RESIDENCY_BYTES + 1)
+    if len(data) > RESIDENCY_BYTES:
+        raise ValueError("Oversized Ollama running inventory")
+    return json.loads(data)
+
+
+def reconcile_running_models(inventory):
+    """Return the authoritative local runner snapshot or reject malformed data.
+
+    Do not infer a runner's configuration from a requested model or digest.
+    Preserve distinct observed names and context lengths, even for aliases.
+    """
+    if not isinstance(inventory, dict) or not isinstance(inventory.get("models"), list):
+        raise ValueError("Invalid Ollama running inventory")
+    models = {}
+    for item in inventory["models"]:
+        if not isinstance(item, dict):
+            raise ValueError("Invalid Ollama running model")
+        if item.get("remote_host") or item.get("remote_model"):
+            continue
+        name = item.get("name") or item.get("model")
+        digest = item.get("digest")
+        if (not isinstance(name, str) or not name or len(name) > 512
+                or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:/-]*", name)
+                or not isinstance(digest, str)
+                or not re.fullmatch(r"(?:sha256:)?[0-9a-fA-F]{64}", digest)):
+            raise ValueError("Invalid Ollama running model identity")
+        digest = digest.removeprefix("sha256:").lower()
+        model = {"name": name, "digest": digest}
+        for field in ("context_length", "size", "size_vram"):
+            if field in item:
+                value = item[field]
+                if type(value) is not int or not 0 <= value <= 2**53 - 1:
+                    raise ValueError("Invalid Ollama running model size")
+                model[field] = value
+        identity = (name, digest, model.get("context_length", -1))
+        if identity in models and models[identity] != model:
+            raise ValueError("Conflicting Ollama running model observations")
+        models[identity] = model
+    return [models[key] for key in sorted(models)]
+
+
+def refresh_ollama_residency(directory=None, *, probe=None):
+    """Replace the account-wide observation; None means unknown, not unloaded.
+
+    Serialize observations across clients so a slow earlier probe cannot
+    overwrite a newer one. A busy refresh is not grounds to trust old data.
+    Never hold the admission guard while contacting Ollama.
+    """
+    directory = Path(directory) if directory is not None else scheduler_directory()
+    temporary = None
+    fd = None
+    try:
+        private_directory(directory)
+        fd = open_lock(directory / "residency.lock")
+        if not try_lock(fd):
+            return None
+        try:
+            models = reconcile_running_models((probe or probe_running_models)())
+        except Exception:
+            # Transport failures include truncated HTTP frames and malformed JSON.
+            # Observation failure must never turn completed inference into an error.
+            models = None
+        snapshot = {
+            "observed_at": datetime.now(timezone.utc).isoformat(timespec="milliseconds"),
+            "models": models,
+        }
+        with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8",
+                                         prefix=".residency-", dir=directory,
+                                         delete=False) as handle:
+            temporary = Path(handle.name)
+            json.dump(snapshot, handle, separators=(",", ":"))
+        os.replace(temporary, directory / "residency.json")
+        temporary = None
+        return snapshot
+    except (OSError, ValueError, TypeError):
+        return None
+    finally:
+        if temporary is not None:
+            try:
+                temporary.unlink(missing_ok=True)
+            except OSError:
+                pass
+        if fd is not None:
+            os.close(fd)
 
 
 def warm_context(required):
@@ -510,16 +612,29 @@ def request_slot(priority="interactive", *, wait_timeout=WAIT_SECONDS,
             finally:
                 os.close(ticket_fd)
         report("inference_finished", outcome)
+        # Only a completed request permits an automatic inventory probe.
+        # Failure (including a rejected redirect) can still change residency,
+        # but must not cause another HTTP request. Record unknown instead.
+        if admitted is not None and operation in INFERENCE_ENDPOINTS and source != "coreml":
+            if outcome == "completed":
+                refresh_ollama_residency(directory)
+            else:
+                refresh_ollama_residency(directory, probe=lambda: None)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--lease", choices=PRIORITY_ORDER, required=True)
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--lease", choices=PRIORITY_ORDER)
+    mode.add_argument("--residency", action="store_true", help="Refresh the actual local Ollama residency snapshot")
     parser.add_argument("--reserve-mib", type=int, default=0)
     parser.add_argument("--source", choices=sorted(DIAGNOSTIC_SOURCES), default="unknown")
     parser.add_argument("--operation", choices=sorted(DIAGNOSTIC_OPERATIONS), default="unknown")
     parser.add_argument("--group-key", default="")
     args = parser.parse_args()
+    if args.residency:
+        print(json.dumps(refresh_ollama_residency()))
+        return 0
     # The extension holds stdin open during its HTTP request. Parent exit
     # closes the pipe even if its request was still queued.
     cancelled = lambda: bool(select.select([sys.stdin], [], [], 0)[0])
