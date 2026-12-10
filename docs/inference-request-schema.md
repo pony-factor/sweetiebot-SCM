@@ -21,7 +21,9 @@ single wire contract for Python and JavaScript inference clients. An example:
 ```
 
 - `requestId` is a caller-generated, 32-character lowercase hexadecimal identifier.
-- `source` and `priority` use the existing shared scheduler's diagnostic vocabulary.
+- `source` uses the shared scheduler's diagnostic vocabulary. `priority` is
+  `interactive`, `normal`, or `background`, in descending admission priority.
+  Existing explicit priorities remain valid; FIFO and aging apply in the scheduler.
 - `operation` is one of the supported operations, not an arbitrary URL or HTTP path.
 - `backend` is `auto`, `ollama`, or `coreml`. `auto` leaves backend selection to the manager.
 - `timeoutMs` is a positive execution timeout after admission, not a queue deadline.
