@@ -141,3 +141,22 @@ FIFO head, and permits at most three consecutive admissions before reverting
 to FIFO. It expires after 60 seconds without admission. Memory limits and
 cancellation continue to apply to each individual request. Aliases are not
 assumed compatible merely because their names resemble each other.
+
+### Interactive admission reserve
+
+The account-wide scheduler allows at most four simultaneous adaptive leases.
+Normal and background work together may hold at most three of those leases,
+leaving one admission slot available exclusively to genuinely interactive
+requests. Aging still promotes older requests in queue order but does not
+change their original admission class. When the lower-priority quota is
+full, interactive tickets can use the reserved slot without being blocked
+by aged lower-priority tickets. Once capacity frees, ordinary priority,
+aging, and bounded model affinity apply again.
+
+The reservation is a concurrency limit, not a physical memory guarantee:
+memory pressure, unknown memory availability, and exclusive legacy leases
+can still delay interactive work. Active work is never preempted. Active
+lease filenames remain compatible with earlier helpers; their private
+metadata contains only a priority code. Missing or unknown codes count
+against the lower-priority quota. A running older helper does not enforce
+the new quota until it is updated.

@@ -21,6 +21,8 @@ import uuid
 WAIT_SECONDS = 300
 MODEL_KEEP_ALIVE = "30m"
 MAX_ACTIVE = 4
+INTERACTIVE_RESERVED_SLOTS = 1
+MAX_NONINTERACTIVE = MAX_ACTIVE - INTERACTIVE_RESERVED_SLOTS
 HEADROOM_MIB = 4096
 BASE_RESERVATION_MIB = 8192
 ACTIVE = re.compile(r"^active-(\d+)-([0-9a-f]{32})$")
@@ -242,9 +244,10 @@ def available_memory_mib():
     return available // 1024**2 if available is not None else None
 
 
-def active_reservations(directory):
+def active_reservation_state(directory):
     """Read live kernel leases under the queue guard; reclaim crashed ones."""
     weights = []
+    noninteractive = 0
     for entry in directory.iterdir():
         match = ACTIVE.fullmatch(entry.name)
         if not match:
@@ -255,14 +258,26 @@ def active_reservations(directory):
                 entry.unlink(missing_ok=True)
             else:
                 weights.append(int(match[1]))
+                # Older helpers leave an empty file. Unknown metadata must
+                # not be mistaken for an interactive reservation.
+                if os.pread(fd, 2, 0) != b"0":
+                    noninteractive += 1
         finally:
             os.close(fd)
-    return weights
+    return weights, noninteractive
 
 
-def can_admit(weights, requested, available):
+def active_reservations(directory):
+    return active_reservation_state(directory)[0]
+
+
+def can_admit(weights, requested, available, priority="interactive", *, noninteractive=None):
     if not weights:
         return True  # Ollama may evict idle models to fit a single request.
+    if noninteractive is None:
+        noninteractive = len(weights)
+    if priority != "interactive" and noninteractive >= MAX_NONINTERACTIVE:
+        return False
     return (available is not None and len(weights) < MAX_ACTIVE
             and sum(weights) + requested + HEADROOM_MIB <= available)
 
@@ -354,7 +369,7 @@ def ticket_group(fd):
         return ""
 
 
-def next_ticket(directory, mine):
+def next_ticket(directory, mine, *, interactive_only=False):
     """Called under the queue guard; reclaim unlocked stale tickets."""
     now = time.monotonic_ns()
     pending = []
@@ -371,6 +386,9 @@ def next_ticket(directory, mine):
         finally:
             os.close(fd)
         priority, arrival = TICKET_PRIORITIES[int(match[1])], int(match[2])
+        # Aging changes queue rank, not entitlement to the reserved slot.
+        if interactive_only and priority != "interactive":
+            continue
         effective = 0 if now - arrival >= AGING_NS else PRIORITY_ORDER.index(priority)
         pending.append((effective, arrival, entry.name, entry, key))
     if not pending:
@@ -456,16 +474,21 @@ def request_slot(priority="interactive", *, wait_timeout=WAIT_SECONDS,
                 available = memory_probe()
                 next_probe = time.monotonic() + 1
             with guard(directory):
-                if next_ticket(directory, ticket) == ticket:
-                    weights = active_reservations(directory)
+                weights, noninteractive = active_reservation_state(directory)
+                # Aged lower-priority work at its own capacity limit must
+                # not block an interactive request from using the spare slot.
+                interactive_only = noninteractive >= MAX_NONINTERACTIVE
+                if next_ticket(directory, ticket, interactive_only=interactive_only) == ticket:
                     shared = bool(reserve_mib)
-                    if not shared or can_admit(weights, reserve_mib, available):
+                    if not shared or can_admit(weights, reserve_mib, available, priority,
+                                               noninteractive=noninteractive):
                         active_fd = open_lock(directory / "active.lock")
                         if try_lock(active_fd, shared=shared):
                             if shared:
                                 reservation = directory / f"active-{reserve_mib}-{uuid.uuid4().hex}"
                                 reservation_fd = open_lock(reservation, exclusive=True)
                                 fcntl.flock(reservation_fd, fcntl.LOCK_EX)
+                                os.write(reservation_fd, str(rank).encode("ascii"))
                             active_count = len(weights) + 1
                             record_group(directory, group_key, time.monotonic_ns())
                             ticket.unlink()

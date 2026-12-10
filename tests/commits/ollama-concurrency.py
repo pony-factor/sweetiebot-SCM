@@ -499,6 +499,71 @@ class SharedSchedulerTests(unittest.TestCase):
                 self.assertFalse(stale.exists())
                 self.assertEqual(scheduler.active_reservations(directory), [8192])
 
+    def test_interactive_reservation_preserves_capacity_and_memory_limits(self):
+        with tempfile.TemporaryDirectory() as folder, ExitStack() as stack:
+            directory = Path(folder)
+            kwargs = dict(directory=directory, reserve_mib=8192, memory_probe=lambda: 1000000)
+            for priority in ("background", "normal", "background"):
+                stack.enter_context(scheduler.request_slot(priority, **kwargs))
+            self.assertEqual(scheduler.active_reservation_state(directory), ([8192] * 3, 3))
+            for priority in ("background", "normal"):
+                with self.assertRaises(TimeoutError):
+                    with scheduler.request_slot(priority, wait_timeout=.05, **kwargs):
+                        self.fail("Lower-priority work consumed interactive capacity.")
+            with self.assertRaises(TimeoutError):
+                with scheduler.request_slot("interactive", wait_timeout=.05,
+                                            **{**kwargs, "memory_probe": lambda: 0}):
+                    self.fail("Reserved capacity bypassed memory admission.")
+            with scheduler.request_slot("interactive", **kwargs):
+                self.assertEqual(scheduler.active_reservation_state(directory), ([8192] * 4, 3))
+                with self.assertRaises(TimeoutError):
+                    with scheduler.request_slot("interactive", wait_timeout=.05, **kwargs):
+                        self.fail("Interactive work exceeded the total capacity.")
+            self.assertEqual(scheduler.active_reservation_state(directory), ([8192] * 3, 3))
+
+        with tempfile.TemporaryDirectory() as folder, ExitStack() as stack:
+            directory = Path(folder)
+            kwargs = dict(directory=directory, reserve_mib=8192, memory_probe=lambda: 1000000)
+            for _ in range(3):
+                stack.enter_context(scheduler.request_slot("interactive", **kwargs))
+            # Interactive leases do not count against the lower-priority cap.
+            with scheduler.request_slot("normal", **kwargs):
+                self.assertEqual(scheduler.active_reservation_state(directory), ([8192] * 4, 1))
+
+    def test_reserved_slot_does_not_promote_aged_background_or_skip_cleanup(self):
+        with tempfile.TemporaryDirectory() as folder, ExitStack() as stack:
+            directory = Path(folder)
+            now = 100 * 10**9
+            def ticket(rank, arrival, suffix):
+                path = directory / f"ticket-{rank}-{arrival}-{suffix:032x}"
+                fd = scheduler.open_lock(path, exclusive=True)
+                stack.callback(scheduler.os.close, fd)
+                self.assertTrue(scheduler.try_lock(fd))
+                return path
+
+            aged = ticket(1, now - scheduler.AGING_NS - 1, 1)
+            foreground = ticket(0, now - 1, 2)
+            stale = directory / f"ticket-2-{now - 10}-{3:032x}"
+            stale.touch(mode=0o600)
+            with patch.object(scheduler.time, "monotonic_ns", return_value=now):
+                self.assertEqual(scheduler.next_ticket(directory, foreground), aged)
+                self.assertEqual(scheduler.next_ticket(directory, foreground, interactive_only=True), foreground)
+                self.assertFalse(stale.exists())
+                foreground.unlink()
+                self.assertIsNone(scheduler.next_ticket(directory, aged, interactive_only=True))
+                self.assertEqual(scheduler.next_ticket(directory, aged), aged)
+
+    def test_legacy_active_reservations_count_conservatively(self):
+        with tempfile.TemporaryDirectory() as folder, ExitStack() as stack:
+            directory = Path(folder)
+            for index, metadata in enumerate((b"", b"?", b"0", b"2")):
+                path = directory / f"active-8192-{index:032x}"
+                fd = scheduler.open_lock(path, exclusive=True)
+                stack.callback(scheduler.os.close, fd)
+                self.assertTrue(scheduler.try_lock(fd))
+                scheduler.os.write(fd, metadata)
+            self.assertEqual(scheduler.active_reservation_state(directory), ([8192] * 4, 3))
+
     def test_priority_fifo_and_aging_across_workloads(self):
         with tempfile.TemporaryDirectory() as folder, ExitStack() as stack:
             directory = Path(folder)
