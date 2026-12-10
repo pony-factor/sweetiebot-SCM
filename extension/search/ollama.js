@@ -53,7 +53,7 @@ function requestJson(baseUrl, endpoint, payload, timeoutMs = 120000, priority = 
     request.on('timeout', () => request.destroy(new Error('Ollama request timed out.')));
     request.on('error', reject);
     request.end(body);
-  }), reservationMiB(url.pathname, prepared), 'search', url.pathname);
+  }), reservationMiB(url.pathname, prepared), 'search', url.pathname, prepared);
 }
 
 function getJson(baseUrl, endpoint, timeoutMs = 5000) {

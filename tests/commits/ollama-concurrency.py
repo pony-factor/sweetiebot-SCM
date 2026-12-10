@@ -522,6 +522,74 @@ class SharedSchedulerTests(unittest.TestCase):
             with patch.object(scheduler.time, "monotonic_ns", return_value=now + scheduler.AGING_NS):
                 self.assertEqual(scheduler.next_ticket(directory, later_foreground), background)
 
+    def test_resident_hint_requires_matching_local_model_and_context(self):
+        payload = {"model": "shared", "prompt": "private", "options": {"num_ctx": 4096, "temperature": 0}}
+        key = scheduler.residency_key("/api/generate", payload)
+        self.assertEqual(key, ("shared:latest", 4096))
+        runner = {"name": "shared:latest", "context_length": 4096}
+        self.assertTrue(scheduler.resident_matches({"models": [runner]}, key))
+        for invalid in ({"name": "different:latest", "context_length": 4096},
+                        {**runner, "context_length": 8192},
+                        {**runner, "remote_host": "remote"},
+                        {"name": "shared:latest"}):
+            self.assertFalse(scheduler.resident_matches({"models": [invalid]}, key))
+        self.assertIsNone(scheduler.residency_key("/api/generate", {"model": "shared"}))
+        self.assertIsNone(scheduler.residency_key("/api/generate", {**payload, "model": "shared:cloud"}))
+        self.assertIsNone(scheduler.residency_key("/api/generate",
+                          {**payload, "options": {"num_ctx": 4096, "num_gpu": 0}}))
+        self.assertEqual(scheduler.residency_key("/api/embed", {"model": "vectors", "input": ["private"]}),
+                         ("vectors:latest", None))
+
+    def test_residency_probe_uses_running_inventory_and_fails_closed(self):
+        key = ("shared:latest", 4096)
+        with patch.object(scheduler, "HTTPConnection") as connect:
+            connection = connect.return_value
+            response = connection.getresponse.return_value.__enter__.return_value
+            response.status = 200
+            response.read.return_value = json.dumps({"models": [
+                {"name": "shared", "context_length": 4096}
+            ]}).encode()
+            self.assertTrue(scheduler.probe_residency(key))
+            connect.assert_called_once_with("127.0.0.1", 11434, timeout=.25)
+            connection.request.assert_called_once_with("GET", "/api/ps")
+            response.status = 302
+            self.assertFalse(scheduler.probe_residency(key))
+            response.status = 200
+            response.read.return_value = b"invalid JSON"
+            self.assertFalse(scheduler.probe_residency(key))
+            connection.request.side_effect = OSError("unavailable")
+            self.assertFalse(scheduler.probe_residency(key))
+
+    def test_resident_tickets_prefer_same_priority_without_starvation(self):
+        with tempfile.TemporaryDirectory() as folder, ExitStack() as stack:
+            directory = Path(folder)
+            now = 100 * 10**9
+
+            def ticket(rank, age, suffix, warm=False):
+                path = directory / f"ticket-{rank}-{now - age * 10**9}-{suffix:032x}"
+                fd = scheduler.open_lock(path, exclusive=True)
+                scheduler.fcntl.flock(fd, scheduler.fcntl.LOCK_EX)
+                stack.callback(scheduler.os.close, fd)
+                if warm:
+                    scheduler.write_residency_hint(fd, now)
+                    self.assertEqual(path.read_text(), str(now))
+                return path, fd
+
+            cold, _ = ticket(0, 10, 1)
+            warm, warm_fd = ticket(0, 2, 2, True)
+            later, _ = ticket(0, 1, 3, True)
+            background, _ = ticket(1, 20, 4, True)
+            with patch.object(scheduler.time, "monotonic_ns", return_value=now):
+                self.assertEqual(scheduler.next_ticket(directory, cold), warm)
+                scheduler.write_residency_hint(warm_fd, now - scheduler.RESIDENCY_HINT_NS - 1)
+                self.assertEqual(scheduler.next_ticket(directory, cold), later)
+            # Once hints expire, restore FIFO. An aged background ticket
+            # must also win over later interactive work.
+            with patch.object(scheduler.time, "monotonic_ns", return_value=now + 3 * 10**9):
+                self.assertEqual(scheduler.next_ticket(directory, warm), cold)
+            with patch.object(scheduler.time, "monotonic_ns", return_value=now + 10 * 10**9):
+                self.assertEqual(scheduler.next_ticket(directory, later), background)
+
     def test_detached_commit_work_is_background_and_direct_work_is_interactive(self):
         with patch.dict(scheduler.os.environ, clear=True):
             self.assertEqual(scheduler.workload_priority(), "interactive")

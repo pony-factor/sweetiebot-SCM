@@ -5,6 +5,7 @@ import argparse
 from contextlib import contextmanager
 from datetime import datetime, timezone
 import json
+from http.client import HTTPConnection, HTTPException
 import fcntl
 import os
 from pathlib import Path
@@ -25,6 +26,12 @@ BASE_RESERVATION_MIB = 8192
 ACTIVE = re.compile(r"^active-(\d+)-([0-9a-f]{32})$")
 INFERENCE_ENDPOINTS = frozenset({"/api/generate", "/api/chat", "/api/embed", "/api/embeddings"})
 AGING_NS = 30 * 10**9
+RESIDENCY_HINT_NS = 2 * 10**9
+RESIDENCY_PROBE_SECONDS = 1
+RESIDENCY_OPTIONS = frozenset({"num_ctx", "num_predict", "temperature", "seed", "stop",
+                               "top_k", "top_p", "min_p", "repeat_penalty", "repeat_last_n",
+                               "presence_penalty", "frequency_penalty", "mirostat",
+                               "mirostat_tau", "mirostat_eta", "tfs_z"})
 TICKET = re.compile(r"^ticket-([01])-(\d+)-([0-9a-f]{32})$")
 
 
@@ -275,6 +282,83 @@ def try_lock(fd, shared=False):
         return False
 
 
+def local_model_name(name):
+    if not isinstance(name, str) or len(name) > 256 or not re.fullmatch(
+            r"[A-Za-z0-9][A-Za-z0-9._/-]*(?::[A-Za-z0-9][A-Za-z0-9._-]*)?", name):
+        return None
+    tag = name.rsplit(":", 1)[-1].lower()
+    if ":" in name and (tag in {"cloud", "local"} or tag.endswith("-cloud")):
+        return None
+    return name if ":" in name else name + ":latest"
+
+
+def residency_key(endpoint, payload):
+    """A conservative local-model hint; never substitute a different model."""
+    if endpoint not in INFERENCE_ENDPOINTS or not isinstance(payload, dict):
+        return None
+    if not any(key in payload for key in ("prompt", "messages", "input")):
+        return None  # Model-only loading and unloading are not inference.
+    model = local_model_name(payload.get("model"))
+    options = payload.get("options", {})
+    if not model or not isinstance(options, dict) or options.keys() - RESIDENCY_OPTIONS:
+        return None  # Unknown runner options may require a reload.
+    context = options.get("num_ctx")
+    if "num_ctx" in options and (type(context) is not int or context <= 0):
+        return None
+    if endpoint in {"/api/generate", "/api/chat"} and context is None:
+        return None
+    return model, context
+
+
+def resident_matches(inventory, key):
+    if not isinstance(inventory, dict) or not isinstance(inventory.get("models"), list):
+        return False
+    model, context = key
+    return any(
+        isinstance(item, dict) and not item.get("remote_host") and not item.get("remote_model")
+        and local_model_name(item.get("name") or item.get("model")) == model
+        and (context is None or item.get("context_length") == context)
+        for item in inventory["models"]
+    )
+
+
+def probe_residency(key):
+    """Consult the actual shared server, never installed tags or stale guesses."""
+    connection = HTTPConnection("127.0.0.1", 11434, timeout=.25)
+    try:
+        connection.request("GET", "/api/ps")
+        with connection.getresponse() as response:
+            if response.status != 200:
+                return False
+            data = response.read(262145)
+            return len(data) <= 262144 and resident_matches(json.loads(data), key)
+    except (OSError, ValueError, HTTPException):
+        return False
+    finally:
+        connection.close()
+
+
+def write_residency_hint(fd, stamp):
+    # Tickets retain only a short-lived monotonic timestamp, never model names.
+    try:
+        os.ftruncate(fd, 0)
+        if stamp:
+            os.pwrite(fd, str(stamp).encode("ascii"), 0)
+    except OSError:
+        pass
+
+
+def read_residency_hint(fd, now):
+    try:
+        raw = os.pread(fd, 32, 0)
+        if not raw.isdigit():
+            return False
+        stamp = int(raw)
+        return 0 <= now - stamp <= RESIDENCY_HINT_NS
+    except (OSError, ValueError):
+        return False
+
+
 def next_ticket(directory, mine):
     """Called under the queue guard; reclaim unlocked stale tickets."""
     now = time.monotonic_ns()
@@ -283,17 +367,21 @@ def next_ticket(directory, mine):
         match = TICKET.fullmatch(entry.name)
         if not match:
             continue
-        if entry != mine:
-            fd = open_lock(entry)
-            try:
-                if try_lock(fd):
-                    entry.unlink(missing_ok=True)
-                    continue
-            finally:
-                os.close(fd)
+        fd = open_lock(entry)
+        try:
+            if entry != mine and try_lock(fd):
+                entry.unlink(missing_ok=True)
+                continue
+            warm = read_residency_hint(fd, now)
+        finally:
+            os.close(fd)
         priority, arrival = int(match[1]), int(match[2])
-        effective = 0 if now - arrival >= AGING_NS else priority
-        pending.append((effective, arrival, entry.name, entry))
+        aged = now - arrival >= AGING_NS
+        effective = 0 if aged else priority
+        # Never let affinity override priority or an aged ticket. Unknown and
+        # cold models retain FIFO ordering; resident requests are FIFO too.
+        preference = 0 if aged else 1 if warm else 2
+        pending.append((effective, preference, arrival, entry.name, entry))
     return min(pending)[-1] if pending else None
 
 
@@ -304,10 +392,12 @@ def workload_priority():
 @contextmanager
 def request_slot(priority="interactive", *, wait_timeout=WAIT_SECONDS,
                  cancelled=lambda: False, directory=None, reserve_mib=0,
-                 memory_probe=available_memory_mib, source="unknown", operation="unknown"):
+                 memory_probe=available_memory_mib, source="unknown", operation="unknown",
+                 resident_key=None, residency_probe=probe_residency):
     """Hold a request lease and optional conservative memory reservation.
 
-    Persist only priority, arrival, and numeric reservation metadata. A
+    Persist only priority, arrival, numeric reservation metadata, and an
+    expiring numeric residency hint. A
     legacy/exclusive request still conflicts with every adaptive lease.
     """
     if priority not in ("interactive", "background"):
@@ -321,6 +411,7 @@ def request_slot(priority="interactive", *, wait_timeout=WAIT_SECONDS,
     reservation = None
     available = None
     next_probe = 0.0
+    next_residency_probe = 0.0
     started = time.monotonic_ns()
     deadline = started + int(wait_timeout * 10**9)
     waited = False
@@ -355,7 +446,17 @@ def request_slot(priority="interactive", *, wait_timeout=WAIT_SECONDS,
             if reserve_mib and time.monotonic() >= next_probe:
                 available = memory_probe()
                 next_probe = time.monotonic() + 1
+            # Only queued requests need a preference. Probe outside the queue
+            # guard, and expire hints when a client stops refreshing them.
+            refresh_residency = bool(resident_key and waited and
+                                     time.monotonic() >= next_residency_probe)
+            if refresh_residency:
+                resident = residency_probe(resident_key)
+                stamp = time.monotonic_ns() if resident else 0
+                next_residency_probe = time.monotonic() + RESIDENCY_PROBE_SECONDS
             with guard(directory):
+                if refresh_residency:
+                    write_residency_hint(ticket_fd, stamp)
                 if next_ticket(directory, ticket) == ticket:
                     weights = active_reservations(directory)
                     shared = bool(reserve_mib)
@@ -418,12 +519,17 @@ def main():
     parser.add_argument("--source", choices=sorted(DIAGNOSTIC_SOURCES), default="unknown")
     parser.add_argument("--operation", choices=sorted(DIAGNOSTIC_OPERATIONS), default="unknown")
     args = parser.parse_args()
+    try:
+        metadata = json.loads(os.environ.get("SWEETIEBOT_OLLAMA_RESIDENCY", "null"))
+    except (ValueError, TypeError):
+        metadata = None
     # The extension holds stdin open during its HTTP request. Parent exit
     # closes the pipe even if its request was still queued.
     cancelled = lambda: bool(select.select([sys.stdin], [], [], 0)[0])
     try:
         with request_slot(args.lease, cancelled=cancelled, reserve_mib=args.reserve_mib,
-                          source=args.source, operation=args.operation):
+                          source=args.source, operation=args.operation,
+                          resident_key=residency_key(args.operation, metadata)):
             print("ready", flush=True)
             status = sys.stdin.buffer.read(1)
             if status == b"0":
