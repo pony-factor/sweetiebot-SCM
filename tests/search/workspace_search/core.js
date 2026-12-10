@@ -87,7 +87,8 @@ async function verifyEmbeddingPriority() {
   const settings = { embeddingModel: 'shared:embed' };
   await embedTexts(settings, ['index passage'], undefined, request);
   await embedTexts(settings, ['user query'], 'interactive', request);
-  assert.deepStrictEqual(priorities, ['background', 'interactive']);
+  await embedTexts(settings, ['ordinary request'], 'normal', request);
+  assert.deepStrictEqual(priorities, ['background', 'interactive', 'normal']);
 }
 
 function verifyAdaptiveContext() {
