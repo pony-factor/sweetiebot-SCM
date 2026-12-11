@@ -31,6 +31,18 @@ clients to IPC or claim account-wide Core ML observation before that
 migration. Tests use synthetic inventories and a fake bridge; no model
 downloads are necessary.
 
+## Keep-alive policy
+
+The Python and extension Ollama schedulers read the same packaged
+[`model-keep-alive.json`](../scripts/model-keep-alive.json) policy. Its
+30-minute default applies to generation, chat, and both embedding endpoints.
+Explicit lifetimes (including immediate unload, indefinite retention, and
+shorter durations) are preserved; metadata requests are not modified. Model
+affinity grouping uses the same default, so a custom lifetime remains outside
+normal grouping. This is an idle lifetime, not a guarantee of residency:
+Ollama may still evict idle models under memory pressure. Core ML worker
+lifetimes remain independent.
+
 ## Model-weight estimates
 
 `estimate_ollama_weight_bytes()` uses the local `/api/tags` artifact size as
