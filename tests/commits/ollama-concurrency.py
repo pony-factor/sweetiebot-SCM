@@ -355,6 +355,9 @@ class WorkerTests(unittest.TestCase):
                     with self.assertRaises(worker.OllamaUnavailable):
                         worker.recover(worker.URL, 0.3, Path(folder))
                     self.assertIsNone(children[0].poll())
+                    self.assertEqual(scheduler.read_backend_capabilities(Path(folder)), {
+                        "version": 1, "backend": "ollama", "parallelism": 4
+                    })
                     # Another application startup must not launch a duplicate
                     # even though the original caller has released its fd.
                     with self.assertRaises(worker.OllamaUnavailable):
@@ -367,6 +370,7 @@ class WorkerTests(unittest.TestCase):
                     self.assertEqual(spawn.call_count, 1)
                     children[0].terminate()
                     children[0].wait(timeout=5)
+                    self.assertIsNone(scheduler.read_backend_capabilities(Path(folder)))
                     # Exiting releases the kernel lock, allowing recovery.
                     ready.side_effect = [False, True]
                     worker.recover(worker.URL, 2, Path(folder))

@@ -187,10 +187,15 @@ def recover(url, timeout, state_directory=None):
                                    stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                                    stderr=subprocess.DEVNULL, start_new_session=True,
                                    pass_fds=(handle.fileno(),))
+        # Publish as soon as the child inherits the lifetime lease. This also
+        # covers callers that time out while the server is still starting.
+        if process.poll() is None and parallelism is not None:
+            try:
+                write_backend_capabilities(state_directory, parallelism)
+            except OSError:
+                pass
         while (remaining := deadline - time.monotonic()) > 0:
             if ready(url, min(0.5, remaining)):
-                if process.poll() is None and parallelism is not None:
-                    write_backend_capabilities(state_directory, parallelism)
                 return
             if process.poll() is not None:
                 break
