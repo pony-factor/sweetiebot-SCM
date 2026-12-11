@@ -461,6 +461,7 @@ async function activate(context) {
   require('./privacy-audit').registerPrivacyAudit(vscode, context);
   registerEditorWorkspaceHandoff(vscode, context);
   await migrateLegacySettings(vscode);
+  require('./search/ollama-scheduler').startModelPrewarm(vscode);
   // Choose native persistent workspace browser storage before opening ChatGPT
   // tabs; never overwrite explicit user settings or erase existing drafts.
   try {
