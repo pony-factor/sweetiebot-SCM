@@ -134,8 +134,6 @@ class TitleTests(unittest.TestCase):
             (ai_commit.urllib.error.HTTPError("http://127.0.0.1:11434/api/generate", 503, "busy", {}, None), "HTTP 503 for model local"),
         ]
         for error, expected in failures:
-            if isinstance(error, ai_commit.urllib.error.HTTPError):
-                self.addCleanup(error.close)
             with self.subTest(error=error), ExitStack() as stack:
                 for name, value in [
                     ("installed_local_model_names", {"local"}),
