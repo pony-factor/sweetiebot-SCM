@@ -42,6 +42,24 @@ class CoreMLBackendTests(unittest.TestCase):
         with patch.object(coreml.sys, "platform", "darwin"):
             self.assertFalse(coreml.available("/no/such/sweetiebot-ane"))
 
+    def test_capabilities_report_serial_single_request_execution(self):
+        with patch.object(coreml, "available", return_value=True):
+            self.assertEqual(coreml.capabilities("/opt/sweetiebot-ane"), {
+                "backend": "coreml",
+                "available": True,
+                "version": None,
+                "concurrency": {
+                    "max_parallel_requests_per_model": 1,
+                    "supports_parallel_requests": False,
+                },
+                "batching": {
+                    "compatible_generation_requests": False,
+                    "embedding_inputs": False,
+                    "generation_input_arrays": False,
+                },
+                "configuration_source": "adapter",
+            })
+
     def test_coreml_timeout_allows_recurrent_prefill_and_respects_overrides(self):
         with patch.object(ai_commit, "coreml_backend_enabled", return_value=True):
             with patch.object(ai_commit, "git_config_string", return_value=""):
@@ -101,7 +119,7 @@ class CoreMLBackendTests(unittest.TestCase):
                         "/api/generate", {"model": "qwen3.5-2b", "prompt": "test"}),
                     source="coreml", operation="/api/generate",
                     model_key=ai_commit.ollama_scheduler.model_identity(
-                        "/api/generate", {"model": "qwen3.5-2b"}))
+                        "/api/generate", {"model": "qwen3.5-2b"}, backend="coreml"))
         with patch.dict(os.environ, {"SWEETIEBOT_AI_BACKEND": "ollama"}):
             self.assertFalse(ai_commit.coreml_backend_enabled())
 
