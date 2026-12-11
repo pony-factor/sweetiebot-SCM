@@ -274,6 +274,17 @@ class SettingsValidationTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "greater than zero"):
             configurator.parse_submission(values)
 
+    def test_system_memory_reserve_is_configurable(self):
+        values = form_values()
+        self.assertEqual(configurator.parse_submission(values)["aiSystemMemoryReserveMiB"], "4096")
+        for raw, expected in (("8192", "8192"), ("1024.0", "1024"), ("1", "1")):
+            values["aiSystemMemoryReserveMiB"] = [raw]
+            self.assertEqual(configurator.parse_submission(values)["aiSystemMemoryReserveMiB"], expected)
+        for raw in ("0", "-1", "1.5", "nan", "2147483648", "invalid"):
+            values["aiSystemMemoryReserveMiB"] = [raw]
+            with self.subTest(raw=raw), self.assertRaises(ValueError):
+                configurator.parse_submission(values)
+
     def test_memory_threshold_uses_compact_numeric_control(self):
         page = configurator.render_form(
             install.DEFAULT_SETTINGS, [], "Ready", "test-token", "Save"
