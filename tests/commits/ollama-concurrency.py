@@ -412,16 +412,27 @@ class SharedSchedulerTests(unittest.TestCase):
             directory = Path(folder)
             self.assertTrue(scheduler.write_backend_capabilities(directory, 4))
             self.assertIsNone(scheduler.read_backend_capabilities(directory))
-            lock_fd = scheduler.open_lock(directory / ".ollama-start-11434.lock")
+            code = (
+                "import importlib.util, sys, time; from pathlib import Path; "
+                "spec=importlib.util.spec_from_file_location('scheduler', sys.argv[1]); "
+                "module=importlib.util.module_from_spec(spec); spec.loader.exec_module(module); "
+                "fd=module.open_lock(Path(sys.argv[2]) / '.ollama-start-11434.lock'); "
+                "assert module.try_lock(fd); print('ready', flush=True); time.sleep(60)"
+            )
+            child = subprocess.Popen([sys.executable, "-c", code, scheduler.__file__, folder],
+                                     stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
             try:
-                self.assertTrue(scheduler.try_lock(lock_fd))
+                self.assertEqual(child.stdout.readline().strip(), "ready")
                 self.assertEqual(scheduler.read_backend_capabilities(directory), {
                     "version": 1, "backend": "ollama", "parallelism": 4
                 })
                 self.assertEqual(scheduler.backend_parallelism(directory), 4)
                 self.assertEqual(scheduler.model_limits(directory)[1], 4)
             finally:
-                scheduler.os.close(lock_fd)
+                child.terminate()
+                child.wait(timeout=5)
+                child.stdout.close()
+                child.stderr.close()
             self.assertIsNone(scheduler.read_backend_capabilities(directory))
             self.assertIsNone(scheduler.backend_parallelism(directory))
             for invalid in (0, 65, True, 4.0):
@@ -1062,12 +1073,13 @@ class SharedSchedulerTests(unittest.TestCase):
             self.assertEqual(key, scheduler.model_group_key("/api/generate", second))
             kwargs = dict(directory=directory, reserve_mib=8192, group_key=key,
                           memory_probe=lambda: 65536, wait_timeout=.5)
-            with scheduler.request_slot(**kwargs):
+            with patch.object(scheduler, "backend_parallelism", return_value=4):
                 with scheduler.request_slot(**kwargs):
-                    self.assertEqual(scheduler.active_reservations(directory), [8192, 8192])
-                    self.assertEqual(first["prompt"], "first")
-                    self.assertEqual(second["prompt"], "second")
-                self.assertEqual(scheduler.active_reservations(directory), [8192])
+                    with scheduler.request_slot(**kwargs):
+                        self.assertEqual(scheduler.active_reservations(directory), [8192, 8192])
+                        self.assertEqual(first["prompt"], "first")
+                        self.assertEqual(second["prompt"], "second")
+                    self.assertEqual(scheduler.active_reservations(directory), [8192])
             self.assertEqual(scheduler.active_reservations(directory), [])
 
     def test_grouping_is_bounded_by_priority_aging_and_admission_count(self):
@@ -1109,17 +1121,28 @@ class SharedSchedulerTests(unittest.TestCase):
             with patch.object(scheduler.time, "monotonic_ns", return_value=now + 26 * 10**9):
                 self.assertEqual(scheduler.next_ticket(directory, newer), oldest)
 
-    def test_group_state_records_only_admission_and_expires(self):
+    def test_grouping_requires_observed_backend_parallelism(self):
         with tempfile.TemporaryDirectory() as folder:
             directory = Path(folder)
             key = "a" * 64
             with scheduler.request_slot(directory=directory, reserve_mib=1, group_key=key):
-                self.assertEqual(scheduler.read_group(directory, time.monotonic_ns()), (key, 1))
-                with self.assertRaises(TimeoutError):
-                    with scheduler.request_slot(directory=directory, reserve_mib=1, group_key="b" * 64,
-                                                wait_timeout=.05, memory_probe=lambda: 0):
-                        self.fail("Blocked request changed the active group")
-                self.assertEqual(scheduler.read_group(directory, time.monotonic_ns()), (key, 1))
+                self.assertEqual(scheduler.read_group(directory, time.monotonic_ns()), ("", 0))
+            with patch.object(scheduler, "backend_parallelism", return_value=1):
+                with scheduler.request_slot(directory=directory, reserve_mib=1, group_key=key):
+                    self.assertEqual(scheduler.read_group(directory, time.monotonic_ns()), ("", 0))
+
+    def test_group_state_records_only_admission_and_expires(self):
+        with tempfile.TemporaryDirectory() as folder:
+            directory = Path(folder)
+            key = "a" * 64
+            with patch.object(scheduler, "backend_parallelism", return_value=4):
+                with scheduler.request_slot(directory=directory, reserve_mib=1, group_key=key):
+                    self.assertEqual(scheduler.read_group(directory, time.monotonic_ns()), (key, 1))
+                    with self.assertRaises(TimeoutError):
+                        with scheduler.request_slot(directory=directory, reserve_mib=1, group_key="b" * 64,
+                                                    wait_timeout=.05, memory_probe=lambda: 0):
+                            self.fail("Blocked request changed the active group")
+                    self.assertEqual(scheduler.read_group(directory, time.monotonic_ns()), (key, 1))
             self.assertEqual(scheduler.read_group(directory, time.monotonic_ns() + scheduler.GROUP_IDLE_NS + 1), ("", 0))
             with scheduler.request_slot(directory=directory):
                 self.assertEqual(scheduler.read_group(directory, time.monotonic_ns()), ("", 0))
