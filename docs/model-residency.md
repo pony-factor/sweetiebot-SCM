@@ -74,6 +74,20 @@ The counters do not attribute system-wide swapping to any individual model.
 
 Admitted Ollama inference records include a swap sample before work;
 finished records include the fresh snapshot's known numeric metrics.
-The existing bounded diagnostic log retains these observations without
-additional Ollama HTTP requests. Probes run outside the admission guard;
+The existing bounded diagnostic log retains these observations. Probes run outside the admission guard;
 missing observations do not change admission, unload models, or fail work.
+
+### Reconciled resident memory
+
+The scheduler also reads bounded local installed metadata when there are observed
+local runners. It matches each runner by digest, never by a potentially retagged
+name. The snapshot and finished inference diagnostics expose
+`ollama_weight_estimate_bytes` (artifact weights alone) and
+`ollama_reconciled_bytes` (the sum of the larger of the weight estimate and the
+reported allocation for each runner). A missing estimate or allocation falls back
+to the other source; if both are missing for any runner, the reconciled total is
+unknown. Empty inventory is zero. Separate context runners count independently,
+and VRAM is never added again. A low observed allocation cannot erase a larger
+weight estimate. The reconciliation is an accounting estimate rather than RSS,
+does not change admission reservations, and is refreshed with each residency
+snapshot; metadata failures do not invalidate the running inventory.
