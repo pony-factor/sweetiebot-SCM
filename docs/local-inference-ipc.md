@@ -95,6 +95,18 @@ five seconds. It rechecks the live memory reading after each synchronous unload,
 never assumes a reported size was reclaimed, and stops on sufficient or unknown
 headroom. Failed unloads are skipped for the current pass. The unload callback
 must revalidate the target and ownership and complete the unload or raise.
+Residency hysteresis distinguishes a request capacity shortfall from pressure
+on the additional system reserve. When the available memory can hold the
+request but not its reserve, keep runners warm for at least 30 seconds of
+idle time (or the configured minimum idle time, if longer). A request that
+cannot fit may reclaim idle runners after the shorter five-second safety
+window. Each completed use restarts the idle window; each fresh memory sample
+recomputes eligibility, so recovering capacity never carries the more
+aggressive eviction policy into the reserve-only band. The manager may defer
+admission when protected runners leave insufficient reserve; the policy does
+not authorize bypassing the memory budget. An explicit intentional unload
+still uses the existing active-runner gate.
+
 The same active-runner gate prevents concurrent acquisitions or unloads, and
 an intervening use invalidates the selection. This is a manager-side policy;
 legacy direct Ollama clients still rely on Ollama's eviction, and no external

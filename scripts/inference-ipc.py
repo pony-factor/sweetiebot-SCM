@@ -32,12 +32,17 @@ class ColdStartCoordinator:
     pressure-driven eviction.
     """
 
-    def __init__(self, *, clock=time.monotonic, half_life=300, min_idle=5):
+    def __init__(self, *, clock=time.monotonic, half_life=300, min_idle=5, warm_idle=None):
         if not math.isfinite(half_life) or half_life <= 0 or not math.isfinite(min_idle) or min_idle < 0:
             raise ValueError("Invalid eviction timing")
+        if warm_idle is None:
+            warm_idle = max(30, min_idle)
+        if not math.isfinite(warm_idle) or warm_idle < min_idle:
+            raise ValueError("Invalid warm residency timing")
         self._clock = clock
         self._half_life = half_life
         self._min_idle = min_idle
+        self._warm_idle = warm_idle
         self._owned = {}
         self._pressure_lock = threading.Lock()
         self._lock = threading.Lock()
@@ -138,11 +143,16 @@ class ColdStartCoordinator:
                     break
                 if type(available) is not int or available < 0 or available >= required_mib + headroom_mib:
                     break
+                # Reserve-only pressure must persist past the warm idle window.
+                # A real request capacity shortfall can use the shorter safety
+                # window. Recompute after each unload rather than carrying the
+                # severe-pressure eligibility into the recovery band.
+                idle_limit = self._min_idle if available < required_mib else self._warm_idle
                 with self._condition:
                     now = self._clock()
                     candidates = [(key, record) for key, record in self._owned.items()
                                   if key not in skipped and key not in self._active
-                                  and key not in self._evicting and now - record[2] >= self._min_idle]
+                                  and key not in self._evicting and now - record[2] >= idle_limit]
                     if not candidates:
                         break
 
