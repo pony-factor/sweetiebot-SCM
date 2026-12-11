@@ -608,6 +608,9 @@ class SharedSchedulerTests(unittest.TestCase):
         self.assertTrue(scheduler.can_admit([8192], 8192, 20480, headroom_mib=4096))
         self.assertFalse(scheduler.can_admit([8192], 8192, 20480, headroom_mib=8192))
         self.assertTrue(scheduler.can_admit([8192], 8192, 24576, headroom_mib=8192))
+        self.assertFalse(scheduler.can_admit([8192], 8192, 24576, max_active=1, headroom_mib=8192))
+        self.assertFalse(scheduler.can_admit([8192], 8192, 20480, max_active=2, headroom_mib=8192))
+        self.assertTrue(scheduler.can_admit([8192], 8192, 24576, max_active=2, headroom_mib=8192))
         self.assertFalse(scheduler.can_admit([8192], 8192, None, headroom_mib=1))
         self.assertTrue(scheduler.can_admit([], 8192, 0, headroom_mib=8192))
         with tempfile.TemporaryDirectory() as folder:
@@ -653,6 +656,76 @@ class SharedSchedulerTests(unittest.TestCase):
             # Interactive leases do not count against the lower-priority cap.
             with scheduler.request_slot("normal", **kwargs):
                 self.assertEqual(scheduler.active_reservation_state(directory), ([8192] * 4, 1))
+
+    def test_configured_global_limit_and_live_changes(self):
+        with tempfile.TemporaryDirectory() as folder, ExitStack() as stack:
+            directory = Path(folder)
+            setting = directory / scheduler.GLOBAL_LIMIT_FILE
+
+            def configure(value):
+                setting.write_text(str(value))
+                setting.chmod(0o600)
+
+            self.assertEqual(scheduler.global_active_limit(directory), 4)
+            for invalid in ("", "0", "-1", "65", "2.5", "x", "1" * 33):
+                configure(invalid)
+                self.assertEqual(scheduler.global_active_limit(directory), 1)
+            configure(2)
+            self.assertEqual(scheduler.global_active_limit(directory), 2)
+            kwargs = dict(directory=directory, reserve_mib=8192, memory_probe=lambda: 1000000)
+            stack.enter_context(scheduler.request_slot("background", **kwargs))
+            with self.assertRaises(TimeoutError):
+                with scheduler.request_slot("normal", wait_timeout=.05, **kwargs):
+                    self.fail("Configured interactive reserve was consumed.")
+            stack.enter_context(scheduler.request_slot("interactive", **kwargs))
+            with self.assertRaises(TimeoutError):
+                with scheduler.request_slot("interactive", wait_timeout=.05, **kwargs):
+                    self.fail("Configured total limit was exceeded.")
+            configure(1)
+            self.assertEqual(len(scheduler.active_reservations(directory)), 2)
+            with self.assertRaises(TimeoutError):
+                with scheduler.request_slot("interactive", wait_timeout=.05, **kwargs):
+                    self.fail("Lowered limit did not block admission.")
+            configure(5)
+            for _ in range(3):
+                stack.enter_context(scheduler.request_slot("interactive", **kwargs))
+            self.assertEqual(len(scheduler.active_reservations(directory)), 5)
+            with self.assertRaises(TimeoutError):
+                with scheduler.request_slot("interactive", wait_timeout=.05, **kwargs):
+                    self.fail("Raised limit was exceeded.")
+            stack.close()
+            configure(1)
+            with scheduler.request_slot("background", **kwargs):
+                with self.assertRaises(TimeoutError):
+                    with scheduler.request_slot("interactive", wait_timeout=.05, **kwargs):
+                        self.fail("Single-slot limit was exceeded.")
+            with scheduler.request_slot("normal", **kwargs):
+                pass
+            setting.unlink()
+            self.assertEqual(scheduler.global_active_limit(directory), 4)
+
+    def test_configured_global_limit_is_shared_across_processes(self):
+        code = (
+            "import importlib.util, sys; from pathlib import Path; "
+            "spec=importlib.util.spec_from_file_location('scheduler', sys.argv[1]); "
+            "module=importlib.util.module_from_spec(spec); spec.loader.exec_module(module); "
+            "lease=module.request_slot(directory=Path(sys.argv[2]), reserve_mib=8192, "
+            "memory_probe=lambda: 1000000, wait_timeout=.3); "
+            "lease.__enter__(); lease.__exit__(None,None,None)"
+        )
+        with tempfile.TemporaryDirectory() as folder:
+            directory = Path(folder)
+            setting = directory / scheduler.GLOBAL_LIMIT_FILE
+            setting.write_text("1")
+            setting.chmod(0o600)
+            command = [sys.executable, "-c", code, scheduler.__file__, folder]
+            with scheduler.request_slot(directory=directory, reserve_mib=8192,
+                                        memory_probe=lambda: 1000000):
+                result = subprocess.run(command, capture_output=True, text=True, timeout=5)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("Timed out waiting for the shared Ollama request scheduler", result.stderr)
+            result = subprocess.run(command, capture_output=True, text=True, timeout=5)
+            self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_reserved_slot_does_not_promote_aged_background_or_skip_cleanup(self):
         with tempfile.TemporaryDirectory() as folder, ExitStack() as stack:

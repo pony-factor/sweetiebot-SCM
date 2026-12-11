@@ -24,7 +24,8 @@ WAIT_SECONDS = 300
 MODEL_KEEP_ALIVE = "30m"
 MAX_ACTIVE = 4
 INTERACTIVE_RESERVED_SLOTS = 1
-MAX_NONINTERACTIVE = MAX_ACTIVE - INTERACTIVE_RESERVED_SLOTS
+MAX_CONFIGURED_ACTIVE = 64
+GLOBAL_LIMIT_FILE = "max-active"
 HEADROOM_MIB = 4096
 SYSTEM_RESERVE_KEY = "sweetiebot.ai-system-memory-reserve-mib"
 MAX_SYSTEM_RESERVE_MIB = 2**31 - 1
@@ -377,6 +378,35 @@ def active_reservations(directory):
     return active_reservation_state(directory)[0]
 
 
+def global_active_limit(directory):
+    """Read the shared account preference; missing means the historical default."""
+    try:
+        fd = os.open(directory / GLOBAL_LIMIT_FILE,
+                     os.O_RDONLY | os.O_NONBLOCK | getattr(os, "O_NOFOLLOW", 0))
+    except FileNotFoundError:
+        return MAX_ACTIVE
+    except OSError:
+        return 1
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
+            return 1
+        value = os.read(fd, 33).strip()
+        if info.st_size > 32 or not re.fullmatch(rb"[0-9]{1,2}", value):
+            return 1
+        limit = int(value)
+        return limit if 1 <= limit <= MAX_CONFIGURED_ACTIVE else 1
+    except OSError:
+        return 1
+    finally:
+        os.close(fd)
+
+
+def noninteractive_limit(max_active):
+    # A single-slot scheduler must still make progress on background work.
+    return max(1, max_active - INTERACTIVE_RESERVED_SLOTS)
+
+
 def system_memory_reserve_mib():
     """Read account-wide headroom, ignoring repository-local preferences."""
     try:
@@ -394,15 +424,15 @@ def system_memory_reserve_mib():
     return HEADROOM_MIB
 
 
-def can_admit(weights, requested, available, priority="interactive", *, noninteractive=None,
-              headroom_mib=HEADROOM_MIB):
+def can_admit(weights, requested, available, priority="interactive", *,
+              noninteractive=None, max_active=MAX_ACTIVE, headroom_mib=HEADROOM_MIB):
     if not weights:
         return True  # Ollama may evict idle models to fit a single request.
     if noninteractive is None:
         noninteractive = len(weights)
-    if priority != "interactive" and noninteractive >= MAX_NONINTERACTIVE:
+    if priority != "interactive" and noninteractive >= noninteractive_limit(max_active):
         return False
-    return (available is not None and len(weights) < MAX_ACTIVE
+    return (available is not None and len(weights) < max_active
             and sum(weights) + requested + headroom_mib <= available)
 
 
@@ -696,11 +726,12 @@ def request_slot(priority="interactive", *, wait_timeout=WAIT_SECONDS,
                 weights, noninteractive = active_reservation_state(directory)
                 # Aged lower-priority work at its own capacity limit must
                 # not block an interactive request from using the spare slot.
-                interactive_only = noninteractive >= MAX_NONINTERACTIVE
+                max_active = global_active_limit(directory)
+                interactive_only = noninteractive >= noninteractive_limit(max_active)
                 if next_ticket(directory, ticket, interactive_only=interactive_only) == ticket:
                     shared = bool(reserve_mib)
                     if not shared or can_admit(weights, reserve_mib, available, priority,
-                                               noninteractive=noninteractive,
+                                               noninteractive=noninteractive, max_active=max_active,
                                                headroom_mib=headroom_mib):
                         active_fd = open_lock(directory / "active.lock")
                         if try_lock(active_fd, shared=shared):

@@ -4,6 +4,21 @@ Open **Source Control → gear at the right of the commit message** for **Sweeti
 
 Model selections remain feature-specific when the inference service changes. Migration retains the normal and low-memory commit models, Core ML backend preferences, spellcheck and review models, search embedding and chat models, and sensitive-content model selections. Explicit canonical settings take precedence over legacy settings. An explicitly blank optional model remains blank; sharing a service does not require sharing a model.
 
+### Shared inference concurrency
+
+The account-wide inference scheduler defaults to four active requests. To configure a different global ceiling (1–64), write the integer to the private `max-active` file in `~/Library/Application Support/Sweetiebot/ollama-scheduler/`. For example, in a shell:
+
+```sh
+umask 077
+scheduler="$HOME/Library/Application Support/Sweetiebot/ollama-scheduler"
+mkdir -p "$scheduler"
+limit_file=$(mktemp "$scheduler/.max-active.XXXXXX")
+printf '%s\n' 2 > "$limit_file"
+mv "$limit_file" "$scheduler/max-active"
+```
+
+Remove `max-active` to restore the default. An invalid or unreadable setting conservatively limits admission to one request. Every scheduler process reads the same account-owned file at admission time; changes apply to queued and future requests without interrupting active work. When the ceiling exceeds one, one slot remains reserved for interactive work. Memory admission and exclusive requests still impose independent restrictions. Update all installed helpers to enforce the same ceiling.
+
 | Section | What it changes |
 | --- | --- |
 | Message bar, Source control | Commit buttons/hotkeys, Codex co-author icon upload/reset, push toggle, branch strip, sync counts/arrows, labels, whitespace |
