@@ -123,3 +123,40 @@ constraints. Native OCR and deterministic scanning should remain distinct
 from model-server requests. This documentation-only audit does not claim that
 runtime migration, live concurrency, or external model residency has been
 verified; those require a running supported installation and later tasks.
+
+### Bounded model-affinity grouping
+
+The shared Ollama queue can prefer a queued request matching the most recently
+admitted compatible model group, without modifying the request, combining its
+payload with another request, or making a new residency claim. Python and
+JavaScript compute the same SHA-256 affinity key from the exact model tag,
+operation family, and known runner settings. Sampling differences do not
+split groups. Unknown options, unload requests, Core ML, and legacy/exclusive
+leases do not receive affinity. Only the opaque key and bounded admission
+metadata are stored in the private scheduler directory; prompts and model
+outputs never enter the queue.
+
+Affinity is subordinate to priority and aging, cannot bypass an unknown
+FIFO head, and permits at most three consecutive admissions before reverting
+to FIFO. It expires after 60 seconds without admission. Memory limits and
+cancellation continue to apply to each individual request. Aliases are not
+assumed compatible merely because their names resemble each other.
+
+### Interactive admission reserve
+
+The account-wide scheduler allows at most four simultaneous adaptive leases.
+Normal and background work together may hold at most three of those leases,
+leaving one admission slot available exclusively to genuinely interactive
+requests. Aging still promotes older requests in queue order but does not
+change their original admission class. When the lower-priority quota is
+full, interactive tickets can use the reserved slot without being blocked
+by aged lower-priority tickets. Once capacity frees, ordinary priority,
+aging, and bounded model affinity apply again.
+
+The reservation is a concurrency limit, not a physical memory guarantee:
+memory pressure, unknown memory availability, and exclusive legacy leases
+can still delay interactive work. Active work is never preempted. Active
+lease filenames remain compatible with earlier helpers; their private
+metadata contains only a priority code. Missing or unknown codes count
+against the lower-priority quota. A running older helper does not enforce
+the new quota until it is updated.

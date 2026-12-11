@@ -4,6 +4,7 @@ from __future__ import annotations
 import argparse
 from contextlib import contextmanager
 from datetime import datetime, timezone
+import hashlib
 import json
 import fcntl
 import os
@@ -14,12 +15,16 @@ import select
 import stat
 import subprocess
 import sys
+import tempfile
 import time
+import urllib.request
 import uuid
 
 WAIT_SECONDS = 300
 MODEL_KEEP_ALIVE = "30m"
 MAX_ACTIVE = 4
+INTERACTIVE_RESERVED_SLOTS = 1
+MAX_NONINTERACTIVE = MAX_ACTIVE - INTERACTIVE_RESERVED_SLOTS
 HEADROOM_MIB = 4096
 BASE_RESERVATION_MIB = 8192
 ACTIVE = re.compile(r"^active-(\d+)-([0-9a-f]{32})$")
@@ -29,6 +34,16 @@ PRIORITY_ORDER = ("interactive", "normal", "background")
 # Keep legacy ticket codes stable while inserting normal between existing classes.
 TICKET_PRIORITIES = ("interactive", "background", "normal")
 TICKET = re.compile(r"^ticket-([012])-(\d+)-([0-9a-f]{32})$")
+GROUP_KEY = re.compile(r"[0-9a-f]{64}")
+MODEL_TAG = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/-]{0,255}")
+MAX_GROUP_ADMISSIONS = 3
+GROUP_IDLE_NS = 60 * 10**9
+RUNNER_OPTIONS = frozenset({"num_ctx", "num_batch", "num_gpu", "main_gpu",
+                            "num_thread", "use_mmap", "use_mlock"})
+REQUEST_OPTIONS = frozenset({"num_predict", "temperature", "top_k", "top_p", "min_p",
+                             "seed", "stop", "repeat_penalty", "repeat_last_n",
+                             "presence_penalty", "frequency_penalty", "typical_p",
+                             "mirostat", "mirostat_eta", "mirostat_tau"})
 
 
 DIAGNOSTIC_BYTES = 1024 * 1024
@@ -133,6 +148,106 @@ def read_inference_diagnostics(directory=None):
     return records
 
 
+RESIDENCY_BYTES = 1024 * 1024
+
+
+class NoResidencyRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+def probe_running_models():
+    """Read actual local runners, never installed tags or requested models."""
+    opener = urllib.request.build_opener(
+        urllib.request.ProxyHandler({}), NoResidencyRedirect())
+    with opener.open("http://127.0.0.1:11434/api/ps", timeout=0.5) as response:
+        data = response.read(RESIDENCY_BYTES + 1)
+    if len(data) > RESIDENCY_BYTES:
+        raise ValueError("Oversized Ollama running inventory")
+    return json.loads(data)
+
+
+def reconcile_running_models(inventory):
+    """Return the authoritative local runner snapshot or reject malformed data.
+
+    Do not infer a runner's configuration from a requested model or digest.
+    Preserve distinct observed names and context lengths, even for aliases.
+    """
+    if not isinstance(inventory, dict) or not isinstance(inventory.get("models"), list):
+        raise ValueError("Invalid Ollama running inventory")
+    models = {}
+    for item in inventory["models"]:
+        if not isinstance(item, dict):
+            raise ValueError("Invalid Ollama running model")
+        if item.get("remote_host") or item.get("remote_model"):
+            continue
+        name = item.get("name") or item.get("model")
+        digest = item.get("digest")
+        if (not isinstance(name, str) or not name or len(name) > 512
+                or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:/-]*", name)
+                or not isinstance(digest, str)
+                or not re.fullmatch(r"(?:sha256:)?[0-9a-fA-F]{64}", digest)):
+            raise ValueError("Invalid Ollama running model identity")
+        digest = digest.removeprefix("sha256:").lower()
+        model = {"name": name, "digest": digest}
+        for field in ("context_length", "size", "size_vram"):
+            if field in item:
+                value = item[field]
+                if type(value) is not int or not 0 <= value <= 2**53 - 1:
+                    raise ValueError("Invalid Ollama running model size")
+                model[field] = value
+        identity = (name, digest, model.get("context_length", -1))
+        if identity in models and models[identity] != model:
+            raise ValueError("Conflicting Ollama running model observations")
+        models[identity] = model
+    return [models[key] for key in sorted(models)]
+
+
+def refresh_ollama_residency(directory=None, *, probe=None):
+    """Replace the account-wide observation; None means unknown, not unloaded.
+
+    Serialize observations across clients so a slow earlier probe cannot
+    overwrite a newer one. A busy refresh is not grounds to trust old data.
+    Never hold the admission guard while contacting Ollama.
+    """
+    directory = Path(directory) if directory is not None else scheduler_directory()
+    temporary = None
+    fd = None
+    try:
+        private_directory(directory)
+        fd = open_lock(directory / "residency.lock")
+        if not try_lock(fd):
+            return None
+        try:
+            models = reconcile_running_models((probe or probe_running_models)())
+        except Exception:
+            # Transport failures include truncated HTTP frames and malformed JSON.
+            # Observation failure must never turn completed inference into an error.
+            models = None
+        snapshot = {
+            "observed_at": datetime.now(timezone.utc).isoformat(timespec="milliseconds"),
+            "models": models,
+        }
+        with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8",
+                                         prefix=".residency-", dir=directory,
+                                         delete=False) as handle:
+            temporary = Path(handle.name)
+            json.dump(snapshot, handle, separators=(",", ":"))
+        os.replace(temporary, directory / "residency.json")
+        temporary = None
+        return snapshot
+    except (OSError, ValueError, TypeError):
+        return None
+    finally:
+        if temporary is not None:
+            try:
+                temporary.unlink(missing_ok=True)
+            except OSError:
+                pass
+        if fd is not None:
+            os.close(fd)
+
+
 def warm_context(required):
     """Use stable context tiers so small prompt changes do not reload a runner."""
     return 1 << (max(4096, required) - 1).bit_length()
@@ -155,6 +270,29 @@ def inference_payload(endpoint, payload):
             options["num_ctx"] = warm_context(text_bytes + output + 512)
             prepared["options"] = options
     return prepared
+
+
+def model_group_key(endpoint, payload):
+    """Conservative scheduling affinity, not a model alias or residency claim."""
+    if endpoint not in INFERENCE_ENDPOINTS or not isinstance(payload, dict):
+        return ""
+    model = payload.get("model")
+    if (not isinstance(model, str) or not MODEL_TAG.fullmatch(model)
+            or payload.get("keep_alive", MODEL_KEEP_ALIVE) != MODEL_KEEP_ALIVE
+            or not any(key in payload for key in ("prompt", "messages", "input"))):
+        return ""
+    options = payload.get("options", {})
+    if not isinstance(options, dict) or set(options) - RUNNER_OPTIONS - REQUEST_OPTIONS:
+        return ""
+    runner = []
+    for key in sorted(RUNNER_OPTIONS & options.keys()):
+        value = options[key]
+        if type(value) is not bool and (type(value) is not int or abs(value) > 2**53 - 1):
+            return ""
+        runner.append([key, value])
+    family = "embedding" if endpoint in ("/api/embed", "/api/embeddings") else "generation"
+    data = json.dumps([family, model, runner], separators=(",", ":")).encode("ascii")
+    return hashlib.sha256(data).hexdigest()
 
 
 def input_bytes(payload):
@@ -208,9 +346,10 @@ def available_memory_mib():
     return available // 1024**2 if available is not None else None
 
 
-def active_reservations(directory):
+def active_reservation_state(directory):
     """Read live kernel leases under the queue guard; reclaim crashed ones."""
     weights = []
+    noninteractive = 0
     for entry in directory.iterdir():
         match = ACTIVE.fullmatch(entry.name)
         if not match:
@@ -221,14 +360,26 @@ def active_reservations(directory):
                 entry.unlink(missing_ok=True)
             else:
                 weights.append(int(match[1]))
+                # Older helpers leave an empty file. Unknown metadata must
+                # not be mistaken for an interactive reservation.
+                if os.pread(fd, 2, 0) != b"0":
+                    noninteractive += 1
         finally:
             os.close(fd)
-    return weights
+    return weights, noninteractive
 
 
-def can_admit(weights, requested, available):
+def active_reservations(directory):
+    return active_reservation_state(directory)[0]
+
+
+def can_admit(weights, requested, available, priority="interactive", *, noninteractive=None):
     if not weights:
         return True  # Ollama may evict idle models to fit a single request.
+    if noninteractive is None:
+        noninteractive = len(weights)
+    if priority != "interactive" and noninteractive >= MAX_NONINTERACTIVE:
+        return False
     return (available is not None and len(weights) < MAX_ACTIVE
             and sum(weights) + requested + HEADROOM_MIB <= available)
 
@@ -278,7 +429,49 @@ def try_lock(fd, shared=False):
         return False
 
 
-def next_ticket(directory, mine):
+def read_group(directory, now):
+    """Read bounded, advisory affinity state under the queue guard."""
+    try:
+        fd = open_lock(directory / "last-group")
+        try:
+            data = os.pread(fd, 128, 0).decode("ascii")
+        finally:
+            os.close(fd)
+        key, count, stamp = data.split()
+        count, stamp = int(count), int(stamp)
+        if (GROUP_KEY.fullmatch(key) and 1 <= count <= MAX_GROUP_ADMISSIONS
+                and 0 <= now - stamp <= GROUP_IDLE_NS):
+            return key, count
+    except (OSError, ValueError, UnicodeError):
+        pass
+    return "", 0
+
+
+def record_group(directory, key, now):
+    """Only admitted requests update the group; errors leave normal FIFO available."""
+    old_key, count = read_group(directory, now)
+    try:
+        fd = open_lock(directory / "last-group")
+        try:
+            data = (f"{key} {min(MAX_GROUP_ADMISSIONS, count + 1) if key == old_key else 1} {now}"
+                    .encode("ascii") if key else b"")
+            os.ftruncate(fd, 0)
+            os.write(fd, data)
+        finally:
+            os.close(fd)
+    except OSError:
+        pass
+
+
+def ticket_group(fd):
+    try:
+        data = os.pread(fd, 65, 0).decode("ascii")
+        return data if GROUP_KEY.fullmatch(data) else ""
+    except (OSError, UnicodeError):
+        return ""
+
+
+def next_ticket(directory, mine, *, interactive_only=False):
     """Called under the queue guard; reclaim unlocked stale tickets."""
     now = time.monotonic_ns()
     pending = []
@@ -286,18 +479,35 @@ def next_ticket(directory, mine):
         match = TICKET.fullmatch(entry.name)
         if not match:
             continue
-        if entry != mine:
-            fd = open_lock(entry)
-            try:
-                if try_lock(fd):
-                    entry.unlink(missing_ok=True)
-                    continue
-            finally:
-                os.close(fd)
+        fd = open_lock(entry)
+        try:
+            if entry != mine and try_lock(fd):
+                entry.unlink(missing_ok=True)
+                continue
+            key = ticket_group(fd)
+        finally:
+            os.close(fd)
         priority, arrival = TICKET_PRIORITIES[int(match[1])], int(match[2])
+        # Aging changes queue rank, not entitlement to the reserved slot.
+        if interactive_only and priority != "interactive":
+            continue
         effective = 0 if now - arrival >= AGING_NS else PRIORITY_ORDER.index(priority)
-        pending.append((effective, arrival, entry.name, entry))
-    return min(pending)[-1] if pending else None
+        pending.append((effective, arrival, entry.name, entry, key))
+    if not pending:
+        return None
+    pending.sort()
+    oldest = pending[0]
+    # Aged requests, unknown/legacy leases, and higher priorities always win.
+    # Grouping is bounded even when the preferred model has an endless queue.
+    if oldest[4] and now - oldest[1] < AGING_NS:
+        key, count = read_group(directory, now)
+        if key and count < MAX_GROUP_ADMISSIONS:
+            for candidate in pending:
+                if candidate[0] != oldest[0]:
+                    break
+                if candidate[4] == key:
+                    return candidate[3]
+    return oldest[3]
 
 
 def workload_priority():
@@ -307,16 +517,21 @@ def workload_priority():
 @contextmanager
 def request_slot(priority="interactive", *, wait_timeout=WAIT_SECONDS,
                  cancelled=lambda: False, directory=None, reserve_mib=0,
-                 memory_probe=available_memory_mib, source="unknown", operation="unknown"):
+                 memory_probe=available_memory_mib, source="unknown", operation="unknown",
+                 group_key=""):
     """Hold a request lease and optional conservative memory reservation.
 
-    Persist only priority, arrival, and numeric reservation metadata. A
-    legacy/exclusive request still conflicts with every adaptive lease.
+    Persist priority, arrival, numeric reservation metadata, and optional
+    hashed compatibility affinity. Legacy/exclusive requests retain FIFO and
+    still conflict with every adaptive lease.
     """
     if priority not in PRIORITY_ORDER:
         raise ValueError("Unknown Ollama request priority.")
     if type(reserve_mib) is not int or not 0 <= reserve_mib <= 2**31 - 1:
         raise ValueError("Invalid Ollama memory reservation.")
+    if not isinstance(group_key, str) or (group_key and not GROUP_KEY.fullmatch(group_key)):
+        raise ValueError("Invalid Ollama request group.")
+    group_key = group_key if reserve_mib else ""
     directory = Path(directory) if directory is not None else scheduler_directory()
     private_directory(directory)
     ticket = None
@@ -349,6 +564,8 @@ def request_slot(priority="interactive", *, wait_timeout=WAIT_SECONDS,
             ticket = directory / f"ticket-{rank}-{arrival}-{uuid.uuid4().hex}"
             ticket_fd = open_lock(ticket, exclusive=True)
             fcntl.flock(ticket_fd, fcntl.LOCK_EX)
+            if group_key:
+                os.write(ticket_fd, group_key.encode("ascii"))
         while True:
             if cancelled():
                 raise InterruptedError("Ollama request was cancelled while queued.")
@@ -359,17 +576,23 @@ def request_slot(priority="interactive", *, wait_timeout=WAIT_SECONDS,
                 available = memory_probe()
                 next_probe = time.monotonic() + 1
             with guard(directory):
-                if next_ticket(directory, ticket) == ticket:
-                    weights = active_reservations(directory)
+                weights, noninteractive = active_reservation_state(directory)
+                # Aged lower-priority work at its own capacity limit must
+                # not block an interactive request from using the spare slot.
+                interactive_only = noninteractive >= MAX_NONINTERACTIVE
+                if next_ticket(directory, ticket, interactive_only=interactive_only) == ticket:
                     shared = bool(reserve_mib)
-                    if not shared or can_admit(weights, reserve_mib, available):
+                    if not shared or can_admit(weights, reserve_mib, available, priority,
+                                               noninteractive=noninteractive):
                         active_fd = open_lock(directory / "active.lock")
                         if try_lock(active_fd, shared=shared):
                             if shared:
                                 reservation = directory / f"active-{reserve_mib}-{uuid.uuid4().hex}"
                                 reservation_fd = open_lock(reservation, exclusive=True)
                                 fcntl.flock(reservation_fd, fcntl.LOCK_EX)
+                                os.write(reservation_fd, str(rank).encode("ascii"))
                             active_count = len(weights) + 1
+                            record_group(directory, group_key, time.monotonic_ns())
                             ticket.unlink()
                             os.close(ticket_fd)
                             ticket_fd = None
@@ -412,21 +635,35 @@ def request_slot(priority="interactive", *, wait_timeout=WAIT_SECONDS,
             finally:
                 os.close(ticket_fd)
         report("inference_finished", outcome)
+        # Only a completed request permits an automatic inventory probe.
+        # Failure (including a rejected redirect) can still change residency,
+        # but must not cause another HTTP request. Record unknown instead.
+        if admitted is not None and operation in INFERENCE_ENDPOINTS and source != "coreml":
+            if outcome == "completed":
+                refresh_ollama_residency(directory)
+            else:
+                refresh_ollama_residency(directory, probe=lambda: None)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--lease", choices=PRIORITY_ORDER, required=True)
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--lease", choices=PRIORITY_ORDER)
+    mode.add_argument("--residency", action="store_true", help="Refresh the actual local Ollama residency snapshot")
     parser.add_argument("--reserve-mib", type=int, default=0)
     parser.add_argument("--source", choices=sorted(DIAGNOSTIC_SOURCES), default="unknown")
     parser.add_argument("--operation", choices=sorted(DIAGNOSTIC_OPERATIONS), default="unknown")
+    parser.add_argument("--group-key", default="")
     args = parser.parse_args()
+    if args.residency:
+        print(json.dumps(refresh_ollama_residency()))
+        return 0
     # The extension holds stdin open during its HTTP request. Parent exit
     # closes the pipe even if its request was still queued.
     cancelled = lambda: bool(select.select([sys.stdin], [], [], 0)[0])
     try:
         with request_slot(args.lease, cancelled=cancelled, reserve_mib=args.reserve_mib,
-                          source=args.source, operation=args.operation):
+                          source=args.source, operation=args.operation, group_key=args.group_key):
             print("ready", flush=True)
             status = sys.stdin.buffer.read(1)
             if status == b"0":

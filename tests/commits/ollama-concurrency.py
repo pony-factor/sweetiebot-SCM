@@ -336,6 +336,87 @@ class WorkerTests(unittest.TestCase):
 
 
 class SharedSchedulerTests(unittest.TestCase):
+    def setUp(self):
+        # Scheduler lease tests must not depend on a real local Ollama service.
+        probe = patch.object(scheduler, "probe_running_models", return_value={"models": []})
+        probe.start()
+        self.addCleanup(probe.stop)
+
+    def test_residency_reconciles_external_loads_evictions_and_restarts(self):
+        first = {"name": "shared:latest", "digest": "a" * 64, "context_length": 4096}
+        second = {"name": "external:latest", "digest": "b" * 64, "context_length": 8192}
+        alias = {**first, "name": "alias:latest"}
+        with tempfile.TemporaryDirectory() as folder:
+            directory = Path(folder)
+            def refresh(*models):
+                snapshot = scheduler.refresh_ollama_residency(
+                    directory, probe=lambda: {"models": list(models)})
+                path = directory / "residency.json"
+                self.assertEqual(json.loads(path.read_text()), snapshot)
+                self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+                return snapshot["models"]
+            self.assertEqual(refresh(first), [first])
+            self.assertEqual(refresh(first, alias, second), [alias, second, first])
+            # Same name with a different artifact must replace old evidence.
+            changed = {**first, "digest": "c" * 64, "context_length": 16384}
+            self.assertEqual(refresh(changed, second), [second, changed])
+            self.assertEqual(refresh(), [])  # A successful empty response is authoritative.
+
+    def test_residency_unavailable_is_not_an_empty_running_inventory(self):
+        with tempfile.TemporaryDirectory() as folder:
+            directory = Path(folder)
+            model = {"name": "shared", "digest": "a" * 64}
+            scheduler.refresh_ollama_residency(directory, probe=lambda: {"models": [model]})
+            def unavailable():
+                raise TimeoutError("private detail")
+            def broken_transport():
+                raise RuntimeError("private transport detail")
+            for probe in (unavailable, broken_transport, lambda: {},
+                          lambda: {"models": [model, {"name": "bad"}]}):
+                snapshot = scheduler.refresh_ollama_residency(directory, probe=probe)
+                self.assertIsNone(snapshot["models"])
+                self.assertEqual(json.loads((directory / "residency.json").read_text()), snapshot)
+                self.assertNotIn("private detail", json.dumps(snapshot))
+            self.assertEqual(scheduler.refresh_ollama_residency(
+                directory, probe=lambda: {"models": [model]})["models"], [model])
+
+    def test_residency_refresh_is_serialized_and_does_not_hold_admission_guard(self):
+        with tempfile.TemporaryDirectory() as folder:
+            directory = Path(folder)
+            fd = scheduler.open_lock(directory / "residency.lock")
+            try:
+                self.assertTrue(scheduler.try_lock(fd))
+                def unexpected():
+                    self.fail("Concurrent refresh started a second probe")
+                self.assertIsNone(scheduler.refresh_ollama_residency(directory, probe=unexpected))
+            finally:
+                scheduler.os.close(fd)
+            def probe():
+                # Probe may run while another client acquires admission.
+                with scheduler.request_slot(directory=directory):
+                    return {"models": []}
+            self.assertEqual(scheduler.refresh_ollama_residency(directory, probe=probe)["models"], [])
+
+    def test_admitted_ollama_work_reconciles_without_assuming_residency(self):
+        with tempfile.TemporaryDirectory() as folder:
+            directory = Path(folder)
+            with patch.object(scheduler, "probe_running_models", return_value={"models": []}) as probe:
+                with scheduler.request_slot(directory=directory, source="search", operation="/api/chat"):
+                    self.assertFalse((directory / "residency.json").exists())
+                self.assertEqual(json.loads((directory / "residency.json").read_text())["models"], [])
+                with self.assertRaises(RuntimeError):
+                    with scheduler.request_slot(directory=directory, source="commit", operation="/api/generate"):
+                        raise RuntimeError("inference failed")
+                self.assertIsNone(json.loads((directory / "residency.json").read_text())["models"])
+                probe.assert_called_once()
+                with scheduler.request_slot(directory=directory, source="coreml", operation="/api/generate"):
+                    pass
+                probe.assert_called_once()
+                with scheduler.request_slot(directory=directory, source="search", operation="/api/chat"):
+                    pass
+                self.assertEqual(json.loads((directory / "residency.json").read_text())["models"], [])
+                self.assertEqual(probe.call_count, 2)
+
     def test_diagnostics_correlate_admission_completion_and_failure_without_content(self):
         with tempfile.TemporaryDirectory() as folder:
             directory = Path(folder)
@@ -395,6 +476,7 @@ class SharedSchedulerTests(unittest.TestCase):
             "spec=importlib.util.spec_from_file_location('scheduler', sys.argv[1]); "
             "module=importlib.util.module_from_spec(spec); spec.loader.exec_module(module); "
             "directory=Path(sys.argv[2]); module.scheduler_directory=lambda: directory; "
+            "module.probe_running_models=lambda: {'models': []}; "
             "sys.argv=['scheduler','--lease','normal','--source','search','--operation','/api/embed']; "
             "raise SystemExit(module.main())"
         )
@@ -499,6 +581,71 @@ class SharedSchedulerTests(unittest.TestCase):
                 self.assertFalse(stale.exists())
                 self.assertEqual(scheduler.active_reservations(directory), [8192])
 
+    def test_interactive_reservation_preserves_capacity_and_memory_limits(self):
+        with tempfile.TemporaryDirectory() as folder, ExitStack() as stack:
+            directory = Path(folder)
+            kwargs = dict(directory=directory, reserve_mib=8192, memory_probe=lambda: 1000000)
+            for priority in ("background", "normal", "background"):
+                stack.enter_context(scheduler.request_slot(priority, **kwargs))
+            self.assertEqual(scheduler.active_reservation_state(directory), ([8192] * 3, 3))
+            for priority in ("background", "normal"):
+                with self.assertRaises(TimeoutError):
+                    with scheduler.request_slot(priority, wait_timeout=.05, **kwargs):
+                        self.fail("Lower-priority work consumed interactive capacity.")
+            with self.assertRaises(TimeoutError):
+                with scheduler.request_slot("interactive", wait_timeout=.05,
+                                            **{**kwargs, "memory_probe": lambda: 0}):
+                    self.fail("Reserved capacity bypassed memory admission.")
+            with scheduler.request_slot("interactive", **kwargs):
+                self.assertEqual(scheduler.active_reservation_state(directory), ([8192] * 4, 3))
+                with self.assertRaises(TimeoutError):
+                    with scheduler.request_slot("interactive", wait_timeout=.05, **kwargs):
+                        self.fail("Interactive work exceeded the total capacity.")
+            self.assertEqual(scheduler.active_reservation_state(directory), ([8192] * 3, 3))
+
+        with tempfile.TemporaryDirectory() as folder, ExitStack() as stack:
+            directory = Path(folder)
+            kwargs = dict(directory=directory, reserve_mib=8192, memory_probe=lambda: 1000000)
+            for _ in range(3):
+                stack.enter_context(scheduler.request_slot("interactive", **kwargs))
+            # Interactive leases do not count against the lower-priority cap.
+            with scheduler.request_slot("normal", **kwargs):
+                self.assertEqual(scheduler.active_reservation_state(directory), ([8192] * 4, 1))
+
+    def test_reserved_slot_does_not_promote_aged_background_or_skip_cleanup(self):
+        with tempfile.TemporaryDirectory() as folder, ExitStack() as stack:
+            directory = Path(folder)
+            now = 100 * 10**9
+            def ticket(rank, arrival, suffix):
+                path = directory / f"ticket-{rank}-{arrival}-{suffix:032x}"
+                fd = scheduler.open_lock(path, exclusive=True)
+                stack.callback(scheduler.os.close, fd)
+                self.assertTrue(scheduler.try_lock(fd))
+                return path
+
+            aged = ticket(1, now - scheduler.AGING_NS - 1, 1)
+            foreground = ticket(0, now - 1, 2)
+            stale = directory / f"ticket-2-{now - 10}-{3:032x}"
+            stale.touch(mode=0o600)
+            with patch.object(scheduler.time, "monotonic_ns", return_value=now):
+                self.assertEqual(scheduler.next_ticket(directory, foreground), aged)
+                self.assertEqual(scheduler.next_ticket(directory, foreground, interactive_only=True), foreground)
+                self.assertFalse(stale.exists())
+                foreground.unlink()
+                self.assertIsNone(scheduler.next_ticket(directory, aged, interactive_only=True))
+                self.assertEqual(scheduler.next_ticket(directory, aged), aged)
+
+    def test_legacy_active_reservations_count_conservatively(self):
+        with tempfile.TemporaryDirectory() as folder, ExitStack() as stack:
+            directory = Path(folder)
+            for index, metadata in enumerate((b"", b"?", b"0", b"2")):
+                path = directory / f"active-8192-{index:032x}"
+                fd = scheduler.open_lock(path, exclusive=True)
+                stack.callback(scheduler.os.close, fd)
+                self.assertTrue(scheduler.try_lock(fd))
+                scheduler.os.write(fd, metadata)
+            self.assertEqual(scheduler.active_reservation_state(directory), ([8192] * 4, 3))
+
     def test_priority_fifo_and_aging_across_workloads(self):
         with tempfile.TemporaryDirectory() as folder, ExitStack() as stack:
             directory = Path(folder)
@@ -532,6 +679,86 @@ class SharedSchedulerTests(unittest.TestCase):
                 self.assertEqual(scheduler.next_ticket(directory, later_normal), background)
                 background.unlink()
                 self.assertEqual(scheduler.next_ticket(directory, later_normal), normal)
+
+    def test_group_key_matches_javascript_and_preserves_compatibility(self):
+        payload = {"model": "shared:local", "prompt": "first", "options": {
+            "num_ctx": 8192, "num_gpu": 1, "temperature": .2, "num_predict": 32}}
+        key = scheduler.model_group_key("/api/generate", payload)
+        self.assertRegex(key, r"^[0-9a-f]{64}$")
+        self.assertEqual(key, scheduler.model_group_key("/api/chat", {
+            **payload, "prompt": "different", "options": {
+                "num_ctx": 8192, "num_gpu": 1, "temperature": .9, "num_predict": 64}}))
+        for changed in (
+            {**payload, "model": "other"},
+            {**payload, "options": {"num_ctx": 4096, "num_gpu": 1}},
+            {**payload, "keep_alive": 0},
+            {**payload, "options": {"unknown_runner_option": True}},
+        ):
+            self.assertNotEqual(key, scheduler.model_group_key("/api/generate", changed))
+        self.assertEqual(scheduler.model_group_key("/api/generate", {**payload, "keep_alive": 0}), "")
+        self.assertEqual(scheduler.model_group_key("/api/generate", {
+            **payload, "options": {"unknown_runner_option": True}}), "")
+        self.assertNotEqual(key, scheduler.model_group_key("/api/embed", payload))
+        self.assertEqual(scheduler.model_group_key("/api/show", payload), "")
+        js = Path(scheduler.__file__).resolve().parents[1] / "extension/search/ollama-scheduler.js"
+        result = subprocess.run(["node", "-e",
+            "console.log(require(process.argv[1]).modelGroupKey('/api/generate', JSON.parse(process.argv[2])))",
+            str(js), json.dumps(payload)], capture_output=True, text=True, check=True, timeout=10)
+        self.assertEqual(result.stdout.strip(), key)
+
+    def test_grouping_is_bounded_by_priority_aging_and_admission_count(self):
+        with tempfile.TemporaryDirectory() as folder, ExitStack() as stack:
+            directory = Path(folder)
+            now = 100 * 10**9
+            key_a, key_b = "a" * 64, "b" * 64
+            def ticket(rank, arrival, suffix, key):
+                path = directory / f"ticket-{rank}-{arrival}-{suffix:032x}"
+                fd = scheduler.open_lock(path, exclusive=True)
+                stack.callback(scheduler.os.close, fd)
+                self.assertTrue(scheduler.try_lock(fd))
+                scheduler.os.write(fd, key.encode("ascii"))
+                return path
+
+            oldest = ticket(2, now - 5 * 10**9, 1, key_b)
+            same = ticket(2, now - 4 * 10**9, 2, key_a)
+            newer = ticket(2, now - 3 * 10**9, 3, key_a)
+            with patch.object(scheduler.time, "monotonic_ns", return_value=now):
+                self.assertEqual(scheduler.next_ticket(directory, same), oldest)
+                scheduler.record_group(directory, key_a, now)
+                self.assertEqual(scheduler.next_ticket(directory, oldest), same)
+                # A higher priority still wins regardless of model affinity.
+                foreground = ticket(0, now - 10**9, 4, key_b)
+                self.assertEqual(scheduler.next_ticket(directory, same), foreground)
+                foreground.unlink()
+                # Unknown/exclusive legacy work cannot be skipped.
+                unknown = ticket(2, now - 6 * 10**9, 5, "")
+                self.assertEqual(scheduler.next_ticket(directory, same), unknown)
+                unknown.unlink()
+                scheduler.record_group(directory, key_a, now)
+                same.unlink()
+                self.assertEqual(scheduler.next_ticket(directory, oldest), newer)
+                scheduler.record_group(directory, key_a, now)
+                self.assertEqual(scheduler.next_ticket(directory, newer), oldest)
+                scheduler.record_group(directory, key_b, now)
+                self.assertEqual(scheduler.next_ticket(directory, newer), oldest)
+                scheduler.record_group(directory, key_a, now)
+            with patch.object(scheduler.time, "monotonic_ns", return_value=now + 26 * 10**9):
+                self.assertEqual(scheduler.next_ticket(directory, newer), oldest)
+
+    def test_group_state_records_only_admission_and_expires(self):
+        with tempfile.TemporaryDirectory() as folder:
+            directory = Path(folder)
+            key = "a" * 64
+            with scheduler.request_slot(directory=directory, reserve_mib=1, group_key=key):
+                self.assertEqual(scheduler.read_group(directory, time.monotonic_ns()), (key, 1))
+                with self.assertRaises(TimeoutError):
+                    with scheduler.request_slot(directory=directory, reserve_mib=1, group_key="b" * 64,
+                                                wait_timeout=.05, memory_probe=lambda: 0):
+                        self.fail("Blocked request changed the active group")
+                self.assertEqual(scheduler.read_group(directory, time.monotonic_ns()), (key, 1))
+            self.assertEqual(scheduler.read_group(directory, time.monotonic_ns() + scheduler.GROUP_IDLE_NS + 1), ("", 0))
+            with scheduler.request_slot(directory=directory):
+                self.assertEqual(scheduler.read_group(directory, time.monotonic_ns()), ("", 0))
 
     def test_invalid_priority_is_rejected(self):
         with tempfile.TemporaryDirectory() as folder:
