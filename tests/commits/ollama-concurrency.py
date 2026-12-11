@@ -356,6 +356,111 @@ class SystemMemoryReserveTests(unittest.TestCase):
 
 
 class SharedSchedulerTests(unittest.TestCase):
+    def test_model_identity_and_configuration(self):
+        key = scheduler.model_identity("/api/generate", {"model": "Shared"})
+        self.assertEqual(key, scheduler.model_identity("/api/embed", {"model": "shared:latest", "options": {"num_ctx": 8192}}))
+        self.assertNotEqual(key, scheduler.model_identity("/api/chat", {"model": "shared:other"}))
+        js = Path(scheduler.__file__).resolve().parents[1] / "extension/search/ollama-scheduler.js"
+        result = subprocess.run(["node", "-e",
+            "console.log(require(process.argv[1]).modelIdentity('/api/chat', {model:'SHARED:latest'}))",
+            str(js)], capture_output=True, text=True, check=True, timeout=10)
+        self.assertEqual(result.stdout.strip(), key)
+        with tempfile.TemporaryDirectory() as folder:
+            directory = Path(folder)
+            setting = directory / scheduler.MODEL_LIMIT_FILE
+            self.assertEqual(scheduler.model_limits(directory), ({}, None))
+            setting.write_text('{"shared": 2}')
+            setting.chmod(0o600)
+            self.assertEqual(scheduler.model_limits(directory), ({key: 2}, None))
+            for invalid in ('{"shared":true}', '{"shared":0}', '{"shared":65}', '{"shared":1,"shared:latest":2}', '[]'):
+                setting.write_text(invalid)
+                self.assertEqual(scheduler.model_limits(directory), ({}, 1))
+
+    def test_model_limit_counts_all_priorities_and_preserves_other_capacity(self):
+        with tempfile.TemporaryDirectory() as folder:
+            directory = Path(folder)
+            setting = directory / scheduler.MODEL_LIMIT_FILE
+            setting.write_text('{"shared":1}')
+            setting.chmod(0o600)
+            key = scheduler.model_identity("/api/generate", {"model": "shared"})
+            other = scheduler.model_identity("/api/chat", {"model": "other"})
+            kwargs = dict(directory=directory, reserve_mib=8192, memory_probe=lambda: 1000000)
+            with scheduler.request_slot("normal", model_key=key, **kwargs):
+                self.assertEqual(scheduler.active_model_state(directory)[2], {key: 1})
+                with self.assertRaises(TimeoutError):
+                    with scheduler.request_slot("interactive", model_key=key, wait_timeout=.05, **kwargs):
+                        self.fail("Interactive request bypassed model cap")
+                with scheduler.request_slot("background", model_key=other, **kwargs):
+                    self.assertEqual(scheduler.active_model_state(directory)[2], {key: 1, other: 1})
+                setting.write_text('{"shared":2}')
+                with scheduler.request_slot("interactive", model_key=key, **kwargs):
+                    self.assertEqual(scheduler.active_reservation_state(directory), ([8192, 8192], 1))
+            self.assertEqual(scheduler.active_model_state(directory)[2], {})
+
+    def test_saturated_model_does_not_block_other_queued_models(self):
+        with tempfile.TemporaryDirectory() as folder, ExitStack() as stack:
+            directory = Path(folder)
+            key, other = "a" * 64, "b" * 64
+            now = time.monotonic_ns()
+            def ticket(rank, suffix, model):
+                path = directory / f"ticket-{rank}-{now + suffix}-{suffix:032x}"
+                fd = scheduler.open_lock(path, exclusive=True)
+                stack.callback(scheduler.os.close, fd)
+                self.assertTrue(scheduler.try_lock(fd))
+                scheduler.os.pwrite(fd, model.encode("ascii"), scheduler.TICKET_MODEL_OFFSET)
+                return path
+            first = ticket(0, 1, key)
+            second = ticket(2, 2, other)
+            eligible = lambda model: scheduler.model_available(model, {key: 1}, {key: 1}, None)
+            self.assertEqual(scheduler.next_ticket(directory, first, eligible=eligible), second)
+            self.assertEqual(scheduler.next_ticket(directory, second), first)
+            self.assertFalse(scheduler.model_available(key, {"": 1}, {key: 1}, None))
+
+    def test_model_cap_across_processes(self):
+        code = (
+            "import importlib.util, sys; from pathlib import Path; "
+            "spec=importlib.util.spec_from_file_location('scheduler', sys.argv[1]); "
+            "module=importlib.util.module_from_spec(spec); spec.loader.exec_module(module); "
+            "lease=module.request_slot(directory=Path(sys.argv[2]), model_key=sys.argv[3], "
+            "reserve_mib=8192, memory_probe=lambda:1000000, wait_timeout=.3); "
+            "lease.__enter__(); lease.__exit__(None,None,None)"
+        )
+        with tempfile.TemporaryDirectory() as folder:
+            directory = Path(folder)
+            setting = directory / scheduler.MODEL_LIMIT_FILE
+            setting.write_text('{"shared":1}')
+            setting.chmod(0o600)
+            key = scheduler.model_identity("/api/generate", {"model": "shared"})
+            other = scheduler.model_identity("/api/generate", {"model": "other"})
+            with scheduler.request_slot(directory=directory, model_key=key, reserve_mib=8192,
+                                        memory_probe=lambda:1000000):
+                def run(model):
+                    return subprocess.run([sys.executable, "-c", code, scheduler.__file__, folder, model],
+                                          capture_output=True, text=True, timeout=10)
+                blocked = run(key)
+                self.assertNotEqual(blocked.returncode, 0)
+                self.assertIn("TimeoutError", blocked.stderr)
+                admitted = run(other)
+                self.assertEqual(admitted.returncode, 0, admitted.stderr)
+
+    def test_model_ticket_identity_survives_residency_hints(self):
+        with tempfile.TemporaryDirectory() as folder:
+            directory = Path(folder)
+            fd = scheduler.open_lock(directory / "ticket", exclusive=True)
+            try:
+                scheduler.os.write(fd, b"a" * 64)
+                scheduler.os.pwrite(fd, b"b" * 64, scheduler.TICKET_MODEL_OFFSET)
+                stamp = time.monotonic_ns()
+                scheduler.write_residency_hint(fd, stamp)
+                self.assertEqual(scheduler.ticket_group(fd), "a" * 64)
+                self.assertEqual(scheduler.ticket_model(fd), "b" * 64)
+                self.assertTrue(scheduler.read_residency_hint(fd, stamp))
+                scheduler.write_residency_hint(fd, 0)
+                self.assertEqual(scheduler.ticket_model(fd), "b" * 64)
+                self.assertFalse(scheduler.read_residency_hint(fd, stamp))
+            finally:
+                scheduler.os.close(fd)
+
     def setUp(self):
         # Scheduler lease tests must not depend on a real local Ollama service.
         probe = patch.object(scheduler, "probe_running_models", return_value={"models": []})

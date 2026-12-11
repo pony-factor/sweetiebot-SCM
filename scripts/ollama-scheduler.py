@@ -27,6 +27,9 @@ MAX_ACTIVE = 4
 INTERACTIVE_RESERVED_SLOTS = 1
 MAX_CONFIGURED_ACTIVE = 64
 GLOBAL_LIMIT_FILE = "max-active"
+MODEL_LIMIT_FILE = "model-limits.json"
+MODEL_LIMIT_BYTES = 65536
+TICKET_MODEL_OFFSET = 128
 # Bound pending tickets across every process, independently of active leases.
 MAX_PENDING = 64
 INTERACTIVE_PENDING_RESERVE = 8
@@ -424,10 +427,11 @@ def available_memory_mib():
     return available // 1024**2 if available is not None else None
 
 
-def active_reservation_state(directory):
+def active_model_state(directory):
     """Read live kernel leases under the queue guard; reclaim crashed ones."""
     weights = []
     noninteractive = 0
+    models = {}
     for entry in directory.iterdir():
         match = ACTIVE.fullmatch(entry.name)
         if not match:
@@ -440,11 +444,19 @@ def active_reservation_state(directory):
                 weights.append(int(match[1]))
                 # Older helpers leave an empty file. Unknown metadata must
                 # not be mistaken for an interactive reservation.
-                if os.pread(fd, 2, 0) != b"0":
+                metadata = os.pread(fd, 67, 0)
+                if metadata != b"0" and not re.fullmatch(rb"0 [0-9a-f]{64}", metadata):
                     noninteractive += 1
+                match_model = re.fullmatch(rb"[012] ([0-9a-f]{64})", metadata)
+                key = match_model[1].decode("ascii") if match_model else ""
+                models[key] = models.get(key, 0) + 1
         finally:
             os.close(fd)
-    return weights, noninteractive
+    return weights, noninteractive, models
+
+
+def active_reservation_state(directory):
+    return active_model_state(directory)[:2]
 
 
 def active_reservations(directory):
@@ -473,6 +485,66 @@ def global_active_limit(directory):
         return 1
     finally:
         os.close(fd)
+
+
+def normalized_model(name):
+    if not isinstance(name, str) or not MODEL_TAG.fullmatch(name):
+        return ""
+    return name.lower() if ":" in name.rsplit("/", 1)[-1] else name.lower() + ":latest"
+
+
+def model_identity(endpoint, payload):
+    if endpoint not in INFERENCE_ENDPOINTS or not isinstance(payload, dict):
+        return ""
+    name = normalized_model(payload.get("model"))
+    return hashlib.sha256(name.encode("ascii")).hexdigest() if name else ""
+
+
+def model_limits(directory):
+    """Read private account-wide overrides. Invalid configuration serializes models."""
+    try:
+        fd = os.open(directory / MODEL_LIMIT_FILE,
+                     os.O_RDONLY | os.O_NONBLOCK | getattr(os, "O_NOFOLLOW", 0))
+    except FileNotFoundError:
+        return {}, None
+    except OSError:
+        return {}, 1
+    try:
+        info = os.fstat(fd)
+        if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid()
+                or info.st_mode & 0o077 or info.st_size > MODEL_LIMIT_BYTES):
+            return {}, 1
+        raw = os.read(fd, MODEL_LIMIT_BYTES + 1)
+        if len(raw) > MODEL_LIMIT_BYTES:
+            return {}, 1
+        entries = json.loads(raw)
+        if not isinstance(entries, dict):
+            return {}, 1
+        limits = {}
+        for name, limit in entries.items():
+            key = model_identity("/api/generate", {"model": name})
+            if (not key or key in limits or type(limit) is not int
+                    or not 1 <= limit <= MAX_CONFIGURED_ACTIVE):
+                return {}, 1
+            limits[key] = limit
+        return limits, None
+    except (OSError, ValueError, UnicodeError, RecursionError):
+        return {}, 1
+    finally:
+        os.close(fd)
+
+
+def model_available(key, models, limits, fallback):
+    limit = limits.get(key, fallback)
+    if limit is None:
+        return True
+    # Legacy leases have no identity; conservatively charge them to each cap.
+    return models.get(key, 0) + (models.get("", 0) if key else 0) < limit
+
+
+def ticket_model(fd):
+    raw = os.pread(fd, 65, TICKET_MODEL_OFFSET)
+    return raw.decode("ascii") if re.fullmatch(rb"[0-9a-f]{64}", raw) else ""
 
 
 def noninteractive_limit(max_active):
@@ -645,16 +717,20 @@ def write_residency_hint(fd, stamp):
     if not ticket_group(fd):
         return
     try:
-        os.ftruncate(fd, 64)
-        if stamp:
-            os.pwrite(fd, (" " + str(stamp)).encode("ascii"), 64)
+        if ticket_model(fd):
+            hint = (" " + str(stamp)).encode("ascii") if stamp else b""
+            os.pwrite(fd, hint.ljust(TICKET_MODEL_OFFSET - 64, b"\x00"), 64)
+        else:
+            os.ftruncate(fd, 64)
+            if stamp:
+                os.pwrite(fd, (" " + str(stamp)).encode("ascii"), 64)
     except OSError:
         pass
 
 
 def read_residency_hint(fd, now):
     try:
-        raw = os.pread(fd, 33, 64)
+        raw = os.pread(fd, 33, 64).rstrip(b"\x00")
         if not raw.startswith(b" ") or not raw[1:].isdigit():
             return False
         return 0 <= now - int(raw[1:]) <= RESIDENCY_HINT_NS
@@ -666,7 +742,7 @@ def ticket_group(fd):
     try:
         data = os.pread(fd, 65, 0).decode("ascii")
         key = data[:64]
-        return key if GROUP_KEY.fullmatch(key) and (len(data) == 64 or data[64] == " ") else ""
+        return key if GROUP_KEY.fullmatch(key) and (len(data) == 64 or data[64] in " \x00") else ""
     except (OSError, UnicodeError):
         return ""
 
@@ -698,7 +774,7 @@ def check_queue_capacity(directory, priority):
         raise QueueFullError()
 
 
-def next_ticket(directory, mine, *, interactive_only=False):
+def next_ticket(directory, mine, *, interactive_only=False, eligible=lambda key: True):
     """Called under the queue guard; reclaim unlocked stale tickets."""
     now = time.monotonic_ns()
     pending = []
@@ -706,7 +782,7 @@ def next_ticket(directory, mine, *, interactive_only=False):
         key = ticket_group(fd)
         warm = bool(key and read_residency_hint(fd, now))
         # Aging changes queue rank, not entitlement to the reserved slot.
-        if interactive_only and priority != "interactive":
+        if (interactive_only and priority != "interactive") or not eligible(ticket_model(fd)):
             continue
         effective = 0 if now - arrival >= AGING_NS else PRIORITY_ORDER.index(priority)
         pending.append((effective, arrival, entry.name, entry, key, warm))
@@ -742,7 +818,7 @@ def workload_priority():
 def request_slot(priority="interactive", *, wait_timeout=WAIT_SECONDS,
                  cancelled=lambda: False, directory=None, reserve_mib=0,
                  memory_probe=available_memory_mib, source="unknown", operation="unknown",
-                 group_key="", resident_key=None, residency_probe=probe_residency):
+                 group_key="", resident_key=None, residency_probe=probe_residency, model_key=""):
     """Hold a request lease and optional conservative memory reservation.
 
     Persist priority, arrival, numeric reservation metadata, and optional
@@ -756,6 +832,9 @@ def request_slot(priority="interactive", *, wait_timeout=WAIT_SECONDS,
         raise ValueError("Invalid Ollama memory reservation.")
     if not isinstance(group_key, str) or (group_key and not GROUP_KEY.fullmatch(group_key)):
         raise ValueError("Invalid Ollama request group.")
+    if not isinstance(model_key, str) or (model_key and not GROUP_KEY.fullmatch(model_key)):
+        raise ValueError("Invalid Ollama model identity.")
+    model_key = model_key if reserve_mib else ""
     group_key = group_key if reserve_mib else ""
     resident_key = resident_key if group_key and source != "coreml" else None
     directory = Path(directory) if directory is not None else scheduler_directory()
@@ -798,6 +877,8 @@ def request_slot(priority="interactive", *, wait_timeout=WAIT_SECONDS,
             fcntl.flock(ticket_fd, fcntl.LOCK_EX)
             if group_key:
                 os.write(ticket_fd, group_key.encode("ascii"))
+            if model_key:
+                os.pwrite(ticket_fd, model_key.encode("ascii"), TICKET_MODEL_OFFSET)
         while True:
             if cancelled():
                 raise InterruptedError("Ollama request was cancelled while queued.")
@@ -816,12 +897,14 @@ def request_slot(priority="interactive", *, wait_timeout=WAIT_SECONDS,
             with guard(directory):
                 if refresh_residency:
                     write_residency_hint(ticket_fd, stamp)
-                weights, noninteractive = active_reservation_state(directory)
+                weights, noninteractive, models = active_model_state(directory)
+                limits, fallback = model_limits(directory)
+                eligible = lambda key: model_available(key, models, limits, fallback)
                 # Aged lower-priority work at its own capacity limit must
                 # not block an interactive request from using the spare slot.
                 max_active = global_active_limit(directory)
                 interactive_only = noninteractive >= noninteractive_limit(max_active)
-                if next_ticket(directory, ticket, interactive_only=interactive_only) == ticket:
+                if next_ticket(directory, ticket, interactive_only=interactive_only, eligible=eligible) == ticket:
                     shared = bool(reserve_mib)
                     if not shared or can_admit(weights, reserve_mib, available, priority,
                                                noninteractive=noninteractive, max_active=max_active,
@@ -832,7 +915,8 @@ def request_slot(priority="interactive", *, wait_timeout=WAIT_SECONDS,
                                 reservation = directory / f"active-{reserve_mib}-{uuid.uuid4().hex}"
                                 reservation_fd = open_lock(reservation, exclusive=True)
                                 fcntl.flock(reservation_fd, fcntl.LOCK_EX)
-                                os.write(reservation_fd, str(rank).encode("ascii"))
+                                metadata = f"{rank} {model_key}" if model_key else str(rank)
+                                os.write(reservation_fd, metadata.encode("ascii"))
                             active_count = len(weights) + 1
                             record_group(directory, group_key, time.monotonic_ns())
                             ticket.unlink()
@@ -895,7 +979,7 @@ def request_slot(priority="interactive", *, wait_timeout=WAIT_SECONDS,
         report("inference_finished", outcome, memory=memory, now=finished_at)
 
 
-# Startup prewarming is deliberately best-effort and never starts the server.
+
 PREWARM_LIMIT = 3
 PREWARM_CONTEXT = 4096
 
@@ -1004,6 +1088,7 @@ def main():
     parser.add_argument("--source", choices=sorted(DIAGNOSTIC_SOURCES), default="unknown")
     parser.add_argument("--operation", choices=sorted(DIAGNOSTIC_OPERATIONS), default="unknown")
     parser.add_argument("--group-key", default="")
+    parser.add_argument("--model-key", default="")
     args = parser.parse_args()
     if args.prewarm:
         prewarm_models(args.prewarm)
@@ -1021,7 +1106,7 @@ def main():
     try:
         with request_slot(args.lease, cancelled=cancelled, reserve_mib=args.reserve_mib,
                           source=args.source, operation=args.operation, group_key=args.group_key,
-                          resident_key=residency_key(args.operation, metadata)):
+                          resident_key=residency_key(args.operation, metadata), model_key=args.model_key):
             print("ready", flush=True)
             status = sys.stdin.buffer.read(1)
             if status == b"0":

@@ -76,6 +76,31 @@ affected identity; this single-identity gate is not sufficient for a whole
 backend restart. This guard does not control eviction by an external backend,
 and does not change the existing direct clients before their manager migration.
 
+## Pressure-driven idle eviction
+
+The manager registers independently unloadable, exclusively owned runners with
+`record_resident(identity, reclaimable_mib=..., reload_seconds=...)` after a
+successful load under the same runner-use claim. It supplies measured reload
+time and reclaimable host memory, not merely an installed model size. Active
+uses automatically update recency and exponentially decayed frequency (five
+minute half-life). Unowned, pinned, or externally managed runners are not
+registered. Remove independently disappeared runners with `forget_resident`.
+
+Before admitting memory-demanding work, the manager can invoke
+`evict_under_pressure(memory_probe, unload_runner, required_mib=..., headroom_mib=...)`.
+The budget uses the account-wide system reserve selected by the manager. The
+policy selects older, infrequently used, cheaper-to-reload runners with more
+reclaimable memory first, excluding active runners and those idle for less than
+five seconds. It rechecks the live memory reading after each synchronous unload,
+never assumes a reported size was reclaimed, and stops on sufficient or unknown
+headroom. Failed unloads are skipped for the current pass. The unload callback
+must revalidate the target and ownership and complete the unload or raise.
+The same active-runner gate prevents concurrent acquisitions or unloads, and
+an intervening use invalidates the selection. This is a manager-side policy;
+legacy direct Ollama clients still rely on Ollama's eviction, and no external
+runner is unloaded by inventory alone. A returned list of evictions does not
+guarantee sufficient capacity for admission.
+
 ## Request-scoped cancellation
 
 Direct JavaScript Ollama callers may pass an optional AbortSignal to the lease
