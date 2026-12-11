@@ -73,6 +73,55 @@ class ColdStartTests(unittest.TestCase):
         self.assertEqual(second.result(10), {'version': 1, 'ok': True, 'result': 'second'})
         self.assertEqual(loads, [identity])
 
+    def test_concurrent_sampling_options_share_runner_without_sharing_settings(self):
+        # Resolve real runner keys, then overlap both executions on one runner.
+        spec = importlib.util.spec_from_file_location(
+            'inference_runner_identity', ROOT / 'scripts/inference-runner-identity.py')
+        identity = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(identity)
+        runner = object()
+        loads = []
+        overlap = threading.Barrier(2)
+        first_options = {'num_ctx': 4096, 'temperature': 0.0, 'seed': 7,
+                         'top_p': 0.2, 'top_k': 5, 'repeat_penalty': 1.1,
+                         'num_predict': 12, 'stop': ['first']}
+        second_options = {'num_ctx': 4096, 'temperature': 0.9, 'seed': 19,
+                          'top_p': 0.95, 'top_k': 40, 'repeat_penalty': 1.3,
+                          'num_predict': 128, 'stop': ['second']}
+
+        def resolve(payload):
+            return identity.runner_identity('ollama', 'a' * 64,
+                                            {'num_ctx': 4096}, payload)
+
+        def load(key):
+            loads.append(key)
+            self.started.set()
+            self.wait(self.release)
+            return runner
+
+        def execute(loaded, payload):
+            self.assertIs(loaded, runner)
+            options = payload['options']
+            overlap.wait(5)
+            return options
+
+        handlers = {
+            operation: self.coordinator.model_handler(resolve, load, execute)
+            for operation in ('generate', 'chat')
+        }
+        first = self.pool.submit(self.call, handlers, 'generate',
+                                 {'model': 'model', 'options': first_options})
+        self.wait(self.started)
+        second = self.pool.submit(self.call, handlers, 'chat',
+                                  {'model': 'model', 'options': second_options})
+        self.wait(self.joined)
+        self.release.set()
+        self.assertEqual(first.result(10),
+                         {'version': 1, 'ok': True, 'result': first_options})
+        self.assertEqual(second.result(10),
+                         {'version': 1, 'ok': True, 'result': second_options})
+        self.assertEqual(loads, [resolve({'options': first_options})])
+
     def test_start_failure_reaches_waiters_and_allows_retry(self):
         calls = []
 
@@ -206,6 +255,222 @@ class ColdStartTests(unittest.TestCase):
             self.coordinator.try_evict('model', fail)
         self.assertEqual(self.coordinator.acquire('model', lambda key: key), 'model')
         self.assertTrue(self.coordinator.try_evict('model', lambda key: None))
+
+
+class MemoryCooldownTests(unittest.TestCase):
+    def setUp(self):
+        self.now = 0
+        self.coordinator = ipc.ColdStartCoordinator()
+        self.coordinator._memory_clock = lambda: self.now
+        self.loads = []
+        self.unloads = []
+
+    def fail_load(self, identity):
+        self.loads.append(identity)
+        self.coordinator.try_evict('idle', self.unloads.append)
+        raise ipc.InsufficientMemoryError('insufficient memory')
+
+    def test_memory_failure_prevents_repeated_load_and_eviction(self):
+        with self.assertRaises(ipc.InsufficientMemoryError):
+            self.coordinator.acquire('large', self.fail_load)
+        for self.now in (1, 10, 29):
+            with self.assertRaisesRegex(ipc.InsufficientMemoryError, 'cooling down'):
+                self.coordinator.acquire('large', self.fail_load)
+        self.assertEqual(self.loads, ['large'])
+        self.assertEqual(self.unloads, ['idle'])
+        self.assertEqual(self.coordinator.acquire('small', lambda key: key), 'small')
+        self.now = 30
+        with self.assertRaisesRegex(ipc.InsufficientMemoryError, 'insufficient memory'):
+            self.coordinator.acquire('large', self.fail_load)
+        self.assertEqual(self.loads, ['large', 'large'])
+        self.now = 59
+        with self.assertRaisesRegex(ipc.InsufficientMemoryError, 'cooling down'):
+            self.coordinator.acquire('large', self.fail_load)
+        self.now = 60
+        self.assertEqual(self.coordinator.acquire('large', lambda key: key), 'large')
+        self.assertEqual(self.coordinator._memory_failures, {})
+
+    def test_execution_memory_failure_blocks_next_load_without_replay(self):
+        calls = []
+
+        def load(key):
+            self.loads.append(key)
+            return key
+
+        def execute(runner, payload):
+            calls.append(runner)
+            raise MemoryError('allocation failed')
+
+        handler = self.coordinator.model_handler(lambda payload: 'large', load, execute)
+        with self.assertRaisesRegex(MemoryError, 'allocation failed'):
+            handler({})
+        with self.assertRaisesRegex(ipc.InsufficientMemoryError, 'cooling down'):
+            handler({})
+        self.assertEqual(self.loads, ['large'])
+        self.assertEqual(calls, ['large'])
+        self.assertTrue(self.coordinator.try_evict('large', self.unloads.append))
+        self.now = 30
+        self.assertEqual(self.coordinator.acquire('large', load), 'large')
+
+    def test_concurrent_retry_attempts_never_invoke_loader(self):
+        with self.assertRaises(ipc.InsufficientMemoryError):
+            self.coordinator.acquire('large', self.fail_load)
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            futures = [pool.submit(self.coordinator.acquire, 'large', self.fail_load)
+                       for _ in range(12)]
+            for future in futures:
+                with self.assertRaisesRegex(ipc.InsufficientMemoryError, 'cooling down'):
+                    future.result(5)
+        self.assertEqual(self.loads, ['large'])
+        self.assertEqual(self.unloads, ['idle'])
+
+
+class IdleEvictionTests(unittest.TestCase):
+    def setUp(self):
+        self.now = 0
+        self.free = 0
+        self.unloaded = []
+        self.coordinator = ipc.ColdStartCoordinator(clock=lambda: self.now, min_idle=5)
+
+    def register(self, identity, *, size=100, reload=0):
+        def load(key):
+            self.coordinator.record_resident(key, reclaimable_mib=size, reload_seconds=reload)
+            return key
+
+        handler = self.coordinator.model_handler(lambda payload: identity, load, lambda runner, payload: runner)
+        self.assertEqual(handler({}), identity)
+
+    def unload(self, identity):
+        self.unloaded.append(identity)
+        self.free += 100
+
+    def evict(self, required, *, probe=None, unload=None):
+        return self.coordinator.evict_under_pressure(
+            probe or (lambda: self.free), unload or self.unload, required_mib=required, headroom_mib=0)
+
+    def test_pressure_rechecks_and_protects_active_recent_and_external(self):
+        self.register('old')
+        self.register('active')
+        self.now = 10
+        self.register('recent')
+        with self.coordinator.runner_use('active'):
+            self.assertEqual(self.evict(0), ())
+            self.assertEqual(self.evict(300), ('old',))
+        self.assertEqual(self.unloaded, ['old'])
+        self.now = 20
+        self.assertEqual(len(self.evict(300)), 2)
+        self.assertEqual(set(self.unloaded), {'old', 'active', 'recent'})
+
+    def test_frequency_recency_reload_cost_and_reclaimable_size(self):
+        self.register('cold')
+        self.register('expensive', reload=20)
+        self.register('frequent')
+        for _ in range(10):
+            with self.coordinator.runner_use('frequent'):
+                pass
+        self.now = 10
+        self.register('recent')
+        self.register('large', size=400)
+        self.now = 20
+        self.assertEqual(self.evict(100), ('large',))
+        self.assertEqual(self.evict(200), ('cold',))
+        self.assertEqual(self.evict(300), ('recent',))
+        self.assertEqual(self.evict(400), ('frequent',))
+
+    def test_unknown_memory_and_failed_unload(self):
+        self.register('failed')
+        self.register('good')
+        self.now = 10
+        self.assertEqual(self.evict(100, probe=lambda: None), ())
+        def unload(key):
+            if key == 'failed':
+                raise OSError('unload failed')
+            self.unload(key)
+        self.assertEqual(self.evict(200, unload=unload), ('good',))
+        self.assertEqual(self.evict(200), ('failed',))
+
+    def test_rechecks_memory_and_removes_successfully_unloaded_stats(self):
+        self.register('one')
+        self.register('two')
+        self.now = 10
+        self.assertEqual(self.evict(100), ('one',))
+        self.assertEqual(self.evict(100), ())
+        self.register('one')
+        self.assertEqual(self.evict(200), ('two',))
+        self.now = 20
+        self.assertEqual(self.evict(300), ('one',))
+
+    def test_reserve_only_pressure_keeps_warm_runner_and_restarts_idle_window(self):
+        self.register('model')
+        self.now = 10
+        self.free = 100
+        def reserve_pressure():
+            return self.coordinator.evict_under_pressure(
+                lambda: self.free, self.unload, required_mib=100, headroom_mib=50)
+        self.assertEqual(reserve_pressure(), ())
+        self.now = 29
+        with self.coordinator.runner_use('model'):
+            pass
+        self.now = 30
+        self.assertEqual(reserve_pressure(), ())
+        self.now = 58
+        self.assertEqual(reserve_pressure(), ())
+        self.now = 59
+        self.assertEqual(reserve_pressure(), ('model',))
+
+    def test_capacity_shortfall_uses_short_window_only_until_recovery(self):
+        self.register('one')
+        self.register('two')
+        self.now = 4
+        def pressure():
+            return self.coordinator.evict_under_pressure(
+                lambda: self.free, self.unload, required_mib=100, headroom_mib=100)
+        self.assertEqual(pressure(), ())
+        self.now = 5
+        self.assertEqual(pressure(), ('one',))
+        self.assertEqual(self.free, 100)
+        self.assertEqual(pressure(), ())
+        self.now = 30
+        self.assertEqual(pressure(), ('two',))
+
+    def test_warm_window_configuration_preserves_minimum_idle(self):
+        for invalid in (4, float('nan'), float('inf')):
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                ipc.ColdStartCoordinator(min_idle=5, warm_idle=invalid)
+        self.coordinator = ipc.ColdStartCoordinator(clock=lambda: self.now, min_idle=40)
+        self.register('model')
+        self.free = 100
+        self.now = 39
+        def pressure():
+            return self.coordinator.evict_under_pressure(
+                lambda: self.free, self.unload, required_mib=100, headroom_mib=50)
+        self.assertEqual(pressure(), ())
+        self.now = 40
+        self.assertEqual(pressure(), ('model',))
+
+    def test_registration_requires_claim_and_forgetting_removes_candidate(self):
+        with self.assertRaises(ipc.IPCError):
+            self.coordinator.record_resident('unowned', reclaimable_mib=100, reload_seconds=0)
+        self.register('gone')
+        self.coordinator.forget_resident('gone')
+        self.now = 10
+        self.assertEqual(self.evict(100), ())
+
+    def test_intervening_use_invalidates_candidate_before_unload(self):
+        self.register('model')
+        self.now = 10
+        original = self.coordinator.try_evict
+
+        def race(identity, callback):
+            with self.coordinator.runner_use(identity):
+                pass
+            return original(identity, callback)
+
+        with patch.object(self.coordinator, 'try_evict', side_effect=race):
+            self.assertEqual(self.evict(100), ())
+        self.assertEqual(self.unloaded, [])
+        self.now = 20
+        self.assertEqual(self.evict(100), ('model',))
 
 
 if __name__ == '__main__':

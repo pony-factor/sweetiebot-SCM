@@ -31,6 +31,18 @@ clients to IPC or claim account-wide Core ML observation before that
 migration. Tests use synthetic inventories and a fake bridge; no model
 downloads are necessary.
 
+## Keep-alive policy
+
+The Python and extension Ollama schedulers read the same packaged
+[`model-keep-alive.json`](../scripts/model-keep-alive.json) policy. Its
+30-minute default applies to generation, chat, and both embedding endpoints.
+Explicit lifetimes (including immediate unload, indefinite retention, and
+shorter durations) are preserved; metadata requests are not modified. Model
+affinity grouping uses the same default, so a custom lifetime remains outside
+normal grouping. This is an idle lifetime, not a guarantee of residency:
+Ollama may still evict idle models under memory pressure. Core ML worker
+lifetimes remain independent.
+
 ## Model-weight estimates
 
 `estimate_ollama_weight_bytes()` uses the local `/api/tags` artifact size as
@@ -91,3 +103,14 @@ and VRAM is never added again. A low observed allocation cannot erase a larger
 weight estimate. The reconciliation is an accounting estimate rather than RSS,
 does not change admission reservations, and is refreshed with each residency
 snapshot; metadata failures do not invalidate the running inventory.
+
+## Workspace search on VS Code startup
+
+Startup and periodic workspace index scans extract text without requesting
+embeddings until a semantic or hybrid query successfully uses the configured
+embedding model in that index. Existing cached vectors remain usable; newly
+indexed text can be searched in exact mode without loading a model. The first
+semantic query requests its query embedding interactively, then repairs missing
+vectors through background admission. Subsequent automatic scans can maintain
+vectors for that model. Reloading the window or changing the configured model
+requires fresh semantic demand; no explicit prewarming is performed here.

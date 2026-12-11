@@ -1,9 +1,10 @@
 """Private, versioned local inference IPC for a single OS account."""
-from concurrent.futures import Future
+from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import contextmanager
 import errno
 import fcntl
 import json
+import math
 import os
 from pathlib import Path
 import socket
@@ -15,10 +16,17 @@ import time
 VERSION = 1
 MAX_FRAME = 16 * 1024 * 1024
 DEFAULT_TIMEOUT = 300
+DEFAULT_CONNECTION_WORKERS = 16
+MAX_CONNECTION_WORKERS = 64
+MEMORY_RETRY_COOLDOWN = 30
 
 
 class IPCError(Exception):
     """An IPC failure; never includes model input or output."""
+
+
+class InsufficientMemoryError(MemoryError):
+    """Backend adapter reports that a runner cannot fit in available memory."""
 
 
 class ColdStartCoordinator:
@@ -26,15 +34,31 @@ class ColdStartCoordinator:
 
     The manager supplies a hashable, resolved runner identity and a loader
     that checks its residency registry before starting a runner. This class
-    owns no resident models and does not cache failures or completed loads.
+    owns no resident models or completed loads. Only insufficient-memory
+    failures establish a temporary retry cooldown. It also tracks usage of
+    explicitly registered, manager-owned runners for pressure-driven eviction.
     """
 
-    def __init__(self):
+    def __init__(self, *, clock=time.monotonic, half_life=300, min_idle=5, warm_idle=None):
+        if not math.isfinite(half_life) or half_life <= 0 or not math.isfinite(min_idle) or min_idle < 0:
+            raise ValueError("Invalid eviction timing")
+        if warm_idle is None:
+            warm_idle = max(30, min_idle)
+        if not math.isfinite(warm_idle) or warm_idle < min_idle:
+            raise ValueError("Invalid warm residency timing")
+        self._clock = clock
+        self._half_life = half_life
+        self._min_idle = min_idle
+        self._warm_idle = warm_idle
+        self._owned = {}
+        self._pressure_lock = threading.Lock()
         self._lock = threading.Lock()
         self._pending = {}
         self._condition = threading.Condition(self._lock)
         self._active = {}
         self._evicting = set()
+        self._memory_failures = {}
+        self._memory_clock = clock
 
     @contextmanager
     def runner_use(self, identity):
@@ -42,10 +66,12 @@ class ColdStartCoordinator:
         with self._condition:
             self._condition.wait_for(lambda: identity not in self._evicting)
             self._active[identity] = self._active.get(identity, 0) + 1
+            self._touch(identity, 1)
         try:
             yield
         finally:
             with self._condition:
+                self._touch(identity, 0)
                 count = self._active[identity] - 1
                 if count:
                     self._active[identity] = count
@@ -65,19 +91,123 @@ class ColdStartCoordinator:
             self._evicting.add(identity)
         try:
             unload_runner(identity)
+            with self._condition:
+                self._owned.pop(identity, None)
             return True
         finally:
             with self._condition:
                 self._evicting.remove(identity)
                 self._condition.notify_all()
 
+    def _touch(self, identity, increment):
+        # The condition lock protects both usage claims and eviction statistics.
+        record = self._owned.get(identity)
+        if record is not None:
+            size, reload, last, frequency = record
+            now = self._clock()
+            frequency *= 2 ** (-max(0, now - last) / self._half_life)
+            self._owned[identity] = (size, reload, now, frequency + increment)
+
+    def record_resident(self, identity, *, reclaimable_mib, reload_seconds):
+        """Register a successfully loaded, exclusively manager-owned runner.
+
+        Call from its loader under runner_use, after publishing residency.
+        Size is reclaimable host memory, not installed artifact size or VRAM
+        counted twice. Cost is measured load time in seconds. Do not register
+        pinned, external, or shared-process runners without independent unload.
+        """
+        if type(reclaimable_mib) is not int or reclaimable_mib <= 0:
+            raise ValueError("Invalid reclaimable model memory")
+        if type(reload_seconds) not in (int, float) or not math.isfinite(reload_seconds) or reload_seconds < 0:
+            raise ValueError("Invalid model reload cost")
+        with self._condition:
+            if identity not in self._active:
+                raise IPCError("Resident registration requires a runner-use claim")
+            self._owned[identity] = (reclaimable_mib, reload_seconds, self._clock(),
+                                     float(self._active[identity]))
+
+    def forget_resident(self, identity):
+        """Drop stale ownership after the manager observes independent removal."""
+        with self._condition:
+            self._owned.pop(identity, None)
+
+    def evict_under_pressure(self, memory_probe, unload_runner, *, required_mib, headroom_mib):
+        """Evict idle owned runners until measured headroom suffices.
+
+        The callback revalidates ownership/residency and unloads synchronously,
+        or raises. Unknown memory never authorizes eviction. Calls use the
+        same identity gate as model_handler; no backend-global unload is safe.
+        Returns successfully unloaded identities, not a guarantee of admission.
+        """
+        if any(type(n) is not int or n < 0 for n in (required_mib, headroom_mib)):
+            raise ValueError("Invalid memory budget")
+        evicted, skipped = [], set()
+        # Serialize pressure passes without holding the runner-use lock during
+        # memory probes or backend I/O. Callbacks must not re-enter this method.
+        with self._pressure_lock:
+            while True:
+                try:
+                    available = memory_probe()
+                except Exception:
+                    break
+                if type(available) is not int or available < 0 or available >= required_mib + headroom_mib:
+                    break
+                # Reserve-only pressure must persist past the warm idle window.
+                # A real request capacity shortfall can use the shorter safety
+                # window. Recompute after each unload rather than carrying the
+                # severe-pressure eligibility into the recovery band.
+                idle_limit = self._min_idle if available < required_mib else self._warm_idle
+                with self._condition:
+                    now = self._clock()
+                    candidates = [(key, record) for key, record in self._owned.items()
+                                  if key not in skipped and key not in self._active
+                                  and key not in self._evicting and now - record[2] >= idle_limit]
+                    if not candidates:
+                        break
+
+                    def score(item):
+                        size, reload, last, frequency = item[1]
+                        age = max(0, now - last)
+                        decayed = frequency * 2 ** (-age / self._half_life)
+                        return (1 + decayed) * (1 + reload) / ((1 + age / self._half_life) * size)
+
+                    identity, observed = min(candidates, key=score)
+
+                def revalidate_and_unload(key):
+                    # An intervening use, replacement, or removal invalidates
+                    # the selection, even if it finished before try_evict.
+                    with self._condition:
+                        if self._owned.get(key) is not observed:
+                            raise IPCError("Eviction candidate changed")
+                    unload_runner(key)
+
+                try:
+                    if self.try_evict(identity, revalidate_and_unload):
+                        evicted.append(identity)
+                        continue
+                except Exception:
+                    # A failed unload must not be counted as reclaimed memory.
+                    pass
+                skipped.add(identity)
+        return tuple(evicted)
+
     def acquire(self, identity, load_runner):
         """Protect acquisition; callers using the result must hold runner_use."""
         with self.runner_use(identity):
             return self._acquire(identity, load_runner)
 
+    def _record_memory_failure(self, identity):
+        # Caller holds the same lock used to admit new acquisitions.
+        self._memory_failures[identity] = self._memory_clock() + MEMORY_RETRY_COOLDOWN
+
     def _acquire(self, identity, load_runner):
         with self._lock:
+            now = self._memory_clock()
+            for key, deadline in tuple(self._memory_failures.items()):
+                if deadline <= now:
+                    del self._memory_failures[key]
+            if identity in self._memory_failures:
+                raise InsufficientMemoryError('Model memory retry is cooling down')
             pending = self._pending.get(identity)
             leader = pending is None
             if leader:
@@ -91,6 +221,8 @@ class ColdStartCoordinator:
             runner = load_runner(identity)
         except BaseException as error:
             with self._lock:
+                if isinstance(error, MemoryError):
+                    self._record_memory_failure(identity)
                 pending.set_exception(error)
                 del self._pending[identity]
             raise
@@ -110,7 +242,12 @@ class ColdStartCoordinator:
             identity = resolve_identity(payload)
             with self.runner_use(identity):
                 runner = self._acquire(identity, load_runner)
-                return execute(runner, payload)
+                try:
+                    return execute(runner, payload)
+                except MemoryError:
+                    with self._lock:
+                        self._record_memory_failure(identity)
+                    raise
         return handle
 
 
@@ -261,28 +398,138 @@ def read_frame(connection, deadline):
             raise IPCError('Inference IPC frame too large')
 
 
+def read_stream_frame(connection, deadline, buffer):
+    """Read one NDJSON response while preserving any subsequent buffered frames."""
+    while True:
+        newline = buffer.find(b'\n')
+        if newline >= 0:
+            if newline > MAX_FRAME:
+                raise IPCError('Inference IPC frame too large')
+            data = bytes(buffer[:newline])
+            del buffer[:newline + 1]
+            try:
+                return json.loads(data.decode('utf-8'), parse_constant=reject_constant)
+            except (ValueError, RecursionError):
+                raise IPCError('Invalid inference IPC JSON') from None
+        if len(buffer) > MAX_FRAME:
+            raise IPCError('Inference IPC frame too large')
+        connection.settimeout(remaining(deadline))
+        chunk = connection.recv(min(65536, MAX_FRAME + 1 - len(buffer)))
+        if not chunk:
+            raise IPCError('Incomplete inference IPC stream')
+        buffer.extend(chunk)
+
+
 def valid_request(value):
-    return (isinstance(value, dict) and set(value) == {'version', 'operation', 'payload'}
+    if not isinstance(value, dict):
+        return False
+    keys = set(value)
+    return (keys in ({'version', 'operation', 'payload'},
+                     {'version', 'operation', 'payload', 'stream'})
             and type(value['version']) is int and value['version'] == VERSION
-            and isinstance(value['operation'], str) and isinstance(value['payload'], dict))
+            and isinstance(value['operation'], str) and isinstance(value['payload'], dict)
+            and ('stream' not in value or type(value['stream']) is bool))
+
+
+def serve_stream(connection, handler, payload, deadline):
+    """Send each yielded value as a frame, followed by an explicit terminal frame."""
+    iterator = None
+    try:
+        result = handler(payload)
+        if isinstance(result, (str, bytes, bytearray, dict)):
+            raise IPCError('Streaming inference handler must return an iterable')
+        iterator = iter(result)
+        for item in iterator:
+            write_frame(connection, {
+                'version': VERSION, 'ok': True, 'stream': True, 'result': item
+            }, deadline)
+        write_frame(connection, {
+            'version': VERSION, 'ok': True, 'stream': True, 'done': True
+        }, deadline)
+    except Exception:
+        # A stream may fail after partial output; never expose backend details.
+        try:
+            write_frame(connection, {'version': VERSION, 'ok': False, 'stream': True}, deadline)
+        except (OSError, IPCError):
+            pass
+    finally:
+        close = getattr(iterator, 'close', None)
+        if callable(close):
+            try:
+                close()
+            except Exception:
+                pass
 
 
 def serve_connection(connection, handlers, timeout=DEFAULT_TIMEOUT):
     """Handle one connection using only the manager's explicitly registered operations."""
     deadline = time.monotonic() + timeout
+    streaming = False
     with connection:
         try:
             message = read_frame(connection, deadline)
+            streaming = isinstance(message, dict) and message.get('stream') is True
             if not valid_request(message) or message['operation'] not in handlers:
                 raise IPCError('Unsupported inference IPC request')
-            result = handlers[message['operation']](message['payload'])
-            write_frame(connection, {'version': VERSION, 'ok': True, 'result': result}, deadline)
+            handler = handlers[message['operation']]
+            if streaming:
+                serve_stream(connection, handler, message['payload'], deadline)
+            else:
+                result = handler(message['payload'])
+                write_frame(connection, {'version': VERSION, 'ok': True, 'result': result}, deadline)
         except Exception:
             # Do not expose exception details, model data, or arbitrary paths.
+            response = {'version': VERSION, 'ok': False}
+            if streaming:
+                response['stream'] = True
             try:
-                write_frame(connection, {'version': VERSION, 'ok': False}, deadline)
+                write_frame(connection, response, deadline)
             except (OSError, IPCError):
                 pass
+
+
+def serve_forever(server, handlers, stop, timeout=DEFAULT_TIMEOUT, *, max_workers=DEFAULT_CONNECTION_WORKERS):
+    """Serve independent connections with bounded concurrency until stop is set.
+
+    Each connection owns one worker through its complete response stream. When
+    every worker is occupied, leave new connections in the listener backlog
+    instead of accumulating an unbounded executor queue.
+    """
+    if type(max_workers) is not int or not 1 <= max_workers <= MAX_CONNECTION_WORKERS:
+        raise ValueError('Invalid inference IPC worker count')
+    if not callable(getattr(stop, 'is_set', None)):
+        raise ValueError('Invalid inference IPC stop event')
+
+    previous_timeout = server.gettimeout()
+    server.settimeout(0.25)
+    capacity = threading.BoundedSemaphore(max_workers)
+    executor = ThreadPoolExecutor(max_workers=max_workers, thread_name_prefix='inference-ipc')
+    try:
+        while not stop.is_set():
+            if not capacity.acquire(timeout=0.25):
+                continue
+            try:
+                connection, _address = server.accept()
+            except socket.timeout:
+                capacity.release()
+                continue
+            except OSError:
+                capacity.release()
+                if stop.is_set():
+                    break
+                raise
+            try:
+                future = executor.submit(serve_connection, connection, handlers, timeout)
+            except BaseException:
+                connection.close()
+                capacity.release()
+                raise
+            future.add_done_callback(lambda _future: capacity.release())
+    finally:
+        try:
+            executor.shutdown(wait=True)
+        finally:
+            server.settimeout(previous_timeout)
 
 
 def request(operation, payload, timeout=DEFAULT_TIMEOUT, *, socket_path=None):
@@ -301,3 +548,35 @@ def request(operation, payload, timeout=DEFAULT_TIMEOUT, *, socket_path=None):
             or type(response['version']) is not int or response['version'] != VERSION or response['ok'] is not True):
         raise IPCError('Inference IPC request failed')
     return response['result']
+
+
+def request_stream(operation, payload, timeout=DEFAULT_TIMEOUT, *, socket_path=None):
+    """Yield streamed results from one manager connection without replaying the request."""
+    message = {'version': VERSION, 'operation': operation, 'payload': payload, 'stream': True}
+    if not valid_request(message):
+        raise IPCError('Invalid inference IPC request')
+    deadline = time.monotonic() + timeout
+    path = Path(socket_path) if socket_path is not None else endpoint()
+    check_socket(path)
+    buffer = bytearray()
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as connection:
+        connection.settimeout(remaining(deadline))
+        connection.connect(str(path))
+        write_frame(connection, message, deadline)
+        while True:
+            response = read_stream_frame(connection, deadline, buffer)
+            if (not isinstance(response, dict) or type(response.get('version')) is not int
+                    or response['version'] != VERSION or response.get('stream') is not True):
+                raise IPCError('Invalid inference IPC stream response')
+            keys = set(response)
+            if keys == {'version', 'ok', 'stream', 'result'} and response['ok'] is True:
+                yield response['result']
+            elif (keys == {'version', 'ok', 'stream', 'done'} and response['ok'] is True
+                  and response['done'] is True):
+                if buffer:
+                    raise IPCError('Invalid inference IPC framing')
+                return
+            elif keys == {'version', 'ok', 'stream'} and response['ok'] is False:
+                raise IPCError('Inference IPC request failed')
+            else:
+                raise IPCError('Invalid inference IPC stream response')

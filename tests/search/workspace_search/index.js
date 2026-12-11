@@ -90,12 +90,25 @@ async function run() {
       {githubFolder}
     );
     assert.notEqual(scoped.storageUri.toString(), index.storageUri.toString());
+    const beforeExact = calls.length;
     const matches = await scoped.search('Wormhole', 'exact');
+    assert.equal(calls.length, beforeExact, 'A cold exact search must not load the embedding model');
     assert.ok(matches.results.some(item => item.relative === 'beta/Wormhole.md'));
     assert.match(matches.warning, /file limit/, 'Capped cross-repository contents should be disclosed');
   } finally {
     fs.rmSync(githubFolder, {recursive: true, force: true});
   }
+  await index.refreshAutomatically();
+  assert.equal(calls.length, 0, 'Startup indexing must not load a model');
+  assert.ok(index.files.get(exampleUri.toString()).chunks.every(chunk => chunk.vector === null));
+  index.markDirty(exampleUri);
+  await index.refreshAutomatically();
+  assert.equal(calls.length, 0, 'Automatic indexing before semantic demand must stay lexical');
+  const exact = await index.search('passage', 'exact');
+  assert.ok(exact.results.some(item => item.uri === exampleUri.toString()));
+  assert.equal(calls.length, 0, 'Exact search must not load a model');
+  assert.equal(filenameScans, 2, 'The first query discovers filenames and folders independently');
+  index.markDirty(exampleUri);
   unavailable = true;
   priorities.length = 0;
   await index.refresh();
@@ -112,12 +125,21 @@ async function run() {
   assert.equal(result.results[0].line, 1, 'Search results should point at the matching line inside the indexed chunk');
   assert.equal(persisted.embeddingModel, model);
   assert.equal(persisted.version, 3, 'Sharded storage must invalidate the monolithic v2 cache');
+  priorities.length = 0;
+  index.markDirty(exampleUri);
+  await index.refreshAutomatically();
+  assert.ok(priorities.includes('background'), 'Maintenance can embed after successful semantic demand');
   model = 'second:embed';
   calls.length = 0;
+  await index.refreshAutomatically();
+  assert.equal(calls.length, 0, 'A changed model must not load before semantic demand');
   result = await index.search('passage', 'semantic');
   assert.equal(result.results[0].score, 1, 'Changing model must rebuild cached vectors');
   assert.equal(persisted.embeddingModel, model);
   assert.ok(calls.every(name => name === model));
+  // Dirty events above invalidate folder discovery. Measure subsequent reuse
+  // from the now-warm caches, not from before those invalidations.
+  const scansBeforeRepeatedQueries = filenameScans;
   // Literal URL hits must beat stronger semantic-only matches in Hybrid mode.
   index.files.set('file:///semantic-distractor.txt', {
     uri: 'file:///semantic-distractor.txt', mtime: 1, size: 20,
@@ -171,7 +193,7 @@ async function run() {
   assert.ok(!persisted.files.some(file => file.uri === outsideCapUri.toString()), 'Folder lookup must not require content indexing');
   result = await index.search('projects finance', 'hybrid');
   assert.ok(result.results.some(item => item.kind === 'folder' && item.relative === 'projects/finance'), 'Folder paths should be searchable');
-  assert.equal(filenameScans, 2, 'Repeated queries should reuse independent filename and folder listings');
+  assert.equal(filenameScans, scansBeforeRepeatedQueries, 'Repeated queries should reuse independent filename and folder listings');
 
   // Suppress redundant path matches only when the same file has matching passages.
   // Keep standalone file-path matches and filename matches visible.
