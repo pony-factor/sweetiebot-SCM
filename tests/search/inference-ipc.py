@@ -510,7 +510,10 @@ handlers = {
     'stop': lambda payload: (stop.set() or {}),
 }
 with ipc['listener'](sys.argv[2]) as server:
-    ipc['serve_forever'](server, handlers, stop, timeout=5)
+    ipc['serve_forever'](
+        server, handlers, stop, timeout=5,
+        authorize=lambda peer, operation: peer.uid == os.getuid() and operation in handlers,
+    )
 """
         command = [
             sys.executable, "-c", child_code,
