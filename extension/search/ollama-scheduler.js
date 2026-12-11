@@ -57,6 +57,15 @@ function modelGroupKey(endpoint, payload) {
   return createHash('sha256').update(JSON.stringify([family, payload.model, runner]), 'ascii').digest('hex');
 }
 
+function modelIdentity(endpoint, payload) {
+  const model = payload?.model;
+  if (!INFERENCE_ENDPOINTS.has(endpoint) || typeof model !== 'string' ||
+      !/^[A-Za-z0-9][A-Za-z0-9._:/-]{0,255}$/.test(model) || /[\r\n]/.test(model)) return '';
+  const name = model.toLowerCase();
+  const canonical = name.split('/').pop().includes(':') ? name : name + ':latest';
+  return createHash('sha256').update(canonical, 'ascii').digest('hex');
+}
+
 function inputBytes(payload) {
   function size(value) {
     if (typeof value === 'string') return Buffer.byteLength(value);
@@ -102,7 +111,7 @@ function withOllamaLease(priority, task, reserveMiB = 0, source = 'unknown', ope
   const cancellation = () => new DOMException('Ollama request was cancelled.', 'AbortError');
   if (callerSignal?.aborted) return Promise.reject(cancellation());
   return new Promise((resolve, reject) => {
-    const child = spawn(resolvePythonExecutable(), [helperPath(), '--lease', priority, '--reserve-mib', String(reserveMiB), '--source', source, '--operation', operation, ...(groupKey ? ['--group-key', groupKey] : [])],
+    const child = spawn(resolvePythonExecutable(), [helperPath(), '--lease', priority, '--reserve-mib', String(reserveMiB), '--source', source, '--operation', operation, ...(groupKey ? ['--group-key', groupKey] : []), '--model-key', modelIdentity(operation, payload)],
       { stdio: ['pipe', 'pipe', 'pipe'], env: {
         ...process.env,
         SWEETIEBOT_OLLAMA_RESIDENCY: JSON.stringify(residencyMetadata(operation, payload))
@@ -170,4 +179,4 @@ function withOllamaLease(priority, task, reserveMiB = 0, source = 'unknown', ope
   });
 }
 
-module.exports = { withOllamaLease, inferencePayload, reservationMiB, modelGroupKey, warmContext, MODEL_KEEP_ALIVE, residencyMetadata };
+module.exports = { withOllamaLease, inferencePayload, reservationMiB, modelGroupKey, modelIdentity, warmContext, MODEL_KEEP_ALIVE, residencyMetadata };
