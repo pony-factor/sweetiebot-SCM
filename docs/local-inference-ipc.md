@@ -83,6 +83,9 @@ not an installed daemon or a change to the existing Ollama consumers.
 Run the cross-language regression tests with
 `python3 tests/search/inference-ipc.py` (Node.js must be available).
 
+Run the manager adapter regression tests with
+`python3 tests/search/inference-manager.py`.
+
 ## Cold-start coordination
 
 A manager creates one `ColdStartCoordinator` for all its concurrent model-backed

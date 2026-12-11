@@ -10,6 +10,7 @@ from pathlib import Path
 import socket
 import stat
 import subprocess
+import sys
 import threading
 import time
 
@@ -19,6 +20,8 @@ DEFAULT_TIMEOUT = 300
 DEFAULT_CONNECTION_WORKERS = 16
 MAX_CONNECTION_WORKERS = 64
 MEMORY_RETRY_COOLDOWN = 30
+MANAGER_START_TIMEOUT = 10
+MANAGER_PROBE_TIMEOUT = 0.25
 
 
 class IPCError(Exception):
@@ -393,6 +396,68 @@ def listener(socket_path=None):
                 pass
 
 
+
+def manager_command():
+    """Return the trusted sibling manager executable shipped with this runtime."""
+    script = Path(__file__).with_name("inference-manager.py")
+    if not script.is_file() or script.is_symlink():
+        raise IPCError("The installed inference manager is missing")
+    return [sys.executable, str(script)]
+
+
+def ensure_manager(socket_path=None, *, command=None, startup_timeout=MANAGER_START_TIMEOUT):
+    """Start the account manager on demand and wait for its private socket.
+
+    Explicit test or embedding sockets require an explicit trusted command.
+    A refused socket is recoverable; unsafe filesystem entries and other
+    connection failures are never replaced or bypassed.
+    """
+    path = Path(socket_path) if socket_path is not None else endpoint()
+    if command is None:
+        if path != endpoint():
+            raise IPCError("An explicit socket path requires an explicit manager command")
+        command = manager_command()
+    if (not isinstance(command, (list, tuple)) or not command
+            or any(not isinstance(part, str) or not part for part in command)):
+        raise IPCError("Invalid inference manager command")
+    if (type(startup_timeout) not in (int, float)
+            or not math.isfinite(startup_timeout) or startup_timeout <= 0):
+        raise IPCError("Invalid inference manager startup timeout")
+    check_directory(path, create=True)
+    deadline = time.monotonic() + startup_timeout
+    child = None
+    while True:
+        try:
+            check_socket(path)
+            with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as probe:
+                probe.settimeout(MANAGER_PROBE_TIMEOUT)
+                probe.connect(str(path))
+            return child
+        except FileNotFoundError:
+            pass
+        except ConnectionRefusedError:
+            pass
+        except OSError as error:
+            if error.errno not in (errno.ENOENT, errno.ECONNREFUSED):
+                raise
+        if child is None:
+            try:
+                child = subprocess.Popen(
+                    list(command),
+                    cwd=Path(__file__).resolve().parent,
+                    stdin=subprocess.DEVNULL,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    close_fds=True,
+                    start_new_session=True,
+                )
+            except OSError:
+                raise IPCError("The inference manager could not be started") from None
+        remaining_time = deadline - time.monotonic()
+        if remaining_time <= 0:
+            raise IPCError("The inference manager did not become ready")
+        time.sleep(min(0.05, remaining_time))
+
 def supervise_manager(command, stop, *, initial_delay=0.25, maximum_delay=5, stable_after=30):
     """Restart a trusted manager command after exit; stop only on supervisor shutdown.
 
@@ -605,8 +670,10 @@ def request(operation, payload, timeout=DEFAULT_TIMEOUT, *, socket_path=None):
     message = {'version': VERSION, 'operation': operation, 'payload': payload}
     if not valid_request(message):
         raise IPCError('Invalid inference IPC request')
-    deadline = time.monotonic() + timeout
     path = Path(socket_path) if socket_path is not None else endpoint()
+    if socket_path is None:
+        ensure_manager(path)
+    deadline = time.monotonic() + timeout
     check_socket(path)
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as connection:
         connection.settimeout(remaining(deadline))

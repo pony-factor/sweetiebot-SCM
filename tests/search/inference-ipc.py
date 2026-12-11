@@ -425,6 +425,32 @@ with ipc['listener'](sys.argv[2]) as server:
                 thread.join(5)
         self.assertEqual(calls, [])
 
+    def test_manager_starts_on_demand_and_reuses_the_live_socket(self):
+        child_code = """import runpy, sys, threading
+ipc = runpy.run_path(sys.argv[1])
+with ipc['listener'](sys.argv[2]) as server:
+    ipc['serve_forever'](server, {'echo': lambda payload: payload},
+                         threading.Event(), timeout=5)
+"""
+        command = [
+            sys.executable, '-c', child_code,
+            str(ROOT / 'scripts/inference-ipc.py'), str(self.path),
+        ]
+        child = ipc.ensure_manager(self.path, command=command, startup_timeout=5)
+        self.assertIsNotNone(child)
+        try:
+            self.assertIsNone(ipc.ensure_manager(
+                self.path, command=command, startup_timeout=1))
+            payload = {'prompt': 'manager started once'}
+            self.assertEqual(ipc.request('echo', payload, socket_path=self.path), payload)
+        finally:
+            child.terminate()
+            child.wait(timeout=5)
+
+    def test_custom_socket_cannot_start_an_implicit_manager(self):
+        with self.assertRaisesRegex(ipc.IPCError, 'explicit manager command'):
+            ipc.ensure_manager(self.path)
+
     def test_deadline_and_frame_limit(self):
         import time
         first, second = socket.socketpair()

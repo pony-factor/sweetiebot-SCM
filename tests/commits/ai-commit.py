@@ -19,6 +19,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import urllib.error
 from types import SimpleNamespace
 from contextlib import ExitStack, contextmanager
 import unittest
@@ -519,6 +520,75 @@ class SharedInferenceAdmissionTests(unittest.TestCase):
             slot.assert_not_called()
         self.assertIsNone(ai_commit.GENERATION_DEADLINE.get())
         self.assertIsNone(ai_commit.GENERATION_OPTIONS.get())
+
+
+class SharedInferenceManagerRoutingTests(unittest.TestCase):
+    def test_background_ollama_generation_uses_manager_and_excludes_queue_wait_from_budget(self):
+        payload = {"model": "qwen2.5-coder:7b", "prompt": "Private commit prompt",
+                   "options": {"num_ctx": 4096, "temperature": 0}}
+        provider_result = {"response": '{"subject":"🔩 Route background generation"}'}
+        response = {"ok": True, "result": provider_result, "queue_wait_ms": 1250}
+        deadline = ai_commit.time.monotonic() + 60
+        token = ai_commit.GENERATION_DEADLINE.set(deadline)
+        try:
+            with patch.object(ai_commit, "coreml_backend_enabled", return_value=False), patch.object(
+                ai_commit, "configured_ollama_endpoint", return_value="http://127.0.0.1:11434"
+            ), patch.object(
+                ai_commit.ollama_scheduler, "workload_priority", return_value="background"
+            ), patch.object(
+                ai_commit.inference_ipc, "request", return_value=response
+            ) as request, patch.object(
+                ai_commit, "shared_request_slot", side_effect=AssertionError("client acquired a duplicate lease")
+            ), patch.object(
+                ai_commit.OLLAMA_OPENER, "open", side_effect=AssertionError("client bypassed the manager")
+            ):
+                self.assertEqual(ai_commit.ollama_json("/api/generate", payload, timeout=5), provider_result)
+            operation, manager_request = request.call_args.args
+            self.assertEqual(operation, "/api/generate")
+            self.assertEqual(manager_request["backend"], "ollama")
+            self.assertEqual(manager_request["source"], "commit")
+            self.assertEqual(manager_request["priority"], "background")
+            self.assertEqual(manager_request["payload"], payload)
+            self.assertEqual(manager_request["timeout_ms"], 5000)
+            self.assertGreaterEqual(request.call_args.kwargs["timeout"],
+                                    5 + ai_commit.ollama_scheduler.WAIT_SECONDS)
+            self.assertAlmostEqual(
+                ai_commit.GENERATION_DEADLINE.get(), deadline + 1.25, places=2)
+        finally:
+            ai_commit.GENERATION_DEADLINE.reset(token)
+
+    def test_coreml_generation_is_routed_through_the_same_manager(self):
+        payload = {"model": "local-model", "prompt": "Private prompt"}
+        response = {"ok": True, "result": {"response": "ok"}, "queue_wait_ms": 0}
+        command = "/Applications/Sweetiebot/bridge"
+        with patch.object(ai_commit, "coreml_backend_enabled", return_value=True), patch.object(
+            ai_commit, "coreml_command", return_value=command
+        ), patch.object(
+            ai_commit.inference_ipc, "request", return_value=response
+        ) as request:
+            result = ai_commit.ollama_json("/api/generate", payload, timeout=6)
+        self.assertEqual(result, {"response": "ok"})
+        operation, manager_request = request.call_args.args
+        self.assertEqual(operation, "/api/generate")
+        self.assertEqual(manager_request["backend"], "coreml")
+        self.assertEqual(manager_request["source"], "coreml")
+        self.assertEqual(manager_request["priority"], "interactive")
+        self.assertEqual(manager_request["command"], str(Path(command).resolve()))
+        self.assertEqual(manager_request["payload"], payload)
+
+    def test_manager_http_errors_preserve_retryable_status(self):
+        failure = {"ok": False, "error": "http", "status": 503, "queue_wait_ms": 0}
+        with patch.object(ai_commit, "coreml_backend_enabled", return_value=False), patch.object(
+            ai_commit, "configured_ollama_endpoint", return_value="http://127.0.0.1:11434"
+        ), patch.object(
+            ai_commit.ollama_scheduler, "workload_priority", return_value="interactive"
+        ), patch.object(
+            ai_commit.inference_ipc, "request", return_value=failure
+        ):
+            with self.assertRaises(urllib.error.HTTPError) as caught:
+                ai_commit.ollama_json(
+                    "/api/generate", {"model": "model:latest", "prompt": "test"}, timeout=5)
+        self.assertEqual(caught.exception.code, 503)
 
 
 if __name__ == "__main__":
