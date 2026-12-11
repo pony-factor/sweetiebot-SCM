@@ -7,6 +7,16 @@ UTF-8 JSON request with version, operation, and object payload. A normal request
 receives a single response containing version, ok, and (on success) result; the same
 interface also supports opt-in streaming responses.
 
+The operation field is restricted to the single manager operation
+`inference.request`. The manager validates the nested backend, endpoint,
+timeout, priority, and provider payload before dispatching to a backend. Both
+clients reject every other operation before connecting, and the server applies
+the same allowlist before handler lookup. Command-like operations such as
+`exec`, `run`, `spawn`, `shell`, and `supervise_manager` are rejected even
+if a matching handler is registered. This is not a general-purpose RPC or
+process-control interface; manager launch commands remain trusted local
+configuration, never request data.
+
 ## Streaming responses
 
 Use Python request_stream(operation, payload) or JavaScript

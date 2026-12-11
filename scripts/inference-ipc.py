@@ -20,6 +20,7 @@ DEFAULT_TIMEOUT = 300
 DEFAULT_CONNECTION_WORKERS = 16
 MAX_CONNECTION_WORKERS = 64
 MEMORY_RETRY_COOLDOWN = 30
+INFERENCE_OPERATIONS = frozenset(('inference.request',))
 
 
 class IPCError(Exception):
@@ -492,7 +493,8 @@ def valid_request(value):
     return (keys in ({'version', 'operation', 'payload'},
                      {'version', 'operation', 'payload', 'stream'})
             and type(value['version']) is int and value['version'] == VERSION
-            and isinstance(value['operation'], str) and isinstance(value['payload'], dict)
+            and type(value['operation']) is str and value['operation'] in INFERENCE_OPERATIONS
+            and isinstance(value['payload'], dict)
             and ('stream' not in value or type(value['stream']) is bool))
 
 
