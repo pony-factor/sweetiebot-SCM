@@ -1,9 +1,9 @@
 """Local, size-bounded diagnostics shared by Sweetiebot's Python commands.
 
-This log records allowlisted operational metadata and validated generated
-commit titles and opt-in short explanations for successful AI generations.
-Never record prompts, staged
-diffs, chat context, commit descriptions/bodies, or exception strings.
+This log records allowlisted operational metadata. Validated generated commit
+titles and short explanations are included only after an explicit opt-in.
+Never record prompts, staged source code or diffs, chat context, commit
+descriptions/bodies, credentials, raw model responses, or exception strings.
 """
 
 from __future__ import annotations
@@ -36,6 +36,17 @@ FIELDS = frozenset({
     "http_status", "duration_ms", "rule", "title", "explanation",
     "repository", "job_id", "commit_sha",
 })
+GENERATED_CONTENT_FIELDS = frozenset({"title", "explanation"})
+SAFE_REASONS = frozenset({
+    "commit_hook_changed_branch", "commit_rewrite_failed", "deadline_exceeded",
+    "finalization_timeout", "filename_only", "generation_failed",
+    "git_commit_rejected", "interrupted_provisional_commit", "invalid_message",
+    "journal_mismatch", "model_not_installed", "ollama_missing",
+    "ollama_unreachable", "preferred_backends_failed",
+    "priority_validation_failed", "request_failed", "spawn_failed",
+    "spawn_fallback_finalization_failed", "truncated_response",
+    "unsupported_claim", "worker_stopped",
+})
 
 
 def log_path() -> Path:
@@ -65,8 +76,11 @@ def _job_id(value: object) -> str | None:
     return None
 
 
-def log_event(component: str, event: str, **details: object) -> bool:
-    """Append an operational event; logging failures must not affect commits."""
+def log_event(
+    component: str, event: str, *, include_generated_content: bool = False,
+    **details: object,
+) -> bool:
+    """Append safe operational metadata; generated content requires explicit opt-in."""
     record = {
         "timestamp": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         "component": component,
@@ -80,6 +94,10 @@ def log_event(component: str, event: str, **details: object) -> bool:
         record["job_id"] = job_id
     for key, value in details.items():
         if key not in FIELDS or value is None or not isinstance(value, (str, int, bool)):
+            continue
+        if key in GENERATED_CONTENT_FIELDS and include_generated_content is not True:
+            continue
+        if key == "reason" and value not in SAFE_REASONS:
             continue
         if key == "job_id":
             value = _job_id(value)

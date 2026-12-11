@@ -21,7 +21,8 @@ single wire contract for Python and JavaScript inference clients. An example:
 ```
 
 - `requestId` is a caller-generated, 32-character lowercase hexadecimal identifier.
-- `source` uses the shared scheduler's diagnostic vocabulary. `priority` is
+- `source` uses the shared scheduler's diagnostic vocabulary, including
+  `inkwell` for external post-commit Markdown reviews. `priority` is
   `interactive`, `normal`, or `background`, in descending admission priority.
   Existing explicit priorities remain valid; FIFO and aging apply in the scheduler.
 - `operation` is one of the supported operations, not an arbitrary URL or HTTP path.

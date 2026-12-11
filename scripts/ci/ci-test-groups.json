@@ -468,6 +468,7 @@
       "tests": [
         "security/git-errors.js",
         "security/privacy-audit.js",
+        "security/inference-endpoints.js",
         "security/trailing-newlines.py",
         "security/trailing-whitespace.py",
         "security/trust-activation.js",

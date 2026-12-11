@@ -40,6 +40,7 @@ class InferenceRequestSchemaTests(unittest.TestCase):
             request(payload={"model": "model", "keep_alive": 0}),
             request("/api/chat", {"model": "vision", "messages": [{"role": "user", "content": "describe", "images": ["aW1hZ2U="]}], "format": STRUCTURED_FORMAT}, source="privacy"),
             request("/api/chat", {"model": "model", "messages": []}),
+            request("/api/chat", {"model": "inkwell:0.1.0", "messages": [{"role": "user", "content": "Review changed Markdown"}]}, source="inkwell", priority="background"),
             request("/api/embed", {"model": "embedding", "input": ["one", "two"], "truncate": True}, source="search", priority="background"),
             request("/api/embed", {"model": "embedding", "input": "one"}),
             request("/api/embeddings", {"model": "embedding", "prompt": "one"}),
