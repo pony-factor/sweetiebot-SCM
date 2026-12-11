@@ -697,9 +697,14 @@ def ensure_manager(*, socket_path=None, command=None, startup_timeout=5):
             if manager_available(path):
                 return path
             try:
-                subprocess.Popen(
-                    command, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                    stderr=subprocess.DEVNULL, close_fds=True, start_new_session=True,
+                file_actions = [
+                    (os.POSIX_SPAWN_OPEN, 0, os.devnull, os.O_RDONLY, 0),
+                    (os.POSIX_SPAWN_OPEN, 1, os.devnull, os.O_WRONLY, 0),
+                    (os.POSIX_SPAWN_OPEN, 2, os.devnull, os.O_WRONLY, 0),
+                ]
+                os.posix_spawn(
+                    command[0], command, os.environ.copy(),
+                    file_actions=file_actions, setpgroup=0,
                 )
             except OSError:
                 raise IPCError("Unable to start the inference manager") from None

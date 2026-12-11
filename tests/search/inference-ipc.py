@@ -393,11 +393,12 @@ with ipc['listener'](sys.argv[2]) as server:
             self.assertFalse(supervisor.is_alive())
 
     def test_request_manager_starts_one_shared_service_and_never_relaunches_it(self):
-        child_code = """import runpy, sys, threading
+        child_code = """import os, runpy, sys, threading
 ipc = runpy.run_path(sys.argv[1])
 stop = threading.Event()
 handlers = {
     'echo': lambda payload: payload,
+    'pid': lambda payload: os.getpid(),
     'stop': lambda payload: (stop.set() or {}),
 }
 with ipc['listener'](sys.argv[2]) as server:
@@ -408,10 +409,15 @@ with ipc['listener'](sys.argv[2]) as server:
             str(ROOT / "scripts/inference-ipc.py"), str(self.path),
         ]
         payload = {"prompt": "draft spellcheck", "unicode": "🦄"}
+        manager_pid = None
         try:
             self.assertEqual(
                 ipc.request_manager("echo", payload, 5, socket_path=self.path, command=command),
                 payload,
+            )
+            manager_pid = ipc.request_manager(
+                "pid", {}, 5, socket_path=self.path,
+                command=[sys.executable, "-c", "raise SystemExit(99)"],
             )
             # A live manager is reused even when a later caller supplies a bad
             # fallback command; only the first caller owns startup.
@@ -433,6 +439,15 @@ with ipc['listener'](sys.argv[2]) as server:
                 )
             except (OSError, ipc.IPCError):
                 pass
+            if manager_pid is not None:
+                deadline = time.monotonic() + 5
+                while time.monotonic() < deadline:
+                    waited, _status = os.waitpid(manager_pid, os.WNOHANG)
+                    if waited == manager_pid:
+                        break
+                    time.sleep(0.05)
+                else:
+                    self.fail("The shared inference manager did not exit after stop")
 
     def test_recovery_refuses_unsafe_endpoint_and_live_legacy_listener(self):
         self.path.write_text('not a socket')
