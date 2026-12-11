@@ -64,8 +64,13 @@ def validate_request(value):
     backend = value.get("backend")
     required = {"backend", "endpoint", "payload", "timeout", "priority"}
     expected = required | ({"coreml_command", "coreml_models"} if backend == "coreml" else set())
-    if backend not in {"ollama", "coreml"} or set(value) != expected:
+    if backend not in {"ollama", "coreml"} or set(value) not in (
+        expected, expected | {"include_queue_wait"},
+    ):
         raise ValueError("Invalid inference manager request")
+    include_queue_wait = value.get("include_queue_wait", False)
+    if type(include_queue_wait) is not bool:
+        raise ValueError("Invalid inference manager response mode")
     endpoint = value["endpoint"]
     body = value["payload"]
     timeout = value["timeout"]
@@ -97,38 +102,71 @@ def validate_request(value):
                 or "\x00" in command or not isinstance(models, list) or len(models) > 2
                 or any(not valid_model_name(model) for model in models)):
             raise ValueError("Invalid Core ML manager configuration")
-    return backend, endpoint, body, float(timeout), priority
+    return backend, endpoint, body, float(timeout), priority, include_queue_wait
 
 
-def ollama_request(endpoint, body, timeout, priority):
+def _manager_result(result, waited, include_queue_wait):
+    if not include_queue_wait:
+        return result
+    return {
+        "manager_result": result,
+        "queue_wait_ms": max(0, int(waited * 1000)),
+    }
+
+
+def _manager_error(error, waited):
+    response = {
+        "manager_error": "backend",
+        "queue_wait_ms": max(0, int(waited * 1000)),
+    }
+    if isinstance(error, urllib.error.HTTPError):
+        response["manager_error"] = "http"
+        response["status"] = error.code
+    elif isinstance(error, TimeoutError):
+        response["manager_error"] = "timeout"
+    elif isinstance(error, (urllib.error.URLError, OSError)):
+        response["manager_error"] = "transport"
+    elif isinstance(error, ValueError):
+        response["manager_error"] = "invalid"
+    return response
+
+
+def ollama_request(endpoint, body, timeout, priority, include_queue_wait=False):
     prepared = ollama_scheduler.inference_payload(endpoint, body)
     reservation = ollama_scheduler.reservation_mib(endpoint, prepared)
     group = ollama_scheduler.model_group_key(endpoint, prepared)
     resident = ollama_scheduler.residency_key(endpoint, prepared) if group else None
     model = ollama_scheduler.model_identity(endpoint, prepared, backend="ollama")
-    with ollama_scheduler.request_slot(
-        priority, reserve_mib=reservation, source="commit", operation=endpoint,
-        group_key=group, resident_key=resident, model_key=model,
-    ):
-        data = json.dumps(prepared).encode("utf-8") if prepared is not None else None
-        request = urllib.request.Request(
-            OLLAMA_BASE + endpoint, data=data,
-            headers={"Content-Type": "application/json"} if data is not None else {},
-            method="POST" if data is not None else "GET",
-        )
-        try:
-            response = OPENER.open(request, timeout=timeout)
-        except urllib.error.URLError as error:
-            # Only a refused, read-only inventory probe may start Ollama.
-            # Never replay a generation request or recover after a slow response.
-            if (endpoint != "/api/tags" or prepared is not None
-                    or not isinstance(error.reason, ConnectionRefusedError)
-                    or ollama_concurrency is None):
-                raise
-            ollama_concurrency.recover(OLLAMA_BASE, 15)
-            response = OPENER.open(request, timeout=timeout)
-        with response:
-            return json.loads(response.read().decode("utf-8"))
+    waited = 0.0
+    try:
+        with ollama_scheduler.request_slot(
+            priority, reserve_mib=reservation, source="commit", operation=endpoint,
+            group_key=group, resident_key=resident, model_key=model,
+        ) as waited:
+            data = json.dumps(prepared).encode("utf-8") if prepared is not None else None
+            request = urllib.request.Request(
+                OLLAMA_BASE + endpoint, data=data,
+                headers={"Content-Type": "application/json"} if data is not None else {},
+                method="POST" if data is not None else "GET",
+            )
+            try:
+                response = OPENER.open(request, timeout=timeout)
+            except urllib.error.URLError as error:
+                # Only a refused, read-only inventory probe may start Ollama.
+                # Never replay a generation request or recover after a slow response.
+                if (endpoint != "/api/tags" or prepared is not None
+                        or not isinstance(error.reason, ConnectionRefusedError)
+                        or ollama_concurrency is None):
+                    raise
+                ollama_concurrency.recover(OLLAMA_BASE, 15)
+                response = OPENER.open(request, timeout=timeout)
+            with response:
+                result = json.loads(response.read().decode("utf-8"))
+    except Exception as error:
+        if include_queue_wait:
+            return _manager_error(error, waited)
+        raise
+    return _manager_result(result, waited, include_queue_wait)
 
 
 def _resolve_coreml_identity(request):
@@ -161,36 +199,53 @@ def _create_coreml_handler():
 _COREML_HANDLER = _create_coreml_handler()
 
 
-def coreml_request(endpoint, body, timeout, priority, command, models):
+def coreml_request(endpoint, body, timeout, priority, command, models,
+                   include_queue_wait=False):
     if endpoint == "/api/tags":
-        available = coreml_backend is not None and coreml_backend.available(command)
-        return {"models": [{"name": name} for name in dict.fromkeys(models)] if available else []}
+        try:
+            available = coreml_backend is not None and coreml_backend.available(command)
+            result = {"models": [{"name": name} for name in dict.fromkeys(models)] if available else []}
+        except Exception as error:
+            if include_queue_wait:
+                return _manager_error(error, 0)
+            raise
+        return _manager_result(result, 0, include_queue_wait)
     if endpoint == "/api/show":
-        return {"thinking": {}}
+        return _manager_result({"thinking": {}}, 0, include_queue_wait)
     if coreml_backend is None:
-        raise RuntimeError("Core ML inference is unavailable")
+        error = RuntimeError("Core ML inference is unavailable")
+        if include_queue_wait:
+            return _manager_error(error, 0)
+        raise error
     reservation = ollama_scheduler.reservation_mib(endpoint, body)
     model = ollama_scheduler.model_identity(endpoint, body, backend="coreml")
-    with ollama_scheduler.request_slot(
-        priority, reserve_mib=reservation, source="coreml",
-        operation=endpoint, model_key=model,
-    ):
-        return _COREML_HANDLER({
-            "command": command,
-            "payload": body,
-            "timeout": timeout,
-        })
+    waited = 0.0
+    try:
+        with ollama_scheduler.request_slot(
+            priority, reserve_mib=reservation, source="coreml",
+            operation=endpoint, model_key=model,
+        ) as waited:
+            result = _COREML_HANDLER({
+                "command": command,
+                "payload": body,
+                "timeout": timeout,
+            })
+    except Exception as error:
+        if include_queue_wait:
+            return _manager_error(error, waited)
+        raise
+    return _manager_result(result, waited, include_queue_wait)
 
 
 def handle_request(value):
     """Handle one validated feature request without exposing provider errors."""
-    backend, endpoint, body, timeout, priority = validate_request(value)
+    backend, endpoint, body, timeout, priority, include_queue_wait = validate_request(value)
     if backend == "coreml":
         return coreml_request(
             endpoint, body, timeout, priority,
-            value["coreml_command"], value["coreml_models"],
+            value["coreml_command"], value["coreml_models"], include_queue_wait,
         )
-    return ollama_request(endpoint, body, timeout, priority)
+    return ollama_request(endpoint, body, timeout, priority, include_queue_wait)
 
 
 def handlers():
