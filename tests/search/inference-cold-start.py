@@ -351,6 +351,54 @@ class IdleEvictionTests(unittest.TestCase):
         self.now = 20
         self.assertEqual(self.evict(300), ('one',))
 
+    def test_reserve_only_pressure_keeps_warm_runner_and_restarts_idle_window(self):
+        self.register('model')
+        self.now = 10
+        self.free = 100
+        def reserve_pressure():
+            return self.coordinator.evict_under_pressure(
+                lambda: self.free, self.unload, required_mib=100, headroom_mib=50)
+        self.assertEqual(reserve_pressure(), ())
+        self.now = 29
+        with self.coordinator.runner_use('model'):
+            pass
+        self.now = 30
+        self.assertEqual(reserve_pressure(), ())
+        self.now = 58
+        self.assertEqual(reserve_pressure(), ())
+        self.now = 59
+        self.assertEqual(reserve_pressure(), ('model',))
+
+    def test_capacity_shortfall_uses_short_window_only_until_recovery(self):
+        self.register('one')
+        self.register('two')
+        self.now = 4
+        def pressure():
+            return self.coordinator.evict_under_pressure(
+                lambda: self.free, self.unload, required_mib=100, headroom_mib=100)
+        self.assertEqual(pressure(), ())
+        self.now = 5
+        self.assertEqual(pressure(), ('one',))
+        self.assertEqual(self.free, 100)
+        self.assertEqual(pressure(), ())
+        self.now = 30
+        self.assertEqual(pressure(), ('two',))
+
+    def test_warm_window_configuration_preserves_minimum_idle(self):
+        for invalid in (4, float('nan'), float('inf')):
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                ipc.ColdStartCoordinator(min_idle=5, warm_idle=invalid)
+        self.coordinator = ipc.ColdStartCoordinator(clock=lambda: self.now, min_idle=40)
+        self.register('model')
+        self.free = 100
+        self.now = 39
+        def pressure():
+            return self.coordinator.evict_under_pressure(
+                lambda: self.free, self.unload, required_mib=100, headroom_mib=50)
+        self.assertEqual(pressure(), ())
+        self.now = 40
+        self.assertEqual(pressure(), ('model',))
+
     def test_registration_requires_claim_and_forgetting_removes_candidate(self):
         with self.assertRaises(ipc.IPCError):
             self.coordinator.record_resident('unowned', reclaimable_mib=100, reload_seconds=0)
