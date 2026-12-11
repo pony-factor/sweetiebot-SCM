@@ -4,6 +4,7 @@ from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import contextmanager
 import ctypes
 import errno
+import hashlib
 import fcntl
 import json
 import math
@@ -322,8 +323,93 @@ class ColdStartCoordinator:
                         self._request_contexts.remove(key)
         return self.model_handler(resolve_identity, load_runner, run)
 
-def endpoint():
-    return Path('/tmp') / f'sweetiebot-inference-{os.getuid()}' / 'manager.sock'
+def process_info(pid):
+    """Return a live process's parent PID and start identity, or None."""
+    if type(pid) is not int or pid <= 0:
+        return None
+    try:
+        if sys.platform.startswith('linux'):
+            raw = (Path('/proc') / str(pid) / 'stat').read_text(encoding='utf-8')
+            end = raw.rfind(')')
+            if end < 0:
+                return None
+            fields = raw[end + 2:].split()
+            if len(fields) <= 19:
+                return None
+            return int(fields[1]), fields[19]
+        if sys.platform == 'darwin':
+            result = subprocess.run(
+                ['ps', '-o', 'ppid=', '-o', 'lstart=', '-p', str(pid)],
+                capture_output=True, text=True, timeout=1, check=False,
+            )
+            if result.returncode:
+                return None
+            fields = result.stdout.strip().split(None, 1)
+            if len(fields) != 2:
+                return None
+            return int(fields[0]), fields[1]
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return None
+    return None
+
+
+def process_matches(pid, start_identity):
+    info = process_info(pid)
+    return info is not None and info[1] == str(start_identity)
+
+
+def is_trusted_descendant(pid, root_pid, root_start):
+    """Authorize only a live process in the trusted launcher's process tree."""
+    if (type(pid) is not int or type(root_pid) is not int
+            or pid <= 0 or root_pid <= 0 or not root_start):
+        return False
+    root = process_info(root_pid)
+    if root is None or root[1] != str(root_start):
+        return False
+    current = pid
+    seen = set()
+    for _ in range(64):
+        if current in seen:
+            return False
+        seen.add(current)
+        info = process_info(current)
+        if info is None:
+            return False
+        if current == root_pid:
+            return info[1] == str(root_start)
+        parent = info[0]
+        if parent == root_pid:
+            return True
+        if parent <= 1 or parent == current:
+            return False
+        current = parent
+    return False
+
+
+def trusted_launch_root():
+    """Resolve the trusted application root inherited from the launcher."""
+    raw = (os.environ.get('SWEETIEBOT_INFERENCE_ROOT_PID')
+           or os.environ.get('VSCODE_PID'))
+    if raw:
+        try:
+            root_pid = int(raw)
+        except ValueError:
+            raise IPCError('Invalid trusted inference launch PID') from None
+    else:
+        root_pid = os.getppid()
+    info = process_info(root_pid)
+    if info is None:
+        raise IPCError('Unable to identify the trusted inference launch process')
+    return root_pid, info[1]
+
+
+def endpoint(trusted_root=None):
+    suffix = ''
+    if trusted_root is not None:
+        root_pid, root_start = trusted_root
+        token = hashlib.sha256(str(root_start).encode('utf-8')).hexdigest()[:10]
+        suffix = f'-{root_pid}-{token}'
+    return Path('/tmp') / f'sweetiebot-inference-{os.getuid()}' / f'manager{suffix}.sock'
 
 
 def peer_credentials(connection):
@@ -734,24 +820,31 @@ def manager_available(path):
         return True
 
 
-def ensure_manager(*, socket_path=None, command=None, startup_timeout=5):
-    """Start one account-wide manager supervisor when the private socket is absent.
+def ensure_manager(*, socket_path=None, command=None, startup_timeout=5,
+                   trusted_root=None):
+    """Start one manager for a live trusted launch tree.
 
     A separate startup lease prevents simultaneous clients from launching
-    duplicate supervisors. The manager owns its own listener and supervisor
-    leases. This function never retries an inference request.
+    duplicate supervisors. The manager authorizes only descendants of the
+    recorded launch root and stops when that root exits.
     """
     if (type(startup_timeout) not in (int, float) or not math.isfinite(startup_timeout)
             or startup_timeout <= 0):
         raise ValueError("Invalid inference manager startup timeout")
-    path = Path(socket_path) if socket_path is not None else endpoint()
+    if command is None and trusted_root is None:
+        trusted_root = trusted_launch_root()
+    path = Path(socket_path) if socket_path is not None else endpoint(trusted_root)
     check_directory(path, create=True)
     if manager_available(path):
         return path
 
     if command is None:
+        root_pid, root_start = trusted_root
         script = Path(__file__).with_name("inference-manager.py")
-        command = [sys.executable, str(script), "--supervise", "--socket-path", str(path)]
+        command = [
+            sys.executable, str(script), "--supervise", "--socket-path", str(path),
+            "--trusted-root-pid", str(root_pid), "--trusted-root-start", str(root_start),
+        ]
     else:
         command = [str(part) for part in command]
     if not command or not command[0]:
@@ -789,14 +882,13 @@ def ensure_manager(*, socket_path=None, command=None, startup_timeout=5):
 
     raise IPCError("The inference manager did not become available")
 
-
 def request_manager(operation, payload, timeout=DEFAULT_TIMEOUT, *, socket_path=None,
                     startup_timeout=5, command=None):
-    """Ensure the shared manager is listening, then dispatch exactly one request.
-
-    The request is never replayed if the manager exits after dispatch.
-    """
+    """Ensure the trusted launch tree's manager is listening, then dispatch once."""
+    trusted_root = trusted_launch_root() if command is None else None
+    path = Path(socket_path) if socket_path is not None else endpoint(trusted_root)
     path = ensure_manager(
-        socket_path=socket_path, command=command, startup_timeout=startup_timeout,
+        socket_path=path, command=command, startup_timeout=startup_timeout,
+        trusted_root=trusted_root,
     )
     return request(operation, payload, timeout, socket_path=path)

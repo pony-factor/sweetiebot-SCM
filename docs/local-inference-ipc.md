@@ -51,7 +51,7 @@ the disconnect. Do not add an unbounded producer queue or detached stream task; 
 future asynchronous adapter must use bounded buffering and stop producing when its
 consumer disconnects.
 
-The default Unix socket is `/tmp/sweetiebot-inference-<uid>/manager.sock`.
+The default Unix socket is `/tmp/sweetiebot-inference-<uid>/manager-<root-pid>-<root-start-hash>.sock`.
 Both clients require an account-owned 0700 directory and 0600 socket below
 the system-owned sticky temporary directory. The server obtains kernel-
 authenticated peer credentials for each accepted connection (`SO_PEERCRED`
@@ -64,9 +64,14 @@ Both `serve_connection` and `serve_forever` require an explicit
 callback receives the kernel-reported PID, UID, and GID, and must approve
 both the client process and requested operation before dispatch. Never trust
 a PID or client name supplied in a request, and do not authorize every
-same-UID PID when same-account isolation is required. A peer PID is a
-connection-time snapshot, not a durable identity; keep the allowlist tied to
-live trusted launch records and remove entries when those processes exit.
+same-UID PID when same-account isolation is required. A peer PID is a connection-time snapshot, not a durable identity. The manager
+uses a live launch-root PID and process-start identity, authorizing only peers
+whose current process ancestry reaches that exact root. The root is inherited
+from `SWEETIEBOT_INFERENCE_ROOT_PID`, then `VSCODE_PID`, with the launching
+process's parent as the fallback. The root identity is part of the socket path,
+and the supervisor stops the manager when that root exits. Windows launched
+by the same VS Code process therefore share a manager, while unrelated launch
+trees receive separate endpoints.
 Unsupported platforms fail closed. This adds process and operation
 authorization to the filesystem's OS-account boundary, but it does not
 sandbox code running inside an authorized client. No TCP listener, shared
