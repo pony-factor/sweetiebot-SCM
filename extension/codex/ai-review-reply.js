@@ -6,7 +6,7 @@ const { execFile } = require('node:child_process');
 const { promisify } = require('node:util');
 const { resolveCommitRepository } = require('../commits/codex/manual');
 const { normalizeBaseUrl } = require('../search/ollama');
-const { withOllamaLease, inferencePayload, reservationMiB } = require('../search/ollama-scheduler');
+const { withOllamaLease, inferencePayload, reservationMiB, modelGroupKey } = require('../search/ollama-scheduler');
 const { gitCredentialIdentity, reviewerIdentity } = require('../github/reviewer-account');
 const runFile = promisify(execFile);
 const STATE_KEY = 'sweetiebot.aiReviewReplyPending.v1';
@@ -193,7 +193,7 @@ async function assessWithOllama(vscode, job, patch) {
         if (model !== REVIEW_FALLBACK_MODEL) return null;
         throw new Error('Ollama review assessment timed out after ' + (REVIEW_ASSESSMENT_TIMEOUT / 1000) + ' seconds with ' + model + '.');
       }
-    }, reservationMiB('/api/generate', payload), 'review', '/api/generate', payload);
+    }, reservationMiB('/api/generate', payload), 'review', '/api/generate', modelGroupKey('/api/generate', payload), payload);
   };
   return await generate(configuredModel) ?? await generate(REVIEW_FALLBACK_MODEL);
 }

@@ -1,6 +1,7 @@
 'use strict';
 
 const fs = require('node:fs');
+const { createHash } = require('node:crypto');
 const path = require('node:path');
 const { spawn } = require('node:child_process');
 const { resolvePythonExecutable, pythonLaunchError } = require('../ui/python-runtime');
@@ -26,6 +27,34 @@ function inferencePayload(endpoint, payload) {
     }
   }
   return prepared;
+}
+
+const RUNNER_OPTIONS = new Set(['num_ctx', 'num_batch', 'num_gpu', 'main_gpu',
+  'num_thread', 'use_mmap', 'use_mlock']);
+const REQUEST_OPTIONS = new Set(['num_predict', 'temperature', 'top_k', 'top_p', 'min_p',
+  'seed', 'stop', 'repeat_penalty', 'repeat_last_n', 'presence_penalty',
+  'frequency_penalty', 'typical_p', 'mirostat', 'mirostat_eta', 'mirostat_tau']);
+
+function modelGroupKey(endpoint, payload) {
+  if (!INFERENCE_ENDPOINTS.has(endpoint) || !payload || typeof payload !== 'object' ||
+      typeof payload.model !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9._:/-]{0,255}$/.test(payload.model) ||
+      payload.model.includes('\n') || payload.model.includes('\r') ||
+      (Object.hasOwn(payload, 'keep_alive') ? payload.keep_alive : MODEL_KEEP_ALIVE) !== MODEL_KEEP_ALIVE ||
+      !['prompt', 'messages', 'input'].some(key => Object.hasOwn(payload, key))) return '';
+  const options = Object.hasOwn(payload, 'options') ? payload.options : {};
+  if (!options || typeof options !== 'object' || Array.isArray(options)) return '';
+  const runner = [];
+  for (const key of Object.keys(options).sort()) {
+    if (!RUNNER_OPTIONS.has(key)) {
+      if (!REQUEST_OPTIONS.has(key)) return '';
+      continue;
+    }
+    const value = options[key];
+    if (typeof value !== 'boolean' && !Number.isSafeInteger(value)) return '';
+    runner.push([key, value]);
+  }
+  const family = ['/api/embed', '/api/embeddings'].includes(endpoint) ? 'embedding' : 'generation';
+  return createHash('sha256').update(JSON.stringify([family, payload.model, runner]), 'ascii').digest('hex');
 }
 
 function inputBytes(payload) {
@@ -56,6 +85,7 @@ function helperPath() {
 function residencyMetadata(operation, payload) {
   if (!INFERENCE_ENDPOINTS.has(operation) || typeof payload?.model !== 'string' ||
       !['prompt', 'messages', 'input'].some(key => Object.hasOwn(payload, key))) return null;
+  if (!modelGroupKey(operation, payload)) return null;
   const options = payload.options ?? {};
   if (typeof options !== 'object' || Array.isArray(options)) return null;
   return {
@@ -68,9 +98,9 @@ function residencyMetadata(operation, payload) {
 
 // The helper holds the same kernel lease used by Python callers. The
 // control pipe carries no model inputs or outputs.
-function withOllamaLease(priority, task, reserveMiB = 0, source = 'unknown', operation = 'unknown', payload = null) {
+function withOllamaLease(priority, task, reserveMiB = 0, source = 'unknown', operation = 'unknown', groupKey = '', payload = null) {
   return new Promise((resolve, reject) => {
-    const child = spawn(resolvePythonExecutable(), [helperPath(), '--lease', priority, '--reserve-mib', String(reserveMiB), '--source', source, '--operation', operation],
+    const child = spawn(resolvePythonExecutable(), [helperPath(), '--lease', priority, '--reserve-mib', String(reserveMiB), '--source', source, '--operation', operation, ...(groupKey ? ['--group-key', groupKey] : [])],
       { stdio: ['pipe', 'pipe', 'pipe'], env: {
         ...process.env,
         SWEETIEBOT_OLLAMA_RESIDENCY: JSON.stringify(residencyMetadata(operation, payload))
@@ -114,4 +144,4 @@ function withOllamaLease(priority, task, reserveMiB = 0, source = 'unknown', ope
   });
 }
 
-module.exports = { withOllamaLease, inferencePayload, reservationMiB, warmContext, MODEL_KEEP_ALIVE, residencyMetadata };
+module.exports = { withOllamaLease, inferencePayload, reservationMiB, modelGroupKey, warmContext, MODEL_KEEP_ALIVE, residencyMetadata };

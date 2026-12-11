@@ -4,7 +4,7 @@ const http = require('http');
 const { execFile } = require('child_process');
 const { promisify } = require('util');
 const { normalizeVector } = require('./core');
-const { withOllamaLease, inferencePayload, reservationMiB } = require('./ollama-scheduler');
+const { withOllamaLease, inferencePayload, reservationMiB, modelGroupKey } = require('./ollama-scheduler');
 
 const execFileAsync = promisify(execFile);
 
@@ -53,7 +53,7 @@ function requestJson(baseUrl, endpoint, payload, timeoutMs = 120000, priority = 
     request.on('timeout', () => request.destroy(new Error('Ollama request timed out.')));
     request.on('error', reject);
     request.end(body);
-  }), reservationMiB(url.pathname, prepared), 'search', url.pathname, prepared);
+  }), reservationMiB(url.pathname, prepared), 'search', url.pathname, modelGroupKey(url.pathname, prepared), prepared);
 }
 
 function getJson(baseUrl, endpoint, timeoutMs = 5000) {
