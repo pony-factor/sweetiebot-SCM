@@ -292,6 +292,105 @@ class ColdStartTests(unittest.TestCase):
             lambda value, payload: value, lambda value: None)
         self.assertIs(handler({}), context)
 
+class IdleEvictionTests(unittest.TestCase):
+    def setUp(self):
+        self.now = 0
+        self.free = 0
+        self.unloaded = []
+        self.coordinator = ipc.ColdStartCoordinator(clock=lambda: self.now, min_idle=5)
+
+    def register(self, identity, *, size=100, reload=0):
+        def load(key):
+            self.coordinator.record_resident(key, reclaimable_mib=size, reload_seconds=reload)
+            return key
+
+        handler = self.coordinator.model_handler(lambda payload: identity, load, lambda runner, payload: runner)
+        self.assertEqual(handler({}), identity)
+
+    def unload(self, identity):
+        self.unloaded.append(identity)
+        self.free += 100
+
+    def evict(self, required, *, probe=None, unload=None):
+        return self.coordinator.evict_under_pressure(
+            probe or (lambda: self.free), unload or self.unload, required_mib=required, headroom_mib=0)
+
+    def test_pressure_rechecks_and_protects_active_recent_and_external(self):
+        self.register('old')
+        self.register('active')
+        self.now = 10
+        self.register('recent')
+        with self.coordinator.runner_use('active'):
+            self.assertEqual(self.evict(0), ())
+            self.assertEqual(self.evict(300), ('old',))
+        self.assertEqual(self.unloaded, ['old'])
+        self.now = 20
+        self.assertEqual(len(self.evict(300)), 2)
+        self.assertEqual(set(self.unloaded), {'old', 'active', 'recent'})
+
+    def test_frequency_recency_reload_cost_and_reclaimable_size(self):
+        self.register('cold')
+        self.register('expensive', reload=20)
+        self.register('frequent')
+        for _ in range(10):
+            with self.coordinator.runner_use('frequent'):
+                pass
+        self.now = 10
+        self.register('recent')
+        self.register('large', size=400)
+        self.now = 20
+        self.assertEqual(self.evict(100), ('large',))
+        self.assertEqual(self.evict(200), ('cold',))
+        self.assertEqual(self.evict(300), ('recent',))
+        self.assertEqual(self.evict(400), ('frequent',))
+
+    def test_unknown_memory_and_failed_unload(self):
+        self.register('failed')
+        self.register('good')
+        self.now = 10
+        self.assertEqual(self.evict(100, probe=lambda: None), ())
+        def unload(key):
+            if key == 'failed':
+                raise OSError('unload failed')
+            self.unload(key)
+        self.assertEqual(self.evict(200, unload=unload), ('good',))
+        self.assertEqual(self.evict(200), ('failed',))
+
+    def test_rechecks_memory_and_removes_successfully_unloaded_stats(self):
+        self.register('one')
+        self.register('two')
+        self.now = 10
+        self.assertEqual(self.evict(100), ('one',))
+        self.assertEqual(self.evict(100), ())
+        self.register('one')
+        self.assertEqual(self.evict(200), ('two',))
+        self.now = 20
+        self.assertEqual(self.evict(300), ('one',))
+
+    def test_registration_requires_claim_and_forgetting_removes_candidate(self):
+        with self.assertRaises(ipc.IPCError):
+            self.coordinator.record_resident('unowned', reclaimable_mib=100, reload_seconds=0)
+        self.register('gone')
+        self.coordinator.forget_resident('gone')
+        self.now = 10
+        self.assertEqual(self.evict(100), ())
+
+    def test_intervening_use_invalidates_candidate_before_unload(self):
+        self.register('model')
+        self.now = 10
+        original = self.coordinator.try_evict
+
+        def race(identity, callback):
+            with self.coordinator.runner_use(identity):
+                pass
+            return original(identity, callback)
+
+        with patch.object(self.coordinator, 'try_evict', side_effect=race):
+            self.assertEqual(self.evict(100), ())
+        self.assertEqual(self.unloaded, [])
+        self.now = 20
+        self.assertEqual(self.evict(100), ('model',))
+
 
 if __name__ == '__main__':
     unittest.main()
