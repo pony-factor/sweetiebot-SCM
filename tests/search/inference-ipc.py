@@ -25,12 +25,19 @@ class InferenceIPCTests(unittest.TestCase):
         self.addCleanup(directory.cleanup)
         self.path = Path(directory.name) / 'manager.sock'
 
+    def authorize_test_client(self, peer, operation):
+        root_pid = os.getpid()
+        root = ipc.process_info(root_pid)
+        return (
+            root is not None
+            and operation == 'inference.request'
+            and ipc.is_trusted_descendant(peer.pid, root_pid, root[1])
+        )
+
     def serve(self, server, handlers, *, timeout=5, send_buffer_size=None, authorize=None):
         server.settimeout(5)
         if authorize is None:
-            authorize = lambda peer, operation: (
-                peer.pid == os.getpid() and operation == 'inference.request'
-            )
+            authorize = self.authorize_test_client
 
         def handle():
             connection = server.accept()[0]
@@ -264,7 +271,7 @@ class InferenceIPCTests(unittest.TestCase):
                     'timeout': 5,
                     'max_workers': 2,
                     'authorize': lambda peer, operation: (
-                        peer.pid == os.getpid() and operation == 'inference.request'
+                        self.authorize_test_client(peer, operation)
                     ),
                 },
             )
@@ -456,10 +463,18 @@ class InferenceIPCTests(unittest.TestCase):
     def test_supervisor_recovers_terminated_manager(self):
         child_code = """import runpy, sys, os, threading
 ipc = runpy.run_path(sys.argv[1])
+root_pid = os.getppid()
+root_info = ipc['process_info'](root_pid)
+def authorize(peer, operation):
+    return (
+        root_info is not None
+        and operation == 'inference.request'
+        and ipc['is_trusted_descendant'](peer.pid, root_pid, root_info[1])
+    )
 with ipc['listener'](sys.argv[2]) as server:
     ipc['serve_forever'](server, {
         'inference.request': lambda payload: os.getpid(),
-    }, threading.Event(), authorize=lambda peer, operation: peer.pid == os.getppid() and operation == 'inference.request')
+    }, threading.Event(), authorize=authorize)
 """
         stop = threading.Event()
         supervisor = threading.Thread(
