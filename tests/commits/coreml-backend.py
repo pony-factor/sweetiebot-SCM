@@ -89,9 +89,13 @@ class CoreMLBackendTests(unittest.TestCase):
                     "format": {"type": "object", "properties": {"subject": {"type": "string"}}},
                     "options": {"num_predict": 300},
                 }
-                first = coreml.generate(str(command), payload, 3)
                 worker = coreml.worker_for(str(command))
+                self.assertIs(worker.start(), worker)
+                process = worker.process
+                self.assertIs(worker.start(), worker)
+                self.assertIs(worker.process, process)
                 before = worker.process.pid
+                first = coreml.generate_with_worker(worker, payload, 3)
                 second = coreml.generate(str(command), payload, 3)
                 self.assertEqual(before, worker.process.pid)
                 self.assertIn("Connect AI runtime", first["response"])
