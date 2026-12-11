@@ -58,7 +58,8 @@
         "search/inference-ipc.py",
         "search/model-aliases.py",
         "search/runner-identity.py",
-        "search/inference-runner-identity.py"
+        "search/inference-runner-identity.py",
+        "search/inference-cold-start.py"
       ],
       "syntax": [
         "extension/codex/attribution.js",

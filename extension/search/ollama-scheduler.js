@@ -80,12 +80,31 @@ function helperPath() {
   return fs.existsSync(installed) ? installed : path.join(__dirname, '..', '..', 'scripts', 'ollama-scheduler.py');
 }
 
+// Send only selection metadata to the lease helper, not inference inputs or
+// option values other than the requested context length.
+function residencyMetadata(operation, payload) {
+  if (!INFERENCE_ENDPOINTS.has(operation) || typeof payload?.model !== 'string' ||
+      !['prompt', 'messages', 'input'].some(key => Object.hasOwn(payload, key))) return null;
+  if (!modelGroupKey(operation, payload)) return null;
+  const options = payload.options ?? {};
+  if (typeof options !== 'object' || Array.isArray(options)) return null;
+  return {
+    model: payload.model,
+    input: '',
+    options: Object.fromEntries(Object.keys(options).map(key =>
+      [key, key === 'num_ctx' ? options[key] : null]))
+  };
+}
+
 // The helper holds the same kernel lease used by Python callers. The
 // control pipe carries no model inputs or outputs.
-function withOllamaLease(priority, task, reserveMiB = 0, source = 'unknown', operation = 'unknown', groupKey = '') {
+function withOllamaLease(priority, task, reserveMiB = 0, source = 'unknown', operation = 'unknown', groupKey = '', payload = null) {
   return new Promise((resolve, reject) => {
     const child = spawn(resolvePythonExecutable(), [helperPath(), '--lease', priority, '--reserve-mib', String(reserveMiB), '--source', source, '--operation', operation, ...(groupKey ? ['--group-key', groupKey] : [])],
-      { stdio: ['pipe', 'pipe', 'pipe'] });
+      { stdio: ['pipe', 'pipe', 'pipe'], env: {
+        ...process.env,
+        SWEETIEBOT_OLLAMA_RESIDENCY: JSON.stringify(residencyMetadata(operation, payload))
+      } });
     const controller = new AbortController();
     let granted = false;
     let finished = false;
@@ -125,4 +144,4 @@ function withOllamaLease(priority, task, reserveMiB = 0, source = 'unknown', ope
   });
 }
 
-module.exports = { withOllamaLease, inferencePayload, reservationMiB, modelGroupKey, warmContext, MODEL_KEEP_ALIVE };
+module.exports = { withOllamaLease, inferencePayload, reservationMiB, modelGroupKey, warmContext, MODEL_KEEP_ALIVE, residencyMetadata };
