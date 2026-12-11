@@ -15,10 +15,15 @@ import time
 VERSION = 1
 MAX_FRAME = 16 * 1024 * 1024
 DEFAULT_TIMEOUT = 300
+MEMORY_RETRY_COOLDOWN = 30
 
 
 class IPCError(Exception):
     """An IPC failure; never includes model input or output."""
+
+
+class InsufficientMemoryError(MemoryError):
+    """Backend adapter reports that a runner cannot fit in available memory."""
 
 
 class ColdStartCoordinator:
@@ -26,7 +31,8 @@ class ColdStartCoordinator:
 
     The manager supplies a hashable, resolved runner identity and a loader
     that checks its residency registry before starting a runner. This class
-    owns no resident models and does not cache failures or completed loads.
+    owns no resident models or completed loads. Only insufficient-memory
+    failures establish a temporary retry cooldown.
     """
 
     def __init__(self):
@@ -35,6 +41,8 @@ class ColdStartCoordinator:
         self._condition = threading.Condition(self._lock)
         self._active = {}
         self._evicting = set()
+        self._memory_failures = {}
+        self._memory_clock = time.monotonic
 
     @contextmanager
     def runner_use(self, identity):
@@ -76,8 +84,18 @@ class ColdStartCoordinator:
         with self.runner_use(identity):
             return self._acquire(identity, load_runner)
 
+    def _record_memory_failure(self, identity):
+        # Caller holds the same lock used to admit new acquisitions.
+        self._memory_failures[identity] = self._memory_clock() + MEMORY_RETRY_COOLDOWN
+
     def _acquire(self, identity, load_runner):
         with self._lock:
+            now = self._memory_clock()
+            for key, deadline in tuple(self._memory_failures.items()):
+                if deadline <= now:
+                    del self._memory_failures[key]
+            if identity in self._memory_failures:
+                raise InsufficientMemoryError('Model memory retry is cooling down')
             pending = self._pending.get(identity)
             leader = pending is None
             if leader:
@@ -91,6 +109,8 @@ class ColdStartCoordinator:
             runner = load_runner(identity)
         except BaseException as error:
             with self._lock:
+                if isinstance(error, MemoryError):
+                    self._record_memory_failure(identity)
                 pending.set_exception(error)
                 del self._pending[identity]
             raise
@@ -110,7 +130,12 @@ class ColdStartCoordinator:
             identity = resolve_identity(payload)
             with self.runner_use(identity):
                 runner = self._acquire(identity, load_runner)
-                return execute(runner, payload)
+                try:
+                    return execute(runner, payload)
+                except MemoryError:
+                    with self._lock:
+                        self._record_memory_failure(identity)
+                    raise
         return handle
 
 

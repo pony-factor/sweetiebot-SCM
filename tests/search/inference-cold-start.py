@@ -208,5 +208,73 @@ class ColdStartTests(unittest.TestCase):
         self.assertTrue(self.coordinator.try_evict('model', lambda key: None))
 
 
+class MemoryCooldownTests(unittest.TestCase):
+    def setUp(self):
+        self.now = 0
+        self.coordinator = ipc.ColdStartCoordinator()
+        self.coordinator._memory_clock = lambda: self.now
+        self.loads = []
+        self.unloads = []
+
+    def fail_load(self, identity):
+        self.loads.append(identity)
+        self.coordinator.try_evict('idle', self.unloads.append)
+        raise ipc.InsufficientMemoryError('insufficient memory')
+
+    def test_memory_failure_prevents_repeated_load_and_eviction(self):
+        with self.assertRaises(ipc.InsufficientMemoryError):
+            self.coordinator.acquire('large', self.fail_load)
+        for self.now in (1, 10, 29):
+            with self.assertRaisesRegex(ipc.InsufficientMemoryError, 'cooling down'):
+                self.coordinator.acquire('large', self.fail_load)
+        self.assertEqual(self.loads, ['large'])
+        self.assertEqual(self.unloads, ['idle'])
+        self.assertEqual(self.coordinator.acquire('small', lambda key: key), 'small')
+        self.now = 30
+        with self.assertRaisesRegex(ipc.InsufficientMemoryError, 'insufficient memory'):
+            self.coordinator.acquire('large', self.fail_load)
+        self.assertEqual(self.loads, ['large', 'large'])
+        self.now = 59
+        with self.assertRaisesRegex(ipc.InsufficientMemoryError, 'cooling down'):
+            self.coordinator.acquire('large', self.fail_load)
+        self.now = 60
+        self.assertEqual(self.coordinator.acquire('large', lambda key: key), 'large')
+        self.assertEqual(self.coordinator._memory_failures, {})
+
+    def test_execution_memory_failure_blocks_next_load_without_replay(self):
+        calls = []
+
+        def load(key):
+            self.loads.append(key)
+            return key
+
+        def execute(runner, payload):
+            calls.append(runner)
+            raise MemoryError('allocation failed')
+
+        handler = self.coordinator.model_handler(lambda payload: 'large', load, execute)
+        with self.assertRaisesRegex(MemoryError, 'allocation failed'):
+            handler({})
+        with self.assertRaisesRegex(ipc.InsufficientMemoryError, 'cooling down'):
+            handler({})
+        self.assertEqual(self.loads, ['large'])
+        self.assertEqual(calls, ['large'])
+        self.assertTrue(self.coordinator.try_evict('large', self.unloads.append))
+        self.now = 30
+        self.assertEqual(self.coordinator.acquire('large', load), 'large')
+
+    def test_concurrent_retry_attempts_never_invoke_loader(self):
+        with self.assertRaises(ipc.InsufficientMemoryError):
+            self.coordinator.acquire('large', self.fail_load)
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            futures = [pool.submit(self.coordinator.acquire, 'large', self.fail_load)
+                       for _ in range(12)]
+            for future in futures:
+                with self.assertRaisesRegex(ipc.InsufficientMemoryError, 'cooling down'):
+                    future.result(5)
+        self.assertEqual(self.loads, ['large'])
+        self.assertEqual(self.unloads, ['idle'])
+
+
 if __name__ == '__main__':
     unittest.main()

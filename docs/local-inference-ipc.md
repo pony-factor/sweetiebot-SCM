@@ -49,12 +49,28 @@ residency and starts the runner only if needed, publishing the resident runner
 before returning. Concurrent requests for that identity await the same acquisition
 result or failure; unrelated identities proceed independently. Each caller then
 executes its own inference operation. Completed acquisitions are removed so the
-registry remains authoritative and failed loads can be retried. The manager remains
+registry remains authoritative and ordinary failed loads can be retried. The manager remains
 responsible for runner lifetime, execution admission, and cancellation.
 
 This is the manager-side coordination boundary; existing direct Ollama and Core ML
 clients are unchanged until they are routed through the shared manager. Run the
 concurrency regression tests with `python3 tests/search/inference-cold-start.py`.
+
+## Insufficient-memory retry cooldown
+
+Backend adapters should raise `InsufficientMemoryError` for confirmed
+insufficient-memory responses, rather than treating unrelated provider errors
+as memory failures. A Python `MemoryError` is handled the same way. When
+acquisition or execution reports either error, the coordinator blocks new
+acquisitions of that resolved identity for 30 seconds using a monotonic clock.
+The original failure is propagated; no request is replayed. Requests during
+the cooldown fail before the loader (including any pressure-driven eviction)
+can run again. Rejected retries do not extend the cooldown, unrelated runner
+identities can progress, and intentional idle cleanup remains available.
+After expiration a new request may attempt acquisition; another real memory
+failure starts a new cooldown. Expired records are pruned on acquisition.
+This is manager-side protection and does not control external Ollama eviction
+or direct clients that have not migrated to the shared manager.
 
 ## Active-runner eviction protection
 
