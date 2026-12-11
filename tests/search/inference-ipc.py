@@ -45,7 +45,10 @@ class InferenceIPCTests(unittest.TestCase):
         }))
 
     def test_command_operations_are_rejected_by_both_clients(self):
-        operations = ['exec', 'run', 'spawn', 'shell', 'supervise_manager', '/api/exec', '/api/generate', '/api/chat', '/api/tags', '/api/pull']
+        operations = [
+            'exec', 'run', 'spawn', 'shell', 'supervise_manager',
+            '/api/exec', '/api/generate', '/api/chat', '/api/tags', '/api/pull',
+        ]
         for operation in operations:
             with self.subTest(operation=operation):
                 request = {'version': ipc.VERSION, 'operation': operation, 'payload': {}}
@@ -436,6 +439,25 @@ with ipc['listener'](sys.argv[2]) as server:
             stop.set()
             supervisor.join(7)
             self.assertFalse(supervisor.is_alive())
+
+    def test_recovery_refuses_unsafe_endpoint_and_live_legacy_listener(self):
+        self.path.write_text('not a socket')
+        with self.assertRaises(ipc.IPCError):
+            with ipc.listener(self.path):
+                self.fail('Replaced a regular file')
+        self.assertEqual(self.path.read_text(), 'not a socket')
+        self.path.unlink()
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as legacy:
+            legacy.bind(str(self.path))
+            os.chmod(self.path, 0o600)
+            legacy.listen(1)
+            with self.assertRaises(OSError):
+                with ipc.listener(self.path):
+                    self.fail('Replaced a live legacy listener')
+            self.assertTrue(self.path.is_socket())
+        # Once the legacy listener closes, its stale socket is recoverable.
+        with ipc.listener(self.path):
+            self.assertTrue(self.path.is_socket())
 
     def test_invalid_requests_do_not_dispatch(self):
         calls = []
