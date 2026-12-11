@@ -13,8 +13,10 @@ for _sb_parent in _sb_path(__file__).resolve().parents:
 
 import unittest
 import json
+from concurrent.futures import ThreadPoolExecutor
 import subprocess
 import sys
+import threading
 import time
 from contextlib import ExitStack
 import tempfile
@@ -1071,6 +1073,134 @@ class SharedSchedulerTests(unittest.TestCase):
             self.assertFalse(scheduler.probe_residency(key))
             probe.side_effect = OSError("unavailable")
             self.assertFalse(scheduler.probe_residency(key))
+
+    def test_context_size_metadata_matches_javascript(self):
+        self.assertEqual(scheduler.context_class(8192), "short")
+        self.assertEqual(scheduler.context_class(8193), "long")
+        self.assertEqual(scheduler.context_class(0), "")
+        js = Path(scheduler.__file__).resolve().parents[1] / "extension/search/ollama-scheduler.js"
+        code = (
+            "const { contextTokens } = require(process.argv[1]); "
+            "console.log([contextTokens('/api/generate', {model:'shared'}), "
+            "contextTokens('/api/chat', {model:'shared', options:{num_ctx:16384}}), "
+            "contextTokens('/api/tags', {model:'shared'})].join(','));"
+        )
+        result = subprocess.run(["node", "-e", code, str(js)], capture_output=True,
+                                text=True, check=True, timeout=10)
+        self.assertEqual(result.stdout.strip(), "4096,16384,0")
+
+    def test_context_queue_fairness_bypasses_blocked_long_work_and_prevents_starvation(self):
+        now = 100 * 10**9
+        with tempfile.TemporaryDirectory() as folder, ExitStack() as stack:
+            directory = Path(folder)
+
+            def ticket(rank, arrival, suffix, context, reservation):
+                path = directory / f"ticket-{rank}-{arrival}-{suffix:032x}"
+                fd = scheduler.open_lock(path, exclusive=True)
+                stack.callback(scheduler.os.close, fd)
+                self.assertTrue(scheduler.try_lock(fd))
+                scheduler.os.pwrite(fd, str(context).encode("ascii"), scheduler.TICKET_CONTEXT_OFFSET)
+                scheduler.os.pwrite(fd, str(reservation).encode("ascii"), scheduler.TICKET_RESERVATION_OFFSET)
+                return path, fd
+
+            long, long_fd = ticket(0, now - 3 * 10**9, 1, 16384, 20000)
+            short_a, _ = ticket(0, now - 2 * 10**9, 2, 4096, 8000)
+            short_b, _ = ticket(0, now - 10**9, 3, 4096, 8000)
+            fits = lambda priority, reservation: reservation is not None and reservation <= 8000
+            with patch.object(scheduler.time, "monotonic_ns", return_value=now):
+                self.assertEqual(scheduler.next_ticket(directory, long, admissible=fits), short_a)
+                scheduler.record_context_admission(directory, short_a, "short")
+                self.assertEqual(scheduler.ticket_context_bypasses(long_fd), 1)
+                short_a.unlink()
+                self.assertEqual(scheduler.next_ticket(directory, long, admissible=fits), short_b)
+                scheduler.record_context_admission(directory, short_b, "short")
+                self.assertEqual(scheduler.ticket_context_bypasses(long_fd), 2)
+                short_b.unlink()
+                self.assertEqual(scheduler.next_ticket(directory, long, admissible=fits), long)
+
+        with tempfile.TemporaryDirectory() as folder, ExitStack() as stack:
+            directory = Path(folder)
+
+            def ticket(rank, arrival, suffix, context, reservation):
+                path = directory / f"ticket-{rank}-{arrival}-{suffix:032x}"
+                fd = scheduler.open_lock(path, exclusive=True)
+                stack.callback(scheduler.os.close, fd)
+                self.assertTrue(scheduler.try_lock(fd))
+                scheduler.os.pwrite(fd, str(context).encode("ascii"), scheduler.TICKET_CONTEXT_OFFSET)
+                scheduler.os.pwrite(fd, str(reservation).encode("ascii"), scheduler.TICKET_RESERVATION_OFFSET)
+                return path, fd
+
+            short_a, _ = ticket(0, now - 3 * 10**9, 4, 4096, 8000)
+            short_b, _ = ticket(0, now - 2 * 10**9, 5, 4096, 8000)
+            long, long_fd = ticket(0, now - 10**9, 6, 16384, 20000)
+            with patch.object(scheduler.time, "monotonic_ns", return_value=now):
+                self.assertEqual(scheduler.next_ticket(directory, long), short_a)
+                scheduler.record_context_admission(directory, short_a, "short")
+                self.assertEqual(scheduler.ticket_context_bypasses(long_fd), 1)
+                short_a.unlink()
+                self.assertEqual(scheduler.next_ticket(directory, long), short_b)
+                scheduler.record_context_admission(directory, short_b, "short")
+                self.assertEqual(scheduler.ticket_context_bypasses(long_fd), 2)
+                short_b.unlink()
+                self.assertEqual(scheduler.next_ticket(directory, long), long)
+
+    def test_long_context_admission_waits_for_memory_after_bounded_short_bypasses(self):
+        with tempfile.TemporaryDirectory() as folder, ThreadPoolExecutor(max_workers=5) as pool:
+            directory = Path(folder)
+            names = ("active", "long", "short_a", "short_b", "short_c")
+            entered = {name: threading.Event() for name in names}
+            release = {name: threading.Event() for name in names}
+
+            def hold(name, context, reservation):
+                with scheduler.request_slot(directory=directory, reserve_mib=reservation,
+                                            context_tokens=context, memory_probe=lambda: 30000,
+                                            wait_timeout=5):
+                    entered[name].set()
+                    if not release[name].wait(5):
+                        raise TimeoutError(f"{name} lease was not released")
+
+            def wait_for_tickets(count):
+                deadline = time.monotonic() + 5
+                while len(list(directory.glob("ticket-0-*"))) < count:
+                    if time.monotonic() >= deadline:
+                        self.fail("The expected context-class tickets did not queue.")
+                    time.sleep(.01)
+
+            try:
+                with patch.object(scheduler, "system_memory_reserve_mib", return_value=4096):
+                    active = pool.submit(hold, "active", 4096, 8000)
+                    self.assertTrue(entered["active"].wait(5))
+                    long = pool.submit(hold, "long", 16384, 20000)
+                    wait_for_tickets(1)
+                    short_a = pool.submit(hold, "short_a", 4096, 8000)
+                    self.assertTrue(entered["short_a"].wait(5))
+                    short_b = pool.submit(hold, "short_b", 4096, 8000)
+                    self.assertTrue(entered["short_b"].wait(5))
+                    short_c = pool.submit(hold, "short_c", 4096, 8000)
+                    wait_for_tickets(2)
+                    self.assertFalse(entered["short_c"].wait(.2))
+
+                    release["short_a"].set()
+                    release["short_b"].set()
+                    short_a.result(5)
+                    short_b.result(5)
+                    # Short work would fit now, but the long request has had
+                    # its two bypasses and must get the next admission turn.
+                    self.assertFalse(entered["short_c"].wait(.2))
+                    self.assertFalse(entered["long"].is_set())
+
+                    release["active"].set()
+                    active.result(5)
+                    self.assertTrue(entered["long"].wait(5))
+                    self.assertFalse(entered["short_c"].wait(.2))
+                    release["long"].set()
+                    long.result(5)
+                    self.assertTrue(entered["short_c"].wait(5))
+                    release["short_c"].set()
+                    short_c.result(5)
+            finally:
+                for event in release.values():
+                    event.set()
 
     def test_resident_tickets_prefer_same_priority_without_starvation(self):
         with tempfile.TemporaryDirectory() as folder, ExitStack() as stack:

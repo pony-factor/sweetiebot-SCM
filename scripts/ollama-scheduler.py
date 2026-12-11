@@ -30,6 +30,11 @@ GLOBAL_LIMIT_FILE = "max-active"
 MODEL_LIMIT_FILE = "model-limits.json"
 MODEL_LIMIT_BYTES = 65536
 TICKET_MODEL_OFFSET = 128
+TICKET_CONTEXT_OFFSET = 192
+TICKET_RESERVATION_OFFSET = 208
+TICKET_BYPASSES_OFFSET = 224
+LONG_CONTEXT_TOKENS = 8192
+MAX_CONTEXT_BYPASSES = 2
 # Bound pending tickets across every process, independently of active leases.
 MAX_PENDING = 64
 INTERACTIVE_PENDING_RESERVE = 8
@@ -547,6 +552,27 @@ def ticket_model(fd):
     return raw.decode("ascii") if re.fullmatch(rb"[0-9a-f]{64}", raw) else ""
 
 
+def context_class(context_tokens):
+    if type(context_tokens) is not int or not 1 <= context_tokens <= 2**31 - 1:
+        return ""
+    return "long" if context_tokens > LONG_CONTEXT_TOKENS else "short"
+
+
+def ticket_context_class(fd):
+    raw = os.pread(fd, 16, TICKET_CONTEXT_OFFSET)
+    return context_class(int(raw)) if re.fullmatch(rb"[0-9]{1,10}", raw) else ""
+
+
+def ticket_reservation(fd):
+    raw = os.pread(fd, 16, TICKET_RESERVATION_OFFSET)
+    return int(raw) if re.fullmatch(rb"[0-9]{1,10}", raw) else None
+
+
+def ticket_context_bypasses(fd):
+    raw = os.pread(fd, 8, TICKET_BYPASSES_OFFSET)
+    return min(int(raw), MAX_CONTEXT_BYPASSES) if re.fullmatch(rb"[0-9]{1,2}", raw) else 0
+
+
 def noninteractive_limit(max_active):
     # A single-slot scheduler must still make progress on background work.
     return max(1, max_active - INTERACTIVE_RESERVED_SLOTS)
@@ -774,8 +800,9 @@ def check_queue_capacity(directory, priority):
         raise QueueFullError()
 
 
-def next_ticket(directory, mine, *, interactive_only=False, eligible=lambda key: True):
-    """Called under the queue guard; reclaim unlocked stale tickets."""
+def next_ticket(directory, mine, *, interactive_only=False, eligible=lambda key: True,
+                admissible=lambda priority, reservation: True):
+    """Select fairly across context sizes without skipping priority or legacy work."""
     now = time.monotonic_ns()
     pending = []
     for entry, priority, arrival, fd in live_tickets(directory, mine):
@@ -785,11 +812,39 @@ def next_ticket(directory, mine, *, interactive_only=False, eligible=lambda key:
         if (interactive_only and priority != "interactive") or not eligible(ticket_model(fd)):
             continue
         effective = 0 if now - arrival >= AGING_NS else PRIORITY_ORDER.index(priority)
-        pending.append((effective, arrival, entry.name, entry, key, warm))
+        pending.append((effective, arrival, entry.name, entry, key, warm, priority,
+                        ticket_context_class(fd), ticket_reservation(fd), ticket_context_bypasses(fd)))
     if not pending:
         return None
     pending.sort()
     oldest = pending[0]
+
+    # A context class passed over twice gets its next turn within the same
+    # effective priority class. Unknown and legacy tickets retain FIFO protection.
+    due = [candidate for candidate in pending
+           if candidate[0] == oldest[0] and candidate[7]
+           and candidate[9] >= MAX_CONTEXT_BYPASSES]
+    if due:
+        selected = due[0]
+        blocker = next((candidate for candidate in pending
+                        if candidate[0] == selected[0] and not candidate[7]
+                        and candidate < selected), None)
+        return blocker[3] if blocker else selected[3]
+
+    # If the oldest long-context request cannot fit beside active reservations,
+    # let the oldest smaller short-context request pass, but only twice.
+    if (oldest[7] == "long" and oldest[9] < MAX_CONTEXT_BYPASSES
+            and oldest[8] is not None and not admissible(oldest[6], oldest[8])):
+        smaller = [candidate for candidate in pending
+                   if candidate[0] == oldest[0] and candidate[7] == "short"
+                   and candidate[8] is not None and candidate[8] < oldest[8]]
+        if smaller and admissible(smaller[0][6], smaller[0][8]):
+            selected = smaller[0]
+            blocker = next((candidate for candidate in pending
+                            if candidate[0] == selected[0] and not candidate[7]
+                            and candidate < selected), None)
+            return blocker[3] if blocker else selected[3]
+
     # Aged requests, unknown/legacy leases, and higher priorities always win.
     # Grouping is bounded even when the preferred model has an endless queue.
     if oldest[4] and now - oldest[1] < AGING_NS:
@@ -810,26 +865,69 @@ def next_ticket(directory, mine, *, interactive_only=False, eligible=lambda key:
     return oldest[3]
 
 
+def record_context_admission(directory, selected, selected_class, *, eligible=lambda key: True):
+    """Charge one opposite-class ticket for each admission while it waits."""
+    if selected_class not in ("short", "long"):
+        return
+    match = TICKET.fullmatch(selected.name)
+    if not match:
+        return
+    selected_priority = TICKET_PRIORITIES[int(match[1])]
+    selected_arrival = int(match[2])
+    now = time.monotonic_ns()
+    selected_rank = (0 if now - selected_arrival >= AGING_NS
+                     else PRIORITY_ORDER.index(selected_priority))
+    opposite = "long" if selected_class == "short" else "short"
+    oldest = None
+    for entry, priority, arrival, fd in live_tickets(directory, selected):
+        if entry == selected:
+            continue
+        effective = 0 if now - arrival >= AGING_NS else PRIORITY_ORDER.index(priority)
+        if (effective != selected_rank or ticket_context_class(fd) != opposite
+                or not eligible(ticket_model(fd))):
+            continue
+        candidate = (effective, arrival, entry.name, entry)
+        if oldest is None or candidate < oldest:
+            oldest = candidate
+    if oldest is None:
+        return
+    fd = open_lock(oldest[3])
+    try:
+        bypasses = ticket_context_bypasses(fd)
+        if bypasses < MAX_CONTEXT_BYPASSES:
+            os.pwrite(fd, str(bypasses + 1).encode("ascii"), TICKET_BYPASSES_OFFSET)
+    finally:
+        os.close(fd)
+
+
 def workload_priority():
     return "background" if os.environ.get("SWEETIEBOT_BACKGROUND_JOB") else "interactive"
 
 
 @contextmanager
 def request_slot(priority="interactive", *, wait_timeout=WAIT_SECONDS,
-                 cancelled=lambda: False, directory=None, reserve_mib=0,
+                 cancelled=lambda: False, directory=None, reserve_mib=0, context_tokens=None,
                  memory_probe=available_memory_mib, source="unknown", operation="unknown",
                  group_key="", resident_key=None, residency_probe=probe_residency, model_key=""):
     """Hold a request lease and optional conservative memory reservation.
 
-    Persist priority, arrival, numeric reservation metadata, and optional
-    hashed compatibility affinity plus a short-lived numeric residency hint.
-    Legacy/exclusive requests retain FIFO and
-    still conflict with every adaptive lease.
+    Persist priority, arrival, context and memory reservation metadata, and
+    optional hashed affinity plus a short-lived residency hint. Context-class
+    fairness is bounded and never preempts active or unknown legacy work.
+    Legacy/exclusive requests retain FIFO and still conflict with adaptive leases.
     """
     if priority not in PRIORITY_ORDER:
         raise ValueError("Unknown Ollama request priority.")
     if type(reserve_mib) is not int or not 0 <= reserve_mib <= 2**31 - 1:
         raise ValueError("Invalid Ollama memory reservation.")
+    if context_tokens is None:
+        context_tokens = 4096 if reserve_mib else 0
+    if type(context_tokens) is not int or not 0 <= context_tokens <= 2**31 - 1:
+        raise ValueError("Invalid Ollama context length.")
+    if not reserve_mib:
+        context_tokens = 0
+    elif not context_tokens:
+        context_tokens = 4096
     if not isinstance(group_key, str) or (group_key and not GROUP_KEY.fullmatch(group_key)):
         raise ValueError("Invalid Ollama request group.")
     if not isinstance(model_key, str) or (model_key and not GROUP_KEY.fullmatch(model_key)):
@@ -879,6 +977,8 @@ def request_slot(priority="interactive", *, wait_timeout=WAIT_SECONDS,
                 os.write(ticket_fd, group_key.encode("ascii"))
             if model_key:
                 os.pwrite(ticket_fd, model_key.encode("ascii"), TICKET_MODEL_OFFSET)
+            os.pwrite(ticket_fd, str(context_tokens).encode("ascii"), TICKET_CONTEXT_OFFSET)
+            os.pwrite(ticket_fd, str(reserve_mib).encode("ascii"), TICKET_RESERVATION_OFFSET)
         while True:
             if cancelled():
                 raise InterruptedError("Ollama request was cancelled while queued.")
@@ -904,7 +1004,16 @@ def request_slot(priority="interactive", *, wait_timeout=WAIT_SECONDS,
                 # not block an interactive request from using the spare slot.
                 max_active = global_active_limit(directory)
                 interactive_only = noninteractive >= noninteractive_limit(max_active)
-                if next_ticket(directory, ticket, interactive_only=interactive_only, eligible=eligible) == ticket:
+
+                def ticket_admissible(ticket_priority, requested):
+                    if requested is None or requested <= 0:
+                        return True
+                    return can_admit(weights, requested, available, ticket_priority,
+                                     noninteractive=noninteractive, max_active=max_active,
+                                     headroom_mib=headroom_mib)
+
+                if next_ticket(directory, ticket, interactive_only=interactive_only,
+                               eligible=eligible, admissible=ticket_admissible) == ticket:
                     shared = bool(reserve_mib)
                     if not shared or can_admit(weights, reserve_mib, available, priority,
                                                noninteractive=noninteractive, max_active=max_active,
@@ -919,6 +1028,8 @@ def request_slot(priority="interactive", *, wait_timeout=WAIT_SECONDS,
                                 os.write(reservation_fd, metadata.encode("ascii"))
                             active_count = len(weights) + 1
                             record_group(directory, group_key, time.monotonic_ns())
+                            record_context_admission(directory, ticket, context_class(context_tokens),
+                                                     eligible=eligible)
                             ticket.unlink()
                             os.close(ticket_fd)
                             ticket_fd = None
@@ -985,6 +1096,7 @@ def main():
     mode.add_argument("--lease", choices=PRIORITY_ORDER)
     mode.add_argument("--residency", action="store_true", help="Refresh the actual local Ollama residency snapshot")
     parser.add_argument("--reserve-mib", type=int, default=0)
+    parser.add_argument("--context-tokens", type=int, default=0)
     parser.add_argument("--source", choices=sorted(DIAGNOSTIC_SOURCES), default="unknown")
     parser.add_argument("--operation", choices=sorted(DIAGNOSTIC_OPERATIONS), default="unknown")
     parser.add_argument("--group-key", default="")
@@ -1002,7 +1114,8 @@ def main():
     cancelled = lambda: bool(select.select([sys.stdin], [], [], 0)[0])
     try:
         with request_slot(args.lease, cancelled=cancelled, reserve_mib=args.reserve_mib,
-                          source=args.source, operation=args.operation, group_key=args.group_key,
+                          context_tokens=args.context_tokens, source=args.source,
+                          operation=args.operation, group_key=args.group_key,
                           resident_key=residency_key(args.operation, metadata), model_key=args.model_key):
             print("ready", flush=True)
             status = sys.stdin.buffer.read(1)
