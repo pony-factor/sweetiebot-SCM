@@ -89,3 +89,14 @@ finished records include the fresh snapshot's known numeric metrics.
 The existing bounded diagnostic log retains these observations without
 additional Ollama HTTP requests. Probes run outside the admission guard;
 missing observations do not change admission, unload models, or fail work.
+
+## Workspace search on VS Code startup
+
+Startup and periodic workspace index scans extract text without requesting
+embeddings until a semantic or hybrid query successfully uses the configured
+embedding model in that index. Existing cached vectors remain usable; newly
+indexed text can be searched in exact mode without loading a model. The first
+semantic query requests its query embedding interactively, then repairs missing
+vectors through background admission. Subsequent automatic scans can maintain
+vectors for that model. Reloading the window or changing the configured model
+requires fresh semantic demand; no explicit prewarming is performed here.

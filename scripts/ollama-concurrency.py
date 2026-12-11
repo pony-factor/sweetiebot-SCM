@@ -33,6 +33,7 @@ LEGACY_URL = "http://127.0.0.1:11435"
 URL = "http://127.0.0.1:11434"
 CONFIG_KEY = "sweetiebot.ai-ollama-url"
 DEFAULT_MAX_LOADED_MODELS = "3"
+DEFAULT_NUM_PARALLEL = "4"
 class NoOllamaRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         return None
@@ -109,6 +110,10 @@ def recover(url, timeout, state_directory=None):
         # Ollama checks model and context memory requirements and evicts idle
         # runners when necessary. Do not reserve memory or force preloads.
         environment.setdefault("OLLAMA_MAX_LOADED_MODELS", DEFAULT_MAX_LOADED_MODELS)
+        # Permit Ollama to batch compatible requests on the same runner. The
+        # shared scheduler still controls admission; never change a running
+        # server or override an explicit server parallelism configuration.
+        environment.setdefault("OLLAMA_NUM_PARALLEL", DEFAULT_NUM_PARALLEL)
         # Share the locked open file description with the detached server.
         # Closing this caller's descriptor (even on timeout or process exit)
         # must not permit another launch while the child is still alive.
