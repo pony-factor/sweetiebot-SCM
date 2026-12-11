@@ -59,6 +59,7 @@
         "search/model-aliases.py",
         "search/model-residency.py",
         "search/runner-identity.py",
+        "search/inference-runner-identity.py",
         "search/inference-cold-start.py"
       ],
       "syntax": [
@@ -73,6 +74,7 @@
         "scripts/inference-model-aliases.py",
         "scripts/model-residency.py",
         "scripts/runner-identity.py",
+        "scripts/inference-runner-identity.py",
         "extension/search/inference-ipc.js",
         "extension/commits/spellcheck/native-bridge.js",
         "assets/browser/spellcheck-bridge.js",
