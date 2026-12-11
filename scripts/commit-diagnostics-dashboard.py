@@ -168,7 +168,7 @@ DIAGNOSTICS_PANEL = """
 <div class="diagnostics" id="diagnostics-dashboard">
 <p class="status">Live background commit queues and retained inference queued, admitted, and finished events across features. This view is read-only.</p>
 <div class="diagnostics-toolbar">
-<small>Validated AI titles and opt-in explanations are logged locally and included in exports; prompts, diffs and commit bodies are not. Queue errors may include local paths.</small>
+<small>Operational metadata is logged by default. Enable Explain AI commit title choices in AI settings to include validated generated titles and optional explanations in local logs and JSON exports. Prompts, staged source code/diffs, chat context, commit bodies, credentials, and raw model responses are never logged. Queue errors may include local paths.</small>
 <label><input type="checkbox" id="diagnostics-auto-refresh" checked> Auto-refresh (10s)</label>
 <label><input type="checkbox" id="diagnostics-relative-times" checked> Relative times</label>
 <button type="button" id="diagnostics-refresh">Refresh</button>
@@ -188,7 +188,7 @@ DIAGNOSTICS_PANEL = """
 <h3>Queued commits — all repositories</h3>
 <div class="diagnostics-scroll"><table class="diagnostics-table"><thead><tr><th>Repository</th><th>Branch</th><th>Phase / issue</th><th>Job ID</th><th>Commit</th></tr></thead><tbody id="diagnostics-jobs"></tbody></table></div>
 <h3>Recent diagnostic events</h3>
-<p class="status">Counts and averages use only retained logs (up to four commit log files and two inference log files). Inference diagnostics report request lifecycle, not model answer quality; a queued or admitted request without a finish can indicate an interrupted process or a dropped/rotated record. New successful AI generations show their final title and duration. Enable Explain AI commit title choices in AI settings for optional notes; earlier events cannot be reconstructed.</p>
+<p class="status">Counts and averages use only retained logs (up to four commit log files and two inference log files). Inference diagnostics report request lifecycle, not model answer quality; a queued or admitted request without a finish can indicate an interrupted process or a dropped/rotated record. New successful AI generations show their final title only when Explain AI commit title choices is enabled; earlier events cannot be reconstructed.</p>
 <div class="diagnostics-scroll"><table class="diagnostics-table"><thead><tr><th>Time</th><th>Repository</th><th>Job ID</th><th>Commit</th><th>Event</th><th>Final title</th><th>Duration</th><th>Details</th></tr></thead><tbody id="diagnostics-events"></tbody></table></div>
 </div>
 """

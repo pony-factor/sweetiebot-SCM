@@ -73,10 +73,16 @@ class CommitDiagnosticsTests(unittest.TestCase):
                 complete = [call.kwargs for call in events.call_args_list
                             if call.args[1] == "generation_completed"]
                 self.assertEqual(len(complete), 1)
-                self.assertEqual(complete[0]["title"], "🔧 Improve parser validation")
+                self.assertEqual(complete[0]["include_generated_content"], enabled)
+                self.assertEqual("title" in complete[0], enabled)
                 self.assertEqual("explanation" in complete[0], enabled)
                 self.assertEqual("rule" in complete[0], enabled)
+                self.assertNotIn("prompt", complete[0])
+                self.assertNotIn("response", complete[0])
+                self.assertNotIn("source_code", complete[0])
+                self.assertNotIn("credentials", complete[0])
                 if enabled:
+                    self.assertEqual(complete[0]["title"], "🔧 Improve parser validation")
                     self.assertEqual(complete[0]["explanation"],
                                      "Validation changes motivated the parser wording.")
                     self.assertEqual(complete[0]["rule"], "change_type")
@@ -109,6 +115,8 @@ class CommitDiagnosticsTests(unittest.TestCase):
                 generate.assert_called_once()
                 completed = next(call.kwargs for call in events.call_args_list
                                  if call.args[1] == "generation_completed")
+                self.assertTrue(completed["include_generated_content"])
+                self.assertIn("title", completed)
                 self.assertNotIn("explanation", completed)
                 self.assertEqual(completed["rule"], "change_type")
 
