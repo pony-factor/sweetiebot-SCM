@@ -118,12 +118,16 @@ class InferenceIPCTests(unittest.TestCase):
     def test_stream_frame_reader_preserves_coalesced_frames(self):
         first = {"version": ipc.VERSION, "ok": True, "stream": True, "result": "one"}
         second = {"version": ipc.VERSION, "ok": True, "stream": True, "done": True}
-        with socket.socketpair() as (reader, writer):
+        reader, writer = socket.socketpair()
+        try:
             writer.sendall((json.dumps(first) + "\n" + json.dumps(second) + "\n").encode())
             buffer = bytearray()
             deadline = time.monotonic() + 1
             self.assertEqual(ipc.read_stream_frame(reader, deadline, buffer), first)
             self.assertEqual(ipc.read_stream_frame(reader, deadline, buffer), second)
+        finally:
+            reader.close()
+            writer.close()
 
     def test_private_endpoint_and_no_replacement(self):
         with ipc.listener(self.path):
