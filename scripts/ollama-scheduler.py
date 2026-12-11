@@ -30,6 +30,8 @@ BASE_RESERVATION_MIB = 8192
 ACTIVE = re.compile(r"^active-(\d+)-([0-9a-f]{32})$")
 INFERENCE_ENDPOINTS = frozenset({"/api/generate", "/api/chat", "/api/embed", "/api/embeddings"})
 AGING_NS = 30 * 10**9
+RESIDENCY_HINT_NS = 2 * 10**9
+RESIDENCY_PROBE_SECONDS = 1
 PRIORITY_ORDER = ("interactive", "normal", "background")
 # Keep legacy ticket codes stable while inserting normal between existing classes.
 TICKET_PRIORITIES = ("interactive", "background", "normal")
@@ -463,10 +465,85 @@ def record_group(directory, key, now):
         pass
 
 
+def local_model_name(name):
+    if not isinstance(name, str) or len(name) > 256 or not re.fullmatch(
+            r"[A-Za-z0-9][A-Za-z0-9._/-]*(?::[A-Za-z0-9][A-Za-z0-9._-]*)?", name):
+        return None
+    tag = name.rsplit(":", 1)[-1].lower()
+    if ":" in name and (tag in {"cloud", "local"} or tag.endswith("-cloud")):
+        return None
+    return name if ":" in name else name + ":latest"
+
+
+def residency_key(endpoint, payload):
+    """A conservative local-model hint; never substitute a different model."""
+    if endpoint not in INFERENCE_ENDPOINTS or not isinstance(payload, dict):
+        return None
+    if payload.get("keep_alive", MODEL_KEEP_ALIVE) != MODEL_KEEP_ALIVE:
+        return None
+    if not any(key in payload for key in ("prompt", "messages", "input")):
+        return None  # Model-only loading and unloading are not inference.
+    model = local_model_name(payload.get("model"))
+    options = payload.get("options", {})
+    if not model or not isinstance(options, dict) or options.keys() - REQUEST_OPTIONS - {"num_ctx"}:
+        return None  # Unknown runner options may require a reload.
+    context = options.get("num_ctx")
+    if "num_ctx" in options and (type(context) is not int or context <= 0):
+        return None
+    if endpoint in {"/api/generate", "/api/chat"} and context is None:
+        return None
+    return model, context
+
+
+def resident_matches(inventory, key):
+    if not isinstance(inventory, dict) or not isinstance(inventory.get("models"), list):
+        return False
+    model, context = key
+    return any(
+        isinstance(item, dict) and not item.get("remote_host") and not item.get("remote_model")
+        and local_model_name(item.get("name") or item.get("model")) == model
+        and (context is None or item.get("context_length") == context)
+        for item in inventory["models"]
+    )
+
+
+def probe_residency(key):
+    """Use a fresh, validated local inventory rather than a historical snapshot."""
+    try:
+        models = reconcile_running_models(probe_running_models())
+        return resident_matches({"models": models}, key)
+    except Exception:
+        return False
+
+
+def write_residency_hint(fd, stamp):
+    # Preserve the existing 64-character compatibility key. Only a numeric
+    # monotonic timestamp is appended; old tickets remain valid.
+    if not ticket_group(fd):
+        return
+    try:
+        os.ftruncate(fd, 64)
+        if stamp:
+            os.pwrite(fd, (" " + str(stamp)).encode("ascii"), 64)
+    except OSError:
+        pass
+
+
+def read_residency_hint(fd, now):
+    try:
+        raw = os.pread(fd, 33, 64)
+        if not raw.startswith(b" ") or not raw[1:].isdigit():
+            return False
+        return 0 <= now - int(raw[1:]) <= RESIDENCY_HINT_NS
+    except (OSError, ValueError):
+        return False
+
+
 def ticket_group(fd):
     try:
         data = os.pread(fd, 65, 0).decode("ascii")
-        return data if GROUP_KEY.fullmatch(data) else ""
+        key = data[:64]
+        return key if GROUP_KEY.fullmatch(key) and (len(data) == 64 or data[64] == " ") else ""
     except (OSError, UnicodeError):
         return ""
 
@@ -485,6 +562,7 @@ def next_ticket(directory, mine, *, interactive_only=False):
                 entry.unlink(missing_ok=True)
                 continue
             key = ticket_group(fd)
+            warm = bool(key and read_residency_hint(fd, now))
         finally:
             os.close(fd)
         priority, arrival = TICKET_PRIORITIES[int(match[1])], int(match[2])
@@ -492,7 +570,7 @@ def next_ticket(directory, mine, *, interactive_only=False):
         if interactive_only and priority != "interactive":
             continue
         effective = 0 if now - arrival >= AGING_NS else PRIORITY_ORDER.index(priority)
-        pending.append((effective, arrival, entry.name, entry, key))
+        pending.append((effective, arrival, entry.name, entry, key, warm))
     if not pending:
         return None
     pending.sort()
@@ -500,6 +578,13 @@ def next_ticket(directory, mine, *, interactive_only=False):
     # Aged requests, unknown/legacy leases, and higher priorities always win.
     # Grouping is bounded even when the preferred model has an endless queue.
     if oldest[4] and now - oldest[1] < AGING_NS:
+        # Prefer observed resident runners within this priority class only.
+        # Unknown/legacy work and aged tickets keep their FIFO protection.
+        for candidate in pending:
+            if candidate[0] != oldest[0]:
+                break
+            if candidate[5]:
+                return candidate[3]
         key, count = read_group(directory, now)
         if key and count < MAX_GROUP_ADMISSIONS:
             for candidate in pending:
@@ -518,11 +603,12 @@ def workload_priority():
 def request_slot(priority="interactive", *, wait_timeout=WAIT_SECONDS,
                  cancelled=lambda: False, directory=None, reserve_mib=0,
                  memory_probe=available_memory_mib, source="unknown", operation="unknown",
-                 group_key=""):
+                 group_key="", resident_key=None, residency_probe=probe_residency):
     """Hold a request lease and optional conservative memory reservation.
 
     Persist priority, arrival, numeric reservation metadata, and optional
-    hashed compatibility affinity. Legacy/exclusive requests retain FIFO and
+    hashed compatibility affinity plus a short-lived numeric residency hint.
+    Legacy/exclusive requests retain FIFO and
     still conflict with every adaptive lease.
     """
     if priority not in PRIORITY_ORDER:
@@ -532,6 +618,7 @@ def request_slot(priority="interactive", *, wait_timeout=WAIT_SECONDS,
     if not isinstance(group_key, str) or (group_key and not GROUP_KEY.fullmatch(group_key)):
         raise ValueError("Invalid Ollama request group.")
     group_key = group_key if reserve_mib else ""
+    resident_key = resident_key if group_key and source != "coreml" else None
     directory = Path(directory) if directory is not None else scheduler_directory()
     private_directory(directory)
     ticket = None
@@ -539,6 +626,7 @@ def request_slot(priority="interactive", *, wait_timeout=WAIT_SECONDS,
     reservation = None
     available = None
     next_probe = 0.0
+    next_residency_probe = 0.0
     started = time.monotonic_ns()
     deadline = started + int(wait_timeout * 10**9)
     waited = False
@@ -575,7 +663,14 @@ def request_slot(priority="interactive", *, wait_timeout=WAIT_SECONDS,
             if reserve_mib and time.monotonic() >= next_probe:
                 available = memory_probe()
                 next_probe = time.monotonic() + 1
+            refresh_residency = bool(resident_key and waited and
+                                     time.monotonic() >= next_residency_probe)
+            if refresh_residency:
+                stamp = time.monotonic_ns() if residency_probe(resident_key) else 0
+                next_residency_probe = time.monotonic() + RESIDENCY_PROBE_SECONDS
             with guard(directory):
+                if refresh_residency:
+                    write_residency_hint(ticket_fd, stamp)
                 weights, noninteractive = active_reservation_state(directory)
                 # Aged lower-priority work at its own capacity limit must
                 # not block an interactive request from using the spare slot.
@@ -658,12 +753,17 @@ def main():
     if args.residency:
         print(json.dumps(refresh_ollama_residency()))
         return 0
+    try:
+        metadata = json.loads(os.environ.get("SWEETIEBOT_OLLAMA_RESIDENCY", "null"))
+    except (ValueError, TypeError):
+        metadata = None
     # The extension holds stdin open during its HTTP request. Parent exit
     # closes the pipe even if its request was still queued.
     cancelled = lambda: bool(select.select([sys.stdin], [], [], 0)[0])
     try:
         with request_slot(args.lease, cancelled=cancelled, reserve_mib=args.reserve_mib,
-                          source=args.source, operation=args.operation, group_key=args.group_key):
+                          source=args.source, operation=args.operation, group_key=args.group_key,
+                          resident_key=residency_key(args.operation, metadata)):
             print("ready", flush=True)
             status = sys.stdin.buffer.read(1)
             if status == b"0":
