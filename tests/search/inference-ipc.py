@@ -48,6 +48,83 @@ class InferenceIPCTests(unittest.TestCase):
             thread.join(5)
         self.assertFalse(self.path.exists())
 
+    def test_python_and_javascript_stream_round_trip(self):
+        expected = [{"delta": "first"}, {"delta": "second", "finish": True}]
+
+        def chunks(_payload):
+            yield expected[0]
+            yield expected[1]
+
+        with ipc.listener(self.path) as server:
+            thread = self.serve(server, {"stream": chunks})
+            self.assertEqual(list(ipc.request_stream("stream", {}, socket_path=self.path)), expected)
+            thread.join(5)
+            thread = self.serve(server, {"stream": chunks})
+            code = (
+                "const values = []; "
+                "(async () => { "
+                "for await (const value of require(process.argv[1]).requestStream("
+                "'stream', {}, 5000, process.argv[2])) values.push(value); "
+                "process.stdout.write(JSON.stringify(values)); "
+                "})().catch(() => { process.exitCode = 1; });"
+            )
+            result = subprocess.run([
+                "node", "-e", code, str(ROOT / "extension/search/inference-ipc.js"), str(self.path)
+            ], check=True, capture_output=True, text=True, timeout=10)
+            self.assertEqual(json.loads(result.stdout), expected)
+            thread.join(5)
+            thread = self.serve(server, {"empty": lambda _payload: iter(())})
+            self.assertEqual(list(ipc.request_stream("empty", {}, socket_path=self.path)), [])
+            thread.join(5)
+
+    def test_stream_failure_after_partial_output_is_generic(self):
+        def broken(_payload):
+            yield "partial"
+            raise RuntimeError("private backend detail")
+
+        with ipc.listener(self.path) as server:
+            thread = self.serve(server, {"stream": broken})
+            response = ipc.request_stream("stream", {}, socket_path=self.path)
+            self.assertEqual(next(response), "partial")
+            with self.assertRaisesRegex(ipc.IPCError, "request failed"):
+                next(response)
+            thread.join(5)
+            thread = self.serve(server, {"stream": broken})
+            code = (
+                "const values = []; "
+                "(async () => { "
+                "let error; "
+                "try { for await (const value of require(process.argv[1]).requestStream("
+                "'stream', {}, 5000, process.argv[2])) values.push(value); } "
+                "catch (caught) { error = caught.message; } "
+                "process.stdout.write(JSON.stringify({ values, error })); "
+                "})().catch(() => { process.exitCode = 1; });"
+            )
+            result = subprocess.run([
+                "node", "-e", code, str(ROOT / "extension/search/inference-ipc.js"), str(self.path)
+            ], check=True, capture_output=True, text=True, timeout=10)
+            self.assertEqual(json.loads(result.stdout), {
+                "values": ["partial"], "error": "Inference IPC request failed"
+            })
+            thread.join(5)
+
+    def test_stream_request_flag_must_be_boolean(self):
+        base = {"version": ipc.VERSION, "operation": "echo", "payload": {}}
+        self.assertTrue(ipc.valid_request({**base, "stream": True}))
+        self.assertTrue(ipc.valid_request({**base, "stream": False}))
+        self.assertFalse(ipc.valid_request({**base, "stream": 1}))
+        self.assertFalse(ipc.valid_request({**base, "stream": "true"}))
+
+    def test_stream_frame_reader_preserves_coalesced_frames(self):
+        first = {"version": ipc.VERSION, "ok": True, "stream": True, "result": "one"}
+        second = {"version": ipc.VERSION, "ok": True, "stream": True, "done": True}
+        with socket.socketpair() as (reader, writer):
+            writer.sendall((json.dumps(first) + "\n" + json.dumps(second) + "\n").encode())
+            buffer = bytearray()
+            deadline = time.monotonic() + 1
+            self.assertEqual(ipc.read_stream_frame(reader, deadline, buffer), first)
+            self.assertEqual(ipc.read_stream_frame(reader, deadline, buffer), second)
+
     def test_private_endpoint_and_no_replacement(self):
         with ipc.listener(self.path):
             with self.assertRaises(OSError):

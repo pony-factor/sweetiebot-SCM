@@ -1,10 +1,29 @@
 # Local inference IPC
 
 The shared manager can use the transport in [inference-ipc.py](../scripts/inference-ipc.py).
-The Python `request` function and [JavaScript client](../extension/search/inference-ipc.js)
+The Python request function and [JavaScript client](../extension/search/inference-ipc.js)
 implement the same version 1 protocol. Each connection carries one newline-delimited
-UTF-8 JSON request with `version`, `operation`, and object `payload`, followed by a
-response containing `version`, `ok`, and (on success) `result`.
+UTF-8 JSON request with version, operation, and object payload. A normal request
+receives a single response containing version, ok, and (on success) result; the same
+interface also supports opt-in streaming responses.
+
+## Streaming responses
+
+Use Python request_stream(operation, payload) or JavaScript
+requestStream(operation, payload) to receive an asynchronous sequence of result
+items. The client adds stream: true to the request. A registered handler must then
+return an iterable; each yielded item is sent as its own newline-delimited response
+frame with stream: true and result. The manager finishes with an explicit
+done: true frame, including for an empty stream. A handler failure sends a generic
+stream error frame, so consumers can receive earlier items and then observe an error
+without exposing backend exception details.
+
+Streaming and non-streaming requests each use one connection and the existing
+300-second default deadline and 16 MiB per-frame limit. Ordinary request calls
+retain their original one-frame response contract. Closing the Python generator or
+breaking from the JavaScript async iterator closes the client connection; handlers
+should use generator cleanup to release request resources. Requests are never
+replayed after partial output.
 
 The default Unix socket is `/tmp/sweetiebot-inference-<uid>/manager.sock`.
 Both clients require an account-owned 0700 directory and 0600 socket below

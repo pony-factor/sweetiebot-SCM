@@ -362,26 +362,92 @@ def read_frame(connection, deadline):
             raise IPCError('Inference IPC frame too large')
 
 
+def read_stream_frame(connection, deadline, buffer):
+    """Read one NDJSON response while preserving any subsequent buffered frames."""
+    while True:
+        newline = buffer.find(b'\n')
+        if newline >= 0:
+            if newline > MAX_FRAME:
+                raise IPCError('Inference IPC frame too large')
+            data = bytes(buffer[:newline])
+            del buffer[:newline + 1]
+            try:
+                return json.loads(data.decode('utf-8'), parse_constant=reject_constant)
+            except (ValueError, RecursionError):
+                raise IPCError('Invalid inference IPC JSON') from None
+        if len(buffer) > MAX_FRAME:
+            raise IPCError('Inference IPC frame too large')
+        connection.settimeout(remaining(deadline))
+        chunk = connection.recv(min(65536, MAX_FRAME + 1 - len(buffer)))
+        if not chunk:
+            raise IPCError('Incomplete inference IPC stream')
+        buffer.extend(chunk)
+
+
 def valid_request(value):
-    return (isinstance(value, dict) and set(value) == {'version', 'operation', 'payload'}
+    if not isinstance(value, dict):
+        return False
+    keys = set(value)
+    return (keys in ({'version', 'operation', 'payload'},
+                     {'version', 'operation', 'payload', 'stream'})
             and type(value['version']) is int and value['version'] == VERSION
-            and isinstance(value['operation'], str) and isinstance(value['payload'], dict))
+            and isinstance(value['operation'], str) and isinstance(value['payload'], dict)
+            and ('stream' not in value or type(value['stream']) is bool))
+
+
+def serve_stream(connection, handler, payload, deadline):
+    """Send each yielded value as a frame, followed by an explicit terminal frame."""
+    iterator = None
+    try:
+        result = handler(payload)
+        if isinstance(result, (str, bytes, bytearray, dict)):
+            raise IPCError('Streaming inference handler must return an iterable')
+        iterator = iter(result)
+        for item in iterator:
+            write_frame(connection, {
+                'version': VERSION, 'ok': True, 'stream': True, 'result': item
+            }, deadline)
+        write_frame(connection, {
+            'version': VERSION, 'ok': True, 'stream': True, 'done': True
+        }, deadline)
+    except Exception:
+        # A stream may fail after partial output; never expose backend details.
+        try:
+            write_frame(connection, {'version': VERSION, 'ok': False, 'stream': True}, deadline)
+        except (OSError, IPCError):
+            pass
+    finally:
+        close = getattr(iterator, 'close', None)
+        if callable(close):
+            try:
+                close()
+            except Exception:
+                pass
 
 
 def serve_connection(connection, handlers, timeout=DEFAULT_TIMEOUT):
     """Handle one connection using only the manager's explicitly registered operations."""
     deadline = time.monotonic() + timeout
+    streaming = False
     with connection:
         try:
             message = read_frame(connection, deadline)
+            streaming = isinstance(message, dict) and message.get('stream') is True
             if not valid_request(message) or message['operation'] not in handlers:
                 raise IPCError('Unsupported inference IPC request')
-            result = handlers[message['operation']](message['payload'])
-            write_frame(connection, {'version': VERSION, 'ok': True, 'result': result}, deadline)
+            handler = handlers[message['operation']]
+            if streaming:
+                serve_stream(connection, handler, message['payload'], deadline)
+            else:
+                result = handler(message['payload'])
+                write_frame(connection, {'version': VERSION, 'ok': True, 'result': result}, deadline)
         except Exception:
             # Do not expose exception details, model data, or arbitrary paths.
+            response = {'version': VERSION, 'ok': False}
+            if streaming:
+                response['stream'] = True
             try:
-                write_frame(connection, {'version': VERSION, 'ok': False}, deadline)
+                write_frame(connection, response, deadline)
             except (OSError, IPCError):
                 pass
 
@@ -402,3 +468,35 @@ def request(operation, payload, timeout=DEFAULT_TIMEOUT, *, socket_path=None):
             or type(response['version']) is not int or response['version'] != VERSION or response['ok'] is not True):
         raise IPCError('Inference IPC request failed')
     return response['result']
+
+
+def request_stream(operation, payload, timeout=DEFAULT_TIMEOUT, *, socket_path=None):
+    """Yield streamed results from one manager connection without replaying the request."""
+    message = {'version': VERSION, 'operation': operation, 'payload': payload, 'stream': True}
+    if not valid_request(message):
+        raise IPCError('Invalid inference IPC request')
+    deadline = time.monotonic() + timeout
+    path = Path(socket_path) if socket_path is not None else endpoint()
+    check_socket(path)
+    buffer = bytearray()
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as connection:
+        connection.settimeout(remaining(deadline))
+        connection.connect(str(path))
+        write_frame(connection, message, deadline)
+        while True:
+            response = read_stream_frame(connection, deadline, buffer)
+            if (not isinstance(response, dict) or type(response.get('version')) is not int
+                    or response['version'] != VERSION or response.get('stream') is not True):
+                raise IPCError('Invalid inference IPC stream response')
+            keys = set(response)
+            if keys == {'version', 'ok', 'stream', 'result'} and response['ok'] is True:
+                yield response['result']
+            elif (keys == {'version', 'ok', 'stream', 'done'} and response['ok'] is True
+                  and response['done'] is True):
+                if buffer:
+                    raise IPCError('Invalid inference IPC framing')
+                return
+            elif keys == {'version', 'ok', 'stream'} and response['ok'] is False:
+                raise IPCError('Inference IPC request failed')
+            else:
+                raise IPCError('Invalid inference IPC stream response')
