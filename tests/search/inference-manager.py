@@ -188,6 +188,59 @@ class InferenceManagerTests(unittest.TestCase):
                 ))
         recovery.recover.assert_not_called()
 
+    def test_queue_wait_metadata_is_opt_in_for_commit_generation(self):
+        provider_result = {"response": '{"subject":"Route through manager"}'}
+        opener = FakeOpener(provider_result)
+        captured = {}
+
+        @contextmanager
+        def slot(*args, **kwargs):
+            captured["slot"] = (args, kwargs)
+            yield 1.25
+
+        payload = {
+            "model": "qwen2.5-coder:7b",
+            "prompt": "Generate a commit title",
+            "stream": False,
+            "options": {"num_ctx": 4096, "temperature": 0},
+        }
+        request = self.request("/api/generate", payload, include_queue_wait=True)
+        with patch.object(manager, "OPENER", opener), patch.object(
+            manager.ollama_scheduler, "request_slot", side_effect=slot
+        ):
+            result = manager.handle_request(request)
+
+        self.assertEqual(result, {
+            "manager_result": provider_result,
+            "queue_wait_ms": 1250,
+        })
+        args, kwargs = captured["slot"]
+        self.assertEqual(args[0], "interactive")
+        self.assertEqual(kwargs["source"], "commit")
+        self.assertEqual(kwargs["operation"], "/api/generate")
+
+    def test_queue_wait_metadata_preserves_retryable_http_errors(self):
+        error = urllib.error.HTTPError(
+            manager.OLLAMA_BASE + "/api/generate", 503, "busy", {}, None)
+        opener = FakeOpener(error)
+
+        @contextmanager
+        def slot(*_args, **_kwargs):
+            yield 0.5
+
+        request = self.request(
+            "/api/generate",
+            {"model": "qwen2.5-coder:7b", "prompt": "test", "stream": False},
+            include_queue_wait=True,
+        )
+        with patch.object(manager, "OPENER", opener), patch.object(
+            manager.ollama_scheduler, "request_slot", side_effect=slot
+        ):
+            result = manager.handle_request(request)
+        self.assertEqual(result, {
+            "manager_error": "http", "status": 503, "queue_wait_ms": 500,
+        })
+
     def test_handler_registry_exposes_only_the_validated_request_operation(self):
         self.assertEqual(manager.handlers(), {"inference.request": manager.handle_request})
 
