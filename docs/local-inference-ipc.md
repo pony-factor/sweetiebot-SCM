@@ -43,18 +43,33 @@ consumer disconnects.
 
 The default Unix socket is `/tmp/sweetiebot-inference-<uid>/manager.sock`.
 Both clients require an account-owned 0700 directory and 0600 socket below
-the system-owned sticky temporary directory. This is an OS-account boundary:
-processes running as the same user are trusted, and it does not isolate
-processes running under that account from one another. No TCP listener,
-shared token, or repository-controlled discovery is required. Explicit socket
-paths are intended for trusted embedding and isolated tests only.
+the system-owned sticky temporary directory. The server obtains kernel-
+authenticated peer credentials for each accepted connection (`SO_PEERCRED`
+on Linux; `LOCAL_PEERPID` and `getpeereid` on macOS) and rejects a peer with
+a different UID before reading its request. The peer PID is never taken from
+request data.
+
+Both `serve_connection` and `serve_forever` require an explicit
+`authorize(peer, operation)` callback; there is no permissive default. The
+callback receives the kernel-reported PID, UID, and GID, and must approve
+both the client process and requested operation before dispatch. Never trust
+a PID or client name supplied in a request, and do not authorize every
+same-UID PID when same-account isolation is required. A peer PID is a
+connection-time snapshot, not a durable identity; keep the allowlist tied to
+live trusted launch records and remove entries when those processes exit.
+Unsupported platforms fail closed. This adds process and operation
+authorization to the filesystem's OS-account boundary, but it does not
+sandbox code running inside an authorized client. No TCP listener, shared
+token, or repository-controlled discovery is required. Explicit socket paths
+are intended for trusted embedding and isolated tests only.
 
 The listener holds a process-lifetime, account-private file lease. After a
 manager exits, a replacement may remove a validated stale socket only when a
 connection is explicitly refused. Active listeners, unsafe filesystem entries,
 and other connection failures are not treated as stale. The manager supplies
-an explicit operation-to-handler mapping. Use `serve_forever(server, handlers,
-stop, max_workers=16)` for the bounded accept loop; each connection, including
+an explicit operation-to-handler mapping and authorization callback. Use
+`serve_forever(server, handlers, stop, authorize=authorize_client,
+max_workers=16)` for the bounded accept loop; each connection, including
 its full response stream, occupies one worker. A slow stream therefore does
 not hold the accept loop or prevent unrelated requests from using available
 workers. When all workers are busy, new connections remain in the listener's
@@ -65,8 +80,9 @@ for active handlers to finish. Managers with their own concurrency layer can
 submit each accepted connection to `serve_connection` directly. Unknown
 operations and malformed frames fail without dispatch. Requests and responses
 are limited to 16 MiB each, and socket I/O uses a deadline (300 seconds by
-default). Cancellation, authorization of operation semantics, and model
-lifecycle remain the manager's responsibilities. Errors do not echo request
+default). Cancellation and model lifecycle remain the manager's responsibilities; the
+required authorization callback enforces the client and operation policy.
+Errors do not echo request
 bodies or handler exceptions. This transport does not change existing Ollama
 consumers or their scheduling policy.
 

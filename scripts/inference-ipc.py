@@ -1,6 +1,8 @@
 """Private, versioned local inference IPC for a single OS account."""
+from collections import namedtuple
 from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import contextmanager
+import ctypes
 import errno
 import fcntl
 import json
@@ -9,7 +11,9 @@ import os
 from pathlib import Path
 import socket
 import stat
+import struct
 import subprocess
+import sys
 import threading
 import time
 
@@ -19,6 +23,8 @@ DEFAULT_TIMEOUT = 300
 DEFAULT_CONNECTION_WORKERS = 16
 MAX_CONNECTION_WORKERS = 64
 MEMORY_RETRY_COOLDOWN = 30
+
+PeerCredentials = namedtuple('PeerCredentials', 'pid uid gid')
 
 
 class IPCError(Exception):
@@ -319,6 +325,51 @@ def endpoint():
     return Path('/tmp') / f'sweetiebot-inference-{os.getuid()}' / 'manager.sock'
 
 
+def peer_credentials(connection):
+    """Return kernel-authenticated credentials for a connected local peer."""
+    if connection.family != socket.AF_UNIX:
+        raise IPCError('Inference IPC requires a Unix-domain socket')
+
+    if sys.platform.startswith('linux') and hasattr(socket, 'SO_PEERCRED'):
+        try:
+            raw = connection.getsockopt(
+                socket.SOL_SOCKET, socket.SO_PEERCRED, struct.calcsize('=iII')
+            )
+            pid, uid, gid = struct.unpack('=iII', raw)
+        except (OSError, struct.error):
+            raise IPCError('Unable to verify inference IPC peer') from None
+    elif sys.platform == 'darwin':
+        try:
+            # Darwin exposes the peer PID through LOCAL_PEERPID and the
+            # effective account credentials through getpeereid(3).
+            raw_pid = connection.getsockopt(
+                getattr(socket, 'SOL_LOCAL', 0),
+                getattr(socket, 'LOCAL_PEERPID', 2),
+                struct.calcsize('i'),
+            )
+            pid = struct.unpack('i', raw_pid)[0]
+            getpeereid = ctypes.CDLL(None, use_errno=True).getpeereid
+            getpeereid.argtypes = [
+                ctypes.c_int, ctypes.POINTER(ctypes.c_uint), ctypes.POINTER(ctypes.c_uint)
+            ]
+            getpeereid.restype = ctypes.c_int
+            uid_value, gid_value = ctypes.c_uint(), ctypes.c_uint()
+            if getpeereid(
+                connection.fileno(), ctypes.byref(uid_value), ctypes.byref(gid_value)
+            ) != 0:
+                error = ctypes.get_errno()
+                raise OSError(error, os.strerror(error))
+            uid, gid = uid_value.value, gid_value.value
+        except (AttributeError, OSError, struct.error):
+            raise IPCError('Unable to verify inference IPC peer') from None
+    else:
+        raise IPCError('Kernel inference IPC peer credentials are unavailable')
+
+    if pid <= 0 or uid < 0 or gid < 0:
+        raise IPCError('Invalid inference IPC peer credentials')
+    return PeerCredentials(pid, uid, gid)
+
+
 def check_directory(path, create=False):
     # /tmp is a system-owned sticky directory on supported POSIX systems.
     root = path.parent.parent.stat()
@@ -528,15 +579,25 @@ def serve_stream(connection, handler, payload, deadline):
                 pass
 
 
-def serve_connection(connection, handlers, timeout=DEFAULT_TIMEOUT):
-    """Handle one connection using only the manager's explicitly registered operations."""
+def serve_connection(connection, handlers, timeout=DEFAULT_TIMEOUT, *, authorize):
+    """Handle one connection after kernel and manager authorization."""
+    if not callable(authorize):
+        connection.close()
+        raise ValueError('Invalid inference IPC authorization callback')
     deadline = time.monotonic() + timeout
     streaming = False
     with connection:
         try:
+            peer = peer_credentials(connection)
+            if peer.uid != os.getuid():
+                raise IPCError('Unauthorized inference IPC client')
             message = read_frame(connection, deadline)
             streaming = isinstance(message, dict) and message.get('stream') is True
-            if not valid_request(message) or message['operation'] not in handlers:
+            if not valid_request(message):
+                raise IPCError('Unsupported inference IPC request')
+            if authorize(peer, message['operation']) is not True:
+                raise IPCError('Unauthorized inference IPC client')
+            if message['operation'] not in handlers:
                 raise IPCError('Unsupported inference IPC request')
             handler = handlers[message['operation']]
             if streaming:
@@ -556,8 +617,9 @@ def serve_connection(connection, handlers, timeout=DEFAULT_TIMEOUT):
                 pass
 
 
-def serve_forever(server, handlers, stop, timeout=DEFAULT_TIMEOUT, *, max_workers=DEFAULT_CONNECTION_WORKERS):
-    """Serve independent connections with bounded concurrency until stop is set.
+def serve_forever(server, handlers, stop, timeout=DEFAULT_TIMEOUT, *, authorize,
+                  max_workers=DEFAULT_CONNECTION_WORKERS):
+    """Serve bounded connections using a mandatory client authorization policy.
 
     Each connection owns one worker through its complete response stream. When
     every worker is occupied, leave new connections in the listener backlog
@@ -567,6 +629,8 @@ def serve_forever(server, handlers, stop, timeout=DEFAULT_TIMEOUT, *, max_worker
         raise ValueError('Invalid inference IPC worker count')
     if not callable(getattr(stop, 'is_set', None)):
         raise ValueError('Invalid inference IPC stop event')
+    if not callable(authorize):
+        raise ValueError('Invalid inference IPC authorization callback')
 
     previous_timeout = server.gettimeout()
     server.settimeout(0.25)
@@ -587,7 +651,9 @@ def serve_forever(server, handlers, stop, timeout=DEFAULT_TIMEOUT, *, max_worker
                     break
                 raise
             try:
-                future = executor.submit(serve_connection, connection, handlers, timeout)
+                future = executor.submit(
+                    serve_connection, connection, handlers, timeout, authorize=authorize
+                )
             except BaseException:
                 connection.close()
                 capacity.release()

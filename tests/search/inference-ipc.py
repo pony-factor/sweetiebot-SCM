@@ -10,6 +10,7 @@ import tempfile
 import threading
 import time
 import unittest
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[2]
 SPEC = importlib.util.spec_from_file_location('inference_ipc', ROOT / 'scripts/inference-ipc.py')
@@ -23,14 +24,16 @@ class InferenceIPCTests(unittest.TestCase):
         self.addCleanup(directory.cleanup)
         self.path = Path(directory.name) / 'manager.sock'
 
-    def serve(self, server, handlers, *, timeout=5, send_buffer_size=None):
+    def serve(self, server, handlers, *, timeout=5, send_buffer_size=None, authorize=None):
         server.settimeout(5)
+        if authorize is None:
+            authorize = lambda peer, operation: peer.uid == os.getuid()
 
         def handle():
             connection = server.accept()[0]
             if send_buffer_size is not None:
                 connection.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, send_buffer_size)
-            ipc.serve_connection(connection, handlers, timeout)
+            ipc.serve_connection(connection, handlers, timeout, authorize=authorize)
 
         thread = threading.Thread(target=handle)
         thread.start()
@@ -340,6 +343,57 @@ class InferenceIPCTests(unittest.TestCase):
         with self.assertRaises(ipc.IPCError):
             ipc.request('echo', {}, socket_path=self.path)
 
+    def test_peer_credentials_report_kernel_identity(self):
+        with ipc.listener(self.path) as server:
+            with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
+                client.connect(str(self.path))
+                connection, _address = server.accept()
+                with connection:
+                    peer = ipc.peer_credentials(connection)
+        self.assertEqual(peer.pid, os.getpid())
+        self.assertEqual(peer.uid, os.getuid())
+        self.assertEqual(peer.gid, os.getgid())
+
+    def test_authorization_rejects_unapproved_clients_and_operations(self):
+        calls = []
+        handlers = {
+            'infer': lambda payload: calls.append(('infer', payload)) or {'ok': True},
+            'manage': lambda payload: calls.append(('manage', payload)) or {'ok': True},
+        }
+        authorize = lambda peer, operation: peer.pid == os.getpid() and operation == 'infer'
+
+        with ipc.listener(self.path) as server:
+            thread = self.serve(server, handlers, authorize=authorize)
+            self.assertEqual(
+                ipc.request('infer', {'value': 1}, socket_path=self.path), {'ok': True}
+            )
+            thread.join(5)
+
+            thread = self.serve(server, handlers, authorize=authorize)
+            with self.assertRaises(ipc.IPCError):
+                ipc.request('manage', {}, socket_path=self.path)
+            thread.join(5)
+
+            with patch.object(
+                ipc, 'peer_credentials',
+                return_value=ipc.PeerCredentials(os.getpid() + 1, os.getuid(), os.getgid()),
+            ):
+                thread = self.serve(server, handlers, authorize=authorize)
+                with self.assertRaises(ipc.IPCError):
+                    ipc.request('infer', {}, socket_path=self.path)
+                thread.join(5)
+
+            with patch.object(
+                ipc, 'peer_credentials',
+                return_value=ipc.PeerCredentials(os.getpid(), os.getuid() + 1, os.getgid()),
+            ):
+                thread = self.serve(server, handlers, authorize=authorize)
+                with self.assertRaises(ipc.IPCError):
+                    ipc.request('infer', {}, socket_path=self.path)
+                thread.join(5)
+
+        self.assertEqual(calls, [('infer', {'value': 1})])
+
     def test_supervisor_recovers_terminated_manager(self):
         child_code = """import runpy, sys, os, threading
 ipc = runpy.run_path(sys.argv[1])
@@ -347,7 +401,7 @@ with ipc['listener'](sys.argv[2]) as server:
     ipc['serve_forever'](server, {
         'pid': lambda payload: os.getpid(),
         'terminate': lambda payload: os._exit(17),
-    }, threading.Event())
+    }, threading.Event(), authorize=lambda peer, operation: peer.uid == os.getuid())
 """
         stop = threading.Event()
         supervisor = threading.Thread(
