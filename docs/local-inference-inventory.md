@@ -142,6 +142,21 @@ to FIFO. It expires after 60 seconds without admission. Memory limits and
 cancellation continue to apply to each individual request. Aliases are not
 assumed compatible merely because their names resemble each other.
 
+### Native Ollama parallel inference
+
+Sweetiebot-started recovery servers default to `OLLAMA_NUM_PARALLEL=4`,
+matching the default shared admission ceiling. Ollama can batch compatible
+concurrent requests internally on a shared model runner. Requests retain
+independent payloads, responses, cancellation, and memory reservations;
+Sweetiebot does not concatenate prompts or force incompatible models to share
+runners. Actual parallelism depends on the model, Ollama version, runner
+configuration, and available memory; parallel contexts can increase KV-cache
+memory. The scheduler still applies its independent memory and priority limits.
+
+An explicit `OLLAMA_NUM_PARALLEL` environment value is preserved. Existing
+servers are not restarted or reconfigured: configure their parallelism in
+Ollama separately if desired. Core ML and legacy worker migration are unchanged.
+
 ### Interactive admission reserve
 
 The account-wide scheduler allows at most four simultaneous adaptive leases.
