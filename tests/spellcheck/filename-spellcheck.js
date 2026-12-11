@@ -34,13 +34,18 @@ test('uses changed files from SCM and includes untracked non-Markdown filenames'
   assert.equal(repoForPath([repo], '/different/place.md'), undefined);
 });
 
-test('delegates filename suggestions to the shared inference manager and revalidates output', async () => {
+test(
+  'delegates filename suggestions to the shared inference manager and revalidates output',
+  async () => {
   const calls = [];
   const manager = async (filename, model) => {
     calls.push([filename, model]);
     return 'finra-dropping.wd';
   };
-  assert.equal(await proposeFilename('/repo/finra-droppn.wd', 'qwen:3b', manager), 'finra-dropping.wd');
+  assert.equal(
+    await proposeFilename('/repo/finra-droppn.wd', 'qwen:3b', manager),
+    'finra-dropping.wd'
+  );
   assert.deepEqual(calls, [['/repo/finra-droppn.wd', 'qwen:3b']]);
   assert.equal(await proposeFilename('/repo/finra-droppn.wd', 'qwen:3b',
     async () => '../../escape.wd'), null);

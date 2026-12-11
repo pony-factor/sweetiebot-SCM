@@ -57,9 +57,9 @@ Ollama are not inference consumers.
   retirement or assume port 11434 is already managed by Sweetiebot.
 - Existing admission is not universal: the commit title slot locks cover
   cooperating commit processes and background scans, but not extension search,
-  review reply, settings pulls, or native/external subprocesses. Cache hits may skip inference; model metadata requests and
-  model installation are distinct from generation. Do not infer actual model
-  residency from installed model tags.
+  review reply, settings pulls, or native/external subprocesses. Cache hits may
+  skip inference; model metadata requests and model installation are distinct
+  from generation. Do not infer actual model residency from installed model tags.
 
 ## Configured model settings
 
