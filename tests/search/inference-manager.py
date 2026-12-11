@@ -17,7 +17,7 @@ import json
 import urllib.error
 from types import SimpleNamespace
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import inference_manager as manager
 
