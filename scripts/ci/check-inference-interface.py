@@ -46,7 +46,6 @@ OLLAMA_CLIENT_CALL = re.compile(
 # here. New local AI consumers must use a shared client; each exception needs
 # a concrete rationale and should be removed when its migration is complete.
 LEGACY_DIRECT_TRANSPORTS = {
-    "extension/codex/ai-review-reply.js": "Existing inline-review transport pending its shared-client migration.",
     "extension/search/ollama.js": "Shared Ollama-specific extension adapter and current Node HTTP transport owner.",
     "scripts/ai-commit.py": "Existing commit-generation wrapper with backend selection and retry behavior.",
     "scripts/coreml-backend.py": "Manager-owned Core ML backend adapter and process runner.",
