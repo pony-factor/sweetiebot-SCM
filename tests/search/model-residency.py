@@ -61,6 +61,63 @@ class ResidencyTests(unittest.TestCase):
         self.registry.coreml_exited("b")
         self.assertEqual(self.registry.snapshot(), (False, ()))
 
+    def test_estimates_installed_weights_by_exact_tag_and_digest(self):
+        digest = "a" * 64
+        other = "b" * 64
+        inventory = {"models": [
+            {"name": "model:small", "digest": digest, "size": 3 * 1024**3},
+            {"name": "alias:latest", "digest": digest, "size": 3 * 1024**3},
+            {"name": "model:large", "digest": other, "size": 20 * 1024**3},
+        ]}
+        estimate = residency.estimate_ollama_weight_bytes
+        self.assertEqual(estimate(inventory, "model:small"), 3 * 1024**3)
+        self.assertEqual(estimate(inventory, "model:large"), 20 * 1024**3)
+        self.assertEqual(estimate(inventory, "model:large", digest="sha256:" + digest.upper()),
+                         3 * 1024**3)
+        self.assertIsNone(estimate(inventory, "model"))
+        self.assertIsNone(estimate(inventory, "model:small", digest="c" * 64))
+
+    def test_unknown_invalid_and_remote_weight_metadata(self):
+        digest = "a" * 64
+        estimate = residency.estimate_ollama_weight_bytes
+        entry = {"name": "model:latest", "digest": digest, "size": 100}
+        for size in (None, 0, -1, True, 1.5, "100", 2**53):
+            with self.subTest(size=size):
+                self.assertIsNone(estimate({"models": [{**entry, "size": size}]}, "model:latest"))
+        for key in ("remote_host", "remote_model"):
+            self.assertIsNone(estimate({"models": [{**entry, key: "remote"}]}, "model:latest"))
+        for payload in (None, {}, {"models": {}}, {"models": [None]}):
+            self.assertIsNone(estimate(payload, "model:latest"))
+        self.assertIsNone(estimate({"models": [entry, {**entry, "size": 200}]}, "model:latest"))
+        self.assertIsNone(estimate({"models": [entry, {**entry, "digest": "b" * 64}]}, "model:latest"))
+
+    def test_resident_weights_exclude_context_allocations_and_installed_only_models(self):
+        digest = "a" * 64
+        inventory = {"models": [
+            {"name": "model:latest", "digest": digest, "size": 100},
+            {"name": "unused:latest", "digest": "b" * 64, "size": 900},
+        ]}
+        self.assertIsNone(self.registry.resident_weight_bytes(inventory))
+        self.refresh({"name": "model:latest", "digest": digest, "size": 500,
+                      "size_vram": 300, "context_length": 4096},
+                     {"name": "model:latest", "digest": digest, "size": 800,
+                      "size_vram": 600, "context_length": 8192})
+        self.assertEqual(self.registry.resident_weight_bytes(inventory), 200)
+        self.now = 11
+        self.assertIsNone(self.registry.resident_weight_bytes(inventory))
+        self.refresh()
+        self.assertEqual(self.registry.resident_weight_bytes(inventory), 0)
+
+    def test_missing_resident_digest_and_coreml_are_unknown(self):
+        inventory = {"models": [{"name": "model:latest", "digest": "a" * 64, "size": 100}]}
+        self.refresh({"name": "model:latest"})
+        self.assertIsNone(self.registry.resident_weight_bytes(inventory))
+        self.refresh({"name": "model:latest", "digest": "b" * 64})
+        self.assertIsNone(self.registry.resident_weight_bytes(inventory))
+        self.refresh()
+        self.registry.coreml_loaded("worker", "model", lambda: True)
+        self.assertIsNone(self.registry.resident_weight_bytes(inventory))
+
     def test_old_poll_cannot_overwrite_newer_inventory(self):
         started, release = threading.Event(), threading.Event()
         def slow():

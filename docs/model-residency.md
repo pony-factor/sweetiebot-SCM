@@ -31,6 +31,27 @@ clients to IPC or claim account-wide Core ML observation before that
 migration. Tests use synthetic inventories and a fake bridge; no model
 downloads are necessary.
 
+## Model-weight estimates
+
+`estimate_ollama_weight_bytes()` uses the local `/api/tags` artifact size as
+an approximate weight footprint in bytes. Quantized models therefore use
+quantized artifact sizes rather than a fixed reservation or parameter count.
+This is an estimate, not measured RSS or a guaranteed bound: runtime layout,
+metadata, mapping, and hardware-specific conversions can change actual memory.
+It does not include KV caches, context allocation, or request overhead; the
+running model's `size` and `size_vram` must not be added to the estimate.
+
+For a new load, pass an exact installed tag. For resident runners,
+`resident_weight_bytes()` matches the observed digest against installed
+metadata, so retagging cannot silently substitute another model. Each observed
+runner is counted separately, conservatively assuming no shared pages.
+`shared_resident_weight_bytes()` obtains installed metadata through the existing
+local transport; refresh residency separately before using it. Missing,
+conflicting, remote, or invalid metadata, stale observations, and resident
+Core ML models without weight metadata produce an unknown result (`None`), not
+zero. An observed empty inventory yields zero. This estimate is intentionally
+independent of admission, eviction, and context-memory policy.
+
 ## Account-wide memory observations
 
 The existing Ollama scheduler's private `residency.json` snapshot (also

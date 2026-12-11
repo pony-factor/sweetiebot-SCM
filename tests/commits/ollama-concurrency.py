@@ -626,6 +626,24 @@ class SharedSchedulerTests(unittest.TestCase):
                 with scheduler.request_slot(**kwargs):
                     self.assertEqual(len(scheduler.active_reservations(directory)), 2)
 
+    def test_active_cancellation_releases_only_its_own_reservation(self):
+        with tempfile.TemporaryDirectory() as folder:
+            directory = Path(folder)
+            kwargs = dict(directory=directory, reserve_mib=8192, memory_probe=lambda: 1000000)
+            with scheduler.request_slot(**kwargs):
+                with self.assertRaises(scheduler.ClientCancelled):
+                    with scheduler.request_slot(**kwargs):
+                        self.assertEqual(len(scheduler.active_reservations(directory)), 2)
+                        raise scheduler.ClientCancelled()
+                self.assertEqual(scheduler.active_reservations(directory), [8192])
+                with scheduler.request_slot(**kwargs):
+                    self.assertEqual(len(scheduler.active_reservations(directory)), 2)
+            self.assertEqual(scheduler.active_reservations(directory), [])
+            finished = [record for record in scheduler.read_inference_diagnostics(directory)
+                        if record["event"] == "inference_finished"]
+            self.assertEqual(sorted(record["outcome"] for record in finished),
+                             ["cancelled", "completed", "completed"])
+
     def test_interactive_reservation_preserves_capacity_and_memory_limits(self):
         with tempfile.TemporaryDirectory() as folder, ExitStack() as stack:
             directory = Path(folder)
