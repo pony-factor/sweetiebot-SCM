@@ -38,3 +38,20 @@ not an installed daemon or a change to the existing Ollama consumers.
 
 Run the cross-language regression tests with
 `python3 tests/search/inference-ipc.py` (Node.js must be available).
+
+## Cold-start coordination
+
+A manager creates one `ColdStartCoordinator` for all its concurrent model-backed
+handlers. Register each operation with `model_handler(resolve_identity, load_runner,
+execute)`. The resolver supplies the same hashable runner identity for compatible
+requests, irrespective of feature, prompt, or response format. The loader checks
+residency and starts the runner only if needed, publishing the resident runner
+before returning. Concurrent requests for that identity await the same acquisition
+result or failure; unrelated identities proceed independently. Each caller then
+executes its own inference operation. Completed acquisitions are removed so the
+registry remains authoritative and failed loads can be retried. The manager remains
+responsible for runner lifetime, execution admission, and cancellation.
+
+This is the manager-side coordination boundary; existing direct Ollama and Core ML
+clients are unchanged until they are routed through the shared manager. Run the
+concurrency regression tests with `python3 tests/search/inference-cold-start.py`.
