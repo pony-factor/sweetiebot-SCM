@@ -72,7 +72,7 @@ REQUEST_OPTIONS = frozenset({"num_predict", "temperature", "top_k", "top_p", "mi
 
 
 DIAGNOSTIC_BYTES = 1024 * 1024
-DIAGNOSTIC_SOURCES = frozenset({"unknown", "commit", "coreml", "privacy", "search", "review", "settings", "picker"})
+DIAGNOSTIC_SOURCES = frozenset({"unknown", "commit", "coreml", "inkwell", "privacy", "search", "review", "settings", "picker"})
 DIAGNOSTIC_OPERATIONS = INFERENCE_ENDPOINTS | frozenset({"/api/tags", "/api/show", "/api/ps", "/api/pull", "unknown"})
 DIAGNOSTIC_EVENTS = frozenset({"inference_queued", "inference_admitted", "inference_finished"})
 DIAGNOSTIC_OUTCOMES = frozenset({"queued", "admitted", "completed", "failed", "queue_timeout", "queue_full", "cancelled", "abandoned"})
