@@ -641,11 +641,14 @@ def model_limits(directory):
 
 
 def model_available(key, models, limits, fallback):
+    # Requests without a trustworthy model identity remain under the global
+    # admission ceiling; their leases still count against identified models.
+    if not key:
+        return True
     limit = limits.get(key, fallback)
     if limit is None:
         return True
-    # Legacy leases have no identity; conservatively charge them to each cap.
-    return models.get(key, 0) + (models.get("", 0) if key else 0) < limit
+    return models.get(key, 0) + models.get("", 0) < limit
 
 
 def ticket_model(fd):

@@ -482,6 +482,10 @@ class SharedSchedulerTests(unittest.TestCase):
                 self.assertEqual(scheduler.model_limits(directory),
                                  ({scheduler.COREML_MODEL_KEY: 1}, 1))
 
+    def test_unidentified_requests_use_the_global_limit_not_a_model_cap(self):
+        self.assertTrue(scheduler.model_available("", {"": 3}, {}, 1))
+        self.assertFalse(scheduler.model_available("a" * 64, {"": 1}, {}, 1))
+
     def test_model_limit_counts_all_priorities_and_preserves_other_capacity(self):
         with tempfile.TemporaryDirectory() as folder:
             directory = Path(folder)
