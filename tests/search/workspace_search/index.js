@@ -107,6 +107,7 @@ async function run() {
   const exact = await index.search('passage', 'exact');
   assert.ok(exact.results.some(item => item.uri === exampleUri.toString()));
   assert.equal(calls.length, 0, 'Exact search must not load a model');
+  assert.equal(filenameScans, 2, 'The first query discovers filenames and folders independently');
   index.markDirty(exampleUri);
   unavailable = true;
   priorities.length = 0;
@@ -136,6 +137,9 @@ async function run() {
   assert.equal(result.results[0].score, 1, 'Changing model must rebuild cached vectors');
   assert.equal(persisted.embeddingModel, model);
   assert.ok(calls.every(name => name === model));
+  // Dirty events above invalidate folder discovery. Measure subsequent reuse
+  // from the now-warm caches, not from before those invalidations.
+  const scansBeforeRepeatedQueries = filenameScans;
   // Literal URL hits must beat stronger semantic-only matches in Hybrid mode.
   index.files.set('file:///semantic-distractor.txt', {
     uri: 'file:///semantic-distractor.txt', mtime: 1, size: 20,
@@ -189,7 +193,7 @@ async function run() {
   assert.ok(!persisted.files.some(file => file.uri === outsideCapUri.toString()), 'Folder lookup must not require content indexing');
   result = await index.search('projects finance', 'hybrid');
   assert.ok(result.results.some(item => item.kind === 'folder' && item.relative === 'projects/finance'), 'Folder paths should be searchable');
-  assert.equal(filenameScans, 2, 'Repeated queries should reuse independent filename and folder listings');
+  assert.equal(filenameScans, scansBeforeRepeatedQueries, 'Repeated queries should reuse independent filename and folder listings');
 
   // Suppress redundant path matches only when the same file has matching passages.
   // Keep standalone file-path matches and filename matches visible.
