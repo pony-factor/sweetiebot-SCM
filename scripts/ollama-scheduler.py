@@ -62,8 +62,8 @@ REQUEST_OPTIONS = frozenset({"num_predict", "temperature", "top_k", "top_p", "mi
 DIAGNOSTIC_BYTES = 1024 * 1024
 DIAGNOSTIC_SOURCES = frozenset({"unknown", "commit", "coreml", "privacy", "search", "review", "settings", "picker"})
 DIAGNOSTIC_OPERATIONS = INFERENCE_ENDPOINTS | frozenset({"/api/tags", "/api/show", "/api/ps", "/api/pull", "unknown"})
-DIAGNOSTIC_EVENTS = frozenset({"inference_admitted", "inference_finished"})
-DIAGNOSTIC_OUTCOMES = frozenset({"admitted", "completed", "failed", "queue_timeout", "queue_full", "cancelled", "abandoned"})
+DIAGNOSTIC_EVENTS = frozenset({"inference_queued", "inference_admitted", "inference_finished"})
+DIAGNOSTIC_OUTCOMES = frozenset({"queued", "admitted", "completed", "failed", "queue_timeout", "queue_full", "cancelled", "abandoned"})
 DIAGNOSTIC_NUMBERS = ("queue_ms", "duration_ms", "reserve_mib", "available_mib", "active_count",
                       "swap_in_bytes", "swap_out_bytes", "ollama_model_bytes", "ollama_vram_bytes")
 
@@ -879,6 +879,9 @@ def request_slot(priority="interactive", *, wait_timeout=WAIT_SECONDS,
                 os.write(ticket_fd, group_key.encode("ascii"))
             if model_key:
                 os.pwrite(ticket_fd, model_key.encode("ascii"), TICKET_MODEL_OFFSET)
+        # A ticket is the first observable lifecycle state. Log outside the
+        # queue guard so best-effort diagnostics cannot delay other admissions.
+        report("inference_queued", "queued", now=started)
         while True:
             if cancelled():
                 raise InterruptedError("Ollama request was cancelled while queued.")

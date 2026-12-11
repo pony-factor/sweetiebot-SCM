@@ -57,8 +57,10 @@ class DiagnosticsSnapshotTests(unittest.TestCase):
             self.assertEqual(result["summary"]["inferenceCompleted"], 1)
             self.assertEqual(result["summary"]["inferenceFailed"], 1)
             self.assertEqual(result["summary"]["inferenceQueueTimeouts"], 0)
-            self.assertEqual(len(result["events"]), 4)
+            self.assertEqual(len(result["events"]), 6)
             self.assertEqual({event["source"] for event in result["events"]}, {"search", "review"})
+            self.assertEqual({event["event"] for event in result["events"]},
+                             {"inference_queued", "inference_admitted", "inference_finished"})
             self.assertNotIn("private request contents", json.dumps(result))
 
     def test_aggregates_only_active_jobs_and_sanitized_events(self):
@@ -230,6 +232,7 @@ assert.equal(relativeTime('not-a-date', now), 'not-a-date');
         self.assertIn("time.title = valid ? date.toLocaleString()", page)
         self.assertIn("relativeTimes.addEventListener('change', renderEventRows)", page)
         self.assertIn("diagnostics-export", page)
+        self.assertIn("inference queued, admitted, and finished events", page)
         self.assertIn(Path("commit-diagnostics-dashboard.py"), workspace_search.source_files())
 
 
