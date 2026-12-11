@@ -49,8 +49,19 @@ residency and starts the runner only if needed, publishing the resident runner
 before returning. Concurrent requests for that identity await the same acquisition
 result or failure; unrelated identities proceed independently. Each caller then
 executes its own inference operation. Completed acquisitions are removed so the
-registry remains authoritative and failed loads can be retried. The manager remains
-responsible for runner lifetime, execution admission, and cancellation.
+registry remains authoritative. Only an explicit `RetryableModelLoadError` from
+the loader is retried: at most three total attempts, with delays of 250 and 500
+milliseconds. The loader must recheck residency before each attempt and classify
+only transient failures that are safe to retry; permanent failures and memory
+admission failures should propagate immediately. All waiters share the same
+attempt sequence. After an ordinary acquisition failure, the resolved identity
+enters a 30-second monotonic cooldown; later callers receive a generic
+`ModelLoadCooldownError` without invoking the loader. Unrelated identities
+continue independently, and an expired cooldown permits a fresh acquisition.
+Cooldowns are process-local and retain only expiration times, not exceptions.
+Execution failures and process interruptions never trigger loading retries.
+The manager remains responsible for runner lifetime, execution admission,
+and cancellation.
 
 This is the manager-side coordination boundary; existing direct Ollama and Core ML
 clients are unchanged until they are routed through the shared manager. Run the

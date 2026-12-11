@@ -21,17 +21,33 @@ class IPCError(Exception):
     """An IPC failure; never includes model input or output."""
 
 
+class RetryableModelLoadError(Exception):
+    """A loader explicitly reports a transient, safe-to-retry startup failure."""
+
+
+class ModelLoadCooldownError(IPCError):
+    """A previous acquisition failed; loading is temporarily suppressed."""
+
+
 class ColdStartCoordinator:
     """Share acquisition and protect in-use runners within one inference manager.
 
     The manager supplies a hashable, resolved runner identity and a loader
     that checks its residency registry before starting a runner. This class
-    owns no resident models and does not cache failures or completed loads.
+    owns no resident models and never caches completed loads. Failed loads
+    establish a short, identity-scoped cooldown without retaining exceptions.
     """
 
-    def __init__(self):
+    # Retry only explicitly transient failures; never replay inference.
+    RETRY_DELAYS = (0.25, 0.5)
+    FAILURE_COOLDOWN = 30
+
+    def __init__(self, *, clock=time.monotonic, sleep=time.sleep):
+        self._clock = clock
+        self._sleep = sleep
         self._lock = threading.Lock()
         self._pending = {}
+        self._cooldowns = {}
         self._condition = threading.Condition(self._lock)
         self._active = {}
         self._evicting = set()
@@ -81,6 +97,13 @@ class ColdStartCoordinator:
             pending = self._pending.get(identity)
             leader = pending is None
             if leader:
+                now = self._clock()
+                self._cooldowns = {
+                    key: until for key, until in self._cooldowns.items()
+                    if until > now
+                }
+                if identity in self._cooldowns:
+                    raise ModelLoadCooldownError('Model loading is temporarily unavailable')
                 pending = Future()
                 self._pending[identity] = pending
         if not leader:
@@ -88,9 +111,18 @@ class ColdStartCoordinator:
 
         # Loading one runner must not block acquisition of other identities.
         try:
-            runner = load_runner(identity)
+            for delay in self.RETRY_DELAYS:
+                try:
+                    runner = load_runner(identity)
+                    break
+                except RetryableModelLoadError:
+                    self._sleep(delay)
+            else:
+                runner = load_runner(identity)
         except BaseException as error:
             with self._lock:
+                if isinstance(error, Exception):
+                    self._cooldowns[identity] = self._clock() + self.FAILURE_COOLDOWN
                 pending.set_exception(error)
                 del self._pending[identity]
             raise
