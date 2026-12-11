@@ -23,7 +23,7 @@ Remove `max-active` to restore the default. An invalid or unreadable setting con
 | --- | --- |
 | Message bar, Source control | Commit buttons/hotkeys, Codex co-author icon upload/reset, push toggle, branch strip, sync counts/arrows, labels, whitespace |
 | Commits | Provisional commit prefix and opt-in [sensitive content scanning](commits-and-spellcheck.md#sensitive-content-scanning) |
-| Ollama | Commit-title models, budgets, low-memory options, direct/background workflows |
+| Ollama | Commit-title models, budgets, low-memory options, system memory reserve, direct/background workflows |
 | Spellchecker | Draft-title suggestions, filename proposals, post-commit Markdown, manual Spellcheck Only and its saved date-format preference |
 | Branch names, Workspaces | Name packs, worktree windows, cleanup, stack selection, trust |
 | Search | EFS index scope, mode, model, limits, exclusions and Ask Ollama |
@@ -31,6 +31,12 @@ Remove `max-active` to restore the default. An invalid or unreadable setting con
 | Codex, Browser, Window, Initialization | UI injection and labels, composer options, wake behavior, repair/reload |
 
 Magic Settings → Message bar → **Codex co-author button icon** uses `assets/imgs/sweetiebot.png` by default. You can upload a local PNG, JPEG, GIF or WebP (up to 2 MB), or reset to Sweetiebot. Uploaded artwork remains in private local app data and is never written to the repository or Git settings. Click **Rebuild app** after changes to update the SCM button. The co-author commit behavior and trailer remain unchanged.
+
+## System memory reserve
+
+In Magic Settings → Ollama, set **System memory reserve (MiB)** to the system headroom required before admitting overlapping inference requests (default 4096 MiB, or 4 GiB). The same global preference applies to all shared scheduler clients, including Core ML; repository-local Git settings do not override it. Set it manually with `git config --global sweetiebot.ai-system-memory-reserve-mib 8192` to reserve 8 GiB. Values must be positive whole MiB (up to 2147483647); missing, invalid, or unreadable settings use the 4096 MiB default.
+
+Queued adaptive requests refresh the reserve together with the memory estimate. This is conservative admission accounting, not a physical memory allocation or a guarantee of free RAM. Existing requests are not interrupted when the reserve increases. The first request can still run so Ollama can evict idle models, and unknown memory readings still prevent overlapping requests.
 
 ## Three staging groups (experimental)
 

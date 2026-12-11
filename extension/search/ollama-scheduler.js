@@ -143,7 +143,14 @@ function withOllamaLease(priority, task, reserveMiB = 0, source = 'unknown', ope
     child.on('error', error => fail(pythonLaunchError(error)));
     child.stdin.on('error', fail);
     child.stderr.resume();
-    child.on('close', () => fail(new Error('The shared Ollama scheduler lease ended unexpectedly.')));
+    child.on('close', code => {
+      if (!granted && code === 75) {
+        const error = new Error('The shared Ollama request queue is full. Retry later.');
+        error.code = 'OLLAMA_QUEUE_FULL';
+        return fail(error);
+      }
+      fail(new Error('The shared Ollama scheduler lease ended unexpectedly.'));
+    });
     child.stdout.on('data', chunk => {
       if (finished || granted) return;
       output += chunk.toString();

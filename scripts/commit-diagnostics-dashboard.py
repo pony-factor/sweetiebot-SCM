@@ -136,7 +136,7 @@ def read_diagnostics():
             "averageGenerationMs": round(sum(durations) / len(durations)) if durations else None,
             "eventsRetained": len(recent),
             "inferenceCompleted": sum(e["outcome"] == "completed" for e in finished),
-            "inferenceFailed": sum(e["outcome"] in ("failed", "queue_timeout", "cancelled", "abandoned") for e in finished),
+            "inferenceFailed": sum(e["outcome"] in ("failed", "queue_timeout", "queue_full", "cancelled", "abandoned") for e in finished),
             "inferenceQueueTimeouts": sum(e["outcome"] == "queue_timeout" for e in finished),
             "averageInferenceQueueMs": round(sum(queue_times) / len(queue_times)) if queue_times else None,
         },

@@ -448,6 +448,7 @@ SETTINGS = (
     Setting("aiCommitModel", "sweetiebot.ai-commit-model", "Normal model", "Ollama model used when memory is available.", "AI", "model"),
     Setting("aiCommitLowMemoryModel", "sweetiebot.ai-commit-low-memory-model", "Low-memory model", "Smaller Ollama model used below the memory threshold.", "AI", "model"),
     Setting("aiLowMemoryGiB", "sweetiebot.ai-low-memory-gib", "Low-memory threshold (GiB)", "Available-memory threshold for selecting the smaller model.", "AI", "number"),
+    Setting("aiSystemMemoryReserveMiB", "sweetiebot.ai-system-memory-reserve-mib", "System memory reserve (MiB)", "Account-wide memory headroom required before overlapping inference requests. Default 4096 MiB. A single request may still run so Ollama can evict idle models.", "AI", "integer", minimum=1, maximum=2147483647),
     Setting("squashOmitBulletsForEmojiTitles", "sweetiebot.squash-omit-bullets-for-emoji-titles", "Omit hyphens when every commit title starts with an emoji", "Remove the leading hyphens only when every included commit title begins with an emoji. Mixed titles keep their bullets. Off by default.", "Pull requests"),
     Setting("squashTrailerSeparatorStyle", "sweetiebot.squash-trailer-separator-style", "Squash co-author separator", "Divider between squash summaries and Co-authored-by trailers: Hyphens (---------), Underscores (__________), or None. Underscores remain the default.", "Pull requests", "select", ("underscores", "hyphens", "none")),
     Setting("filterSyncCommitSummaries", "sweetiebot.filter-sync-commit-summaries", "Exclude sync commits from squash summaries", "Hide routine Sync brach/branch to main commits and their descriptions in generated PR squash summaries, while preserving all author and co-author credits. On by default.", "Pull requests"),
@@ -715,6 +716,8 @@ def parse_submission(values: dict[str, list[str]]) -> dict[str, bool | str]:
             if ((setting.minimum is not None and number < setting.minimum)
                     or (setting.maximum is not None and number > setting.maximum)):
                 raise ValueError(f"{setting.label} must be between {setting.minimum} and {setting.maximum}.")
+            if setting.name == "aiSystemMemoryReserveMiB":
+                value = str(int(number))
         if setting.kind == "url":
             url = urllib.parse.urlparse(value)
             if (url.scheme != "http" or url.hostname not in {"localhost", "127.0.0.1", "::1"}

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+import errno
 from contextlib import contextmanager
 from datetime import datetime, timezone
 import hashlib
@@ -26,7 +27,13 @@ MAX_ACTIVE = 4
 INTERACTIVE_RESERVED_SLOTS = 1
 MAX_CONFIGURED_ACTIVE = 64
 GLOBAL_LIMIT_FILE = "max-active"
+# Bound pending tickets across every process, independently of active leases.
+MAX_PENDING = 64
+INTERACTIVE_PENDING_RESERVE = 8
+QUEUE_FULL_EXIT = 75
 HEADROOM_MIB = 4096
+SYSTEM_RESERVE_KEY = "sweetiebot.ai-system-memory-reserve-mib"
+MAX_SYSTEM_RESERVE_MIB = 2**31 - 1
 BASE_RESERVATION_MIB = 8192
 ACTIVE = re.compile(r"^active-(\d+)-([0-9a-f]{32})$")
 INFERENCE_ENDPOINTS = frozenset({"/api/generate", "/api/chat", "/api/embed", "/api/embeddings"})
@@ -53,8 +60,15 @@ DIAGNOSTIC_BYTES = 1024 * 1024
 DIAGNOSTIC_SOURCES = frozenset({"unknown", "commit", "coreml", "privacy", "search", "review", "settings", "picker"})
 DIAGNOSTIC_OPERATIONS = INFERENCE_ENDPOINTS | frozenset({"/api/tags", "/api/show", "/api/ps", "/api/pull", "unknown"})
 DIAGNOSTIC_EVENTS = frozenset({"inference_admitted", "inference_finished"})
-DIAGNOSTIC_OUTCOMES = frozenset({"admitted", "completed", "failed", "queue_timeout", "cancelled", "abandoned"})
+DIAGNOSTIC_OUTCOMES = frozenset({"admitted", "completed", "failed", "queue_timeout", "queue_full", "cancelled", "abandoned"})
 DIAGNOSTIC_NUMBERS = ("queue_ms", "duration_ms", "reserve_mib", "available_mib", "active_count")
+
+
+class QueueFullError(BlockingIOError):
+    """Retryable admission rejection before any model work begins."""
+
+    def __init__(self):
+        super().__init__(errno.EAGAIN, "The shared Ollama request queue is full. Retry later.")
 
 
 class ClientFailed(Exception):
@@ -409,8 +423,25 @@ def noninteractive_limit(max_active):
     return max(1, max_active - INTERACTIVE_RESERVED_SLOTS)
 
 
+def system_memory_reserve_mib():
+    """Read account-wide headroom, ignoring repository-local preferences."""
+    try:
+        result = subprocess.run(
+            ["git", "config", "--global", "--get", SYSTEM_RESERVE_KEY],
+            cwd=Path.home(), capture_output=True, text=True, timeout=2, check=False,
+        )
+        value = result.stdout.strip()
+        if result.returncode == 0 and re.fullmatch(r"[0-9]{1,10}", value):
+            reserve = int(value)
+            if 1 <= reserve <= MAX_SYSTEM_RESERVE_MIB:
+                return reserve
+    except (OSError, subprocess.SubprocessError):
+        pass
+    return HEADROOM_MIB
+
+
 def can_admit(weights, requested, available, priority="interactive", *,
-              noninteractive=None, max_active=MAX_ACTIVE):
+              noninteractive=None, max_active=MAX_ACTIVE, headroom_mib=HEADROOM_MIB):
     if not weights:
         return True  # Ollama may evict idle models to fit a single request.
     if noninteractive is None:
@@ -418,7 +449,7 @@ def can_admit(weights, requested, available, priority="interactive", *,
     if priority != "interactive" and noninteractive >= noninteractive_limit(max_active):
         return False
     return (available is not None and len(weights) < max_active
-            and sum(weights) + requested + HEADROOM_MIB <= available)
+            and sum(weights) + requested + headroom_mib <= available)
 
 
 def scheduler_directory():
@@ -583,10 +614,8 @@ def ticket_group(fd):
         return ""
 
 
-def next_ticket(directory, mine, *, interactive_only=False):
-    """Called under the queue guard; reclaim unlocked stale tickets."""
-    now = time.monotonic_ns()
-    pending = []
+def live_tickets(directory, mine=None):
+    """Iterate live ticket leases under the queue guard and reap stale ones."""
     for entry in directory.iterdir():
         match = TICKET.fullmatch(entry.name)
         if not match:
@@ -596,11 +625,29 @@ def next_ticket(directory, mine, *, interactive_only=False):
             if entry != mine and try_lock(fd):
                 entry.unlink(missing_ok=True)
                 continue
-            key = ticket_group(fd)
-            warm = bool(key and read_residency_hint(fd, now))
+            yield entry, TICKET_PRIORITIES[int(match[1])], int(match[2]), fd
         finally:
             os.close(fd)
-        priority, arrival = TICKET_PRIORITIES[int(match[1])], int(match[2])
+
+
+def check_queue_capacity(directory, priority):
+    """Reject overflow atomically with ticket creation under the queue guard."""
+    total = noninteractive = 0
+    for _, ticket_priority, _, _fd in live_tickets(directory):
+        total += 1
+        noninteractive += ticket_priority != "interactive"
+    if (total >= MAX_PENDING or
+            (priority != "interactive" and noninteractive >= MAX_PENDING - INTERACTIVE_PENDING_RESERVE)):
+        raise QueueFullError()
+
+
+def next_ticket(directory, mine, *, interactive_only=False):
+    """Called under the queue guard; reclaim unlocked stale tickets."""
+    now = time.monotonic_ns()
+    pending = []
+    for entry, priority, arrival, fd in live_tickets(directory, mine):
+        key = ticket_group(fd)
+        warm = bool(key and read_residency_hint(fd, now))
         # Aging changes queue rank, not entitlement to the reserved slot.
         if interactive_only and priority != "interactive":
             continue
@@ -661,6 +708,7 @@ def request_slot(priority="interactive", *, wait_timeout=WAIT_SECONDS,
     reservation = None
     available = None
     next_probe = 0.0
+    headroom_mib = HEADROOM_MIB
     next_residency_probe = 0.0
     started = time.monotonic_ns()
     deadline = started + int(wait_timeout * 10**9)
@@ -681,7 +729,10 @@ def request_slot(priority="interactive", *, wait_timeout=WAIT_SECONDS,
                          reserve_mib=reserve_mib, available_mib=available, active_count=active_count)
 
     try:
+        if cancelled():
+            raise InterruptedError("Ollama request was cancelled while queued.")
         with guard(directory):
+            check_queue_capacity(directory, priority)
             arrival = time.monotonic_ns()
             rank = TICKET_PRIORITIES.index(priority)
             ticket = directory / f"ticket-{rank}-{arrival}-{uuid.uuid4().hex}"
@@ -697,6 +748,7 @@ def request_slot(priority="interactive", *, wait_timeout=WAIT_SECONDS,
             # Never hold the queue guard during a potentially slow OS probe.
             if reserve_mib and time.monotonic() >= next_probe:
                 available = memory_probe()
+                headroom_mib = system_memory_reserve_mib()
                 next_probe = time.monotonic() + 1
             refresh_residency = bool(resident_key and waited and
                                      time.monotonic() >= next_residency_probe)
@@ -714,7 +766,8 @@ def request_slot(priority="interactive", *, wait_timeout=WAIT_SECONDS,
                 if next_ticket(directory, ticket, interactive_only=interactive_only) == ticket:
                     shared = bool(reserve_mib)
                     if not shared or can_admit(weights, reserve_mib, available, priority,
-                                               noninteractive=noninteractive, max_active=max_active):
+                                               noninteractive=noninteractive, max_active=max_active,
+                                               headroom_mib=headroom_mib):
                         active_fd = open_lock(directory / "active.lock")
                         if try_lock(active_fd, shared=shared):
                             if shared:
@@ -737,6 +790,9 @@ def request_slot(priority="interactive", *, wait_timeout=WAIT_SECONDS,
         report("inference_admitted", "admitted")
         yield (admitted - started) / 10**9 if waited else 0.0
         outcome = "completed"
+    except QueueFullError:
+        outcome = "queue_full" if admitted is None else "failed"
+        raise
     except ClientAbandoned:
         outcome = "abandoned"
         raise
@@ -810,6 +866,9 @@ def main():
                 raise ClientAbandoned()
     except (ClientFailed, ClientAbandoned, ClientCancelled):
         return 0
+    except QueueFullError as error:
+        print(str(error), file=sys.stderr)
+        return QUEUE_FULL_EXIT
     except (OSError, ValueError) as error:
         print(str(error), file=sys.stderr)
         return 1
