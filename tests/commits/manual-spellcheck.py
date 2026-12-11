@@ -71,7 +71,7 @@ class ManualSpellcheckTests(unittest.TestCase):
         ), patch.object(
             ai_commit, "configured_spellcheck_model", return_value="spell:test"
         ), patch.object(
-            ai_commit, "ollama_json",
+            ai_commit, "spellcheck_json",
             return_value={"response": '{"subject":"Fix Instinett phrasing"}'},
         ) as request:
             self.assertEqual(ai_commit.spellcheck_subject("Fix Instinet phrasing"), "Fix Instinet phrasing")
@@ -90,7 +90,7 @@ class ManualSpellcheckTests(unittest.TestCase):
             return {"thinking": {"values": [False]}}
         with patch.object(ai_commit, "git_config_string",
                           return_value="high"), patch.object(
-            ai_commit, "ollama_json", side_effect=fake_show
+            ai_commit, "spellcheck_json", side_effect=fake_show
         ) as show:
             self.assertEqual(ai_commit.spellcheck_thinking_options("named:test"), {"think": "high"})
             self.assertEqual(ai_commit.spellcheck_thinking_options("boolean:test"), {"think": True})
@@ -99,7 +99,7 @@ class ManualSpellcheckTests(unittest.TestCase):
             self.assertEqual(ai_commit.spellcheck_thinking_options("named:test"), {"think": "high"})
             self.assertEqual(show.call_count, 3)
         with patch.object(ai_commit, "git_config_string", return_value="default"), patch.object(
-            ai_commit, "ollama_json"
+            ai_commit, "spellcheck_json"
         ) as request:
             self.assertEqual(ai_commit.spellcheck_thinking_options("new:test"), {})
             request.assert_not_called()
@@ -118,7 +118,7 @@ class ManualSpellcheckTests(unittest.TestCase):
         )), patch.object(ai_commit, "manual_spellcheck_enabled", return_value=True), patch.object(
             ai_commit, "installed_local_model_names", return_value={"thinking:test"}
         ), patch.object(ai_commit, "configured_spellcheck_model", return_value="thinking:test"), patch.object(
-            ai_commit, "ollama_json", side_effect=generate
+            ai_commit, "spellcheck_json", side_effect=generate
         ):
             self.assertEqual(ai_commit.spellcheck_subject("Fxi spelling"), "Fix spelling")
         self.assertEqual(requests[0][0], "/api/show")
@@ -324,7 +324,7 @@ class ManualSpellcheckTests(unittest.TestCase):
     @patch.object(ai_commit, "manual_spellcheck_enabled", return_value=False)
     @patch.object(ai_commit, "installed_local_model_names", return_value={"spell:test"})
     @patch.object(ai_commit, "configured_spellcheck_model", return_value="spell:test")
-    @patch.object(ai_commit, "ollama_json", return_value={"response": '{"subject":"Fix spelling"}'})
+    @patch.object(ai_commit, "spellcheck_json", return_value={"response": '{"subject":"Fix spelling"}'})
     def test_explicit_preview_works_with_automatic_spellcheck_disabled(self, request, *_):
         self.assertEqual(ai_commit.spellcheck_subject("Fxi spelling", manual=True), "Fix spelling")
         request.assert_called_once()
@@ -342,7 +342,7 @@ class ManualSpellcheckTests(unittest.TestCase):
     @patch.object(ai_commit, "configured_spellcheck_model", return_value="spell:test")
     @patch.object(
         ai_commit,
-        "ollama_json",
+        "spellcheck_json",
         return_value={"response": '{"subject":"Fix spelling"}'},
     )
     def test_dedicated_spellcheck_model_correction_is_used(
@@ -381,12 +381,77 @@ class ManualSpellcheckTests(unittest.TestCase):
             ai_commit, "installed_local_model_names", return_value={"spell:test"}
         ), patch.object(
             ai_commit, "configured_spellcheck_model", return_value="spell:test"
-        ), patch.object(ai_commit, "ollama_json", return_value=response) as request:
+        ), patch.object(ai_commit, "spellcheck_json", return_value=response) as request:
             self.assertEqual(ai_commit.spellcheck_subject("Fxi spelling"), "Fix spelling")
         payload = request.call_args.args[1]
         self.assertEqual(payload["model"], "spell:test")
         self.assertEqual(payload["format"]["required"], ["subject"])
         self.assertFalse(payload["format"]["additionalProperties"])
+
+    def test_draft_spellcheck_uses_shared_manager_for_inventory_metadata_and_generation(self):
+        calls = []
+
+        def request(operation, payload, timeout):
+            calls.append((operation, payload, timeout))
+            return {"models": [{"name": "spell:test"}]}
+
+        with patch.object(ai_commit.inference_ipc, "request_manager", side_effect=request), patch.object(
+            ai_commit, "configured_ollama_endpoint", return_value=ai_commit.OLLAMA_BASE
+        ), patch.object(
+            ai_commit.ollama_scheduler, "workload_priority", return_value="interactive"
+        ):
+            inventory = ai_commit.spellcheck_json("/api/tags", timeout=3)
+            metadata = ai_commit.spellcheck_json("/api/show", {"model": "spell:test"}, timeout=5)
+            generated = ai_commit.spellcheck_json("/api/generate", {
+                "model": "spell:test", "prompt": "Fix the typo", "stream": False,
+            }, timeout=45)
+
+        self.assertEqual(inventory["models"][0]["name"], "spell:test")
+        self.assertEqual(metadata["models"][0]["name"], "spell:test")
+        self.assertEqual(generated["models"][0]["name"], "spell:test")
+        self.assertEqual([item[0] for item in calls], ["inference.request"] * 3)
+        self.assertEqual([item[1]["endpoint"] for item in calls],
+                         ["/api/tags", "/api/show", "/api/generate"])
+        self.assertEqual([item[1]["backend"] for item in calls], ["ollama"] * 3)
+        self.assertEqual([item[1]["priority"] for item in calls], ["interactive"] * 3)
+        self.assertEqual([item[2] for item in calls], [23, 10, 50])
+
+    def test_spellcheck_inventory_can_use_shared_manager_without_changing_commit_discovery(self):
+        response = {"models": [{"name": "spell:latest"}, {"name": "other:small"}]}
+        with patch.object(ai_commit, "spellcheck_json", return_value=response) as request:
+            self.assertEqual(
+                ai_commit.installed_local_model_names(shared_manager=True),
+                {"spell", "spell:latest", "other:small"},
+            )
+        request.assert_called_once_with("/api/tags", timeout=3)
+
+    def test_coreml_spellcheck_uses_shared_manager_and_preserves_backend_settings(self):
+        calls = []
+
+        def request(operation, payload, timeout):
+            calls.append((operation, payload, timeout))
+            return {"response": '{"subject":"Fix spelling"}'}
+
+        with patch.object(ai_commit, "coreml_backend_enabled", return_value=True), patch.object(
+            ai_commit, "configured_models", return_value=("spell:test", "fallback:test")
+        ), patch.object(
+            ai_commit, "coreml_command", return_value="/local/coreml-worker"
+        ), patch.object(
+            ai_commit.inference_ipc, "request_manager", side_effect=request
+        ), patch.object(
+            ai_commit.ollama_scheduler, "workload_priority", return_value="background"
+        ):
+            result = ai_commit.spellcheck_json("/api/generate", {
+                "model": "spell:test", "prompt": "Fix the typo", "stream": False,
+            }, timeout=5)
+
+        self.assertEqual(result["response"], '{"subject":"Fix spelling"}')
+        self.assertEqual(calls[0][0], "inference.request")
+        self.assertEqual(calls[0][1]["backend"], "coreml")
+        self.assertEqual(calls[0][1]["coreml_command"], "/local/coreml-worker")
+        self.assertEqual(calls[0][1]["coreml_models"], ["spell:test", "fallback:test"])
+        self.assertEqual(calls[0][1]["priority"], "background")
+        self.assertEqual(calls[0][2], 10)
 
 
 class FilenameSpellcheckTests(unittest.TestCase):
@@ -475,7 +540,6 @@ class FilenameSpellcheckTests(unittest.TestCase):
                 with self.assertRaises(SystemExit):
                     ai_commit.main()
                 manager.assert_not_called()
-
 
 if __name__ == "__main__":
     unittest.main()

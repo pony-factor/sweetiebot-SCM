@@ -8,6 +8,11 @@ const { withOllamaLease, inferencePayload, reservationMiB, modelGroupKey } = req
 
 const execFileAsync = promisify(execFile);
 
+const POST_ENDPOINTS = new Set([
+  '/api/generate', '/api/chat', '/api/embed', '/api/embeddings', '/api/show'
+]);
+const GET_ENDPOINTS = new Set(['/api/ps', '/api/tags', '/api/version']);
+
 function normalizeBaseUrl(raw) {
   const url = new URL(String(raw || 'http://127.0.0.1:11434'));
   const host = url.hostname.toLowerCase();
@@ -21,8 +26,9 @@ function normalizeBaseUrl(raw) {
   return new URL('http://127.0.0.1:11434');
 }
 
-function requestJson(baseUrl, endpoint, payload, timeoutMs = 120000, priority = 'interactive', signal = undefined) {
+function requestJson(baseUrl, endpoint, payload, timeoutMs = 120000, priority = 'interactive', signal = undefined, source = 'search') {
   const base = normalizeBaseUrl(baseUrl);
+  if (!POST_ENDPOINTS.has(endpoint)) throw new Error('Unsupported Ollama POST endpoint.');
   const url = new URL(endpoint, base);
   if (url.origin !== base.origin) throw new Error('Ollama requests must use the shared local origin.');
   const prepared = inferencePayload(url.pathname, payload);
@@ -53,11 +59,12 @@ function requestJson(baseUrl, endpoint, payload, timeoutMs = 120000, priority = 
     request.on('timeout', () => request.destroy(new Error('Ollama request timed out.')));
     request.on('error', reject);
     request.end(body);
-  }), reservationMiB(url.pathname, prepared), 'search', url.pathname, modelGroupKey(url.pathname, prepared), prepared, signal);
+  }), reservationMiB(url.pathname, prepared), source, url.pathname, modelGroupKey(url.pathname, prepared), prepared, signal);
 }
 
 function getJson(baseUrl, endpoint, timeoutMs = 5000, signal = undefined) {
   const base = normalizeBaseUrl(baseUrl);
+  if (!GET_ENDPOINTS.has(endpoint)) throw new Error('Unsupported Ollama GET endpoint.');
   const url = new URL(endpoint, base);
   if (url.origin !== base.origin) throw new Error('Ollama requests must use the shared local origin.');
   return withOllamaLease('interactive', signal => new Promise((resolve, reject) => {

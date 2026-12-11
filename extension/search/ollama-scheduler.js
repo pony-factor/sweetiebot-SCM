@@ -84,6 +84,12 @@ function reservationMiB(endpoint, payload) {
   return Math.min(2147483647, 8192 + Math.max(context, inputBytes(payload)));
 }
 
+function contextTokens(endpoint, payload) {
+  if (!INFERENCE_ENDPOINTS.has(endpoint) || !payload?.model) return 0;
+  const context = payload.options?.num_ctx ?? 4096;
+  return Number.isSafeInteger(context) && context > 0 && context <= 2147483647 ? context : 0;
+}
+
 function helperPath() {
   const installed = path.join(__dirname, '..', 'ollama-scheduler.py');
   return fs.existsSync(installed) ? installed : path.join(__dirname, '..', '..', 'scripts', 'ollama-scheduler.py');
@@ -111,7 +117,7 @@ function withOllamaLease(priority, task, reserveMiB = 0, source = 'unknown', ope
   const cancellation = () => new DOMException('Ollama request was cancelled.', 'AbortError');
   if (callerSignal?.aborted) return Promise.reject(cancellation());
   return new Promise((resolve, reject) => {
-    const child = spawn(resolvePythonExecutable(), [helperPath(), '--lease', priority, '--reserve-mib', String(reserveMiB), '--source', source, '--operation', operation, ...(groupKey ? ['--group-key', groupKey] : []), '--model-key', modelIdentity(operation, payload)],
+    const child = spawn(resolvePythonExecutable(), [helperPath(), '--lease', priority, '--reserve-mib', String(reserveMiB), '--context-tokens', String(contextTokens(operation, payload)), '--source', source, '--operation', operation, ...(groupKey ? ['--group-key', groupKey] : []), '--model-key', modelIdentity(operation, payload)],
       { stdio: ['pipe', 'pipe', 'pipe'], env: {
         ...process.env,
         SWEETIEBOT_OLLAMA_RESIDENCY: JSON.stringify(residencyMetadata(operation, payload))
@@ -179,7 +185,6 @@ function withOllamaLease(priority, task, reserveMiB = 0, source = 'unknown', ope
   });
 }
 
-
 // Only the explicit application-level preference can initiate model loading.
 function startModelPrewarm(vscode) {
   if (!vscode.workspace.isTrusted) return;
@@ -199,4 +204,5 @@ function startModelPrewarm(vscode) {
   }
 }
 
-module.exports = { startModelPrewarm, withOllamaLease, inferencePayload, reservationMiB, modelGroupKey, modelIdentity, warmContext, MODEL_KEEP_ALIVE, residencyMetadata };
+
+module.exports = { startModelPrewarm, withOllamaLease, inferencePayload, reservationMiB, contextTokens, modelGroupKey, modelIdentity, warmContext, MODEL_KEEP_ALIVE, residencyMetadata };

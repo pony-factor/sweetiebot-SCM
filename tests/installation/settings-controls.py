@@ -136,6 +136,8 @@ class SettingsControlsTests(unittest.TestCase):
         page = configurator.render_form(settings, [], "Ready", "test-token", "Save")
         self.assertIn('name="aiTitleExplanations" value="true" checked', page)
         self.assertIn("Explain AI commit title choices", page)
+        self.assertIn("validated generated title", page)
+        self.assertIn("raw model responses are never logged", page)
         self.assertFalse("aiTitleExplanations" in configurator.extension_settings_payload(settings)["vscodeSettings"])
 
     def test_spellcheck_menu_documents_repository_override(self):

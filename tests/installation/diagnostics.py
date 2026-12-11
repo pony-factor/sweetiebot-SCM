@@ -30,15 +30,49 @@ class DiagnosticsTests(unittest.TestCase):
                 self.assertTrue(diagnostics.log_event(
                     "commit_title", "output_rejected", model="local",
                     attempt=1, attempts=3, reason="filename_only", outcome="retry",
-                    prompt="PRIVATE DIFF", response="PRIVATE CHAT", error="secret",
+                    title="PRIVATE GENERATED TITLE", explanation="PRIVATE EXPLANATION",
+                    prompt="PRIVATE PROMPT", response="PRIVATE RESPONSE",
+                    raw_response="PRIVATE RAW RESPONSE", source_code="PRIVATE SOURCE CODE",
+                    credentials="PRIVATE CREDENTIALS", api_key="PRIVATE API KEY",
+                    authorization="PRIVATE AUTHORIZATION", password="PRIVATE PASSWORD",
+                    diff="PRIVATE DIFF", description="PRIVATE BODY", error="secret",
                 ))
             row = json.loads(location.read_text(encoding="utf-8").strip())
             self.assertEqual(row["component"], "commit_title")
             self.assertEqual(row["reason"], "filename_only")
             self.assertEqual(row["attempt"], 1)
             self.assertIn("timestamp", row)
+            self.assertNotIn("title", row)
+            self.assertNotIn("explanation", row)
             self.assertNotIn("PRIVATE", location.read_text(encoding="utf-8"))
             self.assertEqual(stat.S_IMODE(location.stat().st_mode), 0o600)
+
+    def test_generated_content_requires_explicit_opt_in(self):
+        with tempfile.TemporaryDirectory() as temp:
+            location = Path(temp) / "sweetiebot.log"
+            with patch.dict(os.environ, {"SWEETIEBOT_LOG_FILE": str(location)}):
+                self.assertTrue(diagnostics.log_event(
+                    "commit_title", "generation_completed",
+                    include_generated_content=True,
+                    title="🔧 Improve parser validation",
+                    explanation="A short validated explanation.",
+                    prompt="PRIVATE PROMPT", response="PRIVATE RESPONSE",
+                    source_code="PRIVATE SOURCE", credentials="PRIVATE CREDENTIAL",
+                ))
+            row = json.loads(location.read_text(encoding="utf-8").strip())
+            self.assertEqual(row["title"], "🔧 Improve parser validation")
+            self.assertEqual(row["explanation"], "A short validated explanation.")
+            for secret in ("PRIVATE PROMPT", "PRIVATE RESPONSE", "PRIVATE SOURCE", "PRIVATE CREDENTIAL"):
+                self.assertNotIn(secret, location.read_text(encoding="utf-8"))
+
+    def test_rejects_unrecognized_reason_text(self):
+        with tempfile.TemporaryDirectory() as temp:
+            location = Path(temp) / "sweetiebot.log"
+            with patch.dict(os.environ, {"SWEETIEBOT_LOG_FILE": str(location)}):
+                self.assertTrue(diagnostics.log_event(
+                    "commit_title", "request_failed", reason="PRIVATE API TOKEN"))
+            row = json.loads(location.read_text(encoding="utf-8").strip())
+            self.assertNotIn("reason", row)
 
     def test_correlates_events_to_checkout_and_durable_job_without_paths(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -60,6 +94,7 @@ class DiagnosticsTests(unittest.TestCase):
             self.assertEqual(event["repository"], "flawless-GPT")
             self.assertEqual(event["job_id"], "7Aq9rE3Dp6P")
             self.assertEqual(event["commit_sha"], "a" * 40)
+            self.assertNotIn("title", event)
             self.assertNotIn(str(root), logfile.read_text())
             self.assertNotIn("PRIVATE", logfile.read_text())
 

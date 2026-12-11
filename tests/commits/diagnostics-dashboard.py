@@ -148,6 +148,7 @@ class DiagnosticsSnapshotTests(unittest.TestCase):
             }):
                 self.assertTrue(log_event(
                     "commit_title", "generation_completed",
+                    include_generated_content=True,
                     title="🖌️ Show final titles", duration_ms=1850,
                     rule="change_type", explanation="The change improves history display.",
                     model="local", description="PRIVATE COMMIT BODY",
@@ -218,6 +219,8 @@ assert.equal(relativeTime('not-a-date', now), 'not-a-date');
         self.assertIn('>Diagnostics</button>', page)
         self.assertIn("'/diagnostics' + location.search", page)
         self.assertIn("diag-duration", page)
+        self.assertIn("Operational metadata is logged by default", page)
+        self.assertIn("raw model responses are never logged", page)
         self.assertIn("<th>Final title</th>", page)
         self.assertIn("event.title ||", page)
         self.assertIn("Why this title?", page)

@@ -5,8 +5,7 @@
 const { execFile } = require('node:child_process');
 const { promisify } = require('node:util');
 const { resolveCommitRepository } = require('../commits/codex/manual');
-const { normalizeBaseUrl } = require('../search/ollama');
-const { withOllamaLease, inferencePayload, reservationMiB, modelGroupKey } = require('../search/ollama-scheduler');
+const { requestJson } = require('../search/ollama');
 const { gitCredentialIdentity, reviewerIdentity } = require('../github/reviewer-account');
 const runFile = promisify(execFile);
 const STATE_KEY = 'sweetiebot.aiReviewReplyPending.v1';
@@ -153,10 +152,9 @@ function parseAssessment(value) {
   return { resolved: result.resolved, explanation: result.explanation.trim() };
 }
 
-async function assessWithOllama(vscode, job, patch) {
+async function assessWithOllama(vscode, job, patch, request = requestJson) {
   const config = vscode.workspace.getConfiguration('sweetiebot.workspaceSearch');
-  const raw = config.get('ollamaUrl', 'http://127.0.0.1:11434');
-  const endpoint = normalizeBaseUrl(raw);
+  const ollamaUrl = config.get('ollamaUrl', 'http://127.0.0.1:11434');
   const configuredModel = vscode.workspace.getConfiguration('sweetiebot').get('aiReviewModel', '').trim() || REVIEW_FALLBACK_MODEL;
   const prompt = [
     'Compare an inline code-review concern with the exact changed-file patch.',
@@ -168,36 +166,33 @@ async function assessWithOllama(vscode, job, patch) {
     'Review comment:', job.comment.slice(0, 5000),
     'Published commit patch:', patch
   ].join('\n\n');
-  const generate = model => {
-    const payload = inferencePayload('/api/generate', {
+  const generate = async model => {
+    const payload = {
       model, stream: false, format: 'json', prompt,
       options: { temperature: 0, num_predict: 600 }
-    });
-    return withOllamaLease('interactive', async leaseSignal => {
-      const signal = AbortSignal.any([leaseSignal, AbortSignal.timeout(REVIEW_ASSESSMENT_TIMEOUT)]);
-      try {
-        const response = await fetch(new URL('/api/generate', endpoint), {
-          method: 'POST', signal, redirect: 'error',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(payload)
-        });
-        if (!response.ok) {
-          await response.body?.cancel();
-          if (response.status === 404 && model !== REVIEW_FALLBACK_MODEL) return null;
-          throw new Error('Ollama review assessment with ' + model + ' failed (HTTP ' + response.status + ').');
-        }
-        const result = await response.json();
-        return parseAssessment(result.response);
-      } catch (error) {
-        if (!signal.aborted && error?.name !== 'TimeoutError') throw error;
-        if (model !== REVIEW_FALLBACK_MODEL) return null;
-        throw new Error('Ollama review assessment timed out after ' + (REVIEW_ASSESSMENT_TIMEOUT / 1000) + ' seconds with ' + model + '.');
+    };
+    try {
+      const result = await request(ollamaUrl, '/api/generate', payload,
+        REVIEW_ASSESSMENT_TIMEOUT, 'interactive', undefined, 'review');
+      return parseAssessment(result?.response);
+    } catch (error) {
+      const message = String(error?.message || error);
+      const status = Number(error?.statusCode || message.match(/Ollama returned (\d{3})/)?.[1] || 0);
+      const timedOut = error?.name === 'TimeoutError' || error?.code === 'ETIMEDOUT' ||
+        /timed out/i.test(message);
+      if (model !== REVIEW_FALLBACK_MODEL && (status === 404 || timedOut)) return null;
+      if (timedOut) {
+        throw new Error('Ollama review assessment timed out after ' +
+          (REVIEW_ASSESSMENT_TIMEOUT / 1000) + ' seconds with ' + model + '.');
       }
-    }, reservationMiB('/api/generate', payload), 'review', '/api/generate', modelGroupKey('/api/generate', payload), payload);
+      if (status) {
+        throw new Error('Ollama review assessment with ' + model + ' failed (HTTP ' + status + ').');
+      }
+      throw error;
+    }
   };
   return await generate(configuredModel) ?? await generate(REVIEW_FALLBACK_MODEL);
 }
-
 function replyBody(job, sha, explanation) {
   const marker = '<!-- sweetiebot-ai-review:' + job.threadId + ':' + sha + ' -->';
   return '**Addressed in [' + sha.slice(0, 12) + '](https://github.com/' + job.repo +

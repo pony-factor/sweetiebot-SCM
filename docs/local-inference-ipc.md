@@ -7,6 +7,16 @@ UTF-8 JSON request with version, operation, and object payload. A normal request
 receives a single response containing version, ok, and (on success) result; the same
 interface also supports opt-in streaming responses.
 
+The operation field is restricted to the single manager operation
+`inference.request`. The manager validates the nested backend, endpoint,
+timeout, priority, and provider payload before dispatching to a backend. Both
+clients reject every other operation before connecting, and the server applies
+the same allowlist before handler lookup. Command-like operations such as
+`exec`, `run`, `spawn`, `shell`, and `supervise_manager` are rejected even
+if a matching handler is registered. This is not a general-purpose RPC or
+process-control interface; manager launch commands remain trusted local
+configuration, never request data.
+
 ## Streaming responses
 
 Use Python request_stream(operation, payload) or JavaScript
@@ -67,21 +77,33 @@ operations and malformed frames fail without dispatch. Requests and responses
 are limited to 16 MiB each, and socket I/O uses a deadline (300 seconds by
 default). Cancellation, authorization of operation semantics, and model
 lifecycle remain the manager's responsibilities. Errors do not echo request
-bodies or handler exceptions. This transport does not change existing Ollama
-consumers or their scheduling policy.
+bodies or handler exceptions. Existing direct inference consumers outside draft
+commit spellchecking retain their current transports until they migrate.
 
-The manager launcher can run `supervise_manager(command, stop)` in a long-lived
-owner process, where `command` is the trusted local manager executable and
-`stop` is a threading event. The supervisor restarts a terminated manager
-with bounded exponential backoff, resets the delay after a stable run, and
-terminates and reaps its child on shutdown. The manager must use the listener
-above to recover its endpoint. A failed in-flight request is never replayed:
-callers receive the transport failure and subsequent requests can use the
-replacement. The supervisor is a lifecycle primitive for the manager launcher,
-not an installed daemon or a change to the existing Ollama consumers.
+## Installed shared manager
+
+Sweetiebot installs `scripts/inference-manager.py` alongside the Python IPC
+client. Draft commit spellchecking calls `request_manager(operation, payload)`,
+which verifies the private socket, serializes on-demand startup with a separate
+account-private startup lease, launches one detached supervisor when needed,
+and waits for its listener. The supervisor owns a separate process-lifetime
+lease and uses `supervise_manager(command, stop)` to restart a terminated
+manager with bounded exponential backoff. The manager owns the listener and
+registers the `inference.request` operation.
+
+The registered operation accepts only local `/api/tags`, `/api/show`, and
+`/api/generate` requests. Ollama requests use the shared payload preparation
+and scheduler; Core ML generation uses the same scheduler and its persistent
+worker in the manager process. The manager is shared across extension windows
+and Git wrapper invocations under the same OS account. A failed in-flight
+request is never replayed, and a stale or unsafe socket is never replaced
+unless the listener can prove that the previous endpoint explicitly refuses
+connections.
 
 Run the cross-language regression tests with
-`python3 tests/search/inference-ipc.py` (Node.js must be available).
+`python3 tests/search/inference-ipc.py` and the manager routing regressions with
+`python3 tests/search/inference-manager.py` (Node.js is required for the
+cross-language tests).
 
 ## Cold-start coordination
 
@@ -235,3 +257,16 @@ The cold-start regression suite overlaps generation and chat executions with
 distinct sampling options on a single synthetic runner and checks that neither
 request receives the other's settings. This checks the manager boundary, not
 live backend token generation or concurrent Core ML execution.
+
+
+## Background commit generation
+
+Background commit title generation routes model discovery, thinking metadata, and
+generation through the same `inference.request` operation as other migrated
+features. The request carries the selected backend, configured Core ML bridge
+when applicable, request priority, and execution timeout; the manager owns
+scheduler admission and backend transport. Commit requests opt into queue-wait
+metadata so admission time is added back to the generation deadline without
+holding a second scheduler lease in the background worker. The manager returns
+provider errors as bounded categories and HTTP status codes, preserving the
+existing retry and fallback decisions without exposing prompts or exception text.
