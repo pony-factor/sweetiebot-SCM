@@ -1595,6 +1595,10 @@ def ollama_json(path: str, payload: dict | None = None, timeout: int | None = No
         status = response.get("status")
         if type(status) is not int or not 100 <= status <= 599:
             raise ValueError("The shared inference manager returned an invalid HTTP status.")
+        if path == "/api/tags":
+            raise OllamaConnectionError(
+                "Sweetiebot could not read the model list from the local inference backend."
+            ) from None
         raise urllib.error.HTTPError(
             OLLAMA_BASE + path, status, "Local inference request failed", {}, None)
     if error == "timeout":
