@@ -29,17 +29,30 @@ class InsufficientMemoryError(MemoryError):
     """Backend adapter reports that a runner cannot fit in available memory."""
 
 
+class RetryableModelLoadError(Exception):
+    """A loader explicitly reports a transient, safe-to-retry startup failure."""
+
+
+class ModelLoadCooldownError(IPCError):
+    """A previous acquisition failed; loading is temporarily suppressed."""
+
 class ColdStartCoordinator:
     """Share acquisition and protect in-use runners within one inference manager.
 
     The manager supplies a hashable, resolved runner identity and a loader
     that checks its residency registry before starting a runner. This class
-    owns no resident models or completed loads. Only insufficient-memory
-    failures establish a temporary retry cooldown. It also tracks usage of
-    explicitly registered, manager-owned runners for pressure-driven eviction.
+    owns no resident models or completed loads. Explicitly transient loader
+    failures may be retried with bounded backoff; memory failures and
+    ordinary acquisition failures establish their respective temporary
+    retry cooldowns. It also tracks usage of explicitly registered,
+    manager-owned runners for pressure-driven eviction.
     """
 
-    def __init__(self, *, clock=time.monotonic, half_life=300, min_idle=5, warm_idle=None):
+    # Retry only explicitly transient failures; never replay inference.
+    RETRY_DELAYS = (0.25, 0.5)
+    FAILURE_COOLDOWN = 30
+
+    def __init__(self, *, clock=time.monotonic, sleep=time.sleep, half_life=300, min_idle=5, warm_idle=None):
         if not math.isfinite(half_life) or half_life <= 0 or not math.isfinite(min_idle) or min_idle < 0:
             raise ValueError("Invalid eviction timing")
         if warm_idle is None:
@@ -47,6 +60,7 @@ class ColdStartCoordinator:
         if not math.isfinite(warm_idle) or warm_idle < min_idle:
             raise ValueError("Invalid warm residency timing")
         self._clock = clock
+        self._sleep = sleep
         self._half_life = half_life
         self._min_idle = min_idle
         self._warm_idle = warm_idle
@@ -54,6 +68,7 @@ class ColdStartCoordinator:
         self._pressure_lock = threading.Lock()
         self._lock = threading.Lock()
         self._pending = {}
+        self._cooldowns = {}
         self._condition = threading.Condition(self._lock)
         self._active = {}
         self._evicting = set()
@@ -211,6 +226,13 @@ class ColdStartCoordinator:
             pending = self._pending.get(identity)
             leader = pending is None
             if leader:
+                now = self._clock()
+                self._cooldowns = {
+                    key: until for key, until in self._cooldowns.items()
+                    if until > now
+                }
+                if identity in self._cooldowns:
+                    raise ModelLoadCooldownError('Model loading is temporarily unavailable')
                 pending = Future()
                 self._pending[identity] = pending
         if not leader:
@@ -218,11 +240,20 @@ class ColdStartCoordinator:
 
         # Loading one runner must not block acquisition of other identities.
         try:
-            runner = load_runner(identity)
+            for delay in self.RETRY_DELAYS:
+                try:
+                    runner = load_runner(identity)
+                    break
+                except RetryableModelLoadError:
+                    self._sleep(delay)
+            else:
+                runner = load_runner(identity)
         except BaseException as error:
             with self._lock:
                 if isinstance(error, MemoryError):
                     self._record_memory_failure(identity)
+                elif isinstance(error, Exception):
+                    self._cooldowns[identity] = self._clock() + self.FAILURE_COOLDOWN
                 pending.set_exception(error)
                 del self._pending[identity]
             raise
