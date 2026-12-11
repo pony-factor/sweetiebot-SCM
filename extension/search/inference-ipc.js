@@ -8,16 +8,7 @@ const { TextDecoder } = require('node:util');
 const VERSION = 1;
 const MAX_FRAME = 16 * 1024 * 1024;
 const DEFAULT_TIMEOUT = 300000;
-const INFERENCE_OPERATIONS = new Set([
-  '/api/generate',
-  '/api/chat',
-  '/api/embed',
-  '/api/embeddings',
-  '/api/tags',
-  '/api/ps',
-  '/api/show',
-  '/api/pull',
-]);
+const INFERENCE_OPERATIONS = new Set(['inference.request']);
 
 function endpoint() {
   return `/tmp/sweetiebot-inference-${process.getuid()}/manager.sock`;

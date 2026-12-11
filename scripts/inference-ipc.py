@@ -19,16 +19,7 @@ DEFAULT_TIMEOUT = 300
 DEFAULT_CONNECTION_WORKERS = 16
 MAX_CONNECTION_WORKERS = 64
 MEMORY_RETRY_COOLDOWN = 30
-INFERENCE_OPERATIONS = frozenset((
-    '/api/generate',
-    '/api/chat',
-    '/api/embed',
-    '/api/embeddings',
-    '/api/tags',
-    '/api/ps',
-    '/api/show',
-    '/api/pull',
-))
+INFERENCE_OPERATIONS = frozenset(('inference.request',))
 
 
 class IPCError(Exception):

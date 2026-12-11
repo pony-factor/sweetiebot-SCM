@@ -64,12 +64,15 @@ class ColdStartTests(unittest.TestCase):
             return payload['input']
 
         handlers = {
-            operation: self.coordinator.model_handler(lambda payload: identity, load, execute)
-            for operation in ('/api/generate', '/api/chat')
+            'inference.request': self.coordinator.model_handler(lambda payload: identity, load, execute)
         }
-        first = self.pool.submit(self.call, handlers, '/api/generate', {'input': 'first'})
+        first = self.pool.submit(self.call, handlers, 'inference.request', {
+            'endpoint': '/api/generate', 'input': 'first'
+        })
         self.wait(self.started)
-        second = self.pool.submit(self.call, handlers, '/api/chat', {'input': 'second'})
+        second = self.pool.submit(self.call, handlers, 'inference.request', {
+            'endpoint': '/api/chat', 'input': 'second'
+        })
         self.wait(self.joined)
         self.release.set()
         self.assertEqual(first.result(10), {'version': 1, 'ok': True, 'result': 'first'})
@@ -109,14 +112,13 @@ class ColdStartTests(unittest.TestCase):
             return options
 
         handlers = {
-            operation: self.coordinator.model_handler(resolve, load, execute)
-            for operation in ('/api/generate', '/api/chat')
+            'inference.request': self.coordinator.model_handler(resolve, load, execute)
         }
-        first = self.pool.submit(self.call, handlers, '/api/generate',
-                                 {'model': 'model', 'options': first_options})
+        first = self.pool.submit(self.call, handlers, 'inference.request',
+                                 {'endpoint': '/api/generate', 'model': 'model', 'options': first_options})
         self.wait(self.started)
-        second = self.pool.submit(self.call, handlers, '/api/chat',
-                                  {'model': 'model', 'options': second_options})
+        second = self.pool.submit(self.call, handlers, 'inference.request',
+                                  {'endpoint': '/api/chat', 'model': 'model', 'options': second_options})
         self.wait(self.joined)
         self.release.set()
         self.assertEqual(first.result(10),

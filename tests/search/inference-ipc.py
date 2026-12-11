@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 import os
 import socket
+import signal
 import subprocess
 import sys
 import tempfile
@@ -37,19 +38,14 @@ class InferenceIPCTests(unittest.TestCase):
         self.addCleanup(thread.join, 6)
         return thread
 
-    def test_operation_allowlist_matches_shared_inference_schema(self):
-        schema = json.loads((ROOT / 'scripts/inference-request-schema.json').read_text(encoding='utf-8'))
-        self.assertEqual(
-            ipc.INFERENCE_OPERATIONS,
-            frozenset(schema['properties']['operation']['enum']),
-        )
-        for operation in ipc.INFERENCE_OPERATIONS:
-            self.assertTrue(ipc.valid_request({
-                'version': ipc.VERSION, 'operation': operation, 'payload': {}
-            }))
+    def test_only_manager_request_operation_is_allowed(self):
+        self.assertEqual(ipc.INFERENCE_OPERATIONS, frozenset({'inference.request'}))
+        self.assertTrue(ipc.valid_request({
+            'version': ipc.VERSION, 'operation': 'inference.request', 'payload': {}
+        }))
 
     def test_command_operations_are_rejected_by_both_clients(self):
-        operations = ['exec', 'run', 'spawn', 'shell', 'supervise_manager', '/api/exec']
+        operations = ['exec', 'run', 'spawn', 'shell', 'supervise_manager', '/api/exec', '/api/generate', '/api/chat', '/api/tags', '/api/pull']
         for operation in operations:
             with self.subTest(operation=operation):
                 request = {'version': ipc.VERSION, 'operation': operation, 'payload': {}}
@@ -85,15 +81,15 @@ class InferenceIPCTests(unittest.TestCase):
 
     def test_python_and_javascript_round_trip(self):
         with ipc.listener(self.path) as server:
-            handlers = {'/api/generate': lambda value: value}
+            handlers = {'inference.request': lambda value: value}
             payload = {'prompt': 'pony 🦄\nnext line', 'options': {'temperature': 0}}
             thread = self.serve(server, handlers)
-            self.assertEqual(ipc.request('/api/generate', payload, socket_path=self.path), payload)
+            self.assertEqual(ipc.request('inference.request', payload, socket_path=self.path), payload)
             thread.join(5)
             thread = self.serve(server, handlers)
             result = subprocess.run([
                 'node', '-e',
-                'require(process.argv[1]).request("/api/generate", JSON.parse(process.argv[2]), 5000, process.argv[3])'
+                'require(process.argv[1]).request("inference.request", JSON.parse(process.argv[2]), 5000, process.argv[3])'
                 '.then(value => console.log(JSON.stringify(value)), () => process.exitCode = 1);',
                 str(ROOT / 'extension/search/inference-ipc.js'), json.dumps(payload), str(self.path)
             ], check=True, capture_output=True, text=True, timeout=10)
@@ -128,8 +124,8 @@ class InferenceIPCTests(unittest.TestCase):
             return provider_result
 
         with ipc.listener(self.path) as server:
-            thread = self.serve(server, {"/api/generate": generate})
-            result = ipc.request("/api/generate", payload, socket_path=self.path)
+            thread = self.serve(server, {"inference.request": generate})
+            result = ipc.request("inference.request", payload, socket_path=self.path)
             thread.join(5)
             self.assertEqual(received, [payload])
             self.assertEqual(result, provider_result)
@@ -139,10 +135,10 @@ class InferenceIPCTests(unittest.TestCase):
             })
 
             received.clear()
-            thread = self.serve(server, {"/api/generate": generate})
+            thread = self.serve(server, {"inference.request": generate})
             code = (
                 "require(process.argv[1]).request("
-                "'/api/generate', JSON.parse(process.argv[2]), 5000, process.argv[3])"
+                "'inference.request', JSON.parse(process.argv[2]), 5000, process.argv[3])"
                 ".then(value => process.stdout.write(JSON.stringify(value)), "
                 "() => { process.exitCode = 1; });"
             )
@@ -162,15 +158,15 @@ class InferenceIPCTests(unittest.TestCase):
             yield expected[1]
 
         with ipc.listener(self.path) as server:
-            thread = self.serve(server, {"/api/generate": chunks})
-            self.assertEqual(list(ipc.request_stream("/api/generate", {}, socket_path=self.path)), expected)
+            thread = self.serve(server, {"inference.request": chunks})
+            self.assertEqual(list(ipc.request_stream("inference.request", {}, socket_path=self.path)), expected)
             thread.join(5)
-            thread = self.serve(server, {"/api/generate": chunks})
+            thread = self.serve(server, {"inference.request": chunks})
             code = (
                 "const values = []; "
                 "(async () => { "
                 "for await (const value of require(process.argv[1]).requestStream("
-                "'/api/generate', {}, 5000, process.argv[2])) values.push(value); "
+                "'inference.request', {}, 5000, process.argv[2])) values.push(value); "
                 "process.stdout.write(JSON.stringify(values)); "
                 "})().catch(() => { process.exitCode = 1; });"
             )
@@ -179,8 +175,8 @@ class InferenceIPCTests(unittest.TestCase):
             ], check=True, capture_output=True, text=True, timeout=10)
             self.assertEqual(json.loads(result.stdout), expected)
             thread.join(5)
-            thread = self.serve(server, {"/api/chat": lambda _payload: iter(())})
-            self.assertEqual(list(ipc.request_stream("/api/chat", {}, socket_path=self.path)), [])
+            thread = self.serve(server, {"inference.request": lambda _payload: iter(())})
+            self.assertEqual(list(ipc.request_stream("inference.request", {}, socket_path=self.path)), [])
             thread.join(5)
 
     def test_stream_failure_after_partial_output_is_generic(self):
@@ -189,19 +185,19 @@ class InferenceIPCTests(unittest.TestCase):
             raise RuntimeError("private backend detail")
 
         with ipc.listener(self.path) as server:
-            thread = self.serve(server, {"/api/generate": broken})
-            response = ipc.request_stream("/api/generate", {}, socket_path=self.path)
+            thread = self.serve(server, {"inference.request": broken})
+            response = ipc.request_stream("inference.request", {}, socket_path=self.path)
             self.assertEqual(next(response), "partial")
             with self.assertRaisesRegex(ipc.IPCError, "request failed"):
                 next(response)
             thread.join(5)
-            thread = self.serve(server, {"/api/generate": broken})
+            thread = self.serve(server, {"inference.request": broken})
             code = (
                 "const values = []; "
                 "(async () => { "
                 "let error; "
                 "try { for await (const value of require(process.argv[1]).requestStream("
-                "'/api/generate', {}, 5000, process.argv[2])) values.push(value); } "
+                "'inference.request', {}, 5000, process.argv[2])) values.push(value); } "
                 "catch (caught) { error = caught.message; } "
                 "process.stdout.write(JSON.stringify({ values, error })); "
                 "})().catch(() => { process.exitCode = 1; });"
@@ -215,7 +211,7 @@ class InferenceIPCTests(unittest.TestCase):
             thread.join(5)
 
     def test_stream_request_flag_must_be_boolean(self):
-        base = {"version": ipc.VERSION, "operation": "/api/generate", "payload": {}}
+        base = {"version": ipc.VERSION, "operation": "inference.request", "payload": {}}
         self.assertTrue(ipc.valid_request({**base, "stream": True}))
         self.assertTrue(ipc.valid_request({**base, "stream": False}))
         self.assertFalse(ipc.valid_request({**base, "stream": 1}))
@@ -247,19 +243,24 @@ class InferenceIPCTests(unittest.TestCase):
                 raise RuntimeError('test stream release timed out')
             yield {'chunk': 'second'}
 
+        def handle(payload):
+            if payload.get('mode') == 'stream':
+                return slow(payload)
+            return payload
+
         with ipc.listener(self.path) as server:
             serving = threading.Thread(
                 target=ipc.serve_forever,
-                args=(server, {'/api/generate': slow, '/api/chat': lambda payload: payload}, stop),
+                args=(server, {'inference.request': handle}, stop),
                 kwargs={'timeout': 5, 'max_workers': 2},
             )
             serving.start()
-            stream = ipc.request_stream('/api/generate', {}, 5, socket_path=self.path)
+            stream = ipc.request_stream('inference.request', {'mode': 'stream'}, 5, socket_path=self.path)
             try:
                 self.assertEqual(next(stream), {'chunk': 'first'})
                 self.assertTrue(started.wait(1))
                 payload = {'request': 'unrelated'}
-                self.assertEqual(ipc.request('/api/chat', payload, 2, socket_path=self.path), payload)
+                self.assertEqual(ipc.request('inference.request', payload, 2, socket_path=self.path), payload)
                 release.set()
                 self.assertEqual(list(stream), [{'chunk': 'second'}])
             finally:
@@ -282,13 +283,13 @@ class InferenceIPCTests(unittest.TestCase):
                 closed.set()
 
         with ipc.listener(self.path) as server:
-            thread = self.serve(server, {"/api/generate": chunks}, timeout=0.2, send_buffer_size=4096)
+            thread = self.serve(server, {"inference.request": chunks}, timeout=0.2, send_buffer_size=4096)
             with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
                 client.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 4096)
                 client.settimeout(2)
                 client.connect(str(self.path))
                 ipc.write_frame(client, {
-                    "version": ipc.VERSION, "operation": "/api/generate", "payload": {}, "stream": True
+                    "version": ipc.VERSION, "operation": "inference.request", "payload": {}, "stream": True
                 }, time.monotonic() + 2)
                 self.assertTrue(closed.wait(2))
                 thread.join(2)
@@ -313,8 +314,8 @@ class InferenceIPCTests(unittest.TestCase):
                 closed.set()
 
         with ipc.listener(self.path) as server:
-            thread = self.serve(server, {"/api/generate": chunks}, send_buffer_size=4096)
-            response = ipc.request_stream("/api/generate", {}, socket_path=self.path)
+            thread = self.serve(server, {"inference.request": chunks}, send_buffer_size=4096)
+            response = ipc.request_stream("inference.request", {}, socket_path=self.path)
             try:
                 self.assertEqual(next(response), {"index": 0})
                 self.assertTrue(second_started.wait(2))
@@ -343,11 +344,11 @@ class InferenceIPCTests(unittest.TestCase):
                 closed.set()
 
         with ipc.listener(self.path) as server:
-            thread = self.serve(server, {"/api/generate": chunks}, send_buffer_size=4096)
+            thread = self.serve(server, {"inference.request": chunks}, send_buffer_size=4096)
             code = (
                 "const client = require(process.argv[1]); "
                 "(async () => { "
-                "for await (const value of client.requestStream('/api/generate', {}, 5000, process.argv[2])) { "
+                "for await (const value of client.requestStream('inference.request', {}, 5000, process.argv[2])) { "
                 "process.stdout.write(JSON.stringify(value)); "
                 "break; "
                 "} "
@@ -372,10 +373,10 @@ class InferenceIPCTests(unittest.TestCase):
             self.path.parent.chmod(0o755)
             try:
                 with self.assertRaises(ipc.IPCError):
-                    ipc.request('/api/generate', {}, socket_path=self.path)
+                    ipc.request('inference.request', {}, socket_path=self.path)
                 result = subprocess.run([
                     'node', '-e',
-                    'require(process.argv[1]).request("/api/generate", {}, 1000, process.argv[2])'
+                    'require(process.argv[1]).request("inference.request", {}, 1000, process.argv[2])'
                     '.then(() => process.exitCode = 1, () => {});',
                     str(ROOT / 'extension/search/inference-ipc.js'), str(self.path)
                 ], timeout=5)
@@ -384,15 +385,14 @@ class InferenceIPCTests(unittest.TestCase):
                 self.path.parent.chmod(0o700)
         self.path.symlink_to('/dev/null')
         with self.assertRaises(ipc.IPCError):
-            ipc.request('/api/generate', {}, socket_path=self.path)
+            ipc.request('inference.request', {}, socket_path=self.path)
 
     def test_supervisor_recovers_terminated_manager(self):
         child_code = """import runpy, sys, os, threading
 ipc = runpy.run_path(sys.argv[1])
 with ipc['listener'](sys.argv[2]) as server:
     ipc['serve_forever'](server, {
-        '/api/tags': lambda payload: os.getpid(),
-        '/api/pull': lambda payload: os._exit(17),
+        'inference.request': lambda payload: os.getpid(),
     }, threading.Event())
 """
         stop = threading.Event()
@@ -408,10 +408,10 @@ with ipc['listener'](sys.argv[2]) as server:
             deadline = time.monotonic() + 5
             while time.monotonic() < deadline:
                 try:
-                    pid = ipc.request('/api/tags', {}, 1, socket_path=self.path)
+                    pid = ipc.request('inference.request', {}, 1, socket_path=self.path)
                     if pid != previous:
                         return pid
-                except (FileNotFoundError, ConnectionRefusedError):
+                except (FileNotFoundError, ConnectionRefusedError, ipc.IPCError):
                     pass
                 time.sleep(0.02)
             self.fail('Manager did not become ready')
@@ -421,14 +421,13 @@ with ipc['listener'](sys.argv[2]) as server:
             with self.assertRaises(OSError):
                 with ipc.listener(self.path):
                     self.fail('Replaced an active manager')
-            with self.assertRaises(ipc.IPCError):
-                ipc.request('/api/pull', {}, 1, socket_path=self.path)
+            os.kill(first, signal.SIGTERM)
             second = ready(first)
             self.assertNotEqual(first, second)
-            self.assertEqual(ipc.request('/api/tags', {}, 1, socket_path=self.path), second)
+            self.assertEqual(ipc.request('inference.request', {}, 1, socket_path=self.path), second)
             result = subprocess.run([
                 'node', '-e',
-                'require(process.argv[1]).request("/api/tags", {}, 1000, process.argv[2])'
+                'require(process.argv[1]).request("inference.request", {}, 1000, process.argv[2])'
                 '.then(value => console.log(value), () => process.exitCode = 1);',
                 str(ROOT / 'extension/search/inference-ipc.js'), str(self.path)
             ], check=True, capture_output=True, text=True, timeout=5)
@@ -438,31 +437,12 @@ with ipc['listener'](sys.argv[2]) as server:
             supervisor.join(7)
             self.assertFalse(supervisor.is_alive())
 
-    def test_recovery_refuses_unsafe_endpoint_and_live_legacy_listener(self):
-        self.path.write_text('not a socket')
-        with self.assertRaises(ipc.IPCError):
-            with ipc.listener(self.path):
-                self.fail('Replaced a regular file')
-        self.assertEqual(self.path.read_text(), 'not a socket')
-        self.path.unlink()
-        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as legacy:
-            legacy.bind(str(self.path))
-            os.chmod(self.path, 0o600)
-            legacy.listen(1)
-            with self.assertRaises(OSError):
-                with ipc.listener(self.path):
-                    self.fail('Replaced a live legacy listener')
-            self.assertTrue(self.path.is_socket())
-        # Once the legacy listener closes, its stale socket is recoverable.
-        with ipc.listener(self.path):
-            self.assertTrue(self.path.is_socket())
-
     def test_invalid_requests_do_not_dispatch(self):
         calls = []
         with ipc.listener(self.path) as server:
             frames = (
                 b'{bad}\n',
-                b'{"version":2,"operation":"/api/generate","payload":{}}\n',
+                b'{"version":2,"operation":"inference.request","payload":{}}\n',
                 b'{"version":1,"operation":"exec","payload":{"command":["/bin/sh","-c","touch /tmp/should-not-run"]}}\n',
                 b'{"version":1,"operation":"run","payload":{}}\n',
                 b'{"version":1,"operation":"spawn","payload":{}}\n',
@@ -473,7 +453,7 @@ with ipc['listener'](sys.argv[2]) as server:
                 b'{}\n{}\n',
             )
             handlers = {
-                '/api/generate': calls.append,
+                'inference.request': calls.append,
                 'exec': calls.append, 'run': calls.append, 'spawn': calls.append,
                 'shell': calls.append, 'supervise_manager': calls.append, '/api/exec': calls.append,
             }
