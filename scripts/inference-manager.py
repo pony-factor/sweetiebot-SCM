@@ -263,33 +263,61 @@ def stop_event():
     return stop
 
 
-def serve(socket_path=None):
-    path = Path(socket_path) if socket_path is not None else inference_ipc.endpoint()
+def serve(socket_path=None, trusted_root_pid=None, trusted_root_start=None):
+    if not inference_ipc.process_matches(trusted_root_pid, trusted_root_start):
+        raise RuntimeError("The trusted inference launch process is unavailable")
+    trusted_root = (trusted_root_pid, trusted_root_start)
+    path = Path(socket_path) if socket_path is not None else inference_ipc.endpoint(trusted_root)
     stop = stop_event()
+
+    def authorize(peer, operation):
+        return (
+            operation in handlers()
+            and inference_ipc.is_trusted_descendant(
+                peer.pid, trusted_root_pid, trusted_root_start,
+            )
+        )
+
     with inference_ipc.listener(path) as server:
         inference_ipc.serve_forever(
-            server, handlers(), stop, timeout=MANAGER_TIMEOUT, max_workers=16,
+            server, handlers(), stop, timeout=MANAGER_TIMEOUT,
+            authorize=authorize, max_workers=16,
         )
     return 0
 
 
-def supervise(socket_path=None):
-    path = Path(socket_path) if socket_path is not None else inference_ipc.endpoint()
+def supervise(socket_path=None, trusted_root_pid=None, trusted_root_start=None):
+    if not inference_ipc.process_matches(trusted_root_pid, trusted_root_start):
+        raise RuntimeError("The trusted inference launch process is unavailable")
+    trusted_root = (trusted_root_pid, trusted_root_start)
+    path = Path(socket_path) if socket_path is not None else inference_ipc.endpoint(trusted_root)
     inference_ipc.check_directory(path, create=True)
     stop = stop_event()
+
+    def watch_trusted_root():
+        while not stop.wait(1):
+            if not inference_ipc.process_matches(trusted_root_pid, trusted_root_start):
+                stop.set()
+                return
+
+    watcher = threading.Thread(target=watch_trusted_root, daemon=True)
+    watcher.start()
     supervisor_lease = path.with_name(path.name + ".supervisor")
     try:
         with inference_ipc.manager_lease(supervisor_lease):
             command = [
                 _sb_sys.executable, str(Path(__file__).resolve()),
                 "--serve", "--socket-path", str(path),
+                "--trusted-root-pid", str(trusted_root_pid),
+                "--trusted-root-start", str(trusted_root_start),
             ]
             inference_ipc.supervise_manager(command, stop, stable_after=30)
     except BlockingIOError:
-        # Another supervisor already owns this account's manager lifecycle.
         return 0
+    finally:
+        stop.set()
+        watcher.join(timeout=1)
     return 0
-
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
@@ -297,10 +325,12 @@ def main(argv=None):
     mode.add_argument("--serve", action="store_true")
     mode.add_argument("--supervise", action="store_true")
     parser.add_argument("--socket-path")
+    parser.add_argument("--trusted-root-pid", type=int)
+    parser.add_argument("--trusted-root-start")
     args = parser.parse_args(argv)
     if args.serve:
-        return serve(args.socket_path)
-    return supervise(args.socket_path)
+        return serve(args.socket_path, args.trusted_root_pid, args.trusted_root_start)
+    return supervise(args.socket_path, args.trusted_root_pid, args.trusted_root_start)
 
 
 if __name__ == "__main__":
