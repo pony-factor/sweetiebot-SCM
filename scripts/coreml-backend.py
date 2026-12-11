@@ -27,6 +27,9 @@ import subprocess
 import sys
 import threading
 import time
+import uuid
+
+from model_residency import REGISTRY
 
 MAX_RESPONSE_BYTES = 2 * 1024 * 1024
 MAX_REQUEST_BYTES = 256 * 1024
@@ -42,12 +45,16 @@ class ModelWorker:
     def __init__(self, command: str):
         self.command = str(Path(command).expanduser())
         self.process = None
+        self.runner = None
         self.pending = bytearray()
         self.lock = threading.Lock()
 
     def close(self):
         process = self.process
         self.process = None
+        if self.runner is not None:
+            REGISTRY.coreml_exited(self.runner)
+            self.runner = None
         self.pending.clear()
         if process is not None:
             if process.poll() is None:
@@ -72,6 +79,7 @@ class ModelWorker:
             stdin=subprocess.PIPE, stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL, bufsize=0, close_fds=True,
         )
+        self.runner = uuid.uuid4().hex
 
     def request(self, data: dict, timeout: float) -> dict:
         payload = (json.dumps(data, ensure_ascii=False) + "\n").encode("utf-8")
@@ -105,6 +113,8 @@ class ModelWorker:
                     raise ValueError("Core ML bridge returned an invalid response")
                 if result.get("error"):
                     raise RuntimeError("Core ML inference failed: " + str(result["error"])[:200])
+                process = self.process
+                REGISTRY.coreml_loaded(self.runner, data['model'], lambda: process.poll() is None)
                 return result
             except Exception:
                 self.close()

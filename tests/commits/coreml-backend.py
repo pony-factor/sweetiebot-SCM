@@ -78,6 +78,10 @@ class CoreMLBackendTests(unittest.TestCase):
                 self.assertEqual(before, worker.process.pid)
                 self.assertIn("Connect AI runtime", first["response"])
                 self.assertEqual(first, second)
+                models = coreml.REGISTRY.snapshot()[1]
+                self.assertEqual([(m.backend, m.model) for m in models], [("coreml", payload["model"])])
+                worker.close()
+                self.assertEqual(coreml.REGISTRY.snapshot()[1], ())
 
     def test_commit_routing_is_opt_in_and_keeps_ollama_default(self):
         with patch.dict(os.environ, {"SWEETIEBOT_AI_BACKEND": "coreml"}):
