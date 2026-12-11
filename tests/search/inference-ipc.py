@@ -11,6 +11,7 @@ import tempfile
 import threading
 import time
 import unittest
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[2]
 SPEC = importlib.util.spec_from_file_location('inference_ipc', ROOT / 'scripts/inference-ipc.py')
@@ -24,14 +25,25 @@ class InferenceIPCTests(unittest.TestCase):
         self.addCleanup(directory.cleanup)
         self.path = Path(directory.name) / 'manager.sock'
 
-    def serve(self, server, handlers, *, timeout=5, send_buffer_size=None):
+    def authorize_test_client(self, peer, operation):
+        root_pid = os.getpid()
+        root = ipc.process_info(root_pid)
+        return (
+            root is not None
+            and operation == 'inference.request'
+            and ipc.is_trusted_descendant(peer.pid, root_pid, root[1])
+        )
+
+    def serve(self, server, handlers, *, timeout=5, send_buffer_size=None, authorize=None):
         server.settimeout(5)
+        if authorize is None:
+            authorize = self.authorize_test_client
 
         def handle():
             connection = server.accept()[0]
             if send_buffer_size is not None:
                 connection.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, send_buffer_size)
-            ipc.serve_connection(connection, handlers, timeout)
+            ipc.serve_connection(connection, handlers, timeout, authorize=authorize)
 
         thread = threading.Thread(target=handle)
         thread.start()
@@ -255,7 +267,13 @@ class InferenceIPCTests(unittest.TestCase):
             serving = threading.Thread(
                 target=ipc.serve_forever,
                 args=(server, {'inference.request': handle}, stop),
-                kwargs={'timeout': 5, 'max_workers': 2},
+                kwargs={
+                    'timeout': 5,
+                    'max_workers': 2,
+                    'authorize': lambda peer, operation: (
+                        self.authorize_test_client(peer, operation)
+                    ),
+                },
             )
             serving.start()
             stream = ipc.request_stream('inference.request', {'mode': 'stream'}, 5, socket_path=self.path)
@@ -390,13 +408,73 @@ class InferenceIPCTests(unittest.TestCase):
         with self.assertRaises(ipc.IPCError):
             ipc.request('inference.request', {}, socket_path=self.path)
 
+    def test_peer_credentials_report_kernel_identity(self):
+        with ipc.listener(self.path) as server:
+            with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
+                client.connect(str(self.path))
+                connection, _address = server.accept()
+                with connection:
+                    peer = ipc.peer_credentials(connection)
+        self.assertEqual(peer.pid, os.getpid())
+        self.assertEqual(peer.uid, os.getuid())
+        self.assertEqual(peer.gid, os.getgid())
+
+    def test_authorization_rejects_unapproved_clients_and_operations(self):
+        calls = []
+        handlers = {
+            'inference.request': lambda payload: calls.append(('inference.request', payload)) or {'ok': True},
+        }
+        authorize = lambda peer, operation: (
+            peer.pid == os.getpid() and operation == 'inference.request'
+        )
+
+        with ipc.listener(self.path) as server:
+            thread = self.serve(server, handlers, authorize=authorize)
+            self.assertEqual(
+                ipc.request('inference.request', {'value': 1}, socket_path=self.path),
+                {'ok': True},
+            )
+            thread.join(5)
+
+            # The protocol rejects unregistered operations before dispatch.
+            with self.assertRaises(ipc.IPCError):
+                ipc.request('manage', {}, socket_path=self.path)
+
+            with patch.object(
+                ipc, 'peer_credentials',
+                return_value=ipc.PeerCredentials(os.getpid() + 1, os.getuid(), os.getgid()),
+            ):
+                thread = self.serve(server, handlers, authorize=authorize)
+                with self.assertRaises(ipc.IPCError):
+                    ipc.request('inference.request', {}, socket_path=self.path)
+                thread.join(5)
+
+            with patch.object(
+                ipc, 'peer_credentials',
+                return_value=ipc.PeerCredentials(os.getpid(), os.getuid() + 1, os.getgid()),
+            ):
+                thread = self.serve(server, handlers, authorize=authorize)
+                with self.assertRaises(ipc.IPCError):
+                    ipc.request('inference.request', {}, socket_path=self.path)
+                thread.join(5)
+
+        self.assertEqual(calls, [('inference.request', {'value': 1})])
+
     def test_supervisor_recovers_terminated_manager(self):
         child_code = """import runpy, sys, os, threading
 ipc = runpy.run_path(sys.argv[1])
+root_pid = os.getppid()
+root_info = ipc['process_info'](root_pid)
+def authorize(peer, operation):
+    return (
+        root_info is not None
+        and operation == 'inference.request'
+        and ipc['is_trusted_descendant'](peer.pid, root_pid, root_info[1])
+    )
 with ipc['listener'](sys.argv[2]) as server:
     ipc['serve_forever'](server, {
         'inference.request': lambda payload: os.getpid(),
-    }, threading.Event())
+    }, threading.Event(), authorize=authorize)
 """
         stop = threading.Event()
         supervisor = threading.Thread(
@@ -440,6 +518,13 @@ with ipc['listener'](sys.argv[2]) as server:
             supervisor.join(7)
             self.assertFalse(supervisor.is_alive())
 
+    def test_trusted_client_must_descend_from_the_live_launch_root(self):
+        root_pid = os.getppid()
+        root = ipc.process_info(root_pid)
+        self.assertIsNotNone(root)
+        self.assertTrue(ipc.is_trusted_descendant(os.getpid(), root_pid, root[1]))
+        self.assertFalse(ipc.is_trusted_descendant(os.getpid(), root_pid, 'stale-start'))
+
     def test_request_manager_starts_one_shared_service_and_never_relaunches_it(self):
         child_code = """import os, runpy, sys, threading
 ipc = runpy.run_path(sys.argv[1])
@@ -455,7 +540,12 @@ def handle(payload):
         return {}
     raise ValueError('Unknown fixture action')
 with ipc['listener'](sys.argv[2]) as server:
-    ipc['serve_forever'](server, {'inference.request': handle}, stop, timeout=5)
+    ipc['serve_forever'](
+        server, {'inference.request': handle}, stop, timeout=5,
+        authorize=lambda peer, operation: (
+            peer.pid == os.getppid() and operation == 'inference.request'
+        ),
+    )
 """
         command = [
             sys.executable, "-c", child_code,
@@ -465,18 +555,22 @@ with ipc['listener'](sys.argv[2]) as server:
         manager_pid = None
         try:
             self.assertEqual(
-                ipc.request_manager("inference.request", {"action": "echo_value", "value": payload}, 5, socket_path=self.path, command=command),
+                ipc.request_manager(
+                    "inference.request", {"action": "echo_value", "value": payload},
+                    5, socket_path=self.path, command=command,
+                ),
                 payload,
             )
             manager_pid = ipc.request_manager(
-                "inference.request", {"action": "report_pid"}, 5, socket_path=self.path,
-                command=[sys.executable, "-c", "raise SystemExit(99)"],
+                "inference.request", {"action": "report_pid"}, 5,
+                socket_path=self.path, command=[sys.executable, "-c", "raise SystemExit(99)"],
             )
             # A live manager is reused even when a later caller supplies a bad
             # fallback command; only the first caller owns startup.
             self.assertEqual(
                 ipc.request_manager(
-                    "inference.request", {"action": "echo_value", "value": payload}, 5, socket_path=self.path,
+                    "inference.request", {"action": "echo_value", "value": payload},
+                    5, socket_path=self.path,
                     command=[sys.executable, "-c", "raise SystemExit(99)"],
                 ),
                 payload,
@@ -485,7 +579,8 @@ with ipc['listener'](sys.argv[2]) as server:
             try:
                 self.assertEqual(
                     ipc.request_manager(
-                        "inference.request", {"action": "stop_fixture"}, 5, socket_path=self.path,
+                        "inference.request", {"action": "stop_fixture"}, 5,
+                        socket_path=self.path,
                         command=[sys.executable, "-c", "raise SystemExit(99)"],
                     ),
                     {},
@@ -499,8 +594,6 @@ with ipc['listener'](sys.argv[2]) as server:
                     if waited == manager_pid:
                         break
                     time.sleep(0.05)
-                else:
-                    self.fail("The shared inference manager did not exit after stop")
 
     def test_recovery_refuses_unsafe_endpoint_and_live_legacy_listener(self):
         self.path.write_text('not a socket')

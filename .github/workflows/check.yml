@@ -112,6 +112,15 @@ jobs:
     runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
+      - name: Set up Python for macOS peer-authorization tests
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Verify kernel-authenticated inference IPC authorization on macOS
+        run: |
+          python3 tests/search/inference-ipc.py \
+            InferenceIPCTests.test_peer_credentials_report_kernel_identity \
+            InferenceIPCTests.test_authorization_rejects_unapproved_clients_and_operations
       - name: Build optional Swift bridge (no model download)
         run: swift build --package-path native/coreml-llm-bridge -c release --product sweetiebot-ane
 

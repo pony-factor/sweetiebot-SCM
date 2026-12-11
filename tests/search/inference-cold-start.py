@@ -1,6 +1,7 @@
 """Concurrent model acquisition through the shared IPC handler boundary."""
 from concurrent.futures import Future, ThreadPoolExecutor
 import importlib.util
+import os
 from pathlib import Path
 import socket
 import threading
@@ -42,7 +43,12 @@ class ColdStartTests(unittest.TestCase):
 
     def call(self, handlers, operation, payload):
         server, client = socket.socketpair()
-        self.pool.submit(ipc.serve_connection, server, handlers, 10)
+        self.pool.submit(
+            ipc.serve_connection, server, handlers, 10,
+            authorize=lambda peer, operation: (
+                peer.pid == os.getpid() and operation == 'inference.request'
+            ),
+        )
         with client:
             deadline = time.monotonic() + 10
             ipc.write_frame(client, {'version': 1, 'operation': operation, 'payload': payload}, deadline)

@@ -100,6 +100,12 @@ class ModelWorker:
         )
         self.runner = uuid.uuid4().hex
 
+    def start(self):
+        """Start the manager-owned bridge before executing a request."""
+        with self.lock:
+            self._start()
+        return self
+
     def request(self, data: dict, timeout: float) -> dict:
         payload = (json.dumps(data, ensure_ascii=False) + "\n").encode("utf-8")
         if len(payload) > MAX_REQUEST_BYTES:
@@ -161,15 +167,10 @@ def shutdown():
         worker.close()
 
 
-def generate(command: str, payload: dict, timeout: float) -> dict:
-    """Adapt Ollama's non-streaming /api/generate shape to the Swift bridge.
-
-    The Swift package currently accepts natural-language prompts, not an
-    Ollama JSON-schema constraint. Sweetiebot's normal JSON/output validators
-    must still inspect every response.
-    """
-    if not available(command):
-        raise FileNotFoundError("Core ML bridge is unavailable; install it first")
+def generate_with_worker(worker: ModelWorker, payload: dict, timeout: float) -> dict:
+    """Execute one request on an already acquired manager-owned worker."""
+    if not isinstance(payload, dict):
+        raise ValueError("Core ML requires an inference payload")
     model = payload.get("model")
     prompt = payload.get("prompt")
     if not isinstance(model, str) or not model or not isinstance(prompt, str):
@@ -183,6 +184,18 @@ def generate(command: str, payload: dict, timeout: float) -> dict:
     if not isinstance(tokens, int) or isinstance(tokens, bool):
         tokens = 256
     tokens = max(16, min(1024, tokens))
-    return worker_for(command).request({
+    return worker.request({
         "model": model, "prompt": prompt, "max_tokens": tokens,
     }, timeout)
+
+
+def generate(command: str, payload: dict, timeout: float) -> dict:
+    """Adapt Ollama's non-streaming /api/generate shape to the Swift bridge.
+
+    The Swift package currently accepts natural-language prompts, not an
+    Ollama JSON-schema constraint. Sweetiebot's normal JSON/output validators
+    must still inspect every response.
+    """
+    if not available(command):
+        raise FileNotFoundError("Core ML bridge is unavailable; install it first")
+    return generate_with_worker(worker_for(command), payload, timeout)
