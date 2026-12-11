@@ -76,6 +76,32 @@ affected identity; this single-identity gate is not sufficient for a whole
 backend restart. This guard does not control eviction by an external backend,
 and does not change the existing direct clients before their manager migration.
 
+
+## Request-local inference contexts
+
+Concurrent stateful backend adapters should register operations with
+`context_model_handler(resolve_identity, load_runner, create_context, execute,
+release_context)`. The resolved runner identity identifies shared weights and
+compatible runner configuration, not a conversation or a mutable generation
+session. Each admitted call obtains its own context from `create_context(runner)`
+after runner acquisition, then passes that context and its own payload to
+`execute`. The adapter must allocate separate mutable state, including
+attention/KV cache, token positions, and sampler state, or lease an isolated
+backend sequence slot. A new wrapper around shared mutable state is not sufficient.
+
+The coordinator rejects a runner returned as its own context and simultaneous
+reuse of the same context object. It releases each successfully claimed context
+in a finally block before dropping the active-runner claim, including on execution
+failure. A release callback must discard/reset request state and finish before
+returning; if allocation fails, the allocator must clean up partial allocations.
+Do not return lazy streams that continue using a released context. Backend slot
+isolation and cleanup remain the adapter's responsibility.
+
+The existing direct Ollama HTTP clients delegate per-request sequence allocation
+to Ollama. The optional Core ML bridge serializes generation within a worker;
+it is not made concurrently reentrant by this manager-side interface. The
+regression suite uses independent simulated KV buffers, not a live model.
+
 ## Request-scoped cancellation
 
 Direct JavaScript Ollama callers may pass an optional AbortSignal to the lease
