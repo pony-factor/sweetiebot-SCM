@@ -592,7 +592,7 @@ async function activate(context) {
     watcher.onDidDelete(uri => index.remove(uri))
   );
 
-  void index.load().then(() => index.refresh()).catch(error => {
+  void index.refreshAutomatically().catch(error => {
     console.error('Workspace Search startup index sync failed:', error);
   });
 
@@ -600,7 +600,7 @@ async function activate(context) {
   const indexSyncTimer = setInterval(() => {
     if (indexSyncRunning || !settings().autoReindex) return;
     indexSyncRunning = true;
-    void Promise.all([index.refresh(), ...(githubIndex.loaded ? [githubIndex.refresh()] : [])]).catch(error => {
+    void Promise.all([index.refreshAutomatically(), ...(githubIndex.loaded ? [githubIndex.refreshAutomatically()] : [])]).catch(error => {
       console.error('Workspace Search automatic index sync failed:', error);
     }).finally(() => {
       indexSyncRunning = false;

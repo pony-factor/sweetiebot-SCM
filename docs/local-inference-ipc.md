@@ -1,10 +1,29 @@
 # Local inference IPC
 
 The shared manager can use the transport in [inference-ipc.py](../scripts/inference-ipc.py).
-The Python `request` function and [JavaScript client](../extension/search/inference-ipc.js)
+The Python request function and [JavaScript client](../extension/search/inference-ipc.js)
 implement the same version 1 protocol. Each connection carries one newline-delimited
-UTF-8 JSON request with `version`, `operation`, and object `payload`, followed by a
-response containing `version`, `ok`, and (on success) `result`.
+UTF-8 JSON request with version, operation, and object payload. A normal request
+receives a single response containing version, ok, and (on success) result; the same
+interface also supports opt-in streaming responses.
+
+## Streaming responses
+
+Use Python request_stream(operation, payload) or JavaScript
+requestStream(operation, payload) to receive an asynchronous sequence of result
+items. The client adds stream: true to the request. A registered handler must then
+return an iterable; each yielded item is sent as its own newline-delimited response
+frame with stream: true and result. The manager finishes with an explicit
+done: true frame, including for an empty stream. A handler failure sends a generic
+stream error frame, so consumers can receive earlier items and then observe an error
+without exposing backend exception details.
+
+Streaming and non-streaming requests each use one connection and the existing
+300-second default deadline and 16 MiB per-frame limit. Ordinary request calls
+retain their original one-frame response contract. Closing the Python generator or
+breaking from the JavaScript async iterator closes the client connection; handlers
+should use generator cleanup to release request resources. Requests are never
+replayed after partial output.
 
 The default Unix socket is `/tmp/sweetiebot-inference-<uid>/manager.sock`.
 Both clients require an account-owned 0700 directory and 0600 socket below
@@ -18,13 +37,22 @@ The listener holds a process-lifetime, account-private file lease. After a
 manager exits, a replacement may remove a validated stale socket only when a
 connection is explicitly refused. Active listeners, unsafe filesystem entries,
 and other connection failures are not treated as stale. The manager supplies
-an explicit operation-to-handler mapping to `serve_connection`; unknown
+an explicit operation-to-handler mapping. Use `serve_forever(server, handlers,
+stop, max_workers=16)` for the bounded accept loop; each connection, including
+its full response stream, occupies one worker. A slow stream therefore does
+not hold the accept loop or prevent unrelated requests from using available
+workers. When all workers are busy, new connections remain in the listener's
+bounded backlog instead of entering an unbounded executor queue. The default
+is 16 workers (configurable from 1 to 64); use at least two when unrelated
+requests must progress alongside a stream. Shutdown stops accepting and waits
+for active handlers to finish. Managers with their own concurrency layer can
+submit each accepted connection to `serve_connection` directly. Unknown
 operations and malformed frames fail without dispatch. Requests and responses
 are limited to 16 MiB each, and socket I/O uses a deadline (300 seconds by
-default). Handler scheduling, cancellation, authorization of operation
-semantics, and model lifecycle remain the manager's responsibilities. Errors
-do not echo request bodies or handler exceptions. This transport does not
-change existing Ollama consumers or their scheduling policy.
+default). Cancellation, authorization of operation semantics, and model
+lifecycle remain the manager's responsibilities. Errors do not echo request
+bodies or handler exceptions. This transport does not change existing Ollama
+consumers or their scheduling policy.
 
 The manager launcher can run `supervise_manager(command, stop)` in a long-lived
 owner process, where `command` is the trusted local manager executable and
@@ -49,12 +77,28 @@ residency and starts the runner only if needed, publishing the resident runner
 before returning. Concurrent requests for that identity await the same acquisition
 result or failure; unrelated identities proceed independently. Each caller then
 executes its own inference operation. Completed acquisitions are removed so the
-registry remains authoritative and failed loads can be retried. The manager remains
+registry remains authoritative and ordinary failed loads can be retried. The manager remains
 responsible for runner lifetime, execution admission, and cancellation.
 
 This is the manager-side coordination boundary; existing direct Ollama and Core ML
 clients are unchanged until they are routed through the shared manager. Run the
 concurrency regression tests with `python3 tests/search/inference-cold-start.py`.
+
+## Insufficient-memory retry cooldown
+
+Backend adapters should raise `InsufficientMemoryError` for confirmed
+insufficient-memory responses, rather than treating unrelated provider errors
+as memory failures. A Python `MemoryError` is handled the same way. When
+acquisition or execution reports either error, the coordinator blocks new
+acquisitions of that resolved identity for 30 seconds using a monotonic clock.
+The original failure is propagated; no request is replayed. Requests during
+the cooldown fail before the loader (including any pressure-driven eviction)
+can run again. Rejected retries do not extend the cooldown, unrelated runner
+identities can progress, and intentional idle cleanup remains available.
+After expiration a new request may attempt acquisition; another real memory
+failure starts a new cooldown. Expired records are pruned on acquisition.
+This is manager-side protection and does not control external Ollama eviction
+or direct clients that have not migrated to the shared manager.
 
 ## Active-runner eviction protection
 
@@ -95,6 +139,18 @@ five seconds. It rechecks the live memory reading after each synchronous unload,
 never assumes a reported size was reclaimed, and stops on sufficient or unknown
 headroom. Failed unloads are skipped for the current pass. The unload callback
 must revalidate the target and ownership and complete the unload or raise.
+Residency hysteresis distinguishes a request capacity shortfall from pressure
+on the additional system reserve. When the available memory can hold the
+request but not its reserve, keep runners warm for at least 30 seconds of
+idle time (or the configured minimum idle time, if longer). A request that
+cannot fit may reclaim idle runners after the shorter five-second safety
+window. Each completed use restarts the idle window; each fresh memory sample
+recomputes eligibility, so recovering capacity never carries the more
+aggressive eviction policy into the reserve-only band. The manager may defer
+admission when protected runners leave insufficient reserve; the policy does
+not authorize bypassing the memory budget. An explicit intentional unload
+still uses the existing active-runner gate.
+
 The same active-runner gate prevents concurrent acquisitions or unloads, and
 an intervening use invalidates the selection. This is a manager-side policy;
 legacy direct Ollama clients still rely on Ollama's eviction, and no external
@@ -111,3 +167,19 @@ or abandonment. Cancellation never stops the Ollama service or unloads a runner.
 This is cooperative cancellation: callers must pass the supplied lease signal to
 their transport and settle the task after abort. The IPC manager's handler-level
 cancellation remains a separate integration boundary.
+
+## Concurrent sampling settings
+
+Use the runner identity helper as the model handler's resolver. Requests with
+the same resolved artifact and effective load configuration may share one
+runner even when temperature, seed, top-p, top-k, repetition penalties, stop
+sequences, or output limits differ. Each execution receives its original
+request payload; never store sampling options or random-number generator state
+on the shared runner as mutable request defaults. A backend adapter must use
+request-local sampling state (or serialize execution if it cannot isolate that
+state). A different context allocation remains a load-configuration distinction.
+
+The cold-start regression suite overlaps generation and chat executions with
+distinct sampling options on a single synthetic runner and checks that neither
+request receives the other's settings. This checks the manager boundary, not
+live backend token generation or concurrent Core ML execution.
