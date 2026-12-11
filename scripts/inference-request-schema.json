@@ -17,6 +17,13 @@
       "properties": {
         "model": { "type": "string", "pattern": "\\S" },
         "stream": { "type": "boolean" },
+        "format": {
+          "description": "Ollama structured output mode or a JSON Schema object.",
+          "oneOf": [
+            { "const": "json" },
+            { "type": "object" }
+          ]
+        },
         "options": { "type": "object" },
         "keep_alive": { "type": ["string", "number"] }
       }

@@ -243,6 +243,48 @@ class WorkerTests(unittest.TestCase):
                 worker.recover(worker.LEGACY_URL, 2, Path(folder))
             spawn.assert_not_called()
 
+    def test_parallelism_configuration_is_strict_and_bounded(self):
+        for raw, expected in (("1", 1), ("4", 4), ("64", 64), ("0", None),
+                              ("65", None), ("4.0", None), (" 4", None), ("", None)):
+            with self.subTest(raw=raw):
+                self.assertEqual(worker.configured_parallelism({"OLLAMA_NUM_PARALLEL": raw}), expected)
+        self.assertIsNone(worker.configured_parallelism({}))
+
+    def test_detected_capabilities_separate_server_parallelism_from_batch_api(self):
+        with tempfile.TemporaryDirectory() as folder:
+            with patch.object(worker, "api_version", return_value="0.3.4"):
+                with patch.object(scheduler, "read_backend_capabilities",
+                                  return_value={"version": 1, "backend": "ollama", "parallelism": 4}):
+                    capabilities = worker.detect_backend_capabilities(state_directory=Path(folder))
+        self.assertEqual(capabilities, {
+            "backend": "ollama",
+            "available": True,
+            "version": "0.3.4",
+            "concurrency": {
+                "max_parallel_requests_per_model": 4,
+                "supports_parallel_requests": True,
+            },
+            "batching": {
+                "compatible_generation_requests": True,
+                "embedding_inputs": True,
+                "generation_input_arrays": False,
+            },
+            "configuration_source": "sweetiebot-managed",
+        })
+        with patch.object(worker, "api_version", return_value="0.3.3"):
+            with patch.object(scheduler, "read_backend_capabilities", return_value=None):
+                capabilities = worker.detect_backend_capabilities(state_directory=Path("/unused"))
+        self.assertIsNone(capabilities["concurrency"]["max_parallel_requests_per_model"])
+        self.assertIsNone(capabilities["concurrency"]["supports_parallel_requests"])
+        self.assertIsNone(capabilities["batching"]["compatible_generation_requests"])
+        self.assertFalse(capabilities["batching"]["embedding_inputs"])
+        self.assertFalse(capabilities["batching"]["generation_input_arrays"])
+        self.assertEqual(capabilities["configuration_source"], "unknown")
+        with patch.object(worker, "api_version", return_value=None):
+            capabilities = worker.detect_backend_capabilities(state_directory=Path("/unused"))
+        self.assertFalse(capabilities["available"])
+        self.assertIsNone(capabilities["batching"]["embedding_inputs"])
+
     def test_recovery_starts_the_cli_on_the_shared_port(self):
         with tempfile.TemporaryDirectory() as folder, \
                     patch.dict(worker.os.environ):
@@ -252,8 +294,12 @@ class WorkerTests(unittest.TestCase):
                     patch.object(worker.shutil, 'which', return_value='/bin/echo'), \
                     patch.object(worker, 'ready', side_effect=[False, True]), \
                     patch.object(worker.subprocess, 'Popen') as spawn:
+                spawn.return_value.poll.return_value = None
                 worker.recover(worker.URL, 2, Path(folder))
             self.assertEqual(spawn.call_args.args[0], ['/bin/echo', 'serve'])
+            self.assertEqual(json.loads((Path(folder) / scheduler.BACKEND_CAPABILITIES_FILE).read_text()), {
+                "version": 1, "backend": "ollama", "parallelism": 4
+            })
             self.assertEqual(spawn.call_args.kwargs['env']['OLLAMA_HOST'], '127.0.0.1:11434')
             self.assertEqual(spawn.call_args.kwargs['env']['OLLAMA_MAX_LOADED_MODELS'], '3')
             self.assertEqual(spawn.call_args.kwargs['env']['OLLAMA_NUM_PARALLEL'], '4')
@@ -268,9 +314,11 @@ class WorkerTests(unittest.TestCase):
                     patch.object(worker, "installed_binary", return_value="/bin/echo"), \
                     patch.object(worker, "ready", side_effect=[False, True]), \
                     patch.object(worker.subprocess, "Popen") as spawn:
+                spawn.return_value.poll.return_value = None
                 worker.recover(worker.URL, 2, Path(folder))
                 self.assertEqual(spawn.call_args.kwargs["env"]["OLLAMA_MAX_LOADED_MODELS"], limit)
                 self.assertEqual(spawn.call_args.kwargs["env"]["OLLAMA_NUM_PARALLEL"], parallel)
+                self.assertEqual(json.loads((Path(folder) / scheduler.BACKEND_CAPABILITIES_FILE).read_text())["parallelism"], int(parallel))
 
     def test_recovery_never_restarts_running_shared_server_to_change_residency(self):
         with tempfile.TemporaryDirectory() as folder, \
@@ -309,6 +357,9 @@ class WorkerTests(unittest.TestCase):
                     with self.assertRaises(worker.OllamaUnavailable):
                         worker.recover(worker.URL, 0.3, Path(folder))
                     self.assertIsNone(children[0].poll())
+                    self.assertEqual(scheduler.read_backend_capabilities(Path(folder)), {
+                        "version": 1, "backend": "ollama", "parallelism": 4
+                    })
                     # Another application startup must not launch a duplicate
                     # even though the original caller has released its fd.
                     with self.assertRaises(worker.OllamaUnavailable):
@@ -321,6 +372,7 @@ class WorkerTests(unittest.TestCase):
                     self.assertEqual(spawn.call_count, 1)
                     children[0].terminate()
                     children[0].wait(timeout=5)
+                    self.assertIsNone(scheduler.read_backend_capabilities(Path(folder)))
                     # Exiting releases the kernel lock, allowing recovery.
                     ready.side_effect = [False, True]
                     worker.recover(worker.URL, 2, Path(folder))
@@ -361,6 +413,51 @@ class SystemMemoryReserveTests(unittest.TestCase):
 
 
 class SharedSchedulerTests(unittest.TestCase):
+    def test_managed_backend_capabilities_require_the_live_startup_lease(self):
+        with tempfile.TemporaryDirectory() as folder:
+            directory = Path(folder)
+            self.assertTrue(scheduler.write_backend_capabilities(directory, 4))
+            self.assertIsNone(scheduler.read_backend_capabilities(directory))
+            code = (
+                "import importlib.util, sys, time; from pathlib import Path; "
+                "spec=importlib.util.spec_from_file_location('scheduler', sys.argv[1]); "
+                "module=importlib.util.module_from_spec(spec); spec.loader.exec_module(module); "
+                "fd=module.open_lock(Path(sys.argv[2]) / '.ollama-start-11434.lock'); "
+                "assert module.try_lock(fd); print('ready', flush=True); time.sleep(60)"
+            )
+            child = subprocess.Popen([sys.executable, "-c", code, scheduler.__file__, folder],
+                                     stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+            try:
+                self.assertEqual(child.stdout.readline().strip(), "ready")
+                self.assertEqual(scheduler.read_backend_capabilities(directory), {
+                    "version": 1, "backend": "ollama", "parallelism": 4
+                })
+                self.assertEqual(scheduler.backend_parallelism(directory), 4)
+                self.assertEqual(scheduler.model_limits(directory)[1], 4)
+            finally:
+                child.terminate()
+                child.wait(timeout=5)
+                child.stdout.close()
+                child.stderr.close()
+            self.assertIsNone(scheduler.read_backend_capabilities(directory))
+            self.assertIsNone(scheduler.backend_parallelism(directory))
+            for invalid in (0, 65, True, 4.0):
+                self.assertFalse(scheduler.write_backend_capabilities(directory, invalid))
+
+    def test_coreml_identity_serializes_all_models(self):
+        first = scheduler.model_identity("/api/generate", {"model": "first"}, backend="coreml")
+        second = scheduler.model_identity("/api/generate", {"model": "second"}, backend="coreml")
+        self.assertEqual(first, scheduler.COREML_MODEL_KEY)
+        self.assertEqual(first, second)
+        with tempfile.TemporaryDirectory() as folder:
+            directory = Path(folder)
+            kwargs = dict(directory=directory, reserve_mib=8192,
+                          memory_probe=lambda: 1000000, source="coreml")
+            with scheduler.request_slot(model_key=first, **kwargs):
+                with self.assertRaises(TimeoutError):
+                    with scheduler.request_slot(model_key=second, wait_timeout=.05, **kwargs):
+                        self.fail("A second Core ML request bypassed the adapter's serial worker.")
+
     def test_model_identity_and_configuration(self):
         key = scheduler.model_identity("/api/generate", {"model": "Shared"})
         self.assertEqual(key, scheduler.model_identity("/api/embed", {"model": "shared:latest", "options": {"num_ctx": 8192}}))
@@ -370,16 +467,26 @@ class SharedSchedulerTests(unittest.TestCase):
             "console.log(require(process.argv[1]).modelIdentity('/api/chat', {model:'SHARED:latest'}))",
             str(js)], capture_output=True, text=True, check=True, timeout=10)
         self.assertEqual(result.stdout.strip(), key)
+        coreml_key = scheduler.model_identity("/api/generate", {"model": "qwen3.5-2b"}, backend="coreml")
+        self.assertEqual(coreml_key, scheduler.COREML_MODEL_KEY)
         with tempfile.TemporaryDirectory() as folder:
             directory = Path(folder)
             setting = directory / scheduler.MODEL_LIMIT_FILE
-            self.assertEqual(scheduler.model_limits(directory), ({}, None))
+            self.assertEqual(scheduler.model_limits(directory),
+                             ({scheduler.COREML_MODEL_KEY: 1}, 1))
             setting.write_text('{"shared": 2}')
             setting.chmod(0o600)
-            self.assertEqual(scheduler.model_limits(directory), ({key: 2}, None))
+            with patch.object(scheduler, "backend_parallelism", return_value=4):
+                self.assertEqual(scheduler.model_limits(directory),
+                                 ({scheduler.COREML_MODEL_KEY: 1, key: 2}, 4))
             for invalid in ('{"shared":true}', '{"shared":0}', '{"shared":65}', '{"shared":1,"shared:latest":2}', '[]'):
                 setting.write_text(invalid)
-                self.assertEqual(scheduler.model_limits(directory), ({}, 1))
+                self.assertEqual(scheduler.model_limits(directory),
+                                 ({scheduler.COREML_MODEL_KEY: 1}, 1))
+
+    def test_unidentified_requests_use_the_global_limit_not_a_model_cap(self):
+        self.assertTrue(scheduler.model_available("", {"": 3}, {}, 1))
+        self.assertFalse(scheduler.model_available("a" * 64, {"": 1}, {}, 1))
 
     def test_model_limit_counts_all_priorities_and_preserves_other_capacity(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -568,13 +675,23 @@ class SharedSchedulerTests(unittest.TestCase):
             finished = [r for r in records if r["event"] == "inference_finished"]
             self.assertEqual({r["outcome"] for r in finished}, {"completed", "failed", "queue_timeout", "cancelled"})
             completed = next(r for r in finished if r["outcome"] == "completed")
+            queued = next(r for r in records if r["event"] == "inference_queued" and r["request_id"] == completed["request_id"])
             admitted = next(r for r in records if r["event"] == "inference_admitted" and r["request_id"] == completed["request_id"])
+            self.assertEqual(queued["outcome"], "queued")
+            self.assertEqual(queued["source"], "search")
+            self.assertEqual(queued["queue_ms"], 0)
+            self.assertLessEqual(queued["timestamp"], admitted["timestamp"])
             self.assertEqual(admitted["source"], "search")
             self.assertEqual(admitted["available_mib"], 32768)
             self.assertEqual(admitted["active_count"], 1)
             self.assertEqual(completed["reserve_mib"], 8192)
             self.assertIn("queue_ms", completed)
             self.assertIn("duration_ms", completed)
+            timed_out = next(r for r in finished if r["outcome"] == "queue_timeout")
+            timeout_queued = next(r for r in records if r["event"] == "inference_queued" and r["request_id"] == timed_out["request_id"])
+            self.assertEqual(timeout_queued["source"], "privacy")
+            cancelled = next(r for r in finished if r["outcome"] == "cancelled")
+            self.assertFalse(any(r["event"] == "inference_queued" and r["request_id"] == cancelled["request_id"] for r in records))
             self.assertNotIn("private failure text", (directory / "inference.jsonl").read_text())
 
     def test_diagnostics_rotation_and_malformed_record_rejection(self):
@@ -976,12 +1093,13 @@ class SharedSchedulerTests(unittest.TestCase):
             self.assertEqual(key, scheduler.model_group_key("/api/generate", second))
             kwargs = dict(directory=directory, reserve_mib=8192, group_key=key,
                           memory_probe=lambda: 65536, wait_timeout=.5)
-            with scheduler.request_slot(**kwargs):
+            with patch.object(scheduler, "backend_parallelism", return_value=4):
                 with scheduler.request_slot(**kwargs):
-                    self.assertEqual(scheduler.active_reservations(directory), [8192, 8192])
-                    self.assertEqual(first["prompt"], "first")
-                    self.assertEqual(second["prompt"], "second")
-                self.assertEqual(scheduler.active_reservations(directory), [8192])
+                    with scheduler.request_slot(**kwargs):
+                        self.assertEqual(scheduler.active_reservations(directory), [8192, 8192])
+                        self.assertEqual(first["prompt"], "first")
+                        self.assertEqual(second["prompt"], "second")
+                    self.assertEqual(scheduler.active_reservations(directory), [8192])
             self.assertEqual(scheduler.active_reservations(directory), [])
 
     def test_grouping_is_bounded_by_priority_aging_and_admission_count(self):
@@ -1023,17 +1141,28 @@ class SharedSchedulerTests(unittest.TestCase):
             with patch.object(scheduler.time, "monotonic_ns", return_value=now + 26 * 10**9):
                 self.assertEqual(scheduler.next_ticket(directory, newer), oldest)
 
-    def test_group_state_records_only_admission_and_expires(self):
+    def test_grouping_requires_observed_backend_parallelism(self):
         with tempfile.TemporaryDirectory() as folder:
             directory = Path(folder)
             key = "a" * 64
             with scheduler.request_slot(directory=directory, reserve_mib=1, group_key=key):
-                self.assertEqual(scheduler.read_group(directory, time.monotonic_ns()), (key, 1))
-                with self.assertRaises(TimeoutError):
-                    with scheduler.request_slot(directory=directory, reserve_mib=1, group_key="b" * 64,
-                                                wait_timeout=.05, memory_probe=lambda: 0):
-                        self.fail("Blocked request changed the active group")
-                self.assertEqual(scheduler.read_group(directory, time.monotonic_ns()), (key, 1))
+                self.assertEqual(scheduler.read_group(directory, time.monotonic_ns()), ("", 0))
+            with patch.object(scheduler, "backend_parallelism", return_value=1):
+                with scheduler.request_slot(directory=directory, reserve_mib=1, group_key=key):
+                    self.assertEqual(scheduler.read_group(directory, time.monotonic_ns()), ("", 0))
+
+    def test_group_state_records_only_admission_and_expires(self):
+        with tempfile.TemporaryDirectory() as folder:
+            directory = Path(folder)
+            key = "a" * 64
+            with patch.object(scheduler, "backend_parallelism", return_value=4):
+                with scheduler.request_slot(directory=directory, reserve_mib=1, group_key=key):
+                    self.assertEqual(scheduler.read_group(directory, time.monotonic_ns()), (key, 1))
+                    with self.assertRaises(TimeoutError):
+                        with scheduler.request_slot(directory=directory, reserve_mib=1, group_key="b" * 64,
+                                                    wait_timeout=.05, memory_probe=lambda: 0):
+                            self.fail("Blocked request changed the active group")
+                    self.assertEqual(scheduler.read_group(directory, time.monotonic_ns()), (key, 1))
             self.assertEqual(scheduler.read_group(directory, time.monotonic_ns() + scheduler.GROUP_IDLE_NS + 1), ("", 0))
             with scheduler.request_slot(directory=directory):
                 self.assertEqual(scheduler.read_group(directory, time.monotonic_ns()), ("", 0))
@@ -1463,6 +1592,34 @@ class SharedSchedulerTests(unittest.TestCase):
         with patch.object(scheduler, "probe_swap_activity", return_value=None):
             self.assertIsNone(scheduler.observed_memory([])["swap_in_bytes"])
 
+    def test_reconciled_memory_uses_per_runner_max_and_digest_identity(self):
+        first = {"name": "retagged", "digest": "a" * 64, "size": 80, "size_vram": 70}
+        second = {"name": "other", "digest": "b" * 64, "size": 300}
+        tags = {"models": [
+            {"name": "original", "digest": "a" * 64, "size": 100},
+            {"name": "retagged", "digest": "c" * 64, "size": 900},
+            {"name": "other", "digest": "b" * 64, "size": 200},
+        ]}
+        with tempfile.TemporaryDirectory() as folder:
+            def refresh(models, installed):
+                return scheduler.refresh_ollama_residency(
+                    Path(folder), probe=lambda: {"models": models},
+                    installed_probe=installed)["memory"]
+            both = refresh([first, second], lambda: tags)
+            self.assertEqual(both["ollama_weight_estimate_bytes"], 300)
+            self.assertEqual(both["ollama_model_bytes"], 380)
+            self.assertEqual(both["ollama_reconciled_bytes"], 400)
+            self.assertEqual(refresh([{"name": "original", "digest": "a" * 64}],
+                                     lambda: tags)["ollama_reconciled_bytes"], 100)
+            def unavailable():
+                raise TimeoutError()
+            observed = refresh([first, second], unavailable)
+            self.assertIsNone(observed["ollama_weight_estimate_bytes"])
+            self.assertEqual(observed["ollama_reconciled_bytes"], 380)
+            self.assertIsNone(refresh([{"name": "unknown", "digest": "d" * 64}],
+                                      lambda: tags)["ollama_reconciled_bytes"])
+            self.assertEqual(refresh([], unavailable)["ollama_reconciled_bytes"], 0)
+
     def test_memory_metrics_follow_actual_ollama_work_and_are_persisted(self):
         model = {"name": "local", "digest": "a" * 64, "size": 100, "size_vram": 80}
         remote = {**model, "name": "remote", "remote_host": "external"}
@@ -1471,6 +1628,8 @@ class SharedSchedulerTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder, \
                 patch.object(scheduler, "probe_running_models",
                              return_value={"models": [model, remote]}) as inventory, \
+                patch.object(scheduler, "probe_installed_models",
+                             return_value={"models": [{**model, "size": 90}]}), \
                 patch.object(scheduler, "probe_swap_activity", side_effect=samples):
             directory = Path(folder)
             with scheduler.request_slot(directory=directory, source="search", operation="/api/chat"):
@@ -1478,7 +1637,9 @@ class SharedSchedulerTests(unittest.TestCase):
             inventory.assert_called_once()
             snapshot = json.loads((directory / "residency.json").read_text())
             self.assertEqual(snapshot["memory"], {**samples[1], "ollama_model_bytes": 100,
-                                                  "ollama_vram_bytes": 80})
+                                                  "ollama_vram_bytes": 80,
+                                                  "ollama_weight_estimate_bytes": 90,
+                                                  "ollama_reconciled_bytes": 100})
             records = scheduler.read_inference_diagnostics(directory)
             admitted = next(r for r in records if r["event"] == "inference_admitted")
             finished = next(r for r in records if r["event"] == "inference_finished")
@@ -1486,6 +1647,8 @@ class SharedSchedulerTests(unittest.TestCase):
             self.assertEqual(finished["swap_out_bytes"], 8192)
             self.assertEqual(finished["ollama_model_bytes"], 100)
             self.assertEqual(finished["ollama_vram_bytes"], 80)
+            self.assertEqual(finished["ollama_weight_estimate_bytes"], 90)
+            self.assertEqual(finished["ollama_reconciled_bytes"], 100)
 
 
 if __name__ == "__main__":

@@ -29,17 +29,30 @@ class InsufficientMemoryError(MemoryError):
     """Backend adapter reports that a runner cannot fit in available memory."""
 
 
+class RetryableModelLoadError(Exception):
+    """A loader explicitly reports a transient, safe-to-retry startup failure."""
+
+
+class ModelLoadCooldownError(IPCError):
+    """A previous acquisition failed; loading is temporarily suppressed."""
+
 class ColdStartCoordinator:
     """Share acquisition and protect in-use runners within one inference manager.
 
     The manager supplies a hashable, resolved runner identity and a loader
     that checks its residency registry before starting a runner. This class
-    owns no resident models or completed loads. Only insufficient-memory
-    failures establish a temporary retry cooldown. It also tracks usage of
-    explicitly registered, manager-owned runners for pressure-driven eviction.
+    owns no resident models or completed loads. Explicitly transient loader
+    failures may be retried with bounded backoff; memory failures and
+    ordinary acquisition failures establish their respective temporary
+    retry cooldowns. It also tracks usage of explicitly registered,
+    manager-owned runners for pressure-driven eviction.
     """
 
-    def __init__(self, *, clock=time.monotonic, half_life=300, min_idle=5, warm_idle=None):
+    # Retry only explicitly transient failures; never replay inference.
+    RETRY_DELAYS = (0.25, 0.5)
+    FAILURE_COOLDOWN = 30
+
+    def __init__(self, *, clock=time.monotonic, sleep=time.sleep, half_life=300, min_idle=5, warm_idle=None):
         if not math.isfinite(half_life) or half_life <= 0 or not math.isfinite(min_idle) or min_idle < 0:
             raise ValueError("Invalid eviction timing")
         if warm_idle is None:
@@ -47,6 +60,7 @@ class ColdStartCoordinator:
         if not math.isfinite(warm_idle) or warm_idle < min_idle:
             raise ValueError("Invalid warm residency timing")
         self._clock = clock
+        self._sleep = sleep
         self._half_life = half_life
         self._min_idle = min_idle
         self._warm_idle = warm_idle
@@ -54,11 +68,13 @@ class ColdStartCoordinator:
         self._pressure_lock = threading.Lock()
         self._lock = threading.Lock()
         self._pending = {}
+        self._cooldowns = {}
         self._condition = threading.Condition(self._lock)
         self._active = {}
         self._evicting = set()
         self._memory_failures = {}
         self._memory_clock = clock
+        self._request_contexts = set()
 
     @contextmanager
     def runner_use(self, identity):
@@ -211,6 +227,13 @@ class ColdStartCoordinator:
             pending = self._pending.get(identity)
             leader = pending is None
             if leader:
+                now = self._clock()
+                self._cooldowns = {
+                    key: until for key, until in self._cooldowns.items()
+                    if until > now
+                }
+                if identity in self._cooldowns:
+                    raise ModelLoadCooldownError('Model loading is temporarily unavailable')
                 pending = Future()
                 self._pending[identity] = pending
         if not leader:
@@ -218,11 +241,20 @@ class ColdStartCoordinator:
 
         # Loading one runner must not block acquisition of other identities.
         try:
-            runner = load_runner(identity)
+            for delay in self.RETRY_DELAYS:
+                try:
+                    runner = load_runner(identity)
+                    break
+                except RetryableModelLoadError:
+                    self._sleep(delay)
+            else:
+                runner = load_runner(identity)
         except BaseException as error:
             with self._lock:
                 if isinstance(error, MemoryError):
                     self._record_memory_failure(identity)
+                elif isinstance(error, Exception):
+                    self._cooldowns[identity] = self._clock() + self.FAILURE_COOLDOWN
                 pending.set_exception(error)
                 del self._pending[identity]
             raise
@@ -250,6 +282,38 @@ class ColdStartCoordinator:
                     raise
         return handle
 
+
+
+    def context_model_handler(self, resolve_identity, load_runner, create_context,
+                              execute, release_context):
+        """Run each request with a separately allocated backend inference context.
+
+        The runner owns shareable model weights; create_context(runner) must
+        allocate independent mutable inference state (including any KV cache)
+        or obtain a backend slot with equivalent isolation. It must not return
+        the runner itself or reuse a live context. The synchronous execute
+        callback receives only that context and its own request payload.
+        release_context(context) must finish cleanup before returning.
+        """
+        def run(runner, payload):
+            context = create_context(runner)
+            if context is None or context is runner:
+                raise ValueError('Expected a separate request inference context')
+            key = id(context)
+            with self._lock:
+                if key in self._request_contexts:
+                    # Do not release a context still owned by another request.
+                    raise ValueError('Inference context is already in use')
+                self._request_contexts.add(key)
+            try:
+                return execute(context, payload)
+            finally:
+                try:
+                    release_context(context)
+                finally:
+                    with self._lock:
+                        self._request_contexts.remove(key)
+        return self.model_handler(resolve_identity, load_runner, run)
 
 def endpoint():
     return Path('/tmp') / f'sweetiebot-inference-{os.getuid()}' / 'manager.sock'
@@ -432,13 +496,15 @@ def valid_request(value):
 
 
 def serve_stream(connection, handler, payload, deadline):
-    """Send each yielded value as a frame, followed by an explicit terminal frame."""
+    """Stream one frame at a time so slow consumers backpressure the handler."""
     iterator = None
     try:
         result = handler(payload)
         if isinstance(result, (str, bytes, bytearray, dict)):
             raise IPCError('Streaming inference handler must return an iterable')
         iterator = iter(result)
+        # Do not prefetch or queue results: finish each socket write before
+        # requesting the next item, so a slow consumer cannot grow a response queue.
         for item in iterator:
             write_frame(connection, {
                 'version': VERSION, 'ok': True, 'stream': True, 'result': item
@@ -453,6 +519,7 @@ def serve_stream(connection, handler, payload, deadline):
         except (OSError, IPCError):
             pass
     finally:
+        # A failed or stalled write must release generator-owned request resources.
         close = getattr(iterator, 'close', None)
         if callable(close):
             try:
@@ -476,6 +543,7 @@ def serve_connection(connection, handlers, timeout=DEFAULT_TIMEOUT):
                 serve_stream(connection, handler, message['payload'], deadline)
             else:
                 result = handler(message['payload'])
+                # Preserve provider output unchanged; operation consumers own parsing and validation.
                 write_frame(connection, {'version': VERSION, 'ok': True, 'result': result}, deadline)
         except Exception:
             # Do not expose exception details, model data, or arbitrary paths.
@@ -533,6 +601,7 @@ def serve_forever(server, handlers, stop, timeout=DEFAULT_TIMEOUT, *, max_worker
 
 
 def request(operation, payload, timeout=DEFAULT_TIMEOUT, *, socket_path=None):
+    """Return the operation result unchanged; consumers own output validation."""
     message = {'version': VERSION, 'operation': operation, 'payload': payload}
     if not valid_request(message):
         raise IPCError('Invalid inference IPC request')
@@ -551,7 +620,7 @@ def request(operation, payload, timeout=DEFAULT_TIMEOUT, *, socket_path=None):
 
 
 def request_stream(operation, payload, timeout=DEFAULT_TIMEOUT, *, socket_path=None):
-    """Yield streamed results from one manager connection without replaying the request."""
+    """Yield provider result items unchanged without replaying the request."""
     message = {'version': VERSION, 'operation': operation, 'payload': payload, 'stream': True}
     if not valid_request(message):
         raise IPCError('Invalid inference IPC request')

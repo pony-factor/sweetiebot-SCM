@@ -16,7 +16,10 @@ SPEC.loader.exec_module(ipc)
 
 class ColdStartTests(unittest.TestCase):
     def setUp(self):
-        self.coordinator = ipc.ColdStartCoordinator()
+        self.now = 0
+        self.delays = []
+        self.coordinator = ipc.ColdStartCoordinator(
+            clock=lambda: self.now, sleep=self.delays.append)
         self.started = threading.Event()
         self.joined = threading.Event()
         self.release = threading.Event()
@@ -122,7 +125,7 @@ class ColdStartTests(unittest.TestCase):
                          {'version': 1, 'ok': True, 'result': second_options})
         self.assertEqual(loads, [resolve({'options': first_options})])
 
-    def test_start_failure_reaches_waiters_and_allows_retry(self):
+    def test_start_failure_reaches_waiters_and_cools_down(self):
         calls = []
 
         def fail(key):
@@ -140,7 +143,80 @@ class ColdStartTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, 'load failed'):
                 result.result(5)
         self.assertEqual(calls, ['model'])
+        self.assertEqual(self.delays, [])
+        with self.assertRaises(ipc.ModelLoadCooldownError):
+            self.coordinator.acquire('model', fail)
+        self.assertEqual(calls, ['model'])
+        self.assertEqual(self.coordinator.acquire('other', lambda key: 'ready'), 'ready')
+        self.now = self.coordinator.FAILURE_COOLDOWN - 1
+        with self.assertRaises(ipc.ModelLoadCooldownError):
+            self.coordinator.acquire('model', fail)
+        self.now += 1
         self.assertEqual(self.coordinator.acquire('model', lambda key: 'ready'), 'ready')
+
+    def test_transient_retries_are_shared_and_stop_on_success(self):
+        calls = []
+
+        def load(key):
+            calls.append(key)
+            if len(calls) == 1:
+                self.started.set()
+                self.wait(self.release)
+            if len(calls) < 3:
+                raise ipc.RetryableModelLoadError('not ready')
+            return 'ready'
+
+        first = self.pool.submit(self.coordinator.acquire, 'model', load)
+        self.wait(self.started)
+        second = self.pool.submit(self.coordinator.acquire, 'model', load)
+        self.wait(self.joined)
+        self.release.set()
+        self.assertEqual(first.result(5), 'ready')
+        self.assertEqual(second.result(5), 'ready')
+        self.assertEqual(calls, ['model'] * 3)
+        self.assertEqual(self.delays, [0.25, 0.5])
+        self.assertEqual(self.coordinator.acquire('model', lambda key: 'still ready'), 'still ready')
+
+    def test_retry_exhaustion_starts_cooldown_after_final_attempt(self):
+        calls = []
+
+        def fail(key):
+            calls.append(key)
+            self.now += 10
+            raise ipc.RetryableModelLoadError('not ready')
+
+        with self.assertRaises(ipc.RetryableModelLoadError):
+            self.coordinator.acquire('model', fail)
+        self.assertEqual(calls, ['model'] * 3)
+        self.assertEqual(self.delays, [0.25, 0.5])
+        self.now += self.coordinator.FAILURE_COOLDOWN - 1
+        with self.assertRaises(ipc.ModelLoadCooldownError):
+            self.coordinator.acquire('model', fail)
+        self.assertEqual(len(calls), 3)
+        self.now += 1
+        self.assertEqual(self.coordinator.acquire('model', lambda key: key), 'model')
+        self.assertEqual(self.coordinator._cooldowns, {})
+
+    def test_execution_and_interruption_do_not_trigger_loading_retries(self):
+        executions = []
+
+        def fail(runner, payload):
+            executions.append(runner)
+            raise ipc.RetryableModelLoadError('execution failed')
+
+        handler = self.coordinator.model_handler(lambda payload: 'model', lambda key: key, fail)
+        with self.assertRaises(ipc.RetryableModelLoadError):
+            handler({})
+        self.assertEqual(executions, ['model'])
+        self.assertEqual(self.delays, [])
+        self.assertEqual(self.coordinator.acquire('model', lambda key: key), 'model')
+
+        def interrupted(key):
+            raise KeyboardInterrupt()
+
+        with self.assertRaises(KeyboardInterrupt):
+            self.coordinator.acquire('model', interrupted)
+        self.assertEqual(self.coordinator.acquire('model', lambda key: key), 'model')
 
     def test_distinct_identities_progress_and_completed_loads_are_not_cached(self):
         def load(key):
@@ -248,6 +324,8 @@ class ColdStartTests(unittest.TestCase):
 
         with self.assertRaisesRegex(RuntimeError, 'failed'):
             self.coordinator.acquire('model', fail)
+        self.assertTrue(self.coordinator.try_evict('model', lambda key: None))
+        self.now += self.coordinator.FAILURE_COOLDOWN
         handler = self.coordinator.model_handler(lambda payload: 'model', lambda key: key, fail)
         with self.assertRaisesRegex(RuntimeError, 'failed'):
             handler({})
@@ -256,6 +334,90 @@ class ColdStartTests(unittest.TestCase):
         self.assertEqual(self.coordinator.acquire('model', lambda key: key), 'model')
         self.assertTrue(self.coordinator.try_evict('model', lambda key: None))
 
+
+    def test_concurrent_requests_have_independent_contexts_and_cache(self):
+        runner = object()
+        contexts = []
+        released = []
+        both = threading.Barrier(2, timeout=5)
+
+        def create(loaded):
+            self.assertIs(loaded, runner)
+            context = {'kv': []}
+            contexts.append(context)
+            return context
+
+        def execute(context, payload):
+            context['kv'].append(payload['token'])
+            both.wait()
+            self.assertFalse(self.coordinator.try_evict('model', lambda key: None))
+            return list(context['kv'])
+
+        handler = self.coordinator.context_model_handler(
+            lambda payload: 'model', lambda key: runner, create, execute, released.append)
+        first = self.pool.submit(handler, {'token': 'first'})
+        second = self.pool.submit(handler, {'token': 'second'})
+        self.assertEqual(first.result(10), ['first'])
+        self.assertEqual(second.result(10), ['second'])
+        self.assertEqual(len(contexts), 2)
+        self.assertIsNot(contexts[0], contexts[1])
+        self.assertIsNot(contexts[0]['kv'], contexts[1]['kv'])
+        self.assertCountEqual(released, contexts)
+        self.assertTrue(self.coordinator.try_evict('model', lambda key: None))
+
+    def test_context_failure_releases_only_its_own_state(self):
+        runner = object()
+        released = []
+        active = {'kv': []}
+
+        def execute(context, payload):
+            context['kv'].append(payload['token'])
+            if payload.get('hold'):
+                self.started.set()
+                self.wait(self.release)
+                return list(context['kv'])
+            raise RuntimeError('inference failed')
+
+        def create(loaded):
+            return {'kv': []}
+
+        handler = self.coordinator.context_model_handler(
+            lambda payload: 'model', lambda key: runner,
+            lambda loaded: active, execute, released.append)
+        first = self.pool.submit(handler, {'token': 'first', 'hold': True})
+        self.wait(self.started)
+        with self.assertRaisesRegex(ValueError, 'already in use'):
+            handler({'token': 'alias'})
+        self.assertEqual(released, [])
+        other = self.coordinator.context_model_handler(
+            lambda payload: 'model', lambda key: runner, create, execute, released.append)
+        with self.assertRaisesRegex(RuntimeError, 'inference failed'):
+            other({'token': 'second'})
+        self.assertEqual(released, [{'kv': ['second']}])
+        self.assertFalse(self.coordinator.try_evict('model', lambda key: None))
+        self.release.set()
+        self.assertEqual(first.result(5), ['first'])
+        self.assertIs(released[-1], active)
+        self.assertTrue(self.coordinator.try_evict('model', lambda key: None))
+
+    def test_context_allocation_and_release_failures_drop_runner_claim(self):
+        runner = object()
+        context = object()
+
+        def fail(*args):
+            raise RuntimeError('context failure')
+
+        for create, release in ((fail, lambda value: None), (lambda loaded: context, fail)):
+            handler = self.coordinator.context_model_handler(
+                lambda payload: 'model', lambda key: runner, create,
+                lambda value, payload: None, release)
+            with self.assertRaisesRegex(RuntimeError, 'context failure'):
+                handler({})
+            self.assertTrue(self.coordinator.try_evict('model', lambda key: None))
+        handler = self.coordinator.context_model_handler(
+            lambda payload: 'model', lambda key: runner, lambda loaded: context,
+            lambda value, payload: value, lambda value: None)
+        self.assertIs(handler({}), context)
 
 class MemoryCooldownTests(unittest.TestCase):
     def setUp(self):

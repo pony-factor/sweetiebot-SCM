@@ -27,6 +27,7 @@ single wire contract for Python and JavaScript inference clients. An example:
 - `operation` is one of the supported operations, not an arbitrary URL or HTTP path.
 - `backend` is `auto`, `ollama`, or `coreml`. `auto` leaves backend selection to the manager.
 - `timeoutMs` is a positive execution timeout after admission, not a queue deadline.
+- `payload.format` accepts Ollama's `json` mode or a JSON Schema object. The common envelope preserves either form without rewriting the provider payload.
 - `payload` preserves the existing model, options, streaming, and provider-specific fields.
   Inventory operations use an empty object. Model-bearing operations require a model;
   generate and chat also allow model-only requests for existing residency behavior.
@@ -37,6 +38,26 @@ values are not silently dropped. Transport authorization, backend capabilities,
 queue admission, model selection, and payload size limits remain manager concerns.
 The envelope is not itself an authorization decision or a diagnostic record: do not
 log payloads or prompts. This contract does not change live client routing yet.
+
+## Provider results and feature-specific validation
+
+The shared transport validates its outer frame, then returns each provider result
+unchanged. For generation, fields such as `response`, `done_reason`, and usage
+metadata remain available to the caller. The transport does not parse JSON embedded
+inside `response`, treat a schema-constrained generation as valid by default, or
+coerce provider output into a common feature result. Streaming likewise yields each
+provider item unchanged.
+
+Output validation remains at the feature boundary. Commit generation still checks
+structured subjects and descriptions, completion reasons, title wording, and
+emoji policy; commit spellchecking still applies its close-correction and protected-
+token checks; filename spelling still validates the JSON field and filesystem-safe
+filename shape; AI review replies still validate the `resolved` and `explanation`
+fields; and sensitive text and media scans still reject malformed or untrusted model
+findings. The Core ML adapter may express a JSON Schema in its prompt when the native
+bridge cannot accept an Ollama format constraint, but it uses the same downstream
+feature validators. These checks remain covered by the existing commit, filename,
+review, and security CI test groups.
 
 CI validates the schema and representative Python and JavaScript wire requests
 with a standard Draft 2020-12 validator. Run locally with `jsonschema` and Node.js

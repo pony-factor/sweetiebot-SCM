@@ -23,9 +23,16 @@ class InferenceIPCTests(unittest.TestCase):
         self.addCleanup(directory.cleanup)
         self.path = Path(directory.name) / 'manager.sock'
 
-    def serve(self, server, handlers):
+    def serve(self, server, handlers, *, timeout=5, send_buffer_size=None):
         server.settimeout(5)
-        thread = threading.Thread(target=lambda: ipc.serve_connection(server.accept()[0], handlers, 5))
+
+        def handle():
+            connection = server.accept()[0]
+            if send_buffer_size is not None:
+                connection.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, send_buffer_size)
+            ipc.serve_connection(connection, handlers, timeout)
+
+        thread = threading.Thread(target=handle)
         thread.start()
         self.addCleanup(thread.join, 6)
         return thread
@@ -47,6 +54,59 @@ class InferenceIPCTests(unittest.TestCase):
             self.assertEqual(json.loads(result.stdout), payload)
             thread.join(5)
         self.assertFalse(self.path.exists())
+
+    def test_structured_provider_response_is_preserved_for_python_and_javascript(self):
+        schema = {
+            "type": "object",
+            "properties": {"subject": {"type": "string"}},
+            "required": ["subject"],
+            "additionalProperties": False,
+        }
+        payload = {
+            "model": "fixture:latest",
+            "prompt": "Return a commit subject.",
+            "stream": False,
+            "format": schema,
+            "options": {"temperature": 0, "num_predict": 80},
+        }
+        provider_result = {
+            "response": '{"subject":"📌 Preserve structured inference validation"}',
+            "done_reason": "stop",
+            "prompt_eval_count": 19,
+            "eval_count": 7,
+        }
+        received = []
+
+        def generate(value):
+            received.append(value)
+            return provider_result
+
+        with ipc.listener(self.path) as server:
+            thread = self.serve(server, {"generate": generate})
+            result = ipc.request("generate", payload, socket_path=self.path)
+            thread.join(5)
+            self.assertEqual(received, [payload])
+            self.assertEqual(result, provider_result)
+            self.assertIsInstance(result["response"], str)
+            self.assertEqual(json.loads(result["response"]), {
+                "subject": "📌 Preserve structured inference validation"
+            })
+
+            received.clear()
+            thread = self.serve(server, {"generate": generate})
+            code = (
+                "require(process.argv[1]).request("
+                "'generate', JSON.parse(process.argv[2]), 5000, process.argv[3])"
+                ".then(value => process.stdout.write(JSON.stringify(value)), "
+                "() => { process.exitCode = 1; });"
+            )
+            result = subprocess.run([
+                "node", "-e", code, str(ROOT / "extension/search/inference-ipc.js"),
+                json.dumps(payload), str(self.path)
+            ], check=True, capture_output=True, text=True, timeout=10)
+            thread.join(5)
+            self.assertEqual(received, [payload])
+            self.assertEqual(json.loads(result.stdout), provider_result)
 
     def test_python_and_javascript_stream_round_trip(self):
         expected = [{"delta": "first"}, {"delta": "second", "finish": True}]
@@ -162,6 +222,100 @@ class InferenceIPCTests(unittest.TestCase):
                 stop.set()
                 serving.join(6)
             self.assertFalse(serving.is_alive())
+
+    def test_slow_stream_consumer_is_backpressured_and_deadlined(self):
+        produced = []
+        closed = threading.Event()
+
+        def chunks(_payload):
+            try:
+                for index in range(3):
+                    produced.append(index)
+                    yield {"index": index, "body": "x" * (1024 * 1024)}
+            finally:
+                closed.set()
+
+        with ipc.listener(self.path) as server:
+            thread = self.serve(server, {"stream": chunks}, timeout=0.2, send_buffer_size=4096)
+            with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
+                client.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 4096)
+                client.settimeout(2)
+                client.connect(str(self.path))
+                ipc.write_frame(client, {
+                    "version": ipc.VERSION, "operation": "stream", "payload": {}, "stream": True
+                }, time.monotonic() + 2)
+                self.assertTrue(closed.wait(2))
+                thread.join(2)
+                self.assertFalse(thread.is_alive())
+        self.assertEqual(produced, [0])
+
+    def test_python_stream_close_stops_producer_without_queueing(self):
+        produced = []
+        second_started = threading.Event()
+        closed = threading.Event()
+
+        def chunks(_payload):
+            try:
+                produced.append(0)
+                yield {"index": 0}
+                produced.append(1)
+                second_started.set()
+                yield {"index": 1, "body": "x" * (1024 * 1024)}
+                produced.append(2)
+                yield {"index": 2}
+            finally:
+                closed.set()
+
+        with ipc.listener(self.path) as server:
+            thread = self.serve(server, {"stream": chunks}, send_buffer_size=4096)
+            response = ipc.request_stream("stream", {}, socket_path=self.path)
+            try:
+                self.assertEqual(next(response), {"index": 0})
+                self.assertTrue(second_started.wait(2))
+            finally:
+                response.close()
+            self.assertTrue(closed.wait(2))
+            thread.join(2)
+            self.assertFalse(thread.is_alive())
+        self.assertEqual(produced, [0, 1])
+
+    def test_javascript_stream_break_stops_producer_without_queueing(self):
+        produced = []
+        second_started = threading.Event()
+        closed = threading.Event()
+
+        def chunks(_payload):
+            try:
+                produced.append(0)
+                yield {"index": 0}
+                produced.append(1)
+                second_started.set()
+                yield {"index": 1, "body": "x" * (1024 * 1024)}
+                produced.append(2)
+                yield {"index": 2}
+            finally:
+                closed.set()
+
+        with ipc.listener(self.path) as server:
+            thread = self.serve(server, {"stream": chunks}, send_buffer_size=4096)
+            code = (
+                "const client = require(process.argv[1]); "
+                "(async () => { "
+                "for await (const value of client.requestStream('stream', {}, 5000, process.argv[2])) { "
+                "process.stdout.write(JSON.stringify(value)); "
+                "break; "
+                "} "
+                "})().catch(() => { process.exitCode = 1; });"
+            )
+            result = subprocess.run([
+                "node", "-e", code, str(ROOT / "extension/search/inference-ipc.js"), str(self.path)
+            ], check=True, capture_output=True, text=True, timeout=10)
+            self.assertEqual(json.loads(result.stdout), {"index": 0})
+            self.assertTrue(second_started.wait(2))
+            self.assertTrue(closed.wait(2))
+            thread.join(2)
+            self.assertFalse(thread.is_alive())
+        self.assertEqual(produced, [0, 1])
 
     def test_private_endpoint_and_no_replacement(self):
         with ipc.listener(self.path):

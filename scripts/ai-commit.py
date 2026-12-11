@@ -407,7 +407,8 @@ def shared_request_slot(path, payload):
         ollama_scheduler.workload_priority(),
         reserve_mib=ollama_scheduler.reservation_mib(path, payload),
         source="coreml" if coreml_backend_enabled() else "commit", operation=path,
-        model_key=ollama_scheduler.model_identity(path, payload),
+        model_key=ollama_scheduler.model_identity(
+            path, payload, backend="coreml" if coreml_backend_enabled() else "ollama"),
         **({} if coreml_backend_enabled() else {
             "group_key": ollama_scheduler.model_group_key(path, payload),
             "resident_key": ollama_scheduler.residency_key(path, payload)}),

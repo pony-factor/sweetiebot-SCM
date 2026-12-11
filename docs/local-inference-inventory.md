@@ -145,17 +145,30 @@ assumed compatible merely because their names resemble each other.
 ### Native Ollama parallel inference
 
 Sweetiebot-started recovery servers default to `OLLAMA_NUM_PARALLEL=4`,
-matching the default shared admission ceiling. Ollama can batch compatible
-concurrent requests internally on a shared model runner. Requests retain
+matching the default shared admission ceiling. The scheduler records this
+numeric setting as soon as its child inherits the startup lease, and trusts
+the record only while that server still holds the lease. It never reads
+arbitrary process environments. An already-running external server has
+unobservable parallelism, so the scheduler conservatively admits one request
+per model and disables model-affinity batching until the server is launched
+under Sweetiebot. Explicit per-model limits remain available as overrides.
+
+Ollama can process compatible concurrent requests on a shared model runner
+when its configured per-model parallelism exceeds one. Requests retain
 independent payloads, responses, cancellation, and memory reservations;
 Sweetiebot does not concatenate prompts or force incompatible models to share
-runners. Actual parallelism depends on the model, Ollama version, runner
-configuration, and available memory; parallel contexts can increase KV-cache
-memory. The scheduler still applies its independent memory and priority limits.
+runners. Actual parallelism also depends on the model, runner configuration,
+and available memory; parallel contexts can increase KV-cache memory. The
+scheduler still applies its independent memory and priority limits.
 
-An explicit `OLLAMA_NUM_PARALLEL` environment value is preserved. Existing
-servers are not restarted or reconfigured: configure their parallelism in
-Ollama separately if desired. Core ML and legacy worker migration are unchanged.
+The `ollama-concurrency.py --capabilities` probe reports the validated server
+version, known managed parallelism, compatible-request batching, and whether
+the `/api/embed` endpoint supports multi-input batches (Ollama 0.3.4 or newer).
+The generation API still accepts one prompt per request. Core ML is reported as
+serial because its long-lived worker protects its single request stream with a
+lock; it does not expose embedding or multi-input batching. Explicit
+`OLLAMA_NUM_PARALLEL` values are preserved, and existing servers are never
+restarted or reconfigured.
 
 ### Interactive admission reserve
 

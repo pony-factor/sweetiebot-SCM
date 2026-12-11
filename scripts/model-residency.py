@@ -91,6 +91,36 @@ def estimate_ollama_weight_bytes(inventory, model, *, digest=None):
     return next(iter(matches))[1] if len(matches) == 1 else None
 
 
+def reconcile_ollama_memory_bytes(models, installed_inventory):
+    """Reconcile local resident runner estimates with reported allocations.
+
+    Use the larger value per runner, not the larger aggregate, so an
+    underestimate for one runner cannot cancel an overestimate for another.
+    Either source can provide a fallback; missing both makes the total unknown.
+    The result is a conservative accounting estimate, not measured RSS.
+    """
+    if models is None:
+        return {"ollama_weight_estimate_bytes": None, "ollama_reconciled_bytes": None}
+    estimated = reconciled = 0
+    for model in models:
+        digest = _weight_digest(model.get("digest"))
+        estimate = (estimate_ollama_weight_bytes(installed_inventory, model.get("name"),
+                                                 digest=digest)
+                    if digest is not None else None)
+        observed = model.get("size")
+        if type(observed) is not int or not 0 < observed <= 2**53 - 1:
+            observed = None
+        if estimated is not None:
+            estimated = estimated + estimate if estimate is not None else None
+        candidates = [value for value in (estimate, observed) if value is not None]
+        if reconciled is not None:
+            reconciled = reconciled + max(candidates) if candidates else None
+    return {
+        "ollama_weight_estimate_bytes": estimated if estimated is not None and estimated <= 2**53 - 1 else None,
+        "ollama_reconciled_bytes": reconciled if reconciled is not None and reconciled <= 2**53 - 1 else None,
+    }
+
+
 class ModelResidencyRegistry:
     """One instance per inference manager; never persist or infer residency.
 

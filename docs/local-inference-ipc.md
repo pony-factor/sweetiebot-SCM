@@ -25,6 +25,22 @@ breaking from the JavaScript async iterator closes the client connection; handle
 should use generator cleanup to release request resources. Requests are never
 replayed after partial output.
 
+## Backpressure and consumer disconnects
+
+The server advances a stream handler only after the previous result frame has been
+written. It does not prefetch results or place them in an application-level output
+queue, so a slow consumer stalls the producer instead of accumulating queued frames.
+The request's single absolute deadline bounds a stalled write, and each encoded frame
+remains limited to 16 MiB.
+
+If a client closes or resets its connection while a frame is being written, the write
+fails and the stream handler iterator is closed in a finally block. Generator cleanup
+should release request-local resources. Closing Python's request_stream generator,
+or breaking from JavaScript's for-await loop, closes the client socket and propagates
+the disconnect. Do not add an unbounded producer queue or detached stream task; any
+future asynchronous adapter must use bounded buffering and stop producing when its
+consumer disconnects.
+
 The default Unix socket is `/tmp/sweetiebot-inference-<uid>/manager.sock`.
 Both clients require an account-owned 0700 directory and 0600 socket below
 the system-owned sticky temporary directory. This is an OS-account boundary:
@@ -77,8 +93,19 @@ residency and starts the runner only if needed, publishing the resident runner
 before returning. Concurrent requests for that identity await the same acquisition
 result or failure; unrelated identities proceed independently. Each caller then
 executes its own inference operation. Completed acquisitions are removed so the
-registry remains authoritative and ordinary failed loads can be retried. The manager remains
-responsible for runner lifetime, execution admission, and cancellation.
+registry remains authoritative. Only an explicit `RetryableModelLoadError` from
+the loader is retried: at most three total attempts, with delays of 250 and 500
+milliseconds. The loader must recheck residency before each attempt and classify
+only transient failures that are safe to retry; permanent failures and memory
+admission failures should propagate immediately. All waiters share the same
+attempt sequence. After an ordinary acquisition failure, the resolved identity
+enters a 30-second monotonic cooldown; later callers receive a generic
+`ModelLoadCooldownError` without invoking the loader. Unrelated identities
+continue independently, and an expired cooldown permits a fresh acquisition.
+Cooldowns are process-local and retain only expiration times, not exceptions.
+Execution failures and process interruptions never trigger loading retries.
+The manager remains responsible for runner lifetime, execution admission,
+and cancellation.
 
 This is the manager-side coordination boundary; existing direct Ollama and Core ML
 clients are unchanged until they are routed through the shared manager. Run the
@@ -156,6 +183,31 @@ an intervening use invalidates the selection. This is a manager-side policy;
 legacy direct Ollama clients still rely on Ollama's eviction, and no external
 runner is unloaded by inventory alone. A returned list of evictions does not
 guarantee sufficient capacity for admission.
+
+## Request-local inference contexts
+
+Concurrent stateful backend adapters should register operations with
+`context_model_handler(resolve_identity, load_runner, create_context, execute,
+release_context)`. The resolved runner identity identifies shared weights and
+compatible runner configuration, not a conversation or a mutable generation
+session. Each admitted call obtains its own context from `create_context(runner)`
+after runner acquisition, then passes that context and its own payload to
+`execute`. The adapter must allocate separate mutable state, including
+attention/KV cache, token positions, and sampler state, or lease an isolated
+backend sequence slot. A new wrapper around shared mutable state is not sufficient.
+
+The coordinator rejects a runner returned as its own context and simultaneous
+reuse of the same context object. It releases each successfully claimed context
+in a finally block before dropping the active-runner claim, including on execution
+failure. A release callback must discard/reset request state and finish before
+returning; if allocation fails, the allocator must clean up partial allocations.
+Do not return lazy streams that continue using a released context. Backend slot
+isolation and cleanup remain the adapter's responsibility.
+
+The existing direct Ollama HTTP clients delegate per-request sequence allocation
+to Ollama. The optional Core ML bridge serializes generation within a worker;
+it is not made concurrently reentrant by this manager-side interface. The
+regression suite uses independent simulated KV buffers, not a live model.
 
 ## Request-scoped cancellation
 
