@@ -979,10 +979,110 @@ def request_slot(priority="interactive", *, wait_timeout=WAIT_SECONDS,
         report("inference_finished", outcome, memory=memory, now=finished_at)
 
 
+
+PREWARM_LIMIT = 3
+PREWARM_CONTEXT = 4096
+
+
+def prewarm_request(endpoint, payload=None):
+    opener = urllib.request.build_opener(
+        urllib.request.ProxyHandler({}), NoResidencyRedirect())
+    request = urllib.request.Request(
+        "http://127.0.0.1:11434" + endpoint,
+        data=json.dumps(payload).encode("utf-8") if payload is not None else None,
+        headers={"Content-Type": "application/json"})
+    with opener.open(request, timeout=30 if payload is not None else 1) as response:
+        data = response.read(RESIDENCY_BYTES + 1)
+    if len(data) > RESIDENCY_BYTES:
+        raise ValueError("Oversized prewarm response")
+    return json.loads(data)
+
+
+def prewarm_models(models, directory=None):
+    """Warm explicitly selected local generation models only while idle.
+
+    Use the same account-wide active lock as inference. Never wait behind
+    queued work, pull a model, start a service, or force an unload.
+    """
+    selected = list(dict.fromkeys(
+        name for name in models if isinstance(name, str)
+        and local_model_name(name) == name))[:PREWARM_LIMIT]
+    if not selected:
+        return []
+    directory = Path(directory) if directory is not None else scheduler_directory()
+    warmed = []
+    startup_fd = None
+    try:
+        private_directory(directory)
+        startup_fd = open_lock(directory / "prewarm.lock")
+        if not try_lock(startup_fd):
+            return warmed
+        for name in selected:
+            active_fd = None
+            try:
+                with guard(directory):
+                    if any(TICKET.fullmatch(entry.name) for entry in directory.iterdir()):
+                        break
+                    active_fd = open_lock(directory / "active.lock")
+                    if not try_lock(active_fd):
+                        break
+                running = reconcile_running_models(probe_running_models())
+                if any(model["name"] == name for model in running):
+                    continue
+                if len(running) >= PREWARM_LIMIT:
+                    break
+                inventory = prewarm_request("/api/tags")
+                entries = inventory.get("models") if isinstance(inventory, dict) else None
+                if not isinstance(entries, list) or any(not isinstance(item, dict) for item in entries):
+                    break
+                matches = [item for item in entries if (item.get("name") or item.get("model")) == name]
+                if len(matches) != 1:
+                    continue
+                item = matches[0]
+                size, digest = item.get("size"), item.get("digest")
+                if (item.get("remote_host") or item.get("remote_model")
+                        or type(size) is not int or not 0 < size <= 2**53 - 1
+                        or not isinstance(digest, str)
+                        or not re.fullmatch(r"(?:sha256:)?[0-9a-fA-F]{64}", digest)):
+                    continue
+                # Artifact size is approximate; keep the usual conservative
+                # context reservation and system headroom on top.
+                reserve = max(BASE_RESERVATION_MIB, (size + 1024**2 - 1) // 1024**2)
+                available = available_memory_mib()
+                if available is None or available < reserve + PREWARM_CONTEXT + system_memory_reserve_mib():
+                    break
+                response = prewarm_request("/api/generate", inference_payload("/api/generate", {
+                    "model": name, "stream": False, "options": {"num_ctx": PREWARM_CONTEXT},
+                }))
+                if not isinstance(response, dict) or response.get("done") is not True:
+                    break
+                snapshot = refresh_ollama_residency(directory)
+                if snapshot is None or snapshot["models"] is None:
+                    break
+                if not any(model["name"] == name and model["digest"] == digest.removeprefix("sha256:").lower()
+                           for model in snapshot["models"]):
+                    break
+                warmed.append(name)
+            except Exception:
+                # Startup is optional; a failed load or probe must not retry
+                # or interfere with normal on-demand inference.
+                break
+            finally:
+                if active_fd is not None:
+                    os.close(active_fd)
+    except OSError:
+        pass
+    finally:
+        if startup_fd is not None:
+            os.close(startup_fd)
+    return warmed
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--lease", choices=PRIORITY_ORDER)
+    mode.add_argument("--prewarm", nargs="+", metavar="MODEL", help="Best-effort prewarm of installed local generation models")
     mode.add_argument("--residency", action="store_true", help="Refresh the actual local Ollama residency snapshot")
     parser.add_argument("--reserve-mib", type=int, default=0)
     parser.add_argument("--source", choices=sorted(DIAGNOSTIC_SOURCES), default="unknown")
@@ -990,6 +1090,9 @@ def main():
     parser.add_argument("--group-key", default="")
     parser.add_argument("--model-key", default="")
     args = parser.parse_args()
+    if args.prewarm:
+        prewarm_models(args.prewarm)
+        return 0
     if args.residency:
         print(json.dumps(refresh_ollama_residency()))
         return 0

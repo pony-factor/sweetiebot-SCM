@@ -100,3 +100,25 @@ semantic query requests its query embedding interactively, then repairs missing
 vectors through background admission. Subsequent automatic scans can maintain
 vectors for that model. Reloading the window or changing the configured model
 requires fresh semantic demand; no explicit prewarming is performed here.
+
+
+## Optional startup prewarming
+
+Set the application-level VS Code user setting `sweetiebot.prewarmModels`
+to an ordered array of exact installed local generation model tags, such as
+`["qwen2.5-coder:7b"]`. The default empty array performs no startup work.
+A trusted window launches the existing scheduler helper without waiting for
+it. The same helper can be invoked explicitly with
+`python3 scripts/ollama-scheduler.py --prewarm qwen2.5-coder:7b`.
+
+At most three distinct tags are considered per startup. The helper uses the
+account-wide active lease and a separate prewarm lock; it skips queued or
+active inference, already observed runners, missing or remote tags, and
+unknown or insufficient memory. It checks the installed artifact size plus
+the normal context reservation and configured system headroom before an
+empty generation load with the shared keep-alive and 4096 context. This
+is a conservative estimate, not a guarantee against backend-managed
+eviction. It does not start Ollama, download models, pin runners, or retry
+failed loads. A successful load must be observed with the expected digest.
+The feature is limited to the existing local Ollama generation transport;
+Core ML and embedding-specific prewarming are not enabled by this setting.

@@ -179,4 +179,24 @@ function withOllamaLease(priority, task, reserveMiB = 0, source = 'unknown', ope
   });
 }
 
-module.exports = { withOllamaLease, inferencePayload, reservationMiB, modelGroupKey, modelIdentity, warmContext, MODEL_KEEP_ALIVE, residencyMetadata };
+
+// Only the explicit application-level preference can initiate model loading.
+function startModelPrewarm(vscode) {
+  if (!vscode.workspace.isTrusted) return;
+  const configured = vscode.workspace.getConfiguration('sweetiebot').inspect('prewarmModels')?.globalValue;
+  if (!Array.isArray(configured)) return;
+  const models = [...new Set(configured.filter(name => typeof name === 'string' &&
+    /^[A-Za-z0-9][A-Za-z0-9._/-]*:[A-Za-z0-9][A-Za-z0-9._-]*$/.test(name) &&
+    !name.includes('\n') && !name.includes('\r') && name.length <= 256))].slice(0, 3);
+  if (!models.length) return;
+  try {
+    const child = spawn(resolvePythonExecutable(), [helperPath(), '--prewarm', ...models],
+      { stdio: 'ignore' });
+    child.on('error', () => {}); // Optional startup work must not fail activation.
+    child.unref();
+  } catch {
+    // Missing helper/runtime leaves normal on-demand inference unchanged.
+  }
+}
+
+module.exports = { startModelPrewarm, withOllamaLease, inferencePayload, reservationMiB, modelGroupKey, modelIdentity, warmContext, MODEL_KEEP_ALIVE, residencyMetadata };
