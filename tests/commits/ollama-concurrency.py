@@ -566,13 +566,23 @@ class SharedSchedulerTests(unittest.TestCase):
             finished = [r for r in records if r["event"] == "inference_finished"]
             self.assertEqual({r["outcome"] for r in finished}, {"completed", "failed", "queue_timeout", "cancelled"})
             completed = next(r for r in finished if r["outcome"] == "completed")
+            queued = next(r for r in records if r["event"] == "inference_queued" and r["request_id"] == completed["request_id"])
             admitted = next(r for r in records if r["event"] == "inference_admitted" and r["request_id"] == completed["request_id"])
+            self.assertEqual(queued["outcome"], "queued")
+            self.assertEqual(queued["source"], "search")
+            self.assertEqual(queued["queue_ms"], 0)
+            self.assertLessEqual(queued["timestamp"], admitted["timestamp"])
             self.assertEqual(admitted["source"], "search")
             self.assertEqual(admitted["available_mib"], 32768)
             self.assertEqual(admitted["active_count"], 1)
             self.assertEqual(completed["reserve_mib"], 8192)
             self.assertIn("queue_ms", completed)
             self.assertIn("duration_ms", completed)
+            timed_out = next(r for r in finished if r["outcome"] == "queue_timeout")
+            timeout_queued = next(r for r in records if r["event"] == "inference_queued" and r["request_id"] == timed_out["request_id"])
+            self.assertEqual(timeout_queued["source"], "privacy")
+            cancelled = next(r for r in finished if r["outcome"] == "cancelled")
+            self.assertFalse(any(r["event"] == "inference_queued" and r["request_id"] == cancelled["request_id"] for r in records))
             self.assertNotIn("private failure text", (directory / "inference.jsonl").read_text())
 
     def test_diagnostics_rotation_and_malformed_record_rejection(self):
