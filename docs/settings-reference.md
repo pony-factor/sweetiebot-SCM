@@ -19,6 +19,9 @@ mv "$limit_file" "$scheduler/max-active"
 
 Remove `max-active` to restore the default. An invalid or unreadable setting conservatively limits admission to one request. Every scheduler process reads the same account-owned file at admission time; changes apply to queued and future requests without interrupting active work. When the ceiling exceeds one, one slot remains reserved for interactive work. Memory admission and exclusive requests still impose independent restrictions. Update all installed helpers to enforce the same ceiling.
 
+Optional per-model ceilings use a private `model-limits.json` file in the same scheduler directory. For example, `{"qwen3:latest": 1, "nomic-embed-text": 2}` limits those models to one and two simultaneous requests respectively, across priorities, processes, and inference endpoints. Use integers from 1–64. Model names are case-insensitive and a missing tag means `:latest`; other explicit tags remain separate. Unlisted models retain the global ceiling. Missing configuration restores the default; malformed or unreadable configuration conservatively serializes requests per model. Write the file atomically with mode 0600, as with `max-active`. Lowering a limit does not cancel active work. Saturated models do not prevent eligible queued models from using remaining capacity. Global, reserved interactive, memory, and exclusive constraints remain independent. Update all installed scheduler helpers together.
+
+
 | Section | What it changes |
 | --- | --- |
 | Message bar, Source control | Commit buttons/hotkeys, Codex co-author icon upload/reset, push toggle, branch strip, sync counts/arrows, labels, whitespace |
