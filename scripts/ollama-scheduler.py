@@ -61,7 +61,8 @@ DIAGNOSTIC_SOURCES = frozenset({"unknown", "commit", "coreml", "privacy", "searc
 DIAGNOSTIC_OPERATIONS = INFERENCE_ENDPOINTS | frozenset({"/api/tags", "/api/show", "/api/ps", "/api/pull", "unknown"})
 DIAGNOSTIC_EVENTS = frozenset({"inference_admitted", "inference_finished"})
 DIAGNOSTIC_OUTCOMES = frozenset({"admitted", "completed", "failed", "queue_timeout", "queue_full", "cancelled", "abandoned"})
-DIAGNOSTIC_NUMBERS = ("queue_ms", "duration_ms", "reserve_mib", "available_mib", "active_count")
+DIAGNOSTIC_NUMBERS = ("queue_ms", "duration_ms", "reserve_mib", "available_mib", "active_count",
+                      "swap_in_bytes", "swap_out_bytes", "ollama_model_bytes", "ollama_vram_bytes")
 
 
 class QueueFullError(BlockingIOError):
@@ -224,6 +225,61 @@ def reconcile_running_models(inventory):
     return [models[key] for key in sorted(models)]
 
 
+def parse_swap_activity(output, *, page_size=None):
+    """Convert cumulative OS swap page counters to bytes, or return unknown."""
+    if page_size is None:
+        # macOS vm_stat reports the actual page size, which varies by CPU.
+        match = re.search(r"\(page size of ([0-9]+) bytes\)", output)
+        if not match:
+            return None
+        page_size = int(match[1])
+        pattern = r"(?m)^(Swapins|Swapouts):\s*([0-9]+)\.\s*$"
+        names = ("Swapins", "Swapouts")
+    else:
+        pattern = r"(?m)^(pswpin|pswpout)\s+([0-9]+)[ \t]*$"
+        names = ("pswpin", "pswpout")
+    if type(page_size) is not int or page_size <= 0:
+        return None
+    matches = re.findall(pattern, output)
+    if len(matches) != 2 or {name for name, _ in matches} != set(names):
+        return None
+    counters = {name: int(value) * page_size for name, value in matches}
+    if any(value > 2**53 - 1 for value in counters.values()):
+        return None
+    return {"swap_in_bytes": counters[names[0]], "swap_out_bytes": counters[names[1]]}
+
+
+def probe_swap_activity():
+    """Best-effort, bounded host-wide swap I/O observation; no page-out proxy."""
+    try:
+        if sys.platform == "darwin":
+            result = subprocess.run(["/usr/bin/vm_stat"], capture_output=True, text=True,
+                                    timeout=0.5, check=False)
+            return parse_swap_activity(result.stdout) if result.returncode == 0 else None
+        if sys.platform.startswith("linux"):
+            with open("/proc/vmstat", encoding="ascii") as handle:
+                output = handle.read(65537)
+            if len(output) <= 65536:
+                return parse_swap_activity(output, page_size=os.sysconf("SC_PAGE_SIZE"))
+    except (OSError, ValueError, TypeError, subprocess.SubprocessError):
+        pass
+    return None
+
+
+def observed_memory(models):
+    """Keep Ollama-reported total and VRAM separate, including unknown values."""
+    memory = probe_swap_activity() or {}
+    for field, key in (("size", "ollama_model_bytes"), ("size_vram", "ollama_vram_bytes")):
+        total = (sum(model[field] for model in models)
+                 if models is not None and all(field in model for model in models)
+                 else None)
+        memory[key] = total if total is not None and total <= 2**53 - 1 else None
+    return {"swap_in_bytes": memory.get("swap_in_bytes"),
+            "swap_out_bytes": memory.get("swap_out_bytes"),
+            "ollama_model_bytes": memory["ollama_model_bytes"],
+            "ollama_vram_bytes": memory["ollama_vram_bytes"]}
+
+
 def refresh_ollama_residency(directory=None, *, probe=None):
     """Replace the account-wide observation; None means unknown, not unloaded.
 
@@ -248,6 +304,7 @@ def refresh_ollama_residency(directory=None, *, probe=None):
         snapshot = {
             "observed_at": datetime.now(timezone.utc).isoformat(timespec="milliseconds"),
             "models": models,
+            "memory": observed_memory(models),
         }
         with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8",
                                          prefix=".residency-", dir=directory,
@@ -720,13 +777,14 @@ def request_slot(priority="interactive", *, wait_timeout=WAIT_SECONDS,
     source = source if source in DIAGNOSTIC_SOURCES else "unknown"
     operation = operation if operation in DIAGNOSTIC_OPERATIONS else "unknown"
 
-    def report(event, outcome):
-        now = time.monotonic_ns()
+    def report(event, outcome, *, memory=None, now=None):
+        now = time.monotonic_ns() if now is None else now
         write_diagnostic(directory, event=event, outcome=outcome, source=source,
                          operation=operation, priority=priority, request_id=request_id,
                          queue_ms=((admitted if admitted is not None else now) - started) // 10**6,
                          duration_ms=(now - admitted) // 10**6 if admitted is not None else None,
-                         reserve_mib=reserve_mib, available_mib=available, active_count=active_count)
+                         reserve_mib=reserve_mib, available_mib=available, active_count=active_count,
+                         **(memory or {}))
 
     try:
         if cancelled():
@@ -787,7 +845,9 @@ def request_slot(priority="interactive", *, wait_timeout=WAIT_SECONDS,
             waited = True
             time.sleep(0.1)
         admitted = time.monotonic_ns()
-        report("inference_admitted", "admitted")
+        swap = (probe_swap_activity() if operation in INFERENCE_ENDPOINTS and source != "coreml"
+                else None)
+        report("inference_admitted", "admitted", memory=swap)
         yield (admitted - started) / 10**9 if waited else 0.0
         outcome = "completed"
     except QueueFullError:
@@ -821,15 +881,18 @@ def request_slot(priority="interactive", *, wait_timeout=WAIT_SECONDS,
                     ticket.unlink(missing_ok=True)
             finally:
                 os.close(ticket_fd)
-        report("inference_finished", outcome)
+        finished_at = time.monotonic_ns()
+        memory = None
         # Only a completed request permits an automatic inventory probe.
         # Failure (including a rejected redirect) can still change residency,
         # but must not cause another HTTP request. Record unknown instead.
         if admitted is not None and operation in INFERENCE_ENDPOINTS and source != "coreml":
             if outcome == "completed":
-                refresh_ollama_residency(directory)
+                snapshot = refresh_ollama_residency(directory)
             else:
-                refresh_ollama_residency(directory, probe=lambda: None)
+                snapshot = refresh_ollama_residency(directory, probe=lambda: None)
+            memory = snapshot["memory"] if snapshot is not None else None
+        report("inference_finished", outcome, memory=memory, now=finished_at)
 
 
 def main():

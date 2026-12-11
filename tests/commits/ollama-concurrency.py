@@ -1147,5 +1147,66 @@ class SharedSchedulerTests(unittest.TestCase):
                 pass
 
 
+    def test_swap_activity_uses_real_swap_counters_and_page_sizes(self):
+        mac = ("Mach Virtual Memory Statistics: (page size of 16384 bytes)\n"
+               "Pageouts: 999.\nSwapins: 2.\nSwapouts: 3.\n")
+        self.assertEqual(scheduler.parse_swap_activity(mac),
+                         {"swap_in_bytes": 32768, "swap_out_bytes": 49152})
+        linux = "pgpgout 900\npswpin 4\npswpout 5\n"
+        self.assertEqual(scheduler.parse_swap_activity(linux, page_size=4096),
+                         {"swap_in_bytes": 16384, "swap_out_bytes": 20480})
+        for invalid in ("pswpin 0\n", "pswpin -1\npswpout 2\n",
+                        "pswpin 1\npswpout 2\npswpout 3\n",
+                        "pswpin 99999999999999999\npswpout 0\n"):
+            self.assertIsNone(scheduler.parse_swap_activity(invalid, page_size=4096))
+        self.assertIsNone(scheduler.parse_swap_activity(mac.replace("Swapouts:", "Pageouts:")))
+
+    def test_swap_probe_failure_is_unknown(self):
+        with patch.object(scheduler.sys, "platform", "darwin"), \
+                patch.object(scheduler.subprocess, "run", side_effect=OSError("unavailable")):
+            self.assertIsNone(scheduler.probe_swap_activity())
+        with patch.object(scheduler.sys, "platform", "unsupported"):
+            self.assertIsNone(scheduler.probe_swap_activity())
+
+    def test_memory_observation_distinguishes_unknown_zero_and_reported_vram(self):
+        swap = {"swap_in_bytes": 0, "swap_out_bytes": 4096}
+        with patch.object(scheduler, "probe_swap_activity", return_value=swap):
+            self.assertEqual(scheduler.observed_memory([{"size": 100, "size_vram": 75},
+                                                        {"size": 200, "size_vram": 125}]),
+                             {**swap, "ollama_model_bytes": 300, "ollama_vram_bytes": 200})
+            self.assertEqual(scheduler.observed_memory([]),
+                             {**swap, "ollama_model_bytes": 0, "ollama_vram_bytes": 0})
+            self.assertEqual(scheduler.observed_memory(None),
+                             {**swap, "ollama_model_bytes": None, "ollama_vram_bytes": None})
+            self.assertEqual(scheduler.observed_memory([{"size": 100}]),
+                             {**swap, "ollama_model_bytes": 100, "ollama_vram_bytes": None})
+        with patch.object(scheduler, "probe_swap_activity", return_value=None):
+            self.assertIsNone(scheduler.observed_memory([])["swap_in_bytes"])
+
+    def test_memory_metrics_follow_actual_ollama_work_and_are_persisted(self):
+        model = {"name": "local", "digest": "a" * 64, "size": 100, "size_vram": 80}
+        remote = {**model, "name": "remote", "remote_host": "external"}
+        samples = [{"swap_in_bytes": 0, "swap_out_bytes": 0},
+                   {"swap_in_bytes": 4096, "swap_out_bytes": 8192}]
+        with tempfile.TemporaryDirectory() as folder, \
+                patch.object(scheduler, "probe_running_models",
+                             return_value={"models": [model, remote]}) as inventory, \
+                patch.object(scheduler, "probe_swap_activity", side_effect=samples):
+            directory = Path(folder)
+            with scheduler.request_slot(directory=directory, source="search", operation="/api/chat"):
+                pass
+            inventory.assert_called_once()
+            snapshot = json.loads((directory / "residency.json").read_text())
+            self.assertEqual(snapshot["memory"], {**samples[1], "ollama_model_bytes": 100,
+                                                  "ollama_vram_bytes": 80})
+            records = scheduler.read_inference_diagnostics(directory)
+            admitted = next(r for r in records if r["event"] == "inference_admitted")
+            finished = next(r for r in records if r["event"] == "inference_finished")
+            self.assertEqual(admitted["swap_out_bytes"], 0)
+            self.assertEqual(finished["swap_out_bytes"], 8192)
+            self.assertEqual(finished["ollama_model_bytes"], 100)
+            self.assertEqual(finished["ollama_vram_bytes"], 80)
+
+
 if __name__ == "__main__":
     unittest.main()
