@@ -496,13 +496,15 @@ def valid_request(value):
 
 
 def serve_stream(connection, handler, payload, deadline):
-    """Send each yielded value as a frame, followed by an explicit terminal frame."""
+    """Stream one frame at a time so slow consumers backpressure the handler."""
     iterator = None
     try:
         result = handler(payload)
         if isinstance(result, (str, bytes, bytearray, dict)):
             raise IPCError('Streaming inference handler must return an iterable')
         iterator = iter(result)
+        # Do not prefetch or queue results: finish each socket write before
+        # requesting the next item, so a slow consumer cannot grow a response queue.
         for item in iterator:
             write_frame(connection, {
                 'version': VERSION, 'ok': True, 'stream': True, 'result': item
@@ -517,6 +519,7 @@ def serve_stream(connection, handler, payload, deadline):
         except (OSError, IPCError):
             pass
     finally:
+        # A failed or stalled write must release generator-owned request resources.
         close = getattr(iterator, 'close', None)
         if callable(close):
             try:
