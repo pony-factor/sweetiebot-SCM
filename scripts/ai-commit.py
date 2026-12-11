@@ -2280,17 +2280,21 @@ def generate_message(
                     and not (text_changes and is_filename_only_title(title, files))
                     and not has_unsupported_removal_claim(title + " " + description, evidence)):
                 metadata = {
-                    "model": model, "attempts": attempt + 1, "title": title,
+                    "model": model, "attempts": attempt + 1,
                     "duration_ms": int((time.monotonic() - started_at) * 1000),
                     "outcome": "success",
                 }
                 if include_explanation:
-                    # Explanations are local diagnostic notes, never Git commit bodies.
+                    # This setting explicitly opts into retaining generated title details locally.
+                    metadata["title"] = title
                     metadata["rule"] = "priority" if priority_emoji else "change_type"
                     explanation = sanitize_title_explanation(response_text)
                     if explanation:
                         metadata["explanation"] = explanation
-                log_event("commit_title", "generation_completed", **metadata)
+                log_event(
+                    "commit_title", "generation_completed",
+                    include_generated_content=include_explanation, **metadata,
+                )
                 return title, description
             rejection_reason = (
                 "truncated_response" if response.get("done_reason") == "length"
