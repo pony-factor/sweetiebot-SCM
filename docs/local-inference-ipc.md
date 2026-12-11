@@ -247,3 +247,16 @@ The cold-start regression suite overlaps generation and chat executions with
 distinct sampling options on a single synthetic runner and checks that neither
 request receives the other's settings. This checks the manager boundary, not
 live backend token generation or concurrent Core ML execution.
+
+
+## Background commit generation
+
+Background commit title generation routes model discovery, thinking metadata, and
+generation through the same `inference.request` operation as other migrated
+features. The request carries the selected backend, configured Core ML bridge
+when applicable, request priority, and execution timeout; the manager owns
+scheduler admission and backend transport. Commit requests opt into queue-wait
+metadata so admission time is added back to the generation deadline without
+holding a second scheduler lease in the background worker. The manager returns
+provider errors as bounded categories and HTTP status codes, preserving the
+existing retry and fallback decisions without exposing prompts or exception text.

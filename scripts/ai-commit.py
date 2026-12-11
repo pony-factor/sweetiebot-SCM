@@ -1520,81 +1520,94 @@ def configured_ollama_endpoint():
 
 
 def ollama_json(path: str, payload: dict | None = None, timeout: int | None = None) -> dict:
+    """Route commit model discovery and generation through the shared manager."""
+    if path not in {"/api/tags", "/api/show", "/api/generate"}:
+        raise ValueError("Unsupported commit inference operation")
     remaining = remaining_generation_time()
     if timeout is None:
         timeout = generation_request_seconds() if remaining is not None else 300
     if remaining is not None:
         timeout = min(timeout, generation_request_seconds(), remaining)
-    if coreml_backend_enabled():
-        if path == "/api/tags":
-            primary, low_memory = configured_models()
-            names = (primary, low_memory) if coreml_backend.available(coreml_command()) else ()
-            return {"models": [{"name": name} for name in dict.fromkeys(names)]}
-        if path == "/api/show":
-            return {"thinking": {}}
-        if path == "/api/generate" and isinstance(payload, dict):
-            # Core ML has its own worker protocol but shares machine memory.
-            # Its inference must compete for the same admission budget.
-            with shared_request_slot(path, payload):
-                return coreml_backend.generate(coreml_command(), payload, timeout)
-        raise ValueError("Core ML commit backend does not support " + path)
-    base = configured_ollama_endpoint()
-    parsed = urlsplit(base)
-    if (parsed.scheme != "http" or parsed.hostname not in {"127.0.0.1", "localhost", "::1"}
-            or parsed.username or parsed.password or parsed.query or parsed.fragment
-            or parsed.path not in {"", "/"}):
-        raise ValueError("The commit Ollama endpoint must be a local HTTP address.")
-    # Legacy loopback overrides are accepted for compatibility, but no
-    # feature may select a different Ollama server or port.
-    try:
-        parsed.port
-    except ValueError:
-        raise ValueError("The commit Ollama endpoint must be a local HTTP address.") from None
-    base = OLLAMA_BASE
-    url = f"{base}{path}"
-    if ollama_scheduler is None:
-        raise OllamaConnectionError("The shared Ollama scheduler is missing. Repair Sweetiebot.")
-    payload = ollama_scheduler.inference_payload(path, payload)
-    data = None
-    headers = {}
-    method = "GET"
-    if payload is not None:
-        data = json.dumps(payload).encode("utf-8")
-        headers["Content-Type"] = "application/json"
-        method = "POST"
+    if inference_ipc is None or ollama_scheduler is None:
+        raise OllamaConnectionError("The shared inference manager is missing. Repair Sweetiebot.")
 
-    with shared_request_slot(path, payload):
-        request = urllib.request.Request(url, data=data, headers=headers, method=method)
+    backend = "coreml" if coreml_backend_enabled() else "ollama"
+    request = {
+        "backend": backend,
+        "endpoint": path,
+        "payload": payload,
+        "timeout": timeout,
+        "priority": ollama_scheduler.workload_priority(),
+        "include_queue_wait": True,
+    }
+    if backend == "coreml":
+        request["coreml_command"] = str(Path(coreml_command()).expanduser().resolve())
+        request["coreml_models"] = list(dict.fromkeys(configured_models()))
+    else:
+        base = configured_ollama_endpoint()
+        parsed = urlsplit(base)
+        if (parsed.scheme != "http" or parsed.hostname not in {"127.0.0.1", "localhost", "::1"}
+                or parsed.username or parsed.password or parsed.query or parsed.fragment
+                or parsed.path not in {"", "/"}):
+            raise ValueError("The commit Ollama endpoint must be a local HTTP address.")
         try:
-            response = OLLAMA_OPENER.open(request, timeout=timeout)
-        except urllib.error.URLError as exc:
-            # A refused discovery request is safe to retry. Slow or busy servers
-            # and failed inference requests must never cause a service restart.
-            if path != "/api/tags" or payload is not None:
-                raise
-            if not isinstance(exc.reason, ConnectionRefusedError):
-                raise OllamaConnectionError(
-                    "Sweetiebot could not read the model list from Ollama. Check the local Ollama service."
-                ) from None
-            try:
-                if ollama_concurrency is None:
-                    raise OSError("Ollama recovery helper is unavailable.")
-                remaining = remaining_generation_time()
-                ollama_concurrency.recover(base.rstrip("/"), min(15, remaining or 15))
-                remaining = remaining_generation_time()
-                response = OLLAMA_OPENER.open(request, timeout=min(timeout, remaining or timeout))
-            except RuntimeError as error:
-                raise OllamaConnectionError(str(error), getattr(error, "reason", "ollama_unreachable")) from None
-            except (OSError, subprocess.SubprocessError):
-                raise OllamaConnectionError(
-                    "Sweetiebot could not reach Ollama at the configured local endpoint. Check the Ollama service and endpoint settings."
-                ) from None
-        with response as response:
-            result = json.loads(response.read().decode("utf-8"))
-    remaining_generation_time()
-    return result
+            parsed.port
+        except ValueError:
+            raise ValueError("The commit Ollama endpoint must be a local HTTP address.") from None
 
+    # The manager owns admission; include that bounded wait in the IPC deadline,
+    # then add it back to the model-generation budget after the response arrives.
+    ipc_timeout = timeout + ollama_scheduler.WAIT_SECONDS + 20
+    try:
+        response = inference_ipc.request_manager(
+            "inference.request", request, timeout=ipc_timeout,
+        )
+    except TimeoutError:
+        raise
+    except Exception:
+        if path == "/api/tags":
+            raise OllamaConnectionError(
+                "The shared inference manager could not read the local model inventory. Repair Sweetiebot."
+            ) from None
+        raise OSError("The shared inference manager could not complete the commit inference request.") from None
 
+    if (not isinstance(response, dict)
+            or type(response.get("queue_wait_ms")) is not int
+            or response["queue_wait_ms"] < 0):
+        raise ValueError("The shared inference manager returned an invalid response.")
+    deadline = GENERATION_DEADLINE.get()
+    if deadline is not None and response["queue_wait_ms"]:
+        GENERATION_DEADLINE.set(deadline + response["queue_wait_ms"] / 1000)
+
+    if set(response) == {"manager_result", "queue_wait_ms"}:
+        if not isinstance(response["manager_result"], dict):
+            raise ValueError("The shared inference manager returned an invalid provider response.")
+        remaining_generation_time()
+        return response["manager_result"]
+
+    if set(response) not in (
+        {"manager_error", "queue_wait_ms"},
+        {"manager_error", "queue_wait_ms", "status"},
+    ):
+        raise ValueError("The shared inference manager returned an invalid error response.")
+    error = response["manager_error"]
+    if error == "http":
+        status = response.get("status")
+        if type(status) is not int or not 100 <= status <= 599:
+            raise ValueError("The shared inference manager returned an invalid HTTP status.")
+        raise urllib.error.HTTPError(
+            OLLAMA_BASE + path, status, "Local inference request failed", {}, None)
+    if error == "timeout":
+        raise TimeoutError("The local inference request timed out.")
+    if error == "transport":
+        if path == "/api/tags":
+            raise OllamaConnectionError("The local inference backend is unavailable.")
+        raise urllib.error.URLError("The shared local inference backend could not be reached.")
+    if error == "invalid":
+        raise ValueError("The local inference backend returned invalid JSON.")
+    if path == "/api/tags":
+        raise OllamaConnectionError("The local inference backend is unavailable.")
+    raise RuntimeError("The shared inference backend could not complete the request.")
 
 
 def spellcheck_json(path: str, payload: dict | None = None, timeout: int | None = None) -> dict:
