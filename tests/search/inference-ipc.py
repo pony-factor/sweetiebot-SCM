@@ -414,7 +414,7 @@ with ipc['listener'](sys.argv[2]) as server:
                     pid = ipc.request('inference.request', {}, 1, socket_path=self.path)
                     if pid != previous:
                         return pid
-                except (FileNotFoundError, ConnectionRefusedError, ipc.IPCError):
+                except (FileNotFoundError, ConnectionRefusedError, ConnectionResetError, ipc.IPCError):
                     pass
                 time.sleep(0.02)
             self.fail('Manager did not become ready')
