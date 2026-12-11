@@ -57,6 +57,7 @@
         "commits/coreml-backend.py",
         "search/inference-ipc.py",
         "search/inference-interface-policy.py",
+        "search/inference-manager.py",
         "search/model-aliases.py",
         "search/model-residency.py",
         "search/runner-identity.py",
@@ -73,6 +74,7 @@
         "scripts/ollama-scheduler.py",
         "scripts/inference-ipc.py",
         "scripts/ci/check-inference-interface.py",
+        "scripts/inference-manager.py",
         "scripts/inference-model-aliases.py",
         "scripts/model-residency.py",
         "scripts/runner-identity.py",
@@ -468,6 +470,7 @@
       "tests": [
         "security/git-errors.js",
         "security/privacy-audit.js",
+        "security/inference-endpoints.js",
         "security/trailing-newlines.py",
         "security/trailing-whitespace.py",
         "security/trust-activation.js",

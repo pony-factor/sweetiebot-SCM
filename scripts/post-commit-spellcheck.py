@@ -27,6 +27,11 @@ import time
 import sys
 from types import ModuleType
 
+try:
+    import ollama_scheduler
+except ImportError:
+    ollama_scheduler = None
+
 REAL_GIT = os.environ.get("SCM_TOOLKIT_REAL_GIT", "/usr/bin/git")
 CORE_PATH = os.path.expanduser(
     os.environ.get(
@@ -187,11 +192,19 @@ def inkwell_command(core: ModuleType) -> list[str]:
 
 
 def request_inkwell(command: list[str], path: str, content: str, ranges: list[tuple[int, int]]) -> dict:
+    if ollama_scheduler is None:
+        raise RuntimeError("The shared inference scheduler is unavailable. Repair Sweetiebot.")
     request = {"version": 2, "file": path, "content": content, "ranges": ranges}
-    result = subprocess.run(
-        command, input=json.dumps(request, ensure_ascii=False).encode("utf-8"),
-        stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, check=False, timeout=600,
-    )
+    # Inkwell owns model selection and prompt construction. Its handoff does not
+    # expose trustworthy model or context metadata, so use the scheduler's
+    # exclusive compatibility lane instead of guessing an affinity or reservation.
+    with ollama_scheduler.request_slot(
+        "background", reserve_mib=0, source="inkwell", operation="/api/chat"
+    ):
+        result = subprocess.run(
+            command, input=json.dumps(request, ensure_ascii=False).encode("utf-8"),
+            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, check=False, timeout=600,
+        )
     if result.returncode != 0:
         raise RuntimeError("Inkwell could not review the Markdown.")
     payload = json.loads(result.stdout)

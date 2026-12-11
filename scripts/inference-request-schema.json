@@ -7,7 +7,7 @@
   "properties": {
     "version": { "const": 1 },
     "requestId": { "type": "string", "minLength": 32, "maxLength": 32, "pattern": "^[a-f0-9]{32}$" },
-    "source": { "enum": ["commit", "coreml", "privacy", "search", "review", "settings", "picker", "unknown"] },
+    "source": { "enum": ["commit", "coreml", "inkwell", "privacy", "search", "review", "settings", "picker", "unknown"] },
     "priority": { "enum": ["interactive", "normal", "background"] },
     "operation": { "enum": ["/api/generate", "/api/chat", "/api/embed", "/api/embeddings", "/api/tags", "/api/ps", "/api/show", "/api/pull"] },
     "backend": { "enum": ["auto", "ollama", "coreml"] },
