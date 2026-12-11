@@ -48,6 +48,121 @@ class InferenceIPCTests(unittest.TestCase):
             thread.join(5)
         self.assertFalse(self.path.exists())
 
+    def test_python_and_javascript_stream_round_trip(self):
+        expected = [{"delta": "first"}, {"delta": "second", "finish": True}]
+
+        def chunks(_payload):
+            yield expected[0]
+            yield expected[1]
+
+        with ipc.listener(self.path) as server:
+            thread = self.serve(server, {"stream": chunks})
+            self.assertEqual(list(ipc.request_stream("stream", {}, socket_path=self.path)), expected)
+            thread.join(5)
+            thread = self.serve(server, {"stream": chunks})
+            code = (
+                "const values = []; "
+                "(async () => { "
+                "for await (const value of require(process.argv[1]).requestStream("
+                "'stream', {}, 5000, process.argv[2])) values.push(value); "
+                "process.stdout.write(JSON.stringify(values)); "
+                "})().catch(() => { process.exitCode = 1; });"
+            )
+            result = subprocess.run([
+                "node", "-e", code, str(ROOT / "extension/search/inference-ipc.js"), str(self.path)
+            ], check=True, capture_output=True, text=True, timeout=10)
+            self.assertEqual(json.loads(result.stdout), expected)
+            thread.join(5)
+            thread = self.serve(server, {"empty": lambda _payload: iter(())})
+            self.assertEqual(list(ipc.request_stream("empty", {}, socket_path=self.path)), [])
+            thread.join(5)
+
+    def test_stream_failure_after_partial_output_is_generic(self):
+        def broken(_payload):
+            yield "partial"
+            raise RuntimeError("private backend detail")
+
+        with ipc.listener(self.path) as server:
+            thread = self.serve(server, {"stream": broken})
+            response = ipc.request_stream("stream", {}, socket_path=self.path)
+            self.assertEqual(next(response), "partial")
+            with self.assertRaisesRegex(ipc.IPCError, "request failed"):
+                next(response)
+            thread.join(5)
+            thread = self.serve(server, {"stream": broken})
+            code = (
+                "const values = []; "
+                "(async () => { "
+                "let error; "
+                "try { for await (const value of require(process.argv[1]).requestStream("
+                "'stream', {}, 5000, process.argv[2])) values.push(value); } "
+                "catch (caught) { error = caught.message; } "
+                "process.stdout.write(JSON.stringify({ values, error })); "
+                "})().catch(() => { process.exitCode = 1; });"
+            )
+            result = subprocess.run([
+                "node", "-e", code, str(ROOT / "extension/search/inference-ipc.js"), str(self.path)
+            ], check=True, capture_output=True, text=True, timeout=10)
+            self.assertEqual(json.loads(result.stdout), {
+                "values": ["partial"], "error": "Inference IPC request failed"
+            })
+            thread.join(5)
+
+    def test_stream_request_flag_must_be_boolean(self):
+        base = {"version": ipc.VERSION, "operation": "echo", "payload": {}}
+        self.assertTrue(ipc.valid_request({**base, "stream": True}))
+        self.assertTrue(ipc.valid_request({**base, "stream": False}))
+        self.assertFalse(ipc.valid_request({**base, "stream": 1}))
+        self.assertFalse(ipc.valid_request({**base, "stream": "true"}))
+
+    def test_stream_frame_reader_preserves_coalesced_frames(self):
+        first = {"version": ipc.VERSION, "ok": True, "stream": True, "result": "one"}
+        second = {"version": ipc.VERSION, "ok": True, "stream": True, "done": True}
+        reader, writer = socket.socketpair()
+        try:
+            writer.sendall((json.dumps(first) + "\n" + json.dumps(second) + "\n").encode())
+            buffer = bytearray()
+            deadline = time.monotonic() + 1
+            self.assertEqual(ipc.read_stream_frame(reader, deadline, buffer), first)
+            self.assertEqual(ipc.read_stream_frame(reader, deadline, buffer), second)
+        finally:
+            reader.close()
+            writer.close()
+
+    def test_slow_stream_does_not_block_unrelated_requests(self):
+        started = threading.Event()
+        release = threading.Event()
+        stop = threading.Event()
+
+        def slow(_payload):
+            started.set()
+            yield {'chunk': 'first'}
+            if not release.wait(5):
+                raise RuntimeError('test stream release timed out')
+            yield {'chunk': 'second'}
+
+        with ipc.listener(self.path) as server:
+            serving = threading.Thread(
+                target=ipc.serve_forever,
+                args=(server, {'stream': slow, 'echo': lambda payload: payload}, stop),
+                kwargs={'timeout': 5, 'max_workers': 2},
+            )
+            serving.start()
+            stream = ipc.request_stream('stream', {}, 5, socket_path=self.path)
+            try:
+                self.assertEqual(next(stream), {'chunk': 'first'})
+                self.assertTrue(started.wait(1))
+                payload = {'request': 'unrelated'}
+                self.assertEqual(ipc.request('echo', payload, 2, socket_path=self.path), payload)
+                release.set()
+                self.assertEqual(list(stream), [{'chunk': 'second'}])
+            finally:
+                release.set()
+                stream.close()
+                stop.set()
+                serving.join(6)
+            self.assertFalse(serving.is_alive())
+
     def test_private_endpoint_and_no_replacement(self):
         with ipc.listener(self.path):
             with self.assertRaises(OSError):
@@ -72,14 +187,13 @@ class InferenceIPCTests(unittest.TestCase):
             ipc.request('echo', {}, socket_path=self.path)
 
     def test_supervisor_recovers_terminated_manager(self):
-        child_code = """import runpy, sys, os
+        child_code = """import runpy, sys, os, threading
 ipc = runpy.run_path(sys.argv[1])
 with ipc['listener'](sys.argv[2]) as server:
-    while True:
-        ipc['serve_connection'](server.accept()[0], {
-            'pid': lambda payload: os.getpid(),
-            'terminate': lambda payload: os._exit(17),
-        })
+    ipc['serve_forever'](server, {
+        'pid': lambda payload: os.getpid(),
+        'terminate': lambda payload: os._exit(17),
+    }, threading.Event())
 """
         stop = threading.Event()
         supervisor = threading.Thread(

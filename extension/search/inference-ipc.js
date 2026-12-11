@@ -73,4 +73,75 @@ function request(operation, payload, timeout = DEFAULT_TIMEOUT, socketPath = end
   });
 }
 
-module.exports = { request };
+async function* requestStream(operation, payload, timeout = DEFAULT_TIMEOUT, socketPath = endpoint()) {
+  if (typeof operation !== 'string' || !payload || typeof payload !== 'object' || Array.isArray(payload)) {
+    throw new Error('Invalid inference IPC request');
+  }
+  const frame = Buffer.from(JSON.stringify({ version: VERSION, operation, payload, stream: true }) + '\n');
+  if (frame.length > MAX_FRAME + 1) throw new Error('Inference IPC frame too large');
+  checkSocket(socketPath);
+  const socket = net.createConnection({ path: socketPath });
+  const timer = setTimeout(() => socket.destroy(new Error('Inference IPC deadline exceeded')), timeout);
+  try {
+    await new Promise((resolve, reject) => {
+      const onError = error => reject(new Error(
+        error.message === 'Inference IPC deadline exceeded'
+          ? error.message : 'Inference IPC connection failed'
+      ));
+      socket.once('error', onError);
+      socket.once('connect', () => {
+        socket.off('error', onError);
+        resolve();
+      });
+    });
+    socket.write(frame);
+    let buffer = Buffer.alloc(0);
+    for await (const chunk of socket) {
+      buffer = buffer.length ? Buffer.concat([buffer, chunk]) : chunk;
+      while (true) {
+        const newline = buffer.indexOf(10);
+        if (newline === -1) break;
+        if (newline > MAX_FRAME) throw new Error('Inference IPC frame too large');
+        const line = buffer.subarray(0, newline);
+        buffer = buffer.subarray(newline + 1);
+        let response;
+        try {
+          const text = new TextDecoder('utf-8', { fatal: true }).decode(line);
+          response = JSON.parse(text);
+        } catch {
+          throw new Error('Invalid inference IPC JSON');
+        }
+        if (!response || typeof response !== 'object' || Array.isArray(response) ||
+            response.version !== VERSION || response.stream !== true) {
+          throw new Error('Invalid inference IPC stream response');
+        }
+        const keys = Object.keys(response).sort().join(',');
+        if (response.ok === true && keys === 'ok,result,stream,version') {
+          yield response.result;
+        } else if (response.ok === true && keys === 'done,ok,stream,version' && response.done === true) {
+          if (buffer.length) throw new Error('Invalid inference IPC framing');
+          return;
+        } else if (response.ok === false && keys === 'ok,stream,version') {
+          throw new Error('Inference IPC request failed');
+        } else {
+          throw new Error('Invalid inference IPC stream response');
+        }
+      }
+      if (buffer.length > MAX_FRAME) throw new Error('Inference IPC frame too large');
+    }
+    throw new Error(buffer.length ? 'Incomplete inference IPC frame' : 'Incomplete inference IPC stream');
+  } catch (error) {
+    if (error instanceof Error && [
+      'Inference IPC deadline exceeded', 'Inference IPC request failed',
+      'Invalid inference IPC JSON', 'Invalid inference IPC stream response',
+      'Invalid inference IPC framing', 'Inference IPC frame too large',
+      'Incomplete inference IPC frame', 'Incomplete inference IPC stream'
+    ].includes(error.message)) throw error;
+    throw new Error('Inference IPC connection failed');
+  } finally {
+    clearTimeout(timer);
+    socket.destroy();
+  }
+}
+
+module.exports = { request, requestStream };

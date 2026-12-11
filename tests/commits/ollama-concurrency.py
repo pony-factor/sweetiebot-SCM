@@ -245,6 +245,7 @@ class WorkerTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder, \
                     patch.dict(worker.os.environ):
             worker.os.environ.pop("OLLAMA_MAX_LOADED_MODELS", None)
+            worker.os.environ.pop("OLLAMA_NUM_PARALLEL", None)
             with patch.object(worker.sys, 'platform', 'linux'), \
                     patch.object(worker.shutil, 'which', return_value='/bin/echo'), \
                     patch.object(worker, 'ready', side_effect=[False, True]), \
@@ -253,19 +254,21 @@ class WorkerTests(unittest.TestCase):
             self.assertEqual(spawn.call_args.args[0], ['/bin/echo', 'serve'])
             self.assertEqual(spawn.call_args.kwargs['env']['OLLAMA_HOST'], '127.0.0.1:11434')
             self.assertEqual(spawn.call_args.kwargs['env']['OLLAMA_MAX_LOADED_MODELS'], '3')
+            self.assertEqual(spawn.call_args.kwargs['env']['OLLAMA_NUM_PARALLEL'], '4')
             self.assertNotIn("OLLAMA_MAX_LOADED_MODELS", worker.os.environ)
+            self.assertNotIn("OLLAMA_NUM_PARALLEL", worker.os.environ)
 
     def test_recovery_preserves_explicit_residency_limit_and_other_settings(self):
-        for limit in ("1", "5", "0"):
-            with self.subTest(limit=limit), tempfile.TemporaryDirectory() as folder, \
+        for limit, parallel in (("1", "1"), ("5", "2"), ("0", "6")):
+            with self.subTest(limit=limit, parallel=parallel), tempfile.TemporaryDirectory() as folder, \
                     patch.dict(worker.os.environ, {"OLLAMA_MAX_LOADED_MODELS": limit,
-                                                   "OLLAMA_NUM_PARALLEL": "2"}), \
+                                                   "OLLAMA_NUM_PARALLEL": parallel}), \
                     patch.object(worker, "installed_binary", return_value="/bin/echo"), \
                     patch.object(worker, "ready", side_effect=[False, True]), \
                     patch.object(worker.subprocess, "Popen") as spawn:
                 worker.recover(worker.URL, 2, Path(folder))
                 self.assertEqual(spawn.call_args.kwargs["env"]["OLLAMA_MAX_LOADED_MODELS"], limit)
-                self.assertEqual(spawn.call_args.kwargs["env"]["OLLAMA_NUM_PARALLEL"], "2")
+                self.assertEqual(spawn.call_args.kwargs["env"]["OLLAMA_NUM_PARALLEL"], parallel)
 
     def test_recovery_never_restarts_running_shared_server_to_change_residency(self):
         with tempfile.TemporaryDirectory() as folder, \
@@ -657,12 +660,27 @@ class SharedSchedulerTests(unittest.TestCase):
         for required, expected in ((1, 4096), (4096, 4096), (4097, 8192),
                                    (6000, 8192), (8192, 8192), (8193, 16384)):
             self.assertEqual(scheduler.warm_context(required), expected)
-        for endpoint in ("/api/generate", "/api/chat", "/api/embed"):
+        for endpoint in ("/api/generate", "/api/chat", "/api/embed", "/api/embeddings"):
             payload = {"model": "warm:latest"}
             self.assertEqual(scheduler.inference_payload(endpoint, payload)["keep_alive"], "30m")
             for lifetime in (0, -1, "2m"):
                 explicit = {**payload, "keep_alive": lifetime}
                 self.assertEqual(scheduler.inference_payload(endpoint, explicit)["keep_alive"], lifetime)
+
+    def test_keep_alive_policy_matches_javascript_and_grouping(self):
+        policy = json.loads(Path(scheduler.__file__).with_name("model-keep-alive.json").read_text())
+        self.assertEqual(scheduler.MODEL_KEEP_ALIVE, policy["default"])
+        js = Path(scheduler.__file__).resolve().parents[1] / "extension/search/ollama-scheduler.js"
+        cases = [{"model": "warm:latest", "input": "text", **override}
+                 for override in ({}, {"keep_alive": 0}, {"keep_alive": -1}, {"keep_alive": "2m"})]
+        script = ("const s = require(process.argv[1]); "
+                  "console.log(JSON.stringify(JSON.parse(process.argv[2]).map(p => "
+                  "[s.inferencePayload('/api/embed', p), s.modelGroupKey('/api/embed', p)])));")
+        result = subprocess.run(["node", "-e", script, str(js), json.dumps(cases)],
+                                capture_output=True, text=True, check=True, timeout=10)
+        expected = [[scheduler.inference_payload("/api/embed", p), scheduler.model_group_key("/api/embed", p)]
+                    for p in cases]
+        self.assertEqual(json.loads(result.stdout), expected)
 
     def test_memory_pressure_probe_validates_real_readings(self):
         result = SimpleNamespace(returncode=0, stdout="The system has 51539607552 bytes.\nSystem-wide memory free percentage: 50%\n", stderr="")
@@ -943,6 +961,26 @@ class SharedSchedulerTests(unittest.TestCase):
             "console.log(require(process.argv[1]).modelGroupKey('/api/generate', JSON.parse(process.argv[2])))",
             str(js), json.dumps(payload)], capture_output=True, text=True, check=True, timeout=10)
         self.assertEqual(result.stdout.strip(), key)
+
+    def test_compatible_requests_can_hold_independent_parallel_leases(self):
+        with tempfile.TemporaryDirectory() as folder:
+            directory = Path(folder)
+            first = scheduler.inference_payload("/api/generate", {
+                "model": "shared:local", "prompt": "first", "options": {"num_ctx": 4096}})
+            second = scheduler.inference_payload("/api/generate", {
+                "model": "shared:local", "prompt": "second", "options": {"num_ctx": 4096}})
+            key = scheduler.model_group_key("/api/generate", first)
+            self.assertTrue(key)
+            self.assertEqual(key, scheduler.model_group_key("/api/generate", second))
+            kwargs = dict(directory=directory, reserve_mib=8192, group_key=key,
+                          memory_probe=lambda: 65536, wait_timeout=.5)
+            with scheduler.request_slot(**kwargs):
+                with scheduler.request_slot(**kwargs):
+                    self.assertEqual(scheduler.active_reservations(directory), [8192, 8192])
+                    self.assertEqual(first["prompt"], "first")
+                    self.assertEqual(second["prompt"], "second")
+                self.assertEqual(scheduler.active_reservations(directory), [8192])
+            self.assertEqual(scheduler.active_reservations(directory), [])
 
     def test_grouping_is_bounded_by_priority_aging_and_admission_count(self):
         with tempfile.TemporaryDirectory() as folder, ExitStack() as stack:

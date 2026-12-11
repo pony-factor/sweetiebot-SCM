@@ -29,6 +29,8 @@ class PackagedRuntimeTests(unittest.TestCase):
         runtime = wrapper_dependencies.runtime_sources(Path(__file__).resolve().parents[2] / "scripts")
         packaged = workspace_search.source_files()
         self.assertIn("toolkit-settings.py", runtime)
+        self.assertIn("model-keep-alive.json", runtime)
+        self.assertEqual(packaged[Path("model-keep-alive.json")], runtime["model-keep-alive.json"])
         for name, source in runtime.items():
             key = Path("codex-customizations/scripts") / name
             self.assertIn(key, packaged, name)

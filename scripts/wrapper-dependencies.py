@@ -26,6 +26,7 @@ ENTRYPOINTS = (
     "sweetiebot_diagnostics",
 )
 RESOURCE_FILES = {
+    "ollama_scheduler": "model-keep-alive.json",
     "branch_names": "branch-name-packs.json",
     "sensitive_scan": "bip39-english.json",
     "sensitive_media": "sensitive-media.swift",

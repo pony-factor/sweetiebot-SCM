@@ -92,6 +92,8 @@ class SearchIndex {
     this.embeddingModel = this.getSettings().embeddingModel;
     this.embeddingWarning = '';
     this.embeddingAvailable = true;
+    // A restored cache or an automatic scan is not demand for a model.
+    this.semanticModel = undefined;
     this.persistTimer = undefined;
     this.loadPromise = undefined;
     this.refreshPromise = undefined;
@@ -277,12 +279,12 @@ class SearchIndex {
     try { await vscode.workspace.fs.delete(this.cacheDirectoryUri, { useTrash: false, recursive: true }); } catch {}
   }
 
-  async indexUri(uri, stat) {
+  async indexUri(uri, stat, embed = true) {
     const settings = this.getSettings();
     const text = await extractText(uri, stat.size, settings.maxFileSizeMB);
     const chunks = chunkText(text);
     const indexed = chunks.map(chunk => ({ ...chunk, vector: null }));
-    if (this.embeddingAvailable) {
+    if (embed && this.embeddingAvailable) {
       try {
         for (let offset = 0; offset < chunks.length; offset += 16) {
           const batch = chunks.slice(offset, offset + 16).map(chunk => chunk.text);
@@ -299,6 +301,10 @@ class SearchIndex {
     this.markCacheChanged(uri.toString());
   }
 
+  refreshAutomatically() {
+    return this.refresh({ embed: this.semanticModel === this.getSettings().embeddingModel });
+  }
+
   async refresh(options = {}) {
     if (this.refreshPromise) return this.refreshPromise;
     const work = this.refreshNow(options);
@@ -310,7 +316,7 @@ class SearchIndex {
     }
   }
 
-  async refreshNow({ force = false, repairVectors = false, progress } = {}) {
+  async refreshNow({ force = false, repairVectors = false, progress, embed = true } = {}) {
     await this.load();
     if (this.embeddingModel !== this.getSettings().embeddingModel) {
       this.files.clear();
@@ -335,10 +341,10 @@ class SearchIndex {
       if ((stat.type & vscode.FileType.File) === 0) continue;
       const previous = this.files.get(key);
       const changed = force || this.dirty.has(key) || !previous || previous.mtime !== stat.mtime || previous.size !== stat.size
-        || (repairVectors && previous.chunks.some(chunk => !chunk.vector));
+        || (embed && repairVectors && previous.chunks.some(chunk => !chunk.vector));
       if (!changed) continue;
       progress?.report({ message: vscode.workspace.asRelativePath(uri, false) });
-      await this.indexUri(uri, stat);
+      await this.indexUri(uri, stat, embed);
       this.dirty.delete(key);
       processed += 1;
     }
@@ -415,13 +421,14 @@ class SearchIndex {
 
   async search(query, mode) {
     await this.load();
-    if (!this.files.size || this.embeddingModel !== this.getSettings().embeddingModel) await this.refresh();
+    if (!this.files.size || this.embeddingModel !== this.getSettings().embeddingModel) await this.refresh({ embed: false });
     const settings = this.getSettings();
     const selectedMode = mode || settings.mode;
     let queryVector = null;
     if (selectedMode !== 'exact') {
       try {
         [queryVector] = await embedTexts(settings, [query], 'interactive');
+        this.semanticModel = settings.embeddingModel;
         this.embeddingAvailable = true;
         this.embeddingWarning = '';
       } catch (error) {
@@ -429,9 +436,14 @@ class SearchIndex {
       }
       // Only repair files with missing vectors; do not re-embed the workspace
       // on every query or misreport an index storage error as an Ollama error.
-      if (queryVector && [...this.files.values()].some(file => file.chunks.some(chunk => !chunk.vector))) {
+      if (queryVector) {
         try {
-          await this.refresh({ repairVectors: true });
+          // A concurrent startup scan may still be building lexical entries.
+          // Let it finish before deciding whether vectors need repair.
+          await this.refreshPromise;
+          if ([...this.files.values()].some(file => file.chunks.some(chunk => !chunk.vector))) {
+            await this.refresh({ repairVectors: true });
+          }
         } catch (error) {
           this.embeddingWarning = `Semantic index recovery failed: ${error.message}`;
         }
@@ -512,8 +524,8 @@ class SearchIndex {
     const filesWithPassages = new Set(scored.filter(item => !item.kind).map(item => item.uri));
     const visibleResults = scored.filter(item => item.kind !== 'filename' || item.text !== 'Path match' || !filesWithPassages.has(item.uri));
     visibleResults.sort((a, b) => b.score - a.score);
-    if (this.dirty.size) void this.refresh().then(() => {
-      if (this.dirty.size) return this.refresh();
+    if (this.dirty.size) void this.refreshAutomatically().then(() => {
+      if (this.dirty.size) return this.refreshAutomatically();
       return undefined;
     }).catch(() => {});
     const capWarning = this.githubFolder && this.files.size >= settings.maxFiles
