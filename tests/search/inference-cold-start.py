@@ -108,5 +108,105 @@ class ColdStartTests(unittest.TestCase):
         self.assertEqual(self.coordinator.acquire(('ollama', 'digest', 4096), lambda key: 'new runner'), 'new runner')
 
 
+    def test_acquisition_and_execution_are_protected(self):
+        executing = threading.Event()
+        finish = threading.Event()
+        self.addCleanup(finish.set)
+        identity = ('ollama', 'digest', 4096)
+        unloaded = []
+
+        def load(key):
+            self.started.set()
+            self.wait(self.release)
+            return key
+
+        def execute(runner, payload):
+            executing.set()
+            self.wait(finish)
+            return runner
+
+        handler = self.coordinator.model_handler(lambda payload: identity, load, execute)
+        result = self.pool.submit(handler, {})
+        self.wait(self.started)
+        self.assertFalse(self.coordinator.try_evict(identity, unloaded.append))
+        self.release.set()
+        self.wait(executing)
+        self.assertFalse(self.coordinator.try_evict(identity, unloaded.append))
+        self.assertTrue(self.coordinator.try_evict(('ollama', 'other', 4096), unloaded.append))
+        finish.set()
+        self.assertEqual(result.result(5), identity)
+        self.assertTrue(self.coordinator.try_evict(identity, unloaded.append))
+        self.assertEqual(unloaded, [('ollama', 'other', 4096), identity])
+
+    def test_multiple_users_keep_runner_protected_until_last_exit(self):
+        second_started = threading.Event()
+        second_release = threading.Event()
+        self.addCleanup(second_release.set)
+        unloaded = []
+
+        def execute(runner, payload):
+            if payload['first']:
+                self.started.set()
+                self.wait(self.release)
+            else:
+                second_started.set()
+                self.wait(second_release)
+
+        handler = self.coordinator.model_handler(lambda payload: 'model', lambda key: key, execute)
+        first = self.pool.submit(handler, {'first': True})
+        self.wait(self.started)
+        second = self.pool.submit(handler, {'first': False})
+        self.wait(second_started)
+        self.release.set()
+        first.result(5)
+        self.assertFalse(self.coordinator.try_evict('model', unloaded.append))
+        second_release.set()
+        second.result(5)
+        self.assertTrue(self.coordinator.try_evict('model', unloaded.append))
+        self.assertEqual(unloaded, ['model'])
+
+    def test_eviction_excludes_new_acquisitions_without_blocking_other_runners(self):
+        waiting = threading.Event()
+        loaded = []
+        condition = self.coordinator._condition
+        original_wait = condition.wait
+
+        def wait_for_eviction(timeout=None):
+            waiting.set()
+            return original_wait(timeout)
+
+        def unload(key):
+            self.started.set()
+            self.wait(self.release)
+
+        eviction = self.pool.submit(self.coordinator.try_evict, 'model', unload)
+        self.wait(self.started)
+        with patch.object(condition, 'wait', side_effect=wait_for_eviction):
+            request = self.pool.submit(self.coordinator.acquire, 'model', loaded.append)
+            self.wait(waiting)
+            self.assertFalse(self.coordinator.try_evict('model', loaded.append))
+            other = self.pool.submit(self.coordinator.acquire, 'other', lambda key: key)
+            self.assertEqual(other.result(5), 'other')
+            self.assertEqual(loaded, [])
+            self.release.set()
+            self.assertTrue(eviction.result(5))
+            request.result(5)
+        self.assertEqual(loaded, ['model'])
+
+    def test_failures_release_runner_and_eviction_claims(self):
+        def fail(*args):
+            raise RuntimeError('failed')
+
+        with self.assertRaisesRegex(RuntimeError, 'failed'):
+            self.coordinator.acquire('model', fail)
+        handler = self.coordinator.model_handler(lambda payload: 'model', lambda key: key, fail)
+        with self.assertRaisesRegex(RuntimeError, 'failed'):
+            handler({})
+        with self.assertRaisesRegex(RuntimeError, 'failed'):
+            self.coordinator.try_evict('model', fail)
+        self.assertEqual(self.coordinator.acquire('model', lambda key: key), 'model')
+        self.assertTrue(self.coordinator.try_evict('model', lambda key: None))
+
+
 if __name__ == '__main__':
     unittest.main()

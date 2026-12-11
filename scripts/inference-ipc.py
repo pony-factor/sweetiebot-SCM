@@ -22,7 +22,7 @@ class IPCError(Exception):
 
 
 class ColdStartCoordinator:
-    """Share only in-flight runner acquisition within one inference manager.
+    """Share acquisition and protect in-use runners within one inference manager.
 
     The manager supplies a hashable, resolved runner identity and a loader
     that checks its residency registry before starting a runner. This class
@@ -32,8 +32,51 @@ class ColdStartCoordinator:
     def __init__(self):
         self._lock = threading.Lock()
         self._pending = {}
+        self._condition = threading.Condition(self._lock)
+        self._active = {}
+        self._evicting = set()
+
+    @contextmanager
+    def runner_use(self, identity):
+        """Protect a resolved identity until acquisition and execution finish."""
+        with self._condition:
+            self._condition.wait_for(lambda: identity not in self._evicting)
+            self._active[identity] = self._active.get(identity, 0) + 1
+        try:
+            yield
+        finally:
+            with self._condition:
+                count = self._active[identity] - 1
+                if count:
+                    self._active[identity] = count
+                else:
+                    del self._active[identity]
+
+    def try_evict(self, identity, unload_runner):
+        """Run a synchronous intentional unload only when no caller uses it.
+
+        The callback must revalidate the resident target and complete its
+        unload (or raise) before returning. It must not acquire the identity
+        being evicted. False means the callback was not invoked.
+        """
+        with self._condition:
+            if identity in self._active or identity in self._evicting:
+                return False
+            self._evicting.add(identity)
+        try:
+            unload_runner(identity)
+            return True
+        finally:
+            with self._condition:
+                self._evicting.remove(identity)
+                self._condition.notify_all()
 
     def acquire(self, identity, load_runner):
+        """Protect acquisition; callers using the result must hold runner_use."""
+        with self.runner_use(identity):
+            return self._acquire(identity, load_runner)
+
+    def _acquire(self, identity, load_runner):
         with self._lock:
             pending = self._pending.get(identity)
             leader = pending is None
@@ -65,8 +108,9 @@ class ColdStartCoordinator:
         """
         def handle(payload):
             identity = resolve_identity(payload)
-            runner = self.acquire(identity, load_runner)
-            return execute(runner, payload)
+            with self.runner_use(identity):
+                runner = self._acquire(identity, load_runner)
+                return execute(runner, payload)
         return handle
 
 
