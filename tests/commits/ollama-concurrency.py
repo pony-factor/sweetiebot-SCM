@@ -896,6 +896,112 @@ class SharedSchedulerTests(unittest.TestCase):
             with scheduler.request_slot(directory=directory):
                 self.assertFalse(list(directory.glob("ticket-*")))
 
+    def test_queue_reclaims_stale_tickets_and_reserves_interactive_capacity(self):
+        with tempfile.TemporaryDirectory() as folder, ExitStack() as stack:
+            directory = Path(folder)
+            stack.enter_context(patch.object(scheduler, "MAX_PENDING", 2))
+            stack.enter_context(patch.object(scheduler, "INTERACTIVE_PENDING_RESERVE", 1))
+            stale = directory / f"ticket-2-1-{1:032x}"
+            stale.touch(mode=0o600)
+            background = directory / f"ticket-1-2-{2:032x}"
+            fd = scheduler.open_lock(background, exclusive=True)
+            stack.callback(scheduler.os.close, fd)
+            self.assertTrue(scheduler.try_lock(fd))
+            for priority in ("normal", "background"):
+                with self.assertRaises(scheduler.QueueFullError):
+                    with scheduler.request_slot(priority, directory=directory):
+                        self.fail("A lower-priority request consumed reserved queue capacity.")
+            self.assertFalse(stale.exists())
+            self.assertEqual(list(directory.glob("ticket-*")), [background])
+            with scheduler.guard(directory):
+                scheduler.check_queue_capacity(directory, "interactive")
+            records = scheduler.read_inference_diagnostics(directory)
+            self.assertEqual([record["outcome"] for record in records], ["queue_full"] * 2)
+            self.assertTrue(all(record["event"] == "inference_finished" for record in records))
+            background.unlink()
+            with scheduler.request_slot("normal", directory=directory):
+                self.assertFalse(list(directory.glob("ticket-*")))
+
+    def test_queue_backpressure_is_atomic_across_processes(self):
+        code = (
+            "import importlib.util, sys; from pathlib import Path; "
+            "spec=importlib.util.spec_from_file_location('scheduler', sys.argv[1]); "
+            "module=importlib.util.module_from_spec(spec); spec.loader.exec_module(module); "
+            "directory=Path(sys.argv[2]); module.scheduler_directory=lambda: directory; "
+            "module.MAX_PENDING=2; module.INTERACTIVE_PENDING_RESERVE=1; "
+            "sys.argv=['scheduler','--lease',sys.argv[3]]; raise SystemExit(module.main())"
+        )
+        with tempfile.TemporaryDirectory() as folder, ExitStack() as stack:
+            directory = Path(folder)
+
+            def child(priority):
+                proc = subprocess.Popen([sys.executable, "-c", code, scheduler.__file__, folder, priority],
+                                        stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+
+                def cleanup():
+                    if proc.poll() is None:
+                        proc.kill()
+                    proc.communicate()
+
+                stack.callback(cleanup)
+                return proc
+
+            def await_condition(predicate):
+                until = time.monotonic() + 5
+                while not predicate():
+                    if time.monotonic() >= until:
+                        self.fail("Expected queue state did not materialize.")
+                    time.sleep(.02)
+
+            with scheduler.request_slot(directory=directory):
+                contenders = [child("background"), child("background")]
+                await_condition(lambda: any(proc.poll() is not None for proc in contenders))
+                rejected = [proc for proc in contenders if proc.poll() is not None]
+                self.assertEqual(len(rejected), 1)
+                self.assertEqual(rejected[0].returncode, scheduler.QUEUE_FULL_EXIT)
+                self.assertEqual(len(list(directory.glob("ticket-1-*"))), 1)
+                queued = next(proc for proc in contenders if proc.poll() is None)
+                interactive = child("interactive")
+                await_condition(lambda: len(list(directory.glob("ticket-0-*"))) == 1)
+                overflow = child("interactive")
+                self.assertEqual(overflow.wait(timeout=5), scheduler.QUEUE_FULL_EXIT)
+                self.assertEqual(len(list(directory.glob("ticket-*"))), 2)
+                # Cancellation returns queue capacity without disrupting the other request.
+                queued.stdin.close()
+                queued.stdin = None
+                queued.wait(timeout=5)
+                self.assertEqual(len(list(directory.glob("ticket-*"))), 1)
+                retry = child("normal")
+                await_condition(lambda: len(list(directory.glob("ticket-2-*"))) == 1)
+                self.assertIsNone(interactive.poll())
+                self.assertIsNone(retry.poll())
+            import select
+            for proc in (interactive, retry):
+                self.assertTrue(select.select([proc.stdout], [], [], 5)[0])
+                self.assertEqual(proc.stdout.readline(), b"ready\n")
+                proc.stdin.write(b"1")
+                proc.stdin.flush()
+                self.assertEqual(proc.wait(timeout=5), 0)
+            self.assertFalse(list(directory.glob("ticket-*")))
+
+    def test_javascript_propagates_queue_full_without_running_task(self):
+        with tempfile.TemporaryDirectory() as folder:
+            helper = Path(folder) / "queue-full"
+            helper.write_text("#!/bin/sh\nexit 75\n")
+            helper.chmod(0o700)
+            js = Path(scheduler.__file__).resolve().parents[1] / "extension/search/ollama-scheduler.js"
+            code = (
+                "const assert = require('node:assert/strict'); "
+                "const { withOllamaLease } = require(process.argv[1]); "
+                "let ran = false; "
+                "assert.rejects(withOllamaLease('interactive', () => { ran = true; }), "
+                "{ code: 'OLLAMA_QUEUE_FULL', message: /queue is full/ })"
+                ".then(() => assert.equal(ran, false)).catch(error => { "
+                "console.error(error); process.exitCode = 1; });"
+            )
+            subprocess.run(["node", "-e", code, str(js)], check=True, timeout=10,
+                           env={**scheduler.os.environ, "SWEETIEBOT_PYTHON": str(helper)})
+
     def test_queue_timeout_cancels_and_releases_metadata(self):
         with tempfile.TemporaryDirectory() as folder:
             directory = Path(folder)

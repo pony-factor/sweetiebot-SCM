@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+import errno
 from contextlib import contextmanager
 from datetime import datetime, timezone
 import hashlib
@@ -25,6 +26,10 @@ MODEL_KEEP_ALIVE = "30m"
 MAX_ACTIVE = 4
 INTERACTIVE_RESERVED_SLOTS = 1
 MAX_NONINTERACTIVE = MAX_ACTIVE - INTERACTIVE_RESERVED_SLOTS
+# Bound pending tickets across every process, independently of active leases.
+MAX_PENDING = 64
+INTERACTIVE_PENDING_RESERVE = 8
+QUEUE_FULL_EXIT = 75
 HEADROOM_MIB = 4096
 BASE_RESERVATION_MIB = 8192
 ACTIVE = re.compile(r"^active-(\d+)-([0-9a-f]{32})$")
@@ -52,8 +57,15 @@ DIAGNOSTIC_BYTES = 1024 * 1024
 DIAGNOSTIC_SOURCES = frozenset({"unknown", "commit", "coreml", "privacy", "search", "review", "settings", "picker"})
 DIAGNOSTIC_OPERATIONS = INFERENCE_ENDPOINTS | frozenset({"/api/tags", "/api/show", "/api/ps", "/api/pull", "unknown"})
 DIAGNOSTIC_EVENTS = frozenset({"inference_admitted", "inference_finished"})
-DIAGNOSTIC_OUTCOMES = frozenset({"admitted", "completed", "failed", "queue_timeout", "cancelled", "abandoned"})
+DIAGNOSTIC_OUTCOMES = frozenset({"admitted", "completed", "failed", "queue_timeout", "queue_full", "cancelled", "abandoned"})
 DIAGNOSTIC_NUMBERS = ("queue_ms", "duration_ms", "reserve_mib", "available_mib", "active_count")
+
+
+class QueueFullError(BlockingIOError):
+    """Retryable admission rejection before any model work begins."""
+
+    def __init__(self):
+        super().__init__(errno.EAGAIN, "The shared Ollama request queue is full. Retry later.")
 
 
 class ClientFailed(Exception):
@@ -548,10 +560,8 @@ def ticket_group(fd):
         return ""
 
 
-def next_ticket(directory, mine, *, interactive_only=False):
-    """Called under the queue guard; reclaim unlocked stale tickets."""
-    now = time.monotonic_ns()
-    pending = []
+def live_tickets(directory, mine=None):
+    """Iterate live ticket leases under the queue guard and reap stale ones."""
     for entry in directory.iterdir():
         match = TICKET.fullmatch(entry.name)
         if not match:
@@ -561,11 +571,29 @@ def next_ticket(directory, mine, *, interactive_only=False):
             if entry != mine and try_lock(fd):
                 entry.unlink(missing_ok=True)
                 continue
-            key = ticket_group(fd)
-            warm = bool(key and read_residency_hint(fd, now))
+            yield entry, TICKET_PRIORITIES[int(match[1])], int(match[2]), fd
         finally:
             os.close(fd)
-        priority, arrival = TICKET_PRIORITIES[int(match[1])], int(match[2])
+
+
+def check_queue_capacity(directory, priority):
+    """Reject overflow atomically with ticket creation under the queue guard."""
+    total = noninteractive = 0
+    for _, ticket_priority, _, _fd in live_tickets(directory):
+        total += 1
+        noninteractive += ticket_priority != "interactive"
+    if (total >= MAX_PENDING or
+            (priority != "interactive" and noninteractive >= MAX_PENDING - INTERACTIVE_PENDING_RESERVE)):
+        raise QueueFullError()
+
+
+def next_ticket(directory, mine, *, interactive_only=False):
+    """Called under the queue guard; reclaim unlocked stale tickets."""
+    now = time.monotonic_ns()
+    pending = []
+    for entry, priority, arrival, fd in live_tickets(directory, mine):
+        key = ticket_group(fd)
+        warm = bool(key and read_residency_hint(fd, now))
         # Aging changes queue rank, not entitlement to the reserved slot.
         if interactive_only and priority != "interactive":
             continue
@@ -646,7 +674,10 @@ def request_slot(priority="interactive", *, wait_timeout=WAIT_SECONDS,
                          reserve_mib=reserve_mib, available_mib=available, active_count=active_count)
 
     try:
+        if cancelled():
+            raise InterruptedError("Ollama request was cancelled while queued.")
         with guard(directory):
+            check_queue_capacity(directory, priority)
             arrival = time.monotonic_ns()
             rank = TICKET_PRIORITIES.index(priority)
             ticket = directory / f"ticket-{rank}-{arrival}-{uuid.uuid4().hex}"
@@ -701,6 +732,9 @@ def request_slot(priority="interactive", *, wait_timeout=WAIT_SECONDS,
         report("inference_admitted", "admitted")
         yield (admitted - started) / 10**9 if waited else 0.0
         outcome = "completed"
+    except QueueFullError:
+        outcome = "queue_full" if admitted is None else "failed"
+        raise
     except ClientAbandoned:
         outcome = "abandoned"
         raise
@@ -772,6 +806,9 @@ def main():
                 raise ClientAbandoned()
     except (ClientFailed, ClientAbandoned):
         return 0
+    except QueueFullError as error:
+        print(str(error), file=sys.stderr)
+        return QUEUE_FULL_EXIT
     except (OSError, ValueError) as error:
         print(str(error), file=sys.stderr)
         return 1
