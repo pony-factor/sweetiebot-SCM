@@ -55,3 +55,23 @@ responsible for runner lifetime, execution admission, and cancellation.
 This is the manager-side coordination boundary; existing direct Ollama and Core ML
 clients are unchanged until they are routed through the shared manager. Run the
 concurrency regression tests with `python3 tests/search/inference-cold-start.py`.
+
+## Active-runner eviction protection
+
+The same coordinator holds a reference-counted runner-use claim from before
+acquisition through the entire synchronous `execute` callback, including
+concurrent callers, errors, and cancellation. A direct caller that uses the
+result of `acquire` outside a model handler must hold `runner_use(identity)`
+for acquisition and its entire use of the result.
+
+The manager must route every intentional unload through
+`try_evict(identity, unload_runner)` using the same resolved runner identity.
+It skips active or already-evicting identities without invoking the callback.
+Once an idle identity is claimed for eviction, new users of that identity wait
+until the synchronous callback returns or raises. Other identities can progress.
+The callback must revalidate the candidate in the residency registry, complete
+its unload before returning, and never acquire the identity it is evicting.
+For an unload affecting multiple identities, a manager must protect every
+affected identity; this single-identity gate is not sufficient for a whole
+backend restart. This guard does not control eviction by an external backend,
+and does not change the existing direct clients before their manager migration.
