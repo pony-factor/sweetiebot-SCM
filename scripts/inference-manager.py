@@ -54,7 +54,8 @@ OPENER = urllib.request.build_opener(
 
 
 def valid_model_name(value):
-    return isinstance(value, str) and bool(ollama_scheduler.MODEL_TAG.fullmatch(value))
+    return (isinstance(value, str) and "://" not in value
+            and bool(ollama_scheduler.MODEL_TAG.fullmatch(value)))
 
 
 def validate_request(value):
