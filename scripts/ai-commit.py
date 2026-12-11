@@ -623,8 +623,8 @@ def safe_filename_correction(filename: str, response_text: str) -> str | None:
     return corrected
 
 
-def spellcheck_filename(filename: str) -> str | None:
-    """Suggest a conservative filename correction through the shared manager."""
+def validate_filename_input(filename: str) -> None:
+    """Reject paths and unsafe bytes before a filename reaches inference."""
     if not isinstance(filename, str) or not filename:
         raise ValueError("Invalid filename spellcheck input")
     try:
@@ -635,6 +635,11 @@ def spellcheck_filename(filename: str) -> str | None:
     if ("/" in filename or "\\" in filename
             or any(ord(char) < 32 or ord(char) == 127 for char in filename)):
         raise ValueError("Invalid filename spellcheck input")
+
+
+def spellcheck_filename(filename: str) -> str | None:
+    """Suggest a conservative filename correction through the shared manager."""
+    validate_filename_input(filename)
     if filename.startswith(".") or not any(
         unicodedata.category(char).startswith("L") for char in filename
     ):
@@ -2533,6 +2538,7 @@ def main() -> None:
             if not isinstance(request, dict) or set(request) != {"filename"}:
                 raise ValueError("Invalid filename spellcheck request")
             filename = request["filename"]
+            validate_filename_input(filename)
             corrected = spellcheck_filename(filename)
             print(json.dumps({"filename": corrected}, ensure_ascii=False))
         except Exception as exc:

@@ -455,18 +455,26 @@ class FilenameSpellcheckTests(unittest.TestCase):
         self.assertEqual(json.loads(output.getvalue()), {"filename": "finra-dropping.wd"})
         manager.assert_called_once_with("finra-droppn.wd")
 
-    def test_filename_cli_rejects_paths_before_inference(self):
+    def test_filename_cli_rejects_unsafe_input_before_manager(self):
         import io
-        with patch.object(
-            sys, "argv", ["ai-commit.py", "--spellcheck-filename"]
-        ), patch.object(
-            sys, "stdin", io.StringIO(json.dumps({"filename": "../outside.wd"}))
-        ), patch.object(sys, "stderr", io.StringIO()), patch.object(
-            ai_commit, "spellcheck_filename"
-        ) as manager:
-            with self.assertRaises(SystemExit):
-                ai_commit.main()
-        manager.assert_not_called()
+        for filename in (
+            "../outside.wd",
+            "folder/outside.wd",
+            r"folder\outside.wd",
+            "bad\x00.wd",
+            "x" * 256,
+            None,
+        ):
+            with self.subTest(filename=filename), patch.object(
+                sys, "argv", ["ai-commit.py", "--spellcheck-filename"]
+            ), patch.object(
+                sys, "stdin", io.StringIO(json.dumps({"filename": filename}))
+            ), patch.object(sys, "stderr", io.StringIO()), patch.object(
+                ai_commit, "spellcheck_filename"
+            ) as manager:
+                with self.assertRaises(SystemExit):
+                    ai_commit.main()
+                manager.assert_not_called()
 
 
 if __name__ == "__main__":
