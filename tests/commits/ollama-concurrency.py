@@ -335,12 +335,35 @@ class WorkerTests(unittest.TestCase):
                 worker.recover(worker.URL, 2, Path(folder))
 
 
+class SystemMemoryReserveTests(unittest.TestCase):
+    def test_global_reserve_is_validated_and_defaults_safely(self):
+        for raw, expected in (("8192\n", 8192), ("1\n", 1), ("2147483647", 2147483647),
+                              ("0", 4096), ("-1", 4096), ("4.5", 4096),
+                              ("2147483648", 4096), ("", 4096), ("invalid", 4096)):
+            with self.subTest(raw=raw), patch.object(
+                scheduler.subprocess, "run", return_value=SimpleNamespace(returncode=0, stdout=raw),
+            ) as run:
+                self.assertEqual(scheduler.system_memory_reserve_mib(), expected)
+                self.assertEqual(run.call_args.args[0],
+                                 ["git", "config", "--global", "--get", scheduler.SYSTEM_RESERVE_KEY])
+                self.assertEqual(run.call_args.kwargs["cwd"], Path.home())
+        with patch.object(scheduler.subprocess, "run",
+                          return_value=SimpleNamespace(returncode=1, stdout="8192")):
+            self.assertEqual(scheduler.system_memory_reserve_mib(), 4096)
+        for error in (OSError(), subprocess.TimeoutExpired("git", 2)):
+            with patch.object(scheduler.subprocess, "run", side_effect=error):
+                self.assertEqual(scheduler.system_memory_reserve_mib(), 4096)
+
+
 class SharedSchedulerTests(unittest.TestCase):
     def setUp(self):
         # Scheduler lease tests must not depend on a real local Ollama service.
         probe = patch.object(scheduler, "probe_running_models", return_value={"models": []})
         probe.start()
         self.addCleanup(probe.stop)
+        reserve = patch.object(scheduler, "system_memory_reserve_mib", return_value=scheduler.HEADROOM_MIB)
+        self.reserve = reserve.start()
+        self.addCleanup(reserve.stop)
 
     def test_residency_reconciles_external_loads_evictions_and_restarts(self):
         first = {"name": "shared:latest", "digest": "a" * 64, "context_length": 4096}
@@ -580,6 +603,25 @@ class SharedSchedulerTests(unittest.TestCase):
             with scheduler.request_slot(**kwargs):
                 self.assertFalse(stale.exists())
                 self.assertEqual(scheduler.active_reservations(directory), [8192])
+
+    def test_configurable_system_memory_reserve_changes_admission(self):
+        self.assertTrue(scheduler.can_admit([8192], 8192, 20480, headroom_mib=4096))
+        self.assertFalse(scheduler.can_admit([8192], 8192, 20480, headroom_mib=8192))
+        self.assertTrue(scheduler.can_admit([8192], 8192, 24576, headroom_mib=8192))
+        self.assertFalse(scheduler.can_admit([8192], 8192, None, headroom_mib=1))
+        self.assertTrue(scheduler.can_admit([], 8192, 0, headroom_mib=8192))
+        with tempfile.TemporaryDirectory() as folder:
+            directory = Path(folder)
+            kwargs = dict(directory=directory, reserve_mib=8192, memory_probe=lambda: 20480)
+            with scheduler.request_slot(**kwargs):
+                self.reserve.return_value = 8192
+                with self.assertRaises(TimeoutError):
+                    with scheduler.request_slot(**kwargs, wait_timeout=.05):
+                        self.fail("Configured headroom was not preserved.")
+                self.assertEqual(scheduler.active_reservations(directory), [8192])
+                self.reserve.return_value = 4096
+                with scheduler.request_slot(**kwargs):
+                    self.assertEqual(len(scheduler.active_reservations(directory)), 2)
 
     def test_interactive_reservation_preserves_capacity_and_memory_limits(self):
         with tempfile.TemporaryDirectory() as folder, ExitStack() as stack:

@@ -26,6 +26,8 @@ MAX_ACTIVE = 4
 INTERACTIVE_RESERVED_SLOTS = 1
 MAX_NONINTERACTIVE = MAX_ACTIVE - INTERACTIVE_RESERVED_SLOTS
 HEADROOM_MIB = 4096
+SYSTEM_RESERVE_KEY = "sweetiebot.ai-system-memory-reserve-mib"
+MAX_SYSTEM_RESERVE_MIB = 2**31 - 1
 BASE_RESERVATION_MIB = 8192
 ACTIVE = re.compile(r"^active-(\d+)-([0-9a-f]{32})$")
 INFERENCE_ENDPOINTS = frozenset({"/api/generate", "/api/chat", "/api/embed", "/api/embeddings"})
@@ -375,7 +377,25 @@ def active_reservations(directory):
     return active_reservation_state(directory)[0]
 
 
-def can_admit(weights, requested, available, priority="interactive", *, noninteractive=None):
+def system_memory_reserve_mib():
+    """Read account-wide headroom, ignoring repository-local preferences."""
+    try:
+        result = subprocess.run(
+            ["git", "config", "--global", "--get", SYSTEM_RESERVE_KEY],
+            cwd=Path.home(), capture_output=True, text=True, timeout=2, check=False,
+        )
+        value = result.stdout.strip()
+        if result.returncode == 0 and re.fullmatch(r"[0-9]{1,10}", value):
+            reserve = int(value)
+            if 1 <= reserve <= MAX_SYSTEM_RESERVE_MIB:
+                return reserve
+    except (OSError, subprocess.SubprocessError):
+        pass
+    return HEADROOM_MIB
+
+
+def can_admit(weights, requested, available, priority="interactive", *, noninteractive=None,
+              headroom_mib=HEADROOM_MIB):
     if not weights:
         return True  # Ollama may evict idle models to fit a single request.
     if noninteractive is None:
@@ -383,7 +403,7 @@ def can_admit(weights, requested, available, priority="interactive", *, noninter
     if priority != "interactive" and noninteractive >= MAX_NONINTERACTIVE:
         return False
     return (available is not None and len(weights) < MAX_ACTIVE
-            and sum(weights) + requested + HEADROOM_MIB <= available)
+            and sum(weights) + requested + headroom_mib <= available)
 
 
 def scheduler_directory():
@@ -626,6 +646,7 @@ def request_slot(priority="interactive", *, wait_timeout=WAIT_SECONDS,
     reservation = None
     available = None
     next_probe = 0.0
+    headroom_mib = HEADROOM_MIB
     next_residency_probe = 0.0
     started = time.monotonic_ns()
     deadline = started + int(wait_timeout * 10**9)
@@ -662,6 +683,7 @@ def request_slot(priority="interactive", *, wait_timeout=WAIT_SECONDS,
             # Never hold the queue guard during a potentially slow OS probe.
             if reserve_mib and time.monotonic() >= next_probe:
                 available = memory_probe()
+                headroom_mib = system_memory_reserve_mib()
                 next_probe = time.monotonic() + 1
             refresh_residency = bool(resident_key and waited and
                                      time.monotonic() >= next_residency_probe)
@@ -678,7 +700,8 @@ def request_slot(priority="interactive", *, wait_timeout=WAIT_SECONDS,
                 if next_ticket(directory, ticket, interactive_only=interactive_only) == ticket:
                     shared = bool(reserve_mib)
                     if not shared or can_admit(weights, reserve_mib, available, priority,
-                                               noninteractive=noninteractive):
+                                               noninteractive=noninteractive,
+                                               headroom_mib=headroom_mib):
                         active_fd = open_lock(directory / "active.lock")
                         if try_lock(active_fd, shared=shared):
                             if shared:
