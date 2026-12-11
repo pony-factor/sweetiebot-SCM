@@ -25,6 +25,22 @@ breaking from the JavaScript async iterator closes the client connection; handle
 should use generator cleanup to release request resources. Requests are never
 replayed after partial output.
 
+## Backpressure and consumer disconnects
+
+The server advances a stream handler only after the previous result frame has been
+written. It does not prefetch results or place them in an application-level output
+queue, so a slow consumer stalls the producer instead of accumulating queued frames.
+The request's single absolute deadline bounds a stalled write, and each encoded frame
+remains limited to 16 MiB.
+
+If a client closes or resets its connection while a frame is being written, the write
+fails and the stream handler iterator is closed in a finally block. Generator cleanup
+should release request-local resources. Closing Python's request_stream generator,
+or breaking from JavaScript's for-await loop, closes the client socket and propagates
+the disconnect. Do not add an unbounded producer queue or detached stream task; any
+future asynchronous adapter must use bounded buffering and stop producing when its
+consumer disconnects.
+
 The default Unix socket is `/tmp/sweetiebot-inference-<uid>/manager.sock`.
 Both clients require an account-owned 0700 directory and 0600 socket below
 the system-owned sticky temporary directory. This is an OS-account boundary:
