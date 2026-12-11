@@ -29,7 +29,13 @@ assert.throws(() => normalizeBaseUrl('https://example.com'), /local Ollama/);
 for (const address of ['https://localhost:11434', 'http://user:pass@localhost:11434', 'http://localhost:11434/path']) {
   assert.throws(() => normalizeBaseUrl(address), /local HTTP/);
 }
-const { withOllamaLease, inferencePayload, reservationMiB, warmContext } = require('../../../extension/search/ollama-scheduler');
+const { withOllamaLease, inferencePayload, reservationMiB, warmContext, residencyMetadata } = require('../../../extension/search/ollama-scheduler');
+
+assert.deepStrictEqual(residencyMetadata('/api/generate', {
+  model: 'shared', prompt: 'private prompt', options: { num_ctx: 4096, stop: ['private stop'] }
+}), { model: 'shared', input: '', options: { num_ctx: 4096, stop: null } });
+assert.strictEqual(residencyMetadata('/api/show', { model: 'shared', prompt: 'private' }), null);
+assert.strictEqual(residencyMetadata('/api/generate', { model: 'shared' }), null);
 
 async function verifyModelReuse() {
   const payload = { model: 'shared:latest', options: { num_predict: 32, temperature: .2 } };
