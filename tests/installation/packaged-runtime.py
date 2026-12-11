@@ -30,6 +30,8 @@ class PackagedRuntimeTests(unittest.TestCase):
         packaged = workspace_search.source_files()
         self.assertIn("toolkit-settings.py", runtime)
         self.assertIn("model-keep-alive.json", runtime)
+        self.assertIn("inference-ipc.py", runtime)
+        self.assertIn("inference-manager.py", runtime)
         self.assertEqual(packaged[Path("model-keep-alive.json")], runtime["model-keep-alive.json"])
         for name, source in runtime.items():
             key = Path("codex-customizations/scripts") / name

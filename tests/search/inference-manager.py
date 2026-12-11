@@ -1,0 +1,196 @@
+"""Regression tests for the installed shared inference manager."""
+import sys as _sb_sys
+from pathlib import Path as _sb_path
+for _sb_parent in _sb_path(__file__).resolve().parents:
+    _sb_scripts = (_sb_parent if (_sb_parent / 'importaliases.py').is_file()
+                   else _sb_parent / 'scripts')
+    if (_sb_scripts / 'importaliases.py').is_file():
+        if str(_sb_scripts) not in _sb_sys.path:
+            _sb_sys.path.insert(0, str(_sb_scripts))
+        import importaliases
+        importaliases.install()
+        break
+
+
+from contextlib import contextmanager
+import json
+import urllib.error
+from types import SimpleNamespace
+import unittest
+from unittest.mock import patch
+
+import inference_manager as manager
+
+
+class Response:
+    def __init__(self, payload):
+        self.payload = payload
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_args):
+        return False
+
+    def read(self):
+        return json.dumps(self.payload).encode("utf-8")
+
+
+class FakeOpener:
+    def __init__(self, *responses):
+        self.responses = list(responses)
+        self.requests = []
+
+    def open(self, request, timeout):
+        self.requests.append((request, timeout))
+        response = self.responses.pop(0)
+        if isinstance(response, BaseException):
+            raise response
+        return Response(response)
+
+
+class InferenceManagerTests(unittest.TestCase):
+    def request(self, endpoint, payload, **overrides):
+        value = {
+            "backend": "ollama",
+            "endpoint": endpoint,
+            "payload": payload,
+            "timeout": 5,
+            "priority": "interactive",
+        }
+        value.update(overrides)
+        return value
+
+    def fake_slot(self, calls):
+        @contextmanager
+        def slot(*args, **kwargs):
+            calls.append((args, kwargs))
+            yield 0.0
+        return slot
+
+    def test_ollama_generation_uses_prepared_payload_and_shared_scheduler(self):
+        response = {"response": '{"subject":"Fix spelling"}'}
+        opener = FakeOpener(response)
+        slots = []
+        payload = {
+            "model": "spell:test", "prompt": "Fix the typo", "stream": False,
+            "options": {"num_predict": 128},
+        }
+        with patch.object(manager, "OPENER", opener), patch.object(
+            manager.ollama_scheduler, "request_slot", side_effect=self.fake_slot(slots)
+        ):
+            result = manager.handle_request(self.request("/api/generate", payload))
+        self.assertEqual(result, response)
+        self.assertEqual(len(opener.requests), 1)
+        request, timeout = opener.requests[0]
+        self.assertEqual(request.full_url, manager.OLLAMA_BASE + "/api/generate")
+        self.assertEqual(request.get_method(), "POST")
+        prepared = json.loads(request.data)
+        self.assertEqual(prepared["model"], "spell:test")
+        self.assertEqual(prepared["prompt"], "Fix the typo")
+        self.assertEqual(prepared["keep_alive"], manager.ollama_scheduler.MODEL_KEEP_ALIVE)
+        self.assertGreater(prepared["options"]["num_ctx"], 0)
+        self.assertEqual(timeout, 5)
+        self.assertEqual(len(slots), 1)
+        kwargs = slots[0][1]
+        self.assertEqual(kwargs["source"], "commit")
+        self.assertEqual(kwargs["operation"], "/api/generate")
+        self.assertEqual(kwargs["group_key"], manager.ollama_scheduler.model_group_key(
+            "/api/generate", prepared
+        ))
+        self.assertGreater(kwargs["reserve_mib"], 0)
+        self.assertEqual(slots[0][0][0], "interactive")
+
+    def test_inventory_and_metadata_are_registered_non_streaming_operations(self):
+        for endpoint, payload, expected_method, expected in (
+            ("/api/tags", None, "GET", {"models": []}),
+            ("/api/show", {"model": "spell:test"}, "POST", {"details": {}}),
+        ):
+            with self.subTest(endpoint=endpoint):
+                opener = FakeOpener(expected)
+                slots = []
+                with patch.object(manager, "OPENER", opener), patch.object(
+                    manager.ollama_scheduler, "request_slot", side_effect=self.fake_slot(slots)
+                ):
+                    result = manager.handle_request(self.request(endpoint, payload))
+                self.assertEqual(result, expected)
+                request, _timeout = opener.requests[0]
+                self.assertEqual(request.get_method(), expected_method)
+                self.assertEqual(slots[0][1]["reserve_mib"], 0)
+                self.assertEqual(slots[0][1]["source"], "commit")
+
+    def test_coreml_generation_uses_the_same_scheduler_and_persistent_adapter(self):
+        slots = []
+        response = {"response": '{"subject":"Fix spelling"}'}
+        coreml = SimpleNamespace(
+            available=lambda command: command == "/local/coreml-worker",
+            generate=lambda command, payload, timeout: response,
+        )
+        value = self.request(
+            "/api/generate",
+            {"model": "spell:test", "prompt": "Fix typo", "stream": False},
+            backend="coreml",
+            coreml_command="/local/coreml-worker",
+            coreml_models=["spell:test"],
+        )
+        with patch.object(manager, "coreml_backend", coreml), patch.object(
+            manager.ollama_scheduler, "request_slot", side_effect=self.fake_slot(slots)
+        ):
+            self.assertEqual(manager.handle_request(value), response)
+        self.assertEqual(len(slots), 1)
+        self.assertEqual(slots[0][1]["source"], "coreml")
+        self.assertEqual(slots[0][1]["operation"], "/api/generate")
+        self.assertGreater(slots[0][1]["reserve_mib"], 0)
+
+    def test_inventory_refuses_remote_or_malformed_operations(self):
+        invalid = [
+            self.request("/api/remote", None),
+            self.request("/api/tags", {}),
+            self.request("/api/show", {}),
+            self.request("/api/generate", {
+                "model": "spell:test", "prompt": "Fix typo", "stream": True,
+            }),
+            self.request("/api/generate", {
+                "model": "https://example.invalid", "prompt": "Fix typo", "stream": False,
+            }),
+            self.request("/api/tags", None, priority="urgent"),
+            self.request("/api/tags", None, backend="remote"),
+        ]
+        for value in invalid:
+            with self.subTest(value=value):
+                with self.assertRaises(ValueError):
+                    manager.handle_request(value)
+
+    def test_only_a_refused_inventory_probe_can_recover_ollama(self):
+        opener = FakeOpener(
+            urllib.error.URLError(ConnectionRefusedError()),
+            {"models": [{"name": "spell:test"}]},
+        )
+        slots = []
+        recovery = SimpleNamespace(recover=unittest.mock.Mock())
+        with patch.object(manager, "OPENER", opener), patch.object(
+            manager.ollama_scheduler, "request_slot", side_effect=self.fake_slot(slots)
+        ), patch.object(manager, "ollama_concurrency", recovery):
+            result = manager.handle_request(self.request("/api/tags", None))
+        self.assertEqual(result["models"][0]["name"], "spell:test")
+        recovery.recover.assert_called_once_with(manager.OLLAMA_BASE, 15)
+        self.assertEqual(len(opener.requests), 2)
+
+        failed = FakeOpener(urllib.error.URLError(ConnectionRefusedError()))
+        recovery.recover.reset_mock()
+        with patch.object(manager, "OPENER", failed), patch.object(
+            manager.ollama_scheduler, "request_slot", side_effect=self.fake_slot([])
+        ), patch.object(manager, "ollama_concurrency", recovery):
+            with self.assertRaises(urllib.error.URLError):
+                manager.handle_request(self.request(
+                    "/api/generate",
+                    {"model": "spell:test", "prompt": "Fix typo", "stream": False},
+                ))
+        recovery.recover.assert_not_called()
+
+    def test_handler_registry_exposes_only_the_validated_request_operation(self):
+        self.assertEqual(manager.handlers(), {"inference.request": manager.handle_request})
+
+
+if __name__ == "__main__":
+    unittest.main()
