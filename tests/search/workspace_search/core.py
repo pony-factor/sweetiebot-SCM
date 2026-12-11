@@ -145,7 +145,8 @@ class WorkspaceSearchInstallerTests(unittest.TestCase):
         )
         self.assertNotIn("sweetiebot.workspaceSearch.reindex", command_ids)
         self.assertIn("const INDEX_SYNC_INTERVAL_MS = 2 * 60 * 1000;", extension)
-        self.assertIn("void index.load().then(() => index.refresh())", extension)
+        self.assertIn("void index.refreshAutomatically()", extension)
+        self.assertIn("index.refreshAutomatically(), ...(githubIndex.loaded ? [githubIndex.refreshAutomatically()] : [])", extension)
         self.assertNotIn("index.refresh({ force: true })", extension)
         self.assertNotIn(
             "registerCommand('sweetiebot.workspaceSearch.reindex'",
@@ -157,7 +158,8 @@ class WorkspaceSearchInstallerTests(unittest.TestCase):
         self.assertNotIn("Reindex", view)
         self.assertNotIn("type:'reindex'", view)
         self.assertNotIn("this.index.dirty.size", view)
-        self.assertIn("if (this.dirty.size) void this.refresh().then(() => {", search_index)
+        self.assertIn("if (this.dirty.size) void this.refreshAutomatically().then(() => {", search_index)
+        self.assertIn("embed: this.semanticModel === this.getSettings().embeddingModel", search_index)
         self.assertIn("inferencePayload(url.pathname, payload)", ollama)
         scheduler = (workspace_search.SOURCE / "search" / "ollama-scheduler.js").read_text()
         self.assertIn("model-keep-alive.json", scheduler)
