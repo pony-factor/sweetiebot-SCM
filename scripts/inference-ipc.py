@@ -4,6 +4,7 @@ from contextlib import contextmanager
 import errno
 import fcntl
 import json
+import math
 import os
 from pathlib import Path
 import socket
@@ -32,17 +33,25 @@ class ColdStartCoordinator:
     The manager supplies a hashable, resolved runner identity and a loader
     that checks its residency registry before starting a runner. This class
     owns no resident models or completed loads. Only insufficient-memory
-    failures establish a temporary retry cooldown.
+    failures establish a temporary retry cooldown. It also tracks usage of
+    explicitly registered, manager-owned runners for pressure-driven eviction.
     """
 
-    def __init__(self):
+    def __init__(self, *, clock=time.monotonic, half_life=300, min_idle=5):
+        if not math.isfinite(half_life) or half_life <= 0 or not math.isfinite(min_idle) or min_idle < 0:
+            raise ValueError("Invalid eviction timing")
+        self._clock = clock
+        self._half_life = half_life
+        self._min_idle = min_idle
+        self._owned = {}
+        self._pressure_lock = threading.Lock()
         self._lock = threading.Lock()
         self._pending = {}
         self._condition = threading.Condition(self._lock)
         self._active = {}
         self._evicting = set()
         self._memory_failures = {}
-        self._memory_clock = time.monotonic
+        self._memory_clock = clock
 
     @contextmanager
     def runner_use(self, identity):
@@ -50,10 +59,12 @@ class ColdStartCoordinator:
         with self._condition:
             self._condition.wait_for(lambda: identity not in self._evicting)
             self._active[identity] = self._active.get(identity, 0) + 1
+            self._touch(identity, 1)
         try:
             yield
         finally:
             with self._condition:
+                self._touch(identity, 0)
                 count = self._active[identity] - 1
                 if count:
                     self._active[identity] = count
@@ -73,11 +84,100 @@ class ColdStartCoordinator:
             self._evicting.add(identity)
         try:
             unload_runner(identity)
+            with self._condition:
+                self._owned.pop(identity, None)
             return True
         finally:
             with self._condition:
                 self._evicting.remove(identity)
                 self._condition.notify_all()
+
+    def _touch(self, identity, increment):
+        # The condition lock protects both usage claims and eviction statistics.
+        record = self._owned.get(identity)
+        if record is not None:
+            size, reload, last, frequency = record
+            now = self._clock()
+            frequency *= 2 ** (-max(0, now - last) / self._half_life)
+            self._owned[identity] = (size, reload, now, frequency + increment)
+
+    def record_resident(self, identity, *, reclaimable_mib, reload_seconds):
+        """Register a successfully loaded, exclusively manager-owned runner.
+
+        Call from its loader under runner_use, after publishing residency.
+        Size is reclaimable host memory, not installed artifact size or VRAM
+        counted twice. Cost is measured load time in seconds. Do not register
+        pinned, external, or shared-process runners without independent unload.
+        """
+        if type(reclaimable_mib) is not int or reclaimable_mib <= 0:
+            raise ValueError("Invalid reclaimable model memory")
+        if type(reload_seconds) not in (int, float) or not math.isfinite(reload_seconds) or reload_seconds < 0:
+            raise ValueError("Invalid model reload cost")
+        with self._condition:
+            if identity not in self._active:
+                raise IPCError("Resident registration requires a runner-use claim")
+            self._owned[identity] = (reclaimable_mib, reload_seconds, self._clock(),
+                                     float(self._active[identity]))
+
+    def forget_resident(self, identity):
+        """Drop stale ownership after the manager observes independent removal."""
+        with self._condition:
+            self._owned.pop(identity, None)
+
+    def evict_under_pressure(self, memory_probe, unload_runner, *, required_mib, headroom_mib):
+        """Evict idle owned runners until measured headroom suffices.
+
+        The callback revalidates ownership/residency and unloads synchronously,
+        or raises. Unknown memory never authorizes eviction. Calls use the
+        same identity gate as model_handler; no backend-global unload is safe.
+        Returns successfully unloaded identities, not a guarantee of admission.
+        """
+        if any(type(n) is not int or n < 0 for n in (required_mib, headroom_mib)):
+            raise ValueError("Invalid memory budget")
+        evicted, skipped = [], set()
+        # Serialize pressure passes without holding the runner-use lock during
+        # memory probes or backend I/O. Callbacks must not re-enter this method.
+        with self._pressure_lock:
+            while True:
+                try:
+                    available = memory_probe()
+                except Exception:
+                    break
+                if type(available) is not int or available < 0 or available >= required_mib + headroom_mib:
+                    break
+                with self._condition:
+                    now = self._clock()
+                    candidates = [(key, record) for key, record in self._owned.items()
+                                  if key not in skipped and key not in self._active
+                                  and key not in self._evicting and now - record[2] >= self._min_idle]
+                    if not candidates:
+                        break
+
+                    def score(item):
+                        size, reload, last, frequency = item[1]
+                        age = max(0, now - last)
+                        decayed = frequency * 2 ** (-age / self._half_life)
+                        return (1 + decayed) * (1 + reload) / ((1 + age / self._half_life) * size)
+
+                    identity, observed = min(candidates, key=score)
+
+                def revalidate_and_unload(key):
+                    # An intervening use, replacement, or removal invalidates
+                    # the selection, even if it finished before try_evict.
+                    with self._condition:
+                        if self._owned.get(key) is not observed:
+                            raise IPCError("Eviction candidate changed")
+                    unload_runner(key)
+
+                try:
+                    if self.try_evict(identity, revalidate_and_unload):
+                        evicted.append(identity)
+                        continue
+                except Exception:
+                    # A failed unload must not be counted as reclaimed memory.
+                    pass
+                skipped.add(identity)
+        return tuple(evicted)
 
     def acquire(self, identity, load_runner):
         """Protect acquisition; callers using the result must hold runner_use."""
