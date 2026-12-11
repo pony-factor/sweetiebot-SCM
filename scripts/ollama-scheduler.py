@@ -21,6 +21,10 @@ import time
 import urllib.request
 import uuid
 
+import importaliases
+importaliases.install()
+from model_residency import reconcile_ollama_memory_bytes
+
 WAIT_SECONDS = 300
 MODEL_KEEP_ALIVE = json.loads(Path(__file__).with_name("model-keep-alive.json").read_text(encoding="utf-8"))["default"]
 MAX_ACTIVE = 4
@@ -68,7 +72,8 @@ DIAGNOSTIC_OPERATIONS = INFERENCE_ENDPOINTS | frozenset({"/api/tags", "/api/show
 DIAGNOSTIC_EVENTS = frozenset({"inference_queued", "inference_admitted", "inference_finished"})
 DIAGNOSTIC_OUTCOMES = frozenset({"queued", "admitted", "completed", "failed", "queue_timeout", "queue_full", "cancelled", "abandoned"})
 DIAGNOSTIC_NUMBERS = ("queue_ms", "duration_ms", "reserve_mib", "available_mib", "active_count",
-                      "swap_in_bytes", "swap_out_bytes", "ollama_model_bytes", "ollama_vram_bytes")
+                      "swap_in_bytes", "swap_out_bytes", "ollama_model_bytes", "ollama_vram_bytes",
+                      "ollama_weight_estimate_bytes", "ollama_reconciled_bytes")
 
 
 class QueueFullError(BlockingIOError):
@@ -195,6 +200,17 @@ def probe_running_models():
     return json.loads(data)
 
 
+def probe_installed_models():
+    """Read bounded local artifact metadata, independently of residency."""
+    opener = urllib.request.build_opener(
+        urllib.request.ProxyHandler({}), NoResidencyRedirect())
+    with opener.open("http://127.0.0.1:11434/api/tags", timeout=0.5) as response:
+        data = response.read(RESIDENCY_BYTES + 1)
+    if len(data) > RESIDENCY_BYTES:
+        raise ValueError("Oversized Ollama installed inventory")
+    return json.loads(data)
+
+
 def reconcile_running_models(inventory):
     """Return the authoritative local runner snapshot or reject malformed data.
 
@@ -286,7 +302,7 @@ def observed_memory(models):
             "ollama_vram_bytes": memory["ollama_vram_bytes"]}
 
 
-def refresh_ollama_residency(directory=None, *, probe=None):
+def refresh_ollama_residency(directory=None, *, probe=None, installed_probe=None):
     """Replace the account-wide observation; None means unknown, not unloaded.
 
     Serialize observations across clients so a slow earlier probe cannot
@@ -307,10 +323,19 @@ def refresh_ollama_residency(directory=None, *, probe=None):
             # Transport failures include truncated HTTP frames and malformed JSON.
             # Observation failure must never turn completed inference into an error.
             models = None
+        installed = None
+        if models and (installed_probe is not None or probe is None):
+            try:
+                installed = (installed_probe or probe_installed_models)()
+            except Exception:
+                # Missing metadata must not invalidate observed allocations.
+                pass
+        memory = observed_memory(models)
+        memory.update(reconcile_ollama_memory_bytes(models, installed))
         snapshot = {
             "observed_at": datetime.now(timezone.utc).isoformat(timespec="milliseconds"),
             "models": models,
-            "memory": observed_memory(models),
+            "memory": memory,
         }
         with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8",
                                          prefix=".residency-", dir=directory,

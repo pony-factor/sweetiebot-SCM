@@ -1455,6 +1455,34 @@ class SharedSchedulerTests(unittest.TestCase):
         with patch.object(scheduler, "probe_swap_activity", return_value=None):
             self.assertIsNone(scheduler.observed_memory([])["swap_in_bytes"])
 
+    def test_reconciled_memory_uses_per_runner_max_and_digest_identity(self):
+        first = {"name": "retagged", "digest": "a" * 64, "size": 80, "size_vram": 70}
+        second = {"name": "other", "digest": "b" * 64, "size": 300}
+        tags = {"models": [
+            {"name": "original", "digest": "a" * 64, "size": 100},
+            {"name": "retagged", "digest": "c" * 64, "size": 900},
+            {"name": "other", "digest": "b" * 64, "size": 200},
+        ]}
+        with tempfile.TemporaryDirectory() as folder:
+            def refresh(models, installed):
+                return scheduler.refresh_ollama_residency(
+                    Path(folder), probe=lambda: {"models": models},
+                    installed_probe=installed)["memory"]
+            both = refresh([first, second], lambda: tags)
+            self.assertEqual(both["ollama_weight_estimate_bytes"], 300)
+            self.assertEqual(both["ollama_model_bytes"], 380)
+            self.assertEqual(both["ollama_reconciled_bytes"], 400)
+            self.assertEqual(refresh([{"name": "original", "digest": "a" * 64}],
+                                     lambda: tags)["ollama_reconciled_bytes"], 100)
+            def unavailable():
+                raise TimeoutError()
+            observed = refresh([first, second], unavailable)
+            self.assertIsNone(observed["ollama_weight_estimate_bytes"])
+            self.assertEqual(observed["ollama_reconciled_bytes"], 380)
+            self.assertIsNone(refresh([{"name": "unknown", "digest": "d" * 64}],
+                                      lambda: tags)["ollama_reconciled_bytes"])
+            self.assertEqual(refresh([], unavailable)["ollama_reconciled_bytes"], 0)
+
     def test_memory_metrics_follow_actual_ollama_work_and_are_persisted(self):
         model = {"name": "local", "digest": "a" * 64, "size": 100, "size_vram": 80}
         remote = {**model, "name": "remote", "remote_host": "external"}
@@ -1463,6 +1491,8 @@ class SharedSchedulerTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder, \
                 patch.object(scheduler, "probe_running_models",
                              return_value={"models": [model, remote]}) as inventory, \
+                patch.object(scheduler, "probe_installed_models",
+                             return_value={"models": [{**model, "size": 90}]}), \
                 patch.object(scheduler, "probe_swap_activity", side_effect=samples):
             directory = Path(folder)
             with scheduler.request_slot(directory=directory, source="search", operation="/api/chat"):
@@ -1470,7 +1500,9 @@ class SharedSchedulerTests(unittest.TestCase):
             inventory.assert_called_once()
             snapshot = json.loads((directory / "residency.json").read_text())
             self.assertEqual(snapshot["memory"], {**samples[1], "ollama_model_bytes": 100,
-                                                  "ollama_vram_bytes": 80})
+                                                  "ollama_vram_bytes": 80,
+                                                  "ollama_weight_estimate_bytes": 90,
+                                                  "ollama_reconciled_bytes": 100})
             records = scheduler.read_inference_diagnostics(directory)
             admitted = next(r for r in records if r["event"] == "inference_admitted")
             finished = next(r for r in records if r["event"] == "inference_finished")
@@ -1478,6 +1510,8 @@ class SharedSchedulerTests(unittest.TestCase):
             self.assertEqual(finished["swap_out_bytes"], 8192)
             self.assertEqual(finished["ollama_model_bytes"], 100)
             self.assertEqual(finished["ollama_vram_bytes"], 80)
+            self.assertEqual(finished["ollama_weight_estimate_bytes"], 90)
+            self.assertEqual(finished["ollama_reconciled_bytes"], 100)
 
 
 if __name__ == "__main__":
