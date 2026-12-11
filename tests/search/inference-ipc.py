@@ -48,6 +48,59 @@ class InferenceIPCTests(unittest.TestCase):
             thread.join(5)
         self.assertFalse(self.path.exists())
 
+    def test_structured_provider_response_is_preserved_for_python_and_javascript(self):
+        schema = {
+            "type": "object",
+            "properties": {"subject": {"type": "string"}},
+            "required": ["subject"],
+            "additionalProperties": False,
+        }
+        payload = {
+            "model": "fixture:latest",
+            "prompt": "Return a commit subject.",
+            "stream": False,
+            "format": schema,
+            "options": {"temperature": 0, "num_predict": 80},
+        }
+        provider_result = {
+            "response": '{"subject":"📌 Preserve structured inference validation"}',
+            "done_reason": "stop",
+            "prompt_eval_count": 19,
+            "eval_count": 7,
+        }
+        received = []
+
+        def generate(value):
+            received.append(value)
+            return provider_result
+
+        with ipc.listener(self.path) as server:
+            thread = self.serve(server, {"generate": generate})
+            result = ipc.request("generate", payload, socket_path=self.path)
+            thread.join(5)
+            self.assertEqual(received, [payload])
+            self.assertEqual(result, provider_result)
+            self.assertIsInstance(result["response"], str)
+            self.assertEqual(json.loads(result["response"]), {
+                "subject": "📌 Preserve structured inference validation"
+            })
+
+            received.clear()
+            thread = self.serve(server, {"generate": generate})
+            code = (
+                "require(process.argv[1]).request("
+                "'generate', JSON.parse(process.argv[2]), 5000, process.argv[3])"
+                ".then(value => process.stdout.write(JSON.stringify(value)), "
+                "() => { process.exitCode = 1; });"
+            )
+            result = subprocess.run([
+                "node", "-e", code, str(ROOT / "extension/search/inference-ipc.js"),
+                json.dumps(payload), str(self.path)
+            ], check=True, capture_output=True, text=True, timeout=10)
+            thread.join(5)
+            self.assertEqual(received, [payload])
+            self.assertEqual(json.loads(result.stdout), provider_result)
+
     def test_python_and_javascript_stream_round_trip(self):
         expected = [{"delta": "first"}, {"delta": "second", "finish": True}]
 
