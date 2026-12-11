@@ -52,13 +52,15 @@ class SettingsPreferencesTests(unittest.TestCase):
             for key in toolkit_settings.VSCODE_SETTINGS[group]
         }
         # Session flags are generated internally; repository push preferences
-        # are managed by the SCM checkbox, and the repository spellcheck
-        # allowance is independent of the global spellcheck checkbox.
+        # are managed by the SCM checkbox, the repository spellcheck allowance
+        # is independent of the global spellcheck checkbox, and model prewarming
+        # remains an application-scoped VS Code setting.
         self.assertEqual(properties - exposed, {
             "sweetiebot.repositoryPushPreferences",
             "sweetiebot.postCommitSpellcheck",
             "sweetiebot.startCompactPRSession",
             "sweetiebot.startExpandedMergeSession",
+            "sweetiebot.prewarmModels",
         })
         self.assertFalse(exposed - properties)
         page = configurator.render_form(install.DEFAULT_SETTINGS, [], "Ready", "test-token", "Save")
