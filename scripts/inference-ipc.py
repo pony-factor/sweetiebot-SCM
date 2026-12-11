@@ -60,12 +60,6 @@ class ColdStartCoordinator:
         self._condition = threading.Condition(self._lock)
         self._active = {}
         self._evicting = set()
-        self._lock = threading.Lock()
-        self._pending = {}
-        self._cooldowns = {}
-        self._condition = threading.Condition(self._lock)
-        self._active = {}
-        self._evicting = set()
 
     @contextmanager
     def runner_use(self, identity):
