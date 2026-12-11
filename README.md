@@ -239,6 +239,8 @@ Prefer the live settings page for the current option names and defaults rather t
 | Merge action is unavailable | Live head/base, merge conflicts, status checks, rulesets, attribution requirements, and stacked dependencies |
 | Workspace Search is incomplete | Selected search scope, indexing exclusions/limits, local embedding model, and Search settings |
 
+The shared local inference scheduler accepts at most 64 pending requests per OS account, independently of active requests. Eight pending slots are reserved for interactive work; normal and background requests share the remaining capacity. When admission is full, callers receive a retryable queue-full error instead of growing the queue or automatically replaying work. Cancelled, timed-out, and abandoned tickets free capacity. Update all installed helpers to enforce this bound across clients.
+
 Most model inference stays on local Ollama. Operational diagnostics are designed to avoid logging raw staged diffs, prompts, and model responses. If you need to remove the toolkit, use the supported installer/uninstall workflow for the version you installed; do not blindly delete linked worktrees or their Git metadata.
 
 ## Development
