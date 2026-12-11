@@ -28,7 +28,9 @@ class InferenceIPCTests(unittest.TestCase):
     def serve(self, server, handlers, *, timeout=5, send_buffer_size=None, authorize=None):
         server.settimeout(5)
         if authorize is None:
-            authorize = lambda peer, operation: peer.uid == os.getuid()
+            authorize = lambda peer, operation: (
+                peer.pid == os.getpid() and operation == 'inference.request'
+            )
 
         def handle():
             connection = server.accept()[0]
@@ -457,7 +459,7 @@ ipc = runpy.run_path(sys.argv[1])
 with ipc['listener'](sys.argv[2]) as server:
     ipc['serve_forever'](server, {
         'inference.request': lambda payload: os.getpid(),
-    }, threading.Event(), authorize=lambda peer, operation: peer.pid == os.getpid() and operation == 'inference.request')
+    }, threading.Event(), authorize=lambda peer, operation: peer.pid == os.getppid() and operation == 'inference.request')
 """
         stop = threading.Event()
         supervisor = threading.Thread(
@@ -568,6 +570,7 @@ with ipc['listener'](sys.argv[2]) as server:
                     if waited == manager_pid:
                         break
                     time.sleep(0.05)
+
     def test_recovery_refuses_unsafe_endpoint_and_live_legacy_listener(self):
         self.path.write_text('not a socket')
         with self.assertRaises(ipc.IPCError):

@@ -116,7 +116,9 @@ The registered operation accepts only local `/api/tags`, `/api/show`, and
 `/api/generate` requests. Ollama requests use the shared payload preparation
 and scheduler; Core ML generation uses the same scheduler and its persistent
 worker in the manager process. The manager is shared across extension windows
-and Git wrapper invocations under the same OS account. A failed in-flight
+and Git wrapper invocations descended from the same trusted launch root.
+Windows launched by the same VS Code process share that root; unrelated launch
+trees use separate sockets and manager instances. A failed in-flight
 request is never replayed, and a stale or unsafe socket is never replaced
 unless the listener can prove that the previous endpoint explicitly refuses
 connections.
