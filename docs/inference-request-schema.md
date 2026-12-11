@@ -39,6 +39,36 @@ queue admission, model selection, and payload size limits remain manager concern
 The envelope is not itself an authorization decision or a diagnostic record: do not
 log payloads or prompts. This contract does not change live client routing yet.
 
+## Required interface for new local AI features
+
+New feature code must not create a private provider transport or invoke a
+backend-specific runner directly. Use the shared manager-backed clients:
+
+- Python: `request()` and `request_stream()` from
+  `scripts/inference-ipc.py`.
+- JavaScript: `request()` and `requestStream()` from
+  `extension/search/inference-ipc.js`.
+
+These clients preserve the versioned request envelope and leave backend
+selection, request framing, and shared admission to the manager. Keep prompt
+construction, provider-result parsing, and feature-specific validation at the
+feature boundary.
+
+Existing Ollama-only extension consumers that have not moved to the manager
+may reuse `requestJson()` and `getJson()` from
+`extension/search/ollama.js`; they must not open their own HTTP connections.
+The Core ML process adapter remains backend-specific infrastructure, not a
+feature API. New feature modules must not import or launch it directly.
+
+CI enforces this boundary with
+`scripts/ci/check-inference-interface.py`, run in the required commit test
+group. It checks that both shared IPC clients retain their unary and streaming
+entry points, and rejects new direct local inference transports, Ollama SDK
+calls, and direct Core ML runner imports. Existing migration and infrastructure
+exceptions are listed with rationale in `LEGACY_DIRECT_TRANSPORTS` in that
+check. Do not add an exception for a new feature; remove legacy exceptions as
+their callers migrate.
+
 ## Provider results and feature-specific validation
 
 The shared transport validates its outer frame, then returns each provider result
