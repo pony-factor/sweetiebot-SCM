@@ -129,6 +129,40 @@ class InferenceIPCTests(unittest.TestCase):
             reader.close()
             writer.close()
 
+    def test_slow_stream_does_not_block_unrelated_requests(self):
+        started = threading.Event()
+        release = threading.Event()
+        stop = threading.Event()
+
+        def slow(_payload):
+            started.set()
+            yield {'chunk': 'first'}
+            if not release.wait(5):
+                raise RuntimeError('test stream release timed out')
+            yield {'chunk': 'second'}
+
+        with ipc.listener(self.path) as server:
+            serving = threading.Thread(
+                target=ipc.serve_forever,
+                args=(server, {'stream': slow, 'echo': lambda payload: payload}, stop),
+                kwargs={'timeout': 5, 'max_workers': 2},
+            )
+            serving.start()
+            stream = ipc.request_stream('stream', {}, 5, socket_path=self.path)
+            try:
+                self.assertEqual(next(stream), {'chunk': 'first'})
+                self.assertTrue(started.wait(1))
+                payload = {'request': 'unrelated'}
+                self.assertEqual(ipc.request('echo', payload, 2, socket_path=self.path), payload)
+                release.set()
+                self.assertEqual(list(stream), [{'chunk': 'second'}])
+            finally:
+                release.set()
+                stream.close()
+                stop.set()
+                serving.join(6)
+            self.assertFalse(serving.is_alive())
+
     def test_private_endpoint_and_no_replacement(self):
         with ipc.listener(self.path):
             with self.assertRaises(OSError):
@@ -153,14 +187,13 @@ class InferenceIPCTests(unittest.TestCase):
             ipc.request('echo', {}, socket_path=self.path)
 
     def test_supervisor_recovers_terminated_manager(self):
-        child_code = """import runpy, sys, os
+        child_code = """import runpy, sys, os, threading
 ipc = runpy.run_path(sys.argv[1])
 with ipc['listener'](sys.argv[2]) as server:
-    while True:
-        ipc['serve_connection'](server.accept()[0], {
-            'pid': lambda payload: os.getpid(),
-            'terminate': lambda payload: os._exit(17),
-        })
+    ipc['serve_forever'](server, {
+        'pid': lambda payload: os.getpid(),
+        'terminate': lambda payload: os._exit(17),
+    }, threading.Event())
 """
         stop = threading.Event()
         supervisor = threading.Thread(
