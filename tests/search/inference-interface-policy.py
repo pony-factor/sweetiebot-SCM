@@ -63,6 +63,31 @@ class InferenceInterfacePolicyTests(unittest.TestCase):
         source = "from inference_ipc import request\nrequest('/api/chat', payload)"
         self.assertFalse(policy.has_direct_local_inference_transport(source))
 
+    def test_does_not_confuse_shared_ollama_calls_with_separate_github_fetches(self):
+        source = """
+        const result = await requestJson(ollamaUrl, '/api/generate', payload);
+
+
+
+
+
+
+
+
+
+
+        const response = await fetch('https://api.github.com/user/repos');
+        """
+        self.assertFalse(policy.has_direct_local_inference_transport(source))
+
+    def test_rejects_transport_near_a_dynamic_inference_endpoint(self):
+        source = """
+        const path = '/api/generate';
+        const url = new URL(path, endpoint);
+        const response = await fetch(url);
+        """
+        self.assertTrue(policy.has_direct_local_inference_transport(source))
+
     def test_does_not_flag_unrelated_remote_http(self):
         source = "await fetch('https://api.github.com/repos/pony-factor/sweetiebot-SCM')"
         self.assertFalse(policy.has_direct_local_inference_transport(source))
@@ -70,6 +95,12 @@ class InferenceInterfacePolicyTests(unittest.TestCase):
     def test_does_not_flag_unrelated_settings_fetch_near_a_separate_default(self):
         source = """
         const response = await fetch('https://api.github.com/user/repos');
+
+
+
+
+
+
 
 
 

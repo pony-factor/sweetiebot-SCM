@@ -62,12 +62,11 @@ def has_direct_local_inference_transport(source: str) -> bool:
     """Return whether source opens a provider transport for local inference."""
     if COREML_ADAPTER_BYPASS.search(source) or OLLAMA_CLIENT_CALL.search(source):
         return True
-    if INFERENCE_ENDPOINT.search(source) and DIRECT_TRANSPORT.search(source):
-        return True
     lines = source.splitlines()
     for index in range(len(lines)):
-        context = "\n".join(lines[max(0, index - 2):index + 3])
-        if LOCAL_ENDPOINT.search(context) and DIRECT_TRANSPORT.search(context):
+        context = "\n".join(lines[max(0, index - 3):index + 4])
+        if ((INFERENCE_ENDPOINT.search(context) or LOCAL_ENDPOINT.search(context))
+                and DIRECT_TRANSPORT.search(context)):
             return True
     return False
 
