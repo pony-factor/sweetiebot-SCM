@@ -2286,6 +2286,10 @@ def pr_commit_status(branch):
 
 
 if __name__ == '__main__':
+    os.environ.setdefault(
+        'SWEETIEBOT_INFERENCE_ROOT_PID',
+        os.environ.get('VSCODE_PID') or str(os.getpid()),
+    )
     try:
         if len(sys.argv) in (6, 8) and sys.argv[1] == '--scan-sensitive-snapshot':
             # Scanner configuration comes from the user's Git configuration.
