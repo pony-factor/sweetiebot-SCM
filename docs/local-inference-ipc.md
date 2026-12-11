@@ -7,6 +7,14 @@ UTF-8 JSON request with version, operation, and object payload. A normal request
 receives a single response containing version, ok, and (on success) result; the same
 interface also supports opt-in streaming responses.
 
+The operation field is restricted to the eight Ollama API endpoints in the
+[shared inference request schema](inference-request-schema.md). Both clients
+reject unsupported operations before connecting, and the server applies the
+same allowlist before looking up a handler. Operations such as exec, run, spawn,
+shell, and supervise_manager are rejected even if a handler with that name is
+registered. This is not a general-purpose RPC or process-control interface:
+manager launch commands remain trusted local configuration, never request data.
+
 ## Streaming responses
 
 Use Python request_stream(operation, payload) or JavaScript

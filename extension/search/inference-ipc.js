@@ -8,6 +8,16 @@ const { TextDecoder } = require('node:util');
 const VERSION = 1;
 const MAX_FRAME = 16 * 1024 * 1024;
 const DEFAULT_TIMEOUT = 300000;
+const INFERENCE_OPERATIONS = new Set([
+  '/api/generate',
+  '/api/chat',
+  '/api/embed',
+  '/api/embeddings',
+  '/api/tags',
+  '/api/ps',
+  '/api/show',
+  '/api/pull',
+]);
 
 function endpoint() {
   return `/tmp/sweetiebot-inference-${process.getuid()}/manager.sock`;
@@ -28,7 +38,10 @@ function checkSocket(socketPath) {
 // Keep provider results opaque so each feature retains its own parser and validator.
 function request(operation, payload, timeout = DEFAULT_TIMEOUT, socketPath = endpoint()) {
   return new Promise((resolve, reject) => {
-    if (typeof operation !== 'string' || !payload || typeof payload !== 'object' || Array.isArray(payload)) {
+    if (typeof operation !== 'string' || !INFERENCE_OPERATIONS.has(operation)) {
+      throw new Error('Unsupported inference IPC operation');
+    }
+    if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
       throw new Error('Invalid inference IPC request');
     }
     const frame = Buffer.from(JSON.stringify({ version: VERSION, operation, payload }) + '\n');
@@ -76,7 +89,10 @@ function request(operation, payload, timeout = DEFAULT_TIMEOUT, socketPath = end
 
 // Stream provider result items unchanged; feature-specific processing stays with callers.
 async function* requestStream(operation, payload, timeout = DEFAULT_TIMEOUT, socketPath = endpoint()) {
-  if (typeof operation !== 'string' || !payload || typeof payload !== 'object' || Array.isArray(payload)) {
+  if (typeof operation !== 'string' || !INFERENCE_OPERATIONS.has(operation)) {
+    throw new Error('Unsupported inference IPC operation');
+  }
+  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
     throw new Error('Invalid inference IPC request');
   }
   const frame = Buffer.from(JSON.stringify({ version: VERSION, operation, payload, stream: true }) + '\n');
