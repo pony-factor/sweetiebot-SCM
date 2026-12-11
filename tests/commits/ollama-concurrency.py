@@ -669,10 +669,22 @@ class SharedSchedulerTests(unittest.TestCase):
             with self.assertRaises(InterruptedError):
                 with scheduler.request_slot(directory=directory, cancelled=lambda: True):
                     self.fail("Cancelled request was admitted")
+            with patch.object(scheduler, "probe_running_models", return_value={"models": []}):
+                with scheduler.request_slot(
+                    "background", directory=directory, reserve_mib=0,
+                    source="inkwell", operation="/api/chat",
+                ):
+                    pass
             records = scheduler.read_inference_diagnostics(directory)
             finished = [r for r in records if r["event"] == "inference_finished"]
             self.assertEqual({r["outcome"] for r in finished}, {"completed", "failed", "queue_timeout", "cancelled"})
             completed = next(r for r in finished if r["outcome"] == "completed")
+            inkwell = next(r for r in finished if r["source"] == "inkwell")
+            self.assertEqual(inkwell["priority"], "background")
+            self.assertEqual(inkwell["operation"], "/api/chat")
+            self.assertEqual(inkwell["reserve_mib"], 0)
+            self.assertNotIn("prompt", inkwell)
+            self.assertNotIn("model", inkwell)
             queued = next(r for r in records if r["event"] == "inference_queued" and r["request_id"] == completed["request_id"])
             admitted = next(r for r in records if r["event"] == "inference_admitted" and r["request_id"] == completed["request_id"])
             self.assertEqual(queued["outcome"], "queued")
