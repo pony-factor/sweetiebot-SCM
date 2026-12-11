@@ -208,7 +208,13 @@ class InferenceIPCTests(unittest.TestCase):
             serving = threading.Thread(
                 target=ipc.serve_forever,
                 args=(server, {'stream': slow, 'echo': lambda payload: payload}, stop),
-                kwargs={'timeout': 5, 'max_workers': 2},
+                kwargs={
+                    'timeout': 5,
+                    'max_workers': 2,
+                    'authorize': lambda peer, operation: (
+                        peer.pid == os.getpid() and operation in {'stream', 'echo'}
+                    ),
+                },
             )
             serving.start()
             stream = ipc.request_stream('stream', {}, 5, socket_path=self.path)
