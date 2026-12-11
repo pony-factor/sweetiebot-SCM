@@ -392,6 +392,48 @@ with ipc['listener'](sys.argv[2]) as server:
             supervisor.join(7)
             self.assertFalse(supervisor.is_alive())
 
+    def test_request_manager_starts_one_shared_service_and_never_relaunches_it(self):
+        child_code = """import runpy, sys, threading
+ipc = runpy.run_path(sys.argv[1])
+stop = threading.Event()
+handlers = {
+    'echo': lambda payload: payload,
+    'stop': lambda payload: (stop.set() or {}),
+}
+with ipc['listener'](sys.argv[2]) as server:
+    ipc['serve_forever'](server, handlers, stop, timeout=5)
+"""
+        command = [
+            sys.executable, "-c", child_code,
+            str(ROOT / "scripts/inference-ipc.py"), str(self.path),
+        ]
+        payload = {"prompt": "draft spellcheck", "unicode": "🦄"}
+        try:
+            self.assertEqual(
+                ipc.request_manager("echo", payload, 5, socket_path=self.path, command=command),
+                payload,
+            )
+            # A live manager is reused even when a later caller supplies a bad
+            # fallback command; only the first caller owns startup.
+            self.assertEqual(
+                ipc.request_manager(
+                    "echo", payload, 5, socket_path=self.path,
+                    command=[sys.executable, "-c", "raise SystemExit(99)"],
+                ),
+                payload,
+            )
+        finally:
+            try:
+                self.assertEqual(
+                    ipc.request_manager(
+                        "stop", {}, 5, socket_path=self.path,
+                        command=[sys.executable, "-c", "raise SystemExit(99)"],
+                    ),
+                    {},
+                )
+            except (OSError, ipc.IPCError):
+                pass
+
     def test_recovery_refuses_unsafe_endpoint_and_live_legacy_listener(self):
         self.path.write_text('not a socket')
         with self.assertRaises(ipc.IPCError):
