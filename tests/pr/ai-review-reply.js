@@ -85,49 +85,59 @@ async function run() {
   assert.match(draft, /src\/a\.js:12/);
   assert.match(draft, /#discussion/);
   assert.match(draft, /> Handle null\n> Inspect this branch\./);
-  const originalFetch = globalThis.fetch;
   const attemptedModels = [];
+  const requests = [];
   const reviewConfig = model => ({ workspace: { getConfiguration: section => ({
     get: (key, fallback) => {
       if (section === 'sweetiebot' && key === 'aiReviewModel') return model;
-      if (section === 'sweetiebot.workspaceSearch' && key === 'chatModel') return 'custom:search';
       if (section === 'sweetiebot.workspaceSearch' && key === 'ollamaUrl') return 'http://localhost:11435';
       return fallback;
     }
   }) } });
-  try {
-    globalThis.fetch = async (url, options) => {
-      assert.equal(String(url), 'http://127.0.0.1:11434/api/generate');
-      const { model } = JSON.parse(options.body);
-      attemptedModels.push(model);
-      if (model === 'slow-model') throw new DOMException('Simulated timeout', 'TimeoutError');
-      return Response.json({ response: '{"resolved":true,"explanation":"Handled null."}' });
-    };
-    assert.deepEqual(await assessWithOllama(reviewConfig('slow-model'), job, result.patch),
-      { resolved: true, explanation: 'Handled null.' });
-    assert.deepEqual(attemptedModels, ['slow-model', 'qwen2.5-coder:7b']);
-    attemptedModels.length = 0;
-    for (const model of ['custom:review', '']) {
-      assert.equal((await assessWithOllama(reviewConfig(model), job, result.patch)).resolved, true);
-    }
-    assert.deepEqual(attemptedModels, ['custom:review', 'qwen2.5-coder:7b']);
-    attemptedModels.length = 0;
-    globalThis.fetch = async (url, options) => {
-      assert.equal(String(url), 'http://127.0.0.1:11434/api/generate');
-      const { model, keep_alive } = JSON.parse(options.body);
-      assert.equal(keep_alive, '30m');
-      attemptedModels.push(model);
-      if (model === 'missing-model') return new Response(null, { status: 404 });
-      return Response.json({ response: '{"resolved":true,"explanation":"Handled null."}' });
-    };
-    assert.equal((await assessWithOllama(reviewConfig('missing-model'), job, result.patch)).resolved, true);
-    assert.deepEqual(attemptedModels, ['missing-model', 'qwen2.5-coder:7b']);
-    globalThis.fetch = async () => { throw new DOMException('Simulated timeout', 'TimeoutError'); };
-    await assert.rejects(() => assessWithOllama(reviewConfig(''), job, result.patch),
-      /timed out after 90 seconds with qwen2\.5-coder:7b/);
-  } finally {
-    globalThis.fetch = originalFetch;
+  const request = async (baseUrl, endpoint, payload, timeout, priority, signal, source) => {
+    assert.equal(baseUrl, 'http://localhost:11435');
+    assert.equal(endpoint, '/api/generate');
+    assert.equal(timeout, 90000);
+    assert.equal(priority, 'interactive');
+    assert.equal(signal, undefined);
+    assert.equal(source, 'review');
+    requests.push({ baseUrl, endpoint, payload, timeout, priority, source });
+    attemptedModels.push(payload.model);
+    if (payload.model === 'slow-model') throw new DOMException('Simulated timeout', 'TimeoutError');
+    if (payload.model === 'missing-model') throw new Error('Ollama returned 404: model missing');
+    if (payload.model === 'error-model') throw new Error('Ollama returned 503: unavailable');
+    return { response: '{"resolved":true,"explanation":"Handled null."}' };
+  };
+  assert.deepEqual(await assessWithOllama(reviewConfig('slow-model'), job, result.patch, request),
+    { resolved: true, explanation: 'Handled null.' });
+  assert.deepEqual(attemptedModels, ['slow-model', 'qwen2.5-coder:7b']);
+  assert.equal(requests[0].payload.format, 'json');
+  assert.equal(requests[0].payload.options.temperature, 0);
+  assert.equal(requests[0].payload.options.num_predict, 600);
+  assert.match(requests[0].payload.prompt, /Handle null/);
+  assert.match(requests[0].payload.prompt, /Published commit patch/);
+  attemptedModels.length = 0;
+  requests.length = 0;
+  for (const model of ['custom:review', '']) {
+    assert.equal((await assessWithOllama(reviewConfig(model), job, result.patch, request)).resolved, true);
   }
+  assert.deepEqual(attemptedModels, ['custom:review', 'qwen2.5-coder:7b']);
+  attemptedModels.length = 0;
+  assert.equal((await assessWithOllama(reviewConfig('missing-model'), job, result.patch, request)).resolved, true);
+  assert.deepEqual(attemptedModels, ['missing-model', 'qwen2.5-coder:7b']);
+  attemptedModels.length = 0;
+  await assert.rejects(() => assessWithOllama(reviewConfig('error-model'), job, result.patch, request),
+    /failed \(HTTP 503\)/);
+  assert.deepEqual(attemptedModels, ['error-model'], 'non-retryable provider failures must not fall back');
+  attemptedModels.length = 0;
+  const timedOutRequest = async (_base, _endpoint, payload) => {
+    attemptedModels.push(payload.model);
+    throw new DOMException('Simulated timeout', 'TimeoutError');
+  };
+  await assert.rejects(() => assessWithOllama(reviewConfig(''), job, result.patch, timedOutRequest),
+    /timed out after 90 seconds with qwen2\.5-coder:7b/);
+  assert.deepEqual(attemptedModels, ['qwen2.5-coder:7b']);
+  const originalFetch = globalThis.fetch;
   const mutations = [];
   const thread = { ...botThread, comments: { nodes: [...botThread.comments.nodes] } };
   const reviewer = { login: 'reviewer', accessToken: 'reviewer-token' };

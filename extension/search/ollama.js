@@ -21,7 +21,7 @@ function normalizeBaseUrl(raw) {
   return new URL('http://127.0.0.1:11434');
 }
 
-function requestJson(baseUrl, endpoint, payload, timeoutMs = 120000, priority = 'interactive', signal = undefined) {
+function requestJson(baseUrl, endpoint, payload, timeoutMs = 120000, priority = 'interactive', signal = undefined, source = 'search') {
   const base = normalizeBaseUrl(baseUrl);
   const url = new URL(endpoint, base);
   if (url.origin !== base.origin) throw new Error('Ollama requests must use the shared local origin.');
@@ -53,7 +53,7 @@ function requestJson(baseUrl, endpoint, payload, timeoutMs = 120000, priority = 
     request.on('timeout', () => request.destroy(new Error('Ollama request timed out.')));
     request.on('error', reject);
     request.end(body);
-  }), reservationMiB(url.pathname, prepared), 'search', url.pathname, modelGroupKey(url.pathname, prepared), prepared, signal);
+  }), reservationMiB(url.pathname, prepared), source, url.pathname, modelGroupKey(url.pathname, prepared), prepared, signal);
 }
 
 function getJson(baseUrl, endpoint, timeoutMs = 5000, signal = undefined) {
