@@ -146,8 +146,8 @@ assumed compatible merely because their names resemble each other.
 
 Sweetiebot-started recovery servers default to `OLLAMA_NUM_PARALLEL=4`,
 matching the default shared admission ceiling. The scheduler records this
-numeric setting only after its child server responds, and trusts the record
-only while that server still holds the inherited startup lease. It never reads
+numeric setting as soon as its child inherits the startup lease, and trusts
+the record only while that server still holds the lease. It never reads
 arbitrary process environments. An already-running external server has
 unobservable parallelism, so the scheduler conservatively admits one request
 per model and disables model-affinity batching until the server is launched
