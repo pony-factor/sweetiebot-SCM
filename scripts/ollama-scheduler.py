@@ -548,7 +548,7 @@ def model_available(key, models, limits, fallback):
 
 
 def ticket_model(fd):
-    raw = os.pread(fd, 65, TICKET_MODEL_OFFSET)
+    raw = os.pread(fd, 64, TICKET_MODEL_OFFSET)
     return raw.decode("ascii") if re.fullmatch(rb"[0-9a-f]{64}", raw) else ""
 
 
@@ -559,17 +559,17 @@ def context_class(context_tokens):
 
 
 def ticket_context_class(fd):
-    raw = os.pread(fd, 16, TICKET_CONTEXT_OFFSET)
+    raw = os.pread(fd, 16, TICKET_CONTEXT_OFFSET).rstrip(b"\0")
     return context_class(int(raw)) if re.fullmatch(rb"[0-9]{1,10}", raw) else ""
 
 
 def ticket_reservation(fd):
-    raw = os.pread(fd, 16, TICKET_RESERVATION_OFFSET)
+    raw = os.pread(fd, 16, TICKET_RESERVATION_OFFSET).rstrip(b"\0")
     return int(raw) if re.fullmatch(rb"[0-9]{1,10}", raw) else None
 
 
 def ticket_context_bypasses(fd):
-    raw = os.pread(fd, 8, TICKET_BYPASSES_OFFSET)
+    raw = os.pread(fd, 8, TICKET_BYPASSES_OFFSET).rstrip(b"\0")
     return min(int(raw), MAX_CONTEXT_BYPASSES) if re.fullmatch(rb"[0-9]{1,2}", raw) else 0
 
 

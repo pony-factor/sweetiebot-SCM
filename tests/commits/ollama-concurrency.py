@@ -1104,8 +1104,15 @@ class SharedSchedulerTests(unittest.TestCase):
                 return path, fd
 
             long, long_fd = ticket(0, now - 3 * 10**9, 1, 16384, 20000)
-            short_a, _ = ticket(0, now - 2 * 10**9, 2, 4096, 8000)
+            short_a, short_a_fd = ticket(0, now - 2 * 10**9, 2, 4096, 8000)
             short_b, _ = ticket(0, now - 10**9, 3, 4096, 8000)
+            model_key = "a" * 64
+            scheduler.os.pwrite(long_fd, model_key.encode("ascii"), scheduler.TICKET_MODEL_OFFSET)
+            self.assertEqual(scheduler.ticket_model(long_fd), model_key)
+            self.assertEqual(scheduler.ticket_context_class(long_fd), "long")
+            self.assertEqual(scheduler.ticket_reservation(long_fd), 20000)
+            self.assertEqual(scheduler.ticket_context_class(short_a_fd), "short")
+            self.assertEqual(scheduler.ticket_reservation(short_a_fd), 8000)
             fits = lambda priority, reservation: reservation is not None and reservation <= 8000
             with patch.object(scheduler.time, "monotonic_ns", return_value=now):
                 self.assertEqual(scheduler.next_ticket(directory, long, admissible=fits), short_a)
