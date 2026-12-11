@@ -89,9 +89,13 @@ class CoreMLBackendTests(unittest.TestCase):
                     "format": {"type": "object", "properties": {"subject": {"type": "string"}}},
                     "options": {"num_predict": 300},
                 }
-                first = coreml.generate(str(command), payload, 3)
                 worker = coreml.worker_for(str(command))
+                self.assertIs(worker.start(), worker)
+                process = worker.process
+                self.assertIs(worker.start(), worker)
+                self.assertIs(worker.process, process)
                 before = worker.process.pid
+                first = coreml.generate_with_worker(worker, payload, 3)
                 second = coreml.generate(str(command), payload, 3)
                 self.assertEqual(before, worker.process.pid)
                 self.assertIn("Connect AI runtime", first["response"])
@@ -102,25 +106,48 @@ class CoreMLBackendTests(unittest.TestCase):
                 self.assertEqual(coreml.REGISTRY.snapshot()[1], ())
 
     def test_commit_routing_is_opt_in_and_keeps_ollama_default(self):
-        with patch.dict(os.environ, {"SWEETIEBOT_AI_BACKEND": "coreml"}):
-            with patch.object(ai_commit.coreml_backend, "available", return_value=True), \
-                    patch.object(ai_commit.coreml_backend, "generate",
-                                 return_value={"response": "ok", "done_reason": "stop"}) as generate, \
-                    patch.object(ai_commit.ollama_scheduler, "request_slot", return_value=nullcontext(0.0)) as slot:
-                self.assertEqual(ai_commit.configured_models(), ("qwen3.5-2b", "qwen3.5-0.8b"))
-                self.assertEqual(ai_commit.installed_local_model_names(),
-                                 {"qwen3.5-2b", "qwen3.5-0.8b"})
-                result = ai_commit.ollama_json(
-                    "/api/generate", {"model": "qwen3.5-2b", "prompt": "test"}, timeout=3)
-                self.assertEqual(result["response"], "ok")
-                generate.assert_called_once()
-                slot.assert_called_once_with(ai_commit.ollama_scheduler.workload_priority(),
-                    reserve_mib=ai_commit.ollama_scheduler.reservation_mib(
-                        "/api/generate", {"model": "qwen3.5-2b", "prompt": "test"}),
-                    source="coreml", operation="/api/generate",
-                    model_key=ai_commit.ollama_scheduler.model_identity(
-                        "/api/generate", {"model": "qwen3.5-2b"}, backend="coreml"))
-        with patch.dict(os.environ, {"SWEETIEBOT_AI_BACKEND": "ollama"}):
+        calls = []
+
+        def manager_request(operation, request, timeout):
+            calls.append((operation, request, timeout))
+            if request['endpoint'] == '/api/tags':
+                result = {'models': [
+                    {'name': 'qwen3.5-2b'}, {'name': 'qwen3.5-0.8b'},
+                ]}
+            else:
+                result = {'response': 'ok', 'done_reason': 'stop'}
+            return {'manager_result': result, 'queue_wait_ms': 0}
+
+        with ExitStack() as stack:
+            stack.enter_context(patch.dict(os.environ, {'SWEETIEBOT_AI_BACKEND': 'coreml'}))
+            stack.enter_context(patch.object(ai_commit, 'coreml_command', return_value='/tmp/coreml-bridge'))
+            stack.enter_context(patch.object(
+                ai_commit.ollama_scheduler, 'workload_priority', return_value='interactive'
+            ))
+            stack.enter_context(patch.object(
+                ai_commit.inference_ipc, 'request_manager', side_effect=manager_request
+            ))
+            self.assertEqual(ai_commit.configured_models(), ('qwen3.5-2b', 'qwen3.5-0.8b'))
+            self.assertEqual(ai_commit.installed_local_model_names(),
+                             {'qwen3.5-2b', 'qwen3.5-0.8b'})
+            payload = {
+                'model': 'qwen3.5-2b', 'prompt': 'test',
+                'stream': False,
+            }
+            result = ai_commit.ollama_json('/api/generate', payload, timeout=3)
+            self.assertEqual(result['response'], 'ok')
+
+        self.assertEqual([call[1]['endpoint'] for call in calls], ['/api/tags', '/api/generate'])
+        for operation, manager_request_payload, _ipc_timeout in calls:
+            self.assertEqual(operation, 'inference.request')
+            self.assertEqual(manager_request_payload['backend'], 'coreml')
+            self.assertEqual(manager_request_payload['priority'], 'interactive')
+            self.assertEqual(manager_request_payload['coreml_command'], '/tmp/coreml-bridge')
+            self.assertEqual(manager_request_payload['coreml_models'],
+                             ['qwen3.5-2b', 'qwen3.5-0.8b'])
+        self.assertEqual(calls[1][1]['payload'], payload)
+
+        with patch.dict(os.environ, {'SWEETIEBOT_AI_BACKEND': 'ollama'}):
             self.assertFalse(ai_commit.coreml_backend_enabled())
 
     def test_rejects_invalid_model_without_launching(self):

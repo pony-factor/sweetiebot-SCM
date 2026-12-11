@@ -17,7 +17,7 @@ import json
 import urllib.error
 from types import SimpleNamespace
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import inference_manager as manager
 
@@ -119,28 +119,109 @@ class InferenceManagerTests(unittest.TestCase):
                 self.assertEqual(slots[0][1]["reserve_mib"], 0)
                 self.assertEqual(slots[0][1]["source"], "commit")
 
-    def test_coreml_generation_uses_the_same_scheduler_and_persistent_adapter(self):
+    def test_coreml_generation_uses_the_same_scheduler_and_manager_owned_worker(self):
         slots = []
         response = {"response": '{"subject":"Fix spelling"}'}
+        command = "/local/coreml-worker"
+        worker = Mock()
+        worker.start.return_value = worker
         coreml = SimpleNamespace(
-            available=lambda command: command == "/local/coreml-worker",
-            generate=lambda command, payload, timeout: response,
+            available=Mock(return_value=True),
+            worker_for=Mock(return_value=worker),
+            generate_with_worker=Mock(return_value=response),
         )
         value = self.request(
             "/api/generate",
             {"model": "spell:test", "prompt": "Fix typo", "stream": False},
             backend="coreml",
-            coreml_command="/local/coreml-worker",
+            coreml_command=command,
             coreml_models=["spell:test"],
         )
-        with patch.object(manager, "coreml_backend", coreml), patch.object(
+        with patch.object(manager, "_COREML_HANDLER", manager._create_coreml_handler()), patch.object(
+            manager, "coreml_backend", coreml
+        ), patch.object(
             manager.ollama_scheduler, "request_slot", side_effect=self.fake_slot(slots)
         ):
             self.assertEqual(manager.handle_request(value), response)
+        identity = str(_sb_path(command).expanduser().resolve())
+        coreml.available.assert_called_once_with(identity)
+        coreml.worker_for.assert_called_once_with(identity)
+        worker.start.assert_called_once_with()
+        coreml.generate_with_worker.assert_called_once_with(
+            worker, value["payload"], value["timeout"],
+        )
         self.assertEqual(len(slots), 1)
         self.assertEqual(slots[0][1]["source"], "coreml")
         self.assertEqual(slots[0][1]["operation"], "/api/generate")
         self.assertGreater(slots[0][1]["reserve_mib"], 0)
+
+    def test_coreml_concurrent_cold_start_is_shared_but_requests_execute_independently(self):
+        from concurrent.futures import Future, ThreadPoolExecutor
+        import threading
+
+        started, joined, release = threading.Event(), threading.Event(), threading.Event()
+        command = "/local/coreml-worker"
+        worker = Mock()
+
+        def start_worker():
+            started.set()
+            if not release.wait(5):
+                raise TimeoutError("Test did not release Core ML startup")
+            return worker
+
+        worker.start.side_effect = start_worker
+        coreml = SimpleNamespace(
+            available=Mock(return_value=True),
+            worker_for=Mock(return_value=worker),
+            generate_with_worker=Mock(
+                side_effect=lambda _worker, payload, _timeout: {"response": payload["prompt"]}
+            ),
+        )
+
+        class TrackingFuture(Future):
+            def result(self, timeout=None):
+                joined.set()
+                return super().result(timeout)
+
+        def request(prompt):
+            return self.request(
+                "/api/generate",
+                {"model": "spell:test", "prompt": prompt, "stream": False},
+                backend="coreml",
+                coreml_command=command,
+                coreml_models=["spell:test"],
+            )
+
+        handler = manager._create_coreml_handler()
+        slots = []
+        with patch.object(manager.inference_ipc, "Future", TrackingFuture), patch.object(
+            manager, "_COREML_HANDLER", handler
+        ), patch.object(
+            manager, "coreml_backend", coreml
+        ), patch.object(
+            manager.ollama_scheduler, "request_slot", side_effect=self.fake_slot(slots)
+        ):
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                try:
+                    first = pool.submit(manager.handle_request, request("first"))
+                    self.assertTrue(started.wait(5), "Core ML worker did not start")
+                    second = pool.submit(manager.handle_request, request("second"))
+                    self.assertTrue(joined.wait(5), "Second request did not join the in-flight cold start")
+                finally:
+                    release.set()
+                self.assertEqual(first.result(5), {"response": "first"})
+                self.assertEqual(second.result(5), {"response": "second"})
+
+        coreml.available.assert_called_once()
+        coreml.worker_for.assert_called_once()
+        worker.start.assert_called_once_with()
+        self.assertEqual(coreml.generate_with_worker.call_count, 2)
+        self.assertEqual(
+            {call.args[1]["prompt"] for call in coreml.generate_with_worker.call_args_list},
+            {"first", "second"},
+        )
+        self.assertEqual(len(slots), 2)
+        self.assertTrue(all(call[1]["source"] == "coreml" for call in slots))
 
     def test_inventory_refuses_remote_or_malformed_operations(self):
         invalid = [
@@ -187,6 +268,59 @@ class InferenceManagerTests(unittest.TestCase):
                     {"model": "spell:test", "prompt": "Fix typo", "stream": False},
                 ))
         recovery.recover.assert_not_called()
+
+    def test_queue_wait_metadata_is_opt_in_for_commit_generation(self):
+        provider_result = {"response": '{"subject":"Route through manager"}'}
+        opener = FakeOpener(provider_result)
+        captured = {}
+
+        @contextmanager
+        def slot(*args, **kwargs):
+            captured["slot"] = (args, kwargs)
+            yield 1.25
+
+        payload = {
+            "model": "qwen2.5-coder:7b",
+            "prompt": "Generate a commit title",
+            "stream": False,
+            "options": {"num_ctx": 4096, "temperature": 0},
+        }
+        request = self.request("/api/generate", payload, include_queue_wait=True)
+        with patch.object(manager, "OPENER", opener), patch.object(
+            manager.ollama_scheduler, "request_slot", side_effect=slot
+        ):
+            result = manager.handle_request(request)
+
+        self.assertEqual(result, {
+            "manager_result": provider_result,
+            "queue_wait_ms": 1250,
+        })
+        args, kwargs = captured["slot"]
+        self.assertEqual(args[0], "interactive")
+        self.assertEqual(kwargs["source"], "commit")
+        self.assertEqual(kwargs["operation"], "/api/generate")
+
+    def test_queue_wait_metadata_preserves_retryable_http_errors(self):
+        error = urllib.error.HTTPError(
+            manager.OLLAMA_BASE + "/api/generate", 503, "busy", {}, None)
+        opener = FakeOpener(error)
+
+        @contextmanager
+        def slot(*_args, **_kwargs):
+            yield 0.5
+
+        request = self.request(
+            "/api/generate",
+            {"model": "qwen2.5-coder:7b", "prompt": "test", "stream": False},
+            include_queue_wait=True,
+        )
+        with patch.object(manager, "OPENER", opener), patch.object(
+            manager.ollama_scheduler, "request_slot", side_effect=slot
+        ):
+            result = manager.handle_request(request)
+        self.assertEqual(result, {
+            "manager_error": "http", "status": 503, "queue_wait_ms": 500,
+        })
 
     def test_handler_registry_exposes_only_the_validated_request_operation(self):
         self.assertEqual(manager.handlers(), {"inference.request": manager.handle_request})
