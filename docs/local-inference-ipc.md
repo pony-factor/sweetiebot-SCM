@@ -37,13 +37,22 @@ The listener holds a process-lifetime, account-private file lease. After a
 manager exits, a replacement may remove a validated stale socket only when a
 connection is explicitly refused. Active listeners, unsafe filesystem entries,
 and other connection failures are not treated as stale. The manager supplies
-an explicit operation-to-handler mapping to `serve_connection`; unknown
+an explicit operation-to-handler mapping. Use `serve_forever(server, handlers,
+stop, max_workers=16)` for the bounded accept loop; each connection, including
+its full response stream, occupies one worker. A slow stream therefore does
+not hold the accept loop or prevent unrelated requests from using available
+workers. When all workers are busy, new connections remain in the listener's
+bounded backlog instead of entering an unbounded executor queue. The default
+is 16 workers (configurable from 1 to 64); use at least two when unrelated
+requests must progress alongside a stream. Shutdown stops accepting and waits
+for active handlers to finish. Managers with their own concurrency layer can
+submit each accepted connection to `serve_connection` directly. Unknown
 operations and malformed frames fail without dispatch. Requests and responses
 are limited to 16 MiB each, and socket I/O uses a deadline (300 seconds by
-default). Handler scheduling, cancellation, authorization of operation
-semantics, and model lifecycle remain the manager's responsibilities. Errors
-do not echo request bodies or handler exceptions. This transport does not
-change existing Ollama consumers or their scheduling policy.
+default). Cancellation, authorization of operation semantics, and model
+lifecycle remain the manager's responsibilities. Errors do not echo request
+bodies or handler exceptions. This transport does not change existing Ollama
+consumers or their scheduling policy.
 
 The manager launcher can run `supervise_manager(command, stop)` in a long-lived
 owner process, where `command` is the trusted local manager executable and

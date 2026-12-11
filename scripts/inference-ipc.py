@@ -1,5 +1,5 @@
 """Private, versioned local inference IPC for a single OS account."""
-from concurrent.futures import Future
+from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import contextmanager
 import errno
 import fcntl
@@ -16,6 +16,8 @@ import time
 VERSION = 1
 MAX_FRAME = 16 * 1024 * 1024
 DEFAULT_TIMEOUT = 300
+DEFAULT_CONNECTION_WORKERS = 16
+MAX_CONNECTION_WORKERS = 64
 MEMORY_RETRY_COOLDOWN = 30
 
 
@@ -484,6 +486,50 @@ def serve_connection(connection, handlers, timeout=DEFAULT_TIMEOUT):
                 write_frame(connection, response, deadline)
             except (OSError, IPCError):
                 pass
+
+
+def serve_forever(server, handlers, stop, timeout=DEFAULT_TIMEOUT, *, max_workers=DEFAULT_CONNECTION_WORKERS):
+    """Serve independent connections with bounded concurrency until stop is set.
+
+    Each connection owns one worker through its complete response stream. When
+    every worker is occupied, leave new connections in the listener backlog
+    instead of accumulating an unbounded executor queue.
+    """
+    if type(max_workers) is not int or not 1 <= max_workers <= MAX_CONNECTION_WORKERS:
+        raise ValueError('Invalid inference IPC worker count')
+    if not callable(getattr(stop, 'is_set', None)):
+        raise ValueError('Invalid inference IPC stop event')
+
+    previous_timeout = server.gettimeout()
+    server.settimeout(0.25)
+    capacity = threading.BoundedSemaphore(max_workers)
+    executor = ThreadPoolExecutor(max_workers=max_workers, thread_name_prefix='inference-ipc')
+    try:
+        while not stop.is_set():
+            if not capacity.acquire(timeout=0.25):
+                continue
+            try:
+                connection, _address = server.accept()
+            except socket.timeout:
+                capacity.release()
+                continue
+            except OSError:
+                capacity.release()
+                if stop.is_set():
+                    break
+                raise
+            try:
+                future = executor.submit(serve_connection, connection, handlers, timeout)
+            except BaseException:
+                connection.close()
+                capacity.release()
+                raise
+            future.add_done_callback(lambda _future: capacity.release())
+    finally:
+        try:
+            executor.shutdown(wait=True)
+        finally:
+            server.settimeout(previous_timeout)
 
 
 def request(operation, payload, timeout=DEFAULT_TIMEOUT, *, socket_path=None):
