@@ -160,7 +160,9 @@ class WorkspaceSearchInstallerTests(unittest.TestCase):
         self.assertIn("if (this.dirty.size) void this.refresh().then(() => {", search_index)
         self.assertIn("inferencePayload(url.pathname, payload)", ollama)
         scheduler = (workspace_search.SOURCE / "search" / "ollama-scheduler.js").read_text()
-        self.assertIn("MODEL_KEEP_ALIVE = '30m'", scheduler)
+        self.assertIn("model-keep-alive.json", scheduler)
+        policy = json.loads((workspace_search.HERE / "model-keep-alive.json").read_text())
+        self.assertEqual(policy["default"], "30m")
 
     def test_default_manifest_stays_in_source_control(self):
         package = workspace_search.render_package(DEFAULTS)

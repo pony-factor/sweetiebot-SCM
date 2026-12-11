@@ -6,7 +6,7 @@ const path = require('node:path');
 const { spawn } = require('node:child_process');
 const { resolvePythonExecutable, pythonLaunchError } = require('../ui/python-runtime');
 
-const MODEL_KEEP_ALIVE = '30m';
+const MODEL_KEEP_ALIVE = JSON.parse(fs.readFileSync(path.join(path.dirname(helperPath()), 'model-keep-alive.json'), 'utf8')).default;
 const INFERENCE_ENDPOINTS = new Set(['/api/generate', '/api/chat', '/api/embed', '/api/embeddings']);
 
 // Same residency policy as the Python transport, without altering explicit

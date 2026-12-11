@@ -39,9 +39,11 @@ assert.strictEqual(residencyMetadata('/api/generate', { model: 'shared' }), null
 
 async function verifyModelReuse() {
   const payload = { model: 'shared:latest', options: { num_predict: 32, temperature: .2 } };
-  for (const endpoint of ['/api/generate', '/api/chat', '/api/embed']) {
+  for (const endpoint of ['/api/generate', '/api/chat', '/api/embed', '/api/embeddings']) {
     assert.deepStrictEqual(inferencePayload(endpoint, payload), { ...payload, keep_alive: '30m' });
-    assert.strictEqual(inferencePayload(endpoint, { ...payload, keep_alive: 0 }).keep_alive, 0);
+    for (const lifetime of [0, -1, '2m']) {
+      assert.strictEqual(inferencePayload(endpoint, { ...payload, keep_alive: lifetime }).keep_alive, lifetime);
+    }
   }
   assert.strictEqual(inferencePayload('/api/show', payload), payload);
   assert.strictEqual(payload.keep_alive, undefined);

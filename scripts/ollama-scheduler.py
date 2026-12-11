@@ -22,7 +22,7 @@ import urllib.request
 import uuid
 
 WAIT_SECONDS = 300
-MODEL_KEEP_ALIVE = "30m"
+MODEL_KEEP_ALIVE = json.loads(Path(__file__).with_name("model-keep-alive.json").read_text(encoding="utf-8"))["default"]
 MAX_ACTIVE = 4
 INTERACTIVE_RESERVED_SLOTS = 1
 MAX_CONFIGURED_ACTIVE = 64

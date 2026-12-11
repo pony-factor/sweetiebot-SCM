@@ -552,12 +552,27 @@ class SharedSchedulerTests(unittest.TestCase):
         for required, expected in ((1, 4096), (4096, 4096), (4097, 8192),
                                    (6000, 8192), (8192, 8192), (8193, 16384)):
             self.assertEqual(scheduler.warm_context(required), expected)
-        for endpoint in ("/api/generate", "/api/chat", "/api/embed"):
+        for endpoint in ("/api/generate", "/api/chat", "/api/embed", "/api/embeddings"):
             payload = {"model": "warm:latest"}
             self.assertEqual(scheduler.inference_payload(endpoint, payload)["keep_alive"], "30m")
             for lifetime in (0, -1, "2m"):
                 explicit = {**payload, "keep_alive": lifetime}
                 self.assertEqual(scheduler.inference_payload(endpoint, explicit)["keep_alive"], lifetime)
+
+    def test_keep_alive_policy_matches_javascript_and_grouping(self):
+        policy = json.loads(Path(scheduler.__file__).with_name("model-keep-alive.json").read_text())
+        self.assertEqual(scheduler.MODEL_KEEP_ALIVE, policy["default"])
+        js = Path(scheduler.__file__).resolve().parents[1] / "extension/search/ollama-scheduler.js"
+        cases = [{"model": "warm:latest", "input": "text", **override}
+                 for override in ({}, {"keep_alive": 0}, {"keep_alive": -1}, {"keep_alive": "2m"})]
+        script = ("const s = require(process.argv[1]); "
+                  "console.log(JSON.stringify(JSON.parse(process.argv[2]).map(p => "
+                  "[s.inferencePayload('/api/embed', p), s.modelGroupKey('/api/embed', p)])));")
+        result = subprocess.run(["node", "-e", script, str(js), json.dumps(cases)],
+                                capture_output=True, text=True, check=True, timeout=10)
+        expected = [[scheduler.inference_payload("/api/embed", p), scheduler.model_group_key("/api/embed", p)]
+                    for p in cases]
+        self.assertEqual(json.loads(result.stdout), expected)
 
     def test_memory_pressure_probe_validates_real_readings(self):
         result = SimpleNamespace(returncode=0, stdout="The system has 51539607552 bytes.\nSystem-wide memory free percentage: 50%\n", stderr="")
