@@ -168,7 +168,7 @@ DIAGNOSTICS_PANEL = """
 <div class="diagnostics" id="diagnostics-dashboard">
 <p class="status">Live background commit queues and retained inference queued, admitted, and finished events across features. This view is read-only.</p>
 <div class="diagnostics-toolbar">
-<small>Operational metadata is logged by default. Enable Explain AI commit title choices in AI settings to include validated generated titles and optional explanations in local logs and JSON exports. Prompts, staged source code/diffs, chat context, commit bodies, credentials, and raw model responses are never logged.</small>
+<small>Operational metadata is logged by default. Enable Explain AI commit title choices in AI settings to include validated generated titles and optional explanations in local logs and JSON exports. Prompts, staged source code/diffs, chat context, commit bodies, credentials, and raw model responses are never logged. Queue errors may include local paths.</small>
 <label><input type="checkbox" id="diagnostics-auto-refresh" checked> Auto-refresh (10s)</label>
 <label><input type="checkbox" id="diagnostics-relative-times" checked> Relative times</label>
 <button type="button" id="diagnostics-refresh">Refresh</button>
