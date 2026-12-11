@@ -444,13 +444,18 @@ with ipc['listener'](sys.argv[2]) as server:
         child_code = """import os, runpy, sys, threading
 ipc = runpy.run_path(sys.argv[1])
 stop = threading.Event()
-handlers = {
-    'echo': lambda payload: payload,
-    'pid': lambda payload: os.getpid(),
-    'stop': lambda payload: (stop.set() or {}),
-}
+def handle(payload):
+    action = payload.get('action')
+    if action == 'echo_value':
+        return payload.get('value')
+    if action == 'report_pid':
+        return os.getpid()
+    if action == 'stop_fixture':
+        stop.set()
+        return {}
+    raise ValueError('Unknown fixture action')
 with ipc['listener'](sys.argv[2]) as server:
-    ipc['serve_forever'](server, handlers, stop, timeout=5)
+    ipc['serve_forever'](server, {'inference.request': handle}, stop, timeout=5)
 """
         command = [
             sys.executable, "-c", child_code,
@@ -460,18 +465,18 @@ with ipc['listener'](sys.argv[2]) as server:
         manager_pid = None
         try:
             self.assertEqual(
-                ipc.request_manager("echo", payload, 5, socket_path=self.path, command=command),
+                ipc.request_manager("inference.request", {"action": "echo_value", "value": payload}, 5, socket_path=self.path, command=command),
                 payload,
             )
             manager_pid = ipc.request_manager(
-                "pid", {}, 5, socket_path=self.path,
+                "inference.request", {"action": "report_pid"}, 5, socket_path=self.path,
                 command=[sys.executable, "-c", "raise SystemExit(99)"],
             )
             # A live manager is reused even when a later caller supplies a bad
             # fallback command; only the first caller owns startup.
             self.assertEqual(
                 ipc.request_manager(
-                    "echo", payload, 5, socket_path=self.path,
+                    "inference.request", {"action": "echo_value", "value": payload}, 5, socket_path=self.path,
                     command=[sys.executable, "-c", "raise SystemExit(99)"],
                 ),
                 payload,
@@ -480,7 +485,7 @@ with ipc['listener'](sys.argv[2]) as server:
             try:
                 self.assertEqual(
                     ipc.request_manager(
-                        "stop", {}, 5, socket_path=self.path,
+                        "inference.request", {"action": "stop_fixture"}, 5, socket_path=self.path,
                         command=[sys.executable, "-c", "raise SystemExit(99)"],
                     ),
                     {},
