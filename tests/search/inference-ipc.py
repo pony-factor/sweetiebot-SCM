@@ -413,22 +413,23 @@ class InferenceIPCTests(unittest.TestCase):
     def test_authorization_rejects_unapproved_clients_and_operations(self):
         calls = []
         handlers = {
-            'infer': lambda payload: calls.append(('infer', payload)) or {'ok': True},
-            'manage': lambda payload: calls.append(('manage', payload)) or {'ok': True},
+            'inference.request': lambda payload: calls.append(('inference.request', payload)) or {'ok': True},
         }
-        authorize = lambda peer, operation: peer.pid == os.getpid() and operation == 'infer'
+        authorize = lambda peer, operation: (
+            peer.pid == os.getpid() and operation == 'inference.request'
+        )
 
         with ipc.listener(self.path) as server:
             thread = self.serve(server, handlers, authorize=authorize)
             self.assertEqual(
-                ipc.request('infer', {'value': 1}, socket_path=self.path), {'ok': True}
+                ipc.request('inference.request', {'value': 1}, socket_path=self.path),
+                {'ok': True},
             )
             thread.join(5)
 
-            thread = self.serve(server, handlers, authorize=authorize)
+            # The protocol rejects unregistered operations before dispatch.
             with self.assertRaises(ipc.IPCError):
                 ipc.request('manage', {}, socket_path=self.path)
-            thread.join(5)
 
             with patch.object(
                 ipc, 'peer_credentials',
@@ -436,7 +437,7 @@ class InferenceIPCTests(unittest.TestCase):
             ):
                 thread = self.serve(server, handlers, authorize=authorize)
                 with self.assertRaises(ipc.IPCError):
-                    ipc.request('infer', {}, socket_path=self.path)
+                    ipc.request('inference.request', {}, socket_path=self.path)
                 thread.join(5)
 
             with patch.object(
@@ -445,10 +446,10 @@ class InferenceIPCTests(unittest.TestCase):
             ):
                 thread = self.serve(server, handlers, authorize=authorize)
                 with self.assertRaises(ipc.IPCError):
-                    ipc.request('infer', {}, socket_path=self.path)
+                    ipc.request('inference.request', {}, socket_path=self.path)
                 thread.join(5)
 
-        self.assertEqual(calls, [('infer', {'value': 1})])
+        self.assertEqual(calls, [('inference.request', {'value': 1})])
 
     def test_supervisor_recovers_terminated_manager(self):
         child_code = """import runpy, sys, os, threading
