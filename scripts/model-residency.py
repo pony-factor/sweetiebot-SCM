@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import json
+import re
 import threading
 import time
 from typing import Callable
@@ -51,6 +52,43 @@ def _ollama_models(payload):
             raise ValueError("Conflicting Ollama running-model entries")
         records[key] = record
     return tuple(records.values())
+
+
+def _weight_digest(value):
+    if not isinstance(value, str) or not re.fullmatch(r"(?:sha256:)?[0-9a-fA-F]{64}", value):
+        return None
+    return value.removeprefix("sha256:").lower()
+
+
+def estimate_ollama_weight_bytes(inventory, model, *, digest=None):
+    """Estimate local weights from /api/tags sizes, not /api/ps allocations.
+
+    A supplied digest takes precedence over names (including retagged names).
+    Without a digest, only an exact installed tag can estimate a future load.
+    Return None when metadata is missing, contradictory, remote, or invalid.
+    """
+    if not isinstance(model, str) or not model.strip():
+        return None
+    if digest is not None and _weight_digest(digest) is None:
+        return None
+    if not isinstance(inventory, dict) or not isinstance(inventory.get("models"), list):
+        return None
+    expected = _weight_digest(digest)
+    matches = set()
+    for item in inventory["models"]:
+        if not isinstance(item, dict):
+            return None
+        name = item.get("name") or item.get("model")
+        identity = _weight_digest(item.get("digest"))
+        if (identity != expected if expected is not None else name != model):
+            continue
+        if item.get("remote_host") or item.get("remote_model"):
+            continue
+        size = item.get("size")
+        if identity is None or type(size) is not int or not 0 < size <= 2**53 - 1:
+            return None
+        matches.add((identity, size))
+    return next(iter(matches))[1] if len(matches) == 1 else None
 
 
 class ModelResidencyRegistry:
@@ -128,6 +166,39 @@ class ModelResidencyRegistry:
                 if not models:
                     del self._coreml[runner]
             return known, tuple(records)
+
+
+    def resident_weight_bytes(self, installed_inventory):
+        """Estimate total resident weights, or None if any runner is unknown.
+
+        Installed tags never establish residency. Count distinct observed
+        runners independently; sharing physical pages is not assumed.
+        """
+        known, records = self.snapshot()
+        if not known:
+            return None
+        total = 0
+        for record in records:
+            # Core ML has no equivalent installed-weight metadata here.
+            if record.backend != "ollama" or _weight_digest(record.digest) is None:
+                return None
+            size = estimate_ollama_weight_bytes(installed_inventory, record.model,
+                                                digest=record.digest)
+            if size is None:
+                return None
+            total += size
+        return total
+
+    def shared_resident_weight_bytes(self, timeout=3):
+        """Estimate against a fresh installed inventory using the local transport."""
+        from ollama_concurrency import OPENER, URL
+
+        try:
+            with OPENER.open(URL + "/api/tags", timeout=timeout) as response:
+                installed = json.load(response)
+        except (OSError, ValueError, TypeError):
+            return None
+        return self.resident_weight_bytes(installed)
 
 
 REGISTRY = ModelResidencyRegistry()
