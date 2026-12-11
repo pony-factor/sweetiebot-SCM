@@ -48,6 +48,7 @@ OLLAMA_CLIENT_CALL = re.compile(
 LEGACY_DIRECT_TRANSPORTS = {
     "extension/search/ollama.js": "Shared Ollama-specific extension adapter and current Node HTTP transport owner.",
     "scripts/ai-commit.py": "Existing commit-generation wrapper with backend selection and retry behavior.",
+    "scripts/inference-manager.py": "The shared inference manager owns provider transport for all managed local inference operations.",
     "scripts/coreml-backend.py": "Manager-owned Core ML backend adapter and process runner.",
     "scripts/configurator.py": "Settings-only model discovery, capability checks, and explicit model pulls.",
     "scripts/model-picker.py": "Standalone model picker for local installed-model discovery.",
