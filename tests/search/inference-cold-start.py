@@ -73,6 +73,55 @@ class ColdStartTests(unittest.TestCase):
         self.assertEqual(second.result(10), {'version': 1, 'ok': True, 'result': 'second'})
         self.assertEqual(loads, [identity])
 
+    def test_concurrent_sampling_options_share_runner_without_sharing_settings(self):
+        # Resolve real runner keys, then overlap both executions on one runner.
+        spec = importlib.util.spec_from_file_location(
+            'inference_runner_identity', ROOT / 'scripts/inference-runner-identity.py')
+        identity = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(identity)
+        runner = object()
+        loads = []
+        overlap = threading.Barrier(2)
+        first_options = {'num_ctx': 4096, 'temperature': 0.0, 'seed': 7,
+                         'top_p': 0.2, 'top_k': 5, 'repeat_penalty': 1.1,
+                         'num_predict': 12, 'stop': ['first']}
+        second_options = {'num_ctx': 4096, 'temperature': 0.9, 'seed': 19,
+                          'top_p': 0.95, 'top_k': 40, 'repeat_penalty': 1.3,
+                          'num_predict': 128, 'stop': ['second']}
+
+        def resolve(payload):
+            return identity.runner_identity('ollama', 'a' * 64,
+                                            {'num_ctx': 4096}, payload)
+
+        def load(key):
+            loads.append(key)
+            self.started.set()
+            self.wait(self.release)
+            return runner
+
+        def execute(loaded, payload):
+            self.assertIs(loaded, runner)
+            options = payload['options']
+            overlap.wait(5)
+            return options
+
+        handlers = {
+            operation: self.coordinator.model_handler(resolve, load, execute)
+            for operation in ('generate', 'chat')
+        }
+        first = self.pool.submit(self.call, handlers, 'generate',
+                                 {'model': 'model', 'options': first_options})
+        self.wait(self.started)
+        second = self.pool.submit(self.call, handlers, 'chat',
+                                  {'model': 'model', 'options': second_options})
+        self.wait(self.joined)
+        self.release.set()
+        self.assertEqual(first.result(10),
+                         {'version': 1, 'ok': True, 'result': first_options})
+        self.assertEqual(second.result(10),
+                         {'version': 1, 'ok': True, 'result': second_options})
+        self.assertEqual(loads, [resolve({'options': first_options})])
+
     def test_start_failure_reaches_waiters_and_allows_retry(self):
         calls = []
 

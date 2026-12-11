@@ -158,3 +158,19 @@ or abandonment. Cancellation never stops the Ollama service or unloads a runner.
 This is cooperative cancellation: callers must pass the supplied lease signal to
 their transport and settle the task after abort. The IPC manager's handler-level
 cancellation remains a separate integration boundary.
+
+## Concurrent sampling settings
+
+Use the runner identity helper as the model handler's resolver. Requests with
+the same resolved artifact and effective load configuration may share one
+runner even when temperature, seed, top-p, top-k, repetition penalties, stop
+sequences, or output limits differ. Each execution receives its original
+request payload; never store sampling options or random-number generator state
+on the shared runner as mutable request defaults. A backend adapter must use
+request-local sampling state (or serialize execution if it cannot isolate that
+state). A different context allocation remains a load-configuration distinction.
+
+The cold-start regression suite overlaps generation and chat executions with
+distinct sampling options on a single synthetic runner and checks that neither
+request receives the other's settings. This checks the manager boundary, not
+live backend token generation or concurrent Core ML execution.
