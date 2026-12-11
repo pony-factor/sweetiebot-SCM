@@ -335,6 +335,90 @@ class ColdStartTests(unittest.TestCase):
         self.assertTrue(self.coordinator.try_evict('model', lambda key: None))
 
 
+    def test_concurrent_requests_have_independent_contexts_and_cache(self):
+        runner = object()
+        contexts = []
+        released = []
+        both = threading.Barrier(2, timeout=5)
+
+        def create(loaded):
+            self.assertIs(loaded, runner)
+            context = {'kv': []}
+            contexts.append(context)
+            return context
+
+        def execute(context, payload):
+            context['kv'].append(payload['token'])
+            both.wait()
+            self.assertFalse(self.coordinator.try_evict('model', lambda key: None))
+            return list(context['kv'])
+
+        handler = self.coordinator.context_model_handler(
+            lambda payload: 'model', lambda key: runner, create, execute, released.append)
+        first = self.pool.submit(handler, {'token': 'first'})
+        second = self.pool.submit(handler, {'token': 'second'})
+        self.assertEqual(first.result(10), ['first'])
+        self.assertEqual(second.result(10), ['second'])
+        self.assertEqual(len(contexts), 2)
+        self.assertIsNot(contexts[0], contexts[1])
+        self.assertIsNot(contexts[0]['kv'], contexts[1]['kv'])
+        self.assertCountEqual(released, contexts)
+        self.assertTrue(self.coordinator.try_evict('model', lambda key: None))
+
+    def test_context_failure_releases_only_its_own_state(self):
+        runner = object()
+        released = []
+        active = {'kv': []}
+
+        def execute(context, payload):
+            context['kv'].append(payload['token'])
+            if payload.get('hold'):
+                self.started.set()
+                self.wait(self.release)
+                return list(context['kv'])
+            raise RuntimeError('inference failed')
+
+        def create(loaded):
+            return {'kv': []}
+
+        handler = self.coordinator.context_model_handler(
+            lambda payload: 'model', lambda key: runner,
+            lambda loaded: active, execute, released.append)
+        first = self.pool.submit(handler, {'token': 'first', 'hold': True})
+        self.wait(self.started)
+        with self.assertRaisesRegex(ValueError, 'already in use'):
+            handler({'token': 'alias'})
+        self.assertEqual(released, [])
+        other = self.coordinator.context_model_handler(
+            lambda payload: 'model', lambda key: runner, create, execute, released.append)
+        with self.assertRaisesRegex(RuntimeError, 'inference failed'):
+            other({'token': 'second'})
+        self.assertEqual(released, [{'kv': ['second']}])
+        self.assertFalse(self.coordinator.try_evict('model', lambda key: None))
+        self.release.set()
+        self.assertEqual(first.result(5), ['first'])
+        self.assertIs(released[-1], active)
+        self.assertTrue(self.coordinator.try_evict('model', lambda key: None))
+
+    def test_context_allocation_and_release_failures_drop_runner_claim(self):
+        runner = object()
+        context = object()
+
+        def fail(*args):
+            raise RuntimeError('context failure')
+
+        for create, release in ((fail, lambda value: None), (lambda loaded: context, fail)):
+            handler = self.coordinator.context_model_handler(
+                lambda payload: 'model', lambda key: runner, create,
+                lambda value, payload: None, release)
+            with self.assertRaisesRegex(RuntimeError, 'context failure'):
+                handler({})
+            self.assertTrue(self.coordinator.try_evict('model', lambda key: None))
+        handler = self.coordinator.context_model_handler(
+            lambda payload: 'model', lambda key: runner, lambda loaded: context,
+            lambda value, payload: value, lambda value: None)
+        self.assertIs(handler({}), context)
+
 class MemoryCooldownTests(unittest.TestCase):
     def setUp(self):
         self.now = 0

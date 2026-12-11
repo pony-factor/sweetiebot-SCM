@@ -74,6 +74,7 @@ class ColdStartCoordinator:
         self._evicting = set()
         self._memory_failures = {}
         self._memory_clock = clock
+        self._request_contexts = set()
 
     @contextmanager
     def runner_use(self, identity):
@@ -281,6 +282,38 @@ class ColdStartCoordinator:
                     raise
         return handle
 
+
+
+    def context_model_handler(self, resolve_identity, load_runner, create_context,
+                              execute, release_context):
+        """Run each request with a separately allocated backend inference context.
+
+        The runner owns shareable model weights; create_context(runner) must
+        allocate independent mutable inference state (including any KV cache)
+        or obtain a backend slot with equivalent isolation. It must not return
+        the runner itself or reuse a live context. The synchronous execute
+        callback receives only that context and its own request payload.
+        release_context(context) must finish cleanup before returning.
+        """
+        def run(runner, payload):
+            context = create_context(runner)
+            if context is None or context is runner:
+                raise ValueError('Expected a separate request inference context')
+            key = id(context)
+            with self._lock:
+                if key in self._request_contexts:
+                    # Do not release a context still owned by another request.
+                    raise ValueError('Inference context is already in use')
+                self._request_contexts.add(key)
+            try:
+                return execute(context, payload)
+            finally:
+                try:
+                    release_context(context)
+                finally:
+                    with self._lock:
+                        self._request_contexts.remove(key)
+        return self.model_handler(resolve_identity, load_runner, run)
 
 def endpoint():
     return Path('/tmp') / f'sweetiebot-inference-{os.getuid()}' / 'manager.sock'
