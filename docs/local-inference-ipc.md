@@ -93,8 +93,13 @@ registers the `inference.request` operation.
 
 The registered operation accepts only local `/api/tags`, `/api/show`, and
 `/api/generate` requests. Ollama requests use the shared payload preparation
-and scheduler; Core ML generation uses the same scheduler and its persistent
-worker in the manager process. The manager is shared across extension windows
+and scheduler. Core ML generation uses the same scheduler and a persistent
+worker in the manager process. The manager resolves the executable path as the
+worker identity and uses `ColdStartCoordinator` to share concurrent startup
+attempts; each request still executes independently, and the worker serializes
+its single-request bridge protocol. Failed startup attempts enter the
+coordinator's bounded cooldown rather than repeatedly launching a failing
+process. The manager is shared across extension windows
 and Git wrapper invocations under the same OS account. A failed in-flight
 request is never replayed, and a stale or unsafe socket is never replaced
 unless the listener can prove that the previous endpoint explicitly refuses
@@ -129,8 +134,9 @@ Execution failures and process interruptions never trigger loading retries.
 The manager remains responsible for runner lifetime, execution admission,
 and cancellation.
 
-This is the manager-side coordination boundary; existing direct Ollama and Core ML
-clients are unchanged until they are routed through the shared manager. Run the
+This is the manager-side coordination boundary. Core ML generation routed through
+the installed manager uses this coordinator; direct Ollama clients remain
+unchanged until they are routed through the shared manager. Run the
 concurrency regression tests with `python3 tests/search/inference-cold-start.py`.
 
 ## Insufficient-memory retry cooldown

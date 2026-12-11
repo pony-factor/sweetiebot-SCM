@@ -169,6 +169,36 @@ def ollama_request(endpoint, body, timeout, priority, include_queue_wait=False):
     return _manager_result(result, waited, include_queue_wait)
 
 
+def _resolve_coreml_identity(request):
+    """Use one canonical executable identity for all requests to a worker."""
+    return str(Path(request["command"]).expanduser().resolve())
+
+
+def _load_coreml_runner(identity):
+    if coreml_backend is None or not coreml_backend.available(identity):
+        raise FileNotFoundError("Core ML bridge is unavailable")
+    return coreml_backend.worker_for(identity).start()
+
+
+def _execute_coreml_request(worker, request):
+    return coreml_backend.generate_with_worker(
+        worker, request["payload"], request["timeout"],
+    )
+
+
+def _create_coreml_handler():
+    """Coordinate cold starts while keeping each inference request independent."""
+    coordinator = inference_ipc.ColdStartCoordinator()
+    return coordinator.model_handler(
+        _resolve_coreml_identity,
+        _load_coreml_runner,
+        _execute_coreml_request,
+    )
+
+
+_COREML_HANDLER = _create_coreml_handler()
+
+
 def coreml_request(endpoint, body, timeout, priority, command, models,
                    include_queue_wait=False):
     if endpoint == "/api/tags":
@@ -195,7 +225,11 @@ def coreml_request(endpoint, body, timeout, priority, command, models,
             priority, reserve_mib=reservation, source="coreml",
             operation=endpoint, model_key=model,
         ) as waited:
-            result = coreml_backend.generate(command, body, timeout)
+            result = _COREML_HANDLER({
+                "command": command,
+                "payload": body,
+                "timeout": timeout,
+            })
     except Exception as error:
         if include_queue_wait:
             return _manager_error(error, waited)
