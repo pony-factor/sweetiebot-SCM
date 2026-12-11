@@ -474,6 +474,7 @@ def serve_connection(connection, handlers, timeout=DEFAULT_TIMEOUT):
                 serve_stream(connection, handler, message['payload'], deadline)
             else:
                 result = handler(message['payload'])
+                # Preserve provider output unchanged; operation consumers own parsing and validation.
                 write_frame(connection, {'version': VERSION, 'ok': True, 'result': result}, deadline)
         except Exception:
             # Do not expose exception details, model data, or arbitrary paths.
@@ -487,6 +488,7 @@ def serve_connection(connection, handlers, timeout=DEFAULT_TIMEOUT):
 
 
 def request(operation, payload, timeout=DEFAULT_TIMEOUT, *, socket_path=None):
+    """Return the operation result unchanged; consumers own output validation."""
     message = {'version': VERSION, 'operation': operation, 'payload': payload}
     if not valid_request(message):
         raise IPCError('Invalid inference IPC request')
@@ -505,7 +507,7 @@ def request(operation, payload, timeout=DEFAULT_TIMEOUT, *, socket_path=None):
 
 
 def request_stream(operation, payload, timeout=DEFAULT_TIMEOUT, *, socket_path=None):
-    """Yield streamed results from one manager connection without replaying the request."""
+    """Yield provider result items unchanged without replaying the request."""
     message = {'version': VERSION, 'operation': operation, 'payload': payload, 'stream': True}
     if not valid_request(message):
         raise IPCError('Invalid inference IPC request')

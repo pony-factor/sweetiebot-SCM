@@ -25,6 +25,7 @@ function checkSocket(socketPath) {
   }
 }
 
+// Keep provider results opaque so each feature retains its own parser and validator.
 function request(operation, payload, timeout = DEFAULT_TIMEOUT, socketPath = endpoint()) {
   return new Promise((resolve, reject) => {
     if (typeof operation !== 'string' || !payload || typeof payload !== 'object' || Array.isArray(payload)) {
@@ -73,6 +74,7 @@ function request(operation, payload, timeout = DEFAULT_TIMEOUT, socketPath = end
   });
 }
 
+// Stream provider result items unchanged; feature-specific processing stays with callers.
 async function* requestStream(operation, payload, timeout = DEFAULT_TIMEOUT, socketPath = endpoint()) {
   if (typeof operation !== 'string' || !payload || typeof payload !== 'object' || Array.isArray(payload)) {
     throw new Error('Invalid inference IPC request');

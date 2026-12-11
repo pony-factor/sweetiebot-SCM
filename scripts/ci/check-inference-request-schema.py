@@ -10,6 +10,12 @@ from jsonschema import Draft202012Validator
 
 SCHEMA = json.loads((Path(__file__).resolve().parents[1] / "inference-request-schema.json").read_text(encoding="utf-8"))
 VALIDATOR = Draft202012Validator(SCHEMA)
+STRUCTURED_FORMAT = {
+    "type": "object",
+    "properties": {"subject": {"type": "string"}},
+    "required": ["subject"],
+    "additionalProperties": False,
+}
 
 
 def request(operation="/api/generate", payload=None, **fields):
@@ -29,8 +35,10 @@ class InferenceRequestSchemaTests(unittest.TestCase):
     def test_existing_operation_shapes(self):
         examples = [
             request(payload={"model": "model", "prompt": "héllo", "options": {"num_ctx": 4096}, "stream": False}),
+            request(payload={"model": "model", "prompt": "example", "format": "json"}),
+            request(payload={"model": "model", "prompt": "example", "format": STRUCTURED_FORMAT}),
             request(payload={"model": "model", "keep_alive": 0}),
-            request("/api/chat", {"model": "vision", "messages": [{"role": "user", "content": "describe", "images": ["aW1hZ2U="]}], "format": {"type": "object"}}, source="privacy"),
+            request("/api/chat", {"model": "vision", "messages": [{"role": "user", "content": "describe", "images": ["aW1hZ2U="]}], "format": STRUCTURED_FORMAT}, source="privacy"),
             request("/api/chat", {"model": "model", "messages": []}),
             request("/api/embed", {"model": "embedding", "input": ["one", "two"], "truncate": True}, source="search", priority="background"),
             request("/api/embed", {"model": "embedding", "input": "one"}),
@@ -58,6 +66,9 @@ class InferenceRequestSchemaTests(unittest.TestCase):
             request(timeoutMs=1.5), request(timeoutMs=2147483648), request(url="http://example.invalid"),
             request(payload=[]), request(payload={"model": " "}), request(payload={"prompt": "one"}),
             request(payload={"model": "model", "stream": "false"}),
+            request(payload={"model": "model", "prompt": "example", "format": True}),
+            request(payload={"model": "model", "prompt": "example", "format": "xml"}),
+            request(payload={"model": "model", "prompt": "example", "format": []}),
             request(payload={"model": "model", "options": []}),
         ]
         for field in SCHEMA["required"]:
@@ -91,7 +102,9 @@ const request = {
   version: 1, requestId: 'b'.repeat(32), source: 'search',
   priority: 'normal', operation: '/api/chat', backend: 'ollama',
   timeoutMs: 120000, payload: { model: 'model', stream: false,
-    messages: [{ role: 'user', content: '你好' }], options: { num_ctx: 4096 } }
+    messages: [{ role: 'user', content: '你好' }], options: { num_ctx: 4096 },
+    format: { type: 'object', properties: { subject: { type: 'string' } },
+      required: ['subject'], additionalProperties: false } }
 };
 process.stdout.write(JSON.stringify(request));
 """], text=True, encoding="utf-8")
@@ -100,6 +113,7 @@ process.stdout.write(JSON.stringify(request));
         self.assertEqual(example["priority"], "normal")
         self.assertEqual(example["payload"]["messages"][0]["content"], "你好")
         self.assertEqual(example["payload"]["options"]["num_ctx"], 4096)
+        self.assertEqual(example["payload"]["format"], STRUCTURED_FORMAT)
 
 
 if __name__ == "__main__":
