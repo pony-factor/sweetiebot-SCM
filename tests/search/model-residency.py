@@ -137,5 +137,88 @@ class ResidencyTests(unittest.TestCase):
         self.assertEqual([m.model for m in self.registry.snapshot()[1]], ["new"])
 
 
+class StartupPrewarmTests(unittest.TestCase):
+    def setUp(self):
+        from tempfile import TemporaryDirectory
+        from unittest.mock import patch
+        spec = importlib.util.spec_from_file_location("prewarm_scheduler", ROOT / "scripts/ollama-scheduler.py")
+        self.scheduler = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(self.scheduler)
+        temporary = TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.directory = Path(temporary.name)
+        self.digest = "a" * 64
+        self.running = []
+        self.installed = [{"name": "model:latest", "digest": self.digest, "size": 1024**3}]
+        self.requests = []
+
+        def request(endpoint, payload=None):
+            self.requests.append((endpoint, payload))
+            if endpoint == "/api/tags":
+                return {"models": self.installed}
+            self.running.append({"name": payload["model"], "digest": self.digest})
+            return {"done": True}
+
+        for key, value in {
+            "prewarm_request": request,
+            "probe_running_models": lambda: {"models": self.running},
+            "available_memory_mib": lambda: 32768,
+            "system_memory_reserve_mib": lambda: 4096,
+            "probe_swap_activity": lambda: None,
+        }.items():
+            replacement = patch.object(self.scheduler, key, value)
+            replacement.start()
+            self.addCleanup(replacement.stop)
+
+    def warm(self, *models):
+        return self.scheduler.prewarm_models(models, self.directory)
+
+    def test_disabled_invalid_and_duplicate_tags(self):
+        self.assertEqual(self.warm(), [])
+        self.assertEqual(self.warm("model", "model:cloud", "--bad"), [])
+        self.assertEqual(self.requests, [])
+        self.assertEqual(self.warm("model:latest", "model:latest"), ["model:latest"])
+        self.assertEqual(self.requests, [
+            ("/api/tags", None),
+            ("/api/generate", {"model": "model:latest", "stream": False,
+                               "options": {"num_ctx": 4096}, "keep_alive": self.scheduler.MODEL_KEEP_ALIVE}),
+        ])
+        self.assertEqual(self.warm("model:latest"), [])
+        self.assertEqual(len(self.requests), 2)
+
+    def test_memory_unknown_or_low_never_loads(self):
+        from unittest.mock import patch
+        for available in (None, 4096):
+            with patch.object(self.scheduler, "available_memory_mib", return_value=available):
+                self.assertEqual(self.warm("model:latest"), [])
+        self.assertTrue(all(endpoint == "/api/tags" for endpoint, _ in self.requests))
+
+    def test_missing_remote_and_busy_never_load(self):
+        import os
+        self.installed[0]["remote_host"] = "remote"
+        self.assertEqual(self.warm("missing:latest", "model:latest"), [])
+        self.assertTrue(all(endpoint == "/api/tags" for endpoint, _ in self.requests))
+        self.requests.clear()
+        fd = self.scheduler.open_lock(self.directory / "active.lock")
+        try:
+            self.assertTrue(self.scheduler.try_lock(fd))
+            self.assertEqual(self.warm("model:latest"), [])
+        finally:
+            os.close(fd)
+        ticket = self.directory / ("ticket-0-1-" + "a" * 32)
+        ticket.touch()
+        self.assertEqual(self.warm("model:latest"), [])
+        self.assertEqual(self.requests, [])
+
+    def test_unknown_running_inventory_and_load_error_are_nonfatal(self):
+        from unittest.mock import patch
+        with patch.object(self.scheduler, "probe_running_models", side_effect=OSError):
+            self.assertEqual(self.warm("model:latest"), [])
+        self.assertEqual(self.requests, [])
+        with patch.object(self.scheduler, "prewarm_request", side_effect=OSError):
+            self.assertEqual(self.warm("model:latest"), [])
+        self.assertEqual(self.warm("model:latest"), ["model:latest"])
+
+
 if __name__ == "__main__":
     unittest.main()

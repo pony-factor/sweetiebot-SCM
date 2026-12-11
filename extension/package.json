@@ -630,6 +630,13 @@
           "default": false,
           "description": "Show the Ask Ollama action. A blank chat model automatically reuses compatible loaded local models."
         },
+        "sweetiebot.prewarmModels": {
+          "type": "array",
+          "items": { "type": "string" },
+          "default": [],
+          "scope": "application",
+          "description": "Optional ordered list of up to three exact installed local Ollama generation model tags to prewarm when a trusted window starts. Skips busy or memory-constrained systems."
+        },
         "sweetiebot.aiReviewModel": {
           "type": "string",
           "default": "qwen2.5-coder:7b",
