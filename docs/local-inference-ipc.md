@@ -55,3 +55,14 @@ responsible for runner lifetime, execution admission, and cancellation.
 This is the manager-side coordination boundary; existing direct Ollama and Core ML
 clients are unchanged until they are routed through the shared manager. Run the
 concurrency regression tests with `python3 tests/search/inference-cold-start.py`.
+
+## Request-scoped cancellation
+
+Direct JavaScript Ollama callers may pass an optional AbortSignal to the lease
+wrapper and HTTP helpers. Cancellation aborts only that request's transport;
+queued work never starts, and admitted work retains its lease until its transport
+settles. The lease helper records an explicit cancellation separately from failure
+or abandonment. Cancellation never stops the Ollama service or unloads a runner.
+This is cooperative cancellation: callers must pass the supplied lease signal to
+their transport and settle the task after abort. The IPC manager's handler-level
+cancellation remains a separate integration boundary.

@@ -21,7 +21,7 @@ function normalizeBaseUrl(raw) {
   return new URL('http://127.0.0.1:11434');
 }
 
-function requestJson(baseUrl, endpoint, payload, timeoutMs = 120000, priority = 'interactive') {
+function requestJson(baseUrl, endpoint, payload, timeoutMs = 120000, priority = 'interactive', signal = undefined) {
   const base = normalizeBaseUrl(baseUrl);
   const url = new URL(endpoint, base);
   if (url.origin !== base.origin) throw new Error('Ollama requests must use the shared local origin.');
@@ -53,10 +53,10 @@ function requestJson(baseUrl, endpoint, payload, timeoutMs = 120000, priority = 
     request.on('timeout', () => request.destroy(new Error('Ollama request timed out.')));
     request.on('error', reject);
     request.end(body);
-  }), reservationMiB(url.pathname, prepared), 'search', url.pathname, modelGroupKey(url.pathname, prepared), prepared);
+  }), reservationMiB(url.pathname, prepared), 'search', url.pathname, modelGroupKey(url.pathname, prepared), prepared, signal);
 }
 
-function getJson(baseUrl, endpoint, timeoutMs = 5000) {
+function getJson(baseUrl, endpoint, timeoutMs = 5000, signal = undefined) {
   const base = normalizeBaseUrl(baseUrl);
   const url = new URL(endpoint, base);
   if (url.origin !== base.origin) throw new Error('Ollama requests must use the shared local origin.');
@@ -74,17 +74,17 @@ function getJson(baseUrl, endpoint, timeoutMs = 5000) {
     });
     request.on('timeout', () => request.destroy(new Error('Ollama request timed out.')));
     request.on('error', reject);
-  }), 0, 'search', url.pathname);
+  }), 0, 'search', url.pathname, '', null, signal);
 }
 
 // Query embeddings are interactive even though they use the same endpoint as
 // maintenance batches. Classify the caller's work, not the HTTP endpoint.
-async function embedTexts(settings, texts, priority = 'background', request = requestJson) {
+async function embedTexts(settings, texts, priority = 'background', request = requestJson, signal = undefined) {
   const response = await request(settings.ollamaUrl, '/api/embed', {
     model: settings.embeddingModel,
     input: texts,
     truncate: true
-  }, undefined, priority);
+  }, undefined, priority, signal);
   if (!Array.isArray(response.embeddings) || response.embeddings.length !== texts.length) {
     throw new Error(`Ollama model ${settings.embeddingModel} did not return one embedding per input.`);
   }
@@ -144,7 +144,7 @@ async function resolveChatModel(settings, {
   throw new Error('No compatible local chat model is available. Load a completion model or choose an Ask Ollama chat model in Sweetiebot settings.');
 }
 
-async function ask(settings, model, query, results) {
+async function ask(settings, model, query, results, signal = undefined) {
   const context = results.slice(0, 8).map((result, index) => (
     `[${index + 1}] ${result.relative}:${(result.line || 0) + 1}\n${result.text}`
   )).join('\n\n');
@@ -155,7 +155,7 @@ async function ask(settings, model, query, results) {
       { role: 'system', content: 'Answer only from the supplied workspace search passages. Cite passages with [n]. If the passages do not answer the question, say so.' },
       { role: 'user', content: `Question: ${query}\n\nWorkspace passages:\n${context}` }
     ]
-  });
+  }, undefined, 'interactive', signal);
   return String(response.message?.content || '').trim();
 }
 
