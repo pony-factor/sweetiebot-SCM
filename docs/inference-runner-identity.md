@@ -16,7 +16,9 @@ payload or its options.
   options. Its backend configuration must be supplied independently.
 - The caller supplies resolved defaults and artifact identity, rather than a
   model alias or arbitrary request dictionary. Equal effective configurations
-  have equal keys regardless of mapping order.
+  have equal keys regardless of mapping order. The helper delegates to the
+  [canonical runner identity](../scripts/runner-identity.py), retaining its
+  SHA-256 digest normalization and strict JSON configuration validation.
 
 This helper defines the request/runner boundary for the residency manager; it
 does not start, stop, or discover runners. Existing inference transports and

@@ -1,7 +1,14 @@
 """Build a runner key without retaining inference-request contents."""
 
-import json
+import importlib.util
 from collections.abc import Mapping
+from pathlib import Path
+
+
+_SPEC = importlib.util.spec_from_file_location(
+    "runner_identity", Path(__file__).with_name("runner-identity.py"))
+_IDENTITY = importlib.util.module_from_spec(_SPEC)
+_SPEC.loader.exec_module(_IDENTITY)
 
 
 # Ollama's load-time options, not its sampling or output controls. Effective
@@ -34,11 +41,8 @@ def runner_identity(backend, model_digest, runner_configuration, payload):
     request dictionary. It contains the effective defaults and other backend
     settings that affect loading. Request-level load options override defaults.
     """
-    if not isinstance(model_digest, str) or not model_digest.strip():
-        raise ValueError("runner identity requires a resolved model digest")
     if not isinstance(runner_configuration, Mapping):
         raise TypeError("expected a runner configuration mapping")
     configuration = dict(runner_configuration)
     configuration.update(request_runner_options(backend, payload))
-    return (backend, model_digest, json.dumps(configuration, sort_keys=True,
-                                              separators=(",", ":"), allow_nan=False))
+    return _IDENTITY.runner_identity(backend, model_digest, configuration)

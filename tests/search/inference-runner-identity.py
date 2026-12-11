@@ -13,7 +13,7 @@ spec.loader.exec_module(identity)
 
 
 class RunnerIdentityTests(unittest.TestCase):
-    def key(self, payload, backend="ollama", digest="sha256:artifact", config=None):
+    def key(self, payload, backend="ollama", digest="sha256:" + "a" * 64, config=None):
         return identity.runner_identity(backend, digest,
                                         {"num_ctx": 4096} if config is None else config,
                                         payload)
@@ -40,7 +40,7 @@ class RunnerIdentityTests(unittest.TestCase):
         for field in identity.OLLAMA_RUNNER_OPTIONS:
             with self.subTest(field=field):
                 self.assertNotEqual(baseline, self.key({"options": {field: 8192}}))
-        self.assertNotEqual(baseline, self.key({}, digest="sha256:other"))
+        self.assertNotEqual(baseline, self.key({}, digest="sha256:" + "b" * 64))
         self.assertNotEqual(baseline, self.key({}, backend="coreml"))
         self.assertNotEqual(baseline, self.key({}, config={"num_ctx": 8192}))
         self.assertEqual(self.key({}, config={"num_ctx": 4096, "num_gpu": 1}),
@@ -53,6 +53,16 @@ class RunnerIdentityTests(unittest.TestCase):
                                         "options": {"num_predict": 64, "num_ctx": 2048}},
                                        backend="coreml", config=config))
         self.assertNotEqual(key, self.key({}, backend="coreml", config={**config, "runtime": "other"}))
+
+    def test_key_matches_canonical_identity(self):
+        digest = "A" * 64
+        config = {"num_ctx": 4096}
+        key = self.key({"options": {"temperature": 0.5}}, digest=digest, config=config)
+        self.assertEqual(key, identity._IDENTITY.runner_identity("ollama", digest, config))
+        self.assertEqual(key.model_digest, "sha256:" + "a" * 64)
+        self.assertNotEqual(key, self.key({"options": {"num_ctx": 8192}}))
+        with self.assertRaises(ValueError):
+            self.key({}, digest="model:latest")
 
     def test_unresolved_backend_or_artifact_rejected(self):
         with self.assertRaises(ValueError):

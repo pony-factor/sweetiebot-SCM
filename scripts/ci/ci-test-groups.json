@@ -57,6 +57,7 @@
         "commits/coreml-backend.py",
         "search/inference-ipc.py",
         "search/model-aliases.py",
+        "search/runner-identity.py",
         "search/inference-runner-identity.py"
       ],
       "syntax": [
@@ -69,6 +70,7 @@
         "scripts/ollama-scheduler.py",
         "scripts/inference-ipc.py",
         "scripts/inference-model-aliases.py",
+        "scripts/runner-identity.py",
         "scripts/inference-runner-identity.py",
         "extension/search/inference-ipc.js",
         "extension/commits/spellcheck/native-bridge.js",
