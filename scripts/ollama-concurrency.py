@@ -21,6 +21,7 @@ import json
 import os
 from pathlib import Path
 import plistlib
+import re
 import shutil
 import subprocess
 import sys
@@ -46,6 +47,66 @@ class OllamaUnavailable(RuntimeError):
     def __init__(self, reason, message):
         super().__init__(message)
         self.reason = reason
+
+
+VERSION_PATTERN = re.compile(
+    r"^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(?:[-+][0-9A-Za-z.-]+)?$"
+)
+
+
+def version_tuple(value):
+    if not isinstance(value, str):
+        return None
+    match = VERSION_PATTERN.fullmatch(value.removeprefix("v"))
+    return tuple(int(part) for part in match.groups()) if match else None
+
+
+def api_version(url=URL, timeout=2):
+    """Read a validated server version without probing or loading a model."""
+    try:
+        with OPENER.open(url.rstrip("/") + "/api/version", timeout=timeout) as response:
+            payload = json.load(response)
+        version = payload.get("version") if isinstance(payload, dict) else None
+        return version if version_tuple(version) is not None else None
+    except (OSError, ValueError, TypeError, UnicodeError):
+        return None
+
+
+def configured_parallelism(environment):
+    """Parse the exact limit passed to a Sweetiebot-launched server."""
+    raw = environment.get("OLLAMA_NUM_PARALLEL")
+    if not isinstance(raw, str) or not re.fullmatch(r"[1-9][0-9]?", raw):
+        return None
+    value = int(raw)
+    return value if value <= 64 else None
+
+
+def detect_backend_capabilities(url=URL, state_directory=None):
+    """Report only capabilities supported by API evidence or a live managed launch."""
+    version = api_version(url)
+    record = None
+    if version is not None:
+        from ollama_scheduler import read_backend_capabilities, scheduler_directory
+        directory = Path(state_directory) if state_directory is not None else scheduler_directory()
+        record = read_backend_capabilities(directory)
+    parallelism = record["parallelism"] if record is not None else None
+    parsed_version = version_tuple(version)
+    supports_parallel = parallelism > 1 if parallelism is not None else None
+    return {
+        "backend": "ollama",
+        "available": version is not None,
+        "version": version,
+        "concurrency": {
+            "max_parallel_requests_per_model": parallelism,
+            "supports_parallel_requests": supports_parallel,
+        },
+        "batching": {
+            "compatible_generation_requests": supports_parallel,
+            "embedding_inputs": parsed_version >= (0, 3, 4) if parsed_version is not None else None,
+            "generation_input_arrays": False if parsed_version is not None else None,
+        },
+        "configuration_source": "sweetiebot-managed" if record is not None else "unknown",
+    }
 
 
 def ready(url=URL, timeout=2) -> bool:
@@ -78,7 +139,10 @@ def recover(url, timeout, state_directory=None):
     home = Path.home()
     # Service recovery is independent of repository/job storage and shares
     # a startup lock across every Sweetiebot client.
-    from ollama_scheduler import open_lock, private_directory, scheduler_directory
+    from ollama_scheduler import (
+        clear_backend_capabilities, open_lock, private_directory,
+        scheduler_directory, write_backend_capabilities,
+    )
     state_directory = Path(state_directory) if state_directory is not None else scheduler_directory()
     private_directory(state_directory)
     lock = state_directory / f".ollama-start-{port}.lock"
@@ -98,6 +162,7 @@ def recover(url, timeout, state_directory=None):
             raise OllamaUnavailable("ollama_unreachable", "Ollama is still starting. Check the local Ollama service.")
         if ready(url, min(0.5, remaining)):
             return
+        clear_backend_capabilities(state_directory)
 
         binary = installed_binary(home)
         if not binary:
@@ -114,6 +179,7 @@ def recover(url, timeout, state_directory=None):
         # shared scheduler still controls admission; never change a running
         # server or override an explicit server parallelism configuration.
         environment.setdefault("OLLAMA_NUM_PARALLEL", DEFAULT_NUM_PARALLEL)
+        parallelism = configured_parallelism(environment)
         # Share the locked open file description with the detached server.
         # Closing this caller's descriptor (even on timeout or process exit)
         # must not permit another launch while the child is still alive.
@@ -123,6 +189,8 @@ def recover(url, timeout, state_directory=None):
                                    pass_fds=(handle.fileno(),))
         while (remaining := deadline - time.monotonic()) > 0:
             if ready(url, min(0.5, remaining)):
+                if process.poll() is None and parallelism is not None:
+                    write_backend_capabilities(state_directory, parallelism)
                 return
             if process.poll() is not None:
                 break
@@ -272,5 +340,10 @@ def migrate_if_needed() -> None:
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--uninstall", action="store_true", help="Compatibility alias for safe retirement")
-    parser.parse_args()
+    parser.add_argument("--capabilities", action="store_true",
+                        help="Report detected local Ollama concurrency and batching capabilities")
+    args = parser.parse_args()
+    if args.capabilities:
+        print(json.dumps(detect_backend_capabilities(), separators=(",", ":")))
+        raise SystemExit(0)
     migrate()

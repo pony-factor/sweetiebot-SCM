@@ -41,6 +41,25 @@ def available(command: str) -> bool:
             and os.access(path, os.X_OK))
 
 
+def capabilities(command: str) -> dict:
+    """Describe the adapter's observable serial, single-request protocol."""
+    return {
+        "backend": "coreml",
+        "available": available(command),
+        "version": None,
+        "concurrency": {
+            "max_parallel_requests_per_model": 1,
+            "supports_parallel_requests": False,
+        },
+        "batching": {
+            "compatible_generation_requests": False,
+            "embedding_inputs": False,
+            "generation_input_arrays": False,
+        },
+        "configuration_source": "adapter",
+    }
+
+
 class ModelWorker:
     def __init__(self, command: str):
         self.command = str(Path(command).expanduser())

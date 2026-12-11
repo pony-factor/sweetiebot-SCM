@@ -241,6 +241,48 @@ class WorkerTests(unittest.TestCase):
                 worker.recover(worker.LEGACY_URL, 2, Path(folder))
             spawn.assert_not_called()
 
+    def test_parallelism_configuration_is_strict_and_bounded(self):
+        for raw, expected in (("1", 1), ("4", 4), ("64", 64), ("0", None),
+                              ("65", None), ("4.0", None), (" 4", None), ("", None)):
+            with self.subTest(raw=raw):
+                self.assertEqual(worker.configured_parallelism({"OLLAMA_NUM_PARALLEL": raw}), expected)
+        self.assertIsNone(worker.configured_parallelism({}))
+
+    def test_detected_capabilities_separate_server_parallelism_from_batch_api(self):
+        with tempfile.TemporaryDirectory() as folder:
+            with patch.object(worker, "api_version", return_value="0.3.4"):
+                with patch.object(scheduler, "read_backend_capabilities",
+                                  return_value={"version": 1, "backend": "ollama", "parallelism": 4}):
+                    capabilities = worker.detect_backend_capabilities(state_directory=Path(folder))
+        self.assertEqual(capabilities, {
+            "backend": "ollama",
+            "available": True,
+            "version": "0.3.4",
+            "concurrency": {
+                "max_parallel_requests_per_model": 4,
+                "supports_parallel_requests": True,
+            },
+            "batching": {
+                "compatible_generation_requests": True,
+                "embedding_inputs": True,
+                "generation_input_arrays": False,
+            },
+            "configuration_source": "sweetiebot-managed",
+        })
+        with patch.object(worker, "api_version", return_value="0.3.3"):
+            with patch.object(scheduler, "read_backend_capabilities", return_value=None):
+                capabilities = worker.detect_backend_capabilities(state_directory=Path("/unused"))
+        self.assertIsNone(capabilities["concurrency"]["max_parallel_requests_per_model"])
+        self.assertIsNone(capabilities["concurrency"]["supports_parallel_requests"])
+        self.assertIsNone(capabilities["batching"]["compatible_generation_requests"])
+        self.assertFalse(capabilities["batching"]["embedding_inputs"])
+        self.assertFalse(capabilities["batching"]["generation_input_arrays"])
+        self.assertEqual(capabilities["configuration_source"], "unknown")
+        with patch.object(worker, "api_version", return_value=None):
+            capabilities = worker.detect_backend_capabilities(state_directory=Path("/unused"))
+        self.assertFalse(capabilities["available"])
+        self.assertIsNone(capabilities["batching"]["embedding_inputs"])
+
     def test_recovery_starts_the_cli_on_the_shared_port(self):
         with tempfile.TemporaryDirectory() as folder, \
                     patch.dict(worker.os.environ):
@@ -250,8 +292,12 @@ class WorkerTests(unittest.TestCase):
                     patch.object(worker.shutil, 'which', return_value='/bin/echo'), \
                     patch.object(worker, 'ready', side_effect=[False, True]), \
                     patch.object(worker.subprocess, 'Popen') as spawn:
+                spawn.return_value.poll.return_value = None
                 worker.recover(worker.URL, 2, Path(folder))
             self.assertEqual(spawn.call_args.args[0], ['/bin/echo', 'serve'])
+            self.assertEqual(json.loads((Path(folder) / scheduler.BACKEND_CAPABILITIES_FILE).read_text()), {
+                "version": 1, "backend": "ollama", "parallelism": 4
+            })
             self.assertEqual(spawn.call_args.kwargs['env']['OLLAMA_HOST'], '127.0.0.1:11434')
             self.assertEqual(spawn.call_args.kwargs['env']['OLLAMA_MAX_LOADED_MODELS'], '3')
             self.assertEqual(spawn.call_args.kwargs['env']['OLLAMA_NUM_PARALLEL'], '4')
@@ -266,9 +312,11 @@ class WorkerTests(unittest.TestCase):
                     patch.object(worker, "installed_binary", return_value="/bin/echo"), \
                     patch.object(worker, "ready", side_effect=[False, True]), \
                     patch.object(worker.subprocess, "Popen") as spawn:
+                spawn.return_value.poll.return_value = None
                 worker.recover(worker.URL, 2, Path(folder))
                 self.assertEqual(spawn.call_args.kwargs["env"]["OLLAMA_MAX_LOADED_MODELS"], limit)
                 self.assertEqual(spawn.call_args.kwargs["env"]["OLLAMA_NUM_PARALLEL"], parallel)
+                self.assertEqual(json.loads((Path(folder) / scheduler.BACKEND_CAPABILITIES_FILE).read_text())["parallelism"], int(parallel))
 
     def test_recovery_never_restarts_running_shared_server_to_change_residency(self):
         with tempfile.TemporaryDirectory() as folder, \
@@ -359,6 +407,40 @@ class SystemMemoryReserveTests(unittest.TestCase):
 
 
 class SharedSchedulerTests(unittest.TestCase):
+    def test_managed_backend_capabilities_require_the_live_startup_lease(self):
+        with tempfile.TemporaryDirectory() as folder:
+            directory = Path(folder)
+            self.assertTrue(scheduler.write_backend_capabilities(directory, 4))
+            self.assertIsNone(scheduler.read_backend_capabilities(directory))
+            lock_fd = scheduler.open_lock(directory / ".ollama-start-11434.lock")
+            try:
+                self.assertTrue(scheduler.try_lock(lock_fd))
+                self.assertEqual(scheduler.read_backend_capabilities(directory), {
+                    "version": 1, "backend": "ollama", "parallelism": 4
+                })
+                self.assertEqual(scheduler.backend_parallelism(directory), 4)
+                self.assertEqual(scheduler.model_limits(directory)[1], 4)
+            finally:
+                scheduler.os.close(lock_fd)
+            self.assertIsNone(scheduler.read_backend_capabilities(directory))
+            self.assertIsNone(scheduler.backend_parallelism(directory))
+            for invalid in (0, 65, True, 4.0):
+                self.assertFalse(scheduler.write_backend_capabilities(directory, invalid))
+
+    def test_coreml_identity_serializes_all_models(self):
+        first = scheduler.model_identity("/api/generate", {"model": "first"}, backend="coreml")
+        second = scheduler.model_identity("/api/generate", {"model": "second"}, backend="coreml")
+        self.assertEqual(first, scheduler.COREML_MODEL_KEY)
+        self.assertEqual(first, second)
+        with tempfile.TemporaryDirectory() as folder:
+            directory = Path(folder)
+            kwargs = dict(directory=directory, reserve_mib=8192,
+                          memory_probe=lambda: 1000000, source="coreml")
+            with scheduler.request_slot(model_key=first, **kwargs):
+                with self.assertRaises(TimeoutError):
+                    with scheduler.request_slot(model_key=second, wait_timeout=.05, **kwargs):
+                        self.fail("A second Core ML request bypassed the adapter's serial worker.")
+
     def test_model_identity_and_configuration(self):
         key = scheduler.model_identity("/api/generate", {"model": "Shared"})
         self.assertEqual(key, scheduler.model_identity("/api/embed", {"model": "shared:latest", "options": {"num_ctx": 8192}}))
@@ -368,16 +450,22 @@ class SharedSchedulerTests(unittest.TestCase):
             "console.log(require(process.argv[1]).modelIdentity('/api/chat', {model:'SHARED:latest'}))",
             str(js)], capture_output=True, text=True, check=True, timeout=10)
         self.assertEqual(result.stdout.strip(), key)
+        coreml_key = scheduler.model_identity("/api/generate", {"model": "qwen3.5-2b"}, backend="coreml")
+        self.assertEqual(coreml_key, scheduler.COREML_MODEL_KEY)
         with tempfile.TemporaryDirectory() as folder:
             directory = Path(folder)
             setting = directory / scheduler.MODEL_LIMIT_FILE
-            self.assertEqual(scheduler.model_limits(directory), ({}, None))
+            self.assertEqual(scheduler.model_limits(directory),
+                             ({scheduler.COREML_MODEL_KEY: 1}, 1))
             setting.write_text('{"shared": 2}')
             setting.chmod(0o600)
-            self.assertEqual(scheduler.model_limits(directory), ({key: 2}, None))
+            with patch.object(scheduler, "backend_parallelism", return_value=4):
+                self.assertEqual(scheduler.model_limits(directory),
+                                 ({scheduler.COREML_MODEL_KEY: 1, key: 2}, 4))
             for invalid in ('{"shared":true}', '{"shared":0}', '{"shared":65}', '{"shared":1,"shared:latest":2}', '[]'):
                 setting.write_text(invalid)
-                self.assertEqual(scheduler.model_limits(directory), ({}, 1))
+                self.assertEqual(scheduler.model_limits(directory),
+                                 ({scheduler.COREML_MODEL_KEY: 1}, 1))
 
     def test_model_limit_counts_all_priorities_and_preserves_other_capacity(self):
         with tempfile.TemporaryDirectory() as folder:

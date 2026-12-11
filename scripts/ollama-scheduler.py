@@ -29,6 +29,9 @@ MAX_CONFIGURED_ACTIVE = 64
 GLOBAL_LIMIT_FILE = "max-active"
 MODEL_LIMIT_FILE = "model-limits.json"
 MODEL_LIMIT_BYTES = 65536
+BACKEND_CAPABILITIES_FILE = "backend-capabilities.json"
+BACKEND_CAPABILITIES_VERSION = 1
+COREML_MODEL_KEY = hashlib.sha256(b"coreml").hexdigest()
 TICKET_MODEL_OFFSET = 128
 # Bound pending tickets across every process, independently of active leases.
 MAX_PENDING = 64
@@ -487,49 +490,152 @@ def global_active_limit(directory):
         os.close(fd)
 
 
+def clear_backend_capabilities(directory):
+    """Remove stale managed-server metadata before starting a replacement."""
+    try:
+        (Path(directory) / BACKEND_CAPABILITIES_FILE).unlink()
+    except FileNotFoundError:
+        pass
+
+
+def write_backend_capabilities(directory, parallelism):
+    """Publish only the numeric parallel limit supplied to our own Ollama child."""
+    if type(parallelism) is not int or not 1 <= parallelism <= MAX_CONFIGURED_ACTIVE:
+        return False
+    directory = Path(directory)
+    private_directory(directory)
+    path = directory / BACKEND_CAPABILITIES_FILE
+    payload = {
+        "version": BACKEND_CAPABILITIES_VERSION,
+        "backend": "ollama",
+        "parallelism": parallelism,
+    }
+    temporary = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w", encoding="utf-8", dir=directory,
+            prefix=".backend-capabilities-", delete=False,
+        ) as stream:
+            temporary = Path(stream.name)
+            os.fchmod(stream.fileno(), 0o600)
+            json.dump(payload, stream, separators=(",", ":"))
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(temporary, path)
+    except BaseException:
+        if temporary is not None:
+            temporary.unlink(missing_ok=True)
+        raise
+    return True
+
+
+def read_backend_capabilities(directory):
+    """Trust launch settings only while the managed server still holds its lease."""
+    directory = Path(directory)
+    capability_fd = lock_fd = None
+    try:
+        directory_info = directory.lstat()
+        if (not stat.S_ISDIR(directory_info.st_mode) or directory_info.st_uid != os.getuid()
+                or directory_info.st_mode & 0o077):
+            return None
+        capability_fd = os.open(
+            directory / BACKEND_CAPABILITIES_FILE,
+            os.O_RDONLY | os.O_NONBLOCK | getattr(os, "O_NOFOLLOW", 0),
+        )
+        info = os.fstat(capability_fd)
+        if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid()
+                or info.st_mode & 0o077 or info.st_size > 256):
+            return None
+        raw = os.read(capability_fd, 257)
+        if len(raw) > 256:
+            return None
+        payload = json.loads(raw)
+        if (not isinstance(payload, dict)
+                or set(payload) != {"version", "backend", "parallelism"}
+                or type(payload.get("version")) is not int
+                or payload["version"] != BACKEND_CAPABILITIES_VERSION
+                or payload.get("backend") != "ollama"
+                or type(payload.get("parallelism")) is not int
+                or not 1 <= payload["parallelism"] <= MAX_CONFIGURED_ACTIVE):
+            return None
+        lock_fd = os.open(
+            directory / ".ollama-start-11434.lock",
+            os.O_RDWR | os.O_NONBLOCK | getattr(os, "O_NOFOLLOW", 0),
+        )
+        lock_info = os.fstat(lock_fd)
+        if (not stat.S_ISREG(lock_info.st_mode) or lock_info.st_uid != os.getuid()
+                or lock_info.st_mode & 0o077):
+            return None
+        if try_lock(lock_fd):
+            return None
+        return payload
+    except (OSError, ValueError, TypeError, UnicodeError, RecursionError):
+        return None
+    finally:
+        if lock_fd is not None:
+            os.close(lock_fd)
+        if capability_fd is not None:
+            os.close(capability_fd)
+
+
+def backend_parallelism(directory):
+    """Return a verified managed-server limit, or None when it is unobservable."""
+    capabilities = read_backend_capabilities(directory)
+    return capabilities["parallelism"] if capabilities is not None else None
+
+
 def normalized_model(name):
     if not isinstance(name, str) or not MODEL_TAG.fullmatch(name):
         return ""
     return name.lower() if ":" in name.rsplit("/", 1)[-1] else name.lower() + ":latest"
 
 
-def model_identity(endpoint, payload):
+def model_identity(endpoint, payload, backend="ollama"):
     if endpoint not in INFERENCE_ENDPOINTS or not isinstance(payload, dict):
         return ""
     name = normalized_model(payload.get("model"))
-    return hashlib.sha256(name.encode("ascii")).hexdigest() if name else ""
+    if not name:
+        return ""
+    if backend == "coreml":
+        # One Core ML worker and its lock serialize every model on that adapter.
+        return COREML_MODEL_KEY
+    if backend != "ollama":
+        return ""
+    return hashlib.sha256(name.encode("ascii")).hexdigest()
 
 
 def model_limits(directory):
-    """Read private account-wide overrides. Invalid configuration serializes models."""
+    """Bound model overrides by observed backend capacity; unknown Ollama is serial."""
+    parallelism = backend_parallelism(directory)
+    fallback = parallelism if parallelism is not None else 1
+    limits = {COREML_MODEL_KEY: 1}
     try:
         fd = os.open(directory / MODEL_LIMIT_FILE,
                      os.O_RDONLY | os.O_NONBLOCK | getattr(os, "O_NOFOLLOW", 0))
     except FileNotFoundError:
-        return {}, None
+        return limits, fallback
     except OSError:
-        return {}, 1
+        return limits, 1
     try:
         info = os.fstat(fd)
         if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid()
                 or info.st_mode & 0o077 or info.st_size > MODEL_LIMIT_BYTES):
-            return {}, 1
+            return {COREML_MODEL_KEY: 1}, 1
         raw = os.read(fd, MODEL_LIMIT_BYTES + 1)
         if len(raw) > MODEL_LIMIT_BYTES:
-            return {}, 1
+            return {COREML_MODEL_KEY: 1}, 1
         entries = json.loads(raw)
         if not isinstance(entries, dict):
-            return {}, 1
-        limits = {}
+            return {COREML_MODEL_KEY: 1}, 1
         for name, limit in entries.items():
             key = model_identity("/api/generate", {"model": name})
             if (not key or key in limits or type(limit) is not int
                     or not 1 <= limit <= MAX_CONFIGURED_ACTIVE):
-                return {}, 1
-            limits[key] = limit
-        return limits, None
+                return {COREML_MODEL_KEY: 1}, 1
+            limits[key] = min(limit, parallelism) if parallelism is not None else limit
+        return limits, fallback
     except (OSError, ValueError, UnicodeError, RecursionError):
-        return {}, 1
+        return {COREML_MODEL_KEY: 1}, 1
     finally:
         os.close(fd)
 
@@ -839,6 +945,11 @@ def request_slot(priority="interactive", *, wait_timeout=WAIT_SECONDS,
     resident_key = resident_key if group_key and source != "coreml" else None
     directory = Path(directory) if directory is not None else scheduler_directory()
     private_directory(directory)
+    if group_key:
+        parallelism = backend_parallelism(directory)
+        if parallelism is None or parallelism <= 1:
+            group_key = ""
+            resident_key = None
     ticket = None
     ticket_fd = active_fd = reservation_fd = None
     reservation = None
