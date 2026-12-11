@@ -61,7 +61,8 @@
         "search/model-residency.py",
         "search/runner-identity.py",
         "search/inference-runner-identity.py",
-        "search/inference-cold-start.py"
+        "search/inference-cold-start.py",
+        "search/inference-interface-policy.py"
       ],
       "syntax": [
         "extension/codex/attribution.js",
@@ -92,7 +93,8 @@
         "scripts/sensitive-context.py",
         "scripts/sensitive-media.py",
         "scripts/push-protection.py",
-        "scripts/coreml-backend.py"
+        "scripts/coreml-backend.py",
+        "scripts/ci/check-inference-interface.py"
       ]
     },
     "branches": {
