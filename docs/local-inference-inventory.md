@@ -12,7 +12,7 @@ admission policies, and legacy worker below are migration inputs.
 | --- | --- | --- |
 | Automatic foreground, background, async, and Codex-context commit messages; title/description generation, priority/custom emoji selection, title validation and retries; [AI wrapper](../scripts/ai-commit.py), [background worker](../scripts/background-commit.py), [async wrapper](../scripts/sweetiebot-async-commit.py), [local Codex wrapper](../scripts/local-codex-commit.py) | Ollama `GET /api/tags`, `POST /api/generate` or optional Core ML adapter; shared commit request budget and title slots; fallback can be non-AI | Commit primary and low-memory models, backend order, memory threshold, context and retry settings below |
 | Manual commit-subject spelling and automatic draft preview; [AI wrapper](../scripts/ai-commit.py), [extension preview](../extension/commits/spellcheck/preview.js) | Commit wrapper transport; `/api/show` capability probe and `/api/generate`; preserve body and attribution; deterministic emoji path is not an extra inference call | `sweetiebot.spellcheck-model`, `sweetiebot.spellcheck-thinking-effort`, `sweetiebot.spellcheck-preview` |
-| Filename spelling; [filename action](../extension/commits/spellcheck/filename.js) | Direct extension HTTP client, hard-coded `http://127.0.0.1:11434/api/generate` (non-streaming JSON) | Global `sweetiebot.spellcheck-model`, fallback `qwen2.5:3b` |
+| Filename spelling; [filename action](../extension/commits/spellcheck/filename.js) | Shared [`ai-commit.py`](../scripts/ai-commit.py) inference manager and account-wide scheduler; strict JSON output and filename-shape validation; only the basename is sent | Global `sweetiebot.spellcheck-model`, fallback `qwen2.5:3b` |
 | Workspace semantic/hybrid indexing and query embeddings; [index](../extension/search/index.js), [transport](../extension/search/ollama.js) | Loopback HTTP(S), `POST /api/embed`, batched input, 30-minute keep-alive | Search embedding model and independent search URL |
 | Workspace Ask Ollama; [view](../extension/search/view.js), [transport](../extension/search/ollama.js) | `POST /api/chat`, non-streaming, 30-minute keep-alive; helper can discover loaded models with `GET /api/ps` | Ask toggle and explicit chat model required by view; helper fallback to running non-embedding model then global commit model/default |
 | Inline PR review assessment and replies; [review reply](../extension/codex/ai-review-reply.js) | Direct extension fetch, loopback search URL, `POST /api/generate`, independent deadline | `sweetiebot.aiReviewModel`, independent of search and commit models |
@@ -57,8 +57,7 @@ Ollama are not inference consumers.
   retirement or assume port 11434 is already managed by Sweetiebot.
 - Existing admission is not universal: the commit title slot locks cover
   cooperating commit processes and background scans, but not extension search,
-  direct filename spelling, review reply, settings pulls, or native/external
-  subprocesses. Cache hits may skip inference; model metadata requests and
+  review reply, settings pulls, or native/external subprocesses. Cache hits may skip inference; model metadata requests and
   model installation are distinct from generation. Do not infer actual model
   residency from installed model tags.
 

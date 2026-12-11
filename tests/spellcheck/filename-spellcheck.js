@@ -5,7 +5,12 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs/promises');
 const os = require('node:os');
 const path = require('node:path');
-const {safeFilenameSuggestion, changedFileUris, repoForPath, proposeFilename, spellcheckFilenames} = require('../../extension/commits/spellcheck/filename');
+const {EventEmitter} = require('node:events');
+const {PassThrough} = require('node:stream');
+const {
+  safeFilenameSuggestion, changedFileUris, repoForPath, proposeFilename,
+  runFilenameSpellcheck, spellcheckFilenames
+} = require('../../extension/commits/spellcheck/filename');
 
 test('filename spelling preserves extensions, punctuation, paths and structural tokens', () => {
   assert.equal(safeFilenameSuggestion('finra-droppn.wd', 'finra-dropping.wd'), true);
@@ -29,14 +34,49 @@ test('uses changed files from SCM and includes untracked non-Markdown filenames'
   assert.equal(repoForPath([repo], '/different/place.md'), undefined);
 });
 
-test('rejects unsafe model outputs without renaming anything', async () => {
-  const ask = async (_url, _endpoint, options) => {
-    assert.match(options.prompt, /finra-droppn\.wd/);
-    return {response: JSON.stringify({filename:'finra-dropping.wd'})};
+test('delegates filename suggestions to the shared inference manager and revalidates output', async () => {
+  const calls = [];
+  const manager = async (filename, model) => {
+    calls.push([filename, model]);
+    return 'finra-dropping.wd';
   };
-  assert.equal(await proposeFilename('/repo/finra-droppn.wd', 'qwen:3b', ask), 'finra-dropping.wd');
-  assert.equal(await proposeFilename('/repo/finra-droppn.wd', 'qwen:3b', async () => ({response: '{"filename":"../../escape.wd"}'})), null);
-  assert.equal(await proposeFilename('/repo/finra-droppn.wd', 'qwen:3b', async () => ({response: 'bad json'})), null);
+  assert.equal(await proposeFilename('/repo/finra-droppn.wd', 'qwen:3b', manager), 'finra-dropping.wd');
+  assert.deepEqual(calls, [['/repo/finra-droppn.wd', 'qwen:3b']]);
+  assert.equal(await proposeFilename('/repo/finra-droppn.wd', 'qwen:3b',
+    async () => '../../escape.wd'), null);
+  assert.equal(await proposeFilename('/repo/finra-droppn.wd', 'qwen:3b',
+    async () => null), null);
+});
+
+test('runs filename requests through the shared Python inference manager', async () => {
+  let invocation;
+  const spawnProcess = (python, args, options) => {
+    const child = new EventEmitter();
+    child.stdin = new PassThrough();
+    child.stdout = new PassThrough();
+    child.stderr = new PassThrough();
+    child.kill = () => true;
+    let input = '';
+    child.stdin.on('data', chunk => { input += chunk.toString(); });
+    child.stdin.on('finish', () => {
+      assert.deepEqual(JSON.parse(input), {filename: 'finra-droppn.wd'});
+      child.stdout.end(JSON.stringify({filename: 'finra-dropping.wd'}),
+        () => child.emit('close', 0));
+    });
+    invocation = {python, args, options};
+    return child;
+  };
+  const result = await runFilenameSpellcheck('/repo/finra-droppn.wd', 'spell:test', {
+    script: '/extension/ai-commit.py',
+    pythonExecutable: '/python',
+    spawnProcess,
+    timeoutMs: 1000
+  });
+  assert.equal(result, 'finra-dropping.wd');
+  assert.equal(invocation.python, '/python');
+  assert.deepEqual(invocation.args, ['/extension/ai-commit.py', '--spellcheck-filename']);
+  assert.equal(invocation.options.cwd, '/repo');
+  assert.equal(invocation.options.env.SCM_TOOLKIT_SPELLCHECK_MODEL, 'spell:test');
 });
 
 test('requires selection and confirmation before using WorkspaceEdit rename', async () => {

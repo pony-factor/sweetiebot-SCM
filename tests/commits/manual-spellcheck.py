@@ -388,5 +388,86 @@ class ManualSpellcheckTests(unittest.TestCase):
         self.assertEqual(payload["format"]["required"], ["subject"])
         self.assertFalse(payload["format"]["additionalProperties"])
 
+
+class FilenameSpellcheckTests(unittest.TestCase):
+    def test_safe_filename_correction_preserves_word_and_extension_shape(self):
+        self.assertEqual(
+            ai_commit.safe_filename_correction(
+                "finra-droppn.wd", '{"filename":"finra-dropping.wd"}'),
+            "finra-dropping.wd",
+        )
+        self.assertEqual(
+            ai_commit.safe_filename_correction(
+                "résumé-errror.md", '{"filename":"résumé-error.md"}'),
+            "résumé-error.md",
+        )
+
+    def test_safe_filename_correction_rejects_structure_and_untrusted_output(self):
+        original = "finra-droppn.wd"
+        for response in (
+            "not json",
+            '{"filename":"finra-dropping.md"}',
+            '{"filename":"../../escape.wd"}',
+            '{"filename":"finra/dropping.wd"}',
+            '{"filename":"finra_dropping.wd"}',
+            '{"filename":"finra-dropping-2.wd"}',
+            '{"filename":"finra-droppn.wd"}',
+            '{"filename":".finra-dropping.wd"}',
+            '{"filename":"finra-dropping.wd","extra":true}',
+            '["finra-dropping.wd"]',
+        ):
+            with self.subTest(response=response):
+                self.assertIsNone(ai_commit.safe_filename_correction(original, response))
+
+    def test_filename_generation_uses_shared_manager_and_strict_schema(self):
+        response = {"response": '{"filename":"finra-dropping.wd"}'}
+        with patch.object(
+            ai_commit, "configured_spellcheck_model", return_value="spell:test"
+        ), patch.object(ai_commit, "ollama_json", return_value=response) as request:
+            self.assertEqual(ai_commit.spellcheck_filename("finra-droppn.wd"), "finra-dropping.wd")
+        request.assert_called_once()
+        self.assertEqual(request.call_args.args[0], "/api/generate")
+        payload = request.call_args.args[1]
+        self.assertEqual(payload["model"], "spell:test")
+        self.assertFalse(payload["stream"])
+        self.assertEqual(payload["format"]["required"], ["filename"])
+        self.assertFalse(payload["format"]["additionalProperties"])
+        self.assertEqual(payload["options"], {"temperature": 0, "num_predict": 100})
+        self.assertEqual(request.call_args.kwargs["timeout"], 60)
+
+    def test_hidden_or_nonword_filenames_skip_inference(self):
+        with patch.object(ai_commit, "ollama_json") as request:
+            self.assertIsNone(ai_commit.spellcheck_filename(".env"))
+            self.assertIsNone(ai_commit.spellcheck_filename("123"))
+        request.assert_not_called()
+
+    def test_filename_cli_uses_manager_and_emits_only_structured_result(self):
+        import io
+        request = json.dumps({"filename": "finra-droppn.wd"})
+        with patch.object(
+            sys, "argv", ["ai-commit.py", "--spellcheck-filename"]
+        ), patch.object(sys, "stdin", io.StringIO(request)), patch.object(
+            sys, "stdout", io.StringIO()
+        ) as output, patch.object(
+            ai_commit, "spellcheck_filename", return_value="finra-dropping.wd"
+        ) as manager:
+            ai_commit.main()
+        self.assertEqual(json.loads(output.getvalue()), {"filename": "finra-dropping.wd"})
+        manager.assert_called_once_with("finra-droppn.wd")
+
+    def test_filename_cli_rejects_paths_before_inference(self):
+        import io
+        with patch.object(
+            sys, "argv", ["ai-commit.py", "--spellcheck-filename"]
+        ), patch.object(
+            sys, "stdin", io.StringIO(json.dumps({"filename": "../outside.wd"}))
+        ), patch.object(sys, "stderr", io.StringIO()), patch.object(
+            ai_commit, "spellcheck_filename"
+        ) as manager:
+            with self.assertRaises(SystemExit):
+                ai_commit.main()
+        manager.assert_not_called()
+
+
 if __name__ == "__main__":
     unittest.main()
