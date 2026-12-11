@@ -94,7 +94,7 @@ async function run() {
       return fallback;
     }
   }) } });
-  const request = async (baseUrl, endpoint, payload, timeout, priority, signal, source) => {
+  const inferenceRequest = async (baseUrl, endpoint, payload, timeout, priority, signal, source) => {
     assert.equal(baseUrl, 'http://localhost:11435');
     assert.equal(endpoint, '/api/generate');
     assert.equal(timeout, 90000);
@@ -108,7 +108,7 @@ async function run() {
     if (payload.model === 'error-model') throw new Error('Ollama returned 503: unavailable');
     return { response: '{"resolved":true,"explanation":"Handled null."}' };
   };
-  assert.deepEqual(await assessWithOllama(reviewConfig('slow-model'), job, result.patch, request),
+  assert.deepEqual(await assessWithOllama(reviewConfig('slow-model'), job, result.patch, inferenceRequest),
     { resolved: true, explanation: 'Handled null.' });
   assert.deepEqual(attemptedModels, ['slow-model', 'qwen2.5-coder:7b']);
   assert.equal(requests[0].payload.format, 'json');
@@ -119,14 +119,14 @@ async function run() {
   attemptedModels.length = 0;
   requests.length = 0;
   for (const model of ['custom:review', '']) {
-    assert.equal((await assessWithOllama(reviewConfig(model), job, result.patch, request)).resolved, true);
+    assert.equal((await assessWithOllama(reviewConfig(model), job, result.patch, inferenceRequest)).resolved, true);
   }
   assert.deepEqual(attemptedModels, ['custom:review', 'qwen2.5-coder:7b']);
   attemptedModels.length = 0;
-  assert.equal((await assessWithOllama(reviewConfig('missing-model'), job, result.patch, request)).resolved, true);
+  assert.equal((await assessWithOllama(reviewConfig('missing-model'), job, result.patch, inferenceRequest)).resolved, true);
   assert.deepEqual(attemptedModels, ['missing-model', 'qwen2.5-coder:7b']);
   attemptedModels.length = 0;
-  await assert.rejects(() => assessWithOllama(reviewConfig('error-model'), job, result.patch, request),
+  await assert.rejects(() => assessWithOllama(reviewConfig('error-model'), job, result.patch, inferenceRequest),
     /failed \(HTTP 503\)/);
   assert.deepEqual(attemptedModels, ['error-model'], 'non-retryable provider failures must not fall back');
   attemptedModels.length = 0;
