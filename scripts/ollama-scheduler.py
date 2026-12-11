@@ -65,6 +65,10 @@ class ClientAbandoned(Exception):
     pass
 
 
+class ClientCancelled(InterruptedError):
+    pass
+
+
 def diagnostic_record(item):
     """Strict schema: never accept arbitrary strings, model tags or paths."""
     if not isinstance(item, dict):
@@ -800,9 +804,11 @@ def main():
             status = sys.stdin.buffer.read(1)
             if status == b"0":
                 raise ClientFailed()
+            if status == b"2":
+                raise ClientCancelled()
             if status != b"1":
                 raise ClientAbandoned()
-    except (ClientFailed, ClientAbandoned):
+    except (ClientFailed, ClientAbandoned, ClientCancelled):
         return 0
     except (OSError, ValueError) as error:
         print(str(error), file=sys.stderr)

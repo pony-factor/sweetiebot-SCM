@@ -98,7 +98,9 @@ function residencyMetadata(operation, payload) {
 
 // The helper holds the same kernel lease used by Python callers. The
 // control pipe carries no model inputs or outputs.
-function withOllamaLease(priority, task, reserveMiB = 0, source = 'unknown', operation = 'unknown', groupKey = '', payload = null) {
+function withOllamaLease(priority, task, reserveMiB = 0, source = 'unknown', operation = 'unknown', groupKey = '', payload = null, callerSignal = undefined) {
+  const cancellation = () => new DOMException('Ollama request was cancelled.', 'AbortError');
+  if (callerSignal?.aborted) return Promise.reject(cancellation());
   return new Promise((resolve, reject) => {
     const child = spawn(resolvePythonExecutable(), [helperPath(), '--lease', priority, '--reserve-mib', String(reserveMiB), '--source', source, '--operation', operation, ...(groupKey ? ['--group-key', groupKey] : [])],
       { stdio: ['pipe', 'pipe', 'pipe'], env: {
@@ -109,19 +111,34 @@ function withOllamaLease(priority, task, reserveMiB = 0, source = 'unknown', ope
     let granted = false;
     let finished = false;
     let output = '';
+    let cancelled = null;
     const queueTimer = setTimeout(() => fail(new Error('Timed out waiting for the shared Ollama request scheduler.')), 310000);
-    function fail(error) {
+    function finish(error, result, status) {
       if (finished) return;
       finished = true;
       clearTimeout(queueTimer);
-      controller.abort();
-      if (granted && !child.stdin.destroyed) {
-        child.stdin.end('0');
-      } else {
+      callerSignal?.removeEventListener('abort', onAbort);
+      if (status && !child.stdin.destroyed) {
+        child.stdin.end(status);
+      } else if (!granted) {
         child.stdin.destroy();
         child.kill();
       }
-      reject(error);
+      if (error) reject(error);
+      else resolve(result);
+    }
+    function fail(error) {
+      if (finished) return;
+      controller.abort();
+      finish(cancelled || error, undefined, granted ? (cancelled ? '2' : '0') : null);
+    }
+    function onAbort() {
+      if (finished || cancelled) return;
+      cancelled = cancellation();
+      controller.abort(cancelled);
+      // An admitted task retains its lease until its own transport settles.
+      // Queued cancellation needs no task cleanup and closes only this pipe.
+      if (!granted) finish(cancelled, undefined, '2');
     }
     child.on('error', error => fail(pythonLaunchError(error)));
     child.stdin.on('error', fail);
@@ -134,13 +151,15 @@ function withOllamaLease(priority, task, reserveMiB = 0, source = 'unknown', ope
       if (output !== 'ready\n') return fail(new Error('Invalid Ollama scheduler lease response.'));
       granted = true;
       clearTimeout(queueTimer);
-      Promise.resolve().then(() => task(controller.signal)).then(result => {
-        if (finished) return;
-        finished = true;
-        child.stdin.end('1');
-        resolve(result);
+      Promise.resolve().then(() => {
+        if (cancelled) throw cancelled;
+        return task(controller.signal);
+      }).then(result => {
+        finish(cancelled, result, cancelled ? '2' : '1');
       }, fail);
     });
+    callerSignal?.addEventListener('abort', onAbort, { once: true });
+    if (callerSignal?.aborted) onAbort();
   });
 }
 

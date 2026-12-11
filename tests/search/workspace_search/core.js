@@ -110,10 +110,56 @@ function verifyAdaptiveContext() {
   assert.strictEqual(reservationMiB('/api/pull', explicit), 0);
 }
 
+async function verifyCancellation() {
+  const before = new AbortController();
+  before.abort();
+  await assert.rejects(withOllamaLease('interactive', () => {
+    assert.fail('Pre-cancelled work ran');
+  }, 0, 'search', 'unknown', '', null, before.signal), { name: 'AbortError' });
+
+  const controller = new AbortController();
+  let started;
+  const ready = new Promise(resolve => { started = resolve; });
+  let release;
+  const cleanup = new Promise(resolve => { release = resolve; });
+  let aborted;
+  const abortSeen = new Promise(resolve => { aborted = resolve; });
+  const active = withOllamaLease('interactive', async signal => {
+    signal.addEventListener('abort', aborted, { once: true });
+    started();
+    await cleanup;
+    return 'late success';
+  }, 0, 'search', 'unknown', '', null, controller.signal);
+  const rejected = assert.rejects(active, { name: 'AbortError' });
+  await ready;
+  let unrelatedStarted = false;
+  const unrelated = withOllamaLease('interactive', signal => {
+    unrelatedStarted = true;
+    assert.strictEqual(signal.aborted, false);
+    return 'unrelated';
+  });
+  const queued = new AbortController();
+  const queuedRequest = withOllamaLease('interactive', () => {
+    assert.fail('Cancelled queued work ran');
+  }, 0, 'search', 'unknown', '', null, queued.signal);
+  const queuedRejected = assert.rejects(queuedRequest, { name: 'AbortError' });
+  queued.abort();
+  await queuedRejected;
+  controller.abort();
+  await abortSeen;
+  await new Promise(resolve => setTimeout(resolve, 150));
+  assert.strictEqual(unrelatedStarted, false, 'Cancelled active work must retain its lease during cleanup');
+  release();
+  await rejected;
+  assert.strictEqual(await unrelated, 'unrelated');
+  assert.strictEqual(await withOllamaLease('interactive', () => 'next'), 'next');
+}
+
 async function verifySharedLease() {
   verifyAdaptiveContext();
   await verifyModelReuse();
   await verifyEmbeddingPriority();
+  await verifyCancellation();
   let active = 0;
   let completed = 0;
   const request = () => withOllamaLease('interactive', async signal => {
