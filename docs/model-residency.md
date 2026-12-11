@@ -30,3 +30,29 @@ process-local bridge and registry instance. This change does not migrate
 clients to IPC or claim account-wide Core ML observation before that
 migration. Tests use synthetic inventories and a fake bridge; no model
 downloads are necessary.
+
+## Account-wide memory observations
+
+The existing Ollama scheduler's private `residency.json` snapshot (also
+returned by `ollama-scheduler.py --residency`) now includes a `memory`
+object. Its `ollama_model_bytes` and `ollama_vram_bytes` are separate sums
+of the reconciled local runners' reported `size` and `size_vram`.
+VRAM is not added to model size (especially on unified-memory Macs).
+These are Ollama-reported model allocations, not measured process RSS or
+a guarantee of available system memory. An empty inventory gives zero;
+an unavailable inventory or missing size field gives null for the
+affected total.
+
+`swap_in_bytes` and `swap_out_bytes` are host-wide cumulative swap I/O
+counters, using the actual page size from macOS `vm_stat` or Linux
+`/proc/vmstat`. They are not the current swap occupancy, and ordinary
+pageouts are not a substitute for swapouts. Compare successive samples
+to measure activity; a decrease indicates a counter reset, not negative
+traffic. Missing or unsupported readings are null rather than zero.
+The counters do not attribute system-wide swapping to any individual model.
+
+Admitted Ollama inference records include a swap sample before work;
+finished records include the fresh snapshot's known numeric metrics.
+The existing bounded diagnostic log retains these observations without
+additional Ollama HTTP requests. Probes run outside the admission guard;
+missing observations do not change admission, unload models, or fail work.
