@@ -99,7 +99,9 @@ class CoreMLBackendTests(unittest.TestCase):
                 slot.assert_called_once_with(ai_commit.ollama_scheduler.workload_priority(),
                     reserve_mib=ai_commit.ollama_scheduler.reservation_mib(
                         "/api/generate", {"model": "qwen3.5-2b", "prompt": "test"}),
-                    source="coreml", operation="/api/generate")
+                    source="coreml", operation="/api/generate",
+                    model_key=ai_commit.ollama_scheduler.model_identity(
+                        "/api/generate", {"model": "qwen3.5-2b"}))
         with patch.dict(os.environ, {"SWEETIEBOT_AI_BACKEND": "ollama"}):
             self.assertFalse(ai_commit.coreml_backend_enabled())
 
