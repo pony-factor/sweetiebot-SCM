@@ -188,3 +188,20 @@ lease filenames remain compatible with earlier helpers; their private
 metadata contains only a priority code. Missing or unknown codes count
 against the lower-priority quota. A running older helper does not enforce
 the new quota until it is updated.
+
+### Context-size admission fairness
+
+The shared queue classifies requests with a context of at most 8,192 tokens as
+short-context and larger contexts as long-context. Context length and the
+numeric memory reservation are stored in each private ticket; prompts, model
+inputs, and outputs are never persisted.
+
+When a long-context ticket cannot fit alongside active reservations, the
+oldest smaller short-context ticket may pass it if that request fits the
+current memory budget. The waiting long-context ticket can be bypassed by at
+most two successful admissions before it receives the next turn and waits for
+active leases to release if necessary. The same two-admission limit applies
+in the other direction, so a continuous stream of long-context requests
+cannot starve short-context work. This policy is subordinate to priority,
+aging, model limits, and unknown or legacy FIFO tickets. It never preempts
+active inference or relaxes the memory budget.

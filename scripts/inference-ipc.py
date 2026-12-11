@@ -23,6 +23,7 @@ DEFAULT_TIMEOUT = 300
 DEFAULT_CONNECTION_WORKERS = 16
 MAX_CONNECTION_WORKERS = 64
 MEMORY_RETRY_COOLDOWN = 30
+INFERENCE_OPERATIONS = frozenset(('inference.request',))
 
 PeerCredentials = namedtuple('PeerCredentials', 'pid uid gid')
 
@@ -542,7 +543,8 @@ def valid_request(value):
     return (keys in ({'version', 'operation', 'payload'},
                      {'version', 'operation', 'payload', 'stream'})
             and type(value['version']) is int and value['version'] == VERSION
-            and isinstance(value['operation'], str) and isinstance(value['payload'], dict)
+            and type(value['operation']) is str and value['operation'] in INFERENCE_OPERATIONS
+            and isinstance(value['payload'], dict)
             and ('stream' not in value or type(value['stream']) is bool))
 
 
@@ -715,3 +717,86 @@ def request_stream(operation, payload, timeout=DEFAULT_TIMEOUT, *, socket_path=N
                 raise IPCError('Inference IPC request failed')
             else:
                 raise IPCError('Invalid inference IPC stream response')
+
+
+def manager_available(path):
+    """Probe a validated endpoint without dispatching an inference request."""
+    try:
+        check_socket(path)
+    except FileNotFoundError:
+        return False
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as probe:
+        probe.settimeout(0.25)
+        try:
+            probe.connect(str(path))
+        except (ConnectionRefusedError, FileNotFoundError):
+            return False
+        return True
+
+
+def ensure_manager(*, socket_path=None, command=None, startup_timeout=5):
+    """Start one account-wide manager supervisor when the private socket is absent.
+
+    A separate startup lease prevents simultaneous clients from launching
+    duplicate supervisors. The manager owns its own listener and supervisor
+    leases. This function never retries an inference request.
+    """
+    if (type(startup_timeout) not in (int, float) or not math.isfinite(startup_timeout)
+            or startup_timeout <= 0):
+        raise ValueError("Invalid inference manager startup timeout")
+    path = Path(socket_path) if socket_path is not None else endpoint()
+    check_directory(path, create=True)
+    if manager_available(path):
+        return path
+
+    if command is None:
+        script = Path(__file__).with_name("inference-manager.py")
+        command = [sys.executable, str(script), "--supervise", "--socket-path", str(path)]
+    else:
+        command = [str(part) for part in command]
+    if not command or not command[0]:
+        raise ValueError("Invalid inference manager command")
+
+    deadline = time.monotonic() + startup_timeout
+    startup_lease = path.with_name(path.name + ".startup")
+    try:
+        with manager_lease(startup_lease):
+            if manager_available(path):
+                return path
+            try:
+                file_actions = [
+                    (os.POSIX_SPAWN_OPEN, 0, os.devnull, os.O_RDONLY, 0),
+                    (os.POSIX_SPAWN_OPEN, 1, os.devnull, os.O_WRONLY, 0),
+                    (os.POSIX_SPAWN_OPEN, 2, os.devnull, os.O_WRONLY, 0),
+                ]
+                os.posix_spawn(
+                    command[0], command, os.environ.copy(),
+                    file_actions=file_actions, setpgroup=0,
+                )
+            except OSError:
+                raise IPCError("Unable to start the inference manager") from None
+            while time.monotonic() < deadline:
+                if manager_available(path):
+                    return path
+                time.sleep(min(0.05, max(0, deadline - time.monotonic())))
+    except BlockingIOError:
+        # Another client owns startup; wait for its listener instead of spawning
+        # another supervisor or taking over a possibly live manager.
+        while time.monotonic() < deadline:
+            if manager_available(path):
+                return path
+            time.sleep(min(0.05, max(0, deadline - time.monotonic())))
+
+    raise IPCError("The inference manager did not become available")
+
+
+def request_manager(operation, payload, timeout=DEFAULT_TIMEOUT, *, socket_path=None,
+                    startup_timeout=5, command=None):
+    """Ensure the shared manager is listening, then dispatch exactly one request.
+
+    The request is never replayed if the manager exits after dispatch.
+    """
+    path = ensure_manager(
+        socket_path=socket_path, command=command, startup_timeout=startup_timeout,
+    )
+    return request(operation, payload, timeout, socket_path=path)
