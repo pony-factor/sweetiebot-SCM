@@ -115,6 +115,34 @@ class DiagnosticsSnapshotTests(unittest.TestCase):
                              {"inference_queued", "inference_admitted", "inference_finished"})
             self.assertNotIn("private request contents", json.dumps(result))
 
+    def test_load_and_queue_timings_use_separate_retained_populations(self):
+        def event(second, **fields):
+            return {"timestamp": f"2026-10-22T01:00:{second:02d}.000+00:00",
+                    "event": "inference_finished", "outcome": "completed",
+                    "source": "commit", "operation": "/api/generate", **fields}
+        events = [
+            event(1, queue_ms=0, duration_ms=20, ollama_load_ns=0),
+            event(2, queue_ms=100, duration_ms=200, ollama_load_ns=100000000),
+            event(3, queue_ms=200, duration_ms=400, coreml_load_ns=200000000),
+            event(4, queue_ms=300, duration_ms=20, coreml_load_ns=0),
+            event(5, queue_ms=10000, outcome="queue_timeout"),
+        ]
+        with patch.object(dashboard, "_active_jobs", return_value=[]), patch.object(
+            dashboard, "_events", return_value=[]
+        ), patch.object(dashboard, "read_inference_diagnostics", return_value=events):
+            summary = dashboard.read_diagnostics()["summary"]
+            self.assertEqual(summary["averageInferenceQueueMs"], 2120)
+            self.assertEqual(summary["p95AdmittedQueueMs"], 300)
+            self.assertEqual(summary["averageOllamaLoadNs"], 50000000)
+            self.assertEqual(summary["averageCoremlColdStartNs"], 200000000)
+            self.assertEqual(summary["ollamaLoadSamples"], 2)
+            self.assertEqual(summary["coremlColdStartSamples"], 1)
+            events.clear()
+            summary = dashboard.read_diagnostics()["summary"]
+            self.assertIsNone(summary["p95AdmittedQueueMs"])
+            self.assertIsNone(summary["averageOllamaLoadNs"])
+            self.assertIsNone(summary["averageCoremlColdStartNs"])
+
     def test_memory_sample_uses_latest_admitted_ollama_event_without_mixing_totals(self):
         def event(second, **fields):
             return {
@@ -352,6 +380,10 @@ assert.match(nodes.get('diag-memory-sample-time').textContent, /^No retained/);
         self.assertIn("renderMemoryBudget(null)", page)
         self.assertIn("Capacity shortfall", page)
         self.assertIn("Reserve pressure", page)
+        for field in ("diag-queue-p95", "diag-ollama-load", "diag-coreml-cold", "diag-load-samples"):
+            self.assertIn('id="' + field + '"', page)
+        self.assertIn("formatLoadNs(summary.averageOllamaLoadNs)", page)
+        self.assertIn("formatLoadNs(summary.averageCoremlColdStartNs)", page)
         for field in ("diag-memory-weights", "diag-memory-models", "diag-memory-vram",
                       "diag-memory-reconciled", "diag-memory-sample-time"):
             self.assertIn('id="' + field + '"', page)
