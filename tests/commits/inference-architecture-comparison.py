@@ -3,7 +3,7 @@ import importlib.util
 from pathlib import Path
 import threading
 import unittest
-from unittest.mock import Mock, patch
+from unittest.mock import patch
 
 SCRIPT = (
     Path(__file__).resolve().parents[2]
@@ -218,8 +218,8 @@ class ArchitectureBenchmarkTests(unittest.TestCase):
         self.assertEqual(report["topology"]["interactive_search"], "http://127.0.0.1:11434")
         self.assertEqual(report["topology"]["background_commit"], "http://127.0.0.1:11435")
         self.assertEqual(report["batches"][0]["completed"], 2)
-        self.assertEqual(len(clients["http://127.0.0.1:11434"].calls), 3)
-        self.assertEqual(len(clients["http://127.0.0.1:11435"].calls), 3)
+        self.assertEqual(len(clients["http://127.0.0.1:11434"].calls), 5)
+        self.assertEqual(len(clients["http://127.0.0.1:11435"].calls), 5)
 
     def test_run_unified_architecture_uses_manager_for_both_workload_lanes(self):
         control = FakeClient()
