@@ -249,7 +249,7 @@ restarted or reconfigured.
 
 ### Interactive admission reserve
 
-The account-wide scheduler defaults to four simultaneous adaptive leases.
+The account-wide scheduler defaults to 4 simultaneous adaptive leases.
 Its global ceiling can be configured from 1 through 64, and all cooperating
 processes read the same account-wide limit for new admissions. When the ceiling
 exceeds one, one slot is reserved for interactive requests, and normal and
