@@ -46,6 +46,21 @@ class DiagnosticsSnapshotTests(unittest.TestCase):
         self.budget = patch.object(dashboard, "read_memory_budget", return_value={"pressure": "unknown"})
         self.budget.start()
         self.addCleanup(self.budget.stop)
+        self.sharing = patch.object(dashboard, "read_runner_sharing", return_value={"observedAt": None, "runners": None})
+        self.sharing.start()
+        self.addCleanup(self.sharing.stop)
+        controls = patch.object(dashboard, "read_cancellable_requests", return_value=[])
+        controls.start()
+        self.addCleanup(controls.stop)
+        self.running = patch.object(dashboard, "probe_running_models", return_value={"models": []})
+        self.running.start()
+        self.addCleanup(self.running.stop)
+        self.coreml = patch.object(dashboard.inference_ipc, "request", return_value={"models": []})
+        self.coreml.start()
+        self.addCleanup(self.coreml.stop)
+        self.root = patch.object(dashboard.inference_ipc, "trusted_launch_root", return_value=(1, "test"))
+        self.root.start()
+        self.addCleanup(self.root.stop)
 
     def test_live_memory_budget_uses_current_reserve_and_live_leases(self):
         import ollama_scheduler as scheduler
@@ -94,22 +109,6 @@ class DiagnosticsSnapshotTests(unittest.TestCase):
              patch.object(dashboard, "read_memory_budget", return_value=budget) as collect:
             self.assertEqual(dashboard.read_diagnostics()["memoryBudget"], budget)
             collect.assert_called_once()
-
-        self.sharing = patch.object(dashboard, "read_runner_sharing", return_value={"observedAt": None, "runners": None})
-        self.sharing.start()
-        self.addCleanup(self.sharing.stop)
-        controls = patch.object(dashboard, "read_cancellable_requests", return_value=[])
-        controls.start()
-        self.addCleanup(controls.stop)
-        self.running = patch.object(dashboard, "probe_running_models", return_value={"models": []})
-        self.running.start()
-        self.addCleanup(self.running.stop)
-        self.coreml = patch.object(dashboard.inference_ipc, "request", return_value={"models": []})
-        self.coreml.start()
-        self.addCleanup(self.coreml.stop)
-        self.root = patch.object(dashboard.inference_ipc, "trusted_launch_root", return_value=(1, "test"))
-        self.root.start()
-        self.addCleanup(self.root.stop)
 
     def test_resident_models_distinguish_live_empty_and_unavailable(self):
         self.assertEqual(dashboard.resident_models(), {"Ollama": [], "Core ML": []})
