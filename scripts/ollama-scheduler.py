@@ -634,40 +634,72 @@ def model_identity(endpoint, payload, backend="ollama"):
     return hashlib.sha256(name.encode("ascii")).hexdigest()
 
 
-def model_limits(directory):
-    """Bound model overrides by observed backend capacity; unknown Ollama is serial."""
-    parallelism = backend_parallelism(directory)
+def _model_limits(directory, parallelism):
+    """Return validated admission limits and their canonical display names."""
     fallback = parallelism if parallelism is not None else 1
     limits = {COREML_MODEL_KEY: 1}
+    named = {}
     try:
         fd = os.open(directory / MODEL_LIMIT_FILE,
                      os.O_RDONLY | os.O_NONBLOCK | getattr(os, "O_NOFOLLOW", 0))
     except FileNotFoundError:
-        return limits, fallback
+        return limits, fallback, named
     except OSError:
-        return limits, 1
+        return limits, 1, {}
     try:
         info = os.fstat(fd)
         if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid()
                 or info.st_mode & 0o077 or info.st_size > MODEL_LIMIT_BYTES):
-            return {COREML_MODEL_KEY: 1}, 1
+            return {COREML_MODEL_KEY: 1}, 1, {}
         raw = os.read(fd, MODEL_LIMIT_BYTES + 1)
         if len(raw) > MODEL_LIMIT_BYTES:
-            return {COREML_MODEL_KEY: 1}, 1
+            return {COREML_MODEL_KEY: 1}, 1, {}
         entries = json.loads(raw)
         if not isinstance(entries, dict):
-            return {COREML_MODEL_KEY: 1}, 1
+            return {COREML_MODEL_KEY: 1}, 1, {}
         for name, limit in entries.items():
             key = model_identity("/api/generate", {"model": name})
             if (not key or key in limits or type(limit) is not int
                     or not 1 <= limit <= MAX_CONFIGURED_ACTIVE):
-                return {COREML_MODEL_KEY: 1}, 1
+                return {COREML_MODEL_KEY: 1}, 1, {}
             limits[key] = min(limit, parallelism) if parallelism is not None else limit
-        return limits, fallback
+            named[normalized_model(name)] = limits[key]
+        return limits, fallback, named
     except (OSError, ValueError, UnicodeError, RecursionError):
-        return {COREML_MODEL_KEY: 1}, 1
+        return {COREML_MODEL_KEY: 1}, 1, {}
     finally:
         os.close(fd)
+
+
+def model_limits(directory):
+    """Bound model overrides by observed backend capacity; unknown Ollama is serial."""
+    limits, fallback, _ = _model_limits(directory, backend_parallelism(directory))
+    return limits, fallback
+
+
+def read_concurrency_limits(directory=None):
+    """Read current admission ceilings without creating files or contacting models."""
+    directory = Path(directory) if directory is not None else scheduler_directory()
+    try:
+        info = directory.lstat()
+        if (not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid()
+                or info.st_mode & 0o077):
+            return None
+    except FileNotFoundError:
+        pass
+    except OSError:
+        return None
+    maximum = global_active_limit(directory)
+    parallelism = backend_parallelism(directory)
+    _, fallback, named = _model_limits(directory, parallelism)
+    return {
+        "global": maximum,
+        "noninteractive": noninteractive_limit(maximum),
+        "ollamaParallelism": parallelism,
+        "ollamaDefault": min(maximum, fallback),
+        "coreml": 1,
+        "models": {name: min(maximum, limit) for name, limit in sorted(named.items())},
+    }
 
 
 def model_available(key, models, limits, fallback):

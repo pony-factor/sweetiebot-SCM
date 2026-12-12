@@ -39,7 +39,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from toolkit_settings import (PLACEHOLDER_PREFIX_PATTERN, load_settings, VSCODE_SETTINGS,
                               migrate_legacy_git_settings, read_git_string, resolve_workbench_css_path)
 from commit_diagnostics_dashboard import (
-    DIAGNOSTICS_PANEL, DIAGNOSTICS_SCRIPT, DIAGNOSTICS_STYLE, read_diagnostics,
+    CONCURRENCY_LIMITS_PANEL, DIAGNOSTICS_PANEL, DIAGNOSTICS_SCRIPT, DIAGNOSTICS_STYLE, read_diagnostics,
 )
 from commit_hotkey import read_commit_hotkey, update_commit_hotkey
 from codex_colors import validate_color
@@ -1272,6 +1272,7 @@ def render_form(
             controls = (
                 '<p>Manage shared local inference and independent feature models here. '
                 'Changing a model does not change other features or their saved preferences.</p>'
+                + CONCURRENCY_LIMITS_PANEL
                 + "".join(
                     f'<div class="settings-group"><h3>{heading}</h3>'
                     + "".join(_setting_control(by_name[name], current.get(name, "")) for name in names)
