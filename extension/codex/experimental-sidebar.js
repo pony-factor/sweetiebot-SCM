@@ -1,0 +1,274 @@
+"use strict";
+
+const { spawn } = require("node:child_process");
+const { createInterface } = require("node:readline");
+const { randomBytes } = require("node:crypto");
+
+const VIEW = "sweetiebot.experimentalCodex";
+const SETTING = "experimentalCodexSidebar";
+
+// The experimental UI is deliberately read-only until approval handling is implemented.
+const policy = { approvalPolicy: "never", sandbox: "read-only" };
+const turnPolicy = { approvalPolicy: "never", sandboxPolicy: { type: "readOnly" } };
+
+class AppServer {
+  constructor(cwd, onEvent, onExit, launch = spawn) {
+    this.pending = new Map();
+    this.nextId = 0;
+    this.closed = false;
+    this.proc = launch("codex", ["app-server"], {
+      cwd, shell: false, stdio: ["pipe", "pipe", "ignore"]
+    });
+    this.lines = createInterface({ input: this.proc.stdout });
+    this.lines.on("line", line => {
+      try {
+        const message = JSON.parse(line);
+        if (message.method && message.id !== undefined) {
+          // Never grant server-initiated approvals or execute dynamic tools.
+          this.write({ id: message.id, error: { code: -32601, message: "Unsupported request in read-only prototype" } });
+        } else if (message.id !== undefined) {
+          const entry = this.pending.get(message.id);
+          if (!entry) return;
+          this.pending.delete(message.id);
+          clearTimeout(entry.timer);
+          if (message.error) entry.reject(new Error("Codex rejected " + entry.method));
+          else entry.resolve(message.result);
+        } else if (message.method) {
+          onEvent(message);
+        }
+      } catch {
+        this.close("Invalid App Server response");
+      }
+    });
+    this.proc.once("error", () => this.close("Could not launch Codex CLI. Install it and make it available on PATH."));
+    this.proc.once("exit", () => this.close("Codex App Server disconnected"));
+    this.proc.stdin.on("error", () => this.close("Codex App Server connection failed"));
+    this.onExit = onExit;
+  }
+
+  write(message) {
+    if (this.closed) throw new Error("App Server is disconnected");
+    this.proc.stdin.write(JSON.stringify(message) + "\n");
+  }
+
+  request(method, params) {
+    return new Promise((resolve, reject) => {
+      const id = ++this.nextId;
+      const timer = setTimeout(() => this.close("App Server request timed out; reconnect before retrying"), 30000);
+      this.pending.set(id, { resolve, reject, timer, method });
+      try { this.write({ id, method, params }); }
+      catch { this.close("App Server connection failed"); }
+    });
+  }
+
+  async initialize() {
+    await this.request("initialize", { clientInfo: { name: "sweetiebot", title: "Sweetiebot", version: "0.1.0" } });
+    this.write({ method: "initialized", params: {} });
+  }
+
+  close(reason = "Disconnected") {
+    if (this.closed) return;
+    this.closed = true;
+    this.lines.close();
+    for (const entry of this.pending.values()) {
+      clearTimeout(entry.timer);
+      entry.reject(new Error(reason));
+    }
+    this.pending.clear();
+    this.proc.stdin.destroy();
+    this.proc.kill();
+    this.onExit(reason);
+  }
+}
+
+function registerExperimentalCodex(vscode, context) {
+  const enabled = () => vscode.workspace.isTrusted &&
+    vscode.workspace.getConfiguration("sweetiebot").get(SETTING, false);
+  const tabs = new Map();
+  let view;
+  let count = 0;
+
+  const render = () => {
+    if (!view) return;
+    void view.webview.postMessage({ type: "state", tabs: [...tabs.values()].map(t => ({
+      key: t.key, label: t.label, status: t.status, busy: t.busy,
+      cancellable: Boolean(t.turnId && t.busy), messages: t.messages
+    })) });
+  };
+
+  const stopAll = () => {
+    for (const tab of tabs.values()) tab.server?.close();
+    tabs.clear();
+    render();
+  };
+
+  function notify(tab, { method, params = {} }) {
+    if (params.threadId !== tab.threadId || !tab.busy) return;
+    if (method === "turn/started") tab.turnId = params.turn?.id;
+    else if (method === "item/agentMessage/delta" && params.turnId === tab.turnId && typeof params.delta === "string") {
+      let item = tab.messages.find(m => m.role === "Codex" && m.id === params.itemId);
+      if (!item) {
+        item = { role: "Codex", id: params.itemId, text: "" };
+        tab.messages.push(item);
+      }
+      item.text += params.delta;
+    } else if (method === "turn/completed" && params.turn?.id === tab.turnId) {
+      tab.busy = false;
+      tab.turnId = null;
+      tab.status = params.turn.status || "Finished";
+    }
+    render();
+  }
+
+  async function createTab() {
+    const folders = vscode.workspace.workspaceFolders || [];
+    if (!enabled() || folders.length !== 1 || folders[0].uri.scheme !== "file" || vscode.env.remoteName) {
+      void vscode.window.showWarningMessage("Experimental Codex requires one trusted local workspace folder.");
+      return;
+    }
+    if (tabs.size >= 8) return;
+    const cwd = folders[0].uri.fsPath;
+    const tab = { key: String(++count), label: "Chat " + count, cwd, busy: true, status: "Connecting…", messages: [] };
+    tabs.set(tab.key, tab);
+    render();
+    try {
+      tab.server = new AppServer(cwd, event => notify(tab, event), reason => {
+        tab.status = reason;
+        tab.busy = false;
+        tab.turnId = null;
+        render();
+      });
+      await tab.server.initialize();
+      const result = await tab.server.request("thread/start", { cwd, ...policy });
+      if (typeof result?.thread?.id !== "string") throw new Error("Missing Codex thread ID");
+      tab.threadId = result.thread.id;
+      tab.status = "Read-only · ready";
+    } catch (error) {
+      tab.server?.close();
+      tab.status = error.message;
+    } finally {
+      tab.busy = false;
+      render();
+    }
+  }
+
+  async function submit(tab, text) {
+    if (!enabled() || !tab.threadId || tab.busy || tab.server.closed ||
+        typeof text !== "string" || !text.trim() || text.length > 100000) return;
+    const folders = vscode.workspace.workspaceFolders || [];
+    if (folders.length !== 1 || folders[0].uri.fsPath !== tab.cwd) {
+      tab.status = "Workspace changed; open a new chat";
+      render();
+      return;
+    }
+    tab.busy = true;
+    tab.status = "Working…";
+    tab.messages.push({ role: "You", text });
+    render();
+    try {
+      // The turn/started notification supplies the ID before streamed items.
+      await tab.server.request("turn/start", { threadId: tab.threadId, input: [{ type: "text", text }], cwd: tab.cwd, ...turnPolicy });
+    } catch (error) {
+      tab.server.close();
+      tab.status = error.message;
+      render();
+    }
+  }
+
+  const provider = {
+    resolveWebviewView(nextView) {
+      view = nextView;
+      view.webview.options = { enableScripts: true, localResourceRoots: [] };
+      view.webview.html = sidebarHtml();
+      const sub = view.webview.onDidReceiveMessage(async message => {
+        if (!enabled() || !message || typeof message !== "object") return;
+        if (message.type === "ready") return render();
+        if (message.type === "new") return createTab();
+        const tab = tabs.get(message.key);
+        if (!tab) return;
+        if (message.type === "send") return submit(tab, message.text);
+        if (message.type === "close") {
+          tab.server?.close();
+          tabs.delete(tab.key);
+          return render();
+        }
+        if (message.type === "stop" && tab.busy && tab.turnId && !tab.server.closed) {
+          try { await tab.server.request("turn/interrupt", { threadId: tab.threadId, turnId: tab.turnId }); }
+          catch (error) { tab.server.close(); tab.status = error.message; render(); }
+        }
+      });
+      nextView.onDidDispose(() => { sub.dispose(); if (view === nextView) view = undefined; });
+    }
+  };
+  context.subscriptions.push(
+    vscode.window.registerWebviewViewProvider(VIEW, provider, { webviewOptions: { retainContextWhenHidden: true } }),
+    vscode.workspace.onDidChangeConfiguration(event => {
+      if (event.affectsConfiguration("sweetiebot." + SETTING) && !enabled()) stopAll();
+    }),
+    vscode.workspace.onDidChangeWorkspaceFolders(stopAll),
+    { dispose: stopAll }
+  );
+}
+
+function sidebarHtml() {
+  const nonce = randomBytes(24).toString("hex");
+  return '<!doctype html><html><head><meta charset="utf-8">' +
+    '<meta http-equiv="Content-Security-Policy" content="default-src &#39;none&#39;; script-src &#39;nonce-' + nonce + '&#39;; style-src &#39;nonce-' + nonce + '&#39;">' +
+    '<meta name="viewport" content="width=device-width,initial-scale=1">' +
+    '<style nonce="' + nonce + '">body{font-family:var(--vscode-font-family);color:var(--vscode-foreground);padding:8px}button,textarea{font:inherit;color:var(--vscode-input-foreground);background:var(--vscode-input-background);border:1px solid var(--vscode-input-border,transparent);padding:6px}button{cursor:pointer}button:disabled{opacity:.5;cursor:default}#tabs{display:flex;flex-wrap:wrap;gap:4px;margin:8px 0}button[aria-selected=true]{border-color:var(--vscode-focusBorder)}textarea{width:100%;box-sizing:border-box;resize:vertical}#messages{white-space:pre-wrap;overflow-wrap:anywhere}small{color:var(--vscode-descriptionForeground)}p{margin:8px 0}</style></head><body>' +
+    '<button id="new">+ New chat</button><div id="tabs" role="tablist"></div><small id="status">Read-only experiment. Create a chat to start.</small><div id="messages"></div><form id="composer"><textarea id="draft" rows="4" placeholder="Ask Codex"></textarea><button id="send">Send</button> <button type="button" id="stop">Stop</button> <button type="button" id="close">Close chat</button></form>' +
+    '<script nonce="' + nonce + '">' +
+    '(' + webviewMain.toString() + ')();</script></body></html>';
+}
+
+function webviewMain() {
+  const vscode = acquireVsCodeApi();
+  const byId = id => document.getElementById(id);
+  const drafts = new Map();
+  let tabs = [], selected;
+  function render() {
+    if (!tabs.some(t => t.key === selected)) selected = tabs.at(-1)?.key;
+    const tab = tabs.find(t => t.key === selected);
+    byId("tabs").replaceChildren(...tabs.map(t => {
+      const button = document.createElement("button");
+      button.textContent = t.label + (t.busy ? " •" : "");
+      button.setAttribute("role", "tab");
+      button.setAttribute("aria-selected", String(t.key === selected));
+      button.onclick = () => { selected = t.key; byId("draft").value = drafts.get(selected) || ""; render(); };
+      return button;
+    }));
+    byId("status").textContent = tab?.status || "Read-only experiment. Create a chat to start.";
+    byId("messages").replaceChildren(...(tab?.messages || []).map(m => {
+      const p = document.createElement("p");
+      p.textContent = m.role + ": " + m.text;
+      return p;
+    }));
+    byId("composer").hidden = !tab;
+    byId("send").disabled = !tab || tab.busy;
+    byId("stop").disabled = !tab?.cancellable;
+    byId("new").disabled = tabs.length >= 8;
+  }
+  byId("draft").oninput = () => drafts.set(selected, byId("draft").value);
+  byId("new").onclick = () => vscode.postMessage({ type: "new" });
+  byId("stop").onclick = () => vscode.postMessage({ type: "stop", key: selected });
+  byId("close").onclick = () => vscode.postMessage({ type: "close", key: selected });
+  byId("composer").onsubmit = event => {
+    event.preventDefault();
+    const text = byId("draft").value;
+    if (!text.trim()) return;
+    vscode.postMessage({ type: "send", key: selected, text });
+    drafts.delete(selected);
+    byId("draft").value = "";
+  };
+  window.addEventListener("message", event => {
+    if (event.data?.type !== "state") return;
+    const old = selected;
+    tabs = event.data.tabs;
+    render();
+    if (old !== selected) byId("draft").value = drafts.get(selected) || "";
+  });
+  render();
+  vscode.postMessage({ type: "ready" });
+}
+
+module.exports = { AppServer, registerExperimentalCodex, sidebarHtml };
