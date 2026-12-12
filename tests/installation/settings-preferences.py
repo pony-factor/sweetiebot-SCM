@@ -42,8 +42,14 @@ from tests.fixtures.configurator_support import form_values
 class SettingsPreferencesTests(unittest.TestCase):
     def test_gear_page_covers_every_toolkit_and_extension_setting(self):
         controls = {setting.name: setting.git_key for setting in configurator.SETTINGS}
-        self.assertEqual(controls, toolkit_settings.SETTING_KEYS)
-        self.assertEqual(set(controls), set(toolkit_settings.DEFAULT_SETTINGS))
+        # Retired controls retain their compatibility keys for existing installations.
+        retired = {
+            "workspaceSearchOllamaUrl": "sweetiebot.workspace-search-ollama-url",
+            "aiModelPicker": "sweetiebot.ai-model-picker",
+        }
+        self.assertFalse(set(controls) & set(retired))
+        self.assertEqual({**controls, **retired}, toolkit_settings.SETTING_KEYS)
+        self.assertEqual(set(controls) | set(retired), set(toolkit_settings.DEFAULT_SETTINGS))
         package = json.loads((Path(__file__).parent.parent.parent / "extension/package.json").read_text())
         properties = set(package["contributes"]["configuration"]["properties"])
         exposed = {
