@@ -269,6 +269,63 @@ class InferenceManagerTests(unittest.TestCase):
                 ))
         recovery.recover.assert_not_called()
 
+    def test_wake_revalidates_once_before_generation_on_both_clock_types(self):
+        payload = {"model": "spell:test", "prompt": "Fix typo", "stream": False}
+        for monotonic_advance in (0, 60):
+            with self.subTest(monotonic_advance=monotonic_advance):
+                wall, monotonic = Mock(return_value=10), Mock(return_value=10)
+                wake = manager.WakeRecovery(wall, monotonic)
+                opener = FakeOpener({"response": "before"}, {"models": []},
+                                    {"response": "after"}, {"response": "again"})
+                with patch.object(manager, "OPENER", opener), patch.object(
+                    manager.ollama_scheduler, "request_slot", side_effect=self.fake_slot([])
+                ):
+                    request = self.request("/api/generate", payload)
+                    self.assertEqual(manager.handle_request(request, wake)["response"], "before")
+                    wall.return_value = 70
+                    monotonic.return_value = 10 + monotonic_advance
+                    self.assertEqual(manager.handle_request(request, wake)["response"], "after")
+                    self.assertEqual(manager.handle_request(request, wake)["response"], "again")
+                self.assertEqual([req.full_url.rsplit("/", 1)[1] for req, _ in opener.requests],
+                                 ["generate", "tags", "generate", "generate"])
+
+    def test_wake_recovers_only_refused_read_only_probe_within_budget(self):
+        wall = Mock(return_value=10)
+        wake = manager.WakeRecovery(wall, lambda: 10)
+        wall.return_value = 70
+        opener = FakeOpener(urllib.error.URLError(ConnectionRefusedError()),
+                            {"models": []}, {"response": "recovered"})
+        recovery = SimpleNamespace(recover=Mock())
+        with patch.object(manager, "OPENER", opener), patch.object(
+            manager.ollama_scheduler, "request_slot", side_effect=self.fake_slot([])
+        ), patch.object(manager, "ollama_concurrency", recovery):
+            result = manager.handle_request(self.request("/api/generate", {
+                "model": "spell:test", "prompt": "Fix typo", "stream": False,
+            }), wake)
+        self.assertEqual(result["response"], "recovered")
+        recovery.recover.assert_called_once_with(manager.OLLAMA_BASE, 5)
+        self.assertEqual([req.get_method() for req, _ in opener.requests], ["GET", "GET", "POST"])
+
+    def test_wake_probe_failure_does_not_submit_generation_and_retries_on_next_request(self):
+        wall = Mock(return_value=10)
+        wake = manager.WakeRecovery(wall, lambda: 10)
+        wall.return_value = 70
+        opener = FakeOpener(urllib.error.URLError(TimeoutError()), {"models": []},
+                            urllib.error.URLError(ConnectionRefusedError()))
+        recovery = SimpleNamespace(recover=Mock())
+        request = self.request("/api/generate", {
+            "model": "spell:test", "prompt": "Fix typo", "stream": False,
+        })
+        with patch.object(manager, "OPENER", opener), patch.object(
+            manager.ollama_scheduler, "request_slot", side_effect=self.fake_slot([])
+        ), patch.object(manager, "ollama_concurrency", recovery):
+            with self.assertRaises(urllib.error.URLError):
+                manager.handle_request(request, wake)
+            with self.assertRaises(urllib.error.URLError):
+                manager.handle_request(request, wake)
+        self.assertEqual([req.get_method() for req, _ in opener.requests], ["GET", "GET", "POST"])
+        recovery.recover.assert_not_called()
+
     def test_queue_wait_metadata_is_opt_in_for_commit_generation(self):
         provider_result = {"response": '{"subject":"Route through manager"}'}
         opener = FakeOpener(provider_result)
