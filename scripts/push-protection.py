@@ -50,6 +50,10 @@ GIT_TRAILER = re.compile(rb'^[a-zA-Z][a-zA-Z0-9-]*: .+$')
 class ProtectionIncomplete(RuntimeError):
     """An error message from this module can be safely displayed."""
 
+    def __init__(self, message, review_id=None):
+        super().__init__(message)
+        self.review_id = review_id
+
 
 def git_read(real_git, args, env, *, input=None, timeout=15):
     result = subprocess.run([real_git, *args], env=env, input=input, stdout=subprocess.PIPE,
@@ -541,7 +545,7 @@ def public_review(record):
             'enforcement': record.get('enforcement', 'review')}
 
 
-def verify_outgoing(real_git, url, payload):
+def verify_outgoing(real_git, url, payload, *, expected_review=None):
     updates = parse_updates(payload)
     if not updates:
         return
@@ -564,13 +568,16 @@ def verify_outgoing(real_git, url, payload):
     record = review_record(plan, roots, excluded, result, scopes)
     with review_lock(path):
         previous = read_review(path)
+        authorized = (result.get('enforcement') == 'review' and result['findings'] and not result['issues']
+                      and previous and previous.get('id') == record['id']
+                      and previous.get('authorizedUntil', 0) > time.time())
+        if expected_review and (expected_review != record['id'] or not authorized):
+            raise ProtectionIncomplete('the authorized review no longer matches this push')
         if not result['findings'] and not result['issues']:
             if previous and previous.get('plan') == plan:
                 path.unlink(missing_ok=True)
             return
-        if (result.get('enforcement') == 'review' and result['findings'] and not result['issues'] and previous
-                and previous.get('id') == record['id']
-                and previous.get('authorizedUntil', 0) > time.time()):
+        if authorized:
             path.unlink(missing_ok=True)  # Consume before Git can send objects.
             return
         write_review(path, record)
@@ -578,9 +585,12 @@ def verify_outgoing(real_git, url, payload):
         raise ProtectionIncomplete('required scanning could not complete (' + ', '.join(result['issues']) + ')')
     if result['enforcement'] == 'audit':
         return
+    review_id = record['id'] if result['enforcement'] == 'review' else None
     if any(finding['origin'] == 'file-policy' for finding in result['findings']):
-        raise ProtectionIncomplete(f"{len(result['findings'])} file policy violation(s) in outgoing Git history")
-    raise ProtectionIncomplete(f"{len(result['findings'])} sensitive-content finding(s) in outgoing Git objects")
+        raise ProtectionIncomplete(f"{len(result['findings'])} file policy violation(s) in outgoing Git history",
+                                   review_id)
+    raise ProtectionIncomplete(f"{len(result['findings'])} sensitive-content finding(s) in outgoing Git objects",
+                               review_id)
 
 
 def review_action(real_git, action, identifier):
@@ -724,7 +734,7 @@ def hook(real_git, directory, original_policy, remote, url):
     payload = sys.stdin.buffer.read(128 * 1024 + 1)
     if len(payload) > 128 * 1024:
         raise ProtectionIncomplete('the publication plan exceeds the scan limit')
-    verify_outgoing(real_git, url, payload)
+    verify_outgoing(real_git, url, payload, expected_review=os.environ.get('SWEETIEBOT_EXPECTED_PUSH_REVIEW'))
     if original_policy == 'run':
         # Git exports command-scope config to the hook and appends our
         # temporary hooksPath last. Preserve the preceding effective value.
@@ -788,6 +798,8 @@ if __name__ == '__main__':
         sys.exit(main())
     except ProtectionIncomplete as error:
         print(f'{BLOCK_PREFIX}: {error}.', file=sys.stderr)
+        if error.review_id:
+            print(f'Sweetiebot push review: {error.review_id}', file=sys.stderr)
         sys.exit(1)
     except Exception:
         print(f'{BLOCK_PREFIX}: required scanning could not complete.', file=sys.stderr)

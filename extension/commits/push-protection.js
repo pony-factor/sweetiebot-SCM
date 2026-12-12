@@ -76,9 +76,9 @@ function requireInspectablePublication() {
     { code: 'SWEETIEBOT_SENSITIVE_CONTENT' });
 }
 
-function createReviewAccess(run) {
+function createReviewAccess(run, git = defaultGit()) {
   const call = async (root, action, ...args) => {
-    const result = await run(pythonExecutable(), [scanner(), action, defaultGit(), ...args.map(String)],
+    const result = await run(pythonExecutable(), [scanner(), action, git, ...args.map(String)],
       { cwd: root, timeout: 540000, maxBuffer: 2 * 1024 * 1024 });
     return JSON.parse(result.stdout);
   };
@@ -129,9 +129,24 @@ function registerNativePushProtection(vscode, context, run) {
         throw error;
       }
     }));
+  context.subscriptions.push(vscode.commands.registerCommand('sweetiebot.confirmProtectedPushRetry',
+    async (uri, git, expectedId) => {
+      const root = vscode.Uri.from(uri);
+      if (root.scheme !== 'file' || !root.fsPath) return undefined;
+      const review = await createReviewAccess(run, git).read(root.fsPath).catch(() => null);
+      if (!review || review.id !== expectedId) return undefined;
+      if (review.issues.length || !review.findings.length || review.enforcement !== 'review') {
+        await show(root, review);
+        return undefined;
+      }
+      return new Promise((resolve, reject) => {
+        void show(root, review, (authorized, id) => resolve(authorized ? id : undefined)).catch(reject);
+      });
+    }));
   context.subscriptions.push(vscode.commands.registerCommand('sweetiebot.releaseProtectedPush', async directory => {
     if (leases.delete(directory)) await remove(directory);
   }));
+  return show;
 }
 
 module.exports = { createReviewAccess, guardRemotePublication, protectedGitPush, registerNativePushProtection,

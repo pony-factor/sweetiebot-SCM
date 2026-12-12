@@ -37,7 +37,7 @@ async function run() {
   const titleContexts = [];
   const errorActions = [], details = [];
   let nextChoice, nextWarningChoice;
-  const mergedWarnings = [], dismissedJobs = [];
+  const mergedWarnings = [], dismissedJobs = [], pushReviews = [], reviewedRetries = [];
   const noticeTimers = [];
   let resumes = 0;
   const root = { scheme: 'file', fsPath: '/repo' };
@@ -72,7 +72,10 @@ async function run() {
       if (name === 'node:fs') return policyFs;
       if (name === './push-preference') return policyModule.exports;      assert.equal(name, 'node:child_process');
       return { execFile(_exe, args, _options, callback) {
-        if (args.includes('--prepare-stage')) {
+        if (args.includes('--retry-reviewed-push')) {
+          reviewedRetries.push({ root: _options.cwd, jobId: args[2], reviewId: args[3] });
+          callback(null, '');
+        } else if (args.includes('--prepare-stage')) {
           events.push('normalize');
           callback(null, JSON.stringify({ stagedTree: validatedTree }));
         } else {
@@ -196,7 +199,9 @@ async function run() {
       async update(key, value) { globalState.set(key, value); }
     }
   };
-  sandbox.module.exports.registerBackgroundCommit(vscode, context);
+  sandbox.module.exports.registerBackgroundCommit(vscode, context, async (uri, _record, retry, reviewId) => {
+    pushReviews.push({ uri, retry, reviewId });
+  });
   await new Promise(setImmediate);
   status = { ollamaWarning: 'Ollama is not installed. Install Ollama to generate commit titles.' };
   poll();
@@ -432,6 +437,19 @@ async function run() {
   assert.equal(progress.length, 2, 'a separate generation batch gets a new notification');
   assert.equal(completed.length, 2, 'jobs finishing early close their notification immediately');
   assert.equal(noticeTimers[1].cancelled, true, 'early completion cancels the one-second timer');
+
+  status = { id: 'reviewed-job', phase: 'blocked', sensitivePushReview: 'b'.repeat(64),
+    sensitivePushReviewJob: 'reviewed-job', hasLocalCommit: true };
+  poll();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(pushReviews.length, 1);
+  const review = pushReviews[0];
+  assert.equal(review.uri, root);
+  assert.equal(review.reviewId, status.sensitivePushReview);
+  await review.retry(false);
+  assert.deepEqual(reviewedRetries, [], 'Closing the review does not start a push');
+  await review.retry(true, review.reviewId);
+  assert.deepEqual(reviewedRetries, [{ root: '/repo', jobId: 'reviewed-job', reviewId: review.reviewId }]);
 
   // Independent windows can both show the exact same repository.
   status = {};
