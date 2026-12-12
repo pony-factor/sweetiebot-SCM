@@ -1,7 +1,7 @@
 "use strict";
 
 const assert = require("node:assert/strict");
-const { registerExperimentalCodex, sidebarHtml } = require("../../extension/codex/experimental-sidebar");
+const { registerExperimentalCodex, sidebarHtml, checkAccount, permitsWorkspaceWrite } = require("../../extension/codex/experimental-sidebar");
 
 const { webviewMain } = require("../../extension/codex/experimental-sidebar-view");
 const { normalizeModels, projectItem, workspaceFile, attachmentFor, parseFileReference } = require("../../extension/codex/experimental-sidebar-features");
@@ -30,7 +30,7 @@ function testRenderer() {
     focus() { document.activeElement = this; }
     requestSubmit() { this.onsubmit({ preventDefault() {} }); }
   }
-  for (const id of ["tabs", "filter", "messages", "chat-title", "status", "composer", "draft", "send", "stop", "reconnect", "rename", "close", "new", "scm", "commit", "settings", "history", "model", "permissions", "attach", "clearAttachments", "attachments", "diff"]) {
+  for (const id of ["tabs", "filter", "messages", "chat-title", "status", "composer", "draft", "send", "stop", "reconnect", "rename", "close", "new", "scm", "commit", "settings", "history", "model", "permissions", "attach", "clearAttachments", "attachments", "diff", "fallback"]) {
     elements.set(id, new Element());
   }
   const el = id => elements.get(id);
@@ -39,6 +39,8 @@ function testRenderer() {
   const draft = value => { el("draft").value = value; el("draft").oninput(); };
   webviewMain(document, { addEventListener(type, fn) { assert.equal(type, "message"); receive = fn; } }, { postMessage: message => posted.push(message) });
   assert.equal(posted[0].type, "ready");
+  el("fallback").onclick();
+  assert.deepEqual(posted.at(-1), { type: "fallback" });
   const a = { key: "a", label: "Alpha", canSend: true, messages: [{ role: "Codex", text: "<script>literal</script>" }, { role: "Codex", text: "**bold** [notes](src/notes.md#L12) [bad](command:git.push)" }] };
   const b = { key: "b", label: "Beta", canSend: true, messages: [] };
   receiveState([a]);
@@ -97,6 +99,17 @@ function testRenderer() {
 
 async function main() {
   testRenderer();
+  const accountServer = account => ({ request(method, params) { assert.equal(method, "account/read"); assert.deepEqual(params, { refreshToken: false }); return Promise.resolve(account); } });
+  await checkAccount(accountServer({ requiresOpenaiAuth: true, account: { type: "chatgpt", email: "example@example.invalid" } }));
+  await checkAccount(accountServer({ requiresOpenaiAuth: false, account: null }));
+  await assert.rejects(checkAccount(accountServer({ requiresOpenaiAuth: true, account: null })), /sign-in required/);
+  await assert.rejects(checkAccount(accountServer({})), /sign-in required/);
+  const standard = { sandbox_mode: "workspace-write", approval_policy: "on-request", approvals_reviewer: "user" };
+  const policyServer = (config, requirements = null) => ({ request(method) { return Promise.resolve(method === "config/read" ? { config } : { requirements }); } });
+  assert.equal(await permitsWorkspaceWrite(policyServer(standard), "/trusted/project"), true);
+  for (const config of [{ ...standard, sandbox_mode: "read-only" }, { ...standard, approval_policy: "never" }, { ...standard, approvals_reviewer: "auto_review" }, { ...standard, permissions: {} }, {}]) assert.equal(await permitsWorkspaceWrite(policyServer(config), "/trusted/project"), false);
+  assert.equal(await permitsWorkspaceWrite(policyServer(standard, { allowedSandboxModes: ["read-only"] }), "/trusted/project"), false);
+  assert.equal(await permitsWorkspaceWrite(policyServer(standard, { allowedApprovalPolicies: ["never"] }), "/trusted/project"), false);
   assert.deepEqual(normalizeModels([{ model: "x", hidden: true }, { model: "y", inputModalities: ["text"], supportedReasoningEfforts: [{ reasoningEffort: "high" }] }]).map(m => [m.model, m.image, m.efforts]), [["y", false, ["high"]]]);
   assert.equal(projectItem({ type: "reasoning", id: "hidden", content: ["private"] }, "turn"), null);
   const io = { realpath: async p => p.endsWith("/escape") ? "/outside/file" : p, stat: async () => ({ isFile: () => true, size: 4 }), readFile: async () => Buffer.from("text") };
@@ -112,6 +125,9 @@ async function main() {
   let confirmCommit = false;
   let approvalAnswer;
   let enableWrite = false;
+  let allowWritePolicy = false;
+  let signedIn = true;
+  let fallbackShown = false;
   const responses = [];
   const opened = [];
   let name = "  Research   session  ";
@@ -141,6 +157,7 @@ async function main() {
         return options?.modal && confirmCommit ? "Continue" : undefined;
       },
       async showQuickPick(items) { return items[0]; },
+      async showInformationMessage() { fallbackShown = true; return "Open experimental pane setting"; },
       async showTextDocument(doc) { opened.push(doc); },
       async showInputBox() { return name; }
     }
@@ -156,6 +173,9 @@ async function main() {
       async initialize() {},
       request(method, params) {
         this.calls.push({ method, params });
+        if (method === "account/read") return Promise.resolve({ requiresOpenaiAuth: true, account: signedIn ? { type: "chatgpt", email: "private@example.invalid" } : null });
+        if (method === "config/read") return Promise.resolve({ config: { sandbox_mode: allowWritePolicy ? "workspace-write" : "read-only", approval_policy: "on-request", approvals_reviewer: "user" } });
+        if (method === "configRequirements/read") return Promise.resolve({ requirements: null });
         if (method === "thread/start") return Promise.resolve({ thread: { id: threadId } });
         if (method === "thread/resume") return Promise.resolve({ thread: { id: params.threadId, turns: [] } });
         if (method === "turn/start") return new Promise(resolve => { this.finishStart = resolve; });
@@ -197,13 +217,17 @@ async function main() {
   confirmCommit = true;
   await receive({ type: "scm", action: "commit" });
   assert.deepEqual(commands.at(-1), ["sweetiebot.commit", vscode.workspace.workspaceFolders[0].uri]);
+  await receive({ type: "fallback" });
+  assert.equal(fallbackShown, true);
+  assert.deepEqual(commands.pop(), ["workbench.action.openSettings", "sweetiebot.experimentalCodexSidebar"]);
   await receive({ type: "new" });
   await receive({ type: "new" });
   assert.equal(servers.length, 2);
   assert.equal(latest().length, 2);
   for (const s of servers) {
-    assert.equal(s.calls[0].params.sandbox, "read-only");
-    assert.equal(s.calls[0].params.approvalPolicy, "never");
+    assert.deepEqual(s.calls[0], { method: "account/read", params: { refreshToken: false } });
+    assert.equal(s.calls[1].params.sandbox, "read-only");
+    assert.equal(s.calls[1].params.approvalPolicy, "never");
   }
   const [a, b] = latest().map(t => t.key);
   await receive({ type: "rename", key: a });
@@ -216,9 +240,14 @@ async function main() {
   assert.equal(latest()[0].effort, "high");
   enableWrite = true;
   await receive({ type: "permissions", key: b });
+  assert.equal(latest()[1].writeMode, false);
+  allowWritePolicy = true;
+  await receive({ type: "permissions", key: b });
   assert.equal(latest()[1].writeMode, true);
   const first = receive({ type: "send", key: a, text: "First" });
   const second = receive({ type: "send", key: b, text: "Second" });
+  for (let i = 0; i < 10 && !servers[1].finishStart; i++) await Promise.resolve();
+  assert.equal(typeof servers[1].finishStart, "function");
   assert.equal(servers[0].calls.at(-1).params.sandboxPolicy.type, "readOnly");
   assert.equal(servers[0].calls.at(-1).params.model, "test-model");
   assert.equal(servers[0].calls.at(-1).params.effort, "high");
@@ -266,6 +295,10 @@ async function main() {
   assert.equal(servers[1].calls.at(-1).params.turnId, "turn-b");
   event(servers[1], "turn/completed", { threadId: "thread-2", turn: { id: "turn-b", status: "interrupted" } });
 
+  allowWritePolicy = false;
+  await receive({ type: "send", key: b, text: "Do not widen policy" });
+  assert.equal(latest()[1].writeMode, false);
+  assert.equal(servers[1].calls.filter(c => c.method === "turn/start").length, 1);
   enabled = false;
   configChange({ affectsConfiguration: () => true });
   assert.equal(latest().length, 0);
@@ -283,16 +316,24 @@ async function main() {
   assert.ok(latest().every(t => t.reconnectable));
   assert.equal(latest()[0].label, "Research session");
   await receive({ type: "reconnect", key: latest()[0].key });
-  assert.equal(servers[2].calls[0].method, "thread/resume");
-  assert.equal(servers[2].calls[0].params.threadId, "thread-1");
+  assert.equal(servers[2].calls[1].method, "thread/resume");
+  assert.equal(servers[2].calls[1].params.threadId, "thread-1");
   await receive({ type: "history" });
   assert.equal(latest().length, 3);
   assert.equal(latest().at(-1).label, "Previous chat");
-  assert.equal(servers.at(-1).calls[0].method, "thread/resume");
-  assert.equal(servers.at(-1).calls[0].params.threadId, "previous");
+  assert.equal(servers.at(-1).calls[1].method, "thread/resume");
+  assert.equal(servers.at(-1).calls[1].params.threadId, "previous");
   assert.ok(servers[3].closed);
   await receive({ type: "history" });
   assert.equal(latest().length, 3);
+  assert.ok(!JSON.stringify(outputs).includes("private@example.invalid"));
+  event(servers[2], "account/updated", { authMode: "chatgpt" });
+  assert.ok(latest().every(t => !t.canSend && !t.writeMode && t.messages.length === 0));
+  signedIn = false;
+  await receive({ type: "reconnect", key: latest()[0].key });
+  assert.ok(servers.at(-1).closed);
+  assert.deepEqual(servers.at(-1).calls.map(c => c.method), ["account/read"]);
+  assert.match(latest()[0].status, /sign-in required/);
   console.log("Experimental Codex sidebar regression checks passed");
 }
 
