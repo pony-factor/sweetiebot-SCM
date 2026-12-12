@@ -214,7 +214,8 @@
         "extension/codex/experimental-sidebar-view.js",
         "extension/codex/experimental-sidebar-features.js",
         "extension/codex/experimental-sidebar-adapter.js",
-        "extension/codex/experimental-sidebar-routing.js"
+        "extension/codex/experimental-sidebar-routing.js",
+        "extension/codex/experimental-sidebar-queue.js"
       ]
     },
     "codex": {
