@@ -469,7 +469,7 @@ async function routeExistingBranchWorktree(vscode, repository, destination, opti
 }
 
 async function routeBranch(vscode, repository, { branch, create = false, adoptExisting = false, start,
-  forkScript, source, expectedHead, expectedTip, ...options } = {}) {
+  forkScript, source, expectedHead, expectedTip, defaultBranch = 'main', ...options } = {}) {
   const started = performance.now();
   const run = options.run || git;
   if (!repository.rootUri?.fsPath || !branch || !vscode.workspace?.workspaceFolders?.length) return false;
@@ -527,7 +527,7 @@ async function routeBranch(vscode, repository, { branch, create = false, adoptEx
   let recovery;
   try {
     let phase = performance.now();
-    // File ownership follows New Branch even when no Codex chat is open.
+    // Carry saved edits into the new checkout even when no Codex chat is open.
     await saveRepositoryDocuments(vscode, root);
     const pendingFiles = create ? await capturePendingFiles(root, run) : null;
     if (expectedTip && (pendingFiles?.head !== expectedTip || pendingFiles?.ref !== expectedHead)) {
@@ -588,9 +588,12 @@ async function routeBranch(vscode, repository, { branch, create = false, adoptEx
       }
     });
     opened = true;
-    // Keep the source files and index until VS Code accepts the handoff.
-    // If the source host restarts before cleanup, both copies survive.
-    if (pendingFiles && await waitForWindowActivation(vscode, destination, openedWorkspace.target)) {
+    // Shared main remains available to other windows with its edits and index intact.
+    // A private topic can relinquish its edits after the destination activates.
+    const sharedBranches = ['main', defaultBranch];
+    if (pendingFiles && !sharedBranches.some(name =>
+      current === name || pendingFiles.ref === 'refs/heads/' + name) &&
+        await waitForWindowActivation(vscode, destination, openedWorkspace.target)) {
       await removeTransferredFiles(root, destination, directory, pendingFiles, run, assertEditorsSaved);
       transferred = true;
       if (gitDirectory) await notifyTransferredWorktree(gitDirectory, paths)
