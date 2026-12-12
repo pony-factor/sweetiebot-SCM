@@ -54,6 +54,14 @@ class InferenceRequestSchemaTests(unittest.TestCase):
             with self.subTest(operation=example["operation"], source=example["source"]):
                 VALIDATOR.validate(json.loads(json.dumps(example, allow_nan=False)))
 
+    def test_model_identifier_contract(self):
+        for model in ("model", "qwen2.5-coder:7b", "namespace/model:tag", "a" * 256):
+            with self.subTest(model=model):
+                VALIDATOR.validate(request(payload={"model": model}))
+        for model in ("", " ", "model name", "model\n", "a" * 257, "模型", None, 42):
+            with self.subTest(model=model):
+                self.assertFalse(VALIDATOR.is_valid(request(payload={"model": model})))
+
     def test_all_priority_classes(self):
         for priority in ("interactive", "normal", "background"):
             with self.subTest(priority=priority):
