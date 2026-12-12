@@ -460,6 +460,7 @@ async function activate(context) {
     throw error;
   }
   require('./privacy-audit').registerPrivacyAudit(vscode, context);
+  require('./codex/experimental-sidebar').registerExperimentalCodex(vscode, context);
   registerEditorWorkspaceHandoff(vscode, context);
   await migrateLegacySettings(vscode);
   require('./search/ollama-scheduler').startModelPrewarm(vscode);
