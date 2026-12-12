@@ -104,11 +104,20 @@ function testToolAndSubagentProjection() {
   }, "turn-1");
   assert.match(subagent.text, /child-thread/);
   assert.equal(JSON.stringify(subagent).includes("private prompt"), false);
+  const currentSubagent = projectItem({
+    id: "agent-call", type: "collabAgentToolCall", tool: "spawnAgent", status: "completed",
+    senderThreadId: "parent-thread", receiverThreadIds: ["child-thread"],
+    agentsStates: { "child-thread": { status: "completed", message: "finished" } },
+    prompt: "Never expose the child task prompt"
+  }, "turn-2");
+  assert.equal(currentSubagent.kind, "collabAgentToolCall");
+  assert.deepEqual(currentSubagent.agents, [{ threadId: "child-thread", status: "completed", result: "", loading: false }]);
+  assert.equal(JSON.stringify(currentSubagent).includes("child task prompt"), false);
 }
 
 async function testSharedIntegrationMethodScopes() {
   const calls = [];
-  let exit, finish;
+  let exit, finish, emit;
   const terminated = new Promise(resolve => { finish = resolve; });
   const server = {
     closed: false, terminated,
@@ -116,16 +125,23 @@ async function testSharedIntegrationMethodScopes() {
     async request(method, params) {
       calls.push({ method, params });
       if (method === "thread/start") return { thread: { id: "thread-integration", cwd: "/workspace", status: { type: "idle" } } };
+      if (method === "thread/read") return { thread: { id: params.threadId, parentThreadId: "thread-integration", cwd: "/workspace", turns: [] } };
       return {};
     },
     respond() {},
+    respondRequest() {},
     close(reason) { if (!this.closed) { this.closed = true; exit?.(reason); finish(); } }
   };
-  const pool = createWorkspacePool((cwd, onEvent, onExit) => { exit = onExit; return server; });
+  const pool = createWorkspacePool((cwd, onEvent, onExit) => { exit = onExit; emit = onEvent; return server; });
   const lease = pool.acquire("/workspace", () => {}, () => {});
   await lease.initialize();
   await lease.request("thread/start", { cwd: "/workspace" });
   const threadId = "thread-integration";
+  emit({ method: "item/completed", params: { threadId, turnId: "turn-1", item: {
+    id: "agent-call", type: "collabAgentToolCall", receiverThreadIds: ["child-thread"]
+  } } });
+  await lease.request("thread/read", { threadId: "child-thread", includeTurns: true });
+  await assert.rejects(lease.request("thread/read", { threadId: "foreign-child", includeTurns: true }));
   await lease.request("mcpServerStatus/list", { threadId, limit: 100, detail: "toolsAndAuthOnly" });
   await lease.request("mcpServer/oauth/login", { threadId, name: "github" });
   await lease.request("app/list", { threadId, cursor: null, limit: 100 });
@@ -140,7 +156,7 @@ async function testSharedIntegrationMethodScopes() {
   await assert.rejects(lease.request("plugin/list", { cwds: ["/outside"] }));
   await assert.rejects(lease.request("mcpServerStatus/list", { threadId: "foreign-thread" }));
   assert.deepEqual(calls.map(call => call.method), [
-    "thread/start", "mcpServerStatus/list", "mcpServer/oauth/login", "app/list",
+    "thread/start", "thread/read", "mcpServerStatus/list", "mcpServer/oauth/login", "app/list",
     "app/installed", "skills/list", "app/read", "plugin/list", "plugin/installed", "skills/config/write", "config/mcpServer/reload"
   ]);
   lease.close();

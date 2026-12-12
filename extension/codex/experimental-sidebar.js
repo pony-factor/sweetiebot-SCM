@@ -11,6 +11,7 @@ const { restoreQueue, restoreRecovery, restoreCompletion, canEnqueue, editQueue,
 const { registerConversationAdapter, validThreadId } = require("./experimental-sidebar-adapter");
 const { MAX_DIFF, MAX_ATTACHMENTS, bounded, normalizeModels, projectItem, projectPlan, upsertItem, workspaceFile, attachmentFor, parseFileReference } = require("./experimental-sidebar-features");
 const { normalizeIntegrations, publicIntegrations, normalizeInstructionSources, requiresMcpAuthentication, safeAuthorizationUrl, buildTurnInput } = require("./experimental-sidebar-integrations");
+const { normalizeUserInputQuestions, normalizeMcpElicitation, projectSubagentResult } = require("./experimental-sidebar-interactions");
 
 const VIEW = "sweetiebot.experimentalCodex";
 const SETTING = "experimentalCodexSidebar";
@@ -69,7 +70,7 @@ class AppServer {
         const message = JSON.parse(line);
         if (message.method && message.id !== undefined) {
           // The host owns the decision; no renderer-supplied RPC is accepted.
-          if (["item/commandExecution/requestApproval", "item/fileChange/requestApproval"].includes(message.method)) onEvent(message);
+          if (["item/commandExecution/requestApproval", "item/fileChange/requestApproval", "item/tool/requestUserInput", "mcpServer/elicitation/request"].includes(message.method)) onEvent(message);
           else this.write({ id: message.id, error: { code: -32601, message: "Unsupported server request" } });
         } else if (message.id !== undefined) {
           const entry = this.pending.get(message.id);
@@ -109,6 +110,10 @@ class AppServer {
 
   respond(id, decision) {
     this.write({ id, result: { decision } });
+  }
+
+  respondRequest(id, result) {
+    this.write({ id, result });
   }
 
   async initialize() {
@@ -213,15 +218,245 @@ function registerExperimentalCodex(vscode, context, makeServer,
   const live = tab => tabs.get(tab.key) === tab && workspaceCwd() === tab.cwd;
   const idle = tab => live(tab) && !tab.busy && !tab.starting && !tab.configuring && tab.server && !tab.server.closed;
 
+  function claimServerRequestId(tab, server, id) {
+    if (!requestIdValid(id)) { server.close("Invalid server request identity"); return false; }
+    const seen = tab.approvalIds ||= new Set();
+    if (seen.has(id)) return false;
+    if (seen.size >= MAX_APPROVAL_IDS) { server.close("Server request limit reached; reconnect"); return false; }
+    seen.add(id);
+    return true;
+  }
+
+  function rejectServerRequest(server, message) {
+    if (!server || server.closed) return;
+    if (message.method === "mcpServer/elicitation/request") server.respondRequest(message.id, { action: "decline", content: null, _meta: null });
+    else if (message.method === "item/tool/requestUserInput") server.respondRequest(message.id, { answers: {} });
+    else server.respond(message.id, "decline");
+  }
+
+  function requestTokenCurrent(tab, server, id, token) {
+    return !server.closed && tab.server === server && tab.connection === token.connection &&
+      tab.approvals?.get(id) === token && live(tab) && tab.threadId === token.threadId &&
+      (token.turnId === null || tab.turnId === token.turnId);
+  }
+
+  function finishServerRequest(tab, id, token) {
+    if (tab.approvals?.get(id) === token) tab.approvals.delete(id);
+    render();
+  }
+
+  function cancelPendingRequests(tab, turnId = null) {
+    const server = tab.server;
+    if (!server || server.closed) { tab.approvals?.clear(); return; }
+    for (const [id, token] of tab.approvals || []) {
+      if (turnId !== null && token.turnId !== turnId) continue;
+      if (token.method === "mcpServer/elicitation/request") server.respondRequest(id, { action: "cancel", content: null, _meta: null });
+      else if (token.method === "item/tool/requestUserInput") server.respondRequest(id, { answers: {} });
+      else server.respond(id, "cancel");
+      tab.approvals.delete(id);
+    }
+    render();
+  }
+
+  const OMIT_ANSWER = Symbol("omit-answer");
+
+  async function promptUserInputQuestion(tab, question, index, total) {
+    const title = [tab.label, question.header || "Codex question", (index + 1) + "/" + total].join(" · ");
+    if (question.isSecret || !question.options.length) {
+      return vscode.window.showInputBox({
+        title, prompt: question.question, password: question.isSecret, ignoreFocusOut: true
+      });
+    }
+    const options = question.options.map(option => ({ label: option.label, description: option.description, value: option.label }));
+    if (question.isOther) options.push({ label: "Other…", description: "Enter a different answer", other: true });
+    const choice = await vscode.window.showQuickPick(options, { title, placeHolder: question.question, ignoreFocusOut: true });
+    if (!choice) return undefined;
+    if (choice.other) return vscode.window.showInputBox({ title, prompt: question.question, ignoreFocusOut: true });
+    return choice.value;
+  }
+
+  function validMcpFormat(value, format) {
+    if (!value) return true;
+    if (format === "email") return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value);
+    if (format === "uri") { try { const url = new URL(value); return Boolean(url.protocol && url.hostname); } catch { return false; } }
+    if (format === "date") return /^\d{4}-\d{2}-\d{2}$/.test(value) && !Number.isNaN(Date.parse(value));
+    if (format === "date-time") return !Number.isNaN(Date.parse(value));
+    return true;
+  }
+
+  async function promptMcpField(tab, field, index, total) {
+    const title = [tab.label, field.title, (index + 1) + "/" + total].join(" · ");
+    const placeHolder = field.description || field.name;
+    if (field.type === "boolean" || field.type === "enum" || field.type === "multiEnum") {
+      let options;
+      if (field.type === "boolean") {
+        options = [{ label: "Yes", value: true }, { label: "No", value: false }];
+        if (field.defaultValue !== null) options.find(option => option.value === field.defaultValue).description = "Default";
+      } else {
+        options = field.choices.map(choice => ({
+          label: choice.label, description: choice.value === field.defaultValue ? "Default" : "",
+          value: choice.value, picked: field.type === "multiEnum" && field.defaultValue.includes(choice.value)
+        }));
+      }
+      if (!field.required && field.type !== "multiEnum") options.push({ label: "Skip this field", skip: true });
+      const selected = await vscode.window.showQuickPick(options, {
+        title, placeHolder, ignoreFocusOut: true, canPickMany: field.type === "multiEnum"
+      });
+      if (selected === undefined) return undefined;
+      if (field.type === "multiEnum") {
+        if (!Array.isArray(selected) || selected.length < field.minItems || selected.length > field.maxItems) return undefined;
+        return selected.map(option => option.value);
+      }
+      if (!selected) return undefined;
+      return selected.skip ? OMIT_ANSWER : selected.value;
+    }
+
+    const validateInput = value => {
+      if (!value && !field.required) return undefined;
+      if (!value && field.required) return "An answer is required.";
+      if (field.type === "string") {
+        if (value.length < field.minLength) return "Enter at least " + field.minLength + " characters.";
+        if (value.length > field.maxLength) return "Enter no more than " + field.maxLength + " characters.";
+        if (!validMcpFormat(value, field.format)) return "Enter a valid " + field.format + ".";
+        return undefined;
+      }
+      const number = Number(value);
+      if (!Number.isFinite(number)) return "Enter a valid number.";
+      if (field.type === "integer" && !Number.isInteger(number)) return "Enter a whole number.";
+      if (field.minimum !== null && number < field.minimum) return "Enter a value of at least " + field.minimum + ".";
+      if (field.maximum !== null && number > field.maximum) return "Enter a value no greater than " + field.maximum + ".";
+      return undefined;
+    };
+    const value = await vscode.window.showInputBox({
+      title, prompt: placeHolder, ignoreFocusOut: true,
+      value: field.defaultValue === null ? "" : String(field.defaultValue),
+      validateInput
+    });
+    if (value === undefined) return undefined;
+    if (value === "" && !field.required) return OMIT_ANSWER;
+    if (field.type === "string") return value;
+    const number = Number(value);
+    return field.type === "integer" ? Math.trunc(number) : number;
+  }
+
+  async function answerUserInput(tab, message) {
+    const { id, params = {} } = message, server = tab.server;
+    if (!server || server.closed || !claimServerRequestId(tab, server, id)) return;
+    const questions = normalizeUserInputQuestions(params);
+    if (!live(tab) || params.threadId !== tab.threadId || !tab.busy || !tab.submitted ||
+        !tab.turnId || params.turnId !== tab.turnId || tab.connecting || !questions) {
+      rejectServerRequest(server, message);
+      return;
+    }
+    const pending = tab.approvals ||= new Map();
+    if (pending.has(id)) return;
+    const token = { threadId: tab.threadId, turnId: tab.turnId, connection: tab.connection, method: message.method };
+    pending.set(id, token);
+    render();
+    try {
+      const answers = {};
+      let cancelled = false;
+      for (let index = 0; index < questions.length; index++) {
+        const question = questions[index];
+        const answer = await promptUserInputQuestion(tab, question, index, questions.length);
+        if (answer === undefined) { cancelled = true; break; }
+        answers[question.id] = { answers: [answer] };
+      }
+      if (requestTokenCurrent(tab, server, id, token)) server.respondRequest(id, { answers: cancelled ? {} : answers });
+    } catch {
+      if (requestTokenCurrent(tab, server, id, token)) server.respondRequest(id, { answers: {} });
+    } finally { finishServerRequest(tab, id, token); }
+  }
+
+  async function answerMcpElicitation(tab, message) {
+    const { id, params = {} } = message, server = tab.server;
+    if (!server || server.closed || !claimServerRequestId(tab, server, id)) return;
+    const form = normalizeMcpElicitation(params);
+    const correlatedTurn = typeof params.turnId === "string" ? params.turnId : null;
+    if (!live(tab) || params.threadId !== tab.threadId || tab.connecting ||
+        (correlatedTurn !== null && (!tab.busy || !tab.submitted || tab.turnId !== correlatedTurn)) || !form) {
+      if (!form) { tab.status = "MCP server requested an unsupported interaction; use the official Codex pane."; render(); }
+      rejectServerRequest(server, message);
+      return;
+    }
+    const pending = tab.approvals ||= new Map();
+    if (pending.has(id)) return;
+    const token = { threadId: tab.threadId, turnId: correlatedTurn, connection: tab.connection, method: message.method };
+    pending.set(id, token);
+    render();
+    try {
+      const choice = await vscode.window.showWarningMessage(
+        "MCP server " + form.serverName + " requests information.",
+        { modal: true, detail: "Workspace: " + tab.cwd + "\nThread: " + token.threadId + "\n" + form.message + "\n\nOnly provide information you intend to share with this MCP server." },
+        "Provide answers", "Decline"
+      );
+      let action = choice === "Decline" ? "decline" : "cancel";
+      let content = null;
+      if (choice === "Provide answers") {
+        const answers = {};
+        action = "accept";
+        for (let index = 0; index < form.fields.length; index++) {
+          const field = form.fields[index];
+          const answer = await promptMcpField(tab, field, index, form.fields.length);
+          if (answer === undefined) { action = "cancel"; break; }
+          if (answer !== OMIT_ANSWER) answers[field.name] = answer;
+        }
+        if (action === "accept") content = answers;
+      }
+      if (requestTokenCurrent(tab, server, id, token)) server.respondRequest(id, { action, content, _meta: null });
+    } catch {
+      if (requestTokenCurrent(tab, server, id, token)) server.respondRequest(id, { action: "decline", content: null, _meta: null });
+    } finally { finishServerRequest(tab, id, token); }
+  }
+
+  function bufferEarlyRequest(tab, message) {
+    const early = tab.earlyEvents;
+    if (!early) return false;
+    const size = JSON.stringify(message).length;
+    if (early.events.length >= MAX_EARLY_EVENTS || early.chars + size > MAX_EARLY_CHARS) {
+      tab.server?.close("Too many requests before turn confirmation; reconnect before retrying");
+      return true;
+    }
+    early.events.push(message);
+    early.chars += size;
+    return true;
+  }
+
+  function loadSubagentResults(tab, item) {
+    if (item?.kind !== "collabAgentToolCall" || !Array.isArray(item.agents)) return;
+    const server = tab.server, connection = tab.connection, parentThreadId = tab.threadId, cwd = tab.cwd;
+    if (!server || server.closed || !parentThreadId) return;
+    tab.subagentLoads ||= new Set();
+    for (const agent of item.agents) {
+      if (agent.status !== "completed" && item.status !== "completed") continue;
+      if (!validThreadId(agent.threadId) || agent.result || agent.loading || tab.subagentLoads.has(agent.threadId)) continue;
+      try { server.registerAgentThread?.(agent.threadId); }
+      catch { agent.error = "Subagent ownership could not be verified"; continue; }
+      tab.subagentLoads.add(agent.threadId);
+      agent.loading = true;
+      render();
+      void server.request("thread/read", { threadId: agent.threadId, includeTurns: true }).then(result => {
+        const currentItem = tab.messages.find(message => message.id === item.id && message.turnId === item.turnId);
+        const currentAgent = currentItem?.agents?.find(value => value.threadId === agent.threadId);
+        if (!live(tab) || tab.server !== server || tab.connection !== connection || !currentAgent) return;
+        currentAgent.loading = false;
+        currentAgent.result = projectSubagentResult(result?.thread, parentThreadId, agent.threadId, cwd) || "No final response was recorded.";
+        render();
+      }).catch(() => {
+        const currentItem = tab.messages.find(message => message.id === item.id && message.turnId === item.turnId);
+        const currentAgent = currentItem?.agents?.find(value => value.threadId === agent.threadId);
+        if (!live(tab) || tab.server !== server || tab.connection !== connection || !currentAgent) return;
+        currentAgent.loading = false;
+        currentAgent.error = "Subagent result unavailable";
+        render();
+      }).finally(() => tab.subagentLoads.delete(agent.threadId));
+    }
+  }
+
   async function approve(tab, message) {
     const { id, method, params = {} } = message;
     const server = tab.server;
-    if (!server || server.closed) return;
-    if (!requestIdValid(id)) { server.close("Invalid approval request identity"); return; }
-    const seen = tab.approvalIds ||= new Set();
-    if (seen.has(id)) return;
-    if (seen.size >= MAX_APPROVAL_IDS) { server.close("Approval request limit reached; reconnect"); return; }
-    seen.add(id);
+    if (!server || server.closed || !claimServerRequestId(tab, server, id)) return;
     const decline = () => { if (!server.closed) server.respond(id, "decline"); };
     if (!live(tab) || !tab.writeMode || !tab.busy || !tab.submitted || !tab.turnId || params.threadId !== tab.threadId || params.turnId !== tab.turnId || typeof params.itemId !== "string" || !params.itemId || tab.interrupting || params.networkApprovalContext || params.additionalPermissions || params.grantRoot) return decline();
     const available = params.availableDecisions;
@@ -233,7 +468,7 @@ function registerExperimentalCodex(vscode, context, makeServer,
     if (typeof preview !== "string" || !preview || preview.length > 10000) return decline();
     const pending = tab.approvals ||= new Map();
     if (pending.has(id)) return;
-    const token = { threadId: tab.threadId, turnId: tab.turnId, connection: tab.connection };
+    const token = { threadId: tab.threadId, turnId: tab.turnId, connection: tab.connection, method };
     pending.set(id, token);
     render();
     try {
@@ -248,6 +483,26 @@ function registerExperimentalCodex(vscode, context, makeServer,
     const server = tab.server;
     const approval = message.id !== undefined;
     const dispatchApproval = () => { void approve(tab, message).catch(() => server?.close("Approval response failed")); };
+    const dispatchUserInput = () => { void answerUserInput(tab, message).catch(() => server?.close("User-input response failed")); };
+    const dispatchElicitation = () => { void answerMcpElicitation(tab, message).catch(() => server?.close("MCP elicitation response failed")); };
+    if (approval && method === "mcpServer/elicitation/request") {
+      if (!live(tab) || params.threadId !== tab.threadId || tab.connecting) { rejectServerRequest(server, message); return; }
+      if (params.turnId && tab.starting && !tab.turnId && bufferEarlyRequest(tab, message)) return;
+      dispatchElicitation();
+      return;
+    }
+    if (approval && method === "item/tool/requestUserInput") {
+      if (!live(tab) || params.threadId !== tab.threadId || tab.connecting) { rejectServerRequest(server, message); return; }
+      if (tab.starting && !tab.turnId && bufferEarlyRequest(tab, message)) return;
+      dispatchUserInput();
+      return;
+    }
+    if (!approval && method === "serverRequest/resolved") {
+      const token = tab.approvals?.get(params.requestId);
+      if (token?.connection === tab.connection && token.threadId === tab.threadId &&
+          (!params.threadId || params.threadId === token.threadId)) finishServerRequest(tab, params.requestId, token);
+      return;
+    }
     if (approval && (!live(tab) || params.threadId !== tab.threadId || !tab.busy || !tab.submitted || !tab.writeMode || tab.connecting)) { dispatchApproval(); return; }
     if (!approval && method === "account/rateLimits/updated") {
       if (live(tab) && !server.closed) {
@@ -346,11 +601,6 @@ function registerExperimentalCodex(vscode, context, makeServer,
       return;
     }
     if (approval) { dispatchApproval(); return; }
-    if (method === "serverRequest/resolved") {
-      const token = tab.approvals?.get(params.requestId);
-      if (token?.connection === tab.connection && token.turnId === tab.turnId && token.threadId === tab.threadId) tab.approvals.delete(params.requestId);
-      render(); return;
-    }
     if (!tab.turnId || eventTurn(message) !== tab.turnId) return;
     if (method === "turn/started") return;
     if (method === "thread/tokenUsage/updated") {
@@ -371,6 +621,7 @@ function registerExperimentalCodex(vscode, context, makeServer,
       const projected = projectItem(params.item, tab.turnId);
       if (projected?.kind === "reasoningSummary") projected.status = method === "item/completed" ? "completed" : "inProgress";
       upsertItem(tab.messages, projected);
+      loadSubagentResults(tab, projected);
     } else if (["item/agentMessage/delta", "item/plan/delta", "item/commandExecution/outputDelta"].includes(method)) {
       if (!tab.turnId || params.turnId !== tab.turnId || typeof params.itemId !== "string" || typeof params.delta !== "string") return;
       let item = tab.messages.find(m => m.id === params.itemId && m.turnId === tab.turnId);
@@ -396,7 +647,7 @@ function registerExperimentalCodex(vscode, context, makeServer,
       void adapterLifecycle?.dispatcher.observe(tab.cwd, tab.threadId, tab.lastCompletion);
       tab.turnId = null;
       tab.interrupting = false;
-      tab.approvals?.clear();
+      cancelPendingRequests(tab, tab.completedTurnId);
       tab.recovery = null;
       tab.submitted = false;
       tab.seenTurns.add(tab.completedTurnId);
@@ -430,6 +681,7 @@ function registerExperimentalCodex(vscode, context, makeServer,
       const connection = {};
       tab.connection = connection;
       tab.approvalIds = new Set();
+      tab.subagentLoads = new Set();
       tab.seenTurns = new Set([tab.completedTurnId, tab.lastCompletion?.turnId].filter(Boolean));
       tab.earlyEvents = null;
       let release, ownedServer;
@@ -524,6 +776,7 @@ function registerExperimentalCodex(vscode, context, makeServer,
         if (!live(tab)) return;
         for (const turn of turns) if (typeof turn.id === "string") tab.seenTurns.add(turn.id);
         tab.messages = turns.flatMap(turn => (Array.isArray(turn.items) ? turn.items : []).map(item => projectItem(item, turn.id)).filter(Boolean));
+        for (const item of tab.messages) loadSubagentResults(tab, item);
         const recovered = tab.recovery?.turnId && turns.find(turn => turn.id === tab.recovery.turnId && ["completed", "failed", "interrupted"].includes(turn.status));
         if (recovered) {
           tab.completedTurnId = recovered.id;
@@ -1080,8 +1333,7 @@ function registerExperimentalCodex(vscode, context, makeServer,
     tab.interrupting = true;
     tab.queuePaused = true;
     try {
-      for (const id of tab.approvals?.keys() || []) tab.server.respond(id, "cancel");
-      tab.approvals?.clear();
+      cancelPendingRequests(tab, expectedTurnId);
       render();
       await tab.server.request("turn/interrupt", { threadId: tab.threadId, turnId: expectedTurnId });
       return { status: "requested", threadId: tab.threadId, turnId: expectedTurnId };

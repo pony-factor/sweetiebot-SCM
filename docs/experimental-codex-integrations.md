@@ -9,7 +9,7 @@ The optional CelestAI sidebar can inspect the integrations exposed by the same C
 - Accepts only HTTP(S) authorization URLs and matches the completion notification to the originating thread and login ID.
 - Reloads MCP configuration only after an explicit confirmation.
 
-The panel does not expose endpoint URLs, access tokens, OAuth credentials, local plugin paths, tool arguments, or tool results. MCP tool activity appears in the conversation stream. Unsupported server-initiated elicitation requests continue to fail closed rather than being accepted without a native confirmation UI.
+The panel does not expose endpoint URLs, access tokens, OAuth credentials, local plugin paths, tool arguments, or tool results. MCP tool activity appears in the conversation stream. Form-mode MCP elicitation is shown through native VS Code prompts after explicit confirmation; values are returned only to the requesting server and are not persisted or forwarded to the webview. URL-based and custom elicitation modes are declined until their completion flows are implemented.
 
 ## Skills
 
@@ -19,11 +19,11 @@ Skills are discovered for the active workspace. Disabled skills can be enabled a
 
 The panel shows connector accessibility, effective enabled/callable state, display-only tool summaries, read-only hints, disabled reasons, and plugin display names when Codex provides them. It does not install or enable connectors, and it does not invoke app tools directly. App details are read in the context of the active thread so the displayed permissions match that conversation.
 
-The panel also reads Codex plugin marketplaces and installed-plugin state. It displays marketplace, source type, installation/enabled state, availability, and public plugin metadata, but does not install, enable, or remove plugins. The independent pane does not implement side-effect approval or interactive connector elicitation; use the official Codex pane for those workflows.
+The panel also reads Codex plugin marketplaces and installed-plugin state. It displays marketplace, source type, installation/enabled state, availability, and public plugin metadata, but does not install, enable, or remove plugins. Command and file-change requests require native, one-time confirmation. Structured Codex user-input questions are presented through native prompts, including password-masked fields. Permission-profile changes and dynamic tool calls remain unsupported and fail closed; use the official Codex pane for those workflows.
 
 ## Instructions, plans, and agents
 
-The panel displays instruction-source paths reported by `thread/start` and `thread/resume`, including applicable `AGENTS.md` files. It does not read or rewrite those files. Existing plan updates remain visible, and subagent tool-call events show their status and child thread ID without exposing the private task prompt.
+The panel displays instruction-source paths reported by `thread/start` and `thread/resume`, including applicable `AGENTS.md` files. It does not read or rewrite those files. Existing plan updates remain visible. Completed subagent tool calls retrieve the child thread and show its final assistant response inside the parent conversation only after verifying the child thread ID, parent thread ID, and workspace. Private task prompts and raw tool arguments are never projected.
 
 Changing collaboration modes is not enabled because the available mode-list API is experimental. Cloud task delegation and retrieval are not exposed through the stable App Server methods reviewed for this implementation.
 

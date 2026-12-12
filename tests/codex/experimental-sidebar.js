@@ -1,7 +1,9 @@
 "use strict";
 
 const assert = require("node:assert/strict");
-const { registerExperimentalCodex, sidebarHtml, checkAccount, permitsWorkspaceWrite } = require("../../extension/codex/experimental-sidebar");
+const { EventEmitter } = require("node:events");
+const { PassThrough } = require("node:stream");
+const { AppServer, registerExperimentalCodex, sidebarHtml, checkAccount, permitsWorkspaceWrite } = require("../../extension/codex/experimental-sidebar");
 
 const { webviewMain } = require("../../extension/codex/experimental-sidebar-view");
 const { registerConversationAdapter } = require("../../extension/codex/experimental-sidebar-adapter");
@@ -84,7 +86,7 @@ function testRenderer() {
   assert.equal(el("tabs").children.find(child => child.dataset.sessionKey === "c").children[1].textContent, "Finished");
   receiveState([a, b, { ...background, busy: true, approvalCount: 2 }]);
   assert.equal(el("chat-title").textContent, "Alpha");
-  assert.equal(el("tabs").children.find(child => child.dataset.sessionKey === "c").children[1].textContent, "Approval (2)");
+  assert.equal(el("tabs").children.find(child => child.dataset.sessionKey === "c").children[1].textContent, "Request (2)");
   receiveState([a, b]);
   const before = el("messages").replacements;
   receiveState([a, { ...b, messages: [{ role: "Codex", text: "Background" }] }]);
@@ -216,6 +218,11 @@ function testRenderer() {
   const copy = el("messages").children[0].children[0].children.find(child => child.tag === "button");
   copy.onclick();
   assert.deepEqual(posted.at(-1), { type: "copyMessage", key: "b", text: "updated output" });
+  const subagent = { role: "Tool", id: "agent-call", turnId: "turn", kind: "collabAgentToolCall", status: "completed", text: "spawnAgent · completed", agents: [{ threadId: "child-thread", status: "completed", result: "Verified child result" }] };
+  receiveState([a, { ...b, messages: [subagent] }]);
+  const agentDetails = el("messages").children[0].children[0];
+  const agentRow = agentDetails.children.find(child => child.className === "subagent-result");
+  assert.equal(agentRow.children[2].textContent, "Verified child result");
 }
 
 async function testRouteAdapter() {
@@ -270,6 +277,34 @@ async function testRouteAdapter() {
   lifecycle.revokeAll();
   assert.equal(created[1].closed, true);
   assert.equal(received.length, 1);
+}
+
+async function testAppServerInteractiveRequests() {
+  const events = [], writes = [];
+  const proc = new EventEmitter();
+  proc.stdout = new PassThrough();
+  proc.stdin = new PassThrough();
+  proc.stdin.on("data", chunk => writes.push(JSON.parse(String(chunk).trim())));
+  proc.kill = () => {};
+  const server = new AppServer("/workspace", message => events.push(message), () => {}, () => proc);
+  const elicitation = { id: "mcp-request", method: "mcpServer/elicitation/request", params: { threadId: "parent", turnId: null, mode: "form" } };
+  const userInput = { id: "input-request", method: "item/tool/requestUserInput", params: { threadId: "parent", turnId: "turn" } };
+  proc.stdout.write(JSON.stringify(elicitation) + "\n");
+  proc.stdout.write(JSON.stringify(userInput) + "\n");
+  proc.stdout.write(JSON.stringify({ id: "unsupported", method: "item/permissions/requestApproval", params: {} }) + "\n");
+  await Promise.resolve();
+  assert.deepEqual(events, [elicitation, userInput]);
+  server.respondRequest("mcp-request", { action: "accept", content: { project: "docs" }, _meta: null });
+  server.respondRequest("input-request", { answers: { project: { answers: ["docs"] } } });
+  server.respond("approval-request", "accept");
+  const unsupported = writes.find(message => message.id === "unsupported");
+  assert.deepEqual(unsupported.error, { code: -32601, message: "Unsupported server request" });
+  assert.deepEqual(writes.filter(message => message.result), [
+    { id: "mcp-request", result: { action: "accept", content: { project: "docs" }, _meta: null } },
+    { id: "input-request", result: { answers: { project: { answers: ["docs"] } } } },
+    { id: "approval-request", result: { decision: "accept" } }
+  ]);
+  server.close("transport test complete");
 }
 
 async function testSharedHost() {
@@ -414,6 +449,7 @@ async function testSharedHost() {
 }
 
 async function main() {
+  await testAppServerInteractiveRequests();
   await testSharedHost();
   testRenderer();
   await testRouteAdapter();
@@ -454,6 +490,8 @@ async function main() {
   let signedIn = true;
   let fallbackShown = false;
   const responses = [];
+  const promptInputs = [];
+  const secretPrompts = [];
   const opened = [];
   let name = "  Research   session  ";
   let provider, receive, configChange, workspaceChange;
@@ -483,13 +521,15 @@ async function main() {
       async showWarningMessage(_text, options, action) {
         if (action === "Enable for this chat") return enableWrite ? action : undefined;
         if (action === "Approve once") { approvalDetails.push(options.detail); return approvalAnswer; }
+        if (action === "Provide answers") return "Provide answers";
+        if (action === "Decline") return "Decline";
         if (action === "Resume without replay") return resumeRecovery ? action : undefined;
         return options?.modal && confirmCommit ? "Continue" : undefined;
       },
       async showQuickPick(items) { return items[0]; },
       async showInformationMessage() { fallbackShown = true; return "Open experimental pane setting"; },
       async showTextDocument(doc) { opened.push(doc); },
-      async showInputBox() { return name; }
+      async showInputBox(options = {}) { if (options.password) secretPrompts.push(options); return promptInputs.length ? promptInputs.shift() : name; }
     }
   };
   const context = {
@@ -511,6 +551,13 @@ async function main() {
         if (method === "configRequirements/read") return Promise.resolve({ requirements: null });
         if (method === "thread/start") return Promise.resolve({ thread: { id: threadId } });
         if (method === "thread/read") {
+          if (params.threadId === "agent-child") return Promise.resolve({ thread: {
+            id: "agent-child", parentThreadId: threadId, cwd,
+            turns: [{ id: "agent-turn", status: "completed", items: [
+              { type: "agentMessage", id: "agent-commentary", phase: "commentary", text: "Working…" },
+              { type: "agentMessage", id: "agent-final", phase: "final_answer", text: "Verified subagent result" }
+            ] }]
+          } });
           if (params.threadId === "unknown") return Promise.reject(Error("Unknown thread"));
           return Promise.resolve({ thread: { id: params.threadId, cwd: params.threadId === "foreign" ? "/outside" : cwd, status: { type: params.threadId === "active" ? "active" : "notLoaded" }, ...(params.threadId === "direct-existing" ? { name: "Direct existing" } : {}) } });
         }
@@ -523,6 +570,7 @@ async function main() {
         throw Error("Unexpected method " + method);
       },
       respond(id, decision) { responses.push({ threadId, id, decision }); },
+      respondRequest(id, result) { responses.push({ threadId, id, result }); },
       close(reason) { if (!this.closed) { this.closed = true; exit(reason || "Disconnected"); } }
     };
     servers.push(server);
@@ -626,6 +674,46 @@ async function main() {
   servers[1].finishStart({ turn: { id: "turn-b" } });
   await second;
   assert.deepEqual(latest().map(t => t.messages.map(m => m.text)), [["First"], ["Second", "Final B"]]);
+  promptInputs.push("release-notes", "4");
+  servers[1].notify({ id: "elicitation-form", method: "mcpServer/elicitation/request", params: {
+    threadId: "thread-2", turnId: null, serverName: "github", mode: "form", message: "Choose a project and priority",
+    requestedSchema: { type: "object", required: ["project", "priority"], properties: {
+      project: { type: "string", title: "Project", minLength: 1, maxLength: 40 },
+      priority: { type: "integer", title: "Priority", minimum: 1, maximum: 5, default: 3 }
+    } }
+  } });
+  await settle();
+  assert.deepEqual(responses.at(-1), { threadId: "thread-2", id: "elicitation-form", result: {
+    action: "accept", content: { project: "release-notes", priority: 4 }, _meta: null
+  } });
+  servers[1].notify({ id: "elicitation-url", method: "mcpServer/elicitation/request", params: {
+    threadId: "thread-2", turnId: null, serverName: "github", mode: "url", message: "Sign in", url: "https://example.invalid", elicitationId: "login"
+  } });
+  await settle();
+  assert.deepEqual(responses.at(-1), { threadId: "thread-2", id: "elicitation-url", result: { action: "decline", content: null, _meta: null } });
+  promptInputs.push("secret-value");
+  servers[1].notify({ id: "user-input", method: "item/tool/requestUserInput", params: {
+    threadId: "thread-2", turnId: "turn-b", itemId: "question",
+    questions: [
+      { id: "scope", header: "Scope", question: "Choose a scope", isOther: false, isSecret: false, options: [{ label: "Read-only", description: "No writes" }] },
+      { id: "token", header: "Token", question: "Enter a token", isOther: false, isSecret: true, options: null }
+    ], isBlocking: true, autoResolutionMs: null
+  } });
+  await settle();
+  assert.deepEqual(responses.at(-1), { threadId: "thread-2", id: "user-input", result: {
+    answers: { scope: { answers: ["Read-only"] }, token: { answers: ["secret-value"] } }
+  } });
+  assert.equal(secretPrompts.at(-1).password, true);
+  assert.equal(JSON.stringify(outputs).includes("secret-value"), false);
+  event(servers[1], "item/completed", { threadId: "thread-2", turnId: "turn-b", item: {
+    id: "agent-call", type: "collabAgentToolCall", tool: "spawnAgent", status: "completed",
+    senderThreadId: "thread-2", receiverThreadIds: ["agent-child"], prompt: "private subagent prompt",
+    model: null, reasoningEffort: null, agentsStates: { "agent-child": { status: "completed", message: null } }
+  } });
+  await settle();
+  const agentCall = latest()[1].messages.find(message => message.id === "agent-call");
+  assert.equal(agentCall.agents[0].result, "Verified subagent result");
+  assert.equal(JSON.stringify(latest()).includes("private subagent prompt"), false);
   event(servers[1], "item/started", { threadId: "thread-2", turnId: "turn-b", item: { id: "cmd", type: "commandExecution", command: "git status", status: "inProgress" } });
   event(servers[1], "item/commandExecution/outputDelta", { threadId: "thread-2", turnId: "turn-b", itemId: "cmd", delta: "\nclean" });
   assert.equal(latest()[1].messages.at(-1).text, "git status\nclean");
@@ -633,7 +721,7 @@ async function main() {
   servers[0].notify({ id: "denied", method: "item/commandExecution/requestApproval", params: { threadId: "thread-1", turnId: "turn-a", command: "git status" } });
   servers[1].notify({ id: "approved", method: "item/commandExecution/requestApproval", params: { threadId: "thread-2", turnId: "turn-b", itemId: "cmd", command: "git status" } });
   await Promise.resolve();
-  assert.deepEqual(responses, [{ threadId: "thread-1", id: "denied", decision: "decline" }, { threadId: "thread-2", id: "approved", decision: "accept" }]);
+  assert.deepEqual(responses.filter(response => response.decision), [{ threadId: "thread-1", id: "denied", decision: "decline" }, { threadId: "thread-2", id: "approved", decision: "accept" }]);
   servers[1].notify({ id: "network", method: "item/commandExecution/requestApproval", params: { threadId: "thread-2", turnId: "turn-b", networkApprovalContext: { host: "example.com" }, command: "git status" } });
   assert.equal(responses.at(-1).decision, "decline");
   assert.ok(approvalDetails[0].includes("Thread: thread-2") && approvalDetails[0].includes("Turn: turn-b") && approvalDetails[0].includes("Request: approved"));
