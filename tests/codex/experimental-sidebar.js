@@ -198,6 +198,8 @@ async function main() {
   let confirmCommit = false;
   let approvalAnswer;
   let enableWrite = false;
+  let resumeRecovery = false;
+  let failSave = false;
   let allowWritePolicy = false;
   let signedIn = true;
   let fallbackShown = false;
@@ -231,6 +233,7 @@ async function main() {
       async showWarningMessage(_text, options, action) {
         if (action === "Enable for this chat") return enableWrite ? action : undefined;
         if (action === "Approve once") return approvalAnswer;
+        if (action === "Resume without replay") return resumeRecovery ? action : undefined;
         return options?.modal && confirmCommit ? "Continue" : undefined;
       },
       async showQuickPick(items) { return items[0]; },
@@ -241,7 +244,10 @@ async function main() {
   };
   const context = {
     subscriptions: [],
-    workspaceState: { get: key => state.get(key), update: async (key, value) => state.set(key, value) }
+    workspaceState: { get: key => state.get(key), update: async (key, value) => {
+      if (failSave) { failSave = false; throw Error("Injected storage failure"); }
+      state.set(key, value);
+    } }
   };
   function backend(cwd, notify, exit) {
     const threadId = "thread-" + (servers.length + 1);
@@ -500,7 +506,61 @@ async function main() {
   assert.equal(latest().find(t => t.threadId === targetId).completion.turnId, "direct-turn");
   assert.ok(!JSON.stringify(adapterState).includes("Direct prompt"));
   assert.ok(!JSON.stringify(outputs).includes("private@example.invalid"));
-  event(servers[2], "account/updated", { authMode: "chatgpt" });
+  await settle();
+  const threadOne = latest().find(t => t.threadId === "thread-1");
+  const priorStarts = recoveredServer.calls.filter(c => c.method === "turn/start").length;
+  failSave = true;
+  assert.equal((await adapter("send", { threadId: "thread-1", text: "Must not send without receipt" })).status, "not-admitted");
+  await settle();
+  assert.equal(recoveredServer.calls.filter(c => c.method === "turn/start").length, priorStarts);
+  failSave = true;
+  await receive({ type: "queue", key: threadOne.key, text: "Must not survive failed queue save" });
+  await settle();
+  assert.equal(latest().find(t => t.threadId === "thread-1").queue.length, 0);
+  const interruptedSend = adapter("send", { threadId: "thread-1", text: "Already attempted" });
+  await settle();
+  event(recoveredServer, "turn/started", { threadId: "thread-1", turn: { id: "uncertain-turn" } });
+  recoveredServer.finishStart({ turn: { id: "uncertain-turn" } });
+  assert.equal((await interruptedSend).status, "admitted");
+  await receive({ type: "queue", key: threadOne.key, text: "Unsent follow-up" });
+  recoveredServer.close("Lost connection");
+  await settle();
+  assert.equal(latest().find(t => t.threadId === "thread-1").recovery, true);
+  assert.equal(latest().find(t => t.threadId === "thread-1").queuePaused, true);
+
+  vscode.workspace.workspaceFolders[0].uri.fsPath = "/other/worktree";
+  workspaceChange();
+  await settle();
+  assert.equal(latest().length, 0);
+  assert.equal((await adapter("sessions")).status, "unavailable");
+  vscode.workspace.workspaceFolders[0].uri.fsPath = "/trusted/project";
+  workspaceChange();
+  await settle();
+  const restored = latest().find(t => t.threadId === "thread-1");
+  assert.ok(restored);
+  assert.equal(restored.recovery, true);
+  assert.deepEqual(restored.queue.map(q => q.text), ["Unsent follow-up"]);
+  const reopened = await adapter("open", { threadId: "thread-1" });
+  assert.equal(reopened.status, "ok");
+  const reopenedServer = servers.at(-1);
+  assert.equal(reopenedServer.calls.find(c => c.method === "thread/resume").params.threadId, "thread-1");
+  assert.equal(reopenedServer.calls.filter(c => c.method === "thread/start").length, 0);
+  assert.equal((await adapter("send", { threadId: "thread-1", text: "Blocked until review" })).status, "not-admitted");
+  await receive({ type: "queueResume", key: restored.key });
+  assert.equal(latest().find(t => t.threadId === "thread-1").recovery, true);
+  resumeRecovery = true;
+  await receive({ type: "queueResume", key: restored.key });
+  await settle();
+  assert.equal(reopenedServer.calls.at(-1).params.input[0].text, "Unsent follow-up");
+  assert.equal(reopenedServer.calls.filter(c => c.method === "turn/start").length, 1);
+  event(reopenedServer, "turn/started", { threadId: "thread-1", turn: { id: "follow-up-turn" } });
+  reopenedServer.finishStart({ turn: { id: "follow-up-turn" } });
+  await settle();
+  event(reopenedServer, "turn/completed", { threadId: "thread-1", turn: { id: "follow-up-turn", status: "completed" } });
+  await settle();
+  event(recoveredServer, "account/updated", { authMode: "chatgpt" });
+  assert.equal(latest().find(t => t.threadId === "thread-1").canSend, true);
+  event(reopenedServer, "account/updated", { authMode: "chatgpt" });
   await settle();
   assert.ok(latest().every(t => t.queue.length === 0));
   assert.ok(latest().every(t => !t.canSend && !t.writeMode && t.messages.length === 0));
