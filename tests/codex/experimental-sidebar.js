@@ -546,8 +546,6 @@ async function main() {
   assert.deepEqual(latest()[0].queue.map(q => q.text), ["Queued A second", "Edited first\nMultiline"]);
   await receive({ type: "queueMove", key: a, id: queueIds[0], direction: -1 });
   await receive({ type: "queueEdit", key: a, id: queueIds[0], text: "Queued A first" });
-  await receive({ type: "saveDraft", key: a, text: "Persistent draft A" });
-  assert.equal(latest()[0].savedDraft, "Persistent draft A");
   await receive({ type: "close", key: a });
   assert.equal(latest().length, 2);
   assert.equal(servers[0].closed, false);
@@ -603,6 +601,8 @@ async function main() {
   assert.equal(servers[0].calls.filter(c => c.method === "turn/start").length, 1);
   servers[0].finishStart({ turn: { id: "turn-a" } });
   await first;
+  await receive({ type: "saveDraft", key: a, text: "Persistent draft A" });
+  assert.equal(latest()[0].savedDraft, "Persistent draft A");
   assert.deepEqual(latest()[0].messages.map(m => m.text), ["First", "Final A"]);
   assert.equal(latest()[0].completion.turnId, "turn-a");
   assert.equal(latest()[0].canSend, false);
