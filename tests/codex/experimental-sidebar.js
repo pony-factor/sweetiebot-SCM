@@ -4,6 +4,7 @@ const assert = require("node:assert/strict");
 const { registerExperimentalCodex, sidebarHtml, checkAccount, permitsWorkspaceWrite } = require("../../extension/codex/experimental-sidebar");
 
 const { webviewMain } = require("../../extension/codex/experimental-sidebar-view");
+const { registerConversationAdapter } = require("../../extension/codex/experimental-sidebar-adapter");
 const { normalizeModels, projectItem, workspaceFile, attachmentFor, parseFileReference } = require("../../extension/codex/experimental-sidebar-features");
 
 function testRenderer() {
@@ -105,8 +106,63 @@ function testRenderer() {
   assert.equal(posted.length, sent);
 }
 
+async function testRouteAdapter() {
+  const handlers = new Map(), created = [], received = [];
+  let consent = false, writable = false, cwd = "/trusted/project", promptDetail;
+  const vscode = {
+    workspace: { isTrusted: true }, env: {},
+    commands: { registerCommand(name, handler) { handlers.set(name, handler); return { dispose() {} }; } },
+    window: { async showWarningMessage(_text, options) { promptDetail = options.detail; return consent ? "Allow local route" : undefined; } }
+  };
+  const backend = {
+    workspace: () => cwd,
+    canRoute: id => id === "thread-a" && !writable,
+    sessions: () => [{ threadId: "thread-a", activity: "ready" }],
+    send: async (id, text) => { received.push({ id, text }); return { status: "admitted" }; }
+  };
+  const transport = {
+    async createRoute(target, handlers) {
+      const route = { handle: target, handlers, closed: false, close() { this.closed = true; } };
+      created.push(route);
+      return route;
+    },
+    async routeRequest(route, type, text) {
+      const entry = created.find(item => item.handle === route);
+      if (!entry || entry.closed || !entry.handlers.available()) return { status: "unavailable" };
+      return type === "send" ? entry.handlers.send(text) : entry.handlers.status();
+    }
+  };
+  const lifecycle = registerConversationAdapter(vscode, { subscriptions: [] }, backend, transport);
+  const call = (name, options) => handlers.get("sweetiebot.celestai." + name)(options);
+  const target = { cwd, threadId: "thread-a" };
+  assert.equal((await call("createRoute", target)).status, "unavailable");
+  assert.equal(created.length, 0);
+  consent = true;
+  assert.equal((await call("createRoute", { ...target, cwd: "/other" })).status, "unavailable");
+  const result = await call("createRoute", target);
+  assert.equal(result.status, "ok");
+  assert.ok(promptDetail.includes("thread-a") && promptDetail.includes(cwd));
+  assert.equal((await call("createRoute", target)).status, "already-enabled");
+  assert.equal((await call("sendRoute", { route: result.route, text: "Direct" })).status, "admitted");
+  assert.deepEqual(received, [{ id: "thread-a", text: "Direct" }]);
+  assert.equal((await call("routeStatus", { route: result.route })).session.threadId, "thread-a");
+  writable = true;
+  assert.equal((await call("sendRoute", { route: result.route, text: "Do not send" })).status, "unavailable");
+  lifecycle.revoke("thread-a");
+  assert.equal(created[0].closed, true);
+  writable = false;
+  const next = await call("createRoute", target);
+  assert.equal(next.status, "ok");
+  cwd = null;
+  assert.equal((await call("routeStatus", { route: next.route })).status, "unavailable");
+  lifecycle.revokeAll();
+  assert.equal(created[1].closed, true);
+  assert.equal(received.length, 1);
+}
+
 async function main() {
   testRenderer();
+  await testRouteAdapter();
   const accountServer = account => ({ request(method, params) { assert.equal(method, "account/read"); assert.deepEqual(params, { refreshToken: false }); return Promise.resolve(account); } });
   await checkAccount(accountServer({ requiresOpenaiAuth: true, account: { type: "chatgpt", email: "example@example.invalid" } }));
   await checkAccount(accountServer({ requiresOpenaiAuth: false, account: null }));
