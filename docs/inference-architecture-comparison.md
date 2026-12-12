@@ -39,16 +39,19 @@ Each mode warms both workload lanes before measuring. The report includes:
 
 - Successful output tokens per second and completed requests per second.
 - Request p50 and p95 latency, failed requests, and output-token counts.
-- Shared-manager queue-wait p50 where the unified path exposes it.
+- Shared-scheduler queue-wait p50 from the direct search lease and manager-backed
+  commit-generation path.
 - System-wide memory before warm-up, after warm-up, and at the highest sampled
   point during the workload.
 
 The dual-server mode routes interactive chat requests to the search server and
 background commit-generation requests to the commit server. The unified mode
-sends both request types through the manager, identifying the sources as
-`search` and `commit` and preserving their interactive and background
-priorities. The same installed model digest must be present in both legacy
-servers and the unified manager's server.
+sends search/chat directly to its single Ollama server while holding the shared
+scheduler lease with the search source and interactive priority. Commit
+generation goes through manager IPC with the commit source and background
+priority. Both paths use the same account-wide scheduler and model-residency
+policy. The same installed model digest must be present in both legacy servers
+and the unified manager's server.
 
 The repository's required Commit system CI group also runs
 `tests/search/inference-manager.py`. Its cross-feature regression invokes the
@@ -106,7 +109,7 @@ The benchmark:
 - Accepts only plain-HTTP loopback endpoints for the legacy servers, disables
   proxy use, and rejects redirects.
 - Requires affirmative cloud-disabled status from each server before sending
-  prompts. The unified manager independently enforces its local-only policy.
+  prompts. The unified search client and manager independently require cloud-disabled status.
 - Verifies the exact installed model tag, local metadata, and SHA-256 digest.
 - Does not download models, expose prompts or responses in reports, or alter
   server configuration.
