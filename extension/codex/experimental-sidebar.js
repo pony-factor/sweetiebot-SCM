@@ -3,7 +3,7 @@
 const { spawn } = require("node:child_process");
 const { createInterface } = require("node:readline");
 const { sidebarHtml } = require("./experimental-sidebar-view");
-const { registerConversationAdapter } = require("./experimental-sidebar-adapter");
+const { registerConversationAdapter, validThreadId } = require("./experimental-sidebar-adapter");
 const { MAX_DIFF, MAX_ATTACHMENTS, bounded, normalizeModels, projectItem, upsertItem, workspaceFile, attachmentFor, parseFileReference } = require("./experimental-sidebar-features");
 
 const VIEW = "sweetiebot.experimentalCodex";
@@ -143,7 +143,7 @@ function registerExperimentalCodex(vscode, context, makeServer = (...args) => ne
     const saved = context.workspaceState.get(SAVED_TABS);
     if (saved?.cwd !== cwd || !Array.isArray(saved.ids)) return;
     for (const threadId of [...new Set(saved.ids)].slice(0, 8)) {
-      if (typeof threadId !== "string" || !threadId || threadId.length > 256) continue;
+      if (!validThreadId(threadId)) continue;
       const key = String(++count);
       const label = Array.isArray(saved.sessions) ? normalizeLabel(saved.sessions.find(s => s?.id === threadId)?.label) : "";
       tabs.set(key, { key, label: label || "Chat " + count, cwd, threadId, verified: true, busy: false, status: "Reconnect to resume", messages: [] });
@@ -269,9 +269,13 @@ function registerExperimentalCodex(vscode, context, makeServer = (...args) => ne
       const result = await tab.server.request(resuming ? "thread/resume" : "thread/start",
         { cwd: tab.cwd, ...policy, ...(resuming ? { threadId: tab.threadId, excludeTurns: false } : {}) });
       const thread = result?.thread;
-      if (typeof thread?.id !== "string" || (resuming && thread.id !== tab.threadId) || (resuming ? thread.cwd !== tab.cwd : thread.cwd && thread.cwd !== tab.cwd)) throw new Error("Unexpected Codex thread identity or workspace");
-      if (!live(tab)) {
+      if (!validThreadId(thread?.id) || (resuming && thread.id !== tab.threadId) || (resuming ? thread.cwd !== tab.cwd : thread.cwd && thread.cwd !== tab.cwd)) throw new Error("Unexpected Codex thread identity or workspace");
+      if (!live(tab) || tab.server.closed) {
         tab.server.close();
+        return;
+      }
+      if (thread.status?.type === "active" || thread.turns?.some(turn => turn.status === "inProgress")) {
+        tab.server.close("Thread still active; reconnect when its existing turn finishes");
         return;
       }
       tab.threadId = thread.id;
@@ -289,10 +293,6 @@ function registerExperimentalCodex(vscode, context, makeServer = (...args) => ne
         if (!live(tab)) return;
         tab.messages = turns.flatMap(turn => (Array.isArray(turn.items) ? turn.items : []).map(item => projectItem(item, turn.id)).filter(Boolean));
       }
-      if (thread.status?.type === "active" || thread.turns?.some(turn => turn.status === "inProgress")) {
-        tab.server.close("Thread still active; reconnect when its existing turn finishes");
-        return;
-      }
       tab.status = tab.historyLimited ? "Read-only · recent history only" : "Read-only · ready";
     } catch (error) {
       tab.server?.close();
@@ -300,7 +300,7 @@ function registerExperimentalCodex(vscode, context, makeServer = (...args) => ne
     } finally {
       tab.connecting = false;
       tab.busy = false;
-      if (!tab.verified && tabs.get(tab.key) === tab) {
+      if (tab.threadId && !tab.verified && tabs.get(tab.key) === tab) {
         tab.server?.close();
         tabs.delete(tab.key);
       }
@@ -315,6 +315,7 @@ function registerExperimentalCodex(vscode, context, makeServer = (...args) => ne
       return;
     }
     if (existing) {
+      if (!validThreadId(existing.id)) return;
       const known = [...tabs.values()].find(t => t.threadId === existing.id && live(t));
       if (known) return known;
     }
@@ -556,14 +557,13 @@ function registerExperimentalCodex(vscode, context, makeServer = (...args) => ne
     if (!cwd || promptingId) return;
     promptingId = true;
     try {
-      const valid = id => typeof id === "string" && /^[A-Za-z0-9_-]{1,256}$/.test(id);
-      const id = await vscode.window.showInputBox({ title: "Open Codex thread by ID", prompt: "Enter the persistent thread ID for this workspace", validateInput: value => valid(value.trim()) ? undefined : "Enter a valid thread ID" });
-      if (!id || !valid(id.trim()) || workspaceCwd() !== cwd) return;
+      const id = await vscode.window.showInputBox({ title: "Open Codex thread by ID", prompt: "Enter the persistent thread ID for this workspace", validateInput: value => validThreadId(value.trim()) ? undefined : "Enter a valid thread ID" });
+      if (!id || !validThreadId(id.trim()) || workspaceCwd() !== cwd) return;
       const existing = byThread(id.trim());
       let tab = existing;
       if (!tab) tab = await createTab({ id: id.trim() });
       else if (!tab.busy && !tab.starting && !tab.configuring && (!tab.server || tab.server.closed)) await connect(tab);
-      if (!tab || !live(tab) || !tab.verified) {
+      if (!tab || !live(tab) || !tab.verified || tab.server?.closed) {
         if (workspaceCwd() === cwd) void vscode.window.showWarningMessage("Could not open that thread in this workspace.");
         return;
       }
