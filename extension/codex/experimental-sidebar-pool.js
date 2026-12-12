@@ -1,0 +1,189 @@
+"use strict";
+
+// Protocol baseline reviewed against the official rust-v0.177.3 schema.
+// Unknown versions must use the existing isolated transport until reviewed.
+const SUPPORTED_VERSION = "0.177.3";
+const validThread = id => typeof id === "string" && /^[A-Za-z0-9_-]{1,256}$/.test(id);
+const globalMethods = new Set(["account/read", "config/read", "configRequirements/read", "model/list", "thread/list"]);
+const threadMethods = new Set(["thread/read", "thread/resume", "thread/turns/list", "turn/start", "turn/interrupt"]);
+const supported = result => typeof result?.userAgent === "string" &&
+  /(?:^|[ /])0\.177\.3(?:$|[\s;)])/.test(result.userAgent) &&
+  ["unix", "windows"].includes(result.platformFamily) &&
+  typeof result.platformOs === "string";
+
+function createWorkspacePool(makeServer) {
+  const pools = new Map();
+
+  function acquire(cwd, onEvent, onExit) {
+    let pool = pools.get(cwd);
+    if (!pool || pool.server.closed || pool.stopping) {
+      pool = { cwd, leases: new Set(), owners: new Map(), approvals: new Map(), retired: new Map(), stopping: false };
+      const current = pool;
+      const finish = (lease, reason) => {
+        if (lease.closed) return;
+        lease.closed = true;
+        lease.onExit(reason);
+      };
+      pool.finish = finish;
+      pool.shutdown = reason => {
+        if (pool.stopping) return;
+        pool.stopping = true;
+        pool.server.close(reason);
+      };
+      pool.server = makeServer(cwd, message => {
+        if (current.stopping) return;
+        const { method, params = {}, id } = message;
+        if (method === "account/updated") {
+          // The host invalidates all tabs; deliver the global event only once.
+          const first = [...current.leases].find(lease => !lease.closed && lease.ready);
+          if (first) first.onEvent(message);
+          current.shutdown("Codex account changed; reconnect");
+          return;
+        }
+        const threadId = params.threadId;
+        const lease = current.owners.get(threadId);
+        if (method === "thread/closed") {
+          const retired = current.retired.get(threadId);
+          if (retired) { current.retired.delete(threadId); retired.resolve(); }
+          if (lease && !lease.closed) current.shutdown("An owned Codex thread closed; reconnect");
+          return;
+        }
+        if (id !== undefined) {
+          if (!lease || lease.closed || !lease.ready) {
+            current.server.respond(id, "decline");
+            return;
+          }
+          // Request IDs belong to the physical connection, not a tab.
+          if (current.approvals.has(id)) return;
+          if (current.approvals.size >= 4096) { current.shutdown("Shared approval request limit reached"); return; }
+          current.approvals.set(id, lease);
+        }
+        if (!lease || lease.closed) return;
+        if (method === "serverRequest/resolved") {
+          if (current.approvals.get(params.requestId) !== lease) return;
+          current.approvals.delete(params.requestId);
+        }
+        if (method === "turn/completed") {
+          if (lease.turnId && params.turn?.id === lease.turnId) lease.turnId = null;
+          else if (lease.starting && validThread(params.turn?.id)) lease.earlyCompletion = params.turn.id;
+        }
+        lease.onEvent(message);
+      }, reason => {
+        current.stopping = true;
+        if (pools.get(cwd) === current) pools.delete(cwd);
+        for (const lease of current.leases) {
+          finish(lease, reason);
+          Promise.resolve(current.server.terminated).then(lease.resolve);
+        }
+        for (const retired of current.retired.values()) Promise.resolve(current.server.terminated).then(retired.resolve);
+        current.leases.clear();
+        current.owners.clear();
+        current.approvals.clear();
+        current.retired.clear();
+      });
+      pools.set(cwd, pool);
+      pool.initialized = Promise.resolve().then(async () => {
+        const result = await current.server.initialize();
+        if (!supported(result)) {
+          current.shutdown("Unsupported shared App Server protocol; disable shared mode or use the official Codex pane.");
+          throw Error("Shared mode requires reviewed Codex " + SUPPORTED_VERSION + " protocol metadata.");
+        }
+      });
+      // Every lease awaits this same promise; suppress an unhandled rejection if disposed first.
+      void pool.initialized.catch(() => {});
+    }
+    const current = pool;
+    let resolve;
+    const terminated = new Promise(done => { resolve = done; });
+    const lease = { onEvent, onExit, resolve, terminated, closed: false, ready: false, threadId: null, pending: 0, turnId: null, starting: false };
+    current.leases.add(lease);
+
+    const assertOpen = () => {
+      if (lease.closed || current.stopping || current.server.closed) throw Error("Shared App Server is disconnected");
+    };
+    const bind = id => {
+      if (!validThread(id) || (lease.threadId && lease.threadId !== id) ||
+          (current.owners.has(id) && current.owners.get(id) !== lease) || current.retired.has(id)) {
+        current.shutdown("Conflicting shared thread identity");
+        throw Error("Conflicting shared thread identity");
+      }
+      lease.threadId = id;
+      current.owners.set(id, lease);
+    };
+
+    return {
+      get closed() { return lease.closed || current.stopping || current.server.closed; },
+      terminated,
+      async initialize() { await current.initialized; assertOpen(); lease.ready = true; },
+      async request(method, params = {}) {
+        assertOpen();
+        if (!lease.ready) throw Error("Shared App Server not initialized");
+        if (method === "thread/start") {
+          if (lease.threadId || params.cwd !== cwd) throw Error("Invalid shared thread start");
+        } else if (method === "thread/read" || method === "thread/resume") {
+          if (!validThread(params.threadId) || (method === "thread/resume" && params.cwd !== cwd)) throw Error("Invalid shared thread target");
+          bind(params.threadId);
+        } else if (threadMethods.has(method)) {
+          if (!lease.threadId || params.threadId !== lease.threadId) throw Error("Foreign shared thread target");
+        } else if (!globalMethods.has(method) || (params.cwd !== undefined && params.cwd !== cwd)) throw Error("Unsupported shared App Server operation");
+        if (method === "turn/start") {
+          if (lease.starting || lease.turnId) throw Error("Shared thread already has an active turn");
+          lease.starting = true;
+        }
+        if (method === "turn/interrupt" && params.turnId !== lease.turnId) throw Error("Foreign shared turn target");
+        lease.pending++;
+        try {
+          const result = await current.server.request(method, params);
+          assertOpen();
+          if (method === "thread/start" || method === "thread/resume") bind(result?.thread?.id);
+          if (method === "turn/start") {
+            if (!validThread(result?.turn?.id)) { current.shutdown("Invalid shared turn identity"); throw Error("Invalid shared turn identity"); }
+            lease.turnId = result.turn.id;
+            // Completion can precede the request response; only clear on exact match.
+            if (lease.earlyCompletion === lease.turnId) lease.turnId = null;
+          }
+          return result;
+        } catch (error) {
+          // Mutating request failures have uncertain server state; never retry or reuse it.
+          if (["thread/start", "thread/resume", "turn/start", "turn/interrupt"].includes(method)) current.shutdown("Shared App Server request failed; reconnect before retrying");
+          throw error;
+        } finally {
+          lease.pending--;
+          if (method === "turn/start") { lease.starting = false; lease.earlyCompletion = null; }
+        }
+      },
+      respond(id, decision) {
+        assertOpen();
+        if (current.approvals.get(id) !== lease) return;
+        current.approvals.delete(id);
+        current.server.respond(id, decision);
+      },
+      close(reason = "Disconnected") {
+        if (lease.closed) return;
+        if (lease.pending || lease.starting || lease.turnId || [...current.approvals.values()].includes(lease)) {
+          current.shutdown(reason);
+          return;
+        }
+        current.finish(lease, reason);
+        current.leases.delete(lease);
+        if (lease.threadId) current.owners.delete(lease.threadId);
+        if (!current.leases.size) {
+          Promise.resolve(current.server.terminated).then(resolve);
+          current.shutdown(reason);
+          return;
+        }
+        if (!lease.threadId) { resolve(); return; }
+        // Unsubscribe does not imply unload. Keep the ownership receipt until
+        // thread/closed or physical exit, including on older/unknown responses.
+        current.retired.set(lease.threadId, { resolve });
+        void current.server.request("thread/unsubscribe", { threadId: lease.threadId }).then(result => {
+          if (result?.status === "notLoaded") { current.retired.delete(lease.threadId); resolve(); }
+          else if (result?.status !== "unsubscribed" && result?.status !== "notSubscribed") current.shutdown("Shared thread detach could not be verified");
+        }, () => current.shutdown("Shared thread detach failed; reconnect"));
+      }
+    };
+  }
+  return { acquire, closeAll() { for (const pool of pools.values()) pool.shutdown("Shared workspace disconnected"); } };
+}
+
+module.exports = { createWorkspacePool, supported, SUPPORTED_VERSION };
