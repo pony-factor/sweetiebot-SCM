@@ -5,9 +5,11 @@ const { randomBytes } = require("node:crypto");
 const { createGit } = require("./git");
 const pullRequests = require("./pull-requests");
 const worktrees = require("./worktrees");
+const { registerHistory } = require("./history-panel");
 
 function activate(context) {
   const git = createGit();
+  const openHistory = registerHistory(vscode, context, git);
   const provider = {
     resolveWebviewView(view) {
       const webview = view.webview;
@@ -25,7 +27,8 @@ function activate(context) {
         '<button id="home" class="icon" title="Return home" aria-label="Return home">⌂</button>' +
         '<button id="managedNew" class="icon" title="New pony branch" aria-label="New pony branch">＋</button>' +
         '<button id="sync" class="icon" title="Sync (fast-forward only)" aria-label="Sync branch">↻</button>' +
-        '<button id="publish" class="icon" title="Publish branch" aria-label="Publish branch">↑</button></div>' +
+        '<button id="publish" class="icon" title="Publish branch" aria-label="Publish branch">↑</button>' +
+        '<button id="history" class="icon" title="Open history graph" aria-label="Open history graph">⑂</button></div>' +
         '<div id="branchPicker" hidden><input id="filter" type="search" placeholder="Filter branches" aria-label="Filter branches">' +
         '<ul id="branches" class="branch-list"></ul>' +
         '<button id="newBranch" class="secondary">New local branch (in place)</button></div>' +
@@ -78,6 +81,10 @@ function activate(context) {
               .filter(folder => folder.uri.scheme === "file").map(folder => git.rootAt(folder.uri.fsPath)));
             if (!current.includes(selected)) throw new Error("Repository is no longer in this workspace.");
             const root = selected;
+            if (message.type === "history") {
+              await openHistory(root);
+              return;
+            }
             if (message.type === "stage" || message.type === "unstage") {
               await git.change(root, message.type, message.file);
             } else if (message.type === "commit" || message.type === "both") {

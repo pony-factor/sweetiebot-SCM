@@ -18,7 +18,9 @@ Generate AI message calls the installed Sweetiebot commit engine through Python,
 
 Find PR and Create PR reuse the existing GitHub/Kefania services in the sibling extension source tree, including fork and stack targeting. They require the existing Sweetiebot authentication and Kefania setup. Creation requires a published local HEAD and explicit confirmation; existing PRs are opened instead of duplicated. There are no merge or PR editing controls.
 
-This is not a full replacement yet: graph, diffs, fully independent worktree lifecycle and cleanup, staging groups, automated background commits, and PR review/merge remain outside the prototype. It does not change the standard installer or automatically disable native SCM. Use an isolated test checkout and avoid concurrent writes from other SCM clients.
+Phase four adds a separate History editor tab, opened from the standalone SCM branch bar, view title, or Sweetiebot: Open History Graph command. The graph reads local Git history directly; it is independent of both SCM sidebars and does not fetch or mutate refs. Select all local refs or current-branch history, load up to 1,000 commits in 100-commit increments, search loaded rows without breaking topology, inspect commit metadata and a read-only first-parent patch, and copy the full SHA. Reopening focuses the existing tab for that checkout. The Open in New Window button uses VS Code's editor-window action when available; the tab can also be moved using the native editor controls. Refresh reloads the local snapshot. History does not require the companion extension or Git wrapper.
+
+This is not a full replacement yet: native diff editor integration, fully independent worktree lifecycle and cleanup, staging groups, automated background commits, and PR review/merge remain outside the prototype. It does not change the standard installer or automatically disable native SCM. Use an isolated test checkout and avoid concurrent writes from other SCM clients.
 
 Run unit tests from the repository root:
 

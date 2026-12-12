@@ -2,13 +2,14 @@
   "name": "sweetiebot-standalone-scm",
   "displayName": "Sweetiebot Standalone SCM",
   "publisher": "pony-factor",
-  "version": "0.0.3",
+  "version": "0.0.4",
   "engines": {
     "vscode": "^1.106.0"
   },
   "main": "./extension.js",
   "activationEvents": [
-    "onView:sweetiebotStandalone.changes"
+    "onView:sweetiebotStandalone.changes",
+    "onCommand:sweetiebotStandalone.openHistory"
   ],
   "capabilities": {
     "untrustedWorkspaces": {
@@ -34,9 +35,25 @@
           "type": "webview"
         }
       ]
+    },
+    "commands": [
+      {
+        "command": "sweetiebotStandalone.openHistory",
+        "title": "Sweetiebot: Open History Graph",
+        "icon": "$(git-commit)"
+      }
+    ],
+    "menus": {
+      "view/title": [
+        {
+          "command": "sweetiebotStandalone.openHistory",
+          "when": "view == sweetiebotStandalone.changes",
+          "group": "navigation"
+        }
+      ]
     }
   },
   "scripts": {
-    "test": "node --test git.test.js pull-requests.test.js worktrees.test.js"
+    "test": "node --test git.test.js pull-requests.test.js worktrees.test.js history.test.js"
   }
 }

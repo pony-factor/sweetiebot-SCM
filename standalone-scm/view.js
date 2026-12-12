@@ -42,6 +42,7 @@ function render() {
   $("repo").disabled = busy;
   $("message").disabled = busy || !root;
   $("refresh").disabled = busy;
+  $("history").disabled = busy || !root;
   $("suggest").disabled = busy || !root || !files.some(file => file.staged) || files.some(file => file.conflict);
   $("branch").disabled = busy || !root;
   $("home").disabled = busy || !root || !managed;
@@ -125,7 +126,7 @@ $("filter").addEventListener("input", renderBranches);
 $("filter").addEventListener("keydown", event => {
   if (event.key === "Escape") { closePicker(); $("branch").focus(); }
 });
-for (const id of ["commit", "both", "push", "refresh", "suggest", "newBranch", "sync", "publish", "findPr", "createPr", "home", "managedNew"]) {
+for (const id of ["commit", "both", "push", "refresh", "suggest", "newBranch", "sync", "publish", "findPr", "createPr", "home", "managedNew", "history"]) {
   $(id).addEventListener("click", () => send(id, { message: $("message").value }));
 }
 window.addEventListener("message", ({ data }) => {
