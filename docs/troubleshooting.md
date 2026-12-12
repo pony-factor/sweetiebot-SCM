@@ -15,7 +15,7 @@ Use non-destructive inspection first; do not force-push, reset history, delete w
 | Merge blocked | Live head/base, checks, rules, stack relationship | Repair on PR head without bypassing checks |
 | EFS incomplete | Scope, mode, exclusions, model, file-size/file-count limits | Try Exact, correct model/scope, then reindex if needed |
 | Codex toggle ineffective | Installed Codex/VS Code version, patch anchors | Treat unsupported patch as skipped |
-| Local inference manager unavailable | Same VS Code launch tree, manager socket ownership, and redacted diagnostics | Use the documented manager restart; do not delete socket or lease files |
+| Local inference manager unavailable | Same VS Code launch tree, manager process, socket ownership, and redacted diagnostics | Retry a supported feature request so request_manager can start the manager on demand; use Restart manager only if it is responsive. Do not delete socket or lease files |
 | Inference queued or queue full | Local Inference Diagnostics, queue wait, active reservations, and terminal event | Let admitted work finish, then retry explicitly; do not bypass admission |
 | Ollama cloud status rejected | Local endpoint and affirmative cloud-disabled status | Follow the local Ollama configuration procedure; unknown status fails closed |
 | Interrupted or uncertain inference result | Request ID and queued/admitted/finished diagnostics | Treat generation as uncertain; do not automatically replay it |
