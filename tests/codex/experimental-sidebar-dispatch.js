@@ -83,9 +83,13 @@ async function main() {
   assert.equal((await ledger.status(next)).status, "uncertain");
 
   const independent = target("task-004", b.threadId);
-  const other = ledger.dispatch(independent, "Independent");
+  const mutable = { ...independent };
+  const other = ledger.dispatch(mutable, "Independent");
+  mutable.threadId = a.threadId;
   await settle();
-  b.lastCompletion = { turnId: "turn-b", status: "interrupted" };
+  assert.equal(sent.at(-1).id, b.threadId);
+  await ledger.observe(cwd, b.threadId, { turnId: "turn-b", status: "interrupted" });
+  b.lastCompletion = { turnId: "later-turn", status: "completed" };
   resolveSend({ status: "admitted", threadId: b.threadId, turnId: "turn-b" });
   assert.equal((await other).receipt.completion, "interrupted");
   cwd = "/other";
