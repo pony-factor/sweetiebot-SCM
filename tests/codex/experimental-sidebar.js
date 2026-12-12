@@ -3,7 +3,92 @@
 const assert = require("node:assert/strict");
 const { registerExperimentalCodex, sidebarHtml } = require("../../extension/codex/experimental-sidebar");
 
+const { webviewMain } = require("../../extension/codex/experimental-sidebar-view");
+
+function testRenderer() {
+  const posted = [];
+  const elements = new Map();
+  let receive;
+  const document = { activeElement: null, createElement: () => new Element(), getElementById: id => elements.get(id) };
+  class Element {
+    constructor() {
+      this.children = [];
+      this.dataset = {};
+      this.attributes = {};
+      this.value = "";
+      this.textContent = "";
+      this.scrollTop = 0;
+      this.scrollHeight = 300;
+      this.clientHeight = 100;
+      this.replacements = 0;
+    }
+    append(...children) { this.children.push(...children); }
+    replaceChildren(...children) { this.children = children; this.replacements++; }
+    setAttribute(key, value) { this.attributes[key] = value; }
+    focus() { document.activeElement = this; }
+    requestSubmit() { this.onsubmit({ preventDefault() {} }); }
+  }
+  for (const id of ["tabs", "filter", "messages", "chat-title", "status", "composer", "draft", "send", "stop", "reconnect", "rename", "close", "new", "scm", "commit", "settings"]) {
+    elements.set(id, new Element());
+  }
+  const el = id => elements.get(id);
+  const receiveState = (tabs, available = true) => receive({ data: { type: "state", tabs, available } });
+  const select = key => el("tabs").children.find(child => child.dataset.sessionKey === key).onclick();
+  const draft = value => { el("draft").value = value; el("draft").oninput(); };
+  webviewMain(document, { addEventListener(type, fn) { assert.equal(type, "message"); receive = fn; } }, { postMessage: message => posted.push(message) });
+  assert.equal(posted[0].type, "ready");
+  const a = { key: "a", label: "Alpha", canSend: true, messages: [{ role: "Codex", text: "<script>literal</script>" }] };
+  const b = { key: "b", label: "Beta", canSend: true, messages: [] };
+  receiveState([a]);
+  assert.equal(el("messages").children[0].children[1].textContent, "<script>literal</script>");
+  draft("Draft A");
+  el("messages").scrollTop = 42;
+  receiveState([a, b]);
+  assert.equal(el("chat-title").textContent, "Beta");
+  assert.equal(el("draft").value, "");
+  draft("Draft B");
+  select("a");
+  assert.equal(el("draft").value, "Draft A");
+  assert.equal(el("messages").scrollTop, 42);
+  const before = el("messages").replacements;
+  receiveState([a, { ...b, messages: [{ role: "Codex", text: "Background" }] }]);
+  assert.equal(el("messages").replacements, before);
+  assert.equal(el("draft").value, "Draft A");
+  el("filter").value = "bet";
+  el("filter").oninput();
+  assert.deepEqual(el("tabs").children.map(child => child.dataset.sessionKey), ["b"]);
+  select("b");
+  assert.equal(el("draft").value, "Draft B");
+  let prevented = false;
+  const key = { key: "Enter", metaKey: true, preventDefault() { prevented = true; } };
+  el("draft").onkeydown({ ...key, isComposing: true });
+  assert.equal(prevented, false);
+  el("draft").onkeydown(key);
+  assert.equal(prevented, true);
+  assert.deepEqual(posted.at(-1), { type: "send", key: "b", text: "Draft B" });
+  draft("Edited B");
+  receive({ data: { type: "accepted", key: "b", text: "Draft B" } });
+  assert.equal(el("draft").value, "Edited B");
+  receive({ data: { type: "accepted", key: "b", text: "Edited B" } });
+  assert.equal(el("draft").value, "");
+  el("commit").onclick();
+  assert.deepEqual(posted.at(-1), { type: "scm", action: "commit" });
+  receiveState([a, { ...b, busy: true, canSend: false, cancellable: true }]);
+  assert.equal(el("close").disabled, true);
+  el("draft").onkeydown({ key: "Escape", preventDefault() {} });
+  assert.deepEqual(posted.at(-1), { type: "stop", key: "b" });
+  receiveState([a, b], false);
+  assert.equal(el("send").disabled, true);
+  assert.equal(el("rename").disabled, true);
+  assert.equal(el("commit").disabled, true);
+  const sent = posted.length;
+  draft("Do not send");
+  el("composer").requestSubmit();
+  assert.equal(posted.length, sent);
+}
+
 async function main() {
+  testRenderer();
   const state = new Map();
   const servers = [];
   const outputs = [];
