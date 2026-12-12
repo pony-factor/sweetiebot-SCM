@@ -98,7 +98,8 @@ SCHEDULED_TRANSPORTS = {
 MANAGED_FEATURE_CLIENTS = {
     "extension/codex/ai-review-reply.js": (
         "require('../search/ollama')",
-        "requestJson(",
+        "request = requestJson",
+        "request(ollamaUrl, '/api/generate'",
     ),
     "extension/commits/chatgpt-title.js": (
         "require('../search/ollama')",
