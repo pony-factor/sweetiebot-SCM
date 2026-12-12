@@ -1,11 +1,8 @@
 'use strict';
 
-// Explicit, interactive ChatGPT title suggestions never alter Git history.
-// Background commit generation and post-commit spellcheck still use Ollama.
+// Manual local title suggestions never alter Git history.
 const {execFile} = require('node:child_process');
 const {promisify} = require('node:util');
-const {startNativeSpellcheckBridge} = require('./spellcheck/native-bridge');
-const {resolveChatgptReviewProjectUrl} = require('../codex/chatgpt-project');
 
 const execFileAsync = promisify(execFile);
 const MAX_DIFF = 16000;
