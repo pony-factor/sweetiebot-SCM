@@ -462,11 +462,11 @@ def ollama_request(endpoint, body, timeout, priority, include_queue_wait=False,
             priority, reserve_mib=reservation, source=source, operation=endpoint,
             group_key=group, resident_key=resident, model_key=model, load_metrics=load_metrics,
             generation_metrics=generation_metrics,
-            wait_timeout=queue_timeout(timeout, include_queue_wait),
+            wait_timeout=queue_timeout(timeout, include_queue_wait and source == "commit"),
             cancelled=inference_ipc.request_cancelled,
         ) as waited:
             inference_ipc.ensure_request_active()
-            if include_queue_wait:
+            if include_queue_wait and source == "commit":
                 deadline = monotonic() + timeout
             if wake_recovery is not None:
                 wake_recovery.prepare(remaining_budget(deadline))
