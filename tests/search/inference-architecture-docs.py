@@ -14,7 +14,7 @@ class SharedInferenceArchitectureDocsTests(unittest.TestCase):
         self.assertIn("[Shared inference architecture](shared-inference-architecture.md)", index)
 
     def test_guide_covers_the_current_architecture_and_lifecycle(self):
-        content = DOC.read_text(encoding="utf-8").lower()
+        content = " ".join(DOC.read_text(encoding="utf-8").lower().split())
         required = (
             "account-wide scheduler",
             "manager ipc",
