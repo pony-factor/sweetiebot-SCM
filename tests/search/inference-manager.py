@@ -948,5 +948,64 @@ class InferenceManagerTests(unittest.TestCase):
             request.assert_called_once_with(value, wake)
 
 
+class WarmStartupBenchmarkTests(unittest.TestCase):
+    def setUp(self):
+        import importlib.util
+        path = _sb_path(__file__).resolve().parents[2] / "scripts/ci/benchmark-warm-start.py"
+        spec = importlib.util.spec_from_file_location("warm_start_benchmark", path)
+        self.benchmark = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(self.benchmark)
+        self.inventory = {"models": [{"name": "fixture:test", "digest": "fixture-digest",
+                                      "context_length": 4096}]}
+
+    def test_warm_samples_exclude_prime_and_report_distinct_timing(self):
+        ticks = iter([0, 1000, 2000, 2200, 3000, 3400])
+        responses = [
+            {"manager_result": {"done": True, "load_duration": load,
+                                "response": "not included"}, "queue_wait_ms": queue}
+            for load, queue in [(800, 10), (20, 2), (40, 4)]
+        ]
+        request = Mock(side_effect=responses)
+        probe = Mock(return_value=self.inventory)
+        report = self.benchmark.benchmark("fixture:test", 2, request=request,
+                                          probe=probe, clock=lambda: next(ticks))
+        self.assertEqual(report["priming"], {"wall_ns": 1000, "provider_load_ns": 800,
+                                             "queue_wait_ms": 10})
+        self.assertEqual(report["warm_median"], {"wall_ns": 300, "provider_load_ns": 30,
+                                                 "queue_wait_ms": 3})
+        self.assertEqual(report["sample_count"], 2)
+        self.assertEqual(len(report["warm_samples"]), 2)
+        self.assertEqual(request.call_count, 3)
+        self.assertEqual(probe.call_count, 5)
+        for call in request.call_args_list:
+            self.assertEqual(call.args[0], "inference.request")
+            self.assertEqual(call.args[1]["payload"]["options"]["num_ctx"], 4096)
+            self.assertEqual(call.args[1]["priority"], "background")
+        self.assertNotIn("not included", json.dumps(report))
+        self.assertNotIn("fixture-digest", json.dumps(report))
+
+    def test_lost_or_changed_residency_is_not_counted_as_warm(self):
+        request = Mock(return_value={"manager_result": {"done": True, "load_duration": 0},
+                                     "queue_wait_ms": 0})
+        for inventory in ({"models": []}, {"models": [
+                {**self.inventory["models"][0], "digest": "changed"}]}):
+            with self.subTest(inventory=inventory):
+                probe = Mock(side_effect=[self.inventory, self.inventory, inventory])
+                with self.assertRaises(ValueError):
+                    self.benchmark.benchmark("fixture:test", 1, request=request, probe=probe)
+
+    def test_missing_timing_and_invalid_parameters_fail_closed(self):
+        request = Mock(return_value={"manager_result": {"done": True}, "queue_wait_ms": 0})
+        with self.assertRaises(ValueError):
+            self.benchmark.benchmark("fixture:test", 1, request=request)
+        request.reset_mock()
+        for model, count in (("fixture:cloud", 1), ("fixture", 1), ("fixture:test", 0),
+                             ("fixture:test", 31)):
+            with self.assertRaises(ValueError):
+                self.benchmark.benchmark(model, count, request=request)
+        request.assert_not_called()
+
+
+
 if __name__ == "__main__":
     unittest.main()
