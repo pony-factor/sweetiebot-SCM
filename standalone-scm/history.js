@@ -5,7 +5,8 @@ const { promisify } = require("node:util");
 const { environment } = require("./git");
 const execute = promisify(execFile);
 const PAGE = 100;
-const MAX = 1000;
+const MAX = 5000;
+const MAX_BLOB = 1024 * 1024;
 const oid = value => typeof value === "string" && /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(value);
 
 function parseLog(raw) {
@@ -57,14 +58,26 @@ function layout(commits) {
   }
   return { rows, width, continuation: lanes.length };
 }
+function parseFiles(raw) {
+  const fields = String(raw).split("\0");
+  if (fields.at(-1) === "") fields.pop();
+  if (fields.length % 2) throw new Error("Unexpected changed-file format.");
+  const files = [];
+  for (let i = 0; i < fields.length; i += 2) {
+    const [status, file] = fields.slice(i, i + 2);
+    if (!/^[ADMT]$/.test(status) || !file) throw new Error("Unexpected changed-file record.");
+    files.push({ status, file });
+  }
+  return files;
+}
 function createHistory({ run = execute } = {}) {
-  async function read(root, args) {
+  async function read(root, args, encoding = "utf8") {
     const { stdout } = await run(process.env.SCM_TOOLKIT_REAL_GIT || "git",
       ["--no-pager", "--no-replace-objects", ...args], {
         cwd: root, env: { ...environment(), GIT_NO_LAZY_FETCH: "1", GIT_OPTIONAL_LOCKS: "0" },
-        timeout: 20000, maxBuffer: 8 * 1024 * 1024
+        timeout: 20000, maxBuffer: 8 * 1024 * 1024, encoding
       });
-    return String(stdout);
+    return encoding === "buffer" ? stdout : String(stdout);
   }
   async function list(root, count = PAGE, scope = "all") {
     if (!Number.isInteger(count) || count < 1 || count > MAX ||
@@ -92,6 +105,40 @@ function createHistory({ run = execute } = {}) {
     const limit = 250000;
     return { text: output.slice(0, limit), truncated: output.length > limit };
   }
-  return { list, details };
+  async function changedFiles(root, sha, parent) {
+    if (!oid(sha) || (parent !== null && !oid(parent))) throw new Error("Invalid commit comparison.");
+    const common = ["--no-commit-id", "--name-status", "-r", "-z", "--no-renames", "--no-ext-diff", "--no-textconv"];
+    const args = parent === null ? ["diff-tree", "--root", ...common, sha, "--"] :
+      ["diff-tree", ...common, parent, sha, "--"];
+    return parseFiles(await read(root, args));
+  }
+  async function blob(root, sha, file) {
+    if (!oid(sha) || typeof file !== "string" || !file || file.includes("\0"))
+      throw new Error("Invalid historical file.");
+    // Resolve exactly the tree entry, not a user-supplied revision expression.
+    const raw = await read(root, ["--literal-pathspecs", "ls-tree", "-z", "--full-tree", sha, "--", file]);
+    const entry = raw.split("\0").filter(Boolean).find(line => line.slice(line.indexOf("\t") + 1) === file);
+    if (!entry) return "";
+    const match = /^([0-7]+) blob ([a-f0-9]{40,64})\t/.exec(entry);
+    if (!match || !oid(match[2]) || !["100644", "100755"].includes(match[1]))
+      throw new Error("Only regular historical files support text diff.");
+    const size = Number((await read(root, ["cat-file", "-s", match[2]])).trim());
+    if (!Number.isSafeInteger(size) || size < 0 || size > MAX_BLOB) throw new Error("Historical file exceeds the 1 MiB text diff limit.");
+    const data = await read(root, ["cat-file", "blob", match[2]], "buffer");
+    if (data.length !== size || data.includes(0)) throw new Error("Binary or incomplete historical file.");
+    try { return new TextDecoder("utf-8", { fatal: true }).decode(data); }
+    catch { throw new Error("Historical file is not valid UTF-8."); }
+  }
+  async function fileDiff(root, sha, parent, file) {
+    const files = await changedFiles(root, sha, parent);
+    const match = files.find(item => item.file === file);
+    if (!match) throw new Error("File is not part of this comparison.");
+    const [before, after] = await Promise.all([
+      parent === null || match.status === "A" ? "" : blob(root, parent, file),
+      match.status === "D" ? "" : blob(root, sha, file)
+    ]);
+    return { before, after };
+  }
+  return { list, details, changedFiles, fileDiff };
 }
-module.exports = { PAGE, MAX, parseLog, layout, createHistory };
+module.exports = { PAGE, MAX, parseLog, parseFiles, layout, createHistory };

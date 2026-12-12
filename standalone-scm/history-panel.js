@@ -7,6 +7,17 @@ const { createHistory, PAGE, MAX } = require("./history");
 function registerHistory(vscode, context, git) {
   const history = createHistory();
   const panels = new Map();
+  const documents = new Map();
+  const scheme = "sweetiebot-history";
+  context.subscriptions.push(vscode.workspace.registerTextDocumentContentProvider(scheme, {
+    provideTextDocumentContent(uri) {
+      if (!vscode.workspace.isTrusted || !documents.has(uri.toString())) throw new Error("History preview expired.");
+      return documents.get(uri.toString());
+    }
+  }));
+  context.subscriptions.push(vscode.workspace.onDidCloseTextDocument(document => {
+    if (document.uri.scheme === scheme) documents.delete(document.uri.toString());
+  }));
   async function roots() {
     if (!vscode.workspace.isTrusted) throw new Error("Trust this workspace before opening history.");
     const folders = (vscode.workspace.workspaceFolders || []).filter(folder => folder.uri.scheme === "file");
@@ -38,10 +49,15 @@ function registerHistory(vscode, context, git) {
       '<p id="status" role="status" aria-live="polite"></p>' +
       '<main><section id="graphPane" aria-label="Commit graph"><div id="graph"></div><button id="more">Load more</button></section>' +
       '<section id="detailPane" aria-label="Commit details"><h3 id="detailTitle">Select a commit</h3>' +
-      '<button id="copy" disabled>Copy SHA</button><p id="detailStatus" role="status"></p><pre id="detail"></pre></section></main>' +
+      '<div class="detail-actions"><button id="copy" disabled>Copy SHA</button><button id="copySubject" disabled>Copy subject</button>' +
+      '<button id="audit" title="Run existing Sweetiebot repository privacy audit">Privacy audit</button></div>' +
+      '<label for="parent">Compare against</label><select id="parent" disabled></select>' +
+      '<h4>Changed files</h4><div id="files" aria-label="Changed files"></div>' +
+      '<p id="detailStatus" role="status"></p><pre id="detail"></pre></section></main>' +
       '<script nonce="' + nonce + '" src="' + uri("history-view.js") + '"></script></body></html>';
     let disposed = false, revision = 0, detailRevision = 0, count = PAGE, scope = "all";
-    let visible = new Set(), loading = false;
+    let visible = new Map(), loading = false;
+    let selectedSha, selectedParent, selectedFiles = new Set();
     const send = message => { if (!disposed) void webview.postMessage(message); };
     async function requireRoot() {
       if (!(await roots()).includes(root)) throw new Error("Repository is no longer in this workspace. Reopen history.");
@@ -49,7 +65,9 @@ function registerHistory(vscode, context, git) {
     async function refresh(reset = false) {
       const ticket = ++revision;
       ++detailRevision;
-      visible = new Set();
+      visible = new Map();
+      selectedSha = undefined;
+      selectedFiles = new Set();
       loading = true;
       if (reset) count = PAGE;
       send({ type: "loading", value: true });
@@ -57,7 +75,7 @@ function registerHistory(vscode, context, git) {
         await requireRoot();
         const data = await history.list(root, count, scope);
         if (disposed || ticket !== revision) return;
-        visible = new Set(data.rows.map(row => row.sha));
+        visible = new Map(data.rows.map(row => [row.sha, row]));
         send({ type: "history", root, ...data });
       } catch (error) {
         if (ticket === revision) send({ type: "error", text: error.message });
@@ -87,20 +105,66 @@ function registerHistory(vscode, context, git) {
         } catch (error) { await vscode.window.showWarningMessage(error.message); }
         return;
       }
-      if (!["select", "copy"].includes(message.type) || loading || !visible.has(message.sha)) return;
-      if (message.type === "copy") {
-        try { await requireRoot(); if (visible.has(message.sha)) await vscode.env.clipboard.writeText(message.sha); }
+      if (message.type === "audit") {
+        try {
+          await requireRoot();
+          const companion = vscode.extensions.getExtension("pony-factor.sweetiebot-scm");
+          if (!companion) throw new Error("Enable the existing Sweetiebot extension to use its privacy audit.");
+          await companion.activate();
+          if (!(await vscode.commands.getCommands(true)).includes("sweetiebot.auditRepositoryPrivacy"))
+            throw new Error("Repository privacy audit is unavailable in this companion version.");
+          await vscode.commands.executeCommand("sweetiebot.auditRepositoryPrivacy", vscode.Uri.file(root));
+        } catch (error) { await vscode.window.showWarningMessage(error.message); }
+        return;
+      }
+      if (!["select", "copy", "copySubject", "parent", "diff"].includes(message.type) || loading || !visible.has(message.sha)) return;
+      const row = visible.get(message.sha);
+      if (message.type === "copy" || message.type === "copySubject") {
+        try { await requireRoot(); if (visible.has(message.sha)) await vscode.env.clipboard.writeText(
+          message.type === "copy" ? message.sha : row.subject); }
         catch (error) { await vscode.window.showWarningMessage(error.message); }
         return;
       }
+      if (message.type === "diff") {
+        if (selectedSha !== row.sha || selectedParent !== message.parent || !selectedFiles.has(message.file)) return;
+        const ticket = detailRevision;
+        const parent = selectedParent;
+        try {
+          await requireRoot();
+          const result = await history.fileDiff(root, row.sha, parent, message.file);
+          if (disposed || ticket !== detailRevision) return;
+          // Content provider documents are immutable; no temporary working-tree writes.
+          if (documents.size >= 80) throw new Error("Close existing history diff tabs before opening more.");
+          const id = randomBytes(16).toString("hex");
+          const filename = path.basename(message.file);
+          const uri = side => vscode.Uri.from({ scheme, path: "/" + id + "/" + side + "/" + filename });
+          const left = uri("before"), right = uri("after");
+          documents.set(left.toString(), result.before);
+          documents.set(right.toString(), result.after);
+          try { await vscode.commands.executeCommand("vscode.diff", left, right,
+            filename + " (" + (parent ? parent.slice(0, 8) : "empty") + " → " + row.sha.slice(0, 8) + ")"); }
+          catch (error) { documents.delete(left.toString()); documents.delete(right.toString()); throw error; }
+        } catch (error) { await vscode.window.showWarningMessage(error.message); }
+        return;
+      }
+      if (message.type === "parent" && selectedSha !== row.sha) return;
+      const parent = message.type === "select" ? row.parents[0] || null : message.parent;
+      if (row.parents.length ? !row.parents.includes(parent) : parent !== null) return;
+      selectedSha = row.sha;
+      selectedParent = parent;
+      selectedFiles = new Set();
       const ticket = ++detailRevision;
       try {
         await requireRoot();
-        const result = await history.details(root, message.sha);
-        if (!disposed && ticket === detailRevision && visible.has(message.sha))
-          send({ type: "detail", sha: message.sha, ...result });
+        const files = await history.changedFiles(root, row.sha, parent);
+        if (disposed || ticket !== detailRevision) return;
+        selectedFiles = new Set(files.map(file => file.file));
+        send({ type: "files", sha: row.sha, parent, files });
+        const result = await history.details(root, row.sha);
+        if (!disposed && ticket === detailRevision && visible.has(row.sha))
+          send({ type: "detail", sha: row.sha, ...result });
       } catch (error) {
-        if (ticket === detailRevision) send({ type: "detailError", sha: message.sha, text: error.message });
+        if (ticket === detailRevision) send({ type: "detailError", sha: row.sha, text: error.message });
       }
     });
     panel.onDidDispose(() => { disposed = true; ++revision; ++detailRevision; listener.dispose(); panels.delete(root); });

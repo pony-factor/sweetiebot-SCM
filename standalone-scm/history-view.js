@@ -4,6 +4,7 @@ const $ = id => document.getElementById(id);
 const ns = "http://www.w3.org/2000/svg";
 const palette = ["#6297e8", "#d29a54", "#8dbd70", "#bb8ce8", "#df7d8e", "#54bcb6", "#d3bd53", "#9b9bb9"];
 let rows = [], lanes = 1, selected, loading = false, hasMore = false, matches = [], matchIndex = -1;
+let restoreSelection, selectedParent;
 function send(type, data = {}) { vscode.postMessage({ type, ...data }); }
 function element(tag, text, cls) {
   const node = document.createElement(tag);
@@ -39,7 +40,17 @@ function select(sha) {
   $("detailTitle").textContent = row.subject || "(no subject)";
   $("detail").textContent = "";
   $("detailStatus").textContent = "Loading commit…";
-  $("copy").disabled = false;
+  $("copy").disabled = $("copySubject").disabled = false;
+  $("parent").replaceChildren();
+  const parents = row.parents.length ? row.parents : [null];
+  for (const [index, parent] of parents.entries()) {
+    const option = element("option", parent ? (index + 1) + ": " + parent.slice(0, 12) : "Empty tree");
+    option.value = parent || "";
+    $("parent").append(option);
+  }
+  selectedParent = parents[0];
+  $("parent").disabled = parents.length < 2;
+  $("files").replaceChildren();
   send("select", { sha });
 }
 function render() {
@@ -101,6 +112,15 @@ $("detach").addEventListener("click", () => send("detach"));
 $("scope").addEventListener("change", () => send("scope", { scope: $("scope").value }));
 $("more").addEventListener("click", () => send("more"));
 $("copy").addEventListener("click", () => { if (selected) send("copy", { sha: selected }); });
+$("copySubject").addEventListener("click", () => { if (selected) send("copySubject", { sha: selected }); });
+$("audit").addEventListener("click", () => send("audit"));
+$("parent").addEventListener("change", () => {
+  if (!selected || loading) return;
+  selectedParent = $("parent").value || null;
+  $("files").replaceChildren();
+  $("detailStatus").textContent = "Loading comparison…";
+  send("parent", { sha: selected, parent: selectedParent });
+});
 window.addEventListener("message", ({ data }) => {
   if (data.type === "loading") {
     loading = data.value;
@@ -110,12 +130,18 @@ window.addEventListener("message", ({ data }) => {
       $("status").textContent = "Reading Git history…";
       $("detailStatus").textContent = "";
       $("detail").textContent = "";
-      $("copy").disabled = true;
+      $("copy").disabled = $("copySubject").disabled = $("parent").disabled = true;
+      $("files").replaceChildren();
+      restoreSelection = selected;
       $("detailTitle").textContent = "Select a commit";
     }
     $("prev").disabled = $("next").disabled = loading || !matches.length;
+    if (!loading && restoreSelection) {
+      const sha = restoreSelection;
+      restoreSelection = undefined;
+      if (rows.some(row => row.sha === sha)) select(sha);
+    }
   } else if (data.type === "history") {
-    const prior = selected;
     rows = data.rows;
     lanes = data.width;
     hasMore = data.hasMore;
@@ -125,17 +151,24 @@ window.addEventListener("message", ({ data }) => {
       (data.continuation ? " · ancestry continues below" : "");
     $("more").hidden = !hasMore;
     render();
-    // A refresh invalidates old details; explicitly reselect after loading.
-    if (prior && rows.some(row => row.sha === prior)) {
-      $("status").textContent += " · select a commit to reload its details";
+    if (!rows.length) $("status").textContent = "No commits in this history scope.";
+  } else if (data.type === "files" && data.sha === selected && data.parent === selectedParent) {
+    $("files").replaceChildren();
+    for (const file of data.files) {
+      const button = element("button", undefined, "changed-file");
+      button.append(element("span", file.status, "file-status"), element("span", file.file));
+      button.title = "Open historical diff: " + file.file;
+      button.addEventListener("click", () => send("diff", { sha: data.sha, parent: data.parent, file: file.file }));
+      $("files").append(button);
     }
+    if (!data.files.length) $("files").append(element("p", "No changed files."));
   } else if (data.type === "detail" && data.sha === selected) {
     $("detail").textContent = data.text;
-    $("detailStatus").textContent = data.truncated ? "Patch preview truncated." : "Read-only commit and first-parent diff";
+    $("detailStatus").textContent = data.truncated ? "Patch preview truncated." : "Commit metadata and first-parent patch (file list follows selected parent).";
   } else if (data.type === "detailError" && data.sha === selected) {
     $("detailStatus").textContent = data.text;
   } else if (data.type === "error") {
-    rows = []; selected = undefined; hasMore = false; render();
+    rows = []; selected = undefined; restoreSelection = undefined; hasMore = false; render();
     $("status").textContent = data.text;
     $("more").hidden = true;
   }

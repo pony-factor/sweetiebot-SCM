@@ -1,7 +1,7 @@
 "use strict";
 const test = require("node:test");
 const assert = require("node:assert/strict");
-const { parseLog, layout, createHistory } = require("./history");
+const { parseLog, parseFiles, layout, createHistory } = require("./history");
 const ids = ["a", "b", "c", "d", "e"].map(value => value.repeat(40));
 const [a, b, c, d, e] = ids;
 function record(sha, parents = [], subject = "subject") {
@@ -40,9 +40,27 @@ test("history reads bounded refs and rejects arbitrary revision arguments", asyn
   assert.equal(page.continuation, 1);
   assert.ok(calls[0].args.includes("--all"));
   assert.ok(calls[0].args.includes("--max-count=2"));
-  await assert.rejects(history.list("/repo", 1001), /Invalid history range/);
+  await assert.rejects(history.list("/repo", 5001), /Invalid history range/);
   await assert.rejects(history.details("/repo", "--all"), /Invalid commit identifier/);
   assert.equal((await history.details("/repo", a)).text, "commit details");
   assert.ok(calls.at(-1).args.includes("--no-ext-diff"));
   assert.ok(calls.at(-1).args.includes("--no-textconv"));
+});
+
+test("changed file parsing preserves exact names, including newlines", () => {
+  assert.deepEqual(parseFiles("M\0a b\nc\0A\0--flag\0"), [
+    { status: "M", file: "a b\nc" }, { status: "A", file: "--flag" }
+  ]);
+  assert.throws(() => parseFiles("R100\0old\0new\0"));
+});
+test("root comparison and file membership are validated", async () => {
+  const calls = [];
+  const history = createHistory({ run: async (_, args) => {
+    calls.push(args);
+    return { stdout: "A\0a file\0" };
+  } });
+  assert.deepEqual(await history.changedFiles("/repo", a, null), [{ status: "A", file: "a file" }]);
+  assert.ok(calls[0].includes("--root"));
+  await assert.rejects(history.fileDiff("/repo", a, null, "other"), /not part of/);
+  await assert.rejects(history.changedFiles("/repo", a, "--all"), /Invalid commit comparison/);
 });
