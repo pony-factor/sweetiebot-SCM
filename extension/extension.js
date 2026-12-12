@@ -148,6 +148,7 @@ async function ensureSettingsServer(context, openBrowserWhenReady = false, welco
       caseOnlyRenameDetection: scm.get('caseOnlyRenameDetection', true),
       stagingGroups: scm.get('stagingGroups', false),
       prewarmBranchWorktrees: scm.get('prewarmBranchWorktrees', true),
+      prewarmModels: scm.inspect?.('prewarmModels')?.globalValue ?? [],
       preparedWorktreesPerRepository: scm.get('preparedWorktreesPerRepository', 3),
       replenishPreparedWorktrees: scm.get('replenishPreparedWorktrees', true),
       preparedWorktreeIdleMinutes: scm.get('preparedWorktreeIdleMinutes', 30),

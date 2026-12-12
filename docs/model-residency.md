@@ -118,8 +118,11 @@ requires fresh semantic demand; no explicit prewarming is performed here.
 
 ## Optional startup prewarming
 
-Set the application-level VS Code user setting `sweetiebot.prewarmModels`
-to an ordered array of exact installed local generation model tags, such as
+In the running app, open Magic Settings → AI & Spellcheck → Local Inference →
+Startup prewarming. Enter up to three exact installed local generation model
+tags, one per line, in priority order; clear the list to disable prewarming.
+Saving through Magic Settings updates the application-level VS Code user setting
+`sweetiebot.prewarmModels` (an ordered array of exact tags), such as
 `["qwen2.5-coder:7b"]`. The default empty array performs no startup work.
 A trusted window launches the existing scheduler helper without waiting for
 it. The same helper can be invoked explicitly with

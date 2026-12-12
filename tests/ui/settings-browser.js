@@ -34,6 +34,11 @@ async function run() {
           if (root === 'sweetiebot.workspaceSearch' && key === 'resultLimit') return 35;
           return fallback;
         },
+        inspect(key) {
+          if (root === 'sweetiebot' && key === 'prewarmModels') {
+            return {globalValue: ['local:7b'], workspaceValue: ['workspace:ignored']};
+          }
+        },
         async update(key, value, target) { updates.push({root, key, value, target}); }
       };
     } },
@@ -80,6 +85,7 @@ async function run() {
         ]);
         const current = JSON.parse(args[3]);
         assert.equal(current.vscodeSettings.openPanelOnStartup, false);
+        assert.deepEqual(current.vscodeSettings.prewarmModels, ['local:7b']);
         assert.equal(current.vscodeSettings.autoPublishNewBranches, true);
         assert.equal(current.vscodeSettings.automaticWorkspaceCleanup, true);
         assert.equal(current.vscodeSettings.messagePlaceholder, 'Commit here');
@@ -162,6 +168,7 @@ async function run() {
     workspaceSearch: saved,
     vscodeSettings: {
       openPanelOnStartup: true,
+      prewarmModels: ['new:7b', 'small:3b'],
       autoPublishNewBranches: true,
       automaticWorkspaceCleanup: false,
       messagePlaceholder: 'Type a commit message',
@@ -183,6 +190,7 @@ async function run() {
       root: 'sweetiebot.workspaceSearch', key, value, target: 1
     })),
     {root: 'sweetiebot', key: 'openPanelOnStartup', value: true, target: 1},
+    {root: 'sweetiebot', key: 'prewarmModels', value: ['new:7b', 'small:3b'], target: 1},
     {root: 'sweetiebot', key: 'autoPublishNewBranches', value: true, target: 1},
     {root: 'sweetiebot', key: 'automaticWorkspaceCleanup', value: false, target: 1},
     {root: 'sweetiebot', key: 'messagePlaceholder', value: 'Type a commit message', target: 1},
