@@ -2244,7 +2244,7 @@ class SchedulingPolicyDocumentationTests(unittest.TestCase):
         document = (root / "docs/local-inference-inventory.md").read_text(encoding="utf-8")
         heading = "### Scheduling priorities and queue capacity"
         self.assertIn(heading, document)
-        section = document.split(heading, 1)[1].split("\\n### ", 1)[0]
+        section = document.split(heading, 1)[1].split("\n### ", 1)[0]
         normalized = " ".join(section.split()).lower()
         required = (
             "interactive, normal, then background",
@@ -2272,7 +2272,7 @@ class SchedulingPolicyDocumentationTests(unittest.TestCase):
         document = (root / "docs/local-inference-inventory.md").read_text(encoding="utf-8")
         heading = "### Interactive admission reserve"
         self.assertIn(heading, document)
-        section = document.split(heading, 1)[1].split("\\n### ", 1)[0]
+        section = document.split(heading, 1)[1].split("\n### ", 1)[0]
         normalized = " ".join(section.split()).lower()
         self.assertIn(f"defaults to {scheduler.MAX_ACTIVE}", normalized)
         self.assertIn(f"from 1 through {scheduler.MAX_CONFIGURED_ACTIVE}", normalized)
