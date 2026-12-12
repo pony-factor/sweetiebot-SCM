@@ -381,7 +381,7 @@ function installPullRequestRefresh(vscode, view, owner, {
       title: "Squash merge eligible folder pull requests",
       cancellable: false
     }, async progress => {
-      const counts = { merged: 0, queued: 0, pending: 0, cancelled: 0, failed: 0, skipped: 0 };
+      const counts = { merged: 0, published: 0, queued: 0, pending: 0, cancelled: 0, failed: 0, skipped: 0 };
       const skippedReasons = [];
       for (const [index, { request, status }] of eligible.entries()) {
         progress?.report?.({ message: `PR ${index + 1}/${count}: #${request.number}` });
@@ -414,7 +414,8 @@ function installPullRequestRefresh(vscode, view, owner, {
           vscode.window.showErrorMessage(`Unable to merge PR #${request.number}: ${error.message}`);
         }
       }
-      const summary = `Folder merge: ${counts.merged} merged, ${counts.queued} queued, ${counts.pending} pending, ${counts.cancelled} cancelled, ${counts.failed} failed, ${counts.skipped} skipped (${excluded.length} excluded before confirmation).`;
+      const published = counts.published ? `, ${counts.published} published with the PR still open` : '';
+      const summary = `Folder merge: ${counts.merged} merged${published}, ${counts.queued} queued, ${counts.pending} pending, ${counts.cancelled} cancelled, ${counts.failed} failed, ${counts.skipped} skipped (${excluded.length} excluded before confirmation).`;
       if (counts.failed || counts.cancelled || counts.skipped) {
         vscode.window.showWarningMessage(summary + (skippedReasons.length ? "\n" + skippedReasons.join("\n") : ""));
       } else vscode.window.showInformationMessage(summary);

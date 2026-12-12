@@ -169,12 +169,18 @@ async function fixture({protectedBase=false,rules=[],failed=false,pending=false,
       publicationDirectory:path.join(root,'receipts'),
       temporaryDirectory:()=>fs.mkdtemp(path.join(root,'executor-')),...options});
     if(directLocal) {
+      if(humanOpener && localSigningEnabled) {
+        const cancelled=await action({confirmLocalPublication:async()=>false,temporaryDirectory:assert.fail});
+        assert.equal(cancelled.cancelled,true);
+        assert.equal(pushes.length,0);
+        assert.equal(await branch('main'),baseSha);
+      }
       if(protectedBase||rules.length||missingSigningKey) {
         await assert.rejects(action());
         assert.equal(pushes.length,0);
         assert.equal(await branch('main'),baseSha);
       } else {
-        const result=await action();
+        const result=await action({confirmLocalPublication:async()=>true});
         if(failed||pending) {
           assert.equal(result.status,pending?'waiting':'checks_failed');
           assert.match(result.reason,pending?/running or queued.*regression/:/CI checks failed.*regression/);

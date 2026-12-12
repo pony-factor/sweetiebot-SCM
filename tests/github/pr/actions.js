@@ -72,7 +72,10 @@ async function main() {
   let delegated=false;
   const localResult=await squashMergePullRequest(url,local.execute,undefined,{preferLocalGit:true,humanMerge:async(repo,number,options)=>{
     delegated=true;assert.equal(repo,'owner/repo');assert.equal(number,12);
-    assert.deepEqual(options,{allowHistoryRewrite:false,localGitMerge:true,expected:{headSha:open.headRefOid,head:open.headRefName,base:open.baseRefName,title:open.title}});
+    const { confirmLocalPublication, ...selection } = options;
+    assert.equal(typeof confirmLocalPublication, 'function');
+    assert.deepEqual(selection, { allowHistoryRewrite: false, localGitMerge: true, directLocal: true,
+      expected: { headSha: open.headRefOid, head: open.headRefName, base: open.baseRefName, title: open.title } });
     return {merged:true,sha:'c'.repeat(40)};
   }});
   assert(localResult.merged&&delegated,'The sidebar defaults to its verified local Git executor');
@@ -109,101 +112,42 @@ async function main() {
       {code:'MERGE_BASE_CHANGED',publishedSha:'c'.repeat(40)});}
   }),/closure pending/);
   assert.equal(publishAttempts,1,'A published squash is never automatically resubmitted');
-  // A protected base cannot accept local integration pushes. Retry using
-  // GitHub's native squash only when the verified human author is the opener.
-  const protectedHuman = mockMerge();
-  const protectedResult = await squashMergePullRequest(url, protectedHuman.execute, undefined, {
-    ...quickPoll, preferLocalGit: true,
-    humanMerge: async () => ({ merged: false, status: 'blocked',
-      reason: 'The base branch is protected; local Git cannot bypass its merge policy.' })
-  });
-  assert.equal(protectedResult.merged, true);
-  assert(protectedHuman.calls.some(args => args.includes('--method')),
-    'Protected bases merge through GitHub, not a direct local push');
+  for (const reason of [
+    'The base branch is protected; local Git cannot bypass its merge policy.',
+    'The base has active branch rules; local Git will not bypass them.'
+  ]) {
+    const protectedPR = mockMerge();
+    await assert.rejects(squashMergePullRequest(url, protectedPR.execute, undefined, {
+      preferLocalGit: true,
+      humanMerge: async () => { throw new Error(reason); }
+    }), /has branch protections or rules/);
+    assert(!protectedPR.calls.some(args => args.includes('--method')));
+  }
 
-  const protectedRules = mockMerge();
-  assert.equal((await squashMergePullRequest(url, protectedRules.execute, undefined, {
-    ...quickPoll, preferLocalGit: true,
-    humanMerge: async () => {
-      throw new Error('The base has active branch rules; local Git will not bypass them.');
-    }
-  })).merged, true, 'Active rulesets also use the native protected-branch merge');
+  const fork = mockMerge({ views: [{ ...open, isCrossRepository: true }] });
+  await assert.rejects(squashMergePullRequest(url, fork.execute, undefined, {
+    preferLocalGit: true, humanMerge: assert.fail
+  }), /comes from a fork/);
+  assert(!fork.calls.some(args => args.includes('--method')));
 
-  // A bot-opened PR against a protected base may use GitHub's merge-commit
-  // API only after explicit confirmation, preserving the source commits.
-  const protectedConfirm = mockMerge({
-    views: [open, open, open, { ...open, state: 'MERGED' }],
-    stackMetadata: { stack: null, user: { login: 'codex-pony[bot]', type: 'Bot' } }
-  });
-  const mergedSha = 'c'.repeat(40);
-  let nativeMergeSubmitted = false;
-  const protectedExecute = async args => {
-    if (args.includes('repos/owner/repo/pulls/12/merge')) {
-      nativeMergeSubmitted = true;
-      assert(args.includes('merge_method=merge'));
-      assert(args.includes('sha=' + open.headRefOid));
-      assert(args.includes('commit_title=🐛 Correct caching (#12)'));
-      return { stdout: JSON.stringify({ merged: true, sha: mergedSha }) };
-    }
-    if (args.includes('repos/owner/repo/git/commits/' + mergedSha)) {
-      const originals = [{
-        author: { login: 'JFWooten4', type: 'User' },
-        commit: { author: { name: 'John Wooten', email: 'noreply@wooten.link' },
-          committer: { name: 'GitHub', email: 'noreply@github.com' },
-          message: 'Change\n\nCo-authored-by: Codex <noreply@openai.com>' }
-      }];
-      const prepared = squashMessage(open.title, 12, originals);
-      return { stdout: JSON.stringify({ parents: [{ sha: 'b'.repeat(40) }, { sha: open.headRefOid }],
-        message: prepared.title + '\n\n' + prepared.message }) };
-    }
-    return protectedConfirm.execute(args);
-  };
-  let confirmedChoice = false;
-  const mergePreserving = await squashMergePullRequest(url, protectedExecute, undefined, {
-    ...quickPoll, preferLocalGit: true,
-    humanMerge: async () => ({ merged: false, reason: 'The base branch is protected; local Git cannot bypass its merge policy.' }),
-    confirmPreserveCommits: async target => {
-      assert.deepEqual(target, { repo: 'owner/repo', number: '12', base: 'main' });
-      confirmedChoice = true;
+  const publication = mockMerge({ views: [{ ...open, baseRefName: 'release' }] });
+  const landed = await squashMergePullRequest(url, publication.execute, assert.fail, {
+    preferLocalGit: true,
+    confirmLocalPublication: async target => {
+      assert.deepEqual(target, { repo: 'owner/repo', number: '12', base: 'release' });
       return true;
+    },
+    humanMerge: async (_repo, _number, options) => {
+      assert(await options.confirmLocalPublication());
+      return { merged: false, published: true, publicationVerified: true, sha: 'c'.repeat(40),
+        headSha: open.headRefOid };
     }
   });
-  assert(confirmedChoice && nativeMergeSubmitted && mergePreserving.merged);
-  assert.equal(mergePreserving.method, 'merge');
-  assert.equal(mergePreserving.authorsPreserved, true);
-
-  const declined = mockMerge({ stackMetadata: {
-    stack: null, user: { login: 'codex-pony[bot]', type: 'Bot' }
-  } });
-  const cancelledProtected = await squashMergePullRequest(url, declined.execute, undefined, {
-    ...quickPoll, preferLocalGit: true,
-    humanMerge: async () => ({ merged: false, reason: 'The base branch is protected; local Git cannot bypass its merge policy.' }),
-    confirmPreserveCommits: async () => false
-  });
-  assert.equal(cancelledProtected.cancelled, true);
-  assert(!declined.calls.some(args => args.includes('--method')),
-    'Declining the alternative must not merge or rewrite anything');
-
-  const protectedBot = mockMerge({ stackMetadata: {
-    stack: null, user: { login: 'codex-pony[bot]', type: 'Bot' }
-  } });
-  await assert.rejects(squashMergePullRequest(url, protectedBot.execute, undefined, {
-    ...quickPoll, preferLocalGit: true,
-    humanMerge: async () => ({ merged: false, status: 'blocked',
-      reason: 'The base branch is protected; local Git cannot bypass its merge policy.' })
-  }), /The base is protected/);
-  assert(!protectedBot.calls.some(args => args.includes('--method')),
-    'Bot-opened PRs cannot silently replace the original human author');
-
-  const protectedOtherHuman = mockMerge({ stackMetadata: {
-    stack: null, user: { login: 'OtherHuman', type: 'User' }
-  } });
-  await assert.rejects(squashMergePullRequest(url, protectedOtherHuman.execute, undefined, {
-    ...quickPoll, preferLocalGit: true,
-    humanMerge: async () => ({ merged: false, status: 'blocked',
-      reason: 'The base branch is protected; local Git cannot bypass its merge policy.' })
-  }), /The base is protected/);
-  assert(!protectedOtherHuman.calls.some(args => args.includes('--method')));
+  assert.equal(landed.base, 'release');
+  assert.equal(landed.pr.state, 'OPEN');
+  assert.equal(landed.published, true);
+  assert.equal(landed.merged, false);
+  assert(!publication.calls.some(args => args.includes('--method')));
 
   const localFailure = mockMerge();
   await assert.rejects(squashMergePullRequest(url, localFailure.execute, undefined, {
@@ -606,7 +550,7 @@ async function main() {
   });
   await handler({ url, number: 12 });
   assert.equal(squashOptions.preferLocalGit, true);
-  assert.equal(squashOptions.directLocal, undefined);
+  assert.equal(typeof squashOptions.confirmLocalPublication, 'function');
   const selected = [];
   const notices = [];
   registerGitHubPullRequestActions({ authentication: { getSession: async () => ({ accessToken: 'test-vscode-session', scopes: ['repo'] }) },
