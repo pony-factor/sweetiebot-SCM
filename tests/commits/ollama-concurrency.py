@@ -1287,6 +1287,59 @@ class SharedSchedulerTests(unittest.TestCase):
             with scheduler.request_slot("normal", **kwargs):
                 self.assertEqual(scheduler.active_reservation_state(directory), ([8192] * 4, 1))
 
+    def test_benchmark_individual_interactive_latency_under_background_load(self):
+        # Measure real scheduler admission and completion latency with a fixed
+        # synthetic service time. No installed model or live Ollama is needed.
+        with tempfile.TemporaryDirectory() as folder, ThreadPoolExecutor(max_workers=1) as pool:
+            directory = Path(folder)
+            kwargs = dict(directory=directory, reserve_mib=8192,
+                          memory_probe=lambda: 1000000, wait_timeout=5)
+            samples = []
+
+            def measure(condition, expected_background):
+                started = time.monotonic_ns()
+                with scheduler.request_slot("interactive", **kwargs):
+                    admitted = time.monotonic_ns()
+                    self.assertEqual(
+                        scheduler.active_reservation_state(directory),
+                        ([8192] * (expected_background + 1), expected_background))
+                    time.sleep(.01)  # Identical synthetic execution in both conditions.
+                finished = time.monotonic_ns()
+                samples.append({
+                    "condition": condition,
+                    "request": sum(sample["condition"] == condition for sample in samples) + 1,
+                    "queue_ms": (admitted - started) / 1e6,
+                    "completion_ms": (finished - started) / 1e6,
+                })
+
+            for _ in range(5):
+                measure("idle", 0)
+
+            def queued_background():
+                with scheduler.request_slot("background", **kwargs):
+                    return True
+
+            with ExitStack() as stack:
+                for _ in range(3):
+                    stack.enter_context(scheduler.request_slot("background", **kwargs))
+                pending = pool.submit(queued_background)
+                deadline = time.monotonic() + 3
+                while not list(directory.glob("ticket-*")):
+                    self.assertFalse(pending.done(), "Background request did not queue")
+                    self.assertLess(time.monotonic(), deadline, "No queued background ticket")
+                    time.sleep(.01)
+                for _ in range(5):
+                    measure("background_saturated", 3)
+                    self.assertFalse(pending.done(), "Background consumed the reserved slot")
+            self.assertTrue(pending.result(5))
+            self.assertEqual(scheduler.active_reservations(directory), [])
+            self.assertEqual(len(samples), 10)
+            for sample in samples:
+                self.assertGreaterEqual(sample["queue_ms"], 0)
+                self.assertGreaterEqual(sample["completion_ms"], sample["queue_ms"])
+                print("interactive-latency-benchmark " + json.dumps(sample, sort_keys=True),
+                      flush=True)
+
     def test_configured_global_limit_and_live_changes(self):
         with tempfile.TemporaryDirectory() as folder, ExitStack() as stack:
             directory = Path(folder)
