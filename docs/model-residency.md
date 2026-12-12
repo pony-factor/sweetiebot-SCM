@@ -24,12 +24,14 @@ does not start, pin, unload, or evict models or change admission policy.
 `snapshot()` returns an immutable tuple of records and a separate known
 flag for Ollama. An unknown inventory is not an observed empty inventory.
 No prompts, responses, or model registry data are persisted or logged.
-The registry is designed to live in the account-wide manager when that
-process is introduced; current Core ML callers still own their own
-process-local bridge and registry instance. This change does not migrate
-clients to IPC or claim account-wide Core ML observation before that
-migration. Tests use synthetic inventories and a fake bridge; no model
-downloads are necessary.
+The current inference manager owns the registry and the Core ML bridge worker
+for its trusted launch tree. Separate launch roots may have separate manager
+instances, worker processes, and Core ML residency observations. The account-wide
+scheduler coordinates their admission and serializes Core ML inference, but it
+does not merge those process-local workers into one account-wide runner. The
+registry does not start, pin, unload, or evict models or change admission policy.
+Tests use synthetic inventories and a fake bridge; no model downloads are
+necessary.
 
 ## Keep-alive policy
 
@@ -64,6 +66,74 @@ packaged default. Nonstandard lifetimes opt out of the existing warm-affinity
 optimization. A zero-lifetime model is skipped during optional startup
 prewarming. Preferences do not pin models, force eviction, change memory
 admission, or unload already resident models immediately.
+
+## Admission memory budget
+
+The account-wide scheduler uses a conservative per-request reservation to decide
+whether more inference can run concurrently. This is a scheduling weight, not
+measured process RSS, model-weight allocation, KV-cache size, or a guarantee that
+the backend can satisfy a load.
+
+For `/api/generate`, `/api/chat`, `/api/embed`, and `/api/embeddings`,
+`reservation_mib()` uses:
+
+```text
+reservation_mib = BASE_RESERVATION_MIB + max(num_ctx, input_bytes)
+```
+
+`BASE_RESERVATION_MIB` is 8,192 MiB. `num_ctx` is the request's context-token
+count, defaulting to 4,096 when absent. `input_bytes` is the aggregate UTF-8 byte
+count from `prompt`, `messages`, `input`, and `system`; image values are
+excluded. The larger numeric value is added to the base as the reservation's MiB
+allowance. This deliberately coarse, model-size-independent formula is not a
+physical conversion of input bytes to memory, and it does not predict weights,
+KV cache, runtime overhead, RSS, or VRAM. A missing model, unsupported endpoint,
+or invalid context produces a zero reservation and uses the exclusive
+compatibility lane.
+
+The scheduler estimates available memory on macOS with
+`/usr/bin/memory_pressure -Q`, multiplying reported physical memory by the
+system-wide free percentage. A failed, unsupported, or unparseable probe is
+unknown, not zero. The default system headroom is `HEADROOM_MIB = 4,096 MiB`.
+It can be overridden account-wide with:
+
+```sh
+git config --global sweetiebot.ai-system-memory-reserve-mib 6144
+```
+
+Only a positive integer is accepted; a missing or invalid value restores the
+4,096 MiB default. Repository-local Git configuration does not override this
+account-wide reserve. The default global concurrency ceiling is
+`MAX_ACTIVE = 4` requests, with `INTERACTIVE_RESERVED_SLOTS = 1` slot kept
+out of the noninteractive allowance. The configured global ceiling and
+per-model/backend limits are separate from the memory calculation.
+
+While other adaptive leases are active, a new request needs a known memory
+observation and must satisfy:
+
+```text
+active reservations + requested reservation + system headroom <= available memory
+```
+
+The scheduler also enforces its global and per-model concurrency limits. It
+does not preempt active work to make room. If the memory probe is unknown while
+another reservation is active, a queued request cannot pass the memory check
+and waits for a usable observation or until it is cancelled or times out. When
+the adaptive reservation set is empty and the exclusive compatibility lane is
+free, one request may proceed even if the probe is low or unknown. This
+accommodates Ollama's ability to evict idle models to fit a single request; it
+is not a guarantee that a model will fit or a universal eviction guarantee for
+other backends.
+
+The Diagnostics dashboard exposes `availableMiB`, `systemReserveMiB`,
+`activeReservationsMiB`, `remainingMiB`, and `pressure`. Remaining memory
+is `max(0, available - active reservations - system headroom)` when both
+observations are known. Pressure is `capacity-shortfall` when available memory
+is below active reservations, `reserve-pressure` when it is below active
+reservations plus headroom, and `within-budget` otherwise. If either
+observation is unavailable, or the scheduler cannot safely read its live
+leases, pressure is `unknown`. Active reservations are scheduler request
+weights, not measured resident-model allocations.
 
 ## Model-weight estimates
 
@@ -125,6 +195,44 @@ and VRAM is never added again. A low observed allocation cannot erase a larger
 weight estimate. The reconciliation is an accounting estimate rather than RSS,
 does not change admission reservations, and is refreshed with each residency
 snapshot; metadata failures do not invalidate the running inventory.
+
+## Peak unified-memory benchmark
+
+On Apple Silicon, sample peak system-wide unified-memory use while a blocking
+local workload runs:
+
+```sh
+python3 scripts/unified-memory-benchmark.py --interval-ms 100 -- \
+  ollama run <installed-local-model> "short benchmark prompt"
+```
+
+The benchmark samples `memory_pressure -Q` before launch, approximately at the
+requested interval while the workload runs, and once after it exits. Its JSON
+result reports physical memory, the baseline used-memory estimate, the peak
+sampled used-memory estimate, the increase over baseline, sample count, duration,
+and the workload's exit code. Sampling defaults to 100 ms and accepts 10–10000 ms.
+The workload inherits the environment with `OLLAMA_NO_CLOUD=1` and
+`OLLAMA_HOST=127.0.0.1:11434`; it is launched as an argument vector, not through a shell.
+
+Used memory is estimated from physical memory minus macOS's system-wide free-memory
+percentage. This is a system-wide pressure estimate, not process RSS, an exact
+allocator count, or attribution to Ollama; unrelated applications and OS activity
+are included. Percentage rounding limits precision, and brief peaks between
+samples can be missed. Compare runs on the same machine and OS with matching
+model, context, warm/cold state, and background workload. A sampling failure
+terminates the workload and returns an error rather than reporting a false zero.
+
+The measurement already covers the shared CPU/GPU physical memory pool. Do not
+add Ollama's reported VRAM to its model allocation or to this system-wide value:
+that would double-count unified memory. Existing Ollama allocation and weight
+estimates remain separate diagnostic values.
+
+
+These artifact-weight, running-allocation, and reconciled-residency observations
+are diagnostic accounting only. They do not feed the admission reservation
+formula above or establish free memory. Keep scheduler reservations, Ollama
+reported model allocations, artifact weights, and system-wide swap counters as
+separate measurements.
 
 ## Workspace search on VS Code startup
 

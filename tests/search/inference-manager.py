@@ -196,6 +196,7 @@ class InferenceManagerTests(unittest.TestCase):
             real_slot = scheduler.request_slot
 
             privacy_ready = threading.Event()
+            commit_finished = threading.Event()
 
             def slot(*args, **kwargs):
                 if kwargs["operation"] in scheduler.INFERENCE_ENDPOINTS:
@@ -244,6 +245,10 @@ class InferenceManagerTests(unittest.TestCase):
                             executions.append((self.path, payload, runners[key]))
                         if key[1] == 8192:
                             simultaneous.wait()
+                        # Prove both leases overlap above, then sequence completion so
+                        # best-effort diagnostics do not race for their nonblocking lock.
+                        if self.path == "/api/chat" and not commit_finished.wait(5):
+                            raise AssertionError("Commit request did not finish before privacy response")
                         output = ("commit fixture" if self.path == "/api/generate"
                                   else "privacy fixture")
                         result = {"done": True, "load_duration": 1000000 if cold else 0}
@@ -293,6 +298,7 @@ class InferenceManagerTests(unittest.TestCase):
                 self.assertTrue(privacy_ready.wait(5), "Privacy preflight did not finish")
                 commit = pool.submit(manager.handle_request,
                                      self.request("/api/generate", commit_payload, timeout=15))
+                commit.add_done_callback(lambda _future: commit_finished.set())
                 first, second = commit.result(20), scan.result(20)
 
             self.assertEqual(first["response"], "commit fixture")
