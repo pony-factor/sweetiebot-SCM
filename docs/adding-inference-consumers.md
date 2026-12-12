@@ -34,6 +34,7 @@ The installed manager currently accepts these inference.request endpoints:
 | /api/tags | null |
 | /api/show | An object containing only the local model name |
 | /api/generate | A local model, prompt string, and stream set to false |
+| /api/chat | Ollama only: a local model, 1–128 text messages, and stream set to false |
 
 Generation is deliberately non-streaming. Its payload may also include the
 validated options, format, think, and keep_alive fields described by
@@ -43,9 +44,9 @@ and model configuration; never accept an executable path or Core ML model allowl
 from prompt text, a repository, or an untrusted caller.
 
 The [common request schema](inference-request-schema.md) is broader than this live
-manager API. It describes operations such as chat and embeddings, but that does not
-make /api/chat, /api/embed, /api/embeddings, or /api/pull available through
-inference.request. Workspace Search still uses its existing
+manager API. It describes additional operations, but that does not make /api/embed,
+/api/embeddings, or /api/pull available through inference.request. Workspace Search
+still uses its existing
 [Ollama scheduler adapter](../extension/search/ollama.js) for its legacy chat and
 embedding consumers. That compatibility path is not a template for a new feature.
 If a new consumer needs an unsupported operation, extend the manager validation,
@@ -95,8 +96,9 @@ trusted supervisor when needed, so do not add a per-feature process launcher.
 
 The request payload is the manager-specific object shown above, not the broader
 versioned object from scripts/inference-request-schema.json. Do not substitute
-schema fields such as requestId, source, timeoutMs, or operation for the manager's
-backend, endpoint, timeout, and priority fields.
+schema fields such as requestId, timeoutMs, or operation for the manager's
+backend, endpoint, timeout, and priority fields. Ollama requests may also specify
+a validated scheduler source; omitted source defaults to commit.
 
 ## 4. Treat JavaScript IPC as a transport primitive, not manager discovery
 

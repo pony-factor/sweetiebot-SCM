@@ -48,7 +48,7 @@ class InferenceConsumerGuideTests(unittest.TestCase):
         python_ipc = (ROOT / "scripts/inference-ipc.py").read_text(encoding="utf-8")
         javascript_ipc = (ROOT / "extension/search/inference-ipc.js").read_text(encoding="utf-8")
         self.assertIn(
-            'ALLOWED_ENDPOINTS = frozenset({"/api/tags", "/api/show", "/api/generate"})',
+            'ALLOWED_ENDPOINTS = frozenset({"/api/tags", "/api/show", "/api/generate", "/api/chat"})',
             manager,
         )
         self.assertIn('body.get("stream") is not False', manager)

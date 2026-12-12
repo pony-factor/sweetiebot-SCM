@@ -8,6 +8,7 @@ The [root README](../README.md) provides a short overview. These guides document
 | [Local inference inventory](local-inference-inventory.md) | Pre-migration consumers, endpoints, backends, and model settings |
 | [Shared inference scheduler audit](inference-scheduler-audit.md) | Managed feature admission paths, control-plane exceptions, and CI enforcement |
 | [Shared inference architecture](shared-inference-architecture.md) | Current manager, scheduler, transports, backends, security, and request/model lifecycles |
+| [Inference architecture comparison](inference-architecture-comparison.md) | Compare the legacy dual-server topology with unified inference on Apple Silicon |
 | [Installation and repair](installation-and-repair.md) | macOS requirements, installer, update/repair, Workspace Trust |
 | [Settings reference](settings-reference.md) | Magic Settings, persistence and important defaults |
 | [Commits and spellchecking](commits-and-spellcheck.md) | AI messages, co-authors, durable background jobs, spellcheck paths |
