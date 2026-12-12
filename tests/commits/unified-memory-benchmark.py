@@ -103,7 +103,7 @@ class UnifiedMemoryBenchmarkTests(unittest.TestCase):
         launch = Mock(return_value=process)
         clock = Mock(side_effect=[1_000_000_000, 2_500_000_000])
         pause = Mock()
-        with patch.dict("os.environ", {"OLLAMA_NO_CLOUD": "0"}, clear=False):
+        with patch.dict("os.environ", {"OLLAMA_NO_CLOUD": "0", "OLLAMA_HOST": "remote.example:11434"}, clear=False):
             result = benchmark.run_benchmark(
                 ["ollama", "run", "local-model", "test prompt"],
                 interval_ms=50,
@@ -125,6 +125,7 @@ class UnifiedMemoryBenchmarkTests(unittest.TestCase):
         })
         self.assertEqual(launch.call_args.args[0], ["ollama", "run", "local-model", "test prompt"])
         self.assertEqual(launch.call_args.kwargs["env"]["OLLAMA_NO_CLOUD"], "1")
+        self.assertEqual(launch.call_args.kwargs["env"]["OLLAMA_HOST"], "127.0.0.1:11434")
         self.assertFalse(launch.call_args.kwargs["shell"])
         self.assertEqual(pause.call_count, 2)
 

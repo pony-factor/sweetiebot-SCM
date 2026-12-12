@@ -141,8 +141,8 @@ requested interval while the workload runs, and once after it exits. Its JSON
 result reports physical memory, the baseline used-memory estimate, the peak
 sampled used-memory estimate, the increase over baseline, sample count, duration,
 and the workload's exit code. Sampling defaults to 100 ms and accepts 10–10000 ms.
-The workload inherits the environment with `OLLAMA_NO_CLOUD=1`; it is launched
-as an argument vector, not through a shell.
+The workload inherits the environment with `OLLAMA_NO_CLOUD=1` and
+`OLLAMA_HOST=127.0.0.1:11434`; it is launched as an argument vector, not through a shell.
 
 Used memory is estimated from physical memory minus macOS's system-wide free-memory
 percentage. This is a system-wide pressure estimate, not process RSS, an exact

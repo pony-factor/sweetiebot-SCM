@@ -120,6 +120,7 @@ def run_benchmark(command, *, interval_ms=100, sampler=None, popen=None,
     environment = os.environ.copy()
     # A benchmark must not silently turn a local Ollama workload into cloud work.
     environment["OLLAMA_NO_CLOUD"] = "1"
+    environment["OLLAMA_HOST"] = "127.0.0.1:11434"
     process = (popen or subprocess.Popen)(list(command), env=environment, shell=False)
     try:
         while True:
