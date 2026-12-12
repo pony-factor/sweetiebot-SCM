@@ -1,6 +1,7 @@
 """Guard future local AI consumers from adding private inference transports."""
 import importlib.util
 from pathlib import Path
+import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -11,6 +12,18 @@ SPEC.loader.exec_module(policy)
 
 
 class InferenceInterfacePolicyTests(unittest.TestCase):
+    def copy_policy_sources(self, destination):
+        paths = (
+            set(policy.DIRECT_TRANSPORT_OWNERS)
+            | set(policy.MANAGED_FEATURE_CLIENTS)
+            | {policy.SCHEDULER_IMPLEMENTATION}
+        )
+        for relative in paths:
+            source = ROOT / relative
+            target = destination / relative
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(source.read_text(encoding="utf-8"), encoding="utf-8")
+
     def test_repository_uses_the_shared_inference_clients(self):
         self.assertEqual(policy.check_repository(ROOT), [])
 
@@ -105,15 +118,69 @@ class InferenceInterfacePolicyTests(unittest.TestCase):
 
 
 
-
-        ollamaUrl: cfg.get('ollamaUrl', 'http://127.0.0.1:11434')
+            ollamaUrl: cfg.get('ollamaUrl', 'http://127.0.0.1:11434')
         """
         self.assertFalse(policy.has_direct_local_inference_transport(source))
 
-    def test_legacy_exceptions_are_documented(self):
-        self.assertTrue(policy.LEGACY_DIRECT_TRANSPORTS)
+    def test_transport_owners_have_explicit_scheduler_or_control_plane_classes(self):
+        classified = (
+            set(policy.SCHEDULED_TRANSPORTS)
+            | set(policy.CONTROL_PLANE_TRANSPORTS)
+            | set(policy.MANAGER_ADAPTERS)
+            | {policy.SCHEDULER_IMPLEMENTATION}
+        )
+        self.assertEqual(set(policy.DIRECT_TRANSPORT_OWNERS), classified)
         self.assertTrue(all(path and reason.strip()
-                            for path, reason in policy.LEGACY_DIRECT_TRANSPORTS.items()))
+                            for path, reason in policy.DIRECT_TRANSPORT_OWNERS.items()))
+
+    def test_rejects_manager_transport_without_scheduler_admission(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            self.copy_policy_sources(root)
+            path = root / "scripts/inference-manager.py"
+            source = path.read_text(encoding="utf-8")
+            source = source.replace(
+                "with ollama_scheduler.request_slot(",
+                "with bypassed_scheduler_slot(",
+                1,
+            )
+            path.write_text(source, encoding="utf-8")
+            errors = policy.check_scheduler_coverage(root)
+            self.assertTrue(any(
+                "scripts/inference-manager.py: ollama_request()" in error
+                for error in errors
+            ), errors)
+
+    def test_rejects_unleased_inkwell_handoff(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            self.copy_policy_sources(root)
+            path = root / "scripts/post-commit-spellcheck.py"
+            source = path.read_text(encoding="utf-8")
+            source = source.replace(
+                "ollama_scheduler.request_slot(",
+                "bypassed_scheduler_slot(",
+                1,
+            )
+            path.write_text(source, encoding="utf-8")
+            errors = policy.check_scheduler_coverage(root)
+            self.assertTrue(any(
+                "scripts/post-commit-spellcheck.py: request_inkwell()" in error
+                for error in errors
+            ), errors)
+
+    def test_rejects_inference_added_to_read_only_control_plane(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            self.copy_policy_sources(root)
+            path = root / "scripts/model-residency.py"
+            with path.open("a", encoding="utf-8") as handle:
+                handle.write('\nINFERENCE_ENDPOINT = "/api/chat"\n')
+            errors = policy.check_scheduler_coverage(root)
+            self.assertTrue(any(
+                "scripts/model-residency.py" in error and "read-only" in error
+                for error in errors
+            ), errors)
 
 
 if __name__ == "__main__":
