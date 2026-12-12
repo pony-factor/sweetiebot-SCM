@@ -64,6 +64,7 @@
     "onView:sweetiebot.workspaceSearch",
     "onCommand:sweetiebot.auditRepositoryPrivacy",
     "onCommand:sweetiebot.openSettings",
+    "onCommand:sweetiebot.unloadIdleModel",
     "onCommand:sweetiebot.openWelcome",
     "onStartupFinished",
     "onCommand:sweetiebot.workspaceSearch.clearIndex",
@@ -189,6 +190,11 @@
         "title": "Commit with Codex Co-author",
         "category": "Sweetiebot",
         "icon": "$(account)"
+      },
+      {
+        "command": "sweetiebot.unloadIdleModel",
+        "title": "Unload Idle Local Model",
+        "category": "Sweetiebot"
       },
       {
         "command": "sweetiebot.openSettings",
