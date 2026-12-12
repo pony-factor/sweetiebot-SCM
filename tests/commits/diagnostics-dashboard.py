@@ -35,6 +35,11 @@ import workspace_search
 class DiagnosticsSnapshotTests(unittest.TestCase):
     def setUp(self):
         # Avoid reading real account-wide diagnostics in isolated fixtures.
+        import ollama_scheduler as scheduler
+        self.load = patch.object(scheduler, "read_inference_load",
+                                 return_value={"active": None, "queued": None})
+        self.load.start()
+        self.addCleanup(self.load.stop)
         self.inference = patch.object(dashboard, "read_inference_diagnostics", return_value=[])
         self.inference.start()
         self.addCleanup(self.inference.stop)
@@ -90,6 +95,12 @@ class DiagnosticsSnapshotTests(unittest.TestCase):
             self.assertEqual(dashboard.read_diagnostics()["memoryBudget"], budget)
             collect.assert_called_once()
 
+        self.sharing = patch.object(dashboard, "read_runner_sharing", return_value={"observedAt": None, "runners": None})
+        self.sharing.start()
+        self.addCleanup(self.sharing.stop)
+        controls = patch.object(dashboard, "read_cancellable_requests", return_value=[])
+        controls.start()
+        self.addCleanup(controls.stop)
 
     def test_shared_inference_summary_and_event_details(self):
         import ollama_scheduler as scheduler
@@ -199,6 +210,61 @@ class DiagnosticsSnapshotTests(unittest.TestCase):
             summary = dashboard.read_diagnostics()["summary"]
             self.assertIsNone(summary["averageFirstTokenEstimateMs"])
             self.assertIsNone(summary["averageGenerationMillitokensPerSecond"])
+
+    def test_runner_sharing_uses_observed_identity_and_successful_feature_requests(self):
+        import ollama_scheduler as scheduler
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            inventory = {"models": [
+                {"name": "shared:latest", "digest": "a" * 64, "context_length": 4096},
+                {"name": "shared:latest", "digest": "a" * 64, "context_length": 8192},
+                {"name": "idle:latest", "digest": "b" * 64, "context_length": 4096},
+            ]}
+
+            def request(source, context):
+                payload = {"model": "shared", "prompt": "PRIVATE INPUT",
+                           "options": {"num_ctx": context}}
+                return scheduler.request_slot(
+                    directory=root, source=source, operation="/api/generate",
+                    group_key=scheduler.model_group_key("/api/generate", payload),
+                    resident_key=scheduler.residency_key("/api/generate", payload),
+                )
+
+            with patch.object(scheduler, "probe_running_models", return_value=inventory), \
+                    patch.object(scheduler, "probe_installed_models", return_value={"models": []}):
+                for source, context in (("commit", 4096), ("review", 4096),
+                                        ("commit", 4096), ("privacy", 8192)):
+                    with request(source, context):
+                        pass
+                with self.assertRaises(RuntimeError):
+                    with request("inkwell", 4096):
+                        raise RuntimeError("PRIVATE FAILURE")
+                # Restore a successful inventory after the failed request.
+                scheduler.refresh_ollama_residency(root)
+                records = scheduler.read_inference_diagnostics(root)
+                self.assertNotIn("PRIVATE", json.dumps(records))
+                self.assertNotIn("shared:latest", json.dumps(records))
+                self.inference.stop()
+                self.sharing.stop()
+                with patch.object(scheduler, "scheduler_directory", return_value=root), patch.dict(os.environ, {
+                    "SWEETIEBOT_COMMIT_JOBS": str(root / "jobs"),
+                    "SWEETIEBOT_LOG_FILE": str(root / "commit.log"),
+                }):
+                    report = dashboard.read_diagnostics()
+                runners = report["runnerSharing"]["runners"]
+                by_context = {row["contextLength"]: row for row in runners if row["name"] == "shared:latest"}
+                self.assertEqual(by_context[4096]["features"], ["commit", "review"])
+                self.assertEqual(by_context[8192]["features"], ["privacy"])
+                self.assertNotEqual(by_context[4096]["runnerId"], by_context[8192]["runnerId"])
+                self.assertEqual(next(row for row in runners if row["name"] == "idle:latest")["features"], [])
+                # Same tag and context with another digest is ambiguous.
+                ambiguous = {"models": [inventory["models"][0],
+                    {**inventory["models"][0], "digest": "c" * 64}]}
+                self.assertIsNone(scheduler.matching_runner_id(
+                    ambiguous, ("shared:latest", 4096)))
+                # Invalidated observations cannot be presented as empty or live.
+                scheduler.refresh_ollama_residency(root, probe=lambda: None)
+                self.assertIsNone(scheduler.read_runner_sharing(records, root)["runners"])
 
     def test_aggregates_only_active_jobs_and_sanitized_events(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -352,6 +418,74 @@ assert.match(formatConcurrencyLimits({...limits, models: {}}), /No per-model ove
             result = subprocess.run([node, "-e", check], capture_output=True, text=True)
             self.assertEqual(result.returncode, 0, result.stderr)
 
+    def test_live_inference_load_counts_only_held_leases(self):
+        import ollama_scheduler as scheduler
+
+        self.load.stop()
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            self.assertEqual(scheduler.read_inference_load(root / "missing"),
+                             {"active": 0, "queued": 0})
+            self.assertEqual(scheduler.read_inference_load(root),
+                             {"active": 0, "queued": 0})
+            self.assertEqual(list(root.iterdir()), [])
+            with scheduler.request_slot(directory=root):
+                with scheduler.guard(root):
+                    pending = root / ("ticket-0-1-" + "a" * 32)
+                    stale = root / ("ticket-1-2-" + "b" * 32)
+                    fd = scheduler.open_lock(pending)
+                    os.close(scheduler.open_lock(stale))
+                    self.assertTrue(scheduler.try_lock(fd))
+                    self.assertEqual(scheduler.read_inference_load(root),
+                                     {"active": None, "queued": None})
+                try:
+                    with patch.object(scheduler, "scheduler_directory", return_value=root), patch.dict(os.environ, {
+                        "SWEETIEBOT_COMMIT_JOBS": str(root / "jobs"),
+                        "SWEETIEBOT_LOG_FILE": str(root / "commit.log"),
+                    }):
+                        result = dashboard.read_diagnostics()
+                    self.assertEqual(result["summary"]["inferenceActive"], 1)
+                    self.assertEqual(result["summary"]["inferenceQueueDepth"], 1)
+                    self.assertTrue(stale.exists())
+                    self.assertTrue(pending.exists())
+                finally:
+                    os.close(fd)
+            self.assertEqual(scheduler.read_inference_load(root),
+                             {"active": 0, "queued": 0})
+            self.assertTrue(stale.exists())
+
+    def test_live_inference_load_handles_parallel_and_unsafe_metadata(self):
+        import ollama_scheduler as scheduler
+
+        self.load.stop()
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            fds = []
+            try:
+                with scheduler.guard(root):
+                    active_fd = scheduler.open_lock(root / "active.lock")
+                    fds.append(active_fd)
+                    self.assertTrue(scheduler.try_lock(active_fd, shared=True))
+                    for suffix in ("a", "b"):
+                        fd = scheduler.open_lock(root / ("active-8192-" + suffix * 32))
+                        fds.append(fd)
+                        self.assertTrue(scheduler.try_lock(fd))
+                    stale = root / ("active-8192-" + "c" * 32)
+                    os.close(scheduler.open_lock(stale))
+                self.assertEqual(scheduler.read_inference_load(root),
+                                 {"active": 2, "queued": 0})
+                self.assertTrue(stale.exists())
+            finally:
+                for fd in fds:
+                    os.close(fd)
+            self.assertEqual(scheduler.read_inference_load(root),
+                             {"active": 0, "queued": 0})
+            unsafe = root / ("ticket-0-3-" + "d" * 32)
+            unsafe.symlink_to(stale)
+            self.assertEqual(scheduler.read_inference_load(root),
+                             {"active": None, "queued": None})
+            self.assertTrue(unsafe.is_symlink())
+
     def test_relative_time_formatter_behaves_and_embedded_script_parses(self):
         node = shutil.which("node")
         if not node:
@@ -434,6 +568,13 @@ assert.match(nodes.get('diag-memory-sample-time').textContent, /^No retained/);
         self.assertIn("renderMemoryBudget(null)", page)
         self.assertIn("Capacity shortfall", page)
         self.assertIn("Reserve pressure", page)
+        self.assertIn('id="diag-inference-active"', page)
+        self.assertIn('id="diag-inference-depth"', page)
+        self.assertIn("summary.inferenceActive ?? '—'", page)
+        self.assertIn("summary.inferenceQueueDepth ?? '—'", page)
+        self.assertIn('id="diagnostics-runners"', page)
+        self.assertIn("Model runner sharing", page)
+        self.assertIn("renderRunnerRows(diagnosticsReport.runnerSharing)", page)
         self.assertIn('id="diag-first-token"', page)
         self.assertIn('id="diag-throughput"', page)
         self.assertIn("not a measured streaming latency", page)
@@ -462,6 +603,9 @@ assert.match(nodes.get('diag-memory-sample-time').textContent, /^No retained/);
         self.assertIn("time.title = valid ? date.toLocaleString()", page)
         self.assertIn("relativeTimes.addEventListener('change', renderEventRows)", page)
         self.assertIn("diagnostics-export", page)
+        self.assertIn('id="diagnostics-inference-controls"', page)
+        self.assertIn("'/diagnostics/cancel-inference' + location.search", page)
+        self.assertIn("Cancellation requested; waiting for the client to finish.", page)
         self.assertIn("inference queued, admitted, and finished events", page)
         self.assertIn(Path("commit-diagnostics-dashboard.py"), workspace_search.source_files())
 
@@ -481,7 +625,8 @@ class DiagnosticsServerTests(unittest.TestCase):
              patch("configurator.print"), \
              patch("configurator.read_diagnostics", return_value={
                  "jobs": [], "events": [], "summary": {"pending": 0},
-             }) as collect:
+             }) as collect, \
+             patch("configurator.cancel_inference_request", return_value=True) as cancel:
             thread = threading.Thread(
                 target=configurator.run_configurator,
                 args=(toolkit_settings.DEFAULT_SETTINGS,), daemon=True,
@@ -503,6 +648,33 @@ class DiagnosticsServerTests(unittest.TestCase):
                     urllib.request.urlopen(url("/diagnostics", authorized=False), timeout=5)
                 self.assertEqual(denied.exception.code, 404)
                 denied.exception.close()
+                origin = f"{parts.scheme}://{parts.netloc}"
+                request_id = "a" * 32
+
+                def post_control(authorized=True, request_origin=origin, payload=None):
+                    data = json.dumps(payload if payload is not None else {"requestId": request_id}).encode()
+                    request = urllib.request.Request(
+                        url("/diagnostics/cancel-inference", authorized), data=data,
+                        headers={"Origin": request_origin, "Content-Type": "application/json"}, method="POST")
+                    return urllib.request.urlopen(request, timeout=5)
+
+                for authorized, request_origin, payload, status in (
+                    (False, origin, None, 404), (True, "http://example.invalid", None, 403),
+                    (True, origin, {"other": request_id}, 400),
+                ):
+                    with self.assertRaises(urllib.error.HTTPError) as rejected:
+                        post_control(authorized, request_origin, payload)
+                    self.assertEqual(rejected.exception.code, status)
+                    rejected.exception.close()
+                cancel.assert_not_called()
+                with post_control() as response:
+                    self.assertTrue(json.load(response)["cancelRequested"])
+                cancel.assert_called_once_with(request_id)
+                cancel.return_value = False
+                with self.assertRaises(urllib.error.HTTPError) as stale:
+                    post_control()
+                self.assertEqual(stale.exception.code, 409)
+                stale.exception.close()
             finally:
                 request = urllib.request.Request(
                     url("/save"), data=b"action=cancel", method="POST")

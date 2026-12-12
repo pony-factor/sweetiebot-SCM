@@ -661,7 +661,7 @@ def spellcheck_filename(filename: str) -> str | None:
         'Return JSON only with one string field: {"filename":"..."}.',
         "Filename (JSON string): " + json.dumps(filename, ensure_ascii=False),
     ))
-    response = ollama_json(
+    response = spellcheck_json(
         "/api/generate",
         {
             "model": model,

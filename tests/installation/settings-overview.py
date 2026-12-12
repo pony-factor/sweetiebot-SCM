@@ -262,8 +262,10 @@ class SettingsOverviewTests(unittest.TestCase):
         panel = match.group(1)
         self.assertIn(">Local Inference</button>", page)
         self.assertIn("Detected local models", panel)
+        self.assertIn("http://127.0.0.1:11434</code> (fixed)", panel)
+        for name in ("workspaceSearchOllamaUrl", "aiModelPicker"):
+            self.assertNotIn(f'name="{name}"', page)
         for name in (
-            "workspaceSearchOllamaUrl",
             "aiSystemMemoryReserveMiB",
             "aiBackend",
             "aiCommitModel",
