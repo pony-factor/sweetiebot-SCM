@@ -227,3 +227,29 @@ ownership or proof of physical weight sharing. Process-local Core ML runners
 and requests without sufficient selection metadata are not attributable by this
 account-wide view. An unavailable observation is distinct from an observed empty
 inventory. The existing JSON diagnostic export includes the same report.
+
+## Warm model startup benchmark
+
+Run the opt-in benchmark on a machine with a locally installed generation
+model and Ollama cloud functionality disabled:
+
+```sh
+python3 scripts/ci/benchmark-warm-start.py qwen2.5-coder:7b --samples 5
+```
+
+It primes the model once using the existing shared inference manager, then
+issues bounded synthetic requests with the same 4096-token context and
+sampling options. Each measured request requires the same unique observed
+model digest and context before and after execution; missing or changed
+residency aborts the benchmark. It respects existing retention and admission
+settings, never downloads or explicitly unloads models, and does not print
+prompts, outputs, model names, or digests. Run on an otherwise idle machine
+for comparable results; concurrent work and prompt caching can affect timing.
+
+The JSON report separates priming from warm samples, reports raw per-sample
+wall-clock nanoseconds (including IPC and queueing), provider-reported load
+nanoseconds, scheduler queue milliseconds, and medians. Priming is not a
+verified cold start. Matching observations are not proof of physical runner
+continuity, and load duration is a backend timing proxy, not first-token
+latency. CI tests use synthetic clocks and inventory rather than real model
+weights or hardware-dependent timing thresholds.
