@@ -15,9 +15,8 @@ The pre-migration inventory documents the old split:
 
 The unified topology uses one Ollama server on port 11434. Feature requests enter
 through the private local inference IPC manager, which applies shared admission,
-priority, and model-residency policy. See the pre-migration inventory at
-docs/local-inference-inventory.md and the local inference IPC guide at
-docs/local-inference-ipc.md.
+priority, and model-residency policy. See the [pre-migration inventory](local-inference-inventory.md)
+and [local inference IPC guide](local-inference-ipc.md).
 
 ## What the benchmark measures
 
