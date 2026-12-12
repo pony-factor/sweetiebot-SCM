@@ -37,6 +37,7 @@ async function scanAutoCodexCommits(vscode, store, busy = new Set(), reported = 
     if (root?.scheme !== 'file' || !root.fsPath) return;
     if (busy.has(root.fsPath)) return;
     busy.add(root.fsPath);
+    let attribution;
     try {
       if (vscode.workspace.getConfiguration('git', root).get('enabled', true) === false) return;
       await repository.status();
@@ -61,7 +62,7 @@ async function scanAutoCodexCommits(vscode, store, busy = new Set(), reported = 
           || repository.state.mergeChanges?.length
           || repository.inputBox?.value?.trim()
           || !hasPendingChanges(repository.state)) return;
-      let attribution = { mode: 'native' };
+      attribution = { mode: 'native' };
       // Only the owning local standalone workspace participates. Existing native
       // branch clocks in other repositories retain their original behavior.
       const folder = vscode.workspace.workspaceFolders;
@@ -69,7 +70,7 @@ async function scanAutoCodexCommits(vscode, store, busy = new Set(), reported = 
           vscode.workspace.getConfiguration('sweetiebot').get('experimentalCodexSidebar', false)) {
         if (typeof vscode.commands.getCommands !== 'function' ||
             !(await vscode.commands.getCommands(true)).includes('sweetiebot.celestai.claimAutoCommit')) return;
-        attribution = await vscode.commands.executeCommand('sweetiebot.celestai.claimAutoCommit', root);
+        attribution = await vscode.commands.executeCommand('sweetiebot.celestai.claimAutoCommit', root, branch, repository.state.HEAD?.commit);
         if (attribution?.mode !== 'standalone' || attribution.branch !== branch ||
             repository.state.HEAD?.commit !== attribution.head ||
             !isAutoCommitEnabled(store, root, branch) || repository.inputBox?.value?.trim()) return;
@@ -93,6 +94,10 @@ async function scanAutoCodexCommits(vscode, store, busy = new Set(), reported = 
         );
       }
     } finally {
+      if (attribution?.token) {
+        try { await vscode.commands.executeCommand('sweetiebot.celestai.releaseAutoCommit', attribution.token); }
+        catch { /* Keep admission paused rather than guessing whether capture finished. */ }
+      }
       busy.delete(root.fsPath);
     }
   }));
