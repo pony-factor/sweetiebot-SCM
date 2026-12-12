@@ -28,5 +28,32 @@ const load = (name, context) => vm.runInContext(fs.readFileSync(path.join(__dirn
   provider.initializeWebview(view,'sidebar',()=>{});
   await commands.get('sweetiebot.codex.openPermissions')();assert.equal(messages.at(-1).type,'sweetiebot-open-permissions');
   registration.dispose();
+  load('context-host.js', host);
+  load('drafts-host.js', host);
+  const disposals = [];
+  let listenerDisposed = false;
+  const webview = {
+    async postMessage() { return true; },
+    onDidReceiveMessage() { return { dispose() { listenerDisposed = true; } }; }
+  };
+  const panel = { webview, onDidDispose(callback) { disposals.push(callback); } };
+  const sentinel = {};
+  const modernProvider = {
+    sidebarViews: new Set(),
+    editorPanels: new Map(),
+    handleMessage() {},
+    initializeWebview(...args) {
+      assert.equal(this, modernProvider);
+      assert.deepEqual(args, [panel]);
+      return sentinel;
+    }
+  };
+  host.scmToolkitRegisterCodexSnapshotProvider(modernProvider, editor);
+  host.scmToolkitRegisterCodexPermissions(modernProvider, editor);
+  host.scmToolkitProtectCodexDrafts(modernProvider, editor);
+  assert.equal(modernProvider.initializeWebview(panel), sentinel);
+  assert.equal(disposals.length, 3, 'Each host wrapper listens for disposal on the native view');
+  for (const dispose of disposals) dispose();
+  assert(listenerDisposed, 'Disposal removes the context message listener');
   console.log('Magic permissions chooser opens the native menu.');
 })().catch(error=>{console.error(error);process.exitCode=1;});

@@ -844,10 +844,11 @@ def pr_workspace_explorer_edits(js):
         return []  # Synthetic fixtures and older builds without this feature.
     ident = r"[A-Za-z_$][\w$]*"
     # VS Code 1.142 inlines WorkbenchState.FOLDER as 2. VS Code 1.149
-    # delegates the native decision to showsSingleFolder.
+    # delegates the native decision to showsSingleFolder. VS Code 1.150
+    # no longer passes the roots to that method.
     pattern = re.compile(
         rf"(?P<state>this\.contextService\.getWorkbenchState\(\)!==(?:{ident}\.FOLDER|2)"
-        rf"|!this\.showsSingleFolder\((?P<native_roots>{ident})\))"
+        rf"|!this\.showsSingleFolder\((?P<native_roots>{ident})?\))"
         rf"\|\|(?P<roots>{ident})\[0\]\.error"
     )
     matches = [
