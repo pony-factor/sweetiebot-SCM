@@ -8,15 +8,15 @@ function sidebarHtml() {
     '<meta http-equiv="Content-Security-Policy" content="default-src &#39;none&#39;; script-src &#39;nonce-' + nonce + '&#39;; style-src &#39;nonce-' + nonce + '&#39;">' +
     '<meta name="viewport" content="width=device-width,initial-scale=1">' +
     '<style nonce="' + nonce + '">' + styles + '</style></head><body>' +
-    '<header><div class="heading"><h1>CelestAI</h1><span class="muted">Experimental · read-only</span></div>' +
+    '<header><div class="heading"><h1>CelestAI</h1><span class="muted">Experimental</span></div>' +
     '<nav aria-label="Source control"><button type="button" id="scm" title="Open Source Control">Changes</button>' +
     '<button type="button" id="commit" title="Run the existing Sweetiebot commit workflow">Commit…</button>' +
     '<button type="button" id="settings" title="Open Sweetiebot settings">Settings</button></nav></header>' +
-    '<section class="sessions" aria-label="Sessions"><div class="heading"><h2>Sessions</h2><button type="button" id="new">+ New chat</button></div>' +
+    '<section class="sessions" aria-label="Sessions"><div class="heading"><h2>Sessions</h2><div class="actions"><button type="button" id="history">History</button><button type="button" id="new">+ New chat</button></div></div>' +
     '<input id="filter" type="search" aria-label="Filter sessions" placeholder="Filter sessions"><div id="tabs" role="group" aria-label="Chat sessions"></div></section>' +
-    '<main class="conversation"><div class="heading chat-heading"><h2 id="chat-title">Conversation</h2><div class="actions"><button type="button" id="rename" title="Rename session">Rename</button><button type="button" id="close" title="Close idle session">Close</button></div></div>' +
+    '<main class="conversation"><div class="heading chat-heading"><h2 id="chat-title">Conversation</h2><div class="actions"><button type="button" id="diff" title="Open turn patch in a native editor">Patch</button><button type="button" id="rename" title="Rename session">Rename</button><button type="button" id="close" title="Close idle session">Close</button></div></div>' +
     '<div id="status" role="status" class="muted"></div><div id="messages" role="region" aria-label="Messages" tabindex="0"></div>' +
-    '<form id="composer"><label class="sr-only" for="draft">Message</label><textarea id="draft" rows="3" placeholder="Ask Codex…"></textarea>' +
+    '<form id="composer"><label class="sr-only" for="draft">Message</label><div class="actions"><button type="button" id="model">Model</button><button type="button" id="permissions">Read-only</button></div><div class="actions"><button type="button" id="attach">Attach…</button><button type="button" id="clearAttachments">Clear</button><span class="muted" id="attachments"></span></div><textarea id="draft" rows="3" placeholder="Ask Codex…"></textarea>' +
     '<div class="composer-actions"><span class="muted" id="hint">Ctrl/⌘ + Enter to send</span><button type="button" id="reconnect">Reconnect</button><button type="button" id="stop">Stop</button><button id="send" type="submit">Send</button></div></form></main>' +
     '<script nonce="' + nonce + '">(' + webviewMain.toString() + ')();</script></body></html>';
 }
@@ -37,6 +37,7 @@ const styles = [
   '.conversation{display:flex;flex:1;min-height:0;flex-direction:column;border-top:1px solid var(--vscode-panel-border);padding-top:8px}.chat-heading{flex:none}#status{flex:none;margin-bottom:6px;overflow-wrap:anywhere}',
   '#messages{flex:1;min-height:0;overflow:auto;overflow-wrap:anywhere;overscroll-behavior:contain}.message{padding:8px 4px;border-bottom:1px solid var(--vscode-panel-border)}.message.you{background:var(--vscode-textBlockQuote-background)}.message-role{font-size:.85em;font-weight:600;margin-bottom:4px}.message-text{white-space:pre-wrap;margin:0;user-select:text}',
   '#composer{flex:none;padding-top:8px}textarea{width:100%;resize:vertical;min-height:48px;max-height:30vh}.composer-actions{justify-content:flex-end;margin-top:5px}#hint{margin-right:auto}',
+  '.markdown pre{overflow:auto;white-space:pre-wrap;padding:8px;background:var(--vscode-textCodeBlock-background);border-radius:4px}.markdown code{font-family:var(--vscode-editor-font-family);color:var(--vscode-textPreformat-foreground)}.markdown p,.markdown ul,.markdown ol,.markdown pre,.markdown blockquote{margin:5px 0}.markdown blockquote{border-left:2px solid var(--vscode-textBlockQuote-border);padding-left:8px}.tool{border-left:2px solid var(--vscode-descriptionForeground);padding-left:7px}.tool pre{white-space:pre-wrap;overflow-wrap:anywhere}.file-actions{display:flex;flex-wrap:wrap;gap:3px;margin:4px 0}',
   '.sr-only{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}'
 ].join("");
 
@@ -91,6 +92,42 @@ function webviewMain(document = globalThis.document, window = globalThis.window,
     list.scrollTop = top;
   }
 
+  function markdown(parent, text) {
+    // Render a conservative Markdown subset as DOM nodes. Never interpret raw HTML, URIs, or commands.
+    const inline = (node, value) => {
+      const tokens = value.split(/(`[^`\n]+`|\*\*[^*\n]+\*\*|\*[^*\n]+\*)/g);
+      for (const token of tokens) {
+        if (!token) continue;
+        const tag = token.startsWith("`") && token.endsWith("`") ? "code" : token.startsWith("**") && token.endsWith("**") ? "strong" : token.startsWith("*") && token.endsWith("*") ? "em" : "span";
+        const child = document.createElement(tag);
+        child.textContent = tag === "code" || tag === "em" ? token.slice(1, -1) : tag === "strong" ? token.slice(2, -2) : token;
+        node.append(child);
+      }
+    };
+    let fence = null, list = null, listTag = "";
+    for (const line of String(text).split("\n")) {
+      if (/^\s*```/.test(line)) {
+        if (fence) fence = null;
+        else { const pre = document.createElement("pre"); fence = document.createElement("code"); pre.append(fence); parent.append(pre); }
+        list = null;
+        continue;
+      }
+      if (fence) { fence.textContent += line + "\n"; continue; }
+      const bullet = line.match(/^\s*(?:([-*+])|(\d+)\.)\s+(.*)$/);
+      if (bullet) {
+        const tag = bullet[2] ? "ol" : "ul";
+        if (!list || tag !== listTag) { list = document.createElement(tag); listTag = tag; parent.append(list); }
+        const li = document.createElement("li"); inline(li, bullet[3]); list.append(li); continue;
+      }
+      list = null;
+      if (!line.trim()) continue;
+      const heading = line.match(/^(#{1,6})\s+(.*)$/);
+      const quote = line.match(/^>\s?(.*)$/);
+      const node = document.createElement(heading ? "h" + heading[1].length : quote ? "blockquote" : "p");
+      inline(node, heading ? heading[2] : quote ? quote[1] : line); parent.append(node);
+    }
+  }
+
   function render() {
     if (!tabs.some(t => t.key === selected)) {
       selected = tabs.at(-1)?.key;
@@ -105,21 +142,32 @@ function webviewMain(document = globalThis.document, window = globalThis.window,
     const nearBottom = messages.scrollHeight - messages.clientHeight - messages.scrollTop < 40;
     const previousTop = messages.scrollTop;
     const nextMessages = tab?.messages || [];
-    const messagesChanged = changed || nextMessages.length !== renderedMessages.length || nextMessages.some((message, i) => message.role !== renderedMessages[i]?.role || message.text !== renderedMessages[i]?.text);
+    const snapshot = JSON.stringify(nextMessages);
+    const messagesChanged = changed || snapshot !== renderedMessages;
     if (messagesChanged) {
       messages.replaceChildren(...nextMessages.map(message => {
         const item = document.createElement("article");
-        item.className = message.role === "You" ? "message you" : "message";
+        item.className = message.role === "You" ? "message you" : message.role === "Tool" ? "message tool" : "message";
         const role = document.createElement("div");
         role.className = "message-role";
-        role.textContent = message.role;
-        const body = document.createElement("p");
+        role.textContent = message.role === "Tool" ? (message.kind || "Tool") + " · " + (message.status || "") : message.role;
+        const body = document.createElement(message.role === "Tool" ? "pre" : "div");
         body.className = "message-text";
-        body.textContent = message.text;
+        if (message.role === "Codex") { body.className += " markdown"; markdown(body, message.text); }
+        else body.textContent = message.text;
         item.append(role, body);
+        for (const path of message.files || []) {
+          const row = document.createElement("div"); row.className = "file-actions";
+          for (const diff of [false, true]) {
+            const button = document.createElement("button"); button.type = "button";
+            button.textContent = diff ? "Git diff" : "Open " + path;
+            button.onclick = () => send("file", { path, diff }); row.append(button);
+          }
+          item.append(row);
+        }
         return item;
       }));
-      renderedMessages = nextMessages.map(({ role, text }) => ({ role, text }));
+      renderedMessages = snapshot;
       if (changed) messages.scrollTop = scrollPositions.get(selected) ?? messages.scrollHeight;
       else messages.scrollTop = nearBottom ? messages.scrollHeight : previousTop;
     }
@@ -132,6 +180,14 @@ function webviewMain(document = globalThis.document, window = globalThis.window,
     byId("rename").disabled = !available || !tab;
     byId("close").disabled = !available || !tab || tab.busy || tab.starting;
     byId("new").disabled = !available || tabs.length >= 8;
+    byId("history").disabled = byId("new").disabled;
+    byId("model").textContent = (tab?.model || "Current model") + " · " + (tab?.effort || "Current effort");
+    byId("permissions").textContent = tab?.writeMode ? "Workspace write" : "Read-only";
+    byId("attachments").textContent = (tab?.attachments || []).join(", ");
+    for (const id of ["model", "permissions", "attach", "clearAttachments"]) byId(id).disabled = !available || !tab?.canSend;
+    byId("clearAttachments").hidden = !(tab?.attachments || []).length;
+    byId("diff").disabled = !available || !tab?.hasDiff;
+    byId("close").disabled ||= Boolean(tab?.configuring);
     for (const id of ["scm", "commit", "settings"]) byId(id).disabled = !available;
   }
 
@@ -148,6 +204,8 @@ function webviewMain(document = globalThis.document, window = globalThis.window,
     }
   };
   byId("new").onclick = () => vscode.postMessage({ type: "new" });
+  byId("history").onclick = () => vscode.postMessage({ type: "history" });
+  for (const id of ["model", "permissions", "attach", "clearAttachments", "diff"]) byId(id).onclick = () => send(id);
   for (const id of ["stop", "close", "reconnect", "rename"]) byId(id).onclick = () => send(id);
   for (const action of ["scm", "commit", "settings"]) byId(action).onclick = () => vscode.postMessage({ type: "scm", action });
   byId("composer").onsubmit = event => {
