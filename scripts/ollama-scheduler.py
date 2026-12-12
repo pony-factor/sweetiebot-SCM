@@ -1407,12 +1407,69 @@ def prewarm_models(models, directory=None):
     return warmed
 
 
+def unload_idle_model(name, directory=None):
+    """Request unloading of one observed local model only when Sweetiebot is idle."""
+    if not isinstance(name, str) or local_model_name(name) != name:
+        return "invalid"
+    directory = Path(directory) if directory is not None else scheduler_directory()
+    active_fd = None
+    try:
+        private_directory(directory)
+        with guard(directory):
+            if any(TICKET.fullmatch(entry.name) for entry in directory.iterdir()):
+                return "busy"
+            active_fd = open_lock(directory / "active.lock")
+            if not try_lock(active_fd):
+                return "busy"
+        running = reconcile_running_models(probe_running_models())
+        matches = [model for model in running if model["name"] == name]
+        if not matches:
+            return "not-resident"
+        # Refuse ambiguous aliases or retagged runners: Ollama unloads by tag,
+        # not by a separately addressable runner identity.
+        digests = {model["digest"] for model in matches}
+        if len(digests) != 1 or any(model["name"] != name and model["digest"] in digests
+                                    for model in running):
+            return "ambiguous"
+        inventory = prewarm_request("/api/tags")
+        entries = inventory.get("models") if isinstance(inventory, dict) else None
+        if not isinstance(entries, list) or any(not isinstance(item, dict) for item in entries):
+            return "unknown"
+        installed = [item for item in entries if (item.get("name") or item.get("model")) == name]
+        if len(installed) != 1:
+            return "unknown"
+        item = installed[0]
+        digest = item.get("digest")
+        if (item.get("remote_host") or item.get("remote_model")
+                or not isinstance(digest, str)
+                or digest.removeprefix("sha256:").lower() not in digests):
+            return "ambiguous"
+        response = prewarm_request("/api/generate", {
+            "model": name, "stream": False, "keep_alive": 0,
+        })
+        if not isinstance(response, dict) or response.get("done") is not True:
+            return "unverified"
+        snapshot = refresh_ollama_residency(directory)
+        if snapshot is None or snapshot["models"] is None:
+            return "unverified"
+        if any(model["name"] == name or model["digest"] in digests
+               for model in snapshot["models"]):
+            return "unverified"
+        return "unloaded"
+    except (OSError, ValueError, TypeError):
+        return "unknown"
+    finally:
+        if active_fd is not None:
+            os.close(active_fd)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--lease", choices=PRIORITY_ORDER)
     mode.add_argument("--prewarm", nargs="+", metavar="MODEL", help="Best-effort prewarm of installed local generation models")
     mode.add_argument("--residency", action="store_true", help="Refresh the actual local Ollama residency snapshot")
+    mode.add_argument("--unload-idle", metavar="MODEL", help="Unload one exact local resident model when Sweetiebot is idle")
     parser.add_argument("--reserve-mib", type=int, default=0)
     parser.add_argument("--context-tokens", type=int, default=0)
     parser.add_argument("--source", choices=sorted(DIAGNOSTIC_SOURCES), default="unknown")
@@ -1422,6 +1479,9 @@ def main():
     args = parser.parse_args()
     if args.prewarm:
         prewarm_models(args.prewarm)
+        return 0
+    if args.unload_idle is not None:
+        print(json.dumps({"status": unload_idle_model(args.unload_idle)}))
         return 0
     if args.residency:
         print(json.dumps(refresh_ollama_residency()))

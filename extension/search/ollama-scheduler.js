@@ -3,7 +3,7 @@
 const fs = require('node:fs');
 const { createHash } = require('node:crypto');
 const path = require('node:path');
-const { spawn } = require('node:child_process');
+const { spawn, execFile } = require('node:child_process');
 const { resolvePythonExecutable, pythonLaunchError } = require('../ui/python-runtime');
 
 const MODEL_KEEP_ALIVE = JSON.parse(fs.readFileSync(path.join(path.dirname(helperPath()), 'model-keep-alive.json'), 'utf8')).default;
@@ -208,4 +208,40 @@ function startModelPrewarm(vscode) {
 }
 
 
-module.exports = { startModelPrewarm, withOllamaLease, inferencePayload, reservationMiB, contextTokens, modelGroupKey, modelIdentity, warmContext, MODEL_KEEP_ALIVE, residencyMetadata };
+function registerIdleModelUnload(vscode, context) {
+  context.subscriptions.push(vscode.commands.registerCommand('sweetiebot.unloadIdleModel', async () => {
+    if (!vscode.workspace.isTrusted) {
+      vscode.window.showWarningMessage('Model unloading requires a trusted workspace.');
+      return;
+    }
+    const name = await vscode.window.showInputBox({
+      prompt: 'Exact local Ollama model tag to unload (only while Sweetiebot is idle)',
+      placeHolder: 'qwen2.5-coder:7b',
+      validateInput: value => /^[A-Za-z0-9][A-Za-z0-9._/-]*:[A-Za-z0-9][A-Za-z0-9._-]*$/.test(value) && value.length <= 256 && !/[\r\n]/.test(value)
+        ? undefined : 'Enter an exact model tag.'
+    });
+    if (!name) return;
+    const confirmed = await vscode.window.showWarningMessage(
+      'Unload this model from the shared local Ollama service? Other applications may also use it.',
+      { modal: true }, 'Unload');
+    if (confirmed !== 'Unload' || !vscode.workspace.isTrusted) return;
+    try {
+      const result = await new Promise((resolve, reject) => {
+        execFile(resolvePythonExecutable(), [helperPath(), '--unload-idle', name],
+          { timeout: 45000, maxBuffer: 65536 }, (error, stdout) => {
+            if (error) reject(error);
+            else resolve(stdout);
+          });
+      });
+      const status = JSON.parse(result).status;
+      if (status === 'unloaded') vscode.window.showInformationMessage('Idle model unloaded.');
+      else if (status === 'busy') vscode.window.showInformationMessage('Model not unloaded: Sweetiebot inference is active or queued.');
+      else if (status === 'not-resident') vscode.window.showInformationMessage('Model is not currently resident.');
+      else vscode.window.showWarningMessage('Model unloading could not be safely confirmed.');
+    } catch {
+      vscode.window.showWarningMessage('Model unloading could not be safely confirmed.');
+    }
+  }));
+}
+
+module.exports = { registerIdleModelUnload, startModelPrewarm, withOllamaLease, inferencePayload, reservationMiB, contextTokens, modelGroupKey, modelIdentity, warmContext, MODEL_KEEP_ALIVE, residencyMetadata };

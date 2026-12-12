@@ -139,3 +139,9 @@ eviction. It does not start Ollama, download models, pin runners, or retry
 failed loads. A successful load must be observed with the expected digest.
 The feature is limited to the existing local Ollama generation transport;
 Core ML and embedding-specific prewarming are not enabled by this setting.
+
+## Manual idle-model unloading
+
+In a trusted VS Code window, use the command palette's **Sweetiebot: Unload Idle Local Model** command. Enter an exact local Ollama model tag and confirm the shared-service operation. Alternatively run `python3 scripts/ollama-scheduler.py --unload-idle model:latest`; the helper returns a JSON status. No automatic unloading preference changes are made.
+
+The helper refuses queued or active Sweetiebot inference, unknown inventory, remote models, ambiguous aliases, and retagged runners. It holds the exclusive shared scheduler lease through the unload request and fresh residency observation. Only confirmed absence is reported as unloaded. It does not stop the service, delete weights, or unload Core ML workers. Other Ollama clients do not necessarily share Sweetiebot's lease; Ollama remains responsible for coordinating its external workloads. The control does not guarantee that a subsequent request will not reload the model.
