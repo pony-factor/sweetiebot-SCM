@@ -31,7 +31,7 @@ def parse_memory_pressure(output):
     if not isinstance(output, str):
         raise ValueError("Invalid memory-pressure output")
     totals = re.findall(
-        r"(?m)^\s*The system has\s+([0-9]+)(?:\s+bytes(?:\s+of memory)?)?\.?\s*$",
+        r"(?m)^\s*The system has\s+([0-9]+)(?:\s+bytes(?:\s+of\s+(?:physical\s+)?memory)?|\s+\([0-9]+\s+pages\s+with\s+a\s+page\s+size\s+of\s+[0-9]+\))?\.?\s*$",
         output,
     )
     free = re.findall(

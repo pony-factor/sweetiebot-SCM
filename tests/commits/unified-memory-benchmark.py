@@ -48,7 +48,7 @@ def sample(used, total=1000):
 class UnifiedMemoryBenchmarkTests(unittest.TestCase):
     def test_parser_reports_physical_available_and_used_estimates(self):
         result = benchmark.parse_memory_pressure(
-            "The system has 51539607552 bytes.\n"
+            "The system has 51539607552 (3145728 pages with a page size of 16384).\n"
             "System-wide memory free percentage: 50.0%\n"
         )
         self.assertEqual(result.physical_memory_bytes, 51539607552)
