@@ -14,7 +14,7 @@ If the configured Ollama model times out or is unavailable on the local server, 
 
 ## AI review reply model
 
-In **Magic Settings → GitHub & Pull Requests → AI GitHub Account**, choose **AI review reply model** from the Ollama model picker, or enter a model tag and download it before use. The preference is `sweetiebot.aiReviewModel` (Git configuration: `sweetiebot.ai-review-model`). It does not read or change the workspace-search chat model. Existing search-model selections are not migrated; select the desired review model explicitly if you previously relied on the shared setting. The default remains `qwen2.5-coder:7b`.
+In **Magic Settings → AI & Spellcheck → Local Inference**, choose **AI review reply model** from the Ollama model picker, or enter a model tag and download it before use. The preference is `sweetiebot.aiReviewModel` (Git configuration: `sweetiebot.ai-review-model`). It does not read or change the workspace-search chat model. Existing search-model selections are not migrated; select the desired review model explicitly if you previously relied on the shared setting. The default remains `qwen2.5-coder:7b`.
 
 ## AI GitHub account
 

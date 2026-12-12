@@ -1,7 +1,7 @@
 'use strict';
 
 const assert = require('node:assert/strict');
-const { normalizeBaseUrl, requestJson, getJson } = require('../../extension/search/ollama');
+const { normalizeBaseUrl, requestJson, getJson, postLocalInference } = require('../../extension/search/ollama');
 
 const BASE = 'http://127.0.0.1:11434';
 const MODEL = { model: 'fixture:latest' };
@@ -51,4 +51,39 @@ for (const endpoint of [
   assert.throws(() => getJson(BASE, endpoint), /Unsupported Ollama GET endpoint/);
 }
 
-console.log('Local Ollama endpoint authorization checks passed.');
+async function checkModelAuthorization() {
+  const url = new URL('/api/generate', BASE);
+  const input = { model: 'fixture:latest', prompt: 'fixture input' };
+  for (const model of ['fixture:cloud', 'fixture:large-cloud']) {
+    assert.throws(() => requestJson(BASE, '/api/generate', { ...input, model }), /local Ollama model/);
+  }
+  const local = { model_info: { 'general.architecture': 'fixture' } };
+  for (const metadata of [
+    { ...local, remote_host: 'example.invalid' },
+    { ...local, remote_model: 'external' },
+    {},
+    { model_info: [] }
+  ]) {
+    const calls = [];
+    const post = async (url, payload) => {
+      calls.push([url.pathname, payload]);
+      return metadata;
+    };
+    await assert.rejects(postLocalInference(url, input, 5000, undefined, post), /verified local/);
+    assert.deepEqual(calls, [['/api/show', { model: input.model }]]);
+  }
+  const calls = [];
+  const result = await postLocalInference(url, input, 5000, undefined, async (url, payload) => {
+    calls.push([url.pathname, payload]);
+    return url.pathname === '/api/show' ? local : { response: 'fixture' };
+  });
+  assert.deepEqual(calls, [['/api/show', { model: input.model }], ['/api/generate', input]]);
+  assert.deepEqual(result, { response: 'fixture' });
+}
+
+checkModelAuthorization().then(() => {
+  console.log('Local Ollama endpoint authorization checks passed.');
+}).catch(error => {
+  console.error(error);
+  process.exitCode = 1;
+});

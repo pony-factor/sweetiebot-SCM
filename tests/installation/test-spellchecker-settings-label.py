@@ -29,14 +29,16 @@ class SpellcheckerSettingsLabelTests(unittest.TestCase):
             "spellcheckManualCommit",
             "draftSpellcheckAction",
             "draftSpellcheckDelaySeconds",
-            "spellcheckModel",
-            "spellcheckThinkingEffort",
             "postCommitSpellcheck",
             "inkwellCheckout",
         }
         controls = [setting for setting in configurator.SETTINGS if setting.name in names]
         self.assertEqual({setting.name for setting in controls}, names)
         self.assertEqual({setting.section for setting in controls}, {"Spellchecker"})
+        model_controls = [setting for setting in configurator.SETTINGS
+                          if setting.name in {"spellcheckModel", "spellcheckThinkingEffort"}]
+        self.assertEqual(len(model_controls), 2)
+        self.assertEqual({setting.section for setting in model_controls}, {"Local Inference"})
         self.assertNotIn("Spellcheck Changes", {setting.section for setting in configurator.SETTINGS})
 
     def test_rendered_settings_tab_and_groups_use_new_label(self):
