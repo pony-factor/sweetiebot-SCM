@@ -4,6 +4,7 @@ const vscode = require("vscode");
 const { randomBytes } = require("node:crypto");
 const { createGit } = require("./git");
 const pullRequests = require("./pull-requests");
+const worktrees = require("./worktrees");
 
 function activate(context) {
   const git = createGit();
@@ -19,10 +20,17 @@ function activate(context) {
         '\'; style-src ' + webview.cspSource + ';">' +
         '<meta name="viewport" content="width=device-width, initial-scale=1">' +
         '<link rel="stylesheet" href="' + stylesheet + '"></head><body>' +
-        '<label for="repo">Repository</label><select id="repo"></select><p id="branch"></p>' +
-        '<label for="branches">Local branches</label><select id="branches"></select>' +
-        '<div class="actions"><button id="switch">Switch</button><button id="newBranch">New branch</button>' +
-        '<button id="sync">Sync (FF only)</button><button id="publish">Publish branch</button></div>' +
+        '<label for="repo" class="sr-only">Repository</label><select id="repo"></select>' +
+        '<div class="branchbar"><button id="branch" class="branch-trigger" aria-expanded="false" title="Choose branch"></button>' +
+        '<button id="home" class="icon" title="Return home" aria-label="Return home">⌂</button>' +
+        '<button id="managedNew" class="icon" title="New pony branch" aria-label="New pony branch">＋</button>' +
+        '<button id="sync" class="icon" title="Sync (fast-forward only)" aria-label="Sync branch">↻</button>' +
+        '<button id="publish" class="icon" title="Publish branch" aria-label="Publish branch">↑</button></div>' +
+        '<div id="branchPicker" hidden><input id="filter" type="search" placeholder="Filter branches" aria-label="Filter branches">' +
+        '<ul id="branches" class="branch-list"></ul>' +
+        '<button id="newBranch" class="secondary">New local branch (in place)</button></div>' +
+        '<details id="worktreeSection" open><summary>Worktrees <span id="worktreeCount"></span></summary>' +
+        '<ul id="worktrees" class="branch-list"></ul><p id="worktreeHint" class="hint"></p></details>' +
         '<textarea id="message" rows="3" placeholder="Commit message" aria-label="Commit message"></textarea>' +
         '<div class="actions"><button id="suggest">Generate AI message</button></div>' +
         '<div class="actions"><button id="commit">Commit</button><button id="both">Commit &amp; Push</button>' +
@@ -45,8 +53,9 @@ function activate(context) {
         if (disposed || ticket !== revision) return;
         roots = found;
         if (!roots.includes(selected)) selected = roots[0];
-        const state = selected ? { ...await git.status(selected), branches: await git.branches(selected) } :
-          { branch: "", files: [], branches: [], detached: true };
+        const state = selected ? { ...await git.status(selected), branches: await git.branches(selected),
+          worktrees: await git.worktrees(selected), managed: worktrees.available(vscode) } :
+          { branch: "", files: [], branches: [], worktrees: [], managed: false, detached: true };
         if (!disposed && ticket === revision) send({ type: "state", roots, root: selected, ...state });
       }
       async function handle(message) {
@@ -80,7 +89,18 @@ function activate(context) {
                 catch (error) { throw new Error("Commit succeeded; push failed: " + error.message); }
               }
             } else if (message.type === "push") await git.push(root);
-            else if (message.type === "switch") await git.switchBranch(root, message.branch);
+            else if (message.type === "switch") {
+              if (worktrees.available(vscode)) await worktrees.managedAction(vscode, git, root, "open", message.branch);
+              else {
+                if ((await git.worktrees(root)).some(item => item.branch === message.branch))
+                  throw new Error("Enable Sweetiebot to open an existing linked worktree.");
+                await git.switchBranch(root, message.branch);
+              }
+            } else if (message.type === "openWorktree") {
+              await worktrees.managedAction(vscode, git, root, "existing", message.branch);
+            } else if (message.type === "home" || message.type === "managedNew") {
+              await worktrees.managedAction(vscode, git, root, message.type === "home" ? "home" : "new");
+            }
             else if (message.type === "newBranch") {
               const name = await vscode.window.showInputBox({ prompt: "New local branch from current HEAD", ignoreFocusOut: true });
               if (!name) return;

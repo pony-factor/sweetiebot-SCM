@@ -8,6 +8,7 @@ const path = require("node:path");
 const os = require("node:os");
 
 const execute = promisify(execFile);
+const { parseWorktrees } = require("./worktrees");
 
 function environment(source = process.env) {
   const env = { ...source, LC_ALL: "C", GIT_TERMINAL_PROMPT: "0" };
@@ -194,7 +195,10 @@ function createGit({ run = execute, wrapper = process.env.SCM_TOOLKIT_AI_WRAPPER
         typeof data.description !== "string" || data.description.includes("\0")) throw new Error("Invalid generated commit message.");
     return [data.title, data.description].filter(Boolean).join("\n\n");
   }
-  return { rootAt, status, change, commit, push, branches, switchBranch, sync, remotes, currentBranch,
+  async function worktrees(root) {
+    return parseWorktrees(await call(root, ["worktree", "list", "--porcelain", "-z"]));
+  }
+  return { rootAt, status, change, commit, push, branches, switchBranch, sync, remotes, currentBranch, worktrees,
     publish, remoteInfo, publishedHead, head, suggest, checkBranch };
 }
 module.exports = { environment, parseStatus, literal, createGit };
