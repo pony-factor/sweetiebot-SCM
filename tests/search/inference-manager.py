@@ -273,6 +273,54 @@ class InferenceManagerTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     manager.handle_request(value)
 
+    def test_reject_invalid_request_shapes_before_backend_dispatch(self):
+        payload = {"model": "spell:test", "prompt": "example", "stream": False}
+        invalid = [
+            self.request("/api/generate", payload, backend=[]),
+            {**self.request("/api/generate", payload), "endpoint": {}},
+            self.request("/api/generate", payload, priority=[]),
+            self.request("/api/generate", payload, timeout=True),
+            self.request("/api/generate", payload, timeout=10 ** 400),
+            self.request("/api/generate", payload, timeout=float("nan")),
+            self.request("/api/generate", payload, include_queue_wait=1),
+        ]
+        for field, values in (
+            ("model", ("", "model name", "model\n", "a" * 257, None)),
+            ("format", ("xml", True, [])),
+            ("think", ([], "unknown", 1)),
+            ("keep_alive", (True, [], float("inf"))),
+            ("options", ([], None)),
+            ("prompt", (None, 1)),
+            ("stream", (True, 0)),
+            ("unexpected", ("value",)),
+        ):
+            for value in values:
+                invalid.append(self.request("/api/generate", {**payload, field: value}))
+        with patch.object(manager, "ollama_request") as ollama, patch.object(
+            manager, "coreml_request"
+        ) as coreml:
+            for value in invalid:
+                with self.subTest(value=value):
+                    with self.assertRaises(ValueError):
+                        manager.handle_request(value)
+            ollama.assert_not_called()
+            coreml.assert_not_called()
+
+    def test_generation_preserves_valid_provider_fields(self):
+        for model in ("spell:test", "namespace/model:tag", "a" * 256):
+            for format_value in ("json", {"type": "object"}):
+                payload = {
+                    "model": model, "prompt": "example", "stream": False,
+                    "format": format_value, "think": "medium",
+                    "options": {"num_predict": 10}, "keep_alive": "5m",
+                }
+                with self.subTest(model=model, format_value=format_value):
+                    with patch.object(manager, "ollama_request") as backend:
+                        manager.handle_request(self.request("/api/generate", payload))
+                        backend.assert_called_once_with(
+                            "/api/generate", payload, 5.0, "interactive", False, None,
+                        )
+
     def test_refused_inventory_probe_recovers_and_retries_within_deadline(self):
         opener = FakeOpener(
             urllib.error.URLError(ConnectionRefusedError()),
