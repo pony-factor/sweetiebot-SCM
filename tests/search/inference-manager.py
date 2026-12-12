@@ -948,5 +948,92 @@ class InferenceManagerTests(unittest.TestCase):
             request.assert_called_once_with(value, wake)
 
 
+
+class ColdStartupBenchmarkTests(unittest.TestCase):
+    def setUp(self):
+        import benchmark_cold_start as benchmark
+        self.benchmark = benchmark
+        self.running = [
+            {"models": []},
+            {"models": [{"name": "fixture:latest", "digest": "a" * 64,
+                         "context_length": 4096}]},
+        ]
+        self.result = {"done": True, "response": "discard me", "load_duration": 50,
+                       "total_duration": 80}
+        self.probe = patch.object(benchmark.ollama_scheduler, "probe_running_models",
+                                  side_effect=self.running).start()
+        self.load = patch.object(benchmark.ollama_scheduler, "read_inference_load",
+                                 return_value={"active": 0, "queued": 0}).start()
+        self.request = patch.object(benchmark.inference_ipc, "request_manager",
+                                    return_value=self.result).start()
+        self.addCleanup(patch.stopall)
+
+    def sample(self):
+        return self.benchmark.benchmark("fixture", clock=iter((100, 250)).__next__)
+
+    def test_reports_actual_provider_and_client_timings(self):
+        self.assertEqual(self.sample(), {
+            "schema_version": 1, "backend": "ollama",
+            "sample": "observed_nonresident_startup",
+            "context_tokens_requested": 4096, "output_tokens_requested": 1,
+            "provider_load_ns": 50, "provider_total_ns": 80,
+            "client_elapsed_ns": 150,
+        })
+        self.request.assert_called_once_with("inference.request", {
+            "backend": "ollama", "endpoint": "/api/generate",
+            "payload": {"model": "fixture:latest", "prompt": "Reply with OK.",
+                        "stream": False, "options": {"num_ctx": 4096,
+                                                     "num_predict": 1, "temperature": 0}},
+            "timeout": 300, "priority": "background",
+        }, timeout=305)
+        self.assertEqual(self.probe.call_count, 2)
+
+    def test_refuses_resident_or_unknown_inventory(self):
+        for inventory in (None, {}, {"models": [{}]}):
+            with self.subTest(inventory=inventory):
+                self.probe.side_effect = [inventory]
+                with self.assertRaises(ValueError):
+                    self.sample()
+        self.request.assert_not_called()
+
+    def test_refuses_active_queued_or_unknown_scheduler(self):
+        for state in ({"active": 1, "queued": 0}, {"active": 0, "queued": 1},
+                      {"active": None, "queued": None}):
+            with self.subTest(state=state):
+                self.probe.side_effect = [{"models": []}]
+                self.load.return_value = state
+                with self.assertRaises(ValueError):
+                    self.sample()
+        self.request.assert_not_called()
+
+    def test_rejects_incomplete_and_invalid_timing(self):
+        for result in ({"done": False}, {"done": True}, {**self.result, "load_duration": 0},
+                       {**self.result, "load_duration": True},
+                       {**self.result, "load_duration": 81},
+                       {**self.result, "error": "failure"}):
+            with self.subTest(result=result):
+                self.probe.side_effect = self.running
+                self.request.return_value = result
+                with self.assertRaises(ValueError):
+                    self.sample()
+
+    def test_rejects_unconfirmed_residency(self):
+        for after in ({"models": []}, {"models": [{"name": "other:latest",
+                     "digest": "b" * 64, "context_length": 4096}]},
+                      {"models": [{"name": "fixture:latest", "digest": "a" * 64,
+                                   "context_length": 8192}]}):
+            with self.subTest(after=after):
+                self.probe.side_effect = [{"models": []}, after]
+                with self.assertRaises(ValueError):
+                    self.sample()
+
+    def test_invalid_model_and_timeout_do_not_call_backend(self):
+        for model, timeout in (("fixture:cloud", 300), ("fixture", 0), ("fixture", 901)):
+            with self.subTest(model=model, timeout=timeout), self.assertRaises(ValueError):
+                self.benchmark.benchmark(model, timeout=timeout)
+        self.probe.assert_not_called()
+        self.request.assert_not_called()
+
+
 if __name__ == "__main__":
     unittest.main()

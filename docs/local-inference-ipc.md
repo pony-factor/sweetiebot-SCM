@@ -365,3 +365,36 @@ metadata so admission time is added back to the generation deadline without
 holding a second scheduler lease in the background worker. The manager returns
 provider errors as bounded categories and HTTP status codes, preserving the
 existing retry and fallback decisions without exposing prompts or exception text.
+
+### Measure cold model startup
+
+On a supported local installation with Ollama running in cloud-disabled mode,
+run from the repository root:
+
+```sh
+python3 scripts/benchmark-cold-start.py --model qwen2.5-coder:7b --timeout 300
+```
+
+Choose an already installed generation model. Close other inference workloads
+and wait for all models to expire naturally before running. The benchmark
+refuses a nonempty or unavailable running inventory and a busy or unknown
+shared scheduler. It never pulls, restarts, or explicitly unloads a model.
+It submits one synthetic, one-token request through the shared manager, with
+a fixed 4096-token context and background admission, and corroborates the
+sample against the subsequent running inventory. Normal residency preferences
+remain in effect; immediate-unload policies can prevent corroboration.
+
+The JSON result reports provider load duration and total duration in
+nanoseconds, plus client elapsed time (including admission, IPC, metadata
+checks, and any manager startup). Provider load time is not first-token
+latency. Repeat manually after natural expiry for independent samples; do
+not compare different model/context/hardware configurations as like-for-like.
+An empty runner inventory establishes observed nonresidency, not a cold
+filesystem cache or exclusive access to Ollama: another client may race the
+observations. Run on a quiet dedicated machine for reliable comparisons.
+No model output or local paths are retained by the benchmark.
+
+The Commit system CI group exercises the measurement contract with synthetic
+timings and inventory, including rejection of busy and ambiguous samples.
+It does not download weights or impose a hardware-dependent timing threshold;
+actual measurements require a running local model.
