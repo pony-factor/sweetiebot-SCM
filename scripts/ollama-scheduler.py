@@ -116,6 +116,12 @@ def diagnostic_record(item):
         return None
     result = {key: item[key] for key in ("timestamp", "event", "source", "operation", "priority", "outcome", "request_id")}
     result["component"] = "inference"
+    runner_id = item.get("runner_id")
+    if (item["event"] == "inference_finished" and item["outcome"] == "completed"
+            and item["operation"] in INFERENCE_ENDPOINTS
+            and item["source"] not in {"unknown", "coreml"}
+            and isinstance(runner_id, str) and GROUP_KEY.fullmatch(runner_id)):
+        result["runner_id"] = runner_id
     for key in DIAGNOSTIC_NUMBERS:
         value = item.get(key)
         if type(value) is int and 0 <= value <= 2**53 - 1:
@@ -862,6 +868,72 @@ def resident_matches(inventory, key):
     )
 
 
+def observed_runner_id(model):
+    """Fingerprint only the validated observation, never the request content."""
+    identity = [model["name"], model["digest"], model.get("context_length")]
+    return hashlib.sha256(json.dumps(identity, separators=(",", ":")).encode("ascii")).hexdigest()
+
+
+def matching_runner_id(snapshot, key):
+    """Correlate a completed request only with an unambiguous observation."""
+    if snapshot is None or key is None or snapshot["models"] is None:
+        return None
+    matches = [model for model in snapshot["models"]
+               if resident_matches({"models": [model]}, key)]
+    return observed_runner_id(matches[0]) if len(matches) == 1 else None
+
+
+def read_runner_sharing(records, directory=None):
+    """Read the last observation and recent matching feature use, without probing."""
+    directory = Path(directory) if directory is not None else scheduler_directory()
+    unknown = {"observedAt": None, "runners": None}
+    try:
+        info = directory.lstat()
+        if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
+            return unknown
+        fd = os.open(directory / "residency.json",
+                     os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0))
+        with os.fdopen(fd, "rb") as handle:
+            info = os.fstat(handle.fileno())
+            if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
+                return unknown
+            data = handle.read(RESIDENCY_BYTES + 1)
+        if len(data) > RESIDENCY_BYTES:
+            return unknown
+        snapshot = json.loads(data)
+        observed = snapshot["observed_at"]
+        if not isinstance(observed, str):
+            return unknown
+        stamp = datetime.fromisoformat(observed)
+        now = datetime.now(timezone.utc)
+        if stamp.tzinfo is None or stamp > now or snapshot["models"] is None:
+            return unknown
+        models = reconcile_running_models({"models": snapshot["models"]})
+    except (OSError, ValueError, TypeError, KeyError, UnicodeError):
+        return unknown
+    recent = {}
+    for record in records:
+        # Revalidate even when called with data from outside the log reader.
+        try:
+            event = diagnostic_record(record)
+            if not event or "runner_id" not in event:
+                continue
+            age = (now - datetime.fromisoformat(event["timestamp"])).total_seconds()
+            if 0 <= age <= 1800:
+                recent.setdefault(event["runner_id"], set()).add(event["source"])
+        except (ValueError, TypeError):
+            continue
+    return {
+        "observedAt": observed,
+        "runners": [
+            {"name": model["name"], "contextLength": model.get("context_length"),
+             "runnerId": observed_runner_id(model),
+             "features": sorted(recent.get(observed_runner_id(model), set()))}
+            for model in models
+        ],
+    }
+
+
 def probe_residency(key):
     """Use a fresh, validated local inventory rather than a historical snapshot."""
     try:
@@ -1066,6 +1138,9 @@ def request_slot(priority="interactive", *, wait_timeout=WAIT_SECONDS,
         raise ValueError("Invalid Ollama request group.")
     if not isinstance(model_key, str) or (model_key and not GROUP_KEY.fullmatch(model_key)):
         raise ValueError("Invalid Ollama model identity.")
+    # Diagnostics can correlate exclusive work too; scheduler affinity may
+    # be disabled by memory policy or backend parallelism independently.
+    diagnostic_resident_key = resident_key if group_key and source != "coreml" else None
     model_key = model_key if reserve_mib else ""
     group_key = group_key if reserve_mib else ""
     resident_key = resident_key if group_key and source != "coreml" else None
@@ -1093,13 +1168,14 @@ def request_slot(priority="interactive", *, wait_timeout=WAIT_SECONDS,
     source = source if source in DIAGNOSTIC_SOURCES else "unknown"
     operation = operation if operation in DIAGNOSTIC_OPERATIONS else "unknown"
 
-    def report(event, outcome, *, memory=None, now=None):
+    def report(event, outcome, *, memory=None, now=None, runner_id=None):
         now = time.monotonic_ns() if now is None else now
         write_diagnostic(directory, event=event, outcome=outcome, source=source,
                          operation=operation, priority=priority, request_id=request_id,
                          queue_ms=((admitted if admitted is not None else now) - started) // 10**6,
                          duration_ms=(now - admitted) // 10**6 if admitted is not None else None,
                          reserve_mib=reserve_mib, available_mib=available, active_count=active_count,
+                         runner_id=runner_id,
                          **(memory or {}))
 
     try:
@@ -1220,16 +1296,18 @@ def request_slot(priority="interactive", *, wait_timeout=WAIT_SECONDS,
                 os.close(ticket_fd)
         finished_at = time.monotonic_ns()
         memory = None
+        runner_id = None
         # Only a completed request permits an automatic inventory probe.
         # Failure (including a rejected redirect) can still change residency,
         # but must not cause another HTTP request. Record unknown instead.
         if admitted is not None and operation in INFERENCE_ENDPOINTS and source != "coreml":
             if outcome == "completed":
                 snapshot = refresh_ollama_residency(directory)
+                runner_id = matching_runner_id(snapshot, diagnostic_resident_key)
             else:
                 snapshot = refresh_ollama_residency(directory, probe=lambda: None)
             memory = snapshot["memory"] if snapshot is not None else None
-        report("inference_finished", outcome, memory=memory, now=finished_at)
+        report("inference_finished", outcome, memory=memory, now=finished_at, runner_id=runner_id)
 
 
 
