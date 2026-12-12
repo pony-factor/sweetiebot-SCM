@@ -225,5 +225,59 @@ class StartupPrewarmTests(unittest.TestCase):
         self.assertEqual(self.warm("model:latest"), ["model:latest"])
 
 
+    def test_unload_idle_exact_tag_and_confirm_inventory(self):
+        from unittest.mock import patch
+        self.running.append({"name": "model:latest", "digest": self.digest})
+
+        def unload(endpoint, payload=None):
+            self.requests.append((endpoint, payload))
+            if endpoint == "/api/tags":
+                return {"models": self.installed}
+            self.running.clear()
+            return {"done": True}
+
+        with patch.object(self.scheduler, "prewarm_request", side_effect=unload):
+            self.assertEqual(self.scheduler.unload_idle_model("model:latest", self.directory), "unloaded")
+            self.assertEqual(self.scheduler.unload_idle_model("model:latest", self.directory), "not-resident")
+        self.assertEqual(self.requests, [
+            ("/api/tags", None),
+            ("/api/generate", {"model": "model:latest", "stream": False, "keep_alive": 0}),
+        ])
+        events = self.scheduler.read_inference_diagnostics(self.directory)
+        self.assertEqual([(e["event"], e["model_count"]) for e in events],
+                         [("model_unloaded", 1)])
+        self.assertNotIn("model:latest", (self.directory / "inference.jsonl").read_text())
+
+    def test_unload_refuses_busy_invalid_unknown_and_alias(self):
+        import os
+        from unittest.mock import patch
+        unload = lambda name: self.scheduler.unload_idle_model(name, self.directory)
+        self.assertEqual(unload("model"), "invalid")
+        self.assertEqual(unload("model:cloud"), "invalid")
+        self.running.append({"name": "model:latest", "digest": self.digest})
+        fd = self.scheduler.open_lock(self.directory / "active.lock")
+        try:
+            self.assertTrue(self.scheduler.try_lock(fd, shared=True))
+            self.assertEqual(unload("model:latest"), "busy")
+        finally:
+            os.close(fd)
+        ticket = self.directory / ("ticket-0-1-" + "a" * 32)
+        ticket.touch()
+        self.assertEqual(unload("model:latest"), "busy")
+        ticket.unlink()
+        with patch.object(self.scheduler, "probe_running_models", side_effect=OSError):
+            self.assertEqual(unload("model:latest"), "unknown")
+        self.running.append({"name": "alias:latest", "digest": self.digest})
+        self.assertEqual(unload("model:latest"), "ambiguous")
+        self.assertEqual(self.requests, [])
+
+    def test_unload_does_not_claim_success_when_still_resident(self):
+        self.running.append({"name": "model:latest", "digest": self.digest})
+        self.assertEqual(self.scheduler.unload_idle_model("model:latest", self.directory), "unverified")
+        self.assertTrue(self.running)
+        self.assertFalse(any(e["event"] == "model_unloaded" for e in
+                             self.scheduler.read_inference_diagnostics(self.directory)))
+
+
 if __name__ == "__main__":
     unittest.main()
