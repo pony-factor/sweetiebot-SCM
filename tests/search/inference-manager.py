@@ -395,10 +395,17 @@ class InferenceManagerTests(unittest.TestCase):
         ), patch.object(manager, "ollama_concurrency", recovery):
             with self.assertRaises(urllib.error.URLError):
                 manager.handle_request(request, wake)
-            with self.assertRaises(urllib.error.URLError):
+            self.assertEqual([req.get_method() for req, _ in opener.requests], ["GET"])
+            recovery.recover.assert_not_called()
+            with self.assertRaises(urllib.error.URLError) as failed:
                 manager.handle_request(request, wake)
+            self.assertIsInstance(failed.exception.reason, ConnectionRefusedError)
         self.assertEqual([req.get_method() for req, _ in opener.requests], ["GET", "GET", "POST"])
-        recovery.recover.assert_not_called()
+        recovery.recover.assert_called_once()
+        base, budget = recovery.recover.call_args.args
+        self.assertEqual(base, manager.OLLAMA_BASE)
+        self.assertGreater(budget, 0)
+        self.assertLessEqual(budget, 5)
 
     def test_queue_wait_metadata_is_opt_in_for_commit_generation(self):
         provider_result = {"response": '{"subject":"Route through manager"}'}
