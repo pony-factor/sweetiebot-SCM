@@ -2,11 +2,13 @@
 
 const { spawn } = require("node:child_process");
 const { createInterface } = require("node:readline");
-const { randomBytes } = require("node:crypto");
+const { sidebarHtml } = require("./experimental-sidebar-view");
 
 const VIEW = "sweetiebot.experimentalCodex";
 const SETTING = "experimentalCodexSidebar";
 const SAVED_TABS = "experimentalCodex.tabs";
+const SCM_COMMANDS = new Map([["scm", "workbench.view.scm"], ["commit", "sweetiebot.commit"], ["settings", "sweetiebot.openSettings"]]);
+const normalizeLabel = value => typeof value === "string" ? value.trim().replace(/\s+/g, " ").slice(0, 80) : "";
 
 // The experimental UI is deliberately read-only until approval handling is implemented.
 const policy = { approvalPolicy: "never", sandbox: "read-only" };
@@ -97,8 +99,9 @@ function registerExperimentalCodex(vscode, context, makeServer = (...args) => ne
   const persist = () => {
     const cwd = workspaceCwd();
     if (!cwd) return;
-    const ids = [...tabs.values()].filter(t => t.cwd === cwd && t.threadId).map(t => t.threadId);
-    saving = saving.then(() => context.workspaceState.update(SAVED_TABS, { cwd, ids })).catch(() => {
+    const sessions = [...tabs.values()].filter(t => t.cwd === cwd && t.threadId).map(t => ({ id: t.threadId, label: t.label }));
+    const ids = sessions.map(t => t.id);
+    saving = saving.then(() => context.workspaceState.update(SAVED_TABS, { cwd, ids, sessions })).catch(() => {
       void vscode.window.showWarningMessage("Could not save experimental Codex tabs.");
     });
   };
@@ -110,13 +113,14 @@ function registerExperimentalCodex(vscode, context, makeServer = (...args) => ne
     for (const threadId of [...new Set(saved.ids)].slice(0, 8)) {
       if (typeof threadId !== "string" || !threadId || threadId.length > 256) continue;
       const key = String(++count);
-      tabs.set(key, { key, label: "Chat " + count, cwd, threadId, busy: false, status: "Reconnect to resume", messages: [] });
+      const label = Array.isArray(saved.sessions) ? normalizeLabel(saved.sessions.find(s => s?.id === threadId)?.label) : "";
+      tabs.set(key, { key, label: label || "Chat " + count, cwd, threadId, busy: false, status: "Reconnect to resume", messages: [] });
     }
   };
 
   const render = () => {
     if (!view) return;
-    void view.webview.postMessage({ type: "state", tabs: [...tabs.values()].map(t => ({
+    void view.webview.postMessage({ type: "state", available: Boolean(workspaceCwd()), tabs: [...tabs.values()].map(t => ({
       key: t.key, label: t.label, status: t.status, busy: t.busy,
       cancellable: Boolean(t.turnId && t.busy && !t.interrupting), canSend: Boolean(t.threadId && !t.busy && !t.starting && t.server && !t.server.closed), reconnectable: Boolean(t.threadId && !t.busy && (!t.server || t.server.closed)), messages: t.messages
     })) });
@@ -245,6 +249,28 @@ function registerExperimentalCodex(vscode, context, makeServer = (...args) => ne
     }
   }
 
+  let scmPending = false;
+  async function scmAction(action) {
+    const command = SCM_COMMANDS.get(action);
+    const cwd = workspaceCwd();
+    if (!command || !cwd || scmPending) return;
+    scmPending = true;
+    try {
+      const uri = vscode.workspace.workspaceFolders[0].uri;
+      if (action === "commit") {
+        const accepted = await vscode.window.showWarningMessage("Run the existing Sweetiebot commit workflow for this workspace? Your normal commit and push preferences apply.", { modal: true }, "Continue");
+        if (accepted !== "Continue" || workspaceCwd() !== cwd) return;
+        await vscode.commands.executeCommand(command, uri);
+      } else {
+        await vscode.commands.executeCommand(command);
+      }
+    } catch {
+      void vscode.window.showWarningMessage("Could not open the requested Sweetiebot SCM action.");
+    } finally {
+      scmPending = false;
+    }
+  }
+
   const provider = {
     resolveWebviewView(nextView) {
       view = nextView;
@@ -254,11 +280,19 @@ function registerExperimentalCodex(vscode, context, makeServer = (...args) => ne
         if (view !== nextView || !enabled() || !message || typeof message !== "object") return;
         if (message.type === "ready") return render();
         if (message.type === "new") return createTab();
+        if (message.type === "scm") return scmAction(message.action);
         const tab = tabs.get(message.key);
         if (!tab) return;
         if (message.type === "send") return submit(tab, message.text);
+        if (message.type === "rename") {
+          const label = normalizeLabel(await vscode.window.showInputBox({ title: "Rename Codex session", value: tab.label, prompt: "Stored only in this workspace", validateInput: value => normalizeLabel(value) ? undefined : "Enter a session name" }));
+          if (!label || view !== nextView || workspaceCwd() !== tab.cwd || tabs.get(tab.key) !== tab) return;
+          tab.label = label;
+          persist();
+          return render();
+        }
         if (message.type === "reconnect" && !tab.busy && tab.threadId && (!tab.server || tab.server.closed)) return connect(tab);
-        if (message.type === "close") {
+        if (message.type === "close" && !tab.busy && !tab.starting) {
           tab.server?.close();
           tabs.delete(tab.key);
           persist();
@@ -286,76 +320,6 @@ function registerExperimentalCodex(vscode, context, makeServer = (...args) => ne
     vscode.workspace.onDidChangeWorkspaceFolders(stopAll),
     { dispose: stopAll }
   );
-}
-
-function sidebarHtml() {
-  const nonce = randomBytes(24).toString("hex");
-  return '<!doctype html><html><head><meta charset="utf-8">' +
-    '<meta http-equiv="Content-Security-Policy" content="default-src &#39;none&#39;; script-src &#39;nonce-' + nonce + '&#39;; style-src &#39;nonce-' + nonce + '&#39;">' +
-    '<meta name="viewport" content="width=device-width,initial-scale=1">' +
-    '<style nonce="' + nonce + '">body{font-family:var(--vscode-font-family);color:var(--vscode-foreground);padding:8px}button,textarea{font:inherit;color:var(--vscode-input-foreground);background:var(--vscode-input-background);border:1px solid var(--vscode-input-border,transparent);padding:6px}button{cursor:pointer}button:disabled{opacity:.5;cursor:default}#tabs{display:flex;flex-wrap:wrap;gap:4px;margin:8px 0}button[aria-selected=true]{border-color:var(--vscode-focusBorder)}textarea{width:100%;box-sizing:border-box;resize:vertical}#messages{white-space:pre-wrap;overflow-wrap:anywhere}small{color:var(--vscode-descriptionForeground)}p{margin:8px 0}</style></head><body>' +
-    '<button id="new">+ New chat</button><div id="tabs" role="tablist"></div><small id="status">Read-only experiment. Create a chat to start.</small><div id="messages"></div><form id="composer"><textarea id="draft" rows="4" placeholder="Ask Codex"></textarea><button id="send">Send</button> <button type="button" id="stop">Stop</button> <button type="button" id="reconnect">Reconnect</button> <button type="button" id="close">Close chat</button></form>' +
-    '<script nonce="' + nonce + '">' +
-    '(' + webviewMain.toString() + ')();</script></body></html>';
-}
-
-function webviewMain() {
-  const vscode = acquireVsCodeApi();
-  const byId = id => document.getElementById(id);
-  const drafts = new Map();
-  let tabs = [], selected;
-  function render() {
-    if (!tabs.some(t => t.key === selected)) selected = tabs.at(-1)?.key;
-    const tab = tabs.find(t => t.key === selected);
-    byId("tabs").replaceChildren(...tabs.map(t => {
-      const button = document.createElement("button");
-      button.textContent = t.label + (t.busy ? " •" : "");
-      button.setAttribute("role", "tab");
-      button.setAttribute("aria-selected", String(t.key === selected));
-      button.onclick = () => { selected = t.key; byId("draft").value = drafts.get(selected) || ""; render(); };
-      return button;
-    }));
-    byId("status").textContent = tab?.status || "Read-only experiment. Create a chat to start.";
-    byId("messages").replaceChildren(...(tab?.messages || []).map(m => {
-      const p = document.createElement("p");
-      p.textContent = m.role + ": " + m.text;
-      return p;
-    }));
-    byId("composer").hidden = !tab;
-    byId("send").disabled = !tab?.canSend;
-    byId("stop").disabled = !tab?.cancellable;
-    byId("reconnect").hidden = !tab?.reconnectable;
-    byId("new").disabled = tabs.length >= 8;
-  }
-  byId("draft").oninput = () => drafts.set(selected, byId("draft").value);
-  byId("new").onclick = () => vscode.postMessage({ type: "new" });
-  byId("stop").onclick = () => vscode.postMessage({ type: "stop", key: selected });
-  byId("close").onclick = () => vscode.postMessage({ type: "close", key: selected });
-  byId("reconnect").onclick = () => vscode.postMessage({ type: "reconnect", key: selected });
-  byId("composer").onsubmit = event => {
-    event.preventDefault();
-    const text = byId("draft").value;
-    if (!text.trim()) return;
-    vscode.postMessage({ type: "send", key: selected, text });
-    // Clear only after the host accepts this exact draft.
-  };
-  window.addEventListener("message", event => {
-    if (event.data?.type === "accepted") {
-      const { key, text } = event.data;
-      if (drafts.get(key) === text) {
-        drafts.delete(key);
-        if (key === selected && byId("draft").value === text) byId("draft").value = "";
-      }
-      return;
-    }
-    if (event.data?.type !== "state") return;
-    const old = selected;
-    tabs = event.data.tabs;
-    render();
-    if (old !== selected) byId("draft").value = drafts.get(selected) || "";
-  });
-  render();
-  vscode.postMessage({ type: "ready" });
 }
 
 module.exports = { AppServer, registerExperimentalCodex, sidebarHtml };
