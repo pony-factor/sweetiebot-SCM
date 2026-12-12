@@ -167,3 +167,24 @@ Core ML and embedding-specific prewarming are not enabled by this setting.
 In a trusted VS Code window, use the command palette's **Sweetiebot: Unload Idle Local Model** command. Enter an exact local Ollama model tag and confirm the shared-service operation. Alternatively run `python3 scripts/ollama-scheduler.py --unload-idle model:latest`; the helper returns a JSON status. No automatic unloading preference changes are made.
 
 The helper refuses queued or active Sweetiebot inference, unknown inventory, remote models, ambiguous aliases, and retagged runners. It holds the exclusive shared scheduler lease through the unload request and fresh residency observation. Only confirmed absence is reported as unloaded. It does not stop the service, delete weights, or unload Core ML workers. Other Ollama clients do not necessarily share Sweetiebot's lease; Ollama remains responsible for coordinating its external workloads. The control does not guarantee that a subsequent request will not reload the model.
+
+## Model runner sharing in Settings
+
+The Diagnostics page lists each runner in the last valid account-wide local
+Ollama observation, with its model tag, context length, opaque observation ID,
+and distinct features with matching successful requests in the preceding 30
+minutes of retained inference events. Failed and queued requests do not count.
+Only a unique matching name and context in the post-request inventory can
+be associated; unknown or ambiguous configurations remain unattributed.
+The log retains only the fingerprint of the observed name, digest, and context,
+not model tags, inputs, or outputs. Separate observed contexts and digests remain
+separate even when they use the same tag. No additional inference or inventory
+requests are triggered by viewing the page.
+
+The timestamp identifies the last observation, not a live guarantee: Ollama may
+unload or reload an identically named/configured runner between observations.
+The association describes recent matching feature requests, not concurrent
+ownership or proof of physical weight sharing. Process-local Core ML runners
+and requests without sufficient selection metadata are not attributable by this
+account-wide view. An unavailable observation is distinct from an observed empty
+inventory. The existing JSON diagnostic export includes the same report.

@@ -1,0 +1,177 @@
+"use strict";
+const vscode = acquireVsCodeApi();
+const $ = id => document.getElementById(id);
+let root, branch, detached = true, busy = false, files = [], branches = [], worktrees = [], managed = false;
+const drafts = Object.assign(Object.create(null), vscode.getState()?.drafts || {});
+const draftKey = (repo, name) => JSON.stringify([repo, name]);
+const save = () => vscode.setState({ drafts });
+function send(type, extra = {}) { vscode.postMessage({ type, root, ...extra }); }
+function render() {
+  for (const [id, predicate, action] of [
+    ["staged", file => file.staged, "unstage"],
+    ["changed", file => file.changed, "stage"],
+    ["conflicts", file => file.conflict, null]
+  ]) {
+    const list = $(id);
+    list.replaceChildren();
+    for (const file of files.filter(predicate)) {
+      const row = document.createElement("li");
+      const label = document.createElement("span");
+      label.textContent = file.file;
+      label.title = file.file;
+      row.append(label);
+      if (action) {
+        const button = document.createElement("button");
+        button.textContent = action === "stage" ? "+" : "−";
+        button.setAttribute("aria-label", action + " " + file.file);
+        button.disabled = busy;
+        button.addEventListener("click", () => send(action, { file: file.file }));
+        row.append(button);
+      }
+      list.append(row);
+    }
+    if (!list.children.length) {
+      const empty = document.createElement("li");
+      empty.textContent = "None";
+      list.append(empty);
+    }
+  }
+  const canCommit = !!root && files.some(file => file.staged) && !files.some(file => file.conflict) && !!$("message").value.trim();
+  $("commit").disabled = $("both").disabled = busy || !canCommit;
+  $("push").disabled = busy || !root;
+  $("repo").disabled = busy;
+  $("message").disabled = busy || !root;
+  $("refresh").disabled = busy;
+  $("history").disabled = busy || !root;
+  $("suggest").disabled = busy || !root || !files.some(file => file.staged) || files.some(file => file.conflict);
+  $("branch").disabled = busy || !root;
+  $("home").disabled = busy || !root || !managed;
+  $("managedNew").disabled = busy || !root || !managed || detached || files.some(file => file.conflict);
+  $("newBranch").disabled = busy || !root || !!files.length;
+  $("newBranch").hidden = managed;
+  $("filter").disabled = busy || !root;
+  renderBranches();
+  renderWorktrees();
+  $("sync").disabled = busy || !root || detached || !!files.length;
+  for (const id of ["publish", "findPr", "createPr"]) $(id).disabled = busy || !root || detached;
+
+}
+$("repo").addEventListener("change", () => send("select", { root: $("repo").value }));
+$("message").addEventListener("input", () => {
+  if (root) { drafts[draftKey(root, branch)] = $("message").value; save(); }
+  render();
+});
+function closePicker() {
+  $("branchPicker").hidden = true;
+  $("branch").setAttribute("aria-expanded", "false");
+  $("filter").value = "";
+}
+function renderBranches() {
+  const list = $("branches");
+  list.replaceChildren();
+  const query = $("filter").value.trim().toLowerCase();
+  for (const name of branches.filter(name => name.toLowerCase().includes(query))) {
+    const item = document.createElement("li");
+    const button = document.createElement("button");
+    button.className = "branch-row";
+    button.textContent = name;
+    const checkout = worktrees.find(tree => tree.branch === name && !tree.prunable);
+    if (checkout) {
+      const badge = document.createElement("span");
+      badge.className = "hint";
+      badge.textContent = name === branch ? "Current" : "Worktree";
+      button.append(badge);
+    }
+    button.setAttribute("aria-current", name === branch ? "true" : "false");
+    button.disabled = busy || name === branch || (!managed && (!!files.length || !!checkout));
+    button.addEventListener("click", () => {
+      closePicker();
+      send("switch", { branch: name });
+    });
+    item.append(button);
+    list.append(item);
+  }
+}
+function renderWorktrees() {
+  $("worktreeCount").textContent = String(worktrees.length);
+  $("worktreeHint").textContent = managed ? "" : "Enable existing Sweetiebot for managed worktree actions.";
+  const list = $("worktrees");
+  list.replaceChildren();
+  for (const tree of worktrees) {
+    const item = document.createElement("li");
+    const button = document.createElement("button");
+    button.className = "branch-row";
+    const title = document.createElement("span");
+    title.textContent = tree.branch || (tree.detached ? "Detached HEAD" : "Worktree");
+    const detail = document.createElement("span");
+    detail.className = "hint";
+    const current = tree.branch === branch && !detached;
+    detail.textContent = current ? "Current" : tree.prunable ? "Stale" : tree.locked ? "Locked" : "Open";
+    button.title = tree.directory;
+    button.append(title, detail);
+    button.disabled = busy || !managed || current || tree.prunable || tree.bare || !tree.branch;
+    button.addEventListener("click", () => send("openWorktree", { branch: tree.branch }));
+    item.append(button);
+    list.append(item);
+  }
+}
+$("branch").addEventListener("click", () => {
+  if (!$("branchPicker").hidden) return closePicker();
+  $("branchPicker").hidden = false;
+  $("branch").setAttribute("aria-expanded", "true");
+  $("filter").focus();
+  renderBranches();
+});
+$("filter").addEventListener("input", renderBranches);
+$("filter").addEventListener("keydown", event => {
+  if (event.key === "Escape") { closePicker(); $("branch").focus(); }
+});
+for (const id of ["commit", "both", "push", "refresh", "suggest", "newBranch", "sync", "publish", "findPr", "createPr", "home", "managedNew", "history"]) {
+  $(id).addEventListener("click", () => send(id, { message: $("message").value }));
+}
+window.addEventListener("message", ({ data }) => {
+  if (data.type === "state") {
+    if (data.root !== root || data.branch !== branch) {
+      $("message").value = drafts[draftKey(data.root, data.branch)] || drafts[data.root] || "";
+      if (data.root && Object.hasOwn(drafts, data.root)) {
+        drafts[draftKey(data.root, data.branch)] = $("message").value;
+        delete drafts[data.root];
+        save();
+      }
+      $("prStatus").textContent = "";
+    }
+    root = data.root;
+    branch = data.branch;
+    detached = data.detached;
+    files = data.files;
+    branches = data.branches || [];
+    worktrees = data.worktrees || [];
+    managed = !!data.managed;
+    $("repo").replaceChildren();
+    for (const repo of data.roots) {
+      const option = document.createElement("option");
+      option.value = repo;
+      option.textContent = repo;
+      $("repo").append(option);
+    }
+    $("repo").value = root || "";
+    $("branch").textContent = root ? "⑂ " + data.branch + " ▾" : "No Git repository";
+  } else if (data.type === "busy") busy = data.value;
+  else if (data.type === "committed") {
+    delete drafts[draftKey(data.root, data.branch)];
+    save();
+    if (root === data.root && branch === data.branch) $("message").value = "";
+  } else if (data.type === "suggested" && root === data.root && branch === data.branch) {
+    $("message").value = data.draft;
+    drafts[draftKey(root, branch)] = data.draft;
+    save();
+  } else if (data.type === "prStatus" && root === data.root) {
+    $("prStatus").textContent = data.text;
+  } else if (data.type === "notice") {
+    $("notice").textContent = data.text;
+    $("notice").classList.toggle("error", !!data.error);
+  }
+  render();
+});
+render();
+send("ready");
