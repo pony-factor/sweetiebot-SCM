@@ -5,7 +5,7 @@ const { registerExperimentalCodex, sidebarHtml, checkAccount, permitsWorkspaceWr
 
 const { webviewMain } = require("../../extension/codex/experimental-sidebar-view");
 const { registerConversationAdapter } = require("../../extension/codex/experimental-sidebar-adapter");
-const { normalizeModels, projectItem, workspaceFile, attachmentFor, parseFileReference } = require("../../extension/codex/experimental-sidebar-features");
+const { normalizeModels, projectItem, projectPlan, workspaceFile, attachmentFor, parseFileReference } = require("../../extension/codex/experimental-sidebar-features");
 
 function testRenderer() {
   const posted = [];
@@ -31,7 +31,7 @@ function testRenderer() {
     focus() { document.activeElement = this; }
     requestSubmit() { this.onsubmit({ preventDefault() {} }); }
   }
-  for (const id of ["tabs", "filter", "messages", "chat-title", "status", "composer", "draft", "send", "stop", "reconnect", "rename", "close", "new", "scm", "commit", "settings", "history", "model", "permissions", "attach", "clearAttachments", "attachments", "diff", "fallback", "resumeId", "thread-id", "worktree", "queue-panel", "queue-title", "queue-items", "queue", "queuePause", "queueResume"]) {
+  for (const id of ["tabs", "filter", "messages", "chat-title", "status", "composer", "draft", "send", "stop", "reconnect", "rename", "close", "new", "scm", "commit", "commitAttributed", "settings", "history", "model", "permissions", "attach", "attachSelection", "clearAttachments", "attachments", "attachmentItems", "saveDraft", "draftStatus", "promptPrevious", "promptNext", "diff", "fallback", "resumeId", "thread-id", "worktree", "elapsed", "usagePanel", "accountInfo", "quotaInfo", "tokenInfo", "refreshUsage", "manageAccount", "olderMessages", "newerMessages", "messagePage", "queue-panel", "queue-title", "queue-items", "queue", "queuePause", "queueResume", "queue-editor", "queueEditText", "queueEditCancel", "queueEditSave", "refreshIntegrations", "reloadMcp", "integrationStatus", "mcpServers", "skillsList", "appsList", "pluginsList", "instructionSources", "integrationSelection", "clearSkill"]) {
     elements.set(id, new Element());
   }
   const el = id => elements.get(id);
@@ -58,12 +58,18 @@ function testRenderer() {
   assert.equal(el("queue-title").textContent, "Queue (1) · paused");
   el("queue-items").children[0].children[1].onclick();
   assert.deepEqual(posted.at(-1), { type: "queueRemove", key: "a", id: "q-1" });
+  el("queue-items").children[0].children.find(child => child.textContent === "Edit").onclick();
+  el("queueEditText").value = "Edited queue\nSecond line";
+  el("queueEditSave").onclick();
+  assert.deepEqual(posted.at(-1), { type: "queueEdit", key: "a", id: "q-1", text: "Edited queue\nSecond line" });
   el("queueResume").onclick();
   assert.deepEqual(posted.at(-1), { type: "queueResume", key: "a" });
   receiveState([a]);
   el("resumeId").onclick();
   assert.deepEqual(posted.at(-1), { type: "resumeId" });
   draft("Draft A");
+  el("saveDraft").onclick();
+  assert.deepEqual(posted.at(-1), { type: "saveDraft", key: "a", text: "Draft A" });
   el("messages").scrollTop = 42;
   receiveState([a, b]);
   assert.equal(el("chat-title").textContent, "Beta");
@@ -101,8 +107,22 @@ function testRenderer() {
   assert.equal(el("draft").value, "Edited B");
   receive({ data: { type: "accepted", key: "b", text: "Edited B" } });
   assert.equal(el("draft").value, "");
+  receiveState([a, { ...b, messages: [{ role: "You", text: "Earlier prompt" }], attachments: ["notes.txt"] }]);
+  draft("New draft");
+  el("promptPrevious").onclick();
+  assert.equal(el("draft").value, "Earlier prompt");
+  el("promptNext").onclick();
+  assert.equal(el("draft").value, "New draft");
+  el("attachmentItems").children[0].onclick();
+  assert.deepEqual(posted.at(-1), { type: "removeAttachment", key: "b", index: 0, name: "notes.txt" });
+  el("attachSelection").onclick();
+  assert.deepEqual(posted.at(-1), { type: "attachSelection", key: "b" });
   el("commit").onclick();
   assert.deepEqual(posted.at(-1), { type: "scm", action: "commit" });
+  receiveState([a, { ...b, scmAttributed: true }]);
+  assert.equal(el("commitAttributed").hidden, false);
+  el("commitAttributed").onclick();
+  assert.deepEqual(posted.at(-1), { type: "scm", action: "commitAttributed", key: "b" });
   receiveState([a, { ...b, busy: true, canSend: false, cancellable: true }]);
   assert.equal(el("close").disabled, true);
   el("draft").onkeydown({ key: "Escape", preventDefault() {} });
@@ -115,6 +135,87 @@ function testRenderer() {
   draft("Do not send");
   el("composer").requestSubmit();
   assert.equal(posted.length, sent);
+  const history = Array.from({ length: 145 }, (_, i) => ({ role: "Codex", id: "m-" + i, text: "Message " + i }));
+  receiveState([a, { ...b, messages: history }]);
+  assert.equal(el("messages").children.length, 60);
+  assert.equal(el("messagePage").textContent, "86–145 of 145");
+  const stable = el("messages").children[0], last = el("messages").children.at(-1);
+  const beforeUpdate = stable.replacements;
+  receiveState([a, { ...b, messages: [...history.slice(0, -1), { ...history.at(-1), text: "Streaming final" }] }]);
+  assert.equal(el("messages").children[0], stable);
+  assert.equal(stable.replacements, beforeUpdate);
+  assert.equal(el("messages").children.at(-1), last);
+  el("olderMessages").onclick();
+  assert.equal(el("messagePage").textContent, "26–85 of 145");
+  el("olderMessages").onclick();
+  assert.equal(el("messagePage").textContent, "1–25 of 145");
+  el("newerMessages").onclick();
+  assert.equal(el("messagePage").textContent, "26–85 of 145");
+  el("newerMessages").onclick();
+  assert.equal(el("messagePage").textContent, "86–145 of 145");
+  const tool = { role: "Tool", id: "tool", turnId: "turn", kind: "commandExecution", status: "completed", text: "output" };
+  receiveState([a, { ...b, messages: [tool], durationMs: 65000 }]);
+  const details = el("messages").children[0].children[0];
+  assert.equal(details.tag, "details");
+  assert.equal(details.open, false);
+  details.open = true;
+  details.ontoggle();
+  receiveState([a, { ...b, messages: [{ ...tool, text: "updated output" }], durationMs: 65000 }]);
+  assert.equal(el("messages").children[0].children[0].open, true);
+  assert.equal(el("elapsed").textContent, "Last turn · 1:05");
+  receiveState([a, { ...b, messages: [{ ...tool, text: "updated output" }], account: { type: "chatgpt", plan: "plus", workspace: "Personal" }, canRefreshUsage: true, limits: { observedAt: Date.now(), ordinaryAllowed: false, buckets: [{ name: "Codex", primary: { usedPercent: 25, minutes: 300, resetsAt: 0 }, secondary: { usedPercent: 50, minutes: 10080, resetsAt: null } }] }, tokenUsage: { total: 400, last: 100, contextWindow: 1000 } }]);
+  assert.equal(el("accountInfo").textContent, "ChatGPT · plus · Personal");
+  assert.match(el("quotaInfo").textContent, /5-hour: 75% remaining.*Reset time reached; refresh to verify/);
+  assert.match(el("quotaInfo").textContent, /Weekly: 50% remaining/);
+  assert.match(el("quotaInfo").textContent, /Included usage blocked/);
+  assert.match(el("tokenInfo").textContent, /Last reported tokens: 100/);
+  el("refreshUsage").onclick();
+  assert.deepEqual(posted.at(-1), { type: "refreshUsage", key: "b" });
+  el("manageAccount").onclick();
+  assert.deepEqual(posted.at(-1), { type: "fallback" });
+  receiveState([a, {
+    ...b, messages: [{ ...tool, text: "updated output" }], durationMs: 65000, canRefreshIntegrations: true, canReloadMcp: true, integrationsUpdatedAt: Date.now(), selectedSkillKey: "0", selectedSkillName: "Skill Creator",
+    integrations: {
+      mcp: [{ name: "github", authStatus: "notLoggedIn", requiresAuthentication: true, runtimeStatus: "failed", toolCount: 2, toolNames: ["search", "issues"] }],
+      skills: [{ key: "0", name: "skill-creator", displayName: "Skill Creator", description: "Create Codex skills", enabled: true, hasPath: true }],
+      apps: [{ id: "github", name: "GitHub", description: "Repository connector", accessible: true, enabled: true, callable: false, pluginDisplayNames: ["GitHub Tools"], tools: [{ name: "search", title: "Search", isEnabled: true, isReadOnly: true }] }],
+      plugins: [{ id: "local/review", name: "review", displayName: "Review Plugin", description: "Review pull requests", marketplaceName: "Local", sourceType: "local", installed: true, enabled: true, availability: "AVAILABLE", keywords: ["review"] }],
+      instructionSources: ["/workspace/AGENTS.md"]
+    },
+    mcpStartup: { github: { status: "failed", failureReason: "reauthenticationRequired" } }
+  }]);
+  assert.match(el("integrationStatus").textContent, /Updated/);
+  assert.match(el("mcpServers").children[0].children.map(child => child.textContent).join(" "), /github/);
+  assert.equal(el("mcpServers").children[0].children.some(child => child.textContent === "Sign in"), true);
+  el("mcpServers").children[0].children.find(child => child.textContent === "Sign in").onclick();
+  assert.equal(posted.at(-1).type, "authenticateMcp");
+  el("skillsList").children[0].children.find(child => child.textContent === "Selected · clear").onclick();
+  assert.deepEqual(posted.at(-1), { type: "clearSkill", key: "b" });
+  receiveState([a, {
+    ...b, messages: [{ ...tool, text: "updated output" }], durationMs: 65000, canRefreshIntegrations: true, canReloadMcp: true, selectedSkillKey: null, selectedSkillName: null,
+    integrations: {
+      mcp: [], skills: [
+        { key: "0", name: "skill-creator", displayName: "Skill Creator", enabled: true, hasPath: true },
+        { key: "1", name: "disabled-skill", displayName: "Disabled Skill", enabled: false, hasPath: true }
+      ], apps: [{ id: "github", name: "GitHub", description: "Repository connector", accessible: true, enabled: true, callable: false, pluginDisplayNames: ["GitHub Tools"], tools: [{ name: "search", title: "Search", isEnabled: true, isReadOnly: true }] }], plugins: [{ id: "local/review", name: "review", displayName: "Review Plugin", description: "Review pull requests", marketplaceName: "Local", sourceType: "local", installed: true, enabled: true, availability: "AVAILABLE", keywords: ["review"] }], instructionSources: ["/workspace/AGENTS.md"]
+    }
+  }]);
+  el("skillsList").children[0].children.find(child => child.textContent === "Use next message").onclick();
+  assert.deepEqual(posted.at(-1), { type: "selectSkill", key: "b", skillKey: "0" });
+  el("skillsList").children[1].children.find(child => child.textContent === "Enable").onclick();
+  assert.deepEqual(posted.at(-1), { type: "enableSkill", key: "b", skillKey: "1" });
+  const appText = el("appsList").children[0].children.map(child => child.textContent).join(" ");
+  assert.match(appText, /Callable: No/);
+  assert.match(appText, /GitHub Tools/);
+  assert.match(el("pluginsList").children[0].children.map(child => child.textContent).join(" "), /Review Plugin/);
+  assert.equal(el("instructionSources").children[0].textContent, "/workspace/AGENTS.md");
+  el("refreshIntegrations").onclick();
+  assert.deepEqual(posted.at(-1), { type: "refreshIntegrations", key: "b" });
+  el("reloadMcp").onclick();
+  assert.deepEqual(posted.at(-1), { type: "reloadMcp", key: "b" });
+  const copy = el("messages").children[0].children[0].children.find(child => child.tag === "button");
+  copy.onclick();
+  assert.deepEqual(posted.at(-1), { type: "copyMessage", key: "b", text: "updated output" });
 }
 
 async function testRouteAdapter() {
@@ -171,7 +272,149 @@ async function testRouteAdapter() {
   assert.equal(received.length, 1);
 }
 
+async function testSharedHost() {
+  const calls = [], processes = [], handlers = new Map(), outputs = [], state = new Map(), owners = new Set();
+  let provider, receive, configChange, shared = true, counter = 0;
+  const dispose = () => ({ dispose() {} });
+  const cwd = "/shared/worktree";
+  const root = { scheme: "file", fsPath: cwd };
+  const repository = { rootUri: root, state: { HEAD: { name: "topic", commit: "a".repeat(40) }, indexChanges: [], workingTreeChanges: [], untrackedChanges: [], mergeChanges: [] }, async status() {} };
+  const vscode = {
+    extensions: { getExtension: () => ({ activate: async () => ({ getAPI: () => ({ repositories: [repository] }) }) }) },
+    env: {},
+    workspace: {
+      isTrusted: true, workspaceFolders: [{ uri: { scheme: "file", fsPath: cwd } }],
+      getConfiguration: () => ({ get: key => key === "experimentalCodexSidebar" || key === "experimentalCodexSharedServer" && shared }),
+      onDidChangeConfiguration(fn) { configChange = fn; return dispose(); },
+      onDidChangeWorkspaceFolders: dispose
+    },
+    commands: { registerCommand(name, fn) { handlers.set(name, fn); return dispose(); } },
+    window: { registerWebviewViewProvider(_id, value) { provider = value; return dispose(); }, async showWarningMessage(_message, _options, action) { return action === "Enable for this chat" ? action : undefined; } }
+  };
+  const context = { subscriptions: [], workspaceState: { get: key => state.get(key), update: async (key, value) => state.set(key, value) } };
+  const factory = (directory, notify, exit) => {
+    let end;
+    const pending = new Map();
+    const server = {
+      closed: false, notify, pending,
+      terminated: new Promise(resolve => { end = resolve; }),
+      async initialize() { calls.push("initialize"); return { userAgent: "codex_cli_rs/0.177.3 (test)", platformFamily: "unix", platformOs: "linux" }; },
+      async request(method, params) {
+        calls.push(method);
+        if (method === "account/read") return { requiresOpenaiAuth: true, account: { type: "chatgpt", planType: "plus", workspaceName: "Personal", email: "private@example.invalid" }, userId: "private-user-id" };
+        if (method === "account/rateLimits/read") return { ordinaryUsageAllowed: true, accountId: "private-account-id", rateLimits: { limitId: "codex", primary: { usedPercent: 20, windowDurationMins: 300, resetsAt: 2000000000 } } };
+        if (method === "config/read") return { config: { sandbox_mode: "workspace-write", approval_policy: "on-request", approvals_reviewer: "user" } };
+        if (method === "configRequirements/read") return { requirements: null };
+        if (method === "thread/start") return { thread: { id: "shared-" + (++counter), cwd: directory, status: { type: "idle" } } };
+        if (method === "thread/read" || method === "thread/resume") return { model: "GPT-6.2", reasoningEffort: "high", thread: { id: params.threadId, cwd: directory, status: { type: "idle" }, turns: [] } };
+        if (method === "thread/turns/list") return { data: [] };
+        if (method === "turn/start") return new Promise(resolve => pending.set(params.threadId, resolve));
+        if (method === "thread/unsubscribe") return { status: "notLoaded" };
+        throw Error("Unexpected " + method);
+      },
+      close(reason) { if (!this.closed) { this.closed = true; exit(reason); end(); } }
+    };
+    processes.push(server);
+    return server;
+  };
+  const claim = async id => {
+    if (owners.has(id)) throw Error("Duplicate owner");
+    owners.add(id);
+    return async () => { owners.delete(id); };
+  };
+  registerExperimentalCodex(vscode, context, factory, claim);
+  provider.resolveWebviewView({ webview: {
+    postMessage(message) { outputs.push(message); return Promise.resolve(true); },
+    onDidReceiveMessage(fn) { receive = fn; return dispose(); }
+  }, onDidDispose: dispose });
+  const latest = () => outputs.filter(x => x.type === "state").at(-1).tabs;
+  const settle = async () => { for (let i = 0; i < 500; i++) await Promise.resolve(); };
+  await receive({ type: "new" });
+  await receive({ type: "new" });
+  assert.equal(processes.length, 1);
+  assert.equal(calls.filter(method => method === "initialize").length, 1);
+  const [a, b] = latest();
+  assert.ok(a.canSend && b.canSend);
+  const server = processes[0];
+  assert.deepEqual(a.account, { type: "chatgpt", plan: "plus", workspace: "Personal", requiresAuth: true });
+  await receive({ type: "refreshUsage", key: a.key });
+  assert.equal(latest()[0].limits.ordinaryAllowed, true);
+  assert.equal(latest()[0].limits.buckets[0].primary.usedPercent, 20);
+  assert.equal(latest()[1].limits, null);
+  server.notify({ method: "account/rateLimits/updated", params: { rateLimits: { limitId: "codex", primary: { usedPercent: 80 } } } });
+  assert.ok(latest().every(tab => tab.limits.ordinaryAllowed === null && tab.limits.buckets[0].primary.usedPercent === 80));
+  assert.ok(!JSON.stringify(latest()).includes("private-"));
+  const tracked = { cwd, threadId: a.threadId, requestId: "shared-task-1" };
+  const first = handlers.get("sweetiebot.celestai.dispatch")({ ...tracked, text: "First shared" });
+  const second = receive({ type: "send", key: b.key, text: "Second shared" });
+  await settle();
+  for (const [tab, id] of [[a, "turn-a"], [b, "turn-b"]]) {
+    server.notify({ method: "item/agentMessage/delta", params: { threadId: tab.threadId, turnId: id, itemId: "answer", delta: id } });
+    server.pending.get(tab.threadId)({ turn: { id } });
+  }
+  const [admitted] = await Promise.all([first, second]);
+  assert.equal(admitted.status, "admitted");
+  assert.equal(admitted.receipt.turnId, "turn-a");
+  server.notify({ method: "thread/tokenUsage/updated", params: { threadId: a.threadId, turnId: "foreign", tokenUsage: { total: { totalTokens: 999 } } } });
+  assert.equal(latest()[0].tokenUsage, null);
+  server.notify({ method: "thread/tokenUsage/updated", params: { threadId: a.threadId, turnId: "turn-a", tokenUsage: { total: { totalTokens: 500 }, last: { totalTokens: 100 }, modelContextWindow: 1000 } } });
+  assert.deepEqual(latest()[0].tokenUsage, { total: 500, last: 100, contextWindow: 1000 });
+  assert.equal(latest()[1].tokenUsage, null);
+  assert.deepEqual(latest().map(tab => tab.messages.map(m => m.text)), [["First shared", "turn-a"], ["Second shared", "turn-b"]]);
+  server.notify({ method: "turn/completed", params: { threadId: a.threadId, turn: { id: "turn-a", status: "completed" } } });
+  const receipt = await handlers.get("sweetiebot.celestai.dispatchStatus")(tracked);
+  assert.equal(receipt.receipt.completion, "completed");
+  await receive({ type: "close", key: a.key });
+  await settle();
+  assert.equal(server.closed, false);
+  assert.equal(latest()[0].threadId, b.threadId);
+  assert.equal(owners.has(a.threadId), false);
+  const reopened = await handlers.get("sweetiebot.celestai.open")({ cwd, threadId: a.threadId });
+  assert.equal(reopened.session.threadId, a.threadId);
+  const duplicate = await handlers.get("sweetiebot.celestai.dispatch")({ ...tracked, text: "Never replay" });
+  assert.equal(duplicate.status, "existing");
+  assert.equal(duplicate.receipt.completion, "completed");
+  assert.equal(processes.length, 1);
+  server.notify({ method: "turn/plan/updated", params: { threadId: b.threadId, turnId: "turn-b", explanation: "Plan", plan: [{ step: "Check", status: "completed" }] } });
+  server.notify({ method: "item/completed", params: { threadId: b.threadId, turnId: "turn-b", item: { id: "summary", type: "reasoning", summary: ["Public summary"], content: ["Private reasoning"] } } });
+  assert.ok(latest().find(tab => tab.threadId === b.threadId).messages.some(m => m.kind === "turnPlan" && m.steps[0].step === "Check"));
+  assert.ok(!JSON.stringify(latest()).includes("Private reasoning"));
+  assert.ok(latest().find(tab => tab.threadId === b.threadId).messages.some(m => m.kind === "reasoningSummary" && m.text === "Public summary"));
+  server.notify({ method: "turn/completed", params: { threadId: b.threadId, turn: { id: "turn-b", status: "completed" } } });
+  const reopenedKey = latest().find(tab => tab.threadId === a.threadId).key;
+  await receive({ type: "permissions", key: reopenedKey });
+  assert.equal(latest().find(tab => tab.key === reopenedKey).writeMode, true);
+  const editing = receive({ type: "send", key: reopenedKey, text: "Edit the tracked file" });
+  await settle();
+  server.pending.get(a.threadId)({ turn: { id: "edit-turn" } });
+  await editing;
+  repository.state.workingTreeChanges = [{ uri: { fsPath: cwd + "/tracked.txt" } }];
+  server.notify({ method: "item/completed", params: { threadId: a.threadId, turnId: "edit-turn", item: { id: "file", type: "fileChange", status: "completed", changes: [{ path: "tracked.txt", diff: "+new" }] } } });
+  server.notify({ method: "turn/completed", params: { threadId: a.threadId, turn: { id: "edit-turn", status: "completed" } } });
+  assert.equal(latest().find(tab => tab.key === reopenedKey).scmAttributed, true);
+  const auto = handlers.get("sweetiebot.celestai.claimAutoCommit");
+  assert.equal((await auto(root, "wrong", repository.state.HEAD.commit)).mode, "blocked");
+  const claimed = await auto(root, "topic", repository.state.HEAD.commit);
+  assert.equal(claimed.mode, "standalone");
+  assert.deepEqual(claimed.model, { name: "GPT-6.2", effort: "high" });
+  assert.deepEqual(claimed.paths, ["tracked.txt"]);
+  assert.equal((await auto(root, "topic", repository.state.HEAD.commit)).mode, "blocked");
+  assert.equal((await receive({ type: "send", key: reopenedKey, text: "Wait for commit" })).status, "not-admitted");
+  handlers.get("sweetiebot.celestai.releaseAutoCommit")(claimed.token);
+  assert.equal(latest().find(tab => tab.key === reopenedKey).canSend, true);
+  shared = false;
+  configChange({ affectsConfiguration: key => key === "sweetiebot.experimentalCodexSharedServer" });
+  await settle();
+  assert.equal(server.closed, true);
+  assert.ok(latest().every(tab => !tab.canSend));
+  await receive({ type: "reconnect", key: latest().find(tab => tab.threadId === a.threadId).key });
+  assert.equal(processes.length, 2);
+  assert.ok(latest().find(tab => tab.threadId === a.threadId).canSend);
+  for (const subscription of context.subscriptions) subscription.dispose();
+}
+
 async function main() {
+  await testSharedHost();
   testRenderer();
   await testRouteAdapter();
   const accountServer = account => ({ request(method, params) { assert.equal(method, "account/read"); assert.deepEqual(params, { refreshToken: false }); return Promise.resolve(account); } });
@@ -187,6 +430,8 @@ async function main() {
   assert.equal(await permitsWorkspaceWrite(policyServer(standard, { allowedApprovalPolicies: ["never"] }), "/trusted/project"), false);
   assert.deepEqual(normalizeModels([{ model: "x", hidden: true }, { model: "y", inputModalities: ["text"], supportedReasoningEfforts: [{ reasoningEffort: "high" }] }]).map(m => [m.model, m.image, m.efforts]), [["y", false, ["high"]]]);
   assert.equal(projectItem({ type: "reasoning", id: "hidden", content: ["private"] }, "turn"), null);
+  assert.deepEqual(projectItem({ type: "reasoning", id: "summary", content: ["private"], summary: ["Public summary"] }, "turn"), { role: "Tool", kind: "reasoningSummary", id: "summary", turnId: "turn", status: "completed", text: "Public summary" });
+  assert.deepEqual(projectPlan({ plan: [{ step: "Test", status: "completed" }, { step: "Invalid", status: "bad" }] }, "turn").steps, [{ step: "Test", status: "completed" }]);
   const io = { realpath: async p => p.endsWith("/escape") ? "/outside/file" : p, stat: async () => ({ isFile: () => true, size: 4 }), readFile: async () => Buffer.from("text") };
   assert.equal((await attachmentFor("/trusted/project", "notes.txt", io)).input.text, "User-attached file notes.txt:\ntext");
   await assert.rejects(workspaceFile("/trusted/project", "../outside", io), /outside/);
@@ -220,7 +465,7 @@ async function main() {
     workspace: {
       isTrusted: true,
       workspaceFolders: [{ uri: { scheme: "file", fsPath: "/trusted/project" } }],
-      getConfiguration: () => ({ get: () => enabled }),
+      getConfiguration: () => ({ get: key => key === "experimentalCodexSidebar" ? enabled : false }),
       onDidChangeConfiguration(fn) { configChange = fn; return disposable(); },
       onDidChangeWorkspaceFolders(fn) { workspaceChange = fn; return disposable(); },
       async openTextDocument(options) { return options; }
@@ -359,6 +604,12 @@ async function main() {
   assert.deepEqual(latest()[0].queue.map(q => q.text), ["Queued A first", "Queued A second"]);
   assert.equal(latest()[1].queue.length, 0);
   await receive({ type: "queuePause", key: a });
+  const queueIds = latest()[0].queue.map(q => q.id);
+  await receive({ type: "queueEdit", key: a, id: queueIds[0], text: "Edited first\nMultiline" });
+  await receive({ type: "queueMove", key: a, id: queueIds[0], direction: 1 });
+  assert.deepEqual(latest()[0].queue.map(q => q.text), ["Queued A second", "Edited first\nMultiline"]);
+  await receive({ type: "queueMove", key: a, id: queueIds[0], direction: -1 });
+  await receive({ type: "queueEdit", key: a, id: queueIds[0], text: "Queued A first" });
   await receive({ type: "close", key: a });
   assert.equal(latest().length, 2);
   assert.equal(servers[0].closed, false);
@@ -414,6 +665,8 @@ async function main() {
   assert.equal(servers[0].calls.filter(c => c.method === "turn/start").length, 1);
   servers[0].finishStart({ turn: { id: "turn-a" } });
   await first;
+  await receive({ type: "saveDraft", key: a, text: "Persistent draft A" });
+  assert.equal(latest()[0].savedDraft, "Persistent draft A");
   assert.deepEqual(latest()[0].messages.map(m => m.text), ["First", "Final A"]);
   assert.equal(latest()[0].completion.turnId, "turn-a");
   assert.equal(latest()[0].canSend, false);
@@ -459,6 +712,7 @@ async function main() {
   assert.equal(servers[2].calls[2].method, "thread/resume");
   assert.equal(servers[2].calls[2].params.threadId, "thread-1");
   assert.equal(latest()[0].queuePaused, true);
+  assert.equal(latest()[0].savedDraft, "Persistent draft A");
   assert.deepEqual(latest()[0].queue.map(q => q.text), ["Queued A first", "Queued A second"]);
   assert.equal(servers[2].calls.filter(c => c.method === "turn/start").length, 0);
   const restoredKey = latest()[0].key;
@@ -610,6 +864,8 @@ async function main() {
   event(recoveredServer, "account/updated", { authMode: "chatgpt" });
   assert.equal(latest().find(t => t.threadId === "thread-1").canSend, true);
   event(reopenedServer, "account/updated", { authMode: "chatgpt" });
+  assert.ok(latest().every(t => !t.savedDraft));
+  assert.ok(outputs.some(x => x.type === "resetDrafts"));
   await settle();
   assert.ok(latest().every(t => t.queue.length === 0));
   assert.ok(latest().every(t => !t.canSend && !t.writeMode && t.messages.length === 0));

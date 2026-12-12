@@ -119,6 +119,32 @@ class SettingsPreferencesTests(unittest.TestCase):
             configurator.apply_vscode_settings(current, {"vscodeSettings": {key: False}})
             self.assertFalse(current[key])
 
+    def test_experimental_codex_shared_server_preferences_round_trip(self):
+        import workspace_search
+
+        key = "experimentalCodexSharedServer"
+        self.assertFalse(toolkit_settings.DEFAULT_SETTINGS[key])
+        values = form_values()
+        self.assertFalse(configurator.extension_settings_payload(
+            configurator.parse_submission(values))["vscodeSettings"][key])
+        values[key] = ["true"]
+        parsed = configurator.parse_submission(values)
+        payload = configurator.extension_settings_payload(parsed)
+        self.assertTrue(payload["vscodeSettings"][key])
+        self.assertFalse(payload["vscodeSettings"]["experimentalCodexSidebar"])
+        current = dict(install.DEFAULT_SETTINGS)
+        configurator.apply_vscode_settings(current, payload)
+        self.assertTrue(current[key])
+        page = configurator.render_form(current, [], "Ready", "test-token", "Save")
+        self.assertIn(f'name="{key}" value="true" checked', page)
+        manifest = workspace_search.render_package(current)["contributes"]["configuration"]["properties"]
+        self.assertFalse(manifest[f"sweetiebot.{key}"]["default"])
+        self.assertEqual(manifest[f"sweetiebot.{key}"]["scope"], "application")
+        values.pop(key)
+        payload = configurator.extension_settings_payload(configurator.parse_submission(values))
+        configurator.apply_vscode_settings(current, payload)
+        self.assertFalse(current[key])
+
     def test_startup_prewarming_preferences_round_trip(self):
         import workspace_search
 

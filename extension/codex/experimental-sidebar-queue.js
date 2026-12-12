@@ -31,14 +31,31 @@ function canEnqueue(queue, text) {
   return validText(text) && queue.length < MAX_QUEUE && queue.reduce((sum, item) => sum + item.text.length, 0) + text.length <= MAX_QUEUE_TEXT;
 }
 
+function editQueue(queue, id, text) {
+  const index = queue.findIndex(item => item.id === id);
+  if (index < 0 || !validText(text) || queue.reduce((sum, item) => sum + (item.id === id ? text.length : item.text.length), 0) > MAX_QUEUE_TEXT) return null;
+  return queue.map(item => item.id === id ? { id, text } : item);
+}
+
+function moveQueue(queue, id, direction) {
+  const index = queue.findIndex(item => item.id === id);
+  if (index < 0 || ![-1, 1].includes(direction) || index + direction < 0 || index + direction >= queue.length) return null;
+  const next = [...queue];
+  [next[index], next[index + direction]] = [next[index + direction], next[index]];
+  return next;
+}
+
+const restoreDraft = value => typeof value === "string" && value.length <= 100000 ? value : "";
+
 function snapshot(tab) {
   return {
     id: tab.threadId,
     label: tab.label,
+    draft: restoreDraft(tab.savedDraft),
     queue: restoreQueue(tab.queue),
     recovery: restoreRecovery(tab.recovery),
     completion: restoreCompletion(tab.lastCompletion)
   };
 }
 
-module.exports = { MAX_QUEUE, validText, restoreQueue, restoreRecovery, restoreCompletion, canEnqueue, snapshot };
+module.exports = { MAX_QUEUE, validText, restoreQueue, restoreRecovery, restoreCompletion, canEnqueue, editQueue, moveQueue, restoreDraft, snapshot };

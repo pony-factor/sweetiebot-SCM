@@ -114,6 +114,7 @@ DEFAULT_SETTINGS = {
     "codexKeepAwake": True,
     "codexWindowLabel": "Codex",
     "experimentalCodexSidebar": False,
+    "experimentalCodexSharedServer": False,
     "experimentalStandaloneScm": False,
     "experimentalStandaloneHistory": False,
     "hideIncomingSyncCount": False,
@@ -483,6 +484,7 @@ SETTING_KEYS = {
     "codexKeepAwake": "sweetiebot.codex-keep-awake",
     "codexWindowLabel": "sweetiebot.codex-window-label",
     "experimentalCodexSidebar": "sweetiebot.experimental-codex-sidebar",
+    "experimentalCodexSharedServer": "sweetiebot.experimental-codex-shared-server",
     "experimentalStandaloneScm": "sweetiebot.experimental-standalone-scm",
     "experimentalStandaloneHistory": "sweetiebot.experimental-standalone-history",
     "hideIncomingSyncCount": "sweetiebot.hide-incoming-sync-count",
@@ -611,6 +613,7 @@ VSCODE_SETTINGS = {
     },
     "vscodeSettings": {
         "experimentalCodexSidebar": "experimentalCodexSidebar",
+        "experimentalCodexSharedServer": "experimentalCodexSharedServer",
         "experimentalStandaloneScm": "experimentalStandaloneScm",
         "experimentalStandaloneHistory": "experimentalStandaloneHistory",
         "compactWindowButton": "compactWindowButton",
