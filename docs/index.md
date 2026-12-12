@@ -18,6 +18,7 @@ The [root README](../README.md) provides a short overview. These guides document
 | [Troubleshooting](troubleshooting.md) | Diagnostics and non-destructive first steps |
 | [Shared inference migration and recovery](shared-inference-migration.md) | Consumer migration, manager recovery, and inference troubleshooting |
 | [Development and testing](development-and-testing.md) | Source map, CI inventory and documentation standards |
+| [Adding inference consumers](adding-inference-consumers.md) | Developer workflow, supported clients, request limits, validation, privacy, and CI |
 
 Specialized guides: [AI review thread replies](ai-review-reply.md), [distinct GitHub App identities](distinct-github-apps.md), and [model residency and memory budgeting](model-residency.md).
 
