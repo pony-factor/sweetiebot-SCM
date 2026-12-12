@@ -15,6 +15,7 @@ The [root README](../README.md) provides a short overview. These guides document
 | [Codex and interface](codex-and-interface.md) | Composer, Integrated Browser and workbench customizations |
 | [Troubleshooting](troubleshooting.md) | Diagnostics and non-destructive first steps |
 | [Development and testing](development-and-testing.md) | Source map, CI inventory and documentation standards |
+| [Adding inference consumers](adding-inference-consumers.md) | Developer workflow, supported clients, request limits, validation, privacy, and CI |
 
 Specialized guides: [AI review thread replies](ai-review-reply.md) and [distinct GitHub App identities](distinct-github-apps.md).
 
