@@ -241,7 +241,7 @@ CONCURRENCY_LIMITS_PANEL = """
 
 DIAGNOSTICS_PANEL = """
 <div class="diagnostics" id="diagnostics-dashboard">
-<p class="status">Live background commit queues and retained inference queued, admitted, and finished events across features. Use the live request controls below to cancel supported inference requests.</p>
+<p class="status">Live background commit queues and retained inference queued, admitted, and finished events across features, plus model lifecycle observations. Use the live request controls below to cancel supported inference requests.</p>
 <div class="diagnostics-toolbar">
 <small>Operational metadata is logged by default. Enable Explain AI commit title choices in AI settings to include validated generated titles and optional explanations in local logs and JSON exports. Prompts, staged source code/diffs, chat context, commit bodies, credentials, and raw model responses are never logged. Queue errors may include local paths.</small>
 <label><input type="checkbox" id="diagnostics-auto-refresh" checked> Auto-refresh (10s)</label>
@@ -299,7 +299,7 @@ DIAGNOSTICS_PANEL = """
 <p id="diagnostics-runner-observation" class="status"></p>
 <div class="diagnostics-scroll"><table class="diagnostics-table"><thead><tr><th>Model</th><th>Context length</th><th>Observed runner ID</th><th>Recent features</th></tr></thead><tbody id="diagnostics-runners"></tbody></table></div>
 <h3>Recent diagnostic events</h3>
-<p class="status">Historical inference counts and averages use only retained logs (up to four commit log files and two inference log files). Inference diagnostics report request lifecycle, not model answer quality; a queued or admitted request without a finish can indicate an interrupted process or a dropped/rotated record. New successful AI generations show their final title only when Explain AI commit title choices is enabled; earlier events cannot be reconstructed.</p>
+<p class="status">Historical inference counts and averages use only retained logs (up to four commit log files and two inference log files). Model load and eviction events for Ollama are changes between known running inventories, not proof of their cause. A reuse candidate is a fresh scheduler hint, not a confirmed cache hit; Core ML reports cache hits directly. Inference diagnostics report request lifecycle, not model answer quality; a queued or admitted request without a finish can indicate an interrupted process or a dropped/rotated record. New successful AI generations show their final title only when Explain AI commit title choices is enabled; earlier events cannot be reconstructed.</p>
 <div class="diagnostics-scroll"><table class="diagnostics-table"><thead><tr><th>Time</th><th>Repository</th><th>Job ID</th><th>Commit</th><th>Event</th><th>Final title</th><th>Duration</th><th>Details</th></tr></thead><tbody id="diagnostics-events"></tbody></table></div>
 </div>
 """
@@ -510,6 +510,7 @@ if (diagnosticsRoot) {
           Number.isFinite(event.reserve_mib) && ('reserved ' + event.reserve_mib + ' MiB'),
           Number.isFinite(event.available_mib) && ('available ' + event.available_mib + ' MiB'),
           Number.isFinite(event.active_count) && ('active at admission ' + event.active_count),
+          Number.isSafeInteger(event.model_count) && ('models / runners ' + event.model_count),
           Number.isSafeInteger(event.ollama_weight_estimate_bytes) && ('estimated weights ' + formatInferenceMemory(event.ollama_weight_estimate_bytes)),
           Number.isSafeInteger(event.ollama_model_bytes) && ('observed model allocation ' + formatInferenceMemory(event.ollama_model_bytes)),
           Number.isSafeInteger(event.ollama_vram_bytes) && ('observed VRAM ' + formatInferenceMemory(event.ollama_vram_bytes)),
