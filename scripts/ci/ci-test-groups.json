@@ -217,7 +217,13 @@
       "tests": [
         "codex/experimental-sidebar.js",
         "codex/experimental-sidebar-routing.js",
-        "codex/experimental-sidebar-ownership.js"
+        "codex/experimental-sidebar-ownership.js",
+        "codex/experimental-sidebar-pool.js",
+        "codex/experimental-sidebar-dispatch.js",
+        "codex/experimental-sidebar-scm.js",
+        "codex/experimental-sidebar-markdown.js",
+        "codex/experimental-sidebar-usage.js",
+        "codex/experimental-sidebar-integrations.js"
       ],
       "syntax": [
         "extension/codex/experimental-sidebar.js",
@@ -226,7 +232,13 @@
         "extension/codex/experimental-sidebar-adapter.js",
         "extension/codex/experimental-sidebar-routing.js",
         "extension/codex/experimental-sidebar-queue.js",
-        "extension/codex/experimental-sidebar-ownership.js"
+        "extension/codex/experimental-sidebar-ownership.js",
+        "extension/codex/experimental-sidebar-pool.js",
+        "extension/codex/experimental-sidebar-dispatch.js",
+        "extension/codex/experimental-sidebar-scm.js",
+        "extension/codex/experimental-sidebar-markdown.js",
+        "extension/codex/experimental-sidebar-usage.js",
+        "extension/codex/experimental-sidebar-integrations.js"
       ]
     },
     "codex": {

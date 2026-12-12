@@ -413,11 +413,23 @@ function registerBackgroundCommit(vscode, context, showSensitiveReview) {
       if (!status.id) return { queued: false };
       expectedBranch ??= branch;
     }
+    const assertStandaloneCheckout = () => {
+      if (!options.expectedHead && options.expectedPaths === undefined) return;
+      const snapshot = require('../codex/experimental-sidebar-scm').repositorySnapshot(repository, root.fsPath);
+      if (!snapshot || snapshot.head !== options.expectedHead || snapshot.branch !== expectedBranch) {
+        throw new Error('The standalone checkout changed; review before committing.');
+      }
+      if (options.expectedPaths !== undefined && (!Array.isArray(options.expectedPaths) ||
+          JSON.stringify(snapshot.paths) !== JSON.stringify(options.expectedPaths))) {
+        throw new Error('Standalone worktree changes differ from the attributed turn; review before committing.');
+      }
+    };
     // Commit preflight uses local state; the worker guards remote publication.
     await repository.status();
     if (expectedBranch && repository.state.HEAD?.name !== expectedBranch) {
       throw new Error('The branch changed before automatic commit preparation.');
     }
+    assertStandaloneCheckout();
     if (repository.state.mergeChanges.length) throw new Error('Resolve conflicts before queuing a commit.');
     const fastPlaceholder = !group && !String(options.message ?? '').trim() && !options.paths;
     const captureBranch = expectedBranch ?? repository.state.HEAD?.name;
@@ -452,12 +464,15 @@ function registerBackgroundCommit(vscode, context, showSensitiveReview) {
         signoff: options.signoff ?? configuration.get('alwaysSignOff') === true,
         noVerify: options.noVerify === true,
         ...(expectedBranch ? {expectedBranch} : {}),
+        ...(options.expectedHead ? {expectedHead: options.expectedHead} : {}),
+        ...(options.expectedPaths !== undefined ? {expectedPaths: options.expectedPaths} : {}),
         ...(options.paths ? {paths: options.paths} : {}), description: options.description ?? '',
         skipSpellcheck: options.skipSpellcheck === true,
         remote: vscode.workspace.getConfiguration('sweetiebot', root).get('remote', 'origin')
       };
     };
     if (fastPlaceholder) {
+      if (options.expectedHead) { await repository.status(); assertStandaloneCheckout(); }
       result = await enqueue(script, root.fsPath, {
         ...makeRequest(), deferDiffInspection: true, expectedBranch: captureBranch
       });
@@ -495,6 +510,7 @@ function registerBackgroundCommit(vscode, context, showSensitiveReview) {
         if (repository.state.HEAD?.name !== expectedBranch) {
           throw new Error('The branch changed before automatic commit enqueue.');
         }
+        assertStandaloneCheckout();
       }
       try {
         const request = makeRequest();

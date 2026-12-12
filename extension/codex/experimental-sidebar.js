@@ -3,13 +3,18 @@
 const { spawn } = require("node:child_process");
 const { createInterface } = require("node:readline");
 const { sidebarHtml } = require("./experimental-sidebar-view");
+const { projectAccount, projectLimits, projectTokenUsage, createTurnKeepAwake } = require("./experimental-sidebar-usage");
+const { modelSnapshot, readRepository, sameCheckout, completedReceipt, eligibleAutomatic } = require("./experimental-sidebar-scm");
+const { createWorkspacePool } = require("./experimental-sidebar-pool");
 const { claimThread } = require("./experimental-sidebar-ownership");
-const { restoreQueue, restoreRecovery, restoreCompletion, canEnqueue, snapshot } = require("./experimental-sidebar-queue");
+const { restoreQueue, restoreRecovery, restoreCompletion, canEnqueue, editQueue, moveQueue, restoreDraft, snapshot } = require("./experimental-sidebar-queue");
 const { registerConversationAdapter, validThreadId } = require("./experimental-sidebar-adapter");
-const { MAX_DIFF, MAX_ATTACHMENTS, bounded, normalizeModels, projectItem, upsertItem, workspaceFile, attachmentFor, parseFileReference } = require("./experimental-sidebar-features");
+const { MAX_DIFF, MAX_ATTACHMENTS, bounded, normalizeModels, projectItem, projectPlan, upsertItem, workspaceFile, attachmentFor, parseFileReference } = require("./experimental-sidebar-features");
+const { normalizeIntegrations, publicIntegrations, normalizeInstructionSources, requiresMcpAuthentication, safeAuthorizationUrl, buildTurnInput } = require("./experimental-sidebar-integrations");
 
 const VIEW = "sweetiebot.experimentalCodex";
 const SETTING = "experimentalCodexSidebar";
+const SHARED_SETTING = "experimentalCodexSharedServer";
 const SAVED_TABS = "experimentalCodex.tabs";
 const MAX_EARLY_EVENTS = 256;
 const MAX_EARLY_CHARS = 1000000;
@@ -30,6 +35,7 @@ async function checkAccount(server) {
       (result.requiresOpenaiAuth && !result.account)) {
     throw Error("Codex sign-in required or unavailable. Sign in using the official Codex pane or CLI, then reconnect.");
   }
+  return projectAccount(result);
 }
 
 async function permitsWorkspaceWrite(server, cwd) {
@@ -106,8 +112,9 @@ class AppServer {
   }
 
   async initialize() {
-    await this.request("initialize", { clientInfo: { name: "sweetiebot", title: "Sweetiebot", version: "0.1.0" } });
+    const result = await this.request("initialize", { clientInfo: { name: "sweetiebot", title: "Sweetiebot", version: "0.1.0" } });
     this.write({ method: "initialized", params: {} });
+    return result;
   }
 
   close(reason = "Disconnected") {
@@ -125,11 +132,16 @@ class AppServer {
   }
 }
 
-function registerExperimentalCodex(vscode, context, makeServer = (...args) => new AppServer(...args),
+function registerExperimentalCodex(vscode, context, makeServer,
   claim = id => claimThread(context.globalStorageUri?.scheme === "file" ? context.globalStorageUri.fsPath : null, id)) {
   const enabled = () => vscode.workspace.isTrusted &&
     vscode.workspace.getConfiguration("sweetiebot").get(SETTING, false);
+  const launch = makeServer || ((...args) => new AppServer(...args));
+  const pool = createWorkspacePool(launch);
+  const makeConnection = (...args) => vscode.workspace.getConfiguration("sweetiebot").get(SHARED_SETTING, false) ? pool.acquire(...args) : launch(...args);
   const tabs = new Map();
+  const keepAwake = makeServer ? null : createTurnKeepAwake();
+  const updateWake = () => keepAwake?.update(Boolean(workspaceCwd() && vscode.workspace.getConfiguration("sweetiebot").get("codexKeepAwake", true) && [...tabs.values()].some(tab => tab.submitted && tab.busy && !tab.interrupting && !tab.approvals?.size && tab.server && !tab.server.closed)));
   let view, adapterLifecycle;
   let count = 0, queueSequence = 0;
   const workspaceCwd = () => {
@@ -161,26 +173,38 @@ function registerExperimentalCodex(vscode, context, makeServer = (...args) => ne
       const label = normalizeLabel(entry?.label);
       const completion = restoreCompletion(entry?.completion);
       const queue = restoreQueue(entry?.queue), recovery = restoreRecovery(entry?.recovery);
-      tabs.set(key, { key, label: label || "Chat " + count, cwd, threadId, verified: true, busy: false, status: "Reconnect to resume", messages: [], queue, queuePaused: Boolean(queue.length || recovery), recovery, lastCompletion: completion, completedTurnId: completion?.turnId });
+      tabs.set(key, { key, label: label || "Chat " + count, cwd, threadId, verified: true, busy: false, status: "Reconnect to resume", messages: [], savedDraft: restoreDraft(entry?.draft), queue, queuePaused: Boolean(queue.length || recovery), recovery, lastCompletion: completion, completedTurnId: completion?.turnId });
     }
   };
 
   const render = () => {
+    updateWake();
     if (!view) return;
     void view.webview.postMessage({ type: "state", available: Boolean(workspaceCwd()), tabs: [...tabs.values()].map(t => ({
       key: t.key, threadId: t.verified ? t.threadId : null, label: t.label, status: t.status, background: Boolean(t.background), completion: t.lastCompletion || null, busy: t.busy, starting: Boolean(t.starting),
       approvalCount: t.approvals?.size || 0,
-      cancellable: Boolean(t.turnId && t.busy && !t.interrupting), canSend: Boolean(t.threadId && !t.busy && !t.starting && !t.configuring && !t.queueSaving && !t.recovery && !t.queue?.length && t.server && !t.server.closed),
-      cwd: t.cwd, queue: (t.queue || []).map(q => ({ id: q.id, text: q.text })), queuePaused: Boolean(t.queuePaused), queueSaving: Boolean(t.queueSaving), recovery: Boolean(t.recovery?.uncertain),
-      canQueue: Boolean(t.verified && !t.connecting && !t.configuring && !t.queueSaving && !t.writeMode && !t.attachments?.length && t.server && !t.server.closed && !t.recovery?.uncertain && canEnqueue(t.queue || [], "x")),
+      account: t.account || null, limits: t.limits || null, tokenUsage: t.tokenUsage || null, usageLoading: Boolean(t.usageLoading), usageError: t.usageError || "",
+      canRefreshUsage: Boolean(t.verified && !t.connecting && t.server && !t.server.closed && !t.usageLoading),
+      integrations: t.integrations ? publicIntegrations(t.integrations) : null, integrationsLoading: Boolean(t.integrationsLoading), integrationsError: t.integrationsError || "", integrationsStale: Boolean(t.integrationsStale), integrationsUpdatedAt: t.integrationsUpdatedAt || null,
+      canRefreshIntegrations: Boolean(t.verified && !t.connecting && t.server && !t.server.closed && !t.integrationsLoading), canReloadMcp: Boolean(t.verified && !t.connecting && !t.busy && !t.starting && !t.configuring && t.server && !t.server.closed),
+      oauthStatus: t.oauthStatus || "", mcpStartup: t.mcpStartup || {}, selectedSkillKey: t.selectedSkillKey || null,
+      selectedSkillName: t.integrations?.skills.find(skill => skill.key === t.selectedSkillKey)?.displayName || null,
+      startedAt: t.busy ? t.turnStartedAt || null : null, durationMs: t.turnDurationMs ?? null,
+      cancellable: Boolean(t.turnId && t.busy && !t.interrupting), canSend: Boolean(!scmPending && t.threadId && !t.busy && !t.starting && !t.configuring && !t.queueSaving && !t.recovery && !t.queue?.length && t.server && !t.server.closed),
+      cwd: t.cwd, savedDraft: t.savedDraft || "", queue: (t.queue || []).map(q => ({ id: q.id, text: q.text })), queuePaused: Boolean(t.queuePaused), queueSaving: Boolean(t.queueSaving), recovery: Boolean(t.recovery?.uncertain),
+      canQueue: Boolean(t.verified && !t.connecting && !t.configuring && !t.queueSaving && !t.writeMode && !t.attachments?.length && !t.selectedSkillKey && t.server && !t.server.closed && !t.recovery?.uncertain && canEnqueue(t.queue || [], "x")),
       canResumeQueue: Boolean(!t.busy && !t.starting && !t.configuring && !t.queueSaving && t.server && !t.server.closed && !t.writeMode && !t.attachments?.length && (t.queuePaused && t.queue?.length || t.recovery?.uncertain)), reconnectable: Boolean(t.threadId && !t.busy && (!t.server || t.server.closed)), messages: t.messages.map(({ files, approvalCommand, ...m }) => ({ ...m, files: files?.map(f => f.path) })),
+      scmAttributed: Boolean(t.scmReceipt && !t.scmReceipt.consumed),
       model: t.model?.label || "Current model", effort: t.effort || "Current effort", writeMode: Boolean(t.writeMode),
       attachments: (t.attachments || []).map(a => a.name), hasDiff: Boolean(t.diff), configuring: Boolean(t.configuring)
     })) });
   };
 
   const stopAll = () => {
+    adapterLifecycle?.dispatcher.suspend();
     adapterLifecycle?.revokeAll();
+    if (autoClaim) { autoClaim = null; scmPending = false; }
+    pool.closeAll();
     for (const tab of tabs.values()) tab.server?.close();
     tabs.clear();
     render();
@@ -225,22 +249,89 @@ function registerExperimentalCodex(vscode, context, makeServer = (...args) => ne
     const approval = message.id !== undefined;
     const dispatchApproval = () => { void approve(tab, message).catch(() => server?.close("Approval response failed")); };
     if (approval && (!live(tab) || params.threadId !== tab.threadId || !tab.busy || !tab.submitted || !tab.writeMode || tab.connecting)) { dispatchApproval(); return; }
-    if (method === "account/updated") {
+    if (!approval && method === "account/rateLimits/updated") {
+      if (live(tab) && !server.closed) {
+        tab.usageRevision = (tab.usageRevision || 0) + 1;
+        tab.limits = projectLimits(params);
+        tab.usageError = "";
+        render();
+      }
+      return;
+    }
+    if (!approval && method === "account/updated") {
+      if (params.reason === "workspaceRoutingReady") return;
+      void adapterLifecycle?.dispatcher.invalidate(tab.cwd, [...tabs.values()].filter(session => session.cwd === tab.cwd).map(session => session.threadId));
       adapterLifecycle?.revokeAll();
       // No account identifier or credential crosses the webview or gets persisted.
       for (const session of tabs.values()) {
         session.writeMode = false;
         session.attachments = [];
+        session.account = null;
+        session.limits = null;
+        session.tokenUsage = null;
+        session.usageError = "";
+        session.savedDraft = "";
+        session.draftEpoch = (session.draftEpoch || 0) + 1;
         session.messages = [];
         session.diff = "";
         session.lastCompletion = null;
+        session.scmReceipt = null;
+        session.turnStartedAt = null;
+        session.turnDurationMs = null;
+        session.scmAttempt = null;
         session.completedTurnId = null;
         session.queue = [];
         session.queuePaused = true;
+        session.integrations = null;
+        session.integrationsError = "";
+        session.integrationsErrors = {};
+        session.integrationsLoading = false;
+        session.integrationsStale = false;
+        session.oauthLogin = null;
+        session.oauthStatus = "";
+        session.mcpStartup = {};
+        session.selectedSkillKey = null;
+        session.instructionSources = [];
         session.recovery = null;
         session.server?.close("Codex account changed. Reconnect using the current CLI account.");
       }
+      if (view) void view.webview.postMessage({ type: "resetDrafts" });
       void persist();
+      render();
+      return;
+    }
+    if (!approval && method === "mcpServer/oauthLogin/completed") {
+      const pending = tab.oauthLogin;
+      if (pending && params.threadId === tab.threadId && params.name === pending.name &&
+          (!params.loginId || !pending.loginId || params.loginId === pending.loginId)) {
+        tab.oauthLogin = null;
+        tab.oauthStatus = params.success === true ? "MCP sign-in completed; refreshing status…" : "MCP sign-in failed. Check the server status and authentication configuration."; 
+        render();
+        if (params.success === true) void refreshIntegrations(tab, true);
+      }
+      return;
+    }
+    if (!approval && method === "mcpServer/startupStatus/updated") {
+      if ((!params.threadId || params.threadId === tab.threadId) && typeof params.name === "string") {
+        tab.mcpStartup ||= {};
+        tab.mcpStartup[params.name] = {
+          status: bounded(params.status, 40),
+          failureReason: bounded(params.failureReason, 80),
+        };
+        if (params.failureReason === "reauthenticationRequired" && tab.integrations) {
+          const serverInfo = tab.integrations.mcp.find(server => server.name === params.name);
+          if (serverInfo) serverInfo.requiresAuthentication = true;
+        }
+        render();
+      }
+      return;
+    }
+    if (!approval && method === "skills/changed") {
+      if (!params.cwd || params.cwd === tab.cwd) { tab.integrationsStale = true; render(); }
+      return;
+    }
+    if (!approval && method === "app/list/updated") {
+      tab.integrationsStale = true;
       render();
       return;
     }
@@ -262,9 +353,24 @@ function registerExperimentalCodex(vscode, context, makeServer = (...args) => ne
     }
     if (!tab.turnId || eventTurn(message) !== tab.turnId) return;
     if (method === "turn/started") return;
+    if (method === "thread/tokenUsage/updated") {
+      tab.tokenUsage = projectTokenUsage(params.tokenUsage);
+      render(); return;
+    }
+    if (method === "turn/plan/updated") {
+      upsertItem(tab.messages, projectPlan(params, tab.turnId));
+      render(); return;
+    }
+    if (method === "model/rerouted") {
+      if (tab.scmAttempt) tab.scmAttempt.model = null; // Mixed execution: do not assert one model.
+      tab.serverModel = null;
+      return;
+    }
     else if (["item/started", "item/completed"].includes(method)) {
       if (!tab.turnId || params.turnId !== tab.turnId || params.item?.type === "userMessage") return;
-      upsertItem(tab.messages, projectItem(params.item, tab.turnId));
+      const projected = projectItem(params.item, tab.turnId);
+      if (projected?.kind === "reasoningSummary") projected.status = method === "item/completed" ? "completed" : "inProgress";
+      upsertItem(tab.messages, projected);
     } else if (["item/agentMessage/delta", "item/plan/delta", "item/commandExecution/outputDelta"].includes(method)) {
       if (!tab.turnId || params.turnId !== tab.turnId || typeof params.itemId !== "string" || typeof params.delta !== "string") return;
       let item = tab.messages.find(m => m.id === params.itemId && m.turnId === tab.turnId);
@@ -281,8 +387,13 @@ function registerExperimentalCodex(vscode, context, makeServer = (...args) => ne
       tab.status = (params.willRetry ? "Retrying: " : "Error: ") + bounded(params.error?.message, 1000);
     } else if (method === "turn/completed" && tab.turnId && params.turn?.id === tab.turnId) {
       tab.busy = false;
+      tab.turnDurationMs = Number.isFinite(tab.turnStartedAt) ? Math.max(0, Date.now() - tab.turnStartedAt) : null;
+      tab.turnStartedAt = null;
       tab.completedTurnId = tab.turnId;
+      tab.scmReceipt = completedReceipt(tab, tab.turnId, params.turn.status);
+      tab.scmAttempt = null;
       tab.lastCompletion = { turnId: tab.turnId, status: ["completed", "failed", "interrupted"].includes(params.turn.status) ? params.turn.status : "unknown", completedAt: Date.now() };
+      void adapterLifecycle?.dispatcher.observe(tab.cwd, tab.threadId, tab.lastCompletion);
       tab.turnId = null;
       tab.interrupting = false;
       tab.approvals?.clear();
@@ -300,6 +411,17 @@ function registerExperimentalCodex(vscode, context, makeServer = (...args) => ne
   async function connect(tab) {
     if (!workspaceCwd() || workspaceCwd() !== tab.cwd || !tabs.has(tab.key)) return;
     if (tab.connecting) return;
+    tab.integrations = null;
+    tab.integrationsError = "";
+    tab.integrationsErrors = {};
+    tab.integrationsLoading = false;
+    tab.integrationsUpdatedAt = null;
+    tab.integrationsStale = false;
+    tab.oauthLogin = null;
+    tab.oauthStatus = "";
+    tab.mcpStartup = {};
+    tab.selectedSkillKey = null;
+    tab.instructionSources = [];
     tab.connecting = true;
     tab.busy = true;
     tab.status = "Connecting…";
@@ -323,7 +445,7 @@ function registerExperimentalCodex(vscode, context, makeServer = (...args) => ne
         if (!live(tab) || ownedServer.closed || tab.connection !== connection) { releaseAfterExit(); return false; }
         return true;
       };
-      tab.server = ownedServer = makeServer(tab.cwd, event => {
+      tab.server = ownedServer = makeConnection(tab.cwd, event => {
         if (live(tab) && tab.connection === connection && tab.server && !tab.server.closed) notify(tab, event);
       }, reason => {
         releaseAfterExit();
@@ -336,6 +458,23 @@ function registerExperimentalCodex(vscode, context, makeServer = (...args) => ne
         tab.approvals?.clear();
         tab.earlyEvents = null;
         tab.writeMode = false;
+        tab.account = null;
+        tab.integrations = null;
+        tab.integrationsError = "";
+        tab.integrationsErrors = {};
+        tab.integrationsLoading = false;
+        tab.oauthLogin = null;
+        tab.oauthStatus = "";
+        tab.mcpStartup = {};
+        tab.selectedSkillKey = null;
+        tab.limits = null;
+        tab.tokenUsage = null;
+        tab.usageError = "";
+        tab.usageLoading = false;
+        tab.scmAttempt = null;
+        tab.scmReceipt = null;
+        tab.turnStartedAt = null;
+        tab.turnDurationMs = null;
         tab.queuePaused = true;
         tab.submitted = false;
         if (tab.recovery) tab.recovery.uncertain = true;
@@ -343,8 +482,9 @@ function registerExperimentalCodex(vscode, context, makeServer = (...args) => ne
         render();
       });
       await tab.server.initialize();
-      await checkAccount(tab.server);
-      if (!live(tab) || tab.server.closed) return;
+      const account = await checkAccount(tab.server);
+      if (!live(tab) || tab.server.closed || tab.connection !== connection) return;
+      tab.account = account;
       const resuming = Boolean(tab.threadId);
       if (resuming) {
         if (!await acquire(tab.threadId)) return;
@@ -368,6 +508,8 @@ function registerExperimentalCodex(vscode, context, makeServer = (...args) => ne
       if ([...tabs.values()].some(other => other !== tab && other.threadId === thread.id)) throw Error("Duplicate conversation identity");
       if (!resuming && !await acquire(thread.id)) return;
       tab.threadId = thread.id;
+      tab.instructionSources = normalizeInstructionSources(result.instructionSources || thread.instructionSources);
+      tab.serverModel = modelSnapshot(result.model, result.reasoningEffort);
       tab.verified = true;
       persist();
       if (resuming) {
@@ -386,6 +528,7 @@ function registerExperimentalCodex(vscode, context, makeServer = (...args) => ne
         if (recovered) {
           tab.completedTurnId = recovered.id;
           tab.lastCompletion = { turnId: recovered.id, status: recovered.status, completedAt: Date.now() };
+          void adapterLifecycle?.dispatcher.observe(tab.cwd, tab.threadId, tab.lastCompletion);
           tab.recovery = null;
           void persist();
         }
@@ -417,14 +560,14 @@ function registerExperimentalCodex(vscode, context, makeServer = (...args) => ne
       if (known) return known;
     }
     if (tabs.size >= 8) return;
-    const tab = { key: String(++count), label: normalizeLabel(existing?.name || existing?.preview) || "Chat " + count, cwd, background, busy: false, status: "Connecting…", messages: [], queue: [], queuePaused: false, recovery: null, ...(existing ? { threadId: existing.id } : {}) };
+    const tab = { key: String(++count), label: normalizeLabel(existing?.name || existing?.preview) || "Chat " + count, cwd, background, busy: false, status: "Connecting…", messages: [], queue: [], queuePaused: false, recovery: null, mcpStartup: {}, instructionSources: [], ...(existing ? { threadId: existing.id } : {}) };
     tabs.set(tab.key, tab);
     await connect(tab);
     return live(tab) ? tab : undefined;
   }
 
   async function submit(tab, text, source = "composer", queueId) {
-    if (!idle(tab) || tab.queueSaving || tab.recovery || !tab.threadId ||
+    if (!idle(tab) || scmPending || tab.queueSaving || tab.recovery || !tab.threadId ||
         typeof text !== "string" || !text.trim() || text.length > 100000) return { status: "not-admitted" };
     const queued = source === "queue";
     if (queued ? tab.queuePaused || tab.queue?.[0]?.id !== queueId : tab.queue?.length) return { status: "not-admitted" };
@@ -449,16 +592,48 @@ function registerExperimentalCodex(vscode, context, makeServer = (...args) => ne
         tab.status = "Could not verify Codex permission policy. Use the official Codex pane or reconnect.";
         return;
       } finally { tab.configuring = false; render(); }
-      if (!idle(tab) || !tab.writeMode) return;
+      if (!idle(tab) || scmPending || !tab.writeMode) return;
     }
     const attachments = tab.attachments || [];
+    const selectedSkill = source === "composer" && tab.selectedSkillKey ? tab.integrations?.skills.find(skill => skill.key === tab.selectedSkillKey) : null;
+    if (source === "composer" && tab.selectedSkillKey && (!selectedSkill || !selectedSkill.enabled || !selectedSkill.path)) {
+      tab.selectedSkillKey = null;
+      tab.status = "The selected skill is no longer available. Refresh integrations and select it again.";
+      render();
+      return { status: "not-admitted" };
+    }
+    const turnInput = buildTurnInput(text, attachments.map(attachment => attachment.input), selectedSkill);
+    const displayText = (selectedSkill ? "$" + selectedSkill.name + " " : "") + text;
     if (tab.model && !tab.model.image && attachments.some(a => a.input.type === "image")) { tab.status = "Selected model does not support images"; render(); return; }
     tab.busy = true;
     tab.starting = true;
     tab.submitted = false;
+    tab.scmReceipt = null;
+    tab.scmAttempt = null;
+    if (tab.writeMode) {
+      // Concurrent writers cannot be attributed independently in one worktree.
+      const others = [...tabs.values()].filter(other => other !== tab && other.cwd === tab.cwd);
+      const ambiguous = others.some(other => other.busy || other.starting || other.scmReceipt && !other.scmReceipt.consumed);
+      for (const other of others) { other.scmReceipt = null; other.scmAttempt = null; }
+      const connection = tab.server;
+      try {
+        const checkout = await readRepository(vscode, tab.cwd);
+        if (!live(tab) || tab.server !== connection || connection.closed || !tab.writeMode) {
+          tab.busy = false; tab.starting = false; render(); return { status: "not-admitted" };
+        }
+        if (!ambiguous && !others.some(other => other.busy || other.starting) && checkout) tab.scmAttempt = {
+          checkout, model: modelSnapshot(tab.model?.model || tab.serverModel?.name, tab.model ? tab.effort : tab.serverModel?.effort)
+        };
+      } catch { /* Missing Git metadata must not prevent a normal chat. */ }
+      if (!live(tab) || tab.server !== connection || connection.closed || !tab.writeMode) {
+        tab.busy = false; tab.starting = false; tab.scmAttempt = null; render(); return { status: "not-admitted" };
+      }
+    }
     tab.completedTurnId = null;
     const server = tab.server;
     const entry = queued ? tab.queue.shift() : null;
+    const oldDraft = tab.savedDraft;
+    if (source === "composer" && oldDraft === text) tab.savedDraft = "";
     tab.recovery = { turnId: null, uncertain: false };
     const journal = tab.recovery;
     tab.status = "Saving turn receipt…";
@@ -467,6 +642,7 @@ function registerExperimentalCodex(vscode, context, makeServer = (...args) => ne
     if (!durable || !live(tab) || tab.server !== server || server.closed || tab.recovery !== journal) {
       if (live(tab) && tab.recovery === journal) {
         if (entry) tab.queue.unshift(entry);
+        if (source === "composer" && oldDraft === text) tab.savedDraft = oldDraft;
         tab.recovery = null;
         tab.queuePaused = true;
         tab.status = "Could not journal the turn; nothing sent";
@@ -478,16 +654,20 @@ function registerExperimentalCodex(vscode, context, makeServer = (...args) => ne
       return { status: "not-admitted" };
     }
     tab.submitted = true;
+    tab.turnStartedAt = Date.now();
+    tab.turnDurationMs = null;
+    tab.tokenUsage = null;
     tab.earlyEvents = { events: [], chars: 0 };
     tab.diff = "";
     tab.status = "Working…";
-    tab.messages.push({ role: "You", text: text + attachments.map(a => "\n[Attachment: " + a.name + "]").join("") });
+    tab.messages.push({ role: "You", text: displayText + attachments.map(a => "\n[Attachment: " + a.name + "]").join("") });
     tab.attachments = [];
+    tab.selectedSkillKey = null;
     if (source === "composer" && view) void view.webview.postMessage({ type: "accepted", key: tab.key, text });
     render();
     try {
       const options = tab.writeMode ? { approvalPolicy: "on-request", sandboxPolicy: { type: "workspaceWrite", writableRoots: [tab.cwd], networkAccess: false, excludeTmpdirEnvVar: true, excludeSlashTmp: true } } : turnPolicy;
-      const result = await tab.server.request("turn/start", { threadId: tab.threadId, input: [{ type: "text", text, text_elements: [] }, ...attachments.map(a => a.input)], cwd: tab.cwd, ...options, ...(tab.model ? { model: tab.model.model } : {}), ...(tab.effort ? { effort: tab.effort } : {}) });
+      const result = await tab.server.request("turn/start", { threadId: tab.threadId, input: turnInput, cwd: tab.cwd, ...options, ...(tab.model ? { model: tab.model.model } : {}), ...(tab.effort ? { effort: tab.effort } : {}) });
       const id = result?.turn?.id;
       if (!live(tab) || tab.server !== server || server.closed || tab.recovery !== journal || typeof id !== "string" || !id || tab.seenTurns.has(id)) throw new Error("Unexpected turn identity; reconnect before retrying");
       tab.turnId = id;
@@ -553,17 +733,26 @@ function registerExperimentalCodex(vscode, context, makeServer = (...args) => ne
       do { id = "q-" + Date.now() + "-" + (++queueSequence); } while (tab.queue.some(q => q.id === id));
       addedId = id;
       tab.queue.push({ id, text: message.text });
+    } else if (message.type === "queueEdit" || message.type === "queueMove") {
+      if (!tab.queuePaused) return;
+      const next = message.type === "queueEdit" ? editQueue(tab.queue, message.id, message.text) : moveQueue(tab.queue, message.id, message.direction);
+      if (!next) return;
+      tab.queue.splice(0, tab.queue.length, ...next);
     } else if (message.type === "queueRemove") {
       const index = tab.queue.findIndex(q => q.id === message.id);
       if (index < 0) return;
       tab.queue.splice(index, 1);
     } else return;
+    const previousDraft = tab.savedDraft;
+    const draftEpoch = tab.draftEpoch;
+    if (message.type === "queue" && previousDraft === message.text) tab.savedDraft = "";
     tab.queueSaving = true;
     try {
       if (await persist()) {
-        if (message.type === "queue" && live(tab) && tab.queue.some(q => q.id === addedId) && view) void view.webview.postMessage({ type: "accepted", key: tab.key, text: message.text });
+        if (message.type === "queue" && live(tab) && tab.draftEpoch === draftEpoch && tab.queue.some(q => q.id === addedId) && view) void view.webview.postMessage({ type: "accepted", key: tab.key, text: message.text });
       } else {
         if (tab.queue === priorQueue) tab.queue = previous;
+        if (message.type === "queue" && previousDraft === message.text && live(tab) && tab.draftEpoch === draftEpoch && tab.savedDraft === "") tab.savedDraft = previousDraft;
         tab.queuePaused = true;
         tab.status = "Queue save failed; review before resuming";
         void persist();
@@ -578,7 +767,7 @@ function registerExperimentalCodex(vscode, context, makeServer = (...args) => ne
     browsing = true;
     let server;
     try {
-      server = makeServer(cwd, message => {
+      server = makeConnection(cwd, message => {
         if (message.method === "account/updated") server?.close("Codex account changed");
       }, () => {});
       await server.initialize();
@@ -595,7 +784,169 @@ function registerExperimentalCodex(vscode, context, makeServer = (...args) => ne
   }
   const tabsHasThread = id => [...tabs.values()].some(t => t.threadId === id);
 
-  async function configure(tab, type) {
+  async function refreshUsage(tab) {
+    if (!live(tab) || !tab.verified || tab.connecting || !tab.server || tab.server.closed || tab.usageLoading) return;
+    const server = tab.server, connection = tab.connection, revision = tab.usageRevision;
+    const current = () => live(tab) && tab.server === server && tab.connection === connection && !server.closed;
+    tab.usageLoading = true;
+    tab.usageError = "";
+    render();
+    try {
+      const result = await server.request("account/rateLimits/read", { threadId: tab.threadId, excludeResetCreditDetails: true });
+      if (current() && tab.usageRevision === revision) tab.limits = projectLimits(result);
+    } catch { if (current() && tab.usageRevision === revision) { tab.limits = null; tab.usageError = "Usage unavailable from this provider or CLI. Check the official Codex pane."; } }
+    finally { if (current()) { tab.usageLoading = false; render(); } }
+  }
+
+
+  async function refreshIntegrations(tab, force = true) {
+    if (!live(tab) || !tab.verified || tab.connecting || !tab.server || tab.server.closed || tab.integrationsLoading) return;
+    const server = tab.server, connection = tab.connection, cwd = tab.cwd, threadId = tab.threadId;
+    const current = () => live(tab) && tab.server === server && tab.connection === connection && !server.closed;
+    tab.integrationsLoading = true;
+    tab.integrationsError = "";
+    render();
+    try {
+      const settled = await Promise.allSettled([
+        server.request("mcpServerStatus/list", { threadId, limit: 100, detail: "toolsAndAuthOnly" }),
+        server.request("skills/list", { cwds: [cwd], forceReload: force }),
+        server.request("app/list", { cursor: null, limit: 100, threadId, forceRefetch: force }),
+        server.request("app/installed", { threadId, forceRefresh: force }),
+        server.request("plugin/list", { cwds: [cwd], forceRefetch: force }),
+        server.request("plugin/installed", { cwds: [cwd] })
+      ]);
+      if (!current()) return;
+      const value = result => result.status === "fulfilled" ? result.value : null;
+      const [mcpResult, skillsResult, appsResult, installedResult, pluginsResult, installedPluginsResult] = settled.map(value);
+      const appIds = (Array.isArray(appsResult?.data) ? appsResult.data : [])
+        .map(app => app?.id).filter(id => typeof id === "string" && id.length <= 256).slice(0, 100);
+      let appDetailsResult = null;
+      if (appIds.length) {
+        try { appDetailsResult = await server.request("app/read", { appIds, includeTools: true, threadId }); }
+        catch { /* Connector availability remains useful without optional tool summaries. */ }
+      }
+      if (!current()) return;
+      tab.integrations = normalizeIntegrations({
+        mcpResult, skillsResult, appsResult, installedResult, appDetailsResult, pluginsResult, installedPluginsResult,
+        instructionSources: tab.instructionSources, cwd
+      });
+      tab.integrationsErrors = {
+        mcp: mcpResult ? "" : "MCP status unavailable",
+        skills: skillsResult ? "" : "Skills unavailable",
+        apps: appsResult ? "" : "Connector list unavailable",
+        installed: installedResult ? "" : "Connector permission state unavailable",
+        details: appIds.length && !appDetailsResult ? "Connector tool summaries unavailable" : "",
+        plugins: pluginsResult ? "" : "Plugin discovery unavailable",
+        installedPlugins: installedPluginsResult ? "" : "Installed plugin state unavailable"
+      };
+      tab.integrationsError = Object.values(tab.integrationsErrors).filter(Boolean).join(" · ");
+      tab.integrationsUpdatedAt = Date.now();
+      tab.integrationsStale = false;
+    } catch {
+      if (current()) tab.integrationsError = "Could not refresh Codex integrations.";
+    } finally {
+      if (current()) { tab.integrationsLoading = false; render(); }
+    }
+  }
+
+  function selectSkill(tab, key) {
+    if (!idle(tab) || !tab.integrations) return;
+    const skill = tab.integrations.skills.find(item => item.key === key);
+    if (!skill || !skill.enabled || !skill.path) {
+      tab.status = "This skill is disabled or has no invocation path.";
+      render();
+      return;
+    }
+    tab.selectedSkillKey = tab.selectedSkillKey === key ? null : key;
+    render();
+  }
+
+  async function enableSkill(tab, key) {
+    if (!idle(tab) || !tab.integrations) return;
+    const skill = tab.integrations.skills.find(item => item.key === key);
+    if (!skill || skill.enabled || !skill.path) return;
+    const server = tab.server;
+    const answer = await vscode.window.showWarningMessage("Enable the Codex skill " + skill.displayName + "?", {
+      modal: true,
+      detail: "This writes the selected skill's enabled state to Codex configuration. Skill: " + skill.path
+    }, "Enable skill");
+    if (answer !== "Enable skill" || !live(tab) || tab.server !== server || server.closed) return;
+    try {
+      await server.request("skills/config/write", { path: skill.path, enabled: true });
+      if (live(tab) && tab.server === server && !server.closed) {
+        tab.integrationsStale = true;
+        tab.oauthStatus = "Skill enabled. Refreshing the skill list…";
+        render();
+        await refreshIntegrations(tab, true);
+      }
+    } catch {
+      if (live(tab)) { tab.status = "Could not update the Codex skill setting."; render(); }
+    }
+  }
+
+  async function authenticateMcp(tab, name) {
+    if (!idle(tab) || !tab.integrations || typeof name !== "string") return;
+    const serverInfo = tab.integrations.mcp.find(server => server.name === name);
+    const startup = tab.mcpStartup?.[name];
+    if (!serverInfo || (!requiresMcpAuthentication(serverInfo) && startup?.failureReason !== "reauthenticationRequired")) return;
+    const server = tab.server, threadId = tab.threadId;
+    try {
+      const result = await server.request("mcpServer/oauth/login", { name, threadId });
+      if (!live(tab) || tab.server !== server || server.closed || tab.threadId !== threadId) return;
+      const authorizationUrl = safeAuthorizationUrl(result?.authorizationUrl || result?.authorization_url);
+      if (!authorizationUrl) throw Error("Codex did not return a safe HTTP(S) authorization URL.");
+      const loginId = typeof result?.loginId === "string" && result.loginId.length <= 256 ? result.loginId : null;
+      tab.oauthLogin = { name, loginId };
+      tab.oauthStatus = "Waiting for MCP sign-in in your browser…";
+      render();
+      const opened = await vscode.env.openExternal(vscode.Uri.parse(authorizationUrl));
+      if (opened === false && live(tab) && tab.server === server) {
+        tab.oauthLogin = null;
+        tab.oauthStatus = "Could not open the MCP authorization page.";
+        render();
+      }
+    } catch {
+      if (live(tab) && tab.server === server) {
+        tab.oauthLogin = null;
+        tab.oauthStatus = "MCP sign-in could not be started. Check the server configuration or use the official Codex pane.";
+        render();
+      }
+    }
+  }
+
+  async function reloadMcp(tab) {
+    if (!idle(tab)) return;
+    const server = tab.server;
+    const answer = await vscode.window.showWarningMessage("Reload MCP server configuration from Codex config.toml?", {
+      modal: true,
+      detail: "Codex applies the refreshed configuration to loaded conversations on their next active turn."
+    }, "Reload MCP configuration");
+    if (answer !== "Reload MCP configuration" || !live(tab) || tab.server !== server || server.closed) return;
+    try {
+      await server.request("config/mcpServer/reload", {});
+      if (!live(tab) || tab.server !== server || server.closed) return;
+      tab.oauthStatus = "MCP configuration reloaded.";
+      tab.integrationsStale = true;
+      render();
+      await refreshIntegrations(tab, true);
+    } catch {
+      if (live(tab)) { tab.oauthStatus = "MCP configuration could not be reloaded."; render(); }
+    }
+  }
+
+  async function saveDraft(tab, text) {
+    if (!live(tab) || !tab.verified || tab.queueSaving || tab.starting || typeof text !== "string" || text.length > 100000) return;
+    const previous = tab.savedDraft;
+    const epoch = tab.draftEpoch;
+    tab.savedDraft = text;
+    tab.queueSaving = true;
+    try {
+      if (!await persist()) { if (live(tab) && tab.draftEpoch === epoch && tab.savedDraft === text) tab.savedDraft = previous; }
+      else if (live(tab) && tab.draftEpoch === epoch && view) void view.webview.postMessage({ type: "draftSaved", key: tab.key, text });
+    } finally { tab.queueSaving = false; render(); drainQueue(tab); }
+  }
+
+  async function configure(tab, type, message = {}) {
     if (!idle(tab) || tab.queueSaving || tab.queue?.length || tab.recovery) return;
     tab.configuring = true;
     render();
@@ -620,6 +971,22 @@ function registerExperimentalCodex(vscode, context, makeServer = (...args) => ne
           next.push(await attachmentFor(tab.cwd, uri.fsPath));
         }
         if (live(tab)) tab.attachments = [...(tab.attachments || []), ...next];
+      } else if (type === "attachSelection") {
+        const editor = vscode.window.activeTextEditor;
+        if (!editor || editor.document.uri.scheme !== "file" || editor.selection.isEmpty || (tab.attachments?.length || 0) >= MAX_ATTACHMENTS) return;
+        const selection = editor.selection;
+        const text = editor.document.getText(selection);
+        if (!text || text.length > 90000) throw Error("Select at most 90,000 characters.");
+        const connection = tab.server;
+        const file = await workspaceFile(tab.cwd, editor.document.uri.fsPath);
+        const name = file.name + ":" + (selection.start.line + 1) + "–" + (selection.end.line + 1);
+        const accepted = await vscode.window.showWarningMessage("Attach the selected editor text to this chat?", { modal: true, detail: "Thread: " + tab.threadId + "\nFile: " + file.path + "\nSelection: " + name + " (" + text.length + " characters)" }, "Attach selection");
+        if (accepted === "Attach selection" && live(tab) && tab.server === connection && !connection.closed && (tab.attachments?.length || 0) < MAX_ATTACHMENTS) {
+          tab.attachments = [...(tab.attachments || []), { name, input: { type: "text", text: "User-selected editor text from " + name + ":\n" + text, text_elements: [] } }];
+        }
+      } else if (type === "removeAttachment") {
+        const index = message.index;
+        if (Number.isInteger(index) && index >= 0 && index < (tab.attachments?.length || 0) && tab.attachments[index].name === message.name) tab.attachments = tab.attachments.filter((_, i) => i !== index);
       } else if (type === "clearAttachments") tab.attachments = [];
       else if (type === "permissions") {
         if (tab.writeMode) tab.writeMode = false;
@@ -672,15 +1039,27 @@ function registerExperimentalCodex(vscode, context, makeServer = (...args) => ne
     } catch { if (live(tab)) void vscode.window.showWarningMessage("Could not open the workspace file or diff."); }
   }
 
-  let scmPending = false;
-  async function scmAction(action) {
-    const command = SCM_COMMANDS.get(action);
+  let scmPending = false, autoClaim = null, scmSequence = 0;
+  async function scmAction(action, key) {
+    const command = action === "commitAttributed" ? "sweetiebot.commitWithCodex" : SCM_COMMANDS.get(action);
     const cwd = workspaceCwd();
     if (!command || !cwd || scmPending) return;
     scmPending = true;
     try {
       const uri = vscode.workspace.workspaceFolders[0].uri;
-      if (action === "commit") {
+      if (action === "commitAttributed") {
+        const tab = tabs.get(key), receipt = tab?.scmReceipt;
+        if (!tab || !receipt || receipt.consumed || !idle(tab) || [...tabs.values()].some(t => t.busy || t.starting || t.configuring)) return;
+        const checkout = await readRepository(vscode, cwd);
+        if (!sameCheckout(receipt.checkout, checkout) || !checkout.paths.length) return;
+        const accepted = await vscode.window.showWarningMessage("Commit with attribution from this CelestAI conversation?", { modal: true, detail: "Workspace: " + cwd + "\nBranch: " + checkout.branch + "\nThread: " + receipt.threadId + "\nTurn: " + receipt.turnId + "\nModel: " + (receipt.model?.name || "Unverified; generic Codex credit") + "\nReview the staged changes first. Your normal commit and push preferences apply." }, "Continue");
+        if (accepted !== "Continue" || !live(tab) || tab.scmReceipt !== receipt || receipt.consumed || [...tabs.values()].some(t => t.busy || t.starting || t.configuring)) return;
+        const fresh = await readRepository(vscode, cwd);
+        if (!sameCheckout(checkout, fresh) || !live(tab) || tab.scmReceipt !== receipt || receipt.consumed || [...tabs.values()].some(t => t.busy || t.starting || t.configuring)) return;
+        receipt.consumed = true;
+        try { await vscode.commands.executeCommand(command, uri, { standaloneModel: receipt.model, expectedBranch: fresh.branch, expectedHead: fresh.head, codexCommitContext: false, allowGeneratedMessage: true }); }
+        finally { render(); }
+      } else if (action === "commit") {
         const accepted = await vscode.window.showWarningMessage("Run the existing Sweetiebot commit workflow for this workspace? Your normal commit and push preferences apply.", { modal: true }, "Continue");
         if (accepted !== "Continue" || workspaceCwd() !== cwd) return;
         await vscode.commands.executeCommand(command, uri);
@@ -691,6 +1070,8 @@ function registerExperimentalCodex(vscode, context, makeServer = (...args) => ne
       void vscode.window.showWarningMessage("Could not open the requested Sweetiebot SCM action.");
     } finally {
       scmPending = false;
+      render();
+      for (const tab of tabs.values()) drainQueue(tab);
     }
   }
 
@@ -728,6 +1109,27 @@ function registerExperimentalCodex(vscode, context, makeServer = (...args) => ne
     recoveryRequired: Boolean(tab.recovery?.uncertain)
   });
   if (typeof vscode.commands.registerCommand === "function") {
+    context.subscriptions.push(vscode.commands.registerCommand("sweetiebot.celestai.releaseAutoCommit", token => {
+      if (autoClaim && token === autoClaim) {
+        autoClaim = null; scmPending = false; render();
+        for (const tab of tabs.values()) drainQueue(tab);
+      }
+    }));
+    context.subscriptions.push(vscode.commands.registerCommand("sweetiebot.celestai.claimAutoCommit", async (uri, expectedBranch, expectedHead) => {
+      const cwd = workspaceCwd();
+      if (!cwd || uri?.scheme !== "file" || uri.fsPath !== cwd) return { mode: "native" };
+      if (scmPending || [...tabs.values()].some(tab => tab.busy || tab.starting || tab.configuring || tab.recovery)) return { mode: "blocked" };
+      const candidates = [...tabs.values()].filter(tab => tab.scmReceipt && !tab.scmReceipt.consumed);
+      if (candidates.length !== 1) return { mode: "blocked" };
+      const tab = candidates[0], receipt = tab.scmReceipt;
+      const checkout = await readRepository(vscode, cwd);
+      if (!live(tab) || tab.scmReceipt !== receipt || !eligibleAutomatic(receipt, checkout) || checkout.branch !== expectedBranch || checkout.head !== expectedHead || scmPending || [...tabs.values()].some(t => t.busy || t.starting || t.configuring || t.recovery)) return { mode: "blocked" };
+      receipt.consumed = true;
+      scmPending = true;
+      autoClaim = "standalone-commit-" + (++scmSequence);
+      render();
+      return { mode: "standalone", model: receipt.model, branch: checkout.branch, head: checkout.head, paths: checkout.paths, token: autoClaim };
+    }));
     adapterLifecycle = registerConversationAdapter(vscode, context, {
       workspace: workspaceCwd,
       canRoute(id) {
@@ -793,12 +1195,28 @@ function registerExperimentalCodex(vscode, context, makeServer = (...args) => ne
         if (message.type === "new") return createTab();
         if (message.type === "history") return browseHistory();
         if (message.type === "resumeId") return resumeById();
-        if (message.type === "scm") return scmAction(message.action);
+        if (message.type === "scm") return scmAction(message.action, message.key);
         const tab = tabs.get(message.key);
         if (!tab) return;
+        if (message.type === "copyMessage") {
+          if (!live(tab) || typeof message.text !== "string" || !message.text || message.text.length > 100000) return;
+          const normalized = message.text.replace(/\r\n?/g, "\n");
+          if (!tab.messages.some(item => typeof item.text === "string" && item.text.replace(/\r\n?/g, "\n").includes(normalized))) return;
+          try { await vscode.env.clipboard.writeText(message.text); }
+          catch { if (live(tab)) void vscode.window.showWarningMessage("Could not copy the conversation text."); }
+          return;
+        }
+        if (message.type === "refreshUsage") return refreshUsage(tab);
+        if (message.type === "refreshIntegrations") return refreshIntegrations(tab, true);
+        if (message.type === "reloadMcp") return reloadMcp(tab);
+        if (message.type === "authenticateMcp") return authenticateMcp(tab, message.name);
+        if (message.type === "selectSkill") return selectSkill(tab, message.skillKey);
+        if (message.type === "enableSkill") return enableSkill(tab, message.skillKey);
+        if (message.type === "clearSkill") { tab.selectedSkillKey = null; render(); return; }
+        if (message.type === "saveDraft") return saveDraft(tab, message.text);
         if (message.type === "send") return submit(tab, message.text);
-        if (["queue", "queuePause", "queueResume", "queueRemove"].includes(message.type)) return queueAction(tab, message);
-        if (["model", "attach", "clearAttachments", "permissions"].includes(message.type)) return configure(tab, message.type);
+        if (["queue", "queuePause", "queueResume", "queueRemove", "queueEdit", "queueMove"].includes(message.type)) return queueAction(tab, message);
+        if (["model", "attach", "attachSelection", "removeAttachment", "clearAttachments", "permissions"].includes(message.type)) return configure(tab, message.type, message);
         if (["file", "diff"].includes(message.type)) return openArtifact(tab, message);
         if (message.type === "rename") {
           const label = normalizeLabel(await vscode.window.showInputBox({ title: "Rename Codex session", value: tab.label, prompt: "Stored only in this workspace", validateInput: value => normalizeLabel(value) ? undefined : "Enter a session name" }));
@@ -824,6 +1242,12 @@ function registerExperimentalCodex(vscode, context, makeServer = (...args) => ne
   context.subscriptions.push(
     vscode.window.registerWebviewViewProvider(VIEW, provider, { webviewOptions: { retainContextWhenHidden: true } }),
     vscode.workspace.onDidChangeConfiguration(event => {
+      if (event.affectsConfiguration("sweetiebot.codexKeepAwake")) updateWake();
+      if (event.affectsConfiguration("sweetiebot." + SHARED_SETTING)) {
+        stopAll();
+        void saving.then(() => { if (enabled()) { restore(); render(); } });
+        return;
+      }
       if (event.affectsConfiguration("sweetiebot." + SETTING)) {
         if (!enabled()) stopAll();
         else void saving.then(() => { if (enabled()) { restore(); render(); } });
@@ -833,7 +1257,7 @@ function registerExperimentalCodex(vscode, context, makeServer = (...args) => ne
       stopAll();
       void saving.then(() => { if (workspaceCwd()) { restore(); render(); } });
     }),
-    { dispose: stopAll }
+    { dispose() { keepAwake?.dispose(); stopAll(); } }
   );
 }
 

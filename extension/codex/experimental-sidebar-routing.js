@@ -11,7 +11,9 @@ const MAX_BYTES = 700000;
 const TTL = 60 * 60 * 1000;
 const TIMEOUT = 35000;
 const tokenValid = token => typeof token === "string" && /^[0-9a-f]{64}$/.test(token);
-const targetValid = route => route && typeof route.cwd === "string" && typeof route.threadId === "string" && /^[A-Za-z0-9_-]{1,256}$/.test(route.threadId);
+const validId = id => typeof id === "string" && /^[A-Za-z0-9_-]{1,256}$/.test(id);
+const validText = text => typeof text === "string" && Boolean(text.trim()) && text.length <= 100000;
+const targetValid = route => route && typeof route.cwd === "string" && validId(route.threadId);
 
 function matchesToken(expected, received) {
   return tokenValid(received) && timingSafeEqual(Buffer.from(expected, "hex"), Buffer.from(received, "hex"));
@@ -59,7 +61,9 @@ async function createRoute(target, backend) {
             const request = JSON.parse(body);
             if (!closed && matchesToken(token, request.token) && request.cwd === target.cwd && request.threadId === target.threadId && backend.available()) {
               if (request.type === "status") result = backend.status();
-              else if (request.type === "send" && typeof request.text === "string" && request.text.trim() && request.text.length <= 100000) result = await backend.send(request.text);
+              else if (request.type === "send" && validText(request.text)) result = await backend.send(request.text);
+              else if (request.type === "dispatch" && validId(request.requestId) && validText(request.text) && typeof backend.dispatch === "function") result = await backend.dispatch(request.requestId, request.text);
+              else if (request.type === "dispatchStatus" && validId(request.requestId) && typeof backend.dispatchStatus === "function") result = await backend.dispatchStatus(request.requestId);
             }
           } catch { result = { status: "uncertain" }; }
           if (!socket.destroyed) socket.end(JSON.stringify(result || { status: "unavailable" }) + "\n");
@@ -78,9 +82,11 @@ async function createRoute(target, backend) {
   } catch (error) { close(); throw error; }
 }
 
-async function routeRequest(route, type, text) {
+async function routeRequest(route, type, text, requestId) {
+  const sends = type === "send" || type === "dispatch";
+  const tracked = type === "dispatch" || type === "dispatchStatus";
   if (!targetValid(route) || !tokenValid(route.token) || typeof route.socketPath !== "string" ||
-      !["status", "send"].includes(type) || (type === "send" && (typeof text !== "string" || !text.trim() || text.length > 100000))) return { status: "invalid" };
+      !["status", "send", "dispatch", "dispatchStatus"].includes(type) || (sends && !validText(text)) || (tracked && !validId(requestId))) return { status: "invalid" };
   try {
     const parent = await fs.realpath(os.tmpdir());
     const directory = path.dirname(route.socketPath);
@@ -90,13 +96,13 @@ async function routeRequest(route, type, text) {
     const uid = process.getuid();
     if (!dir.isDirectory() || dir.uid !== uid || (dir.mode & 0o077) !== 0 ||
         !socket.isSocket() || socket.uid !== uid || (socket.mode & 0o077) !== 0) return { status: "unavailable" };
-    const payload = JSON.stringify({ token: route.token, cwd: route.cwd, threadId: route.threadId, type, ...(type === "send" ? { text } : {}) }) + "\n";
+    const payload = JSON.stringify({ token: route.token, cwd: route.cwd, threadId: route.threadId, type, ...(sends ? { text } : {}), ...(tracked ? { requestId } : {}) }) + "\n";
     if (Buffer.byteLength(payload) > MAX_BYTES) return { status: "invalid" };
     return await new Promise(resolve => {
       const connection = net.createConnection(route.socketPath);
       let sent = false, done = false, bytes = 0, chunks = [];
       const finish = result => { if (done) return; done = true; connection.destroy(); resolve(result); };
-      const failure = () => finish({ status: sent && type === "send" ? "uncertain" : "unavailable" });
+      const failure = () => finish({ status: sent && sends ? "uncertain" : "unavailable" });
       connection.setTimeout(TIMEOUT, failure);
       connection.once("connect", () => { sent = true; connection.write(payload); });
       connection.on("data", chunk => {

@@ -117,6 +117,10 @@ function coauthorTrailer(name, email) {
   return 'Co-authored-by: ' + name + ' <' + email + '>';
 }
 
+function coauthorTrailerForModel(name, email, model) {
+  return coauthorTrailer(isCodex(name, email) ? withModel(name, model) : name, email);
+}
+
 function withCoauthorTrailer(message, trailer) {
   return collapse(message, trailer);
 }
@@ -156,25 +160,28 @@ async function commitWithCodex(vscode, uri, options = {}) {
       throw new Error('Invalid Codex co-author trailer.');
     }
     const parts = /^Co-authored-by: (.+?) <([^<>]+)>$/.exec(trailer);
+    const standalone = Object.prototype.hasOwnProperty.call(options, 'standaloneModel');
     if (isCodex(parts[1], parts[2])) {
-      const model = await activeCodexModel(vscode);
-      trailer = coauthorTrailer(withModel(parts[1], model), parts[2]);
+      const model = standalone ? options.standaloneModel : await activeCodexModel(vscode);
+      trailer = coauthorTrailerForModel(parts[1], parts[2], model);
     }
     const input = repository.inputBox;
     const originalMessage = options.message === undefined ? (input?.value ?? '') : options.message;
     if (typeof originalMessage !== 'string') throw new Error('The commit message must be text.');
-    const useCodexContext = options.codexCommitContext === undefined
+    const useCodexContext = !standalone && (options.codexCommitContext === undefined
       ? (await readCommitGitSetting(root.fsPath, 'sweetiebot.codex-commit-context', 'false')) === 'true'
-      : options.codexCommitContext === true;
-    if (!originalMessage.trim() && !useCodexContext) {
+      : options.codexCommitContext === true);
+    if (!originalMessage.trim() && !useCodexContext && !(standalone && options.allowGeneratedMessage === true)) {
       throw new Error('Enter a commit message before committing with Codex attribution.');
     }
     const push = getPushAfterCommit(vscode, root);
     const message = originalMessage.trim() ? withCoauthorTrailer(originalMessage, trailer) : '';
     return await vscode.commands.executeCommand('sweetiebot.queueCommit', root, {
-      message, codex: true, codexCommitContext: useCodexContext,
+      message, codex: !standalone, codexCommitContext: useCodexContext,
       trailer: message ? '' : trailer, push, followPushCheckbox: true,
-      ...(options.groupSelection ? { groupSelection: options.groupSelection, expectedBranch: options.expectedBranch } : {})
+      ...(options.expectedBranch ? { expectedBranch: options.expectedBranch } : {}),
+      ...(options.expectedHead ? { expectedHead: options.expectedHead } : {}),
+      ...(options.groupSelection ? { groupSelection: options.groupSelection } : {})
     });
   } finally {
     activeCodexCommits.delete(lockKey);
@@ -271,4 +278,4 @@ function registerCodexCommitCommand(vscode, extensionContext) {
   }));
 }
 
-module.exports = { generateMessage, registerCodexCommitCommand, resolveCommitRepository, coauthorTrailer, readCommitGitSetting };
+module.exports = { generateMessage, registerCodexCommitCommand, resolveCommitRepository, coauthorTrailer, coauthorTrailerForModel, readCommitGitSetting };

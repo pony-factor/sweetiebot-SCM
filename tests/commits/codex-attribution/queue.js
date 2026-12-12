@@ -60,6 +60,15 @@ async function run() {
   await commit(root,{message:'Custom identity',trailer:custom});
   assert.equal(calls.at(-1).message,'Custom identity\n\n'+custom);
   assert.equal(modelReads,3,'Do not label unrelated identities with the Codex model');
+  await commit(root,{message:'Standalone turn',trailer:basic,standaloneModel:{name:'GPT-6.2',effort:'high'},expectedBranch:'topic',expectedHead:'a'.repeat(40),codexCommitContext:true});
+  assert.equal(calls.at(-1).message,'Standalone turn\n\nCo-authored-by: Codex (6.2 High) <noreply@openai.com>');
+  assert.equal(calls.at(-1).codex,false);
+  assert.equal(calls.at(-1).codexCommitContext,false);
+  assert.equal(calls.at(-1).expectedBranch,'topic');
+  assert.equal(calls.at(-1).expectedHead,'a'.repeat(40));
+  await commit(root,{message:'',trailer:basic,standaloneModel:null,allowGeneratedMessage:true});
+  assert.equal(calls.at(-1).trailer,basic);
+  assert.equal(modelReads,3,'Standalone attribution never reads the official composer');
   console.log('Durable Codex trailer consolidation checks passed');
 }
 run().catch(error=>{console.error(error);process.exitCode=1});

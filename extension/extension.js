@@ -150,6 +150,7 @@ async function ensureSettingsServer(context, openBrowserWhenReady = false, welco
       prewarmBranchWorktrees: scm.get('prewarmBranchWorktrees', true),
       prewarmModels: scm.inspect?.('prewarmModels')?.globalValue ?? [],
       experimentalCodexSidebar: scm.inspect?.('experimentalCodexSidebar')?.globalValue === true,
+      experimentalCodexSharedServer: scm.inspect?.('experimentalCodexSharedServer')?.globalValue === true,
       experimentalStandaloneScm: scm.inspect?.('experimentalStandaloneScm')?.globalValue === true,
       experimentalStandaloneHistory: scm.inspect?.('experimentalStandaloneHistory')?.globalValue === true,
       preparedWorktreesPerRepository: scm.get('preparedWorktreesPerRepository', 3),

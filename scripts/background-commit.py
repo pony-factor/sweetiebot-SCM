@@ -837,6 +837,12 @@ def enqueue(request, start=True):
         expected_branch = request.get('expectedBranch')
         if expected_branch is not None and branch != 'refs/heads/' + expected_branch:
             raise RuntimeError('The branch changed before background commit enqueue.')
+        expected_head = request.get('expectedHead')
+        if expected_head is not None:
+            if not isinstance(expected_head, str) or not re.fullmatch(r'[0-9a-f]{40}|[0-9a-f]{64}', expected_head):
+                raise ValueError('Invalid standalone attribution parent.')
+            if parent != expected_head:
+                raise RuntimeError('The standalone checkout changed before commit capture.')
         retire_failed_uncommitted_job(meta, branch, parent)
         dependencies = related_pending_jobs(core.REAL_GIT, [])
         # A branch explicitly forked under the background finalizer may queue
@@ -965,6 +971,19 @@ def enqueue(request, start=True):
             baseline = git('rev-parse', 'HEAD^{tree}', check=False).stdout.strip()
             if tree == baseline or not git('diff', '--cached', '--name-only'):
                 raise RuntimeError('Stage the intended changes before queuing a commit.')
+        if expected_head is not None and state() != (branch, parent):
+            raise RuntimeError('The standalone checkout changed before commit capture.')
+        expected_paths = request.get('expectedPaths')
+        if expected_paths is not None:
+            if (expected_head is None or not isinstance(expected_paths, list) or not expected_paths
+                    or any(not isinstance(name, str) or not name or Path(name).is_absolute()
+                           or '..' in Path(name).parts or '\x00' in name or '\n' in name
+                           for name in expected_paths)):
+                raise ValueError('Invalid standalone attributed file list.')
+            actual_paths = {name for name in core.git_output('diff-tree', '--no-commit-id', '--no-renames',
+                            '-r', '--name-only', '-z', parent, tree).split('\x00') if name}
+            if actual_paths != set(expected_paths):
+                raise RuntimeError('The captured tree differs from the attributed file list.')
         upstream = git('for-each-ref', '--format=%(upstream:remotename)|%(upstream:remoteref)', branch)
         remote, _, destination = upstream.partition('|')
         tracking = bool(remote and destination)

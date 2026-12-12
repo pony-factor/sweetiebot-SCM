@@ -43,20 +43,39 @@ function projectItem(item, turnId) {
         .map(change => ({ path: change.path, diff: bounded(change.diff, MAX_DIFF) }));
       text = files.map(file => file.path).join("\n") || "File changes";
       break;
-    case "mcpToolCall":
-      text = [bounded(item.server, 120), bounded(item.tool, 120)].filter(Boolean).join(" / ") || "MCP tool";
+    case "mcpToolCall": {
+      const appName = bounded(item.appContext?.appName, 120);
+      const actionName = bounded(item.appContext?.actionName, 120);
+      text = [[bounded(item.server, 120), bounded(item.tool, 120)].filter(Boolean).join(" / ") || "MCP tool", appName, actionName].filter(Boolean).join(" · ");
       break;
+    }
+    case "collabToolCall": {
+      const child = bounded(item.newThreadId || item.receiverThreadId, 256);
+      text = [bounded(item.tool, 120) || "Subagent", bounded(item.agentStatus, 40), child ? "Thread " + child : ""].filter(Boolean).join(" · ");
+      break;
+    }
     case "dynamicToolCall": text = bounded(item.tool, 120) || "Tool call"; break;
     case "webSearch": text = bounded(item.query, 2000) || "Web search"; break;
     case "plan": return { role: "Codex", id: item.id, turnId, text: bounded(item.text) };
+    case "reasoning": {
+      // Only the explicitly public summary, never the raw reasoning content.
+      const summary = (Array.isArray(item.summary) ? item.summary : []).slice(0, 32).filter(part => typeof part === "string");
+      return summary.length ? { role: "Tool", kind: "reasoningSummary", id: item.id, turnId, status: "completed", text: bounded(summary.join("\n\n")) } : null;
+    }
     default: return null; // Never expose hidden reasoning or arbitrary raw tool arguments.
   }
   return { role: "Tool", id: item.id, turnId, kind: item.type, status, text, files, ...(item.type === "commandExecution" && typeof item.command === "string" && item.command.length <= 10000 ? { approvalCommand: item.command } : {}) };
 }
 
+function projectPlan(plan, turnId) {
+  if (!Array.isArray(plan?.plan)) return null;
+  const steps = plan.plan.slice(0, 100).filter(step => typeof step?.step === "string" && ["pending", "inProgress", "completed"].includes(step.status)).map(step => ({ step: bounded(step.step, 2000), status: step.status }));
+  return { role: "Tool", kind: "turnPlan", id: "turn-plan:" + turnId, turnId, status: steps.length && steps.every(step => step.status === "completed") ? "completed" : "inProgress", text: bounded(plan.explanation, 4000), steps };
+}
+
 function upsertItem(messages, next) {
   if (!next) return;
-  const index = messages.findIndex(item => item.id === next.id && item.turnId === next.turnId);
+  const index = messages.findIndex(item => item.id === next.id && item.turnId === next.turnId && (item.kind === "turnPlan") === (next.kind === "turnPlan"));
   if (index < 0) messages.push(next);
   else messages[index] = next;
 }
@@ -106,4 +125,4 @@ async function attachmentFor(cwd, requested, io = fs) {
   return { name: file.name, input: { type: "text", text: "User-attached file " + file.name + ":\n" + text, text_elements: [] } };
 }
 
-module.exports = { MAX_TEXT, MAX_DIFF, MAX_ATTACHMENTS, bounded, normalizeModels, projectItem, upsertItem, workspaceFile, attachmentFor, parseFileReference };
+module.exports = { MAX_TEXT, MAX_DIFF, MAX_ATTACHMENTS, bounded, normalizeModels, projectItem, projectPlan, upsertItem, workspaceFile, attachmentFor, parseFileReference };
