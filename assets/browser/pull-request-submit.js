@@ -62,6 +62,7 @@ function scmToolkitStartPullRequestWorkflow(launchAddress = window.location.href
           || mergeLaunch && /^\/lindsey-merge\/[0-9a-f-]{36}$/.test(candidate.pathname))) callback = candidate;
   } catch { /* Older manual drafting links do not collect results automatically. */ }
   const artworkLaunch = prLaunch && callback?.pathname.endsWith('/pony') && prompt?.includes('sweetiebot-pony-artwork-v1');
+  const ponyProfileLaunch = prLaunch && callback?.pathname.endsWith('/pony') && !artworkLaunch;
   const artworkReturnUrl = value => {
     if (typeof value !== 'string') return;
     const empty = 'No additional verified fan art found';
@@ -73,6 +74,31 @@ function scmToolkitStartPullRequestWorkflow(launchAddress = window.location.href
     if (new TextEncoder().encode(normalized).length > 60000) return;
     try {
       const url = callback.href + '#profile=' + encodeURIComponent(normalized)
+        .replace(/[!'()*]/g, c => '%' + c.charCodeAt(0).toString(16).toUpperCase());
+      if (url.length <= 80000) return url;
+    } catch { /* A malformed result cannot be encoded safely. */ }
+  };
+  const ponyProfileReturnUrl = value => {
+    if (typeof value !== 'string') return;
+    const profile = value.trim().replace(/\r\n?/g, '\n');
+    if (!profile || new TextEncoder().encode(profile).length > 60000) return;
+    const imageLine = /^\[!\[([^\]\n]+)\]\((https:\/\/[^\s)]+)\)\]\((https:\/\/[^\s)]+)\)$/;
+    let codeFence = false;
+    for (const rawLine of profile.split('\n')) {
+      const line = rawLine.trim();
+      if (line.startsWith(String.fromCharCode(96).repeat(3))) { codeFence = !codeFence; continue; }
+      if (codeFence || (!line.startsWith('[!') && !line.startsWith('![') && !line.includes('!['))) continue;
+      const match = line.match(imageLine);
+      if (!match) return;
+      try {
+        for (const destination of [match[2], match[3]]) {
+          const parsed = new URL(destination);
+          if (parsed.protocol !== 'https:' || parsed.username || parsed.password) return;
+        }
+      } catch { return; }
+    }
+    try {
+      const url = callback.href + '#profile=' + encodeURIComponent(profile)
         .replace(/[!'()*]/g, c => '%' + c.charCodeAt(0).toString(16).toUpperCase());
       if (url.length <= 80000) return url;
     } catch { /* A malformed result cannot be encoded safely. */ }
@@ -247,6 +273,12 @@ function scmToolkitStartPullRequestWorkflow(launchAddress = window.location.href
           }
           continue;
         }
+        if (ponyProfileLaunch) {
+          if (!generating && result.getAll('profile').length === 1) {
+            latest = ponyProfileReturnUrl(result.get('profile')) || latest;
+          }
+          continue;
+        }
         if (mergeLaunch) {
           const values = ['result', 'result_gz', 'result_id'].filter(key => result.get(key)?.trim());
           if (values.length !== 1) continue;
@@ -362,6 +394,25 @@ function scmToolkitStartPullRequestWorkflow(launchAddress = window.location.href
             const input = JSON.parse(text.slice(start, end + 1));
             if (input?.type !== 'sweetiebot-pony-artwork-v1' || input.callback !== callback.href) continue;
             latest = artworkReturnUrl(input.profile) || latest;
+          } catch { /* Incomplete or malformed assistant results are not collected. */ }
+        }
+      }
+      if (ponyProfileLaunch && !generating) {
+        // Prefer the complete structured profile over a model-encoded link.
+        // This preserves Markdown delimiters and safely rebuilds the callback URL.
+        const messages = [...document.querySelectorAll('[data-message-author-role="assistant"]'),
+          ...document.querySelectorAll('[data-markdown-text-style="assistant-message"]'),
+          ...[...document.querySelectorAll('[data-conversation-role="assistant"]')]
+            .map(node => node.closest?.('[data-testid^="conversation-turn-"], article') || node.parentElement).filter(Boolean)];
+        const codes = new Set(messages.flatMap(node => [...node.querySelectorAll('pre code, pre, [data-testid="code-block"]')]));
+        for (const code of codes) {
+          try {
+            const text = code.textContent || '';
+            const start = text.indexOf('{'), end = text.lastIndexOf('}');
+            if (start < 0 || end < start) continue;
+            const input = JSON.parse(text.slice(start, end + 1));
+            if (input?.type !== 'sweetiebot-pony-profile-v1' || input.callback !== callback.href) continue;
+            latest = ponyProfileReturnUrl(input.profile) || latest;
           } catch { /* Incomplete or malformed assistant results are not collected. */ }
         }
       }

@@ -32,6 +32,12 @@ const { chatgptPullRequestUrl } = require('../../extension/codex/chatgpt-project
   assert.match(profile, /Twibooru requires anonymous uploads/, 'Anonymous booru upload labels must not be mistaken for artist identity');
   assert.match(profile, /Do not add repetitive disclaimers/, 'Routine anonymous uploading should not dominate pony profiles');
   assert.match(profile, /Format ordinary HTTPS references as descriptive Markdown links/, 'Readable link labels must be part of the research prompt');
+  assert(profile.includes('[![Attribution](https://direct-image-url)](https://verified-post-page-url)'), 'Image links use the complete nested Markdown form');
+  assert(profile.includes('Preserve both opening square brackets'), 'The prompt explicitly protects the image-link opener');
+  assert(profile.includes('Do not escape Markdown brackets, parentheses, or URL colons'), 'Markdown syntax remains unescaped');
+  assert(profile.includes('[descriptive label](https://example.com/source)'), 'Ordinary links use standard Markdown');
+  assert(profile.includes('sweetiebot-pony-profile-v1'), 'The complete profile has a structured callback fallback');
+  assert(profile.includes('JSON block is mandatory even if the clickable link cannot be produced'), 'The browser can recover when a generated link is malformed');
   assert.match(profile, /never native citation tokens/, 'Returned profiles require portable source links');
   assert(!profile.includes('Preserve creator attribution and distinguish the artist from the uploader.'), 'Old generic uploader warning is superseded');
   assert.match(profile, /prioritize fan art over canonical screenshots/, 'Fan art is the default image source');
@@ -59,6 +65,8 @@ const { chatgptPullRequestUrl } = require('../../extension/codex/chatgpt-project
   assert.match(enrichment, /try alternate indexes, tags, and artist names/);
   assert.match(enrichment, /Complete the second pass before returning a small gallery or declaring no verified results/);
   assert.match(enrichment, /artwork behind the known links/);
+  assert.match(enrichment, /standard, unescaped Markdown/);
+  assert(enrichment.includes('[![Attribution](https://direct-image-url)](https://verified-post-page-url)'), 'Artwork enrichment repeats the exact image-link contract');
   assert.match(enrichment, /show screencap and a traced or closely recreated vector of the same pose as one image/);
   assert(enrichment.includes('https://example.com/old-post'));
   assert(enrichment.includes('https://example.com/old.png'));
