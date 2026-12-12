@@ -34,12 +34,14 @@ function registerConversationAdapter(vscode, context, backend, transport = { cre
   register("createRoute", async options => {
     const id = options.threadId;
     if (!validThreadId(id) || !backend.canRoute(id)) return { status: "unavailable" };
+    const target = backend.sessions().find(session => session.threadId === id);
+    if (!target) return { status: "unavailable" };
     const prior = routes.get(id);
     if (prior && !prior.closed) return { status: "already-enabled" };
     const reservation = {};
     routes.set(id, reservation);
     try {
-      const answer = await vscode.window.showWarningMessage("Allow direct read-only prompts to this CelestAI thread from another local window for one hour?", { modal: true, detail: "Only share the returned route capability with your trusted dispatcher. It cannot grant write access, read transcripts, or execute arbitrary commands." }, "Allow local route");
+      const answer = await vscode.window.showWarningMessage("Allow direct read-only prompts to this CelestAI thread from another local window for one hour?", { modal: true, detail: "Workspace: " + options.cwd + "\nThread: " + id + "\nOnly share the returned capability with your trusted dispatcher. Prompts can cause Codex to read files and run sandboxed commands. The route cannot grant write access, export transcripts, or directly invoke RPCs." }, "Allow local route");
       if (answer !== "Allow local route" || routes.get(id) !== reservation || !allowed(options) || !backend.canRoute(id)) return { status: "unavailable" };
       const route = await transport.createRoute({ cwd: options.cwd, threadId: id }, {
         available: () => allowed(options) && routes.has(id) && backend.canRoute(id),
