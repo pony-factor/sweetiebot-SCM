@@ -38,6 +38,77 @@ from tests.fixtures.background_commit_support import BackgroundCommitFixture
 
 
 class BackgroundCommitRecoveryTests(BackgroundCommitFixture):
+    def test_legacy_ollama_retirement_preserves_settings_and_resumes_pending_commit(self):
+        import plistlib
+        from types import SimpleNamespace
+        import ollama_concurrency as migration
+
+        home = self.root / 'home'
+        agent = home / 'Library/LaunchAgents' / (migration.LABEL + '.plist')
+        agent.parent.mkdir(parents=True)
+        agent.write_bytes(plistlib.dumps(
+            migration.legacy_service_definition('/opt/homebrew/bin/ollama', home, '6')))
+        config = self.root / 'global.gitconfig'
+        settings = {
+            'sweetiebot.ai-commit-model': 'custom:commit',
+            'sweetiebot.ai-commit-low-memory-model': 'custom:small',
+            'sweetiebot.ai-commit-fallback': 'false',
+            'sweetiebot.durable-background-commits': 'true',
+            'user.name': 'Unrelated global author',
+        }
+        with patch.dict(os.environ, {'GIT_CONFIG_GLOBAL': str(config),
+                                     'SCM_TOOLKIT_AI_OLLAMA_URL': ''}):
+            for key, value in settings.items():
+                self.git('config', '--global', key, value)
+            self.git('config', '--global', migration.CONFIG_KEY, migration.LEGACY_URL)
+            directory = self.queue(message='', push=False)
+            journal = directory / 'job.json'
+            marker = self.repo / '.git' / worker.MARKER
+            saved = {path: path.read_bytes() for path in (journal, marker)}
+            queued = self.job(directory)
+            self.assertNotEqual(queued['phase'], 'done')
+            provisional = self.git('rev-parse', 'HEAD')
+            job_ref = 'refs/sweetiebot/jobs/' + queued['id']
+            captured_tree = self.git('rev-parse', job_ref)
+
+            real_run = subprocess.run
+
+            def run(command, *args, **kwargs):
+                if command[0] == '/bin/launchctl':
+                    self.assertEqual(command[1], 'print')
+                    return SimpleNamespace(returncode=113, stdout='')
+                return real_run(command, *args, **kwargs)
+
+            with patch.object(migration.sys, 'platform', 'darwin'), \
+                    patch.object(migration, 'ready', return_value=True) as ready, \
+                    patch.object(migration, 'api_models', return_value={}), \
+                    patch.object(migration.subprocess, 'run', side_effect=run):
+                self.assertTrue(migration.migrate(home))
+                self.assertFalse(migration.migrate(home))
+                ready.assert_called_once_with(migration.URL)
+
+            self.assertFalse(agent.exists())
+            self.assertEqual(self.git('config', '--global', '--list').splitlines(),
+                             [key + '=' + value for key, value in settings.items()])
+            self.assertEqual(worker.core.configured_ollama_endpoint(), migration.URL)
+            for path, content in saved.items():
+                self.assertEqual(path.read_bytes(), content)
+            self.assertEqual(self.git('rev-parse', 'HEAD'), provisional)
+            self.assertEqual(self.git('rev-parse', job_ref), captured_tree)
+
+            def generate(*args, **kwargs):
+                self.assertEqual(worker.core.configured_ollama_endpoint(), migration.URL)
+                return '🧪 Recovered migration title', ''
+
+            with patch.object(worker.core, 'generate_message', side_effect=generate) as title:
+                worker.resume(parallel=False)
+            title.assert_called_once()
+            self.assertEqual(self.job(directory)['phase'], 'done')
+            self.assertEqual(self.git('log', '-1', '--format=%s'), '🧪 Recovered migration title')
+            self.assertEqual(self.git('rev-parse', 'HEAD^{tree}'), captured_tree)
+            self.assertEqual(self.git('show', 'HEAD:story.txt'), 'Captured change')
+            self.assertEqual(self.git('ls-remote', 'origin', 'refs/heads/main'), '')
+
     def test_staging_group_uses_durable_title_and_preserves_other_staged_changes(self):
         self.git('commit', '-qm', 'Base')
         (self.repo / 'story.txt').write_text('Selected change\n')
