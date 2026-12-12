@@ -108,6 +108,30 @@ class InferenceManagerTests(unittest.TestCase):
         self.assertGreater(kwargs["reserve_mib"], 0)
         self.assertEqual(slots[0][0][0], "interactive")
 
+    def test_generation_timing_is_numeric_and_preserves_unary_response(self):
+        response = {"response": "fixture output", "done": True, "eval_count": 10,
+                    "eval_duration": 500000000, "load_duration": 100000000,
+                    "prompt_eval_duration": 200000000}
+        opener = FakeOpener(LOCAL_METADATA, response)
+        slots = []
+        with patch.object(manager, "OPENER", opener), patch.object(
+            manager.ollama_scheduler, "request_slot", side_effect=self.fake_slot(slots)
+        ):
+            result = manager.handle_request(self.request("/api/generate", {
+                "model": "spell:test", "prompt": "fixture", "stream": False,
+            }))
+        self.assertEqual(result, response)
+        self.assertEqual(slots[0][1]["generation_metrics"], {
+            "first_token_estimate_ms": 350, "generation_millitokens_per_second": 20000,
+        })
+        timing = manager.ollama_scheduler.generation_timing
+        for fields in ({"eval_count": True}, {"eval_duration": 0}, {"done": False},
+                       {"eval_duration": 10 ** 400}, {"error": "failed"}):
+            self.assertEqual(timing({**response, **fields}), {})
+        self.assertEqual(timing({**response, "load_duration": None}), {
+            "generation_millitokens_per_second": 20000,
+        })
+
     def test_generation_requires_local_model_verification_before_sending_inputs(self):
         cases = (
             ("fixture:cloud", None, 0),
@@ -149,6 +173,26 @@ class InferenceManagerTests(unittest.TestCase):
                 self.assertEqual(request.get_method(), expected_method)
                 self.assertEqual(slots[0][1]["reserve_mib"], 0)
                 self.assertEqual(slots[0][1]["source"], "commit")
+
+    def test_provider_model_load_timing_reaches_request_diagnostics(self):
+        slots = []
+        payload = {"model": "spell:test", "prompt": "Fix typo", "stream": False}
+        response = {"response": "fixed", "load_duration": 123456789}
+        with patch.object(manager, "OPENER", FakeOpener(LOCAL_METADATA, response)), patch.object(
+            manager.ollama_scheduler, "request_slot", side_effect=self.fake_slot(slots)
+        ):
+            self.assertEqual(manager.handle_request(self.request("/api/generate", payload)), response)
+        self.assertEqual(slots[0][1]["load_metrics"], {"ollama_load_ns": 123456789})
+        slots.clear()
+        with patch.object(manager, "coreml_backend", Mock()), patch.object(
+            manager, "_COREML_HANDLER", return_value={"response": "fixed", "model_load_duration_ns": 0}
+        ), patch.object(manager.ollama_scheduler, "request_slot", side_effect=self.fake_slot(slots)):
+            result = manager.handle_request(self.request(
+                "/api/generate", payload, backend="coreml", coreml_command="/local/coreml-worker",
+                coreml_models=["spell:test"],
+            ))
+        self.assertEqual(result, {"response": "fixed"})
+        self.assertEqual(slots[0][1]["load_metrics"], {"coreml_load_ns": 0})
 
     def test_coreml_generation_uses_the_same_scheduler_and_manager_owned_worker(self):
         slots = []
@@ -272,6 +316,54 @@ class InferenceManagerTests(unittest.TestCase):
             with self.subTest(value=value):
                 with self.assertRaises(ValueError):
                     manager.handle_request(value)
+
+    def test_reject_invalid_request_shapes_before_backend_dispatch(self):
+        payload = {"model": "spell:test", "prompt": "example", "stream": False}
+        invalid = [
+            self.request("/api/generate", payload, backend=[]),
+            {**self.request("/api/generate", payload), "endpoint": {}},
+            self.request("/api/generate", payload, priority=[]),
+            self.request("/api/generate", payload, timeout=True),
+            self.request("/api/generate", payload, timeout=10 ** 400),
+            self.request("/api/generate", payload, timeout=float("nan")),
+            self.request("/api/generate", payload, include_queue_wait=1),
+        ]
+        for field, values in (
+            ("model", ("", "model name", "model\n", "a" * 257, None)),
+            ("format", ("xml", True, [])),
+            ("think", ([], "unknown", 1)),
+            ("keep_alive", (True, [], float("inf"))),
+            ("options", ([], None)),
+            ("prompt", (None, 1)),
+            ("stream", (True, 0)),
+            ("unexpected", ("value",)),
+        ):
+            for value in values:
+                invalid.append(self.request("/api/generate", {**payload, field: value}))
+        with patch.object(manager, "ollama_request") as ollama, patch.object(
+            manager, "coreml_request"
+        ) as coreml:
+            for value in invalid:
+                with self.subTest(value=value):
+                    with self.assertRaises(ValueError):
+                        manager.handle_request(value)
+            ollama.assert_not_called()
+            coreml.assert_not_called()
+
+    def test_generation_preserves_valid_provider_fields(self):
+        for model in ("spell:test", "namespace/model:tag", "a" * 256):
+            for format_value in ("json", {"type": "object"}):
+                payload = {
+                    "model": model, "prompt": "example", "stream": False,
+                    "format": format_value, "think": "medium",
+                    "options": {"num_predict": 10}, "keep_alive": "5m",
+                }
+                with self.subTest(model=model, format_value=format_value):
+                    with patch.object(manager, "ollama_request") as backend:
+                        manager.handle_request(self.request("/api/generate", payload))
+                        backend.assert_called_once_with(
+                            "/api/generate", payload, 5.0, "interactive", False, None,
+                        )
 
     def test_refused_inventory_probe_recovers_and_retries_within_deadline(self):
         opener = FakeOpener(

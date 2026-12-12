@@ -112,7 +112,7 @@ function residencyMetadata(operation, payload) {
 }
 
 // The helper holds the same kernel lease used by Python callers. The
-// control pipe carries no model inputs or outputs.
+// control pipe carries only a status and optional numeric model-load timing.
 function withOllamaLease(priority, task, reserveMiB = 0, source = 'unknown', operation = 'unknown', groupKey = '', payload = null, callerSignal = undefined) {
   const cancellation = () => new DOMException('Ollama request was cancelled.', 'AbortError');
   if (callerSignal?.aborted) return Promise.reject(cancellation());
@@ -177,7 +177,10 @@ function withOllamaLease(priority, task, reserveMiB = 0, source = 'unknown', ope
         if (cancelled) throw cancelled;
         return task(controller.signal);
       }).then(result => {
-        finish(cancelled, result, cancelled ? '2' : '1');
+        const load = result?.load_duration;
+        const timing = INFERENCE_ENDPOINTS.has(operation) && Number.isSafeInteger(load) && load >= 0
+          ? ':' + String(load) : '';
+        finish(cancelled, result, cancelled ? '2' : '1' + timing);
       }, fail);
     });
     callerSignal?.addEventListener('abort', onAbort, { once: true });

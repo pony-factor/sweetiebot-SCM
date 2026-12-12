@@ -9,7 +9,7 @@ import re
 import time
 from urllib.parse import urlsplit
 
-from ollama_scheduler import inference_payload, model_group_key, model_identity, request_slot, reservation_mib, residency_key, workload_priority
+from ollama_scheduler import inference_payload, model_group_key, model_identity, request_slot, reservation_mib, residency_key, response_load_ns, workload_priority
 from sensitive_cache import key_for
 from sensitive_scan import Finding, Location
 
@@ -94,9 +94,11 @@ class LocalOllama:
         # A direct TCP connection to a numeric loopback address bypasses DNS,
         # proxy environment variables, and HTTP redirect handling.
         payload = inference_payload(path, payload)
+        load_metrics = {}
         with request_slot(workload_priority(), reserve_mib=reservation_mib(path, payload),
                           source="privacy", operation=path, group_key=model_group_key(path, payload),
-                          resident_key=residency_key(path, payload), model_key=model_identity(path, payload)):
+                          resident_key=residency_key(path, payload), model_key=model_identity(path, payload),
+                          load_metrics=load_metrics):
             connection = http.client.HTTPConnection(self.host, self.port, timeout=timeout)
             try:
                 if payload is None:
@@ -114,6 +116,7 @@ class LocalOllama:
                 result = json.loads(body)
                 if not isinstance(result, dict):
                     raise ContextUnavailable('contextual-response-invalid')
+                load_metrics["ollama_load_ns"] = response_load_ns(result)
                 return result
             except (http.client.HTTPException, ValueError, RecursionError):
                 raise ContextUnavailable('contextual-response-invalid') from None

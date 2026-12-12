@@ -6,6 +6,18 @@ Open **AI & Spellcheck → Local Inference** to find the shared service and memo
 
 Model selections remain feature-specific when the inference service changes. Migration retains the normal and low-memory commit models, Core ML backend preferences, spellcheck and review models, search embedding and chat models, and sensitive-content model selections. Explicit canonical settings take precedence over legacy settings. An explicitly blank optional model remains blank; sharing a service does not require sharing a model.
 
+### Startup prewarming
+
+In the running app, open Local Inference → Startup prewarming to select up to
+three exact installed local Ollama generation model tags (one per line, in
+order). An empty list disables startup prewarming. Magic Settings saves the
+application-level `sweetiebot.prewarmModels` array; repository or workspace
+settings cannot opt in. Changes apply on subsequent trusted-window startup,
+not immediately on save. See [model residency](model-residency.md#optional-startup-prewarming)
+for the scheduler's memory and activity safeguards. Use the running app's
+Magic Settings or the application-level VS Code user setting to activate this
+preference; a standalone Git settings mirror does not enable prewarming.
+
 ### Shared inference concurrency
 
 The account-wide inference scheduler defaults to four active requests. To configure a different global ceiling (1–64), write the integer to the private `max-active` file in `~/Library/Application Support/Sweetiebot/ollama-scheduler/`. For example, in a shell:
@@ -28,7 +40,7 @@ Optional per-model ceilings use a private `model-limits.json` file in the same s
 | --- | --- |
 | Message bar, Source control | Commit buttons/hotkeys, Codex co-author icon upload/reset, push toggle, branch strip, sync counts/arrows, labels, whitespace |
 | Commits | Provisional commit prefix and opt-in [sensitive content scanning](commits-and-spellcheck.md#sensitive-content-scanning) |
-| Local Inference | Shared Ollama service, system memory reserve, commit-title backends and models, spellcheck, search, review, and fallback sensitive-scan models |
+| Local Inference | Shared Ollama service, system memory reserve, startup prewarming, commit-title backends and models, spellcheck, search, review, and fallback sensitive-scan models |
 | AI | Commit-title behavior, instructions, generation budgets, and fallback preferences |
 | Spellchecker | Draft-title suggestions, filename proposals, post-commit Markdown, manual Spellcheck Only and its saved date-format preference |
 | Branch names, Workspaces | Name packs, worktree windows, cleanup, stack selection, trust |
@@ -37,6 +49,10 @@ Optional per-model ceilings use a private `model-limits.json` file in the same s
 | Codex, Browser, Window, Initialization | UI injection and labels, composer options, wake behavior, repair/reload |
 
 Magic Settings → Message bar → **Codex co-author button icon** uses `assets/imgs/sweetiebot.png` by default. You can upload a local PNG, JPEG, GIF or WebP (up to 2 MB), or reset to Sweetiebot. Uploaded artwork remains in private local app data and is never written to the repository or Git settings. Click **Rebuild app** after changes to update the SCM button. The co-author commit behavior and trailer remain unchanged.
+
+## Generation performance diagnostics
+
+Open Magic Settings → System & Diagnostics → Diagnostics to see retained successful managed Ollama generation throughput (output tokens per generation second) and estimated time to first token. The non-streaming manager estimates first-token latency using provider-reported model load, prompt evaluation, and mean output-token duration; it excludes scheduler queue wait and transport, and is not an observed streaming latency. Missing timing metadata, failed requests, and unsupported backends do not contribute to these averages. Only bounded numeric timing metadata is retained; prompts and generated responses are not logged.
 
 ## System memory reserve
 

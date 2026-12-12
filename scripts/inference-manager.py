@@ -59,13 +59,35 @@ def valid_model_name(value):
             and bool(ollama_scheduler.MODEL_TAG.fullmatch(value)))
 
 
+def validate_generation_payload(body):
+    """Validate the live manager's non-streaming generation contract."""
+    if (not isinstance(body, dict) or not valid_model_name(body.get("model"))
+            or not isinstance(body.get("prompt"), str) or body.get("stream") is not False
+            or set(body) - {"model", "prompt", "stream", "options", "format", "think", "keep_alive"}
+            or ("options" in body and not isinstance(body["options"], dict))
+            or ("format" in body and body["format"] != "json"
+                and not isinstance(body["format"], dict))):
+        raise ValueError("Invalid inference generation request")
+    if "think" in body:
+        think = body["think"]
+        if type(think) is not bool and (
+            not isinstance(think, str) or think not in {"low", "medium", "high"}
+        ):
+            raise ValueError("Invalid inference thinking mode")
+    if "keep_alive" in body:
+        duration = body["keep_alive"]
+        if not (isinstance(duration, str) or type(duration) is int
+                or (type(duration) is float and math.isfinite(duration))):
+            raise ValueError("Invalid inference residency duration")
+
+
 def validate_request(value):
     if not isinstance(value, dict):
         raise ValueError("Invalid inference manager request")
     backend = value.get("backend")
     required = {"backend", "endpoint", "payload", "timeout", "priority"}
     expected = required | ({"coreml_command", "coreml_models"} if backend == "coreml" else set())
-    if backend not in {"ollama", "coreml"} or set(value) not in (
+    if not isinstance(backend, str) or backend not in {"ollama", "coreml"} or set(value) not in (
         expected, expected | {"include_queue_wait"},
     ):
         raise ValueError("Invalid inference manager request")
@@ -76,12 +98,11 @@ def validate_request(value):
     body = value["payload"]
     timeout = value["timeout"]
     priority = value["priority"]
-    if endpoint not in ALLOWED_ENDPOINTS:
+    if not isinstance(endpoint, str) or endpoint not in ALLOWED_ENDPOINTS:
         raise ValueError("Unsupported inference manager endpoint")
-    if (type(timeout) not in (int, float) or not math.isfinite(timeout)
-            or timeout <= 0 or timeout > 900):
+    if type(timeout) not in (int, float) or not 0 < timeout <= 900:
         raise ValueError("Invalid inference manager timeout")
-    if priority not in ollama_scheduler.PRIORITY_ORDER:
+    if not isinstance(priority, str) or priority not in ollama_scheduler.PRIORITY_ORDER:
         raise ValueError("Invalid inference manager priority")
     if endpoint == "/api/tags":
         if body is not None:
@@ -90,11 +111,8 @@ def validate_request(value):
         if (not isinstance(body, dict) or set(body) != {"model"}
                 or not valid_model_name(body.get("model"))):
             raise ValueError("Invalid model metadata request")
-    elif (not isinstance(body, dict) or not valid_model_name(body.get("model"))
-          or not isinstance(body.get("prompt"), str) or body.get("stream") is not False
-          or ("options" in body and not isinstance(body["options"], dict))
-          or ("format" in body and not isinstance(body["format"], (str, dict)))):
-        raise ValueError("Invalid inference generation request")
+    else:
+        validate_generation_payload(body)
 
     if backend == "coreml":
         command = value["coreml_command"]
@@ -250,11 +268,14 @@ def ollama_request(endpoint, body, timeout, priority, include_queue_wait=False,
     group = ollama_scheduler.model_group_key(endpoint, prepared)
     resident = ollama_scheduler.residency_key(endpoint, prepared) if group else None
     model = ollama_scheduler.model_identity(endpoint, prepared, backend="ollama")
+    generation_metrics = {}
+    load_metrics = {}
     waited = 0.0
     try:
         with ollama_scheduler.request_slot(
             priority, reserve_mib=reservation, source="commit", operation=endpoint,
-            group_key=group, resident_key=resident, model_key=model,
+            group_key=group, resident_key=resident, model_key=model, load_metrics=load_metrics,
+            generation_metrics=generation_metrics,
         ) as waited:
             if wake_recovery is not None:
                 timeout = wake_recovery.prepare(timeout)
@@ -275,6 +296,9 @@ def ollama_request(endpoint, body, timeout, priority, include_queue_wait=False,
             )
             with response:
                 result = json.loads(response.read().decode("utf-8"))
+            load_metrics["ollama_load_ns"] = ollama_scheduler.response_load_ns(result)
+            if endpoint == "/api/generate":
+                generation_metrics.update(ollama_scheduler.generation_timing(result))
     except Exception as error:
         if include_queue_wait:
             return _manager_error(error, waited)
@@ -332,17 +356,21 @@ def coreml_request(endpoint, body, timeout, priority, command, models,
         raise error
     reservation = ollama_scheduler.reservation_mib(endpoint, body)
     model = ollama_scheduler.model_identity(endpoint, body, backend="coreml")
+    load_metrics = {}
     waited = 0.0
     try:
         with ollama_scheduler.request_slot(
             priority, reserve_mib=reservation, source="coreml",
-            operation=endpoint, model_key=model,
+            operation=endpoint, model_key=model, load_metrics=load_metrics,
         ) as waited:
             result = _COREML_HANDLER({
                 "command": command,
                 "payload": body,
                 "timeout": timeout,
             })
+            load_metrics["coreml_load_ns"] = ollama_scheduler.response_load_ns(result, "model_load_duration_ns")
+            if isinstance(result, dict) and "model_load_duration_ns" in result:
+                result = {key: value for key, value in result.items() if key != "model_load_duration_ns"}
     except Exception as error:
         if include_queue_wait:
             return _manager_error(error, waited)
