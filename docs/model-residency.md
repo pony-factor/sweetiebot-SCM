@@ -207,6 +207,24 @@ changes to admission or eviction policy. The Diagnostics view displays the
 retained events using the existing local log; contention or rotation may
 drop observations and recording is best effort.
 
+## Cross-feature runner reuse regression
+
+The Commit system CI group runs `tests/search/inference-manager.py`. Its
+cross-feature regression sends a commit-generation request and a privacy-scan
+chat request concurrently through their production HTTP clients and the real
+shared scheduler. A private temporary directory and a loopback HTTP fixture
+supply deterministic parallel capacity and track runner allocation, identity,
+request-local options, load timing, and observed inventory. The test requires
+two simultaneous leases and one fixture runner allocation, and checks that a
+different context allocation receives a distinct runner. Run the focused test
+with `python3 tests/search/inference-manager.py InferenceManagerTests.test_simultaneous_commit_and_privacy_requests_reuse_one_runner`.
+
+The fixture does not download or execute model weights. It verifies the client,
+scheduler, and observation contract, not physical runner reuse or real token
+throughput on a particular Ollama build or machine. Live backend verification
+requires compatible installed local models, observed parallel capacity, and
+sufficient memory; matching affinity keys alone are not proof of runner reuse.
+
 ## Model runner sharing in Settings
 
 The Diagnostics page lists each runner in the last valid account-wide local
@@ -227,3 +245,29 @@ ownership or proof of physical weight sharing. Process-local Core ML runners
 and requests without sufficient selection metadata are not attributable by this
 account-wide view. An unavailable observation is distinct from an observed empty
 inventory. The existing JSON diagnostic export includes the same report.
+
+## Warm model startup benchmark
+
+Run the opt-in benchmark on a machine with a locally installed generation
+model and Ollama cloud functionality disabled:
+
+```sh
+python3 scripts/ci/benchmark-warm-start.py qwen2.5-coder:7b --samples 5
+```
+
+It primes the model once using the existing shared inference manager, then
+issues bounded synthetic requests with the same 4096-token context and
+sampling options. Each measured request requires the same unique observed
+model digest and context before and after execution; missing or changed
+residency aborts the benchmark. It respects existing retention and admission
+settings, never downloads or explicitly unloads models, and does not print
+prompts, outputs, model names, or digests. Run on an otherwise idle machine
+for comparable results; concurrent work and prompt caching can affect timing.
+
+The JSON report separates priming from warm samples, reports raw per-sample
+wall-clock nanoseconds (including IPC and queueing), provider-reported load
+nanoseconds, scheduler queue milliseconds, and medians. Priming is not a
+verified cold start. Matching observations are not proof of physical runner
+continuity, and load duration is a backend timing proxy, not first-token
+latency. CI tests use synthetic clocks and inventory rather than real model
+weights or hardware-dependent timing thresholds.

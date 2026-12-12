@@ -74,6 +74,7 @@
         "scripts/ollama-scheduler.py",
         "scripts/inference-ipc.py",
         "scripts/inference-manager.py",
+        "scripts/ci/benchmark-warm-start.py",
         "scripts/inference-model-aliases.py",
         "scripts/model-residency.py",
         "scripts/runner-identity.py",
@@ -209,7 +210,8 @@
         "codex/experimental-sidebar.js"
       ],
       "syntax": [
-        "extension/codex/experimental-sidebar.js"
+        "extension/codex/experimental-sidebar.js",
+        "extension/codex/experimental-sidebar-view.js"
       ]
     },
     "codex": {
