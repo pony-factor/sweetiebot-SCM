@@ -17,7 +17,7 @@ function sidebarHtml() {
     '<section class="sessions" aria-label="Sessions"><div class="heading"><h2>Sessions</h2><div class="actions"><button type="button" id="history">History</button><button type="button" id="resumeId">Open ID…</button><button type="button" id="new">+ New chat</button></div></div>' +
     '<input id="filter" type="search" aria-label="Filter sessions" placeholder="Filter sessions"><div id="tabs" role="group" aria-label="Chat sessions"></div></section>' +
     '<main class="conversation"><div class="heading chat-heading"><h2 id="chat-title">Conversation</h2><div class="actions"><button type="button" id="diff" title="Open turn patch in a native editor">Patch</button><button type="button" id="rename" title="Rename session">Rename</button><button type="button" id="close" title="Close idle session">Close</button></div></div>' +
-    '<div id="thread-id" class="muted"></div><div id="worktree" class="muted"></div><div id="status" role="status" class="muted"></div><div id="elapsed" class="muted"></div><details id="usagePanel"><summary>Account and usage</summary><div id="accountInfo" class="muted"></div><div id="quotaInfo" class="muted"></div><div id="tokenInfo" class="muted"></div><div class="actions"><button type="button" id="refreshUsage">Refresh usage</button><button type="button" id="manageAccount">Manage account…</button></div></details><div class="actions history-page"><button type="button" id="olderMessages">Older</button><span id="messagePage" class="muted"></span><button type="button" id="newerMessages">Newer</button></div><div id="messages" role="region" aria-label="Messages" tabindex="0"></div>' +
+    '<div id="thread-id" class="muted"></div><div id="worktree" class="muted"></div><div id="status" role="status" class="muted"></div><div id="elapsed" class="muted"></div><details id="usagePanel"><summary>Account and usage</summary><div id="accountInfo" class="muted"></div><div id="quotaInfo" class="muted"></div><div id="tokenInfo" class="muted"></div><div class="actions"><button type="button" id="refreshUsage">Refresh usage</button><button type="button" id="manageAccount">Manage account…</button></div></details><details id="integrationsPanel"><summary>Integrations and tools</summary><div class="actions"><button type="button" id="refreshIntegrations">Refresh</button><button type="button" id="reloadMcp">Reload MCP config</button><span id="integrationStatus" class="muted"></span></div><div class="integration-section"><h2>MCP servers</h2><div id="mcpServers"></div></div><div class="integration-section"><h2>Skills</h2><div id="skillsList"></div></div><div class="integration-section"><h2>Connected apps</h2><div id="appsList"></div></div><div class="integration-section"><h2>Loaded instructions</h2><div id="instructionSources"></div></div><div class="actions"><span id="integrationSelection" class="muted"></span><button type="button" id="clearSkill">Clear skill</button></div><p class="muted">Plugin marketplace operations remain disabled while Codex marks those APIs as under development. Connector calls that require interactive approval or MCP elicitation still use the official Codex pane. Plan and subagent activity appears in the conversation; collaboration-mode switching and cloud task delegation are not enabled here.</p></details><div class="actions history-page"><button type="button" id="olderMessages">Older</button><span id="messagePage" class="muted"></span><button type="button" id="newerMessages">Newer</button></div><div id="messages" role="region" aria-label="Messages" tabindex="0"></div>' +
     '<section id="queue-panel" hidden aria-label="Queued prompts"><div class="heading"><h2 id="queue-title">Queue</h2><div class="actions"><button type="button" id="queuePause">Pause</button><button type="button" id="queueResume">Resume</button></div></div><div id="queue-items"></div><div id="queue-editor" hidden><textarea id="queueEditText" aria-label="Edit queued prompt" rows="3"></textarea><div class="actions"><button type="button" id="queueEditCancel">Cancel</button><button type="button" id="queueEditSave">Save edit</button></div></div></section><form id="composer"><label class="sr-only" for="draft">Message</label><div class="actions"><button type="button" id="model">Model</button><button type="button" id="permissions">Read-only</button></div><div class="actions"><button type="button" id="attach">Attach…</button><button type="button" id="attachSelection">Attach selection</button><button type="button" id="clearAttachments">Clear</button><span class="muted" id="attachments"></span></div><div id="attachmentItems" class="actions"></div><textarea id="draft" rows="3" maxlength="100000" placeholder="Ask Codex…"></textarea><div class="actions"><button type="button" id="promptPrevious" title="Recall an earlier prompt">Previous prompt</button><button type="button" id="promptNext">Next prompt</button><button type="button" id="saveDraft" title="Save text locally in workspace state; do not save secrets">Save draft</button><span class="muted" id="draftStatus"></span></div>' +
     '<div class="composer-actions"><span class="muted" id="hint">Ctrl/⌘ + Enter to send</span><button type="button" id="reconnect">Reconnect</button><button type="button" id="stop">Stop</button><button type="button" id="queue" title="Save an unsent read-only prompt locally in this workspace">Queue</button><button id="send" type="submit">Send</button></div></form></main>' +
     '<script nonce="' + nonce + '">(' + webviewMain.toString() + ')(document,window,acquireVsCodeApi(),(' + renderConversationMarkdown.toString() + '));</script></body></html>';
@@ -36,7 +36,7 @@ const styles = [
   '#filter{width:100%;margin-bottom:4px}#tabs{max-height:26vh;overflow-y:auto;display:flex;flex-direction:column;gap:2px;padding:2px}',
   '.session{width:100%;display:flex;align-items:center;justify-content:space-between;text-align:left;gap:6px;background:transparent;color:var(--vscode-sideBar-foreground,var(--vscode-foreground));border:1px solid transparent}',
   '.session[aria-pressed=true]{background:var(--vscode-list-activeSelectionBackground);color:var(--vscode-list-activeSelectionForeground);border-color:var(--vscode-focusBorder)}.session:not([aria-pressed=true]):hover{background:var(--vscode-list-hoverBackground)}.session-label{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.session-state{flex:none;font-size:.85em;opacity:.85}',
-  '.conversation{display:flex;flex:1;min-height:0;flex-direction:column;border-top:1px solid var(--vscode-panel-border);padding-top:8px}.chat-heading{flex:none}#thread-id,#worktree{overflow-wrap:anywhere;user-select:text}#queue-panel{flex:none;border-top:1px solid var(--vscode-panel-border);padding-top:6px}#queue-items{max-height:18vh;overflow-y:auto}.queued-item{display:flex;align-items:center;justify-content:space-between;gap:6px;padding:3px 0}.queued-item span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}#status{flex:none;margin-bottom:6px;overflow-wrap:anywhere}#usagePanel{flex:none;margin-bottom:5px;overflow-wrap:anywhere}#usagePanel summary{cursor:pointer}#quotaInfo{white-space:pre-line;max-height:24vh;overflow:auto}',
+  '.conversation{display:flex;flex:1;min-height:0;flex-direction:column;border-top:1px solid var(--vscode-panel-border);padding-top:8px}.chat-heading{flex:none}#thread-id,#worktree{overflow-wrap:anywhere;user-select:text}#queue-panel{flex:none;border-top:1px solid var(--vscode-panel-border);padding-top:6px}#queue-items{max-height:18vh;overflow-y:auto}.queued-item{display:flex;align-items:center;justify-content:space-between;gap:6px;padding:3px 0}.queued-item span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}#status{flex:none;margin-bottom:6px;overflow-wrap:anywhere}#usagePanel{flex:none;margin-bottom:5px;overflow-wrap:anywhere}#usagePanel summary{cursor:pointer}#quotaInfo{white-space:pre-line;max-height:24vh;overflow:auto}#integrationsPanel{flex:none;max-height:32vh;overflow:auto;margin-bottom:5px}#integrationsPanel summary{cursor:pointer}#integrationsPanel h2{margin:8px 0 4px;font-size:.95em}.integration-section{margin:4px 0}.integration-row{border-top:1px solid var(--vscode-panel-border);padding:5px 0;overflow-wrap:anywhere}.integration-row strong{display:block}.integration-row .muted{display:block;white-space:pre-wrap}.integration-row button{margin-top:4px;font-size:.9em}',
   '#messages{flex:1;min-height:0;overflow:auto;overflow-wrap:anywhere;overscroll-behavior:contain}.message{padding:8px 4px;border-bottom:1px solid var(--vscode-panel-border)}.message.you{background:var(--vscode-textBlockQuote-background)}.message-role{font-size:.85em;font-weight:600;margin-bottom:4px}.message-text{white-space:pre-wrap;margin:0;user-select:text}',
   '#composer{flex:none;padding-top:8px}textarea{width:100%;resize:vertical;min-height:48px;max-height:30vh}.composer-actions{justify-content:flex-end;margin-top:5px}#hint{margin-right:auto}',
   '.markdown pre{overflow:auto;white-space:pre-wrap;padding:8px;background:var(--vscode-textCodeBlock-background);border-radius:4px}.markdown code{font-family:var(--vscode-editor-font-family);color:var(--vscode-textPreformat-foreground)}.markdown p,.markdown ul,.markdown ol,.markdown pre,.markdown blockquote{margin:5px 0}.markdown blockquote{border-left:2px solid var(--vscode-textBlockQuote-border);padding-left:8px}.tool{border-left:2px solid var(--vscode-descriptionForeground);padding-left:7px}.tool pre{white-space:pre-wrap;overflow-wrap:anywhere}.file-actions{display:flex;flex-wrap:wrap;gap:3px;margin:4px 0}.file-link{display:inline;padding:0;border:0;background:transparent;color:var(--vscode-textLink-foreground);text-decoration:underline}',
@@ -102,6 +102,117 @@ function webviewMain(document = globalThis.document, window = globalThis.window,
     byId("elapsed").textContent = Number.isFinite(ms) ? (tab?.busy ? "Working · " : "Last turn · ") + Math.floor(seconds / 60) + ":" + String(seconds % 60).padStart(2, "0") : "";
   }
   window.setInterval?.(updateElapsed, 1000);
+
+
+  function renderIntegrations() {
+    const tab = current();
+    const snapshot = tab?.integrations;
+    byId("refreshIntegrations").disabled = !available || !tab?.canRefreshIntegrations;
+    byId("reloadMcp").disabled = !available || !tab?.canReloadMcp;
+    byId("clearSkill").hidden = !tab?.selectedSkillName;
+    byId("clearSkill").disabled = !available || !tab?.selectedSkillName;
+    byId("integrationSelection").textContent = tab?.selectedSkillName ? "Next message uses " + tab.selectedSkillName : "";
+    const status = [];
+    if (tab?.integrationsLoading) status.push("Refreshing Codex integrations…");
+    else if (!snapshot) status.push("Refresh to inspect this workspace.");
+    else if (tab?.integrationsUpdatedAt) status.push("Updated " + new Date(tab.integrationsUpdatedAt).toLocaleTimeString());
+    if (tab?.integrationsStale) status.push("Results changed; refresh to update.");
+    if (tab?.integrationsError) status.push(tab.integrationsError);
+    if (tab?.oauthStatus) status.push(tab.oauthStatus);
+    byId("integrationStatus").textContent = status.join(" · ");
+
+    const mcpRows = (snapshot?.mcp || []).map(server => {
+      const row = document.createElement("div"); row.className = "integration-row";
+      const title = document.createElement("strong"); title.textContent = server.name;
+      const auth = ({ unknown: "Auth unknown", unsupported: "No auth support", notLoggedIn: "Sign-in required", bearerToken: "Bearer token", oAuth: "OAuth" })[server.authStatus] || server.authStatus;
+      const detail = document.createElement("span"); detail.className = "muted";
+      detail.textContent = [server.runtimeStatus || "Status unknown", auth, server.toolCount + " tools"].join(" · ");
+      row.append(title, detail);
+      const startup = tab?.mcpStartup?.[server.name];
+      if (startup?.status || startup?.failureReason) {
+        const state = document.createElement("span"); state.className = "muted";
+        state.textContent = [startup.status, startup.failureReason].filter(Boolean).join(" · ");
+        row.append(state);
+      }
+      if (server.toolNames?.length) {
+        const tools = document.createElement("span"); tools.className = "muted";
+        tools.textContent = "Tools: " + server.toolNames.join(", ");
+        row.append(tools);
+      }
+      if (server.requiresAuthentication || startup?.failureReason === "reauthenticationRequired") {
+        const button = document.createElement("button"); button.type = "button"; button.textContent = "Sign in";
+        button.disabled = !available || !tab?.canReloadMcp;
+        button.onclick = () => send("authenticateMcp", { name: server.name });
+        row.append(button);
+      }
+      return row;
+    });
+    byId("mcpServers").replaceChildren(...mcpRows);
+    if (!mcpRows.length) {
+      const empty = document.createElement("div"); empty.className = "muted";
+      empty.textContent = snapshot ? "No MCP servers were reported." : "MCP server status has not been loaded.";
+      byId("mcpServers").replaceChildren(empty);
+    }
+
+    const skillRows = (snapshot?.skills || []).map(skill => {
+      const row = document.createElement("div"); row.className = "integration-row";
+      const title = document.createElement("strong"); title.textContent = skill.displayName || skill.name;
+      const detail = document.createElement("span"); detail.className = "muted";
+      detail.textContent = (skill.enabled ? "Enabled" : "Disabled") + (skill.description ? " · " + skill.description : "");
+      row.append(title, detail);
+      const button = document.createElement("button"); button.type = "button";
+      const selected = tab?.selectedSkillKey === skill.key;
+      button.textContent = !skill.enabled ? "Enable" : selected ? "Selected · clear" : skill.hasPath ? "Use next message" : "No invocation path";
+      button.disabled = !available || !tab?.canReloadMcp || (skill.enabled && !skill.hasPath);
+      button.onclick = () => send(!skill.enabled ? "enableSkill" : selected ? "clearSkill" : "selectSkill", { key: skill.key });
+      row.append(button);
+      return row;
+    });
+    byId("skillsList").replaceChildren(...skillRows);
+    if (!skillRows.length) {
+      const empty = document.createElement("div"); empty.className = "muted";
+      empty.textContent = snapshot ? "No skills were discovered for this workspace." : "Skill discovery has not been loaded.";
+      byId("skillsList").replaceChildren(empty);
+    }
+
+    const appRows = (snapshot?.apps || []).map(app => {
+      const row = document.createElement("div"); row.className = "integration-row";
+      const title = document.createElement("strong"); title.textContent = app.name;
+      const detail = document.createElement("span"); detail.className = "muted";
+      const state = value => value === true ? "Yes" : value === false ? "No" : "Unknown";
+      detail.textContent = "Accessible: " + state(app.accessible) + " · Enabled: " + state(app.enabled) + " · Callable: " + state(app.callable);
+      row.append(title, detail);
+      if (app.description) {
+        const description = document.createElement("span"); description.className = "muted"; description.textContent = app.description; row.append(description);
+      }
+      if (app.pluginDisplayNames?.length) {
+        const plugins = document.createElement("span"); plugins.className = "muted"; plugins.textContent = "Provided by: " + app.pluginDisplayNames.join(", "); row.append(plugins);
+      }
+      for (const tool of (app.tools || []).slice(0, 20)) {
+        const summary = document.createElement("span"); summary.className = "muted";
+        summary.textContent = (tool.title || tool.name) + " · " + (tool.isReadOnly === true ? "read-only" : "may require approval") +
+          (tool.isEnabled === false ? " · disabled" : "") + (tool.disabledReason ? " · " + tool.disabledReason : "");
+        row.append(summary);
+      }
+      return row;
+    });
+    byId("appsList").replaceChildren(...appRows);
+    if (!appRows.length) {
+      const empty = document.createElement("div"); empty.className = "muted";
+      empty.textContent = snapshot ? "No connector apps were reported." : "Connector availability has not been loaded.";
+      byId("appsList").replaceChildren(empty);
+    }
+
+    const instructions = (snapshot?.instructionSources || []).map(path => {
+      const item = document.createElement("div"); item.className = "muted"; item.textContent = path; return item;
+    });
+    byId("instructionSources").replaceChildren(...instructions);
+    if (!instructions.length) {
+      const empty = document.createElement("div"); empty.className = "muted";
+      empty.textContent = snapshot ? "Codex did not report loaded instruction files." : "Instruction sources appear after a conversation starts.";
+      byId("instructionSources").replaceChildren(empty);
+    }
+  }
 
   function select(key) {
     if (key === selected) return;
@@ -205,6 +316,7 @@ function webviewMain(document = globalThis.document, window = globalThis.window,
     const tab = current();
     renderSessions();
     updateElapsed();
+    renderIntegrations();
     byId("chat-title").textContent = tab?.label || "Conversation";
     byId("thread-id").textContent = tab?.threadId ? "Thread: " + tab.threadId : "";
     byId("worktree").textContent = tab?.cwd ? "Worktree: " + tab.cwd : "";
@@ -325,6 +437,9 @@ function webviewMain(document = globalThis.document, window = globalThis.window,
   byId("queueEditCancel").onclick = () => { queueEdit = null; render(); };
   byId("queueEditSave").onclick = () => { if (!queueEdit || byId("queueEditSave").disabled) return; send("queueEdit", { id: queueEdit.id, text: byId("queueEditText").value }); queueEdit = null; render(); };
   byId("refreshUsage").onclick = () => { if (!byId("refreshUsage").disabled) send("refreshUsage"); };
+  byId("refreshIntegrations").onclick = () => { if (!byId("refreshIntegrations").disabled) send("refreshIntegrations"); };
+  byId("reloadMcp").onclick = () => { if (!byId("reloadMcp").disabled) send("reloadMcp"); };
+  byId("clearSkill").onclick = () => send("clearSkill");
   byId("manageAccount").onclick = () => vscode.postMessage({ type: "fallback" });
   byId("draft").oninput = () => { drafts.set(selected, byId("draft").value); promptPositions.delete(selected); byId("promptNext").disabled = true; };
   byId("draft").onkeydown = event => {

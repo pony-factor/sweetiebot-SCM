@@ -4,8 +4,8 @@
 // Unknown versions must use the existing isolated transport until reviewed.
 const SUPPORTED_VERSION = "0.177.3";
 const validThread = id => typeof id === "string" && /^[A-Za-z0-9_-]{1,256}$/.test(id);
-const globalMethods = new Set(["account/read", "config/read", "configRequirements/read", "model/list", "thread/list"]);
-const threadMethods = new Set(["thread/read", "thread/resume", "thread/turns/list", "turn/start", "turn/interrupt"]);
+const globalMethods = new Set(["account/read", "config/read", "configRequirements/read", "model/list", "thread/list", "skills/list", "skills/config/write", "app/read", "config/mcpServer/reload"]);
+const threadMethods = new Set(["thread/read", "thread/resume", "thread/turns/list", "turn/start", "turn/interrupt", "mcpServerStatus/list", "mcpServer/oauth/login", "app/list", "app/installed"]);
 const supported = result => typeof result?.userAgent === "string" &&
   /(?:^|[ /])0\.177\.3(?:$|[\s;)])/.test(result.userAgent) &&
   ["unix", "windows"].includes(result.platformFamily) &&
@@ -43,6 +43,10 @@ function createWorkspacePool(makeServer) {
           return;
         }
         if (id === undefined && method === "account/rateLimits/updated") {
+          for (const lease of current.leases) if (!lease.closed && lease.ready) lease.onEvent(message);
+          return;
+        }
+        if (id === undefined && !params.threadId && ["skills/changed", "app/list/updated", "mcpServer/startupStatus/updated"].includes(method)) {
           for (const lease of current.leases) if (!lease.closed && lease.ready) lease.onEvent(message);
           return;
         }
@@ -139,6 +143,9 @@ function createWorkspacePool(makeServer) {
         } else if (threadMethods.has(method)) {
           if (!lease.threadId || params.threadId !== lease.threadId) throw Error("Foreign shared thread target");
         } else if (!globalMethods.has(method) || (params.cwd !== undefined && params.cwd !== cwd)) throw Error("Unsupported shared App Server operation");
+        if (method === "skills/list" && (!Array.isArray(params.cwds) || params.cwds.length !== 1 || params.cwds[0] !== cwd)) throw Error("Foreign shared skill-discovery workspace");
+        if (method === "app/read" && (!Array.isArray(params.appIds) || params.appIds.length > 100 || params.appIds.some(id => typeof id !== "string" || id.length > 256))) throw Error("Invalid shared connector lookup");
+        if (method === "skills/config/write" && (typeof params.path !== "string" || !params.path || params.path.length > 4096 || typeof params.enabled !== "boolean")) throw Error("Invalid shared skill configuration update");
         if (method === "turn/start") {
           if (lease.starting || lease.turnId) throw Error("Shared thread already has an active turn");
           lease.starting = true;

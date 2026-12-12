@@ -43,9 +43,17 @@ function projectItem(item, turnId) {
         .map(change => ({ path: change.path, diff: bounded(change.diff, MAX_DIFF) }));
       text = files.map(file => file.path).join("\n") || "File changes";
       break;
-    case "mcpToolCall":
-      text = [bounded(item.server, 120), bounded(item.tool, 120)].filter(Boolean).join(" / ") || "MCP tool";
+    case "mcpToolCall": {
+      const appName = bounded(item.appContext?.appName, 120);
+      const actionName = bounded(item.appContext?.actionName, 120);
+      text = [[bounded(item.server, 120), bounded(item.tool, 120)].filter(Boolean).join(" / ") || "MCP tool", appName, actionName].filter(Boolean).join(" · ");
       break;
+    }
+    case "collabToolCall": {
+      const child = bounded(item.newThreadId || item.receiverThreadId, 256);
+      text = [bounded(item.tool, 120) || "Subagent", bounded(item.agentStatus, 40), child ? "Thread " + child : ""].filter(Boolean).join(" · ");
+      break;
+    }
     case "dynamicToolCall": text = bounded(item.tool, 120) || "Tool call"; break;
     case "webSearch": text = bounded(item.query, 2000) || "Web search"; break;
     case "plan": return { role: "Codex", id: item.id, turnId, text: bounded(item.text) };

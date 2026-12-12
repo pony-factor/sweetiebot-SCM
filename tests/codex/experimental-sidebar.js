@@ -31,7 +31,7 @@ function testRenderer() {
     focus() { document.activeElement = this; }
     requestSubmit() { this.onsubmit({ preventDefault() {} }); }
   }
-  for (const id of ["tabs", "filter", "messages", "chat-title", "status", "composer", "draft", "send", "stop", "reconnect", "rename", "close", "new", "scm", "commit", "commitAttributed", "settings", "history", "model", "permissions", "attach", "attachSelection", "clearAttachments", "attachments", "attachmentItems", "saveDraft", "draftStatus", "promptPrevious", "promptNext", "diff", "fallback", "resumeId", "thread-id", "worktree", "elapsed", "usagePanel", "accountInfo", "quotaInfo", "tokenInfo", "refreshUsage", "manageAccount", "olderMessages", "newerMessages", "messagePage", "queue-panel", "queue-title", "queue-items", "queue", "queuePause", "queueResume", "queue-editor", "queueEditText", "queueEditCancel", "queueEditSave"]) {
+  for (const id of ["tabs", "filter", "messages", "chat-title", "status", "composer", "draft", "send", "stop", "reconnect", "rename", "close", "new", "scm", "commit", "commitAttributed", "settings", "history", "model", "permissions", "attach", "attachSelection", "clearAttachments", "attachments", "attachmentItems", "saveDraft", "draftStatus", "promptPrevious", "promptNext", "diff", "fallback", "resumeId", "thread-id", "worktree", "elapsed", "usagePanel", "accountInfo", "quotaInfo", "tokenInfo", "refreshUsage", "manageAccount", "olderMessages", "newerMessages", "messagePage", "queue-panel", "queue-title", "queue-items", "queue", "queuePause", "queueResume", "queue-editor", "queueEditText", "queueEditCancel", "queueEditSave", "refreshIntegrations", "reloadMcp", "integrationStatus", "mcpServers", "skillsList", "appsList", "instructionSources", "integrationSelection", "clearSkill"]) {
     elements.set(id, new Element());
   }
   const el = id => elements.get(id);
@@ -173,6 +173,30 @@ function testRenderer() {
   assert.deepEqual(posted.at(-1), { type: "refreshUsage", key: "b" });
   el("manageAccount").onclick();
   assert.deepEqual(posted.at(-1), { type: "fallback" });
+  receiveState([a, {
+    ...b, canRefreshIntegrations: true, canReloadMcp: true, selectedSkillKey: "0", selectedSkillName: "Skill Creator",
+    integrations: {
+      mcp: [{ name: "github", authStatus: "notLoggedIn", requiresAuthentication: true, runtimeStatus: "failed", toolCount: 2, toolNames: ["search", "issues"] }],
+      skills: [{ key: "0", name: "skill-creator", displayName: "Skill Creator", description: "Create Codex skills", enabled: true, hasPath: true }],
+      apps: [{ id: "github", name: "GitHub", description: "Repository connector", accessible: true, enabled: true, callable: false, pluginDisplayNames: ["GitHub Tools"], tools: [{ name: "search", title: "Search", isEnabled: true, isReadOnly: true }] }],
+      instructionSources: ["/workspace/AGENTS.md"]
+    },
+    mcpStartup: { github: { status: "failed", failureReason: "reauthenticationRequired" } }
+  }]);
+  assert.match(el("integrationStatus").textContent, /Updated/);
+  assert.match(el("mcpServers").children[0].textContent, /github/);
+  assert.equal(el("mcpServers").children[0].children.some(child => child.textContent === "Sign in"), true);
+  el("mcpServers").children[0].children.find(child => child.textContent === "Sign in").onclick();
+  assert.equal(posted.at(-1).type, "authenticateMcp");
+  el("skillsList").children[0].children.find(child => child.textContent === "Selected · clear").onclick();
+  assert.deepEqual(posted.at(-1), { type: "clearSkill", key: "b" });
+  assert.match(el("appsList").children[0].textContent, /Callable: No/);
+  assert.match(el("appsList").children[0].textContent, /GitHub Tools/);
+  assert.equal(el("instructionSources").children[0].textContent, "/workspace/AGENTS.md");
+  el("refreshIntegrations").onclick();
+  assert.deepEqual(posted.at(-1), { type: "refreshIntegrations", key: "b" });
+  el("reloadMcp").onclick();
+  assert.deepEqual(posted.at(-1), { type: "reloadMcp", key: "b" });
   const copy = el("messages").children[0].children[0].children.find(child => child.tag === "button");
   copy.onclick();
   assert.deepEqual(posted.at(-1), { type: "copyMessage", key: "b", text: "updated output" });
