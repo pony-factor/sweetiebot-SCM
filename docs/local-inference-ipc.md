@@ -128,11 +128,21 @@ request is never replayed, and a stale or unsafe socket is never replaced
 unless the listener can prove that the previous endpoint explicitly refuses
 connections.
 
+If Ollama terminates while the manager remains live, an explicitly refused
+connection triggers shared Ollama startup recovery under the existing
+account-wide lease. Recovery is limited to the remaining request timeout
+and at most 15 seconds. Only the read-only model inventory request is retried
+within its remaining budget. A refused generation or metadata request
+still fails, but a subsequent independent request can use the recovered
+server. Timeouts, connection resets, HTTP errors, and interrupted responses
+do not trigger startup or replay. Running externally managed servers and
+their configuration remain untouched.
+
 Feature requests retain their requested timeout, including scheduler admission
 and Core ML cold-start acquisition. Expired requests do not begin generation;
 late or malformed provider responses are rejected. Commit generation alone opts
 into separate, bounded queue-wait accounting to preserve its existing retry
-budget. A refused Ollama inventory probe retains its bounded startup allowance.
+budget. Ollama startup and wake recovery also consume the remaining request budget.
 The manager forwards feature-specific structured output and token options;
 commit titles, subject spellcheck, and filename spellcheck still use their own
 output validators. Filename spellcheck uses the same deadline policy as subject
