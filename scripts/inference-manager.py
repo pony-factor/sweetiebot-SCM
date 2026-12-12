@@ -279,6 +279,52 @@ class WakeRecovery:
             self.recovery_lock.release()
 
 
+def open_ollama_request(request, timeout, retry_inventory=False):
+    deadline = time.monotonic() + timeout
+    try:
+        response = OPENER.open(request, timeout=timeout)
+    except urllib.error.URLError as error:
+        # A refused connection can indicate a terminated server. Reuse
+        # the account-wide startup lease; never restart on a timeout,
+        # reset, HTTP error, or failure while consuming a response.
+        if (not isinstance(error.reason, ConnectionRefusedError)
+                or ollama_concurrency is None):
+            raise
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise
+        ollama_concurrency.recover(OLLAMA_BASE, min(15, remaining))
+        # Only inventory may be retried. Other callers receive their
+        # original failure and may submit a fresh request to the
+        # recovered service; never replay generation automatically.
+        if not retry_inventory:
+            raise
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise TimeoutError("Ollama recovery exhausted the request deadline") from error
+        response = OPENER.open(request, timeout=remaining)
+    return response
+
+
+def verify_local_ollama_model(model, timeout):
+    """Check the local daemon's metadata without transmitting model inputs."""
+    if not ollama_scheduler.local_model_name(model):
+        raise ValueError("Managed inference requires a local Ollama model")
+    request = urllib.request.Request(
+        OLLAMA_BASE + "/api/show",
+        data=json.dumps({"model": model}).encode("utf-8"),
+        headers={"Content-Type": "application/json"},
+        method="POST",
+    )
+    with open_ollama_request(request, timeout) as response:
+        metadata = json.loads(response.read().decode("utf-8"))
+    if (not isinstance(metadata, dict) or metadata.get("remote_host")
+            or metadata.get("remote_model")
+            or not isinstance(metadata.get("model_info"), dict)
+            or not metadata["model_info"]):
+        raise ValueError("Managed inference requires verified local Ollama metadata")
+
+
 def ollama_request(endpoint, body, timeout, priority, include_queue_wait=False,
                    wake_recovery=None):
     if endpoint == "/api/generate":
@@ -299,35 +345,21 @@ def ollama_request(endpoint, body, timeout, priority, include_queue_wait=False,
         ) as waited:
             if wake_recovery is not None:
                 timeout = wake_recovery.prepare(timeout)
+            if endpoint == "/api/generate":
+                deadline = time.monotonic() + timeout
+                verify_local_ollama_model(prepared["model"], timeout)
+                timeout = deadline - time.monotonic()
+                if timeout <= 0:
+                    raise TimeoutError("Local model verification exhausted the inference deadline")
             data = json.dumps(prepared).encode("utf-8") if prepared is not None else None
             request = urllib.request.Request(
                 OLLAMA_BASE + endpoint, data=data,
                 headers={"Content-Type": "application/json"} if data is not None else {},
                 method="POST" if data is not None else "GET",
             )
-            deadline = time.monotonic() + timeout
-            try:
-                response = OPENER.open(request, timeout=timeout)
-            except urllib.error.URLError as error:
-                # A refused connection can indicate a terminated server. Reuse
-                # the account-wide startup lease; never restart on a timeout,
-                # reset, HTTP error, or failure while consuming a response.
-                if (not isinstance(error.reason, ConnectionRefusedError)
-                        or ollama_concurrency is None):
-                    raise
-                remaining = deadline - time.monotonic()
-                if remaining <= 0:
-                    raise
-                ollama_concurrency.recover(OLLAMA_BASE, min(15, remaining))
-                # Only inventory may be retried. Other callers receive their
-                # original failure and may submit a fresh request to the
-                # recovered service; never replay generation automatically.
-                if endpoint != "/api/tags" or prepared is not None:
-                    raise
-                remaining = deadline - time.monotonic()
-                if remaining <= 0:
-                    raise TimeoutError("Ollama recovery exhausted the request deadline") from error
-                response = OPENER.open(request, timeout=remaining)
+            response = open_ollama_request(
+                request, timeout, retry_inventory=endpoint == "/api/tags" and prepared is None,
+            )
             with response:
                 result = json.loads(response.read().decode("utf-8"))
     except Exception as error:
