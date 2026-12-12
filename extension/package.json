@@ -332,7 +332,7 @@
       "view/item/context": [
         {
           "command": "sweetiebot.squashMergeTreePullRequest",
-          "when": "view == pr:github && viewItem =~ /pullrequest/ && viewItem !~ /sweetiebotMergeBusy/ && config.sweetiebot.pullRequestQuickMerge && !isWeb",
+          "when": "view == pr:github && viewItem =~ /^(?!.*sweetiebotMergeBusy).*pullrequest/ && config.sweetiebot.pullRequestQuickMerge && !isWeb",
           "group": "inline@2"
         }
       ],
