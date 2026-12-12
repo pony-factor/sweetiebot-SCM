@@ -15,9 +15,9 @@ function sidebarHtml() {
     '<section class="sessions" aria-label="Sessions"><div class="heading"><h2>Sessions</h2><div class="actions"><button type="button" id="history">History</button><button type="button" id="resumeId">Open ID…</button><button type="button" id="new">+ New chat</button></div></div>' +
     '<input id="filter" type="search" aria-label="Filter sessions" placeholder="Filter sessions"><div id="tabs" role="group" aria-label="Chat sessions"></div></section>' +
     '<main class="conversation"><div class="heading chat-heading"><h2 id="chat-title">Conversation</h2><div class="actions"><button type="button" id="diff" title="Open turn patch in a native editor">Patch</button><button type="button" id="rename" title="Rename session">Rename</button><button type="button" id="close" title="Close idle session">Close</button></div></div>' +
-    '<div id="thread-id" class="muted"></div><div id="status" role="status" class="muted"></div><div id="messages" role="region" aria-label="Messages" tabindex="0"></div>' +
-    '<form id="composer"><label class="sr-only" for="draft">Message</label><div class="actions"><button type="button" id="model">Model</button><button type="button" id="permissions">Read-only</button></div><div class="actions"><button type="button" id="attach">Attach…</button><button type="button" id="clearAttachments">Clear</button><span class="muted" id="attachments"></span></div><textarea id="draft" rows="3" placeholder="Ask Codex…"></textarea>' +
-    '<div class="composer-actions"><span class="muted" id="hint">Ctrl/⌘ + Enter to send</span><button type="button" id="reconnect">Reconnect</button><button type="button" id="stop">Stop</button><button id="send" type="submit">Send</button></div></form></main>' +
+    '<div id="thread-id" class="muted"></div><div id="worktree" class="muted"></div><div id="status" role="status" class="muted"></div><div id="messages" role="region" aria-label="Messages" tabindex="0"></div>' +
+    '<section id="queue-panel" hidden aria-label="Queued prompts"><div class="heading"><h2 id="queue-title">Queue</h2><div class="actions"><button type="button" id="queuePause">Pause</button><button type="button" id="queueResume">Resume</button></div></div><div id="queue-items"></div></section><form id="composer"><label class="sr-only" for="draft">Message</label><div class="actions"><button type="button" id="model">Model</button><button type="button" id="permissions">Read-only</button></div><div class="actions"><button type="button" id="attach">Attach…</button><button type="button" id="clearAttachments">Clear</button><span class="muted" id="attachments"></span></div><textarea id="draft" rows="3" placeholder="Ask Codex…"></textarea>' +
+    '<div class="composer-actions"><span class="muted" id="hint">Ctrl/⌘ + Enter to send</span><button type="button" id="reconnect">Reconnect</button><button type="button" id="stop">Stop</button><button type="button" id="queue" title="Save an unsent read-only prompt locally in this workspace">Queue</button><button id="send" type="submit">Send</button></div></form></main>' +
     '<script nonce="' + nonce + '">(' + webviewMain.toString() + ')();</script></body></html>';
 }
 
@@ -34,7 +34,7 @@ const styles = [
   '#filter{width:100%;margin-bottom:4px}#tabs{max-height:26vh;overflow-y:auto;display:flex;flex-direction:column;gap:2px;padding:2px}',
   '.session{width:100%;display:flex;align-items:center;justify-content:space-between;text-align:left;gap:6px;background:transparent;color:var(--vscode-sideBar-foreground,var(--vscode-foreground));border:1px solid transparent}',
   '.session[aria-pressed=true]{background:var(--vscode-list-activeSelectionBackground);color:var(--vscode-list-activeSelectionForeground);border-color:var(--vscode-focusBorder)}.session:not([aria-pressed=true]):hover{background:var(--vscode-list-hoverBackground)}.session-label{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.session-state{flex:none;font-size:.85em;opacity:.85}',
-  '.conversation{display:flex;flex:1;min-height:0;flex-direction:column;border-top:1px solid var(--vscode-panel-border);padding-top:8px}.chat-heading{flex:none}#thread-id{overflow-wrap:anywhere;user-select:text}#status{flex:none;margin-bottom:6px;overflow-wrap:anywhere}',
+  '.conversation{display:flex;flex:1;min-height:0;flex-direction:column;border-top:1px solid var(--vscode-panel-border);padding-top:8px}.chat-heading{flex:none}#thread-id,#worktree{overflow-wrap:anywhere;user-select:text}#queue-panel{flex:none;border-top:1px solid var(--vscode-panel-border);padding-top:6px}#queue-items{max-height:18vh;overflow-y:auto}.queued-item{display:flex;align-items:center;justify-content:space-between;gap:6px;padding:3px 0}.queued-item span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}#status{flex:none;margin-bottom:6px;overflow-wrap:anywhere}',
   '#messages{flex:1;min-height:0;overflow:auto;overflow-wrap:anywhere;overscroll-behavior:contain}.message{padding:8px 4px;border-bottom:1px solid var(--vscode-panel-border)}.message.you{background:var(--vscode-textBlockQuote-background)}.message-role{font-size:.85em;font-weight:600;margin-bottom:4px}.message-text{white-space:pre-wrap;margin:0;user-select:text}',
   '#composer{flex:none;padding-top:8px}textarea{width:100%;resize:vertical;min-height:48px;max-height:30vh}.composer-actions{justify-content:flex-end;margin-top:5px}#hint{margin-right:auto}',
   '.markdown pre{overflow:auto;white-space:pre-wrap;padding:8px;background:var(--vscode-textCodeBlock-background);border-radius:4px}.markdown code{font-family:var(--vscode-editor-font-family);color:var(--vscode-textPreformat-foreground)}.markdown p,.markdown ul,.markdown ol,.markdown pre,.markdown blockquote{margin:5px 0}.markdown blockquote{border-left:2px solid var(--vscode-textBlockQuote-border);padding-left:8px}.tool{border-left:2px solid var(--vscode-descriptionForeground);padding-left:7px}.tool pre{white-space:pre-wrap;overflow-wrap:anywhere}.file-actions{display:flex;flex-wrap:wrap;gap:3px;margin:4px 0}.file-link{display:inline;padding:0;border:0;background:transparent;color:var(--vscode-textLink-foreground);text-decoration:underline}',
@@ -79,6 +79,8 @@ function webviewMain(document = globalThis.document, window = globalThis.window,
       status.className = "session-state";
       const completion = { completed: "Finished", failed: "Failed", interrupted: "Stopped" }[tab.completion?.status];
       status.textContent = tab.busy || tab.starting ? "Working" : tab.reconnectable ? "Offline" : completion || (tab.canSend ? "Ready" : "Idle");
+      if (tab.queue?.length) status.textContent += " · " + tab.queue.length + (tab.queuePaused ? " paused" : " queued");
+      if (tab.recovery) status.textContent = "Review" + (tab.queue?.length ? " · " + tab.queue.length : "");
       button.append(label, status);
       button.onclick = () => select(tab.key);
       return button;
@@ -143,6 +145,7 @@ function webviewMain(document = globalThis.document, window = globalThis.window,
     renderSessions();
     byId("chat-title").textContent = tab?.label || "Conversation";
     byId("thread-id").textContent = tab?.threadId ? "Thread: " + tab.threadId : "";
+    byId("worktree").textContent = tab?.cwd ? "Worktree: " + tab.cwd : "";
     byId("status").textContent = tab?.status || "Create a chat to start.";
     const messages = byId("messages");
     const changed = renderedKey !== selected;
@@ -181,6 +184,19 @@ function webviewMain(document = globalThis.document, window = globalThis.window,
     renderedKey = selected;
     byId("composer").hidden = !tab;
     byId("send").disabled = !available || !tab?.canSend;
+    byId("queue").disabled = !available || !tab?.canQueue;
+    const queue = tab?.queue || [];
+    byId("queue-panel").hidden = !queue.length && !tab?.recovery;
+    byId("queue-title").textContent = tab?.recovery ? "Review previous delivery" : "Queue (" + queue.length + ")" + (tab?.queuePaused ? " · paused" : "");
+    byId("queuePause").disabled = !available || !queue.length || tab?.queuePaused;
+    byId("queueResume").disabled = !available || !tab?.canResumeQueue;
+    byId("queueResume").textContent = tab?.recovery ? "Review / resume" : "Resume";
+    byId("queue-items").replaceChildren(...queue.map(entry => {
+      const row = document.createElement("div"); row.className = "queued-item";
+      const label = document.createElement("span"); label.textContent = entry.text; label.title = entry.text;
+      const remove = document.createElement("button"); remove.type = "button"; remove.textContent = "Remove"; remove.disabled = !available || Boolean(tab?.queueSaving);
+      remove.onclick = () => send("queueRemove", { id: entry.id }); row.append(label, remove); return row;
+    }));
     byId("stop").disabled = !available || !tab?.cancellable;
     byId("reconnect").hidden = !tab?.reconnectable;
     byId("reconnect").disabled = !available;
@@ -195,7 +211,7 @@ function webviewMain(document = globalThis.document, window = globalThis.window,
     for (const id of ["model", "permissions", "attach", "clearAttachments"]) byId(id).disabled = !available || !tab?.canSend;
     byId("clearAttachments").hidden = !(tab?.attachments || []).length;
     byId("diff").disabled = !available || !tab?.hasDiff;
-    byId("close").disabled ||= Boolean(tab?.configuring);
+    byId("close").disabled ||= Boolean(tab?.configuring || tab?.queueSaving || queue.length || tab?.recovery);
     for (const id of ["scm", "commit", "settings"]) byId(id).disabled = !available;
   }
 
@@ -216,6 +232,11 @@ function webviewMain(document = globalThis.document, window = globalThis.window,
   byId("resumeId").onclick = () => vscode.postMessage({ type: "resumeId" });
   byId("fallback").onclick = () => vscode.postMessage({ type: "fallback" });
   for (const id of ["model", "permissions", "attach", "clearAttachments", "diff"]) byId(id).onclick = () => send(id);
+  byId("queue").onclick = () => {
+    const text = byId("draft").value;
+    if (available && current()?.canQueue && text.trim()) send("queue", { text });
+  };
+  for (const id of ["queuePause", "queueResume"]) byId(id).onclick = () => send(id);
   for (const id of ["stop", "close", "reconnect", "rename"]) byId(id).onclick = () => send(id);
   for (const action of ["scm", "commit", "settings"]) byId(action).onclick = () => vscode.postMessage({ type: "scm", action });
   byId("composer").onsubmit = event => {
