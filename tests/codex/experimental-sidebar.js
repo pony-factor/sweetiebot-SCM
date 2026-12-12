@@ -76,6 +76,9 @@ function testRenderer() {
   receiveState([a, b, background]);
   assert.equal(el("chat-title").textContent, "Alpha");
   assert.equal(el("tabs").children.find(child => child.dataset.sessionKey === "c").children[1].textContent, "Finished");
+  receiveState([a, b, { ...background, busy: true, approvalCount: 2 }]);
+  assert.equal(el("chat-title").textContent, "Alpha");
+  assert.equal(el("tabs").children.find(child => child.dataset.sessionKey === "c").children[1].textContent, "Approval (2)");
   receiveState([a, b]);
   const before = el("messages").replacements;
   receiveState([a, { ...b, messages: [{ role: "Codex", text: "Background" }] }]);
@@ -197,6 +200,8 @@ async function main() {
   const adapterCommands = new Map();
   let confirmCommit = false;
   let approvalAnswer;
+  let deferredApproval;
+  const approvalDetails = [];
   let enableWrite = false;
   let resumeRecovery = false;
   let failSave = false;
@@ -232,7 +237,7 @@ async function main() {
       },
       async showWarningMessage(_text, options, action) {
         if (action === "Enable for this chat") return enableWrite ? action : undefined;
-        if (action === "Approve once") return approvalAnswer;
+        if (action === "Approve once") { approvalDetails.push(options.detail); return approvalAnswer; }
         if (action === "Resume without replay") return resumeRecovery ? action : undefined;
         return options?.modal && confirmCommit ? "Continue" : undefined;
       },
@@ -278,8 +283,14 @@ async function main() {
     servers.push(server);
     return server;
   }
+  const owners = new Set();
+  const claim = async id => {
+    if (owners.has(id)) throw Error("Thread already owned");
+    owners.add(id);
+    return async () => { owners.delete(id); };
+  };
   const mount = () => {
-    registerExperimentalCodex(vscode, context, backend);
+    registerExperimentalCodex(vscode, context, backend, claim);
     provider.resolveWebviewView({
       webview: {
         postMessage(message) { outputs.push(message); return Promise.resolve(true); },
@@ -358,7 +369,12 @@ async function main() {
   event(servers[0], "item/agentMessage/delta", { threadId: "thread-1", turnId: "turn-a", itemId: "x", delta: "partial" });
   event(servers[0], "item/completed", { threadId: "thread-1", turnId: "turn-a", item: { type: "agentMessage", id: "x", text: "Final A" } });
   event(servers[1], "item/completed", { threadId: "thread-2", turnId: "turn-b", item: { type: "agentMessage", id: "x", text: "Final B" } });
-  assert.deepEqual(latest().map(t => t.messages.map(m => m.text)), [["First", "Final A"], ["Second", "Final B"]]);
+  assert.deepEqual(latest().map(t => t.messages.map(m => m.text)), [["First"], ["Second"]]);
+  event(servers[0], "turn/started", { threadId: "thread-1", turn: { id: "stale-turn" } });
+  event(servers[0], "item/agentMessage/delta", { threadId: "thread-1", turnId: "stale-turn", itemId: "stale", delta: "must not render" });
+  servers[1].finishStart({ turn: { id: "turn-b" } });
+  await second;
+  assert.deepEqual(latest().map(t => t.messages.map(m => m.text)), [["First"], ["Second", "Final B"]]);
   event(servers[1], "item/started", { threadId: "thread-2", turnId: "turn-b", item: { id: "cmd", type: "commandExecution", command: "git status", status: "inProgress" } });
   event(servers[1], "item/commandExecution/outputDelta", { threadId: "thread-2", turnId: "turn-b", itemId: "cmd", delta: "\nclean" });
   assert.equal(latest()[1].messages.at(-1).text, "git status\nclean");
@@ -369,6 +385,24 @@ async function main() {
   assert.deepEqual(responses, [{ threadId: "thread-1", id: "denied", decision: "decline" }, { threadId: "thread-2", id: "approved", decision: "accept" }]);
   servers[1].notify({ id: "network", method: "item/commandExecution/requestApproval", params: { threadId: "thread-2", turnId: "turn-b", networkApprovalContext: { host: "example.com" }, command: "git status" } });
   assert.equal(responses.at(-1).decision, "decline");
+  assert.ok(approvalDetails[0].includes("Thread: thread-2") && approvalDetails[0].includes("Turn: turn-b") && approvalDetails[0].includes("Request: approved"));
+  const beforeDuplicate = responses.length;
+  servers[1].notify({ id: "approved", method: "item/commandExecution/requestApproval", params: { threadId: "thread-2", turnId: "turn-b", itemId: "cmd", command: "git status" } });
+  await settle();
+  assert.equal(responses.length, beforeDuplicate);
+  servers[1].notify({ id: "foreign-request", method: "item/commandExecution/requestApproval", params: { threadId: "thread-1", turnId: "turn-a", itemId: "cmd", command: "git status" } });
+  assert.deepEqual(responses.at(-1), { threadId: "thread-2", id: "foreign-request", decision: "decline" });
+  approvalAnswer = new Promise(resolve => { deferredApproval = resolve; });
+  servers[1].notify({ id: "resolved-elsewhere", method: "item/commandExecution/requestApproval", params: { threadId: "thread-2", turnId: "turn-b", itemId: "cmd", command: "git status" } });
+  assert.equal(latest()[1].approvalCount, 1);
+  event(servers[1], "serverRequest/resolved", { threadId: "thread-1", requestId: "resolved-elsewhere" });
+  assert.equal(latest()[1].approvalCount, 1);
+  event(servers[1], "serverRequest/resolved", { threadId: "thread-2", requestId: "resolved-elsewhere" });
+  assert.equal(latest()[1].approvalCount, 0);
+  const beforeResolved = responses.length;
+  deferredApproval("Approve once");
+  await settle();
+  assert.equal(responses.length, beforeResolved);
   event(servers[1], "turn/diff/updated", { threadId: "thread-2", turnId: "turn-b", diff: "--- a/file\n+++ b/file" });
   assert.equal(latest()[1].hasDiff, true);
   await receive({ type: "diff", key: b });
@@ -380,13 +414,21 @@ async function main() {
   assert.equal(servers[0].calls.filter(c => c.method === "turn/start").length, 1);
   servers[0].finishStart({ turn: { id: "turn-a" } });
   await first;
+  assert.deepEqual(latest()[0].messages.map(m => m.text), ["First", "Final A"]);
+  assert.equal(latest()[0].completion.turnId, "turn-a");
   assert.equal(latest()[0].canSend, false);
   assert.equal(latest()[0].queuePaused, true);
   assert.equal(servers[0].calls.filter(c => c.method === "turn/start").length, 1);
 
-  servers[1].finishStart({ turn: { id: "turn-b" } });
-  await second;
+  approvalAnswer = new Promise(resolve => { deferredApproval = resolve; });
+  servers[1].notify({ id: "cancel-pending", method: "item/commandExecution/requestApproval", params: { threadId: "thread-2", turnId: "turn-b", itemId: "cmd", command: "git status" } });
+  assert.equal(latest()[1].approvalCount, 1);
   await receive({ type: "stop", key: b });
+  assert.deepEqual(responses.at(-1), { threadId: "thread-2", id: "cancel-pending", decision: "cancel" });
+  const beforeCancelled = responses.length;
+  deferredApproval("Approve once");
+  await settle();
+  assert.equal(responses.length, beforeCancelled);
   await receive({ type: "stop", key: b });
   assert.equal(servers[1].calls.filter(c => c.method === "turn/interrupt").length, 1);
   assert.equal(servers[1].calls.at(-1).params.turnId, "turn-b");
@@ -453,6 +495,11 @@ async function main() {
     assert.equal(latest().length, 3);
   }
   assert.equal((await adapter("open", { threadId: "../foreign" })).status, "invalid");
+  owners.add("other-window");
+  assert.equal((await adapter("open", { threadId: "other-window" })).status, "unavailable");
+  assert.deepEqual(servers.at(-1).calls.map(c => c.method), ["account/read"]);
+  assert.equal(owners.has("other-window"), true);
+  owners.delete("other-window");
   const initialCount = servers.length;
   const opening = adapter("open", { threadId: "direct-existing" });
   const duplicate = await adapter("open", { threadId: "direct-existing" });
@@ -467,6 +514,8 @@ async function main() {
   assert.deepEqual(outputs.at(-1), { type: "select", key: latest().at(-1).key });
   const directKey = latest().at(-1).key;
   await receive({ type: "close", key: directKey });
+  await settle();
+  assert.equal(owners.has("direct-existing"), false);
   await receive({ type: "resumeId" });
   assert.equal(servers.length, initialCount + 2);
   assert.equal(latest().at(-1).threadId, "direct-existing");

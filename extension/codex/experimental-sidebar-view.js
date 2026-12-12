@@ -79,6 +79,7 @@ function webviewMain(document = globalThis.document, window = globalThis.window,
       status.className = "session-state";
       const completion = { completed: "Finished", failed: "Failed", interrupted: "Stopped" }[tab.completion?.status];
       status.textContent = tab.busy || tab.starting ? "Working" : tab.reconnectable ? "Offline" : completion || (tab.canSend ? "Ready" : "Idle");
+      if (tab.approvalCount) status.textContent = "Approval (" + tab.approvalCount + ")";
       if (tab.queue?.length) status.textContent += " · " + tab.queue.length + (tab.queuePaused ? " paused" : " queued");
       if (tab.recovery) status.textContent = "Review" + (tab.queue?.length ? " · " + tab.queue.length : "");
       button.append(label, status);
@@ -146,7 +147,7 @@ function webviewMain(document = globalThis.document, window = globalThis.window,
     byId("chat-title").textContent = tab?.label || "Conversation";
     byId("thread-id").textContent = tab?.threadId ? "Thread: " + tab.threadId : "";
     byId("worktree").textContent = tab?.cwd ? "Worktree: " + tab.cwd : "";
-    byId("status").textContent = tab?.status || "Create a chat to start.";
+    byId("status").textContent = (tab?.status || "Create a chat to start.") + (tab?.approvalCount ? " · " + tab.approvalCount + " approval(s) awaiting native confirmation" : "");
     const messages = byId("messages");
     const changed = renderedKey !== selected;
     const nearBottom = messages.scrollHeight - messages.clientHeight - messages.scrollTop < 40;

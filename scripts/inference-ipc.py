@@ -800,11 +800,15 @@ def request(operation, payload, timeout=DEFAULT_TIMEOUT, *, socket_path=None):
     deadline = time.monotonic() + timeout
     path = Path(socket_path) if socket_path is not None else endpoint()
     check_socket(path)
-    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as connection:
-        connection.settimeout(remaining(deadline))
-        connection.connect(str(path))
-        write_frame(connection, message, deadline)
-        response = read_frame(connection, deadline)
+    try:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as connection:
+            connection.settimeout(remaining(deadline))
+            connection.connect(str(path))
+            write_frame(connection, message, deadline)
+            response = read_frame(connection, deadline)
+    except BrokenPipeError:
+        # A peer may reject and close before the client finishes its first write.
+        raise IPCError('Inference IPC request failed') from None
     if (not isinstance(response, dict) or set(response) != {'version', 'ok', 'result'}
             or type(response['version']) is not int or response['version'] != VERSION or response['ok'] is not True):
         raise IPCError('Inference IPC request failed')

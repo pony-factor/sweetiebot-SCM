@@ -463,6 +463,12 @@ class InferenceIPCTests(unittest.TestCase):
 
         self.assertEqual(calls, [('inference.request', {'value': 1})])
 
+    def test_request_normalizes_broken_pipe_as_ipc_error(self):
+        with patch.object(ipc, 'check_socket'), patch.object(ipc.socket, 'socket') as socket_factory:
+            with patch.object(ipc, 'write_frame', side_effect=BrokenPipeError):
+                with self.assertRaisesRegex(ipc.IPCError, 'request failed'):
+                    ipc.request('inference.request', {}, socket_path=self.path)
+
     def test_supervisor_recovers_terminated_manager(self):
         child_code = """import runpy, sys, os, threading
 ipc = runpy.run_path(sys.argv[1])
