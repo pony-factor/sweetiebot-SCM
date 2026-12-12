@@ -423,8 +423,15 @@ def serve(socket_path=None, trusted_root_pid=None, trusted_root_start=None):
 
     wake_recovery = WakeRecovery()
     watcher = threading.Thread(target=wake_recovery.watch, args=(stop,), daemon=True)
-    with inference_ipc.listener(path) as server:
+    with inference_ipc.listener(path) as server, inference_ipc.listener(
+        inference_ipc.restart_control_path(path)
+    ) as control:
+        restart_watcher = threading.Thread(
+            target=inference_ipc.serve_restart_control,
+            args=(control, stop, trusted_root), daemon=True,
+        )
         watcher.start()
+        restart_watcher.start()
         try:
             inference_ipc.serve_forever(
                 server, handlers(wake_recovery), stop, timeout=MANAGER_TIMEOUT,
@@ -432,6 +439,7 @@ def serve(socket_path=None, trusted_root_pid=None, trusted_root_start=None):
             )
         finally:
             stop.set()
+            restart_watcher.join(timeout=2)
             watcher.join(timeout=1)
     return 0
 

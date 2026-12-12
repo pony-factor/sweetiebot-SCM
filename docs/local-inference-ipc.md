@@ -143,6 +143,21 @@ Run the cross-language regression tests with
 `python3 tests/search/inference-manager.py` (Node.js is required for the
 cross-language tests).
 
+### Restart the manager safely
+
+Magic Settings → AI & Spellcheck → Local Inference includes **Restart manager**.
+After confirmation, the authenticated local settings server requests a graceful
+restart of the manager for its current trusted launch tree. A separate private
+Unix control socket accepts only the fixed restart request from kernel-verified
+peers in that tree; the inference operation allowlist is unchanged. The manager
+stops accepting new work, drains already accepted requests, exits, and its
+existing supervisor starts a replacement. The acknowledgement means the restart
+was accepted, not that the replacement is already ready. New requests may
+temporarily fail and are never replayed. The action does not start a missing
+manager, kill processes by PID, restart Ollama, or change saved settings. If
+the control is unavailable, check the manager and open Settings from its VS Code
+launch tree before retrying.
+
 ## Cold-start coordination
 
 A manager creates one `ColdStartCoordinator` for all its concurrent model-backed

@@ -14,6 +14,13 @@ for _sb_parent in _sb_path(__file__).resolve().parents:
 
 from contextlib import contextmanager
 import json
+import os
+import socket
+import subprocess
+import sys
+import tempfile
+import threading
+import time
 import urllib.error
 from types import SimpleNamespace
 import unittest
@@ -572,6 +579,78 @@ class InferenceManagerTests(unittest.TestCase):
         self.assertEqual(result, {
             "manager_error": "http", "status": 503, "queue_wait_ms": 500,
         })
+
+    @unittest.skipUnless(sys.platform.startswith("linux") or sys.platform == "darwin",
+                         "Requires Unix peer credentials")
+    def test_restart_control_replaces_supervised_manager(self):
+        ipc = manager.inference_ipc
+        root = (os.getpid(), ipc.process_info(os.getpid())[1])
+        with tempfile.TemporaryDirectory(dir="/tmp") as directory:
+            path = _sb_path(directory) / "manager.sock"
+            control = ipc.restart_control_path(path)
+            supervisor = subprocess.Popen([
+                sys.executable, str(_sb_path(manager.__file__).resolve()),
+                "--supervise", "--socket-path", str(path),
+                "--trusted-root-pid", str(root[0]), "--trusted-root-start", root[1],
+            ], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            try:
+                def wait_for_manager(previous=None):
+                    deadline = time.monotonic() + 15
+                    while time.monotonic() < deadline:
+                        try:
+                            ipc.check_socket(control)
+                            ipc.check_socket(path)
+                            with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as connection:
+                                connection.settimeout(0.25)
+                                connection.connect(str(path))
+                                pid = ipc.peer_credentials(connection).pid
+                            if pid != previous:
+                                return pid
+                        except (OSError, ipc.IPCError):
+                            pass
+                        time.sleep(0.05)
+                    self.fail("Supervised manager did not become available")
+
+                first = wait_for_manager()
+                # A malformed fixed-control message must not stop the manager.
+                with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as connection:
+                    connection.settimeout(2)
+                    connection.connect(str(control))
+                    ipc.write_frame(connection, {"restart": True, "command": "invalid"},
+                                    time.monotonic() + 1)
+                    self.assertEqual(connection.recv(1), b"")
+                self.assertEqual(wait_for_manager(), first)
+                ipc.restart_manager(socket_path=path, trusted_root=root)
+                self.assertNotEqual(wait_for_manager(first), first)
+            finally:
+                supervisor.terminate()
+                supervisor.wait(timeout=10)
+
+    @unittest.skipUnless(sys.platform.startswith("linux") or sys.platform == "darwin",
+                         "Requires Unix peer credentials")
+    def test_restart_control_rejects_untrusted_peers(self):
+        ipc = manager.inference_ipc
+        root = (os.getpid(), ipc.process_info(os.getpid())[1])
+        stop = threading.Event()
+        with tempfile.TemporaryDirectory(dir="/tmp") as directory:
+            path = _sb_path(directory) / "manager.sock"
+            with ipc.listener(ipc.restart_control_path(path)) as server:
+                thread = threading.Thread(target=ipc.serve_restart_control,
+                                          args=(server, stop, root))
+                thread.start()
+                try:
+                    with patch.object(ipc, "is_trusted_descendant", return_value=False):
+                        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as connection:
+                            connection.settimeout(2)
+                            connection.connect(str(ipc.restart_control_path(path)))
+                            self.assertEqual(connection.recv(1), b"")
+                        self.assertFalse(stop.is_set())
+                        with self.assertRaises(ipc.IPCError):
+                            ipc.restart_manager(socket_path=path, trusted_root=root)
+                finally:
+                    stop.set()
+                    thread.join(timeout=2)
+                self.assertFalse(thread.is_alive())
 
     def test_handler_registry_exposes_only_the_validated_request_operation(self):
         self.assertEqual(manager.handlers(), {"inference.request": manager.handle_request})
