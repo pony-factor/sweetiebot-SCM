@@ -147,6 +147,16 @@ request is never replayed, and a stale or unsafe socket is never replaced
 unless the listener can prove that the previous endpoint explicitly refuses
 connections.
 
+If Ollama terminates while the manager remains live, an explicitly refused
+connection triggers shared Ollama startup recovery under the existing
+account-wide lease. Recovery is limited to the remaining request timeout
+and at most 15 seconds. Only the read-only model inventory request is retried
+within its remaining budget. A refused generation or metadata request
+still fails, but a subsequent independent request can use the recovered
+server. Timeouts, connection resets, HTTP errors, and interrupted responses
+do not trigger startup or replay. Running externally managed servers and
+their configuration remain untouched.
+
 Run the cross-language regression tests with
 `python3 tests/search/inference-ipc.py` and the manager routing regressions with
 `python3 tests/search/inference-manager.py` (Node.js is required for the
