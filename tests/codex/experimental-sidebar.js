@@ -5,7 +5,7 @@ const { registerExperimentalCodex, sidebarHtml, checkAccount, permitsWorkspaceWr
 
 const { webviewMain } = require("../../extension/codex/experimental-sidebar-view");
 const { registerConversationAdapter } = require("../../extension/codex/experimental-sidebar-adapter");
-const { normalizeModels, projectItem, workspaceFile, attachmentFor, parseFileReference } = require("../../extension/codex/experimental-sidebar-features");
+const { normalizeModels, projectItem, projectPlan, workspaceFile, attachmentFor, parseFileReference } = require("../../extension/codex/experimental-sidebar-features");
 
 function testRenderer() {
   const posted = [];
@@ -31,7 +31,7 @@ function testRenderer() {
     focus() { document.activeElement = this; }
     requestSubmit() { this.onsubmit({ preventDefault() {} }); }
   }
-  for (const id of ["tabs", "filter", "messages", "chat-title", "status", "composer", "draft", "send", "stop", "reconnect", "rename", "close", "new", "scm", "commit", "commitAttributed", "settings", "history", "model", "permissions", "attach", "clearAttachments", "attachments", "diff", "fallback", "resumeId", "thread-id", "worktree", "queue-panel", "queue-title", "queue-items", "queue", "queuePause", "queueResume"]) {
+  for (const id of ["tabs", "filter", "messages", "chat-title", "status", "composer", "draft", "send", "stop", "reconnect", "rename", "close", "new", "scm", "commit", "commitAttributed", "settings", "history", "model", "permissions", "attach", "clearAttachments", "attachments", "diff", "fallback", "resumeId", "thread-id", "worktree", "elapsed", "olderMessages", "newerMessages", "messagePage", "queue-panel", "queue-title", "queue-items", "queue", "queuePause", "queueResume"]) {
     elements.set(id, new Element());
   }
   const el = id => elements.get(id);
@@ -119,6 +119,37 @@ function testRenderer() {
   draft("Do not send");
   el("composer").requestSubmit();
   assert.equal(posted.length, sent);
+  const history = Array.from({ length: 145 }, (_, i) => ({ role: "Codex", id: "m-" + i, text: "Message " + i }));
+  receiveState([a, { ...b, messages: history }]);
+  assert.equal(el("messages").children.length, 60);
+  assert.equal(el("messagePage").textContent, "86–145 of 145");
+  const stable = el("messages").children[0], last = el("messages").children.at(-1);
+  const beforeUpdate = stable.replacements;
+  receiveState([a, { ...b, messages: [...history.slice(0, -1), { ...history.at(-1), text: "Streaming final" }] }]);
+  assert.equal(el("messages").children[0], stable);
+  assert.equal(stable.replacements, beforeUpdate);
+  assert.equal(el("messages").children.at(-1), last);
+  el("olderMessages").onclick();
+  assert.equal(el("messagePage").textContent, "26–85 of 145");
+  el("olderMessages").onclick();
+  assert.equal(el("messagePage").textContent, "1–60 of 145");
+  el("newerMessages").onclick();
+  assert.equal(el("messagePage").textContent, "61–120 of 145");
+  el("newerMessages").onclick();
+  assert.equal(el("messagePage").textContent, "86–145 of 145");
+  const tool = { role: "Tool", id: "tool", turnId: "turn", kind: "commandExecution", status: "completed", text: "output" };
+  receiveState([a, { ...b, messages: [tool], durationMs: 65000 }]);
+  const details = el("messages").children[0].children[0];
+  assert.equal(details.tag, "details");
+  assert.equal(details.open, false);
+  details.open = true;
+  details.ontoggle();
+  receiveState([a, { ...b, messages: [{ ...tool, text: "updated output" }], durationMs: 65000 }]);
+  assert.equal(el("messages").children[0].children[0].open, true);
+  assert.equal(el("elapsed").textContent, "Last turn · 1:05");
+  const copy = el("messages").children[0].children[0].children.find(child => child.tag === "button");
+  copy.onclick();
+  assert.deepEqual(posted.at(-1), { type: "copyMessage", key: "b", text: "updated output" });
 }
 
 async function testRouteAdapter() {
@@ -264,6 +295,11 @@ async function testSharedHost() {
   assert.equal(duplicate.status, "existing");
   assert.equal(duplicate.receipt.completion, "completed");
   assert.equal(processes.length, 1);
+  server.notify({ method: "turn/plan/updated", params: { threadId: b.threadId, turnId: "turn-b", explanation: "Plan", plan: [{ step: "Check", status: "completed" }] } });
+  server.notify({ method: "item/completed", params: { threadId: b.threadId, turnId: "turn-b", item: { id: "summary", type: "reasoning", summary: ["Public summary"], content: ["Private reasoning"] } } });
+  assert.ok(latest().find(tab => tab.threadId === b.threadId).messages.some(m => m.kind === "turnPlan" && m.steps[0].step === "Check"));
+  assert.ok(!JSON.stringify(latest()).includes("Private reasoning"));
+  assert.ok(latest().find(tab => tab.threadId === b.threadId).messages.some(m => m.kind === "reasoningSummary" && m.text === "Public summary"));
   server.notify({ method: "turn/completed", params: { threadId: b.threadId, turn: { id: "turn-b", status: "completed" } } });
   const reopenedKey = latest().find(tab => tab.threadId === a.threadId).key;
   await receive({ type: "permissions", key: reopenedKey });
@@ -314,6 +350,8 @@ async function main() {
   assert.equal(await permitsWorkspaceWrite(policyServer(standard, { allowedApprovalPolicies: ["never"] }), "/trusted/project"), false);
   assert.deepEqual(normalizeModels([{ model: "x", hidden: true }, { model: "y", inputModalities: ["text"], supportedReasoningEfforts: [{ reasoningEffort: "high" }] }]).map(m => [m.model, m.image, m.efforts]), [["y", false, ["high"]]]);
   assert.equal(projectItem({ type: "reasoning", id: "hidden", content: ["private"] }, "turn"), null);
+  assert.deepEqual(projectItem({ type: "reasoning", id: "summary", content: ["private"], summary: ["Public summary"] }, "turn"), { role: "Tool", kind: "reasoningSummary", id: "summary", turnId: "turn", status: "completed", text: "Public summary" });
+  assert.deepEqual(projectPlan({ plan: [{ step: "Test", status: "completed" }, { step: "Invalid", status: "bad" }] }, "turn").steps, [{ step: "Test", status: "completed" }]);
   const io = { realpath: async p => p.endsWith("/escape") ? "/outside/file" : p, stat: async () => ({ isFile: () => true, size: 4 }), readFile: async () => Buffer.from("text") };
   assert.equal((await attachmentFor("/trusted/project", "notes.txt", io)).input.text, "User-attached file notes.txt:\ntext");
   await assert.rejects(workspaceFile("/trusted/project", "../outside", io), /outside/);
