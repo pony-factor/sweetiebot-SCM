@@ -695,6 +695,66 @@ class SharedSchedulerTests(unittest.TestCase):
             self.assertEqual(refresh(changed, second), [second, changed])
             self.assertEqual(refresh(), [])  # A successful empty response is authoritative.
 
+    def test_residency_diagnostics_record_only_observed_changes_and_counts(self):
+        first = {"name": "PRIVATE/model:one", "digest": "a" * 64, "context_length": 4096}
+        second = {"name": "PRIVATE/model:two", "digest": "b" * 64, "context_length": 8192}
+        with tempfile.TemporaryDirectory() as folder:
+            directory = Path(folder)
+
+            def refresh(*models):
+                return scheduler.refresh_ollama_residency(
+                    directory, probe=lambda: {"models": list(models)})
+
+            refresh(first)  # First observation is only a baseline.
+            self.assertEqual(scheduler.read_inference_diagnostics(directory), [])
+            refresh(first, second)
+            refresh(first, second)  # Unchanged observations are not reuse evidence.
+            refresh(second)
+            scheduler.refresh_ollama_residency(directory, probe=lambda: None)
+            refresh(first)  # Unknown observations cannot establish eviction or load.
+            records = scheduler.read_inference_diagnostics(directory)
+            self.assertEqual([(r["event"], r["model_count"]) for r in records],
+                             [("model_loaded", 1), ("model_evicted", 1)])
+            self.assertTrue(all(r["outcome"] == "observed" for r in records))
+            raw = (directory / "inference.jsonl").read_text()
+            for secret in ("PRIVATE", first["digest"], second["digest"]):
+                self.assertNotIn(secret, raw)
+            valid = records[0]
+            self.assertIsNone(scheduler.diagnostic_record({**valid, "model_count": True}))
+            self.assertIsNone(scheduler.diagnostic_record({**valid, "model_count": -1}))
+            sanitized = scheduler.diagnostic_record({
+                **valid, "model": "PRIVATE", "prompt": "PRIVATE", "path": "PRIVATE",
+            })
+            self.assertEqual(sanitized, valid)
+
+    def test_fresh_residency_hint_records_candidate_not_confirmed_reuse(self):
+        with tempfile.TemporaryDirectory() as folder:
+            directory = Path(folder)
+            actual_next = scheduler.next_ticket
+            calls = []
+
+            def delayed_ticket(*args, **kwargs):
+                calls.append(1)
+                return actual_next(*args, **kwargs) if len(calls) > 1 else None
+
+            key = ("private:latest", 4096)
+            with patch.object(scheduler, "backend_parallelism", return_value=2), patch.object(
+                scheduler, "next_ticket", side_effect=delayed_ticket
+            ), patch.object(scheduler, "probe_running_models", return_value={"models": []}):
+                with scheduler.request_slot(directory=directory, source="search", operation="/api/chat",
+                                            reserve_mib=8192, memory_probe=lambda: 32768,
+                                            group_key="a" * 64, model_key="b" * 64,
+                                            resident_key=key, residency_probe=lambda value: value == key):
+                    pass
+            records = scheduler.read_inference_diagnostics(directory)
+            self.assertEqual([r["event"] for r in records], [
+                "inference_queued", "inference_admitted", "model_reuse_candidate", "inference_finished",
+            ])
+            self.assertEqual(len({r["request_id"] for r in records}), 1)
+            self.assertEqual(records[2]["outcome"], "candidate")
+            self.assertEqual(records[2]["model_count"], 1)
+            self.assertNotIn("private:latest", json.dumps(records))
+
     def test_residency_unavailable_is_not_an_empty_running_inventory(self):
         with tempfile.TemporaryDirectory() as folder:
             directory = Path(folder)
@@ -998,6 +1058,13 @@ class SharedSchedulerTests(unittest.TestCase):
             records = scheduler.read_inference_diagnostics(directory)
             self.assertEqual([r["coreml_load_ns"] for r in records if "coreml_load_ns" in r],
                              [0, 123456789])
+            lifecycle = [r for r in records if r["event"].startswith("model_")]
+            self.assertEqual([(r["event"], r["model_count"]) for r in lifecycle],
+                             [("model_reused", 1), ("model_loaded", 1)])
+            for event in lifecycle:
+                finished = next(r for r in records if r["event"] == "inference_finished"
+                                and r["request_id"] == event["request_id"])
+                self.assertEqual(finished["outcome"], "completed")
             self.assertNotIn("PRIVATE", json.dumps(records))
         for value in (None, True, -1, 2**53, 0.5, "42"):
             self.assertIsNone(scheduler.response_load_ns({"load_duration": value}))

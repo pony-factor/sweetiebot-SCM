@@ -149,6 +149,7 @@ async function ensureSettingsServer(context, openBrowserWhenReady = false, welco
       stagingGroups: scm.get('stagingGroups', false),
       prewarmBranchWorktrees: scm.get('prewarmBranchWorktrees', true),
       prewarmModels: scm.inspect?.('prewarmModels')?.globalValue ?? [],
+      experimentalCodexSidebar: scm.inspect?.('experimentalCodexSidebar')?.globalValue === true,
       preparedWorktreesPerRepository: scm.get('preparedWorktreesPerRepository', 3),
       replenishPreparedWorktrees: scm.get('replenishPreparedWorktrees', true),
       preparedWorktreeIdleMinutes: scm.get('preparedWorktreeIdleMinutes', 30),
@@ -460,6 +461,7 @@ async function activate(context) {
     throw error;
   }
   require('./privacy-audit').registerPrivacyAudit(vscode, context);
+  require('./codex/experimental-sidebar').registerExperimentalCodex(vscode, context);
   registerEditorWorkspaceHandoff(vscode, context);
   await migrateLegacySettings(vscode);
   require('./search/ollama-scheduler').startModelPrewarm(vscode);

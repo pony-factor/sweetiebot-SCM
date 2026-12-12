@@ -113,6 +113,7 @@ DEFAULT_SETTINGS = {
     "codexCommitContext": False,
     "codexKeepAwake": True,
     "codexWindowLabel": "Codex",
+    "experimentalCodexSidebar": False,
     "hideIncomingSyncCount": False,
     "hideOutgoingSyncCount": True,
     "hideIncomingSyncArrow": False,
@@ -479,6 +480,7 @@ SETTING_KEYS = {
     "codexCommitContext": "sweetiebot.codex-commit-context",
     "codexKeepAwake": "sweetiebot.codex-keep-awake",
     "codexWindowLabel": "sweetiebot.codex-window-label",
+    "experimentalCodexSidebar": "sweetiebot.experimental-codex-sidebar",
     "hideIncomingSyncCount": "sweetiebot.hide-incoming-sync-count",
     "hideOutgoingSyncCount": "sweetiebot.hide-outgoing-sync-count",
     "hideIncomingSyncArrow": "sweetiebot.hide-incoming-sync-arrow",
@@ -604,6 +606,7 @@ VSCODE_SETTINGS = {
         "autoReindex": "workspaceSearchAutoReindex",
     },
     "vscodeSettings": {
+        "experimentalCodexSidebar": "experimentalCodexSidebar",
         "compactWindowButton": "compactWindowButton",
         "hideBottomPanelControls": "hideBottomPanelControls",
         "newWorkspaceWindowButton": "newWorkspaceWindowButton",

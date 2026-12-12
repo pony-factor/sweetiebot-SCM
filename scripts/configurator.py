@@ -43,6 +43,7 @@ from commit_diagnostics_dashboard import (
 )
 from commit_hotkey import read_commit_hotkey, update_commit_hotkey
 from codex_colors import validate_color
+import inference_ipc
 import codex_sticker
 import codex_button_icon
 from branch_names import load_catalog, merge_catalog, parse_imported_packs, parse_name_list, parse_pack_id_list
@@ -367,6 +368,7 @@ SETTINGS = (
     Setting("codexCoauthorEmail", "sweetiebot.codex-coauthor-email", "Commit co-author email", "Email in the Co-authored-by trailer. To link a GitHub account, enter an address associated with that account.", "Message bar", "coauthor_email"),
     Setting("codexCommitContext", "sweetiebot.codex-commit-context", "Local commit messages from Codex text", "When the co-author commit message is blank, use this window's current conversation and staged changes with local Ollama. Codex keeps running.", "AI"),
     Setting("codexKeepAwake", "sweetiebot.codex-keep-awake", "Keep awake while Codex works", "Keep macOS and its display awake and postpone the automatic screensaver while Codex tasks are running. Enabled by default; VS Code's Codex Keep Awake setting can override it.", "Codex"),
+    Setting("experimentalCodexSidebar", "sweetiebot.experimental-codex-sidebar", "Experimental Codex App Server sidebar", "Enable the separate read-only Codex Chats sidebar in trusted local workspaces. The official Codex sidebar remains unchanged. Off by default.", "Codex"),
     Setting("codexWindowLabel", "sweetiebot.codex-window-label", "Codex window label", "Rename the Codex sidebar and its Activity Bar / secondary sidebar title, e.g. CelestAI. Use Codex to restore its original label; apply with app repair and reload VS Code.", "Codex", "text"),
     Setting("hideIncomingSyncCount", "sweetiebot.hide-incoming-sync-count", "Hide incoming count", "Remove the incoming commit count from Sync.", "Source control"),
     Setting("hideOutgoingSyncCount", "sweetiebot.hide-outgoing-sync-count", "Hide outgoing count", "Remove the outgoing commit count from Sync.", "Source control"),
@@ -1300,6 +1302,11 @@ def render_form(
                 '<p>Manage shared local inference and independent feature models here. '
                 'Changing a model does not change other features or their saved preferences.</p>'
                 '<p>Shared Ollama endpoint: <code>http://127.0.0.1:11434</code> (fixed).</p>'
+                + '<div class="setting"><span><strong>Restart inference manager</strong>'
+                  '<small>Stop accepting new requests and finish accepted work before restarting this launch tree’s manager. '
+                  'Ollama and other launch trees are not restarted.</small></span>'
+                  '<button type="button" id="restart-inference-manager">Restart manager</button>'
+                  '<output id="restart-inference-status" role="status" aria-live="polite"></output></div>'
                 + CONCURRENCY_LIMITS_PANEL
                 + "".join(
                     f'<div class="settings-group"><h3>{heading}</h3>'
@@ -1577,6 +1584,24 @@ main{{width:min(1120px,calc(100% - 32px));margin:40px auto 96px}}header{{margin-
 {COAUTHOR_ICON_SCRIPT}
 {PERMISSIONS_SCRIPT}
 {DIAGNOSTICS_SCRIPT}
+const restartInference = document.getElementById('restart-inference-manager');
+if (restartInference) {{
+  restartInference.addEventListener('click', async () => {{
+    if (!window.confirm('Restart the inference manager after accepted requests finish? New requests may temporarily fail. Ollama will not be restarted.')) return;
+    const status = document.getElementById('restart-inference-status');
+    restartInference.disabled = true;
+    status.textContent = 'Requesting restart…';
+    try {{
+      const response = await fetch('/inference-manager/restart' + location.search, {{method: 'POST'}});
+      const result = await response.json();
+      if (!response.ok) throw new Error(result.error || 'Restart was not acknowledged.');
+      status.textContent = 'Restart accepted. The manager will restart after accepted requests finish.';
+    }} catch (error) {{
+      status.textContent = error.message || 'Restart was not acknowledged.';
+      restartInference.disabled = false;
+    }}
+  }});
+}}
 const settingsForm = document.querySelector('form');
 const saveStatus = document.getElementById('save-status');
 const fileIconHex = document.getElementById('fileIconColor');
@@ -2378,7 +2403,7 @@ def run_configurator(
                 self._send("<h1>Not found</h1>", 404)
                 return
             if (urllib.parse.urlsplit(self.path).path.startswith(("/github-apps/", "/ai-review/", "/diagnostics/cancel-inference"))
-                    or urllib.parse.urlsplit(self.path).path == "/kefania-setup/open"):
+                    or urllib.parse.urlsplit(self.path).path in ("/kefania-setup/open", "/inference-manager/restart")):
                 expected = f"http://127.0.0.1:{self.server.server_port}"
                 if self.headers.get("Origin") != expected or self.headers.get("Host") != expected[7:]:
                     self._send_json({"error": "Invalid settings origin."}, 403)
@@ -2395,6 +2420,17 @@ def run_configurator(
                 self._send_json({"error": "Request too large."}, 413)
                 return
             data = self.rfile.read(length)
+            if path == "/inference-manager/restart":
+                if data:
+                    self._send_json({"error": "Unexpected restart request body."}, 400)
+                    return
+                try:
+                    inference_ipc.restart_manager()
+                except (inference_ipc.IPCError, OSError):
+                    self._send_json({"error": "Restart was not acknowledged. Open Settings from the manager’s VS Code launch tree and check the manager before retrying."}, 409)
+                    return
+                self._send_json({"accepted": True}, 202)
+                return
             if path == "/diagnostics/cancel-inference":
                 if length > 128 or self.headers.get("Content-Type") != "application/json":
                     self._send_json({"error": "Invalid cancellation request."}, 400)

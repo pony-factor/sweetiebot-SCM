@@ -170,8 +170,8 @@ class WorkspaceSearchInstallerTests(unittest.TestCase):
         package = workspace_search.render_package(DEFAULTS)
 
         self.assertFalse(DEFAULTS["workspaceSearchActivityBar"])
-        self.assertEqual(list(package["contributes"]["views"]), ["scm"])
-        self.assertNotIn("viewsContainers", package["contributes"])
+        self.assertEqual(list(package["contributes"]["views"]), ["scm", "sweetiebotExperimentalCodex"])
+        self.assertEqual(package["contributes"]["viewsContainers"]["activitybar"][0]["id"], "sweetiebotExperimentalCodex")
         self.assertEqual(package["contributes"]["views"]["scm"][0]["name"], "EFS")
         properties = package["contributes"]["configuration"]["properties"]
         self.assertEqual(DEFAULTS["workspaceSearchPlaceholder"], "Search your workspace…")
@@ -195,6 +195,17 @@ class WorkspaceSearchInstallerTests(unittest.TestCase):
         self.assertIn("const askButton = askEnabled", view)
         self.assertIn("await resolveChatModel(settings)", view)
 
+    def test_experimental_codex_view_survives_both_efs_layouts(self):
+        for activity_bar in (False, True):
+            with self.subTest(activity_bar=activity_bar):
+                contributes = workspace_search.render_package(dict(DEFAULTS, workspaceSearchActivityBar=activity_bar))["contributes"]
+                containers = contributes["viewsContainers"]["activitybar"]
+                self.assertEqual(sum(c["id"] == "sweetiebotExperimentalCodex" for c in containers), 1)
+                view = contributes["views"]["sweetiebotExperimentalCodex"][0]
+                self.assertEqual(view["id"], "sweetiebot.experimentalCodex")
+                self.assertIn("config.sweetiebot.experimentalCodexSidebar", view["when"])
+                self.assertIn("isWorkspaceTrusted", view["when"])
+
     def test_standalone_manifest_uses_activity_bar_and_efs_label(self):
         settings = dict(DEFAULTS, workspaceSearchActivityBar=True)
         package = workspace_search.render_package(settings)
@@ -207,7 +218,7 @@ class WorkspaceSearchInstallerTests(unittest.TestCase):
         self.assertEqual(container["icon"], "media/efs.svg")
         self.assertEqual(
             list(package["contributes"]["views"]),
-            [workspace_search.STANDALONE_CONTAINER_ID, "scm"],
+            [workspace_search.STANDALONE_CONTAINER_ID, "scm", "sweetiebotExperimentalCodex"],
         )
 
 
