@@ -18,7 +18,13 @@ Browse the [documentation index](docs/index.md) for installation, settings, comm
 
 ## Installation
 
-### Requirements
+### Local inference and privacy
+
+Sweetiebot's native AI features are local-only: automatic and manual commit-title generation, draft-title and filename spellchecking, manual text spellchecking, post-commit Markdown spellchecking, workspace embeddings and chat, and sensitive-content classification. Prompts, source text, diffs, embeddings, and inference responses are not sent to external model providers by these workflows. The local inference transports reject unverified or remote Ollama models; there is no automatic cloud inference fallback. Configure Ollama with cloud features disabled (`OLLAMA_NO_CLOUD=1`) and restart it before use. Post-commit Markdown spellchecking requires cloud-disabled Ollama and verified local model metadata.
+
+GitHub fetches, pushes, PR creation, comments, and merges are deliberately online. Explicit ChatGPT/Codex workflows are separate external services and are not covered by the native inference guarantee. Locally generated text can be published by an authorized GitHub action. The local-only guarantee assumes trusted installed Ollama, Core ML, and Inkwell components; it is not an operating-system network sandbox.
+
+## Requirements
 
 - macOS with a supported Visual Studio Code application bundle.
 - Python 3 and Git.
@@ -134,9 +140,9 @@ Spellcheck features have independent controls:
 - **Sweetiebot: Spellcheck Filenames** previews name corrections from the Command Palette or a file context menu; it does not stage or commit a rename automatically.
 - **Case-only filename renames** appear in a separate Source Control group even when Git ignores capitalization changes. Select the entry and confirm **Stage rename** to record the exact new spelling in Git; scanning never changes the index, and ambiguous names are skipped. The `sweetiebot.caseOnlyRenameDetection` setting defaults to `true`; turn it off in Magic Settings globally or set `"sweetiebot.caseOnlyRenameDetection": false` in a repository's `.vscode/settings.json` to opt out there. The group disappears when disabled and returns when enabled.
 - **Post-commit Markdown spellcheck** is **off by default**. When enabled, it proposes changed Markdown prose as unstaged edits for review in **Spellchecks Performed**. Keep or discard reviewed changes before a follow-up commit.
-- **Spellcheck Only** is a separate manual action. The native ChatGPT browser session follows `sweetiebot.chatgptReviewProjectUrl` if configured, otherwise it inherits `sweetiebot.chatgptProjectUrl` (or uses regular chats when neither is set). An inaccessible Project fails rather than silently submitting outside it.
+- **Spellcheck Only** reviews text using the configured local spellcheck model and previews the result in an editor. It never opens ChatGPT or uses a ChatGPT Project.
 
-**Sweetiebot: Suggest Commit Title with ChatGPT Project** is an optional, explicitly initiated command. After your confirmation, it sends a bounded staged diff to the signed-in ChatGPT browser and previews a suggested title. It only fills the Source Control message box after your approval, without committing. It uses the dedicated optional `sweetiebot.chatgptReviewProjectUrl` if present, or the shared `sweetiebot.chatgptProjectUrl` otherwise. **Automatic** commit-title generation and the post-commit Markdown spellchecker continue using local Ollama, including unattended jobs; configuring a ChatGPT Project does not change their model provider.
+**Sweetiebot: Suggest Commit Title Locally** previews a suggested title from a bounded staged diff using the configured local commit model. It fills the Source Control message box only after approval, without committing. ChatGPT Project settings do not affect native inference.
 
 To keep post-commit Markdown spellcheck enabled globally while disabling it in one repository, add to that repository's `.vscode/settings.json`:
 
