@@ -234,7 +234,7 @@ class SettingsOverviewTests(unittest.TestCase):
         source = panel("Source control")
         self.assertIn("<h3>AI commit generation</h3>", ai)
         self.assertIn("Use &lt;emojis&gt; &amp; concise titles", ai)
-        for name in ("commitInstructions", "aiCommit", "aiBackend", "aiCommitModel",
+        for name in ("commitInstructions", "aiCommit",
                      "aiCommitRequestTimeoutSeconds", "aiCommitAttempts",
                      "aiDetailedCommitStyle", "aiEmojiPriorityRules",
                      "codexCommitContext", "chatgptReviewProjectUrl"):
@@ -247,6 +247,52 @@ class SettingsOverviewTests(unittest.TestCase):
         self.assertIn('id="signing-key"', source)
         self.assertRegex(source, r'name="singleRepositoryPerWindow"[^>]*\bchecked\b')
         self.assertIn('>AI</button>', page)
+
+    def test_local_inference_consolidates_controls_without_duplicates(self):
+        current = dict(install.DEFAULT_SETTINGS, aiCommitModel="custom:commit",
+                       spellcheckModel="custom:spell", workspaceSearchChatModel="",
+                       aiReviewModel="custom:review", aiSystemMemoryReserveMiB="8192")
+        page = configurator.render_form(current, ["custom:commit"], "Detected local models",
+                                        "test-token", "Save")
+        match = re.search(
+            r'<section class="settings-panel"[^>]*><h2>Local Inference</h2>(.*?)</section>',
+            page, re.S,
+        )
+        self.assertIsNotNone(match)
+        panel = match.group(1)
+        self.assertIn(">Local Inference</button>", page)
+        self.assertIn("Detected local models", panel)
+        for name in (
+            "workspaceSearchOllamaUrl",
+            "aiSystemMemoryReserveMiB",
+            "aiBackend",
+            "aiCommitModel",
+            "aiCommitLowMemoryModel",
+            "aiLowMemoryGiB",
+            "aiCoremlModel",
+            "aiCoremlLowMemoryModel",
+            "aiCoremlCommand",
+            "spellcheckModel",
+            "spellcheckThinkingEffort",
+            "workspaceSearchEmbeddingModel",
+            "workspaceSearchChatModel",
+            "aiReviewModel",
+            "sensitiveScanModel",
+            "sensitiveScanVisionModel",
+        ):
+            self.assertIn(f'name="{name}"', panel)
+            self.assertEqual(page.count(f'name="{name}"'), 1, name)
+        for name in ("aiCommitModel", "spellcheckModel", "workspaceSearchChatModel",
+                     "aiReviewModel", "aiSystemMemoryReserveMiB"):
+            self.assertIn(f'name="{name}" value="{current[name]}"', panel)
+        values = form_values()
+        for name in ("aiCommitModel", "spellcheckModel", "workspaceSearchChatModel",
+                     "aiReviewModel", "aiSystemMemoryReserveMiB"):
+            values[name] = [current[name]]
+        parsed = configurator.parse_submission(values)
+        for name in ("aiCommitModel", "spellcheckModel", "workspaceSearchChatModel",
+                     "aiReviewModel", "aiSystemMemoryReserveMiB"):
+            self.assertEqual(parsed[name], current[name])
 
     def test_missing_gpg_does_not_claim_no_keys_exist(self):
         status = {"gpgAvailable": False, "configured": "0123456789ABCDEF", "enabled": True, "keys": []}
