@@ -6,7 +6,7 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
-SCRIPT= Path(__file__).resolve().parents[2] / "scripts" / "unified-memory-benchmark.py"
+SCRIPT = Path(__file__).resolve().parents[2] / "scripts" / "unified-memory-benchmark.py"
 SPEC = importlib.util.spec_from_file_location("unified_memory_benchmark", SCRIPT)
 benchmark = importlib.util.module_from_spec(SPEC)
 sys.modules[SPEC.name] = benchmark
@@ -81,7 +81,7 @@ class UnifiedMemoryBenchmarkTests(unittest.TestCase):
                 patch.object(benchmark.subprocess, "run", return_value=result) as run:
             self.assertEqual(benchmark.probe_unified_memory(), sample(600))
         self.assertEqual(run.call_args.args[0], ["/usr/bin/memory_pressure", "-Q"])
-        self.assertEqual(run.call_kwargs["timeout"], 2)
+        self.assertEqual(run.call_args.kwargs["timeout"], 2)
         for operating_system, machine in (("linux", "aarch64"), ("darwin", "x86_64")):
             with patch.object(benchmark.sys, "platform", operating_system), \
                     patch.object(benchmark.platform, "machine", return_value=machine), \
