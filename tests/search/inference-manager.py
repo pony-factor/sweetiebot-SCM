@@ -108,6 +108,30 @@ class InferenceManagerTests(unittest.TestCase):
         self.assertGreater(kwargs["reserve_mib"], 0)
         self.assertEqual(slots[0][0][0], "interactive")
 
+    def test_generation_timing_is_numeric_and_preserves_unary_response(self):
+        response = {"response": "fixture output", "done": True, "eval_count": 10,
+                    "eval_duration": 500000000, "load_duration": 100000000,
+                    "prompt_eval_duration": 200000000}
+        opener = FakeOpener(LOCAL_METADATA, response)
+        slots = []
+        with patch.object(manager, "OPENER", opener), patch.object(
+            manager.ollama_scheduler, "request_slot", side_effect=self.fake_slot(slots)
+        ):
+            result = manager.handle_request(self.request("/api/generate", {
+                "model": "spell:test", "prompt": "fixture", "stream": False,
+            }))
+        self.assertEqual(result, response)
+        self.assertEqual(slots[0][1]["generation_metrics"], {
+            "first_token_estimate_ms": 350, "generation_millitokens_per_second": 20000,
+        })
+        timing = manager.ollama_scheduler.generation_timing
+        for fields in ({"eval_count": True}, {"eval_duration": 0}, {"done": False},
+                       {"eval_duration": 10 ** 400}, {"error": "failed"}):
+            self.assertEqual(timing({**response, **fields}), {})
+        self.assertEqual(timing({**response, "load_duration": None}), {
+            "generation_millitokens_per_second": 20000,
+        })
+
     def test_generation_requires_local_model_verification_before_sending_inputs(self):
         cases = (
             ("fixture:cloud", None, 0),

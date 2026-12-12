@@ -78,7 +78,8 @@ DIAGNOSTIC_EVENTS = frozenset({"inference_queued", "inference_admitted", "infere
 DIAGNOSTIC_OUTCOMES = frozenset({"queued", "admitted", "completed", "failed", "queue_timeout", "queue_full", "cancelled", "abandoned"})
 DIAGNOSTIC_NUMBERS = ("queue_ms", "duration_ms", "reserve_mib", "available_mib", "active_count",
                       "swap_in_bytes", "swap_out_bytes", "ollama_model_bytes", "ollama_vram_bytes",
-                      "ollama_weight_estimate_bytes", "ollama_reconciled_bytes")
+                      "ollama_weight_estimate_bytes", "ollama_reconciled_bytes",
+                      "first_token_estimate_ms", "generation_millitokens_per_second")
 
 
 class QueueFullError(BlockingIOError):
@@ -121,6 +122,30 @@ def diagnostic_record(item):
         if type(value) is int and 0 <= value <= 2**53 - 1:
             result[key] = value
     return result
+
+
+def generation_timing(result):
+    """Extract bounded numeric Ollama timing metadata, never response content.
+
+    Unary results cannot reveal observed first-token latency. Estimate it from
+    load, prompt evaluation and the mean time per generated token instead.
+    """
+    if not isinstance(result, dict) or result.get("error") or result.get("done") is not True:
+        return {}
+    count = result.get("eval_count")
+    duration = result.get("eval_duration")
+    valid = lambda value: type(value) is int and 0 <= value <= 2**53 - 1
+    if not valid(count) or not valid(duration) or not count or not duration:
+        return {}
+    metrics = {}
+    rate = count * 10**12 // duration
+    if rate <= 2**53 - 1:
+        metrics["generation_millitokens_per_second"] = rate
+    load = result.get("load_duration")
+    prompt = result.get("prompt_eval_duration")
+    if valid(load) and valid(prompt):
+        metrics["first_token_estimate_ms"] = (load + prompt + duration // count) // 10**6
+    return metrics
 
 
 def write_diagnostic(directory, **fields):
@@ -1042,7 +1067,8 @@ def workload_priority():
 def request_slot(priority="interactive", *, wait_timeout=WAIT_SECONDS,
                  cancelled=lambda: False, directory=None, reserve_mib=0, context_tokens=None,
                  memory_probe=available_memory_mib, source="unknown", operation="unknown",
-                 group_key="", resident_key=None, residency_probe=probe_residency, model_key=""):
+                 group_key="", resident_key=None, residency_probe=probe_residency, model_key="",
+                 generation_metrics=None):
     """Hold a request lease and optional conservative memory reservation.
 
     Persist priority, arrival, context and memory reservation metadata, and
@@ -1229,6 +1255,11 @@ def request_slot(priority="interactive", *, wait_timeout=WAIT_SECONDS,
             else:
                 snapshot = refresh_ollama_residency(directory, probe=lambda: None)
             memory = snapshot["memory"] if snapshot is not None else None
+        if outcome == "completed" and operation in ("/api/generate", "/api/chat") and isinstance(generation_metrics, dict):
+            timing = {key: generation_metrics[key] for key in (
+                "first_token_estimate_ms", "generation_millitokens_per_second",
+            ) if key in generation_metrics}
+            memory = {**(memory or {}), **timing}
         report("inference_finished", outcome, memory=memory, now=finished_at)
 
 

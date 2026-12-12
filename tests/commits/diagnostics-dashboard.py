@@ -99,6 +99,27 @@ class DiagnosticsSnapshotTests(unittest.TestCase):
             events[:] = [coreml, queue_only, inventory]
             self.assertIsNone(dashboard.read_diagnostics()["summary"]["inferenceMemorySample"])
 
+    def test_generation_timing_summary_excludes_missing_and_failed_samples(self):
+        finished = {"event": "inference_finished", "source": "commit",
+                    "operation": "/api/generate", "outcome": "completed",
+                    "timestamp": "2026-10-22T01:00:00.000+00:00"}
+        events = [
+            {**finished, "first_token_estimate_ms": 200, "generation_millitokens_per_second": 10000},
+            {**finished, "first_token_estimate_ms": 400, "generation_millitokens_per_second": 20000},
+            {**finished},
+            {**finished, "outcome": "failed", "first_token_estimate_ms": 9000},
+        ]
+        with patch.object(dashboard, "_active_jobs", return_value=[]), patch.object(
+            dashboard, "_events", return_value=[]
+        ), patch.object(dashboard, "read_inference_diagnostics", return_value=events):
+            summary = dashboard.read_diagnostics()["summary"]
+            self.assertEqual(summary["averageFirstTokenEstimateMs"], 300)
+            self.assertEqual(summary["averageGenerationMillitokensPerSecond"], 15000)
+            events.clear()
+            summary = dashboard.read_diagnostics()["summary"]
+            self.assertIsNone(summary["averageFirstTokenEstimateMs"])
+            self.assertIsNone(summary["averageGenerationMillitokensPerSecond"])
+
     def test_aggregates_only_active_jobs_and_sanitized_events(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
@@ -294,6 +315,9 @@ assert.match(nodes.get('diag-memory-sample-time').textContent, /^No retained/);
         self.assertIn('>Diagnostics</button>', page)
         self.assertIn("'/diagnostics' + location.search", page)
         self.assertIn("diag-duration", page)
+        self.assertIn('id="diag-first-token"', page)
+        self.assertIn('id="diag-throughput"', page)
+        self.assertIn("not a measured streaming latency", page)
         for field in ("diag-memory-weights", "diag-memory-models", "diag-memory-vram",
                       "diag-memory-reconciled", "diag-memory-sample-time"):
             self.assertIn('id="' + field + '"', page)

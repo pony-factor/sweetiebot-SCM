@@ -706,6 +706,34 @@ class SharedSchedulerTests(unittest.TestCase):
             self.assertFalse(any(r["event"] == "inference_queued" and r["request_id"] == cancelled["request_id"] for r in records))
             self.assertNotIn("private failure text", (directory / "inference.jsonl").read_text())
 
+    def test_generation_metrics_retained_only_on_successful_generation(self):
+        with tempfile.TemporaryDirectory() as folder:
+            directory = Path(folder)
+            metrics = {"first_token_estimate_ms": 350,
+                       "generation_millitokens_per_second": 20000,
+                       "response": "private fixture"}
+            with scheduler.request_slot(directory=directory, source="commit",
+                                        operation="/api/generate", generation_metrics=metrics):
+                pass
+            with self.assertRaises(ValueError):
+                with scheduler.request_slot(directory=directory, source="commit",
+                                            operation="/api/generate", generation_metrics=metrics):
+                    raise ValueError("fixture failure")
+            with scheduler.request_slot(directory=directory, source="commit",
+                                        operation="/api/tags", generation_metrics=metrics):
+                pass
+            records = scheduler.read_inference_diagnostics(directory)
+            measured = [r for r in records if "first_token_estimate_ms" in r]
+            self.assertEqual(len(measured), 1)
+            self.assertEqual(measured[0]["outcome"], "completed")
+            self.assertEqual(measured[0]["event"], "inference_finished")
+            self.assertEqual(measured[0]["first_token_estimate_ms"], 350)
+            self.assertEqual(measured[0]["generation_millitokens_per_second"], 20000)
+            self.assertNotIn("private fixture", json.dumps(records))
+            self.assertNotIn("first_token_estimate_ms", scheduler.diagnostic_record({
+                **measured[0], "first_token_estimate_ms": True,
+            }))
+
     def test_diagnostics_rotation_and_malformed_record_rejection(self):
         with tempfile.TemporaryDirectory() as folder:
             directory = Path(folder)

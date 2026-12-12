@@ -38,6 +38,10 @@ Optional per-model ceilings use a private `model-limits.json` file in the same s
 
 Magic Settings → Message bar → **Codex co-author button icon** uses `assets/imgs/sweetiebot.png` by default. You can upload a local PNG, JPEG, GIF or WebP (up to 2 MB), or reset to Sweetiebot. Uploaded artwork remains in private local app data and is never written to the repository or Git settings. Click **Rebuild app** after changes to update the SCM button. The co-author commit behavior and trailer remain unchanged.
 
+## Generation performance diagnostics
+
+Open Magic Settings → System & Diagnostics → Diagnostics to see retained successful managed Ollama generation throughput (output tokens per generation second) and estimated time to first token. The non-streaming manager estimates first-token latency using provider-reported model load, prompt evaluation, and mean output-token duration; it excludes scheduler queue wait and transport, and is not an observed streaming latency. Missing timing metadata, failed requests, and unsupported backends do not contribute to these averages. Only bounded numeric timing metadata is retained; prompts and generated responses are not logged.
+
 ## System memory reserve
 
 In Magic Settings → AI & Spellcheck → Local Inference, set **System memory reserve (MiB)** to the system headroom required before admitting overlapping inference requests (default 4096 MiB, or 4 GiB). The same global preference applies to all shared scheduler clients, including Core ML; repository-local Git settings do not override it. Set it manually with `git config --global sweetiebot.ai-system-memory-reserve-mib 8192` to reserve 8 GiB. Values must be positive whole MiB (up to 2147483647); missing, invalid, or unreadable settings use the 4096 MiB default.

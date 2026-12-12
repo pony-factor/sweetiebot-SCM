@@ -268,11 +268,13 @@ def ollama_request(endpoint, body, timeout, priority, include_queue_wait=False,
     group = ollama_scheduler.model_group_key(endpoint, prepared)
     resident = ollama_scheduler.residency_key(endpoint, prepared) if group else None
     model = ollama_scheduler.model_identity(endpoint, prepared, backend="ollama")
+    generation_metrics = {}
     waited = 0.0
     try:
         with ollama_scheduler.request_slot(
             priority, reserve_mib=reservation, source="commit", operation=endpoint,
             group_key=group, resident_key=resident, model_key=model,
+            generation_metrics=generation_metrics,
         ) as waited:
             if wake_recovery is not None:
                 timeout = wake_recovery.prepare(timeout)
@@ -293,6 +295,8 @@ def ollama_request(endpoint, body, timeout, priority, include_queue_wait=False,
             )
             with response:
                 result = json.loads(response.read().decode("utf-8"))
+            if endpoint == "/api/generate":
+                generation_metrics.update(ollama_scheduler.generation_timing(result))
     except Exception as error:
         if include_queue_wait:
             return _manager_error(error, waited)
