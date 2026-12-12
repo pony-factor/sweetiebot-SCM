@@ -41,6 +41,23 @@ except ImportError:
 OLLAMA_BASE = "http://127.0.0.1:11434"
 ALLOWED_ENDPOINTS = frozenset({"/api/tags", "/api/show", "/api/generate"})
 MANAGER_TIMEOUT = 1200
+# The transport also has a separate 16 MiB cap on the entire IPC frame.
+MAX_REQUEST_BYTES = 4 * 1024 * 1024
+MAX_REQUEST_DEPTH = 24
+MAX_CONTAINER_ITEMS = 1024
+MAX_REQUEST_NODES = 16384
+MAX_INPUT_BYTES = 128 * 1024
+MAX_CONTEXT_TOKENS = 262144
+MAX_OUTPUT_TOKENS = 32768
+DEFAULT_OUTPUT_TOKENS = 1024
+GENERATION_INTEGER_LIMITS = {
+    "num_ctx": (1, MAX_CONTEXT_TOKENS),
+    "num_predict": (1, MAX_OUTPUT_TOKENS),
+    "num_batch": (1, 4096),
+    "num_thread": (1, 256),
+    "num_gpu": (-1, 256),
+    "main_gpu": (0, 255),
+}
 
 
 class NoOllamaRedirect(urllib.request.HTTPRedirectHandler):
@@ -58,13 +75,76 @@ def valid_model_name(value):
             and bool(ollama_scheduler.MODEL_TAG.fullmatch(value)))
 
 
+def validate_request_size(value):
+    """Reject excessive or non-JSON data before scheduler or backend work."""
+    pending = [(value, 0)]
+    count = 0
+    while pending:
+        item, depth = pending.pop()
+        count += 1
+        if count > MAX_REQUEST_NODES or depth > MAX_REQUEST_DEPTH:
+            raise ValueError("Inference manager request is too complex")
+        if isinstance(item, dict):
+            if len(item) > MAX_CONTAINER_ITEMS:
+                raise ValueError("Too many inference request parameters")
+            for key, child in item.items():
+                if not isinstance(key, str) or len(key) > 256:
+                    raise ValueError("Invalid inference request parameter name")
+                pending.append((child, depth + 1))
+        elif isinstance(item, list):
+            if len(item) > MAX_CONTAINER_ITEMS:
+                raise ValueError("Too many inference request items")
+            pending.extend((child, depth + 1) for child in item)
+        elif isinstance(item, str):
+            if len(item) > MAX_REQUEST_BYTES:
+                raise ValueError("Inference manager request is too large")
+            try:
+                item.encode("utf-8")
+            except UnicodeError:
+                raise ValueError("Invalid inference request text") from None
+        elif type(item) is int:
+            if not -(2**63) <= item < 2**63:
+                raise ValueError("Inference request integer is out of range")
+        elif type(item) is float:
+            if not math.isfinite(item):
+                raise ValueError("Invalid inference request number")
+        elif item is not None and type(item) is not bool:
+            raise ValueError("Invalid inference request value")
+
+    # Count the same compact ASCII-escaped JSON representation used by IPC.
+    # Incremental encoding avoids allocating a second full serialized request.
+    size = 0
+    encoder = json.JSONEncoder(ensure_ascii=True, allow_nan=False, separators=(",", ":"))
+    for chunk in encoder.iterencode(value):
+        size += len(chunk)
+        if size > MAX_REQUEST_BYTES:
+            raise ValueError("Inference manager request is too large")
+
+
+def validate_generation_limits(body):
+    options = body.get("options", {})
+    for name, (minimum, maximum) in GENERATION_INTEGER_LIMITS.items():
+        if name in options:
+            parameter = options[name]
+            if type(parameter) is not int or not minimum <= parameter <= maximum:
+                raise ValueError("Inference generation parameter is out of range")
+    input_size = ollama_scheduler.input_bytes(body)
+    if input_size > MAX_INPUT_BYTES:
+        raise ValueError("Inference generation input is too large")
+    if "num_ctx" not in options:
+        output = options.get("num_predict", DEFAULT_OUTPUT_TOKENS)
+        if ollama_scheduler.warm_context(input_size + output + 512) > MAX_CONTEXT_TOKENS:
+            raise ValueError("Inference generation context is too large")
+
+
 def validate_request(value):
     if not isinstance(value, dict):
         raise ValueError("Invalid inference manager request")
+    validate_request_size(value)
     backend = value.get("backend")
     required = {"backend", "endpoint", "payload", "timeout", "priority"}
     expected = required | ({"coreml_command", "coreml_models"} if backend == "coreml" else set())
-    if backend not in {"ollama", "coreml"} or set(value) not in (
+    if not isinstance(backend, str) or backend not in {"ollama", "coreml"} or set(value) not in (
         expected, expected | {"include_queue_wait"},
     ):
         raise ValueError("Invalid inference manager request")
@@ -75,7 +155,7 @@ def validate_request(value):
     body = value["payload"]
     timeout = value["timeout"]
     priority = value["priority"]
-    if endpoint not in ALLOWED_ENDPOINTS:
+    if not isinstance(endpoint, str) or endpoint not in ALLOWED_ENDPOINTS:
         raise ValueError("Unsupported inference manager endpoint")
     if (type(timeout) not in (int, float) or not math.isfinite(timeout)
             or timeout <= 0 or timeout > 900):
@@ -94,6 +174,8 @@ def validate_request(value):
           or ("options" in body and not isinstance(body["options"], dict))
           or ("format" in body and not isinstance(body["format"], (str, dict)))):
         raise ValueError("Invalid inference generation request")
+    if endpoint == "/api/generate":
+        validate_generation_limits(body)
 
     if backend == "coreml":
         command = value["coreml_command"]
@@ -132,6 +214,11 @@ def _manager_error(error, waited):
 
 
 def ollama_request(endpoint, body, timeout, priority, include_queue_wait=False):
+    if endpoint == "/api/generate":
+        # Never leave output generation unbounded at the provider. Preserve
+        # every explicit, validated setting and the caller's original payload.
+        body = {**body, "options": {"num_predict": DEFAULT_OUTPUT_TOKENS,
+                                    **body.get("options", {})}}
     prepared = ollama_scheduler.inference_payload(endpoint, body)
     reservation = ollama_scheduler.reservation_mib(endpoint, prepared)
     group = ollama_scheduler.model_group_key(endpoint, prepared)
