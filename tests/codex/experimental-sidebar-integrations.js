@@ -72,6 +72,8 @@ function testSafeOAuthUrl() {
   assert.equal(safeAuthorizationUrl("https://login.example.invalid/authorize"), "https://login.example.invalid/authorize");
   assert.equal(safeAuthorizationUrl("http://localhost:3000/authorize"), "http://localhost:3000/authorize");
   assert.equal(safeAuthorizationUrl("http://login.example.invalid/authorize"), null);
+  assert.equal(safeAuthorizationUrl("https://login.example.invalid:999999/authorize"), null);
+  assert.equal(safeAuthorizationUrl("https://login.example.invalid@localhost/authorize"), null);
   assert.equal(safeAuthorizationUrl("javascript:alert(1)"), null);
   assert.equal(safeAuthorizationUrl("data:text/html,hi"), null);
   assert.equal(safeAuthorizationUrl("https://user:pass@example.invalid/"), null);

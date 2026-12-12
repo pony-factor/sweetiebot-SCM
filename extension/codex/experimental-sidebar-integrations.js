@@ -128,8 +128,9 @@ function safeAuthorizationUrl(value) {
   if (!match) return null;
   const protocol = match[1].toLowerCase() + ":";
   const authority = match[2];
-  if (authority.includes("@") || /[\s\\]/.test(authority)) return null;
-  const hostname = authority.replace(/:\d+$/, "").toLowerCase();
+  const hostPort = /^(\[[0-9a-f:.]+\]|[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?)(?::([0-9]{1,5}))?$/i.exec(authority);
+  if (!hostPort || hostPort[1].includes("..") || (hostPort[2] && Number(hostPort[2]) > 65535)) return null;
+  const hostname = hostPort[1].toLowerCase();
   const localHttp = protocol === "http:" && ["localhost", "127.0.0.1", "[::1]"].includes(hostname);
   if ((protocol !== "https:" && !localHttp) || !hostname) return null;
   return candidate;

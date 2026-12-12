@@ -305,7 +305,7 @@ function registerExperimentalCodex(vscode, context, makeServer,
       if (pending && params.threadId === tab.threadId && params.name === pending.name &&
           (!params.loginId || !pending.loginId || params.loginId === pending.loginId)) {
         tab.oauthLogin = null;
-        tab.oauthStatus = params.success === true ? "MCP sign-in completed; refreshing status…" : "MCP sign-in failed. " + bounded(params.error, 500);
+        tab.oauthStatus = params.success === true ? "MCP sign-in completed; refreshing status…" : "MCP sign-in failed. Check the server status and authentication configuration."; 
         render();
         if (params.success === true) void refreshIntegrations(tab, true);
       }
@@ -317,7 +317,6 @@ function registerExperimentalCodex(vscode, context, makeServer,
         tab.mcpStartup[params.name] = {
           status: bounded(params.status, 40),
           failureReason: bounded(params.failureReason, 80),
-          error: bounded(params.error, 500)
         };
         if (params.failureReason === "reauthenticationRequired" && tab.integrations) {
           const serverInfo = tab.integrations.mcp.find(server => server.name === params.name);
