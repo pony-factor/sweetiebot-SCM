@@ -31,7 +31,7 @@ function testRenderer() {
     focus() { document.activeElement = this; }
     requestSubmit() { this.onsubmit({ preventDefault() {} }); }
   }
-  for (const id of ["tabs", "filter", "messages", "chat-title", "status", "composer", "draft", "send", "stop", "reconnect", "rename", "close", "new", "scm", "commit", "commitAttributed", "settings", "history", "model", "permissions", "attach", "clearAttachments", "attachments", "diff", "fallback", "resumeId", "thread-id", "worktree", "elapsed", "olderMessages", "newerMessages", "messagePage", "queue-panel", "queue-title", "queue-items", "queue", "queuePause", "queueResume"]) {
+  for (const id of ["tabs", "filter", "messages", "chat-title", "status", "composer", "draft", "send", "stop", "reconnect", "rename", "close", "new", "scm", "commit", "commitAttributed", "settings", "history", "model", "permissions", "attach", "attachSelection", "clearAttachments", "attachments", "attachmentItems", "saveDraft", "draftStatus", "promptPrevious", "promptNext", "diff", "fallback", "resumeId", "thread-id", "worktree", "elapsed", "olderMessages", "newerMessages", "messagePage", "queue-panel", "queue-title", "queue-items", "queue", "queuePause", "queueResume", "queue-editor", "queueEditText", "queueEditCancel", "queueEditSave"]) {
     elements.set(id, new Element());
   }
   const el = id => elements.get(id);
@@ -58,12 +58,18 @@ function testRenderer() {
   assert.equal(el("queue-title").textContent, "Queue (1) · paused");
   el("queue-items").children[0].children[1].onclick();
   assert.deepEqual(posted.at(-1), { type: "queueRemove", key: "a", id: "q-1" });
+  el("queue-items").children[0].children.find(child => child.textContent === "Edit").onclick();
+  el("queueEditText").value = "Edited queue\nSecond line";
+  el("queueEditSave").onclick();
+  assert.deepEqual(posted.at(-1), { type: "queueEdit", key: "a", id: "q-1", text: "Edited queue\nSecond line" });
   el("queueResume").onclick();
   assert.deepEqual(posted.at(-1), { type: "queueResume", key: "a" });
   receiveState([a]);
   el("resumeId").onclick();
   assert.deepEqual(posted.at(-1), { type: "resumeId" });
   draft("Draft A");
+  el("saveDraft").onclick();
+  assert.deepEqual(posted.at(-1), { type: "saveDraft", key: "a", text: "Draft A" });
   el("messages").scrollTop = 42;
   receiveState([a, b]);
   assert.equal(el("chat-title").textContent, "Beta");
@@ -101,6 +107,16 @@ function testRenderer() {
   assert.equal(el("draft").value, "Edited B");
   receive({ data: { type: "accepted", key: "b", text: "Edited B" } });
   assert.equal(el("draft").value, "");
+  receiveState([a, { ...b, messages: [{ role: "You", text: "Earlier prompt" }], attachments: ["notes.txt"] }]);
+  draft("New draft");
+  el("promptPrevious").onclick();
+  assert.equal(el("draft").value, "Earlier prompt");
+  el("promptNext").onclick();
+  assert.equal(el("draft").value, "New draft");
+  el("attachmentItems").children[0].onclick();
+  assert.deepEqual(posted.at(-1), { type: "removeAttachment", key: "b", index: 0, name: "notes.txt" });
+  el("attachSelection").onclick();
+  assert.deepEqual(posted.at(-1), { type: "attachSelection", key: "b" });
   el("commit").onclick();
   assert.deepEqual(posted.at(-1), { type: "scm", action: "commit" });
   receiveState([a, { ...b, scmAttributed: true }]);
@@ -524,6 +540,14 @@ async function main() {
   assert.deepEqual(latest()[0].queue.map(q => q.text), ["Queued A first", "Queued A second"]);
   assert.equal(latest()[1].queue.length, 0);
   await receive({ type: "queuePause", key: a });
+  const queueIds = latest()[0].queue.map(q => q.id);
+  await receive({ type: "queueEdit", key: a, id: queueIds[0], text: "Edited first\nMultiline" });
+  await receive({ type: "queueMove", key: a, id: queueIds[0], direction: 1 });
+  assert.deepEqual(latest()[0].queue.map(q => q.text), ["Queued A second", "Edited first\nMultiline"]);
+  await receive({ type: "queueMove", key: a, id: queueIds[0], direction: -1 });
+  await receive({ type: "queueEdit", key: a, id: queueIds[0], text: "Queued A first" });
+  await receive({ type: "saveDraft", key: a, text: "Persistent draft A" });
+  assert.equal(latest()[0].savedDraft, "Persistent draft A");
   await receive({ type: "close", key: a });
   assert.equal(latest().length, 2);
   assert.equal(servers[0].closed, false);
@@ -624,6 +648,7 @@ async function main() {
   assert.equal(servers[2].calls[2].method, "thread/resume");
   assert.equal(servers[2].calls[2].params.threadId, "thread-1");
   assert.equal(latest()[0].queuePaused, true);
+  assert.equal(latest()[0].savedDraft, "Persistent draft A");
   assert.deepEqual(latest()[0].queue.map(q => q.text), ["Queued A first", "Queued A second"]);
   assert.equal(servers[2].calls.filter(c => c.method === "turn/start").length, 0);
   const restoredKey = latest()[0].key;
@@ -775,6 +800,8 @@ async function main() {
   event(recoveredServer, "account/updated", { authMode: "chatgpt" });
   assert.equal(latest().find(t => t.threadId === "thread-1").canSend, true);
   event(reopenedServer, "account/updated", { authMode: "chatgpt" });
+  assert.ok(latest().every(t => !t.savedDraft));
+  assert.ok(outputs.some(x => x.type === "resetDrafts"));
   await settle();
   assert.ok(latest().every(t => t.queue.length === 0));
   assert.ok(latest().every(t => !t.canSend && !t.writeMode && t.messages.length === 0));
