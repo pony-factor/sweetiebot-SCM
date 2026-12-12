@@ -31,7 +31,7 @@ function testRenderer() {
     focus() { document.activeElement = this; }
     requestSubmit() { this.onsubmit({ preventDefault() {} }); }
   }
-  for (const id of ["tabs", "filter", "messages", "chat-title", "status", "composer", "draft", "send", "stop", "reconnect", "rename", "close", "new", "scm", "commit", "commitAttributed", "settings", "history", "model", "permissions", "attach", "attachSelection", "clearAttachments", "attachments", "attachmentItems", "saveDraft", "draftStatus", "promptPrevious", "promptNext", "diff", "fallback", "resumeId", "thread-id", "worktree", "elapsed", "olderMessages", "newerMessages", "messagePage", "queue-panel", "queue-title", "queue-items", "queue", "queuePause", "queueResume", "queue-editor", "queueEditText", "queueEditCancel", "queueEditSave"]) {
+  for (const id of ["tabs", "filter", "messages", "chat-title", "status", "composer", "draft", "send", "stop", "reconnect", "rename", "close", "new", "scm", "commit", "commitAttributed", "settings", "history", "model", "permissions", "attach", "attachSelection", "clearAttachments", "attachments", "attachmentItems", "saveDraft", "draftStatus", "promptPrevious", "promptNext", "diff", "fallback", "resumeId", "thread-id", "worktree", "elapsed", "usagePanel", "accountInfo", "quotaInfo", "tokenInfo", "refreshUsage", "manageAccount", "olderMessages", "newerMessages", "messagePage", "queue-panel", "queue-title", "queue-items", "queue", "queuePause", "queueResume", "queue-editor", "queueEditText", "queueEditCancel", "queueEditSave"]) {
     elements.set(id, new Element());
   }
   const el = id => elements.get(id);
@@ -163,6 +163,16 @@ function testRenderer() {
   receiveState([a, { ...b, messages: [{ ...tool, text: "updated output" }], durationMs: 65000 }]);
   assert.equal(el("messages").children[0].children[0].open, true);
   assert.equal(el("elapsed").textContent, "Last turn · 1:05");
+  receiveState([a, { ...b, account: { type: "chatgpt", plan: "plus", workspace: "Personal" }, canRefreshUsage: true, limits: { observedAt: Date.now(), ordinaryAllowed: false, buckets: [{ name: "Codex", primary: { usedPercent: 25, minutes: 300, resetsAt: 0 }, secondary: { usedPercent: 50, minutes: 10080, resetsAt: null } }] }, tokenUsage: { total: 400, last: 100, contextWindow: 1000 } }]);
+  assert.equal(el("accountInfo").textContent, "ChatGPT · plus · Personal");
+  assert.match(el("quotaInfo").textContent, /5-hour: 75% remaining.*Reset time reached; refresh to verify/);
+  assert.match(el("quotaInfo").textContent, /Weekly: 50% remaining/);
+  assert.match(el("quotaInfo").textContent, /Included usage blocked/);
+  assert.match(el("tokenInfo").textContent, /Last reported tokens: 100/);
+  el("refreshUsage").onclick();
+  assert.deepEqual(posted.at(-1), { type: "refreshUsage", key: "b" });
+  el("manageAccount").onclick();
+  assert.deepEqual(posted.at(-1), { type: "fallback" });
   const copy = el("messages").children[0].children[0].children.find(child => child.tag === "button");
   copy.onclick();
   assert.deepEqual(posted.at(-1), { type: "copyMessage", key: "b", text: "updated output" });
@@ -251,7 +261,8 @@ async function testSharedHost() {
       async initialize() { calls.push("initialize"); return { userAgent: "codex_cli_rs/0.177.3 (test)", platformFamily: "unix", platformOs: "linux" }; },
       async request(method, params) {
         calls.push(method);
-        if (method === "account/read") return { requiresOpenaiAuth: false, account: null };
+        if (method === "account/read") return { requiresOpenaiAuth: true, account: { type: "chatgpt", planType: "plus", workspaceName: "Personal", email: "private@example.invalid" }, userId: "private-user-id" };
+        if (method === "account/rateLimits/read") return { ordinaryUsageAllowed: true, accountId: "private-account-id", rateLimits: { limitId: "codex", primary: { usedPercent: 20, windowDurationMins: 300, resetsAt: 2000000000 } } };
         if (method === "config/read") return { config: { sandbox_mode: "workspace-write", approval_policy: "on-request", approvals_reviewer: "user" } };
         if (method === "configRequirements/read") return { requirements: null };
         if (method === "thread/start") return { thread: { id: "shared-" + (++counter), cwd: directory, status: { type: "idle" } } };
@@ -285,6 +296,14 @@ async function testSharedHost() {
   const [a, b] = latest();
   assert.ok(a.canSend && b.canSend);
   const server = processes[0];
+  assert.deepEqual(a.account, { type: "chatgpt", plan: "plus", workspace: "Personal", requiresAuth: true });
+  await receive({ type: "refreshUsage", key: a.key });
+  assert.equal(latest()[0].limits.ordinaryAllowed, true);
+  assert.equal(latest()[0].limits.buckets[0].primary.usedPercent, 20);
+  assert.equal(latest()[1].limits, null);
+  server.notify({ method: "account/rateLimits/updated", params: { rateLimits: { limitId: "codex", primary: { usedPercent: 80 } } } });
+  assert.ok(latest().every(tab => tab.limits.ordinaryAllowed === null && tab.limits.buckets[0].primary.usedPercent === 80));
+  assert.ok(!JSON.stringify(latest()).includes("private-"));
   const tracked = { cwd, threadId: a.threadId, requestId: "shared-task-1" };
   const first = handlers.get("sweetiebot.celestai.dispatch")({ ...tracked, text: "First shared" });
   const second = receive({ type: "send", key: b.key, text: "Second shared" });
@@ -296,6 +315,11 @@ async function testSharedHost() {
   const [admitted] = await Promise.all([first, second]);
   assert.equal(admitted.status, "admitted");
   assert.equal(admitted.receipt.turnId, "turn-a");
+  server.notify({ method: "thread/tokenUsage/updated", params: { threadId: a.threadId, turnId: "foreign", tokenUsage: { total: { totalTokens: 999 } } } });
+  assert.equal(latest()[0].tokenUsage, null);
+  server.notify({ method: "thread/tokenUsage/updated", params: { threadId: a.threadId, turnId: "turn-a", tokenUsage: { total: { totalTokens: 500 }, last: { totalTokens: 100 }, modelContextWindow: 1000 } } });
+  assert.deepEqual(latest()[0].tokenUsage, { total: 500, last: 100, contextWindow: 1000 });
+  assert.equal(latest()[1].tokenUsage, null);
   assert.deepEqual(latest().map(tab => tab.messages.map(m => m.text)), [["First shared", "turn-a"], ["Second shared", "turn-b"]]);
   server.notify({ method: "turn/completed", params: { threadId: a.threadId, turn: { id: "turn-a", status: "completed" } } });
   const receipt = await handlers.get("sweetiebot.celestai.dispatchStatus")(tracked);
