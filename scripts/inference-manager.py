@@ -60,13 +60,35 @@ def valid_model_name(value):
             and bool(ollama_scheduler.MODEL_TAG.fullmatch(value)))
 
 
+def validate_generation_payload(body):
+    """Validate the live manager's non-streaming generation contract."""
+    if (not isinstance(body, dict) or not valid_model_name(body.get("model"))
+            or not isinstance(body.get("prompt"), str) or body.get("stream") is not False
+            or set(body) - {"model", "prompt", "stream", "options", "format", "think", "keep_alive"}
+            or ("options" in body and not isinstance(body["options"], dict))
+            or ("format" in body and body["format"] != "json"
+                and not isinstance(body["format"], dict))):
+        raise ValueError("Invalid inference generation request")
+    if "think" in body:
+        think = body["think"]
+        if type(think) is not bool and (
+            not isinstance(think, str) or think not in {"low", "medium", "high"}
+        ):
+            raise ValueError("Invalid inference thinking mode")
+    if "keep_alive" in body:
+        duration = body["keep_alive"]
+        if not (isinstance(duration, str) or type(duration) is int
+                or (type(duration) is float and math.isfinite(duration))):
+            raise ValueError("Invalid inference residency duration")
+
+
 def validate_request(value):
     if not isinstance(value, dict):
         raise ValueError("Invalid inference manager request")
     backend = value.get("backend")
     required = {"backend", "endpoint", "payload", "timeout", "priority"}
     expected = required | ({"coreml_command", "coreml_models"} if backend == "coreml" else set())
-    if backend not in {"ollama", "coreml"} or set(value) not in (
+    if not isinstance(backend, str) or backend not in {"ollama", "coreml"} or set(value) not in (
         expected, expected | {"include_queue_wait"},
     ):
         raise ValueError("Invalid inference manager request")
@@ -77,12 +99,11 @@ def validate_request(value):
     body = value["payload"]
     timeout = value["timeout"]
     priority = value["priority"]
-    if endpoint not in ALLOWED_ENDPOINTS:
+    if not isinstance(endpoint, str) or endpoint not in ALLOWED_ENDPOINTS:
         raise ValueError("Unsupported inference manager endpoint")
-    if (type(timeout) not in (int, float) or not math.isfinite(timeout)
-            or timeout <= 0 or timeout > 900):
+    if type(timeout) not in (int, float) or not 0 < timeout <= 900:
         raise ValueError("Invalid inference manager timeout")
-    if priority not in ollama_scheduler.PRIORITY_ORDER:
+    if not isinstance(priority, str) or priority not in ollama_scheduler.PRIORITY_ORDER:
         raise ValueError("Invalid inference manager priority")
     if endpoint == "/api/tags":
         if body is not None:
@@ -91,11 +112,8 @@ def validate_request(value):
         if (not isinstance(body, dict) or set(body) != {"model"}
                 or not valid_model_name(body.get("model"))):
             raise ValueError("Invalid model metadata request")
-    elif (not isinstance(body, dict) or not valid_model_name(body.get("model"))
-          or not isinstance(body.get("prompt"), str) or body.get("stream") is not False
-          or ("options" in body and not isinstance(body["options"], dict))
-          or ("format" in body and not isinstance(body["format"], (str, dict)))):
-        raise ValueError("Invalid inference generation request")
+    else:
+        validate_generation_payload(body)
 
     if backend == "coreml":
         command = value["coreml_command"]
@@ -198,6 +216,52 @@ class WakeRecovery:
             self.recovery_lock.release()
 
 
+def open_ollama_request(request, timeout, retry_inventory=False):
+    deadline = time.monotonic() + timeout
+    try:
+        response = OPENER.open(request, timeout=timeout)
+    except urllib.error.URLError as error:
+        # A refused connection can indicate a terminated server. Reuse
+        # the account-wide startup lease; never restart on a timeout,
+        # reset, HTTP error, or failure while consuming a response.
+        if (not isinstance(error.reason, ConnectionRefusedError)
+                or ollama_concurrency is None):
+            raise
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise
+        ollama_concurrency.recover(OLLAMA_BASE, min(15, remaining))
+        # Only inventory may be retried. Other callers receive their
+        # original failure and may submit a fresh request to the
+        # recovered service; never replay generation automatically.
+        if not retry_inventory:
+            raise
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise TimeoutError("Ollama recovery exhausted the request deadline") from error
+        response = OPENER.open(request, timeout=remaining)
+    return response
+
+
+def verify_local_ollama_model(model, timeout):
+    """Check the local daemon's metadata without transmitting model inputs."""
+    if not ollama_scheduler.local_model_name(model):
+        raise ValueError("Managed inference requires a local Ollama model")
+    request = urllib.request.Request(
+        OLLAMA_BASE + "/api/show",
+        data=json.dumps({"model": model}).encode("utf-8"),
+        headers={"Content-Type": "application/json"},
+        method="POST",
+    )
+    with open_ollama_request(request, timeout) as response:
+        metadata = json.loads(response.read().decode("utf-8"))
+    if (not isinstance(metadata, dict) or metadata.get("remote_host")
+            or metadata.get("remote_model")
+            or not isinstance(metadata.get("model_info"), dict)
+            or not metadata["model_info"]):
+        raise ValueError("Managed inference requires verified local Ollama metadata")
+
+
 def ollama_request(endpoint, body, timeout, priority, include_queue_wait=False,
                    wake_recovery=None):
     prepared = ollama_scheduler.inference_payload(endpoint, body)
@@ -213,35 +277,21 @@ def ollama_request(endpoint, body, timeout, priority, include_queue_wait=False,
         ) as waited:
             if wake_recovery is not None:
                 timeout = wake_recovery.prepare(timeout)
+            if endpoint == "/api/generate":
+                deadline = time.monotonic() + timeout
+                verify_local_ollama_model(prepared["model"], timeout)
+                timeout = deadline - time.monotonic()
+                if timeout <= 0:
+                    raise TimeoutError("Local model verification exhausted the inference deadline")
             data = json.dumps(prepared).encode("utf-8") if prepared is not None else None
             request = urllib.request.Request(
                 OLLAMA_BASE + endpoint, data=data,
                 headers={"Content-Type": "application/json"} if data is not None else {},
                 method="POST" if data is not None else "GET",
             )
-            deadline = time.monotonic() + timeout
-            try:
-                response = OPENER.open(request, timeout=timeout)
-            except urllib.error.URLError as error:
-                # A refused connection can indicate a terminated server. Reuse
-                # the account-wide startup lease; never restart on a timeout,
-                # reset, HTTP error, or failure while consuming a response.
-                if (not isinstance(error.reason, ConnectionRefusedError)
-                        or ollama_concurrency is None):
-                    raise
-                remaining = deadline - time.monotonic()
-                if remaining <= 0:
-                    raise
-                ollama_concurrency.recover(OLLAMA_BASE, min(15, remaining))
-                # Only inventory may be retried. Other callers receive their
-                # original failure and may submit a fresh request to the
-                # recovered service; never replay generation automatically.
-                if endpoint != "/api/tags" or prepared is not None:
-                    raise
-                remaining = deadline - time.monotonic()
-                if remaining <= 0:
-                    raise TimeoutError("Ollama recovery exhausted the request deadline") from error
-                response = OPENER.open(request, timeout=remaining)
+            response = open_ollama_request(
+                request, timeout, retry_inventory=endpoint == "/api/tags" and prepared is None,
+            )
             with response:
                 result = json.loads(response.read().decode("utf-8"))
     except Exception as error:
