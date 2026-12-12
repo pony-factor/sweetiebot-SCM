@@ -213,8 +213,8 @@ def verify_local_model(client, model):
 
 
 def request_via_manager(endpoint, payload, timeout, priority="normal",
-                         include_queue_wait=False, source="commit"):
-    """Send one request through the installed, shared local inference manager."""
+                         include_queue_wait=False):
+    """Send commit-generation requests through the shared local inference manager."""
     scripts = str(Path(__file__).resolve().parents[1])
     if scripts not in sys.path:
         sys.path.insert(0, scripts)
@@ -228,7 +228,6 @@ def request_via_manager(endpoint, payload, timeout, priority="normal",
         "payload": payload,
         "timeout": timeout,
         "priority": priority,
-        "source": source,
     }
     if include_queue_wait:
         request["include_queue_wait"] = True
@@ -246,6 +245,48 @@ def verify_unified_model(model, manager_call):
             or not metadata["model_info"]):
         raise ValueError("The shared manager did not verify the requested local model")
     return digest
+
+
+
+def request_search_via_scheduler(client, payload, timeout, scheduler=None):
+    """Mirror Workspace Search: hold the shared scheduler lease around local /api/chat."""
+    if scheduler is None:
+        scripts = str(Path(__file__).resolve().parents[1])
+        if scripts not in sys.path:
+            sys.path.insert(0, scripts)
+        import importaliases
+        importaliases.install()
+        import ollama_scheduler
+        scheduler = ollama_scheduler
+
+    endpoint = "/api/chat"
+    reservation = scheduler.reservation_mib(endpoint, payload)
+    if type(reservation) is not int or reservation <= 0:
+        raise ValueError("The shared scheduler returned an invalid memory reservation")
+    model_key = scheduler.model_identity(endpoint, payload)
+    group_key = scheduler.model_group_key(endpoint, payload)
+    resident_key = scheduler.residency_key(endpoint, payload)
+    context_tokens = payload.get("options", {}).get("num_ctx", 4096)
+    if (not isinstance(model_key, str) or not model_key
+            or not isinstance(group_key, str) or not group_key
+            or type(context_tokens) is not int or context_tokens <= 0):
+        raise ValueError("The shared scheduler could not identify the local chat workload")
+
+    with scheduler.request_slot(
+        "interactive",
+        reserve_mib=reservation,
+        source="search",
+        operation=endpoint,
+        wait_timeout=timeout,
+        model_key=model_key,
+        group_key=group_key,
+        resident_key=resident_key,
+        context_tokens=context_tokens,
+    ) as waited:
+        result = client.post_json(endpoint, payload)
+    if (type(waited) not in (int, float) or not math.isfinite(waited) or waited < 0):
+        raise ValueError("The shared scheduler returned an invalid queue-wait observation")
+    return result, int(round(waited * 1000))
 
 
 def workload_request(role, model, index, tokens, context):
@@ -339,18 +380,19 @@ def make_dual_requester(clients, model, context):
     return request
 
 
-def make_unified_requester(manager_call, model, context, timeout):
-    """Route both feature workloads through the shared manager and priorities."""
+def make_unified_requester(search_client, manager_call, model, context, timeout,
+                           search_request=None):
+    """Mirror the unified topology: search holds a scheduler lease; commits use manager IPC."""
+    search_request = search_request or request_search_via_scheduler
+
     def request(role, index, tokens):
         endpoint, payload = workload_request(role, model, index, tokens, context)
-        source = "search" if role == "interactive" else "commit"
+        if role == "interactive":
+            return search_request(search_client, payload, timeout)
+        if role != "background" or endpoint != "/api/generate":
+            raise ValueError("Unknown unified inference workload lane")
         result = manager_call(
-            endpoint,
-            payload,
-            timeout,
-            priority=role,
-            include_queue_wait=True,
-            source=source,
+            endpoint, payload, timeout, priority="background", include_queue_wait=True,
         )
         if (not isinstance(result, dict) or not isinstance(result.get("manager_result"), dict)
                 or type(result.get("queue_wait_ms")) is not int
@@ -499,7 +541,7 @@ def run_architecture(architecture, model, requests=8, tokens=128, context=4096,
                      concurrency=(1, 2, 4), timeout=300, interval_ms=250,
                      interactive_host=DEFAULT_INTERACTIVE_HOST,
                      background_host=DEFAULT_BACKGROUND_HOST, memory_sampler=None,
-                     client_factory=LocalOllamaClient, manager_call=None):
+                     client_factory=LocalOllamaClient, manager_call=None, search_request=None):
     """Run one topology. Start only the matching server topology before invoking it."""
     if architecture not in ARCHITECTURES:
         raise ValueError("Unknown inference architecture")
@@ -551,9 +593,12 @@ def run_architecture(architecture, model, requests=8, tokens=128, context=4096,
         if direct_digest != manager_digest:
             raise ValueError("The shared manager is not using the verified local model")
         digest = manager_digest
-        requester = make_unified_requester(manager_call, model, context, timeout)
+        requester = make_unified_requester(
+            control_client, manager_call, model, context, timeout, search_request,
+        )
         topology = {
-            "inference_manager": "shared local Unix-domain IPC",
+            "workspace_search": "local /api/chat with shared scheduler lease",
+            "commit_generation": "shared inference manager over local Unix-domain IPC",
             "ollama_server": UNIFIED_HOST,
         }
 
