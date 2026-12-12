@@ -129,7 +129,7 @@ function registerExperimentalCodex(vscode, context, makeServer = (...args) => ne
     void view.webview.postMessage({ type: "state", available: Boolean(workspaceCwd()), tabs: [...tabs.values()].map(t => ({
       key: t.key, label: t.label, status: t.status, busy: t.busy, starting: Boolean(t.starting),
       cancellable: Boolean(t.turnId && t.busy && !t.interrupting), canSend: Boolean(t.threadId && !t.busy && !t.starting && !t.configuring && t.server && !t.server.closed), reconnectable: Boolean(t.threadId && !t.busy && (!t.server || t.server.closed)), messages: t.messages.map(({ files, ...m }) => ({ ...m, files: files?.map(f => f.path) })),
-      model: t.model?.label || "Default model", effort: t.effort || "Default effort", writeMode: Boolean(t.writeMode),
+      model: t.model?.label || "Current model", effort: t.effort || "Current effort", writeMode: Boolean(t.writeMode),
       attachments: (t.attachments || []).map(a => a.name), hasDiff: Boolean(t.diff), configuring: Boolean(t.configuring)
     })) });
   };
@@ -144,7 +144,7 @@ function registerExperimentalCodex(vscode, context, makeServer = (...args) => ne
   const idle = tab => live(tab) && !tab.busy && !tab.starting && !tab.configuring && tab.server && !tab.server.closed;
 
   async function approve(tab, message) {
-    const { id, method, params } = message;
+    const { id, method, params = {} } = message;
     const server = tab.server;
     if (!server || server.closed) return;
     const decline = () => { if (!server.closed) server.respond(id, "decline"); };
@@ -152,14 +152,14 @@ function registerExperimentalCodex(vscode, context, makeServer = (...args) => ne
     const available = params.availableDecisions;
     if (Array.isArray(available) && !available.includes("accept")) return decline();
     const item = tab.messages.find(m => m.id === params.itemId && m.turnId === tab.turnId);
-    const preview = method === "item/commandExecution/requestApproval" ? (params.command || item?.text) : item?.text;
+    const preview = method === "item/commandExecution/requestApproval" ? (typeof params.command === "string" ? params.command : item?.text) : item?.files?.length && item.files.every(f => f.diff) ? item.files.map(f => f.path + "\n" + f.diff).join("\n\n") : null;
     if (typeof preview !== "string" || !preview || preview.length > 10000) return decline();
     const pending = tab.approvals ||= new Map();
     if (pending.has(id)) return;
     const token = {};
     pending.set(id, token);
     try {
-      const answer = await vscode.window.showWarningMessage("Codex requests one-time approval in " + tab.label + ".", { modal: true, detail: preview + "\n\n" + bounded(params.reason, 2000) + "\nThis may execute outside the sandbox. Only approve if you understand the operation." }, "Approve once");
+      const answer = await vscode.window.showWarningMessage("Codex requests one-time approval in " + tab.label + ".", { modal: true, detail: "Workspace: " + tab.cwd + "\n" + (params.cwd ? "Command directory: " + bounded(params.cwd, 4096) + "\n" : "") + preview + "\n\n" + bounded(params.reason, 2000) + "\nThis may execute outside the sandbox. Only approve if you understand the operation." }, "Approve once");
       if (!server.closed && tab.server === server && pending.get(id) === token && live(tab) && tab.busy && tab.turnId === params.turnId && !tab.interrupting) server.respond(id, answer === "Approve once" ? "accept" : "decline");
     } catch { if (!server.closed && pending.get(id) === token) decline(); }
     finally { if (pending.get(id) === token) pending.delete(id); }
@@ -220,7 +220,7 @@ function registerExperimentalCodex(vscode, context, makeServer = (...args) => ne
       const result = await tab.server.request(resuming ? "thread/resume" : "thread/start",
         { cwd: tab.cwd, ...policy, ...(resuming ? { threadId: tab.threadId, excludeTurns: false } : {}) });
       const thread = result?.thread;
-      if (typeof thread?.id !== "string" || (resuming && thread.id !== tab.threadId)) throw new Error("Unexpected Codex thread ID");
+      if (typeof thread?.id !== "string" || (resuming && thread.id !== tab.threadId) || (thread.cwd && thread.cwd !== tab.cwd)) throw new Error("Unexpected Codex thread identity or workspace");
       if (!live(tab)) {
         tab.server.close();
         return;
@@ -234,7 +234,7 @@ function registerExperimentalCodex(vscode, context, makeServer = (...args) => ne
             const page = await tab.server.request("thread/turns/list", { threadId: tab.threadId, limit: 50, sortDirection: "desc", itemsView: "full" });
             turns = Array.isArray(page?.data) ? [...page.data].reverse() : [];
             if (page?.nextCursor) tab.historyLimited = true;
-          } catch { if (tab.server.closed) throw Error("Disconnected while loading history"); }
+          } catch { if (tab.server.closed) throw Error("Disconnected while loading history"); tab.historyLimited = true; }
         }
         if (!live(tab)) return;
         tab.messages = turns.flatMap(turn => (Array.isArray(turn.items) ? turn.items : []).map(item => projectItem(item, turn.id)).filter(Boolean));
@@ -329,10 +329,10 @@ function registerExperimentalCodex(vscode, context, makeServer = (...args) => ne
       if (type === "model") {
         const result = await tab.server.request("model/list", { limit: 100, includeHidden: false });
         const models = normalizeModels(result?.data);
-        const choice = await vscode.window.showQuickPick([{ label: "Server default", model: null }, ...models.map(model => ({ label: model.label, model }))], { title: "Codex model" });
+        const choice = await vscode.window.showQuickPick(models.map(model => ({ label: model.label, model })), { title: "Codex model (Esc keeps the current model)" });
         if (!choice || !live(tab) || tab.server.closed) return;
         tab.model = choice.model;
-        tab.effort = null;
+        tab.effort = choice.model.efforts.includes(choice.model.defaultEffort) ? choice.model.defaultEffort : null;
         if (choice.model?.efforts.length) {
           const effort = await vscode.window.showQuickPick(choice.model.efforts, { title: "Reasoning effort" });
           if (live(tab) && !tab.server.closed && choice.model.efforts.includes(effort)) tab.effort = effort;
@@ -431,10 +431,12 @@ function registerExperimentalCodex(vscode, context, makeServer = (...args) => ne
         }
         if (message.type === "stop" && tab.busy && tab.turnId && !tab.interrupting && !tab.server.closed) {
           tab.interrupting = true;
-          for (const id of tab.approvals?.keys() || []) tab.server.respond(id, "cancel");
-          tab.approvals?.clear();
-          render();
-          try { await tab.server.request("turn/interrupt", { threadId: tab.threadId, turnId: tab.turnId }); }
+          try {
+            for (const id of tab.approvals?.keys() || []) tab.server.respond(id, "cancel");
+            tab.approvals?.clear();
+            render();
+            await tab.server.request("turn/interrupt", { threadId: tab.threadId, turnId: tab.turnId });
+          }
           catch (error) { tab.server.close(); tab.status = error.message; render(); }
         }
       });
