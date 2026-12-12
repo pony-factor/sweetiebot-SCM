@@ -405,6 +405,8 @@ assert.match(nodes.get('diag-memory-sample-time').textContent, /^No retained/);
         self.assertIn("relativeTimes.addEventListener('change', renderEventRows)", page)
         self.assertIn("diagnostics-export", page)
         self.assertIn("inference queued, admitted, and finished events", page)
+        self.assertIn("plus model lifecycle observations", page)
+        self.assertIn("Number.isSafeInteger(event.model_count)", page)
         self.assertIn(Path("commit-diagnostics-dashboard.py"), workspace_search.source_files())
 
 
