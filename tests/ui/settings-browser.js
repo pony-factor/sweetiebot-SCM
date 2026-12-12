@@ -39,7 +39,10 @@ async function run() {
             return {globalValue: ['local:7b'], workspaceValue: ['workspace:ignored']};
           }
         },
-        async update(key, value, target) { updates.push({root, key, value, target}); }
+        async update(key, value, target) {
+          // The configurator runs in a separate VM realm; compare array contents here.
+          updates.push({root, key, value: Array.isArray(value) ? Array.from(value) : value, target});
+        }
       };
     } },
     Uri: { joinPath: (_, file) => ({ fsPath: `/extension/${file}` }) },
