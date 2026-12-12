@@ -696,6 +696,13 @@ class InferenceManagerTests(unittest.TestCase):
                 **valid, "messages": [{"role": "developer", "content": "unsupported"}],
             }, source="search"),
             self.request("/api/chat", {
+                **valid, "messages": [{"role": [], "content": "invalid role"}],
+            }, source="search"),
+            self.request(
+                "/api/chat", valid, backend="coreml",
+                coreml_command="/local/worker", coreml_models=["spell:test"],
+            ),
+            self.request("/api/chat", {
                 **valid, "messages": [{"role": "user", "content": ["not", "text"]}],
             }, source="search"),
             self.request("/api/chat", {
