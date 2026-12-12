@@ -194,13 +194,41 @@ different from an unavailable or stale observation. The residency registry treat
 Ollama observations older than ten seconds as unknown and tracks Core ML models by
 their live worker process. A worker exit removes its records.
 
-Runner identity is separate from the request envelope. It uses resolved backend and
-artifact identity plus effective load-time configuration; prompt text, messages,
-images, sampling options, output format, and streaming are request inputs, not
-runner identity. See [Inference runner identity](inference-runner-identity.md) and
-[Model residency](model-residency.md) for digest matching, keep-alive preferences,
-optional prewarming, idle unloading, memory estimates, and the limits of residency
-observations. Prewarming and manual unloading are explicit controls, not automatic
+### Model compatibility and runner sharing
+
+A model name is not sufficient evidence that two requests can share a runner.
+For Ollama, alias compatibility requires the same complete manifest SHA-256
+digest from current local `/api/tags` metadata. Missing, malformed, remote, or
+conflicting metadata remains unresolved; do not infer equivalence from model
+names, families, sizes, or quantization. Core ML registered names do not yet
+provide immutable artifact digests. The [runner identity guide](inference-runner-identity.md)
+documents the strict artifact and configuration comparison.
+
+The compatibility fingerprint combines the resolved backend, artifact digest,
+and effective load-time configuration, including backend instance and resolved
+defaults where relevant. Different context, batch, device, or memory settings
+require distinct runner identities. Prompts, messages, images, embedding input,
+system instructions, tools, response formats, sampling, output length, streaming,
+and keep-alive remain request-specific and must not be changed to force a match.
+A matching fingerprint is not proof that a runner is resident or that the backend
+will physically reuse it.
+
+The live Ollama scheduler uses a separate `model_group_key()` as a scheduling
+affinity hint. It groups the selected model tag, request family, recognized
+load-time options, and the standard keep-alive setting; it is not digest-aware
+and does not establish alias compatibility. Unsupported options or custom
+retention disable this optimization. Verify actual Ollama residency from
+`/api/ps` observations, comparing digest and context; installed `/api/tags`
+entries alone do not prove a model is loaded. Ollama may still evict or reload
+runners under memory pressure.
+
+Core ML workers are keyed by the resolved bridge executable within each
+manager process and serialize requests through one worker lock. Separate
+trusted launch roots can own separate Core ML worker processes; the
+account-wide scheduler coordinates admission but does not turn those
+process-local workers into one shared runner. See [Model residency](model-residency.md)
+for observed residency, memory estimates, prewarming, and idle unloading.
+Prewarming and manual unloading are explicit controls, not automatic
 consequences of a normal request.
 
 ## Diagnostics and privacy
