@@ -72,6 +72,26 @@ class SettingsPreferencesTests(unittest.TestCase):
             if name not in {"branchNameDisabledPacks", "kefaniaShowCloseButton"}:
                 self.assertIn(f'name="{name}"', page)
 
+    def test_experimental_codex_sidebar_preferences_round_trip(self):
+        import workspace_search
+
+        self.assertFalse(toolkit_settings.DEFAULT_SETTINGS["experimentalCodexSidebar"])
+        values = form_values()
+        self.assertFalse(configurator.extension_settings_payload(
+            configurator.parse_submission(values))["vscodeSettings"]["experimentalCodexSidebar"])
+        values["experimentalCodexSidebar"] = ["true"]
+        parsed = configurator.parse_submission(values)
+        payload = configurator.extension_settings_payload(parsed)
+        self.assertTrue(payload["vscodeSettings"]["experimentalCodexSidebar"])
+        current = dict(install.DEFAULT_SETTINGS)
+        configurator.apply_vscode_settings(current, payload)
+        self.assertTrue(current["experimentalCodexSidebar"])
+        manifest = workspace_search.render_package(current)["contributes"]["configuration"]["properties"]
+        self.assertFalse(manifest["sweetiebot.experimentalCodexSidebar"]["default"])
+        self.assertEqual(manifest["sweetiebot.experimentalCodexSidebar"]["scope"], "application")
+        configurator.apply_vscode_settings(current, {"vscodeSettings": {"experimentalCodexSidebar": False}})
+        self.assertFalse(current["experimentalCodexSidebar"])
+
     def test_startup_prewarming_preferences_round_trip(self):
         import workspace_search
 

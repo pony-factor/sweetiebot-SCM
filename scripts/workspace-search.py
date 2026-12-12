@@ -81,8 +81,8 @@ def render_package(settings: dict[str, object] | None = None) -> dict[str, objec
 
     for group, root in (("workspaceSearch", "sweetiebot.workspaceSearch"), ("vscodeSettings", "sweetiebot")):
         for key, name in VSCODE_SETTINGS[group].items():
-            if name not in settings or name == "prewarmModels":
-                # Startup prewarming requires an explicit application preference;
+            if name not in settings or name in {"prewarmModels", "experimentalCodexSidebar"}:
+                # These features require explicit application preferences;
                 # never turn a Git-backed settings mirror into an installed default.
                 continue
             prop = properties[f"{root}.{key}"]
@@ -93,20 +93,22 @@ def render_package(settings: dict[str, object] | None = None) -> dict[str, objec
                 value = float(value)
             prop["default"] = value
 
+    other_views = {key: value for key, value in contributes["views"].items() if key != "scm"}
+    other_containers = contributes.get("viewsContainers", {})
     if settings["workspaceSearchActivityBar"]:
-        contributes["viewsContainers"] = {
+        contributes["viewsContainers"] = {**other_containers,
             "activitybar": [
                 {
                     "id": STANDALONE_CONTAINER_ID,
                     "title": str(settings["workspaceSearchLabel"]),
                     "icon": "media/efs.svg",
-                }
+                },
+                *other_containers.get("activitybar", []),
             ]
         }
-        contributes["views"] = {STANDALONE_CONTAINER_ID: [workspace_view], "scm": companion_views}
+        contributes["views"] = {STANDALONE_CONTAINER_ID: [workspace_view], "scm": companion_views, **other_views}
     else:
-        contributes.pop("viewsContainers", None)
-        contributes["views"] = {"scm": [workspace_view, *companion_views]}
+        contributes["views"] = {"scm": [workspace_view, *companion_views], **other_views}
 
     return package
 
