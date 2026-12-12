@@ -141,7 +141,7 @@ require('node:child_process').execFileSync('node', ['--check'], {input: 'const v
         manifest = json.loads(ci.CONFIG.read_text(encoding="utf-8"))
         groups = manifest["groups"]
         workflow = (ROOT / ".github/workflows/check.yml").read_text(encoding="utf-8")
-        matrix_groups = set(re.findall(r"^\\s+- group: ([a-z0-9-]+)\\s*$", workflow, re.MULTILINE))
+        matrix_groups = set(re.findall(r"^\s+- group: ([a-z0-9-]+)\s*$", workflow, re.MULTILINE))
         self.assertEqual(ci.inference_regression_problems(groups), [])
         for feature, tests in ci.INFERENCE_REGRESSIONS.items():
             self.assertTrue(tests, feature)
