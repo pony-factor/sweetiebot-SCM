@@ -1,6 +1,7 @@
 """Deterministic coverage for the Apple Silicon inference architecture benchmark."""
 import importlib.util
 from pathlib import Path
+import sys
 import threading
 import unittest
 from unittest.mock import patch
@@ -13,6 +14,7 @@ SCRIPT = (
 )
 SPEC = importlib.util.spec_from_file_location("inference_architecture_benchmark", SCRIPT)
 benchmark = importlib.util.module_from_spec(SPEC)
+sys.modules[SPEC.name] = benchmark
 SPEC.loader.exec_module(benchmark)
 
 MODEL = "qwen2.5-coder:7b"
