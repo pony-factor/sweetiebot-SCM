@@ -132,6 +132,98 @@ def _manager_error(error, waited):
     return response
 
 
+class WakeRecovery:
+    """Revalidate the local backend after a suspended or delayed heartbeat.
+
+    Wall time covers platforms whose monotonic clock stops during sleep;
+    monotonic time covers platforms where it keeps running. A long scheduling
+    delay or forward wall-clock adjustment conservatively triggers the same
+    read-only check. Never restart a healthy server or replay generation.
+    """
+
+    def __init__(self, wall=time.time, monotonic=time.monotonic):
+        self.wall = wall
+        self.monotonic = monotonic
+        self.sample_lock = threading.Lock()
+        self.recovery_lock = threading.Lock()
+        self.last_sample = (wall(), monotonic())
+        self.epoch = self.checked_epoch = 0
+
+    def observe(self):
+        with self.sample_lock:
+            sample = (self.wall(), self.monotonic())
+            if any(now - before > 3 for now, before in zip(sample, self.last_sample)):
+                self.epoch += 1
+            self.last_sample = sample
+            return self.epoch
+
+    def watch(self, stop):
+        while not stop.wait(1):
+            self.observe()
+
+    def prepare(self, timeout):
+        epoch = self.observe()
+        if epoch == self.checked_epoch:
+            return timeout
+        deadline = self.monotonic() + timeout
+
+        def remaining():
+            budget = deadline - self.monotonic()
+            if budget <= 0:
+                raise TimeoutError("Timed out revalidating Ollama after wake")
+            return budget
+
+        if not self.recovery_lock.acquire(timeout=remaining()):
+            raise TimeoutError("Timed out waiting for Ollama wake recovery")
+        try:
+            epoch = self.observe()
+            if epoch != self.checked_epoch:
+                request = urllib.request.Request(OLLAMA_BASE + "/api/tags", method="GET")
+                try:
+                    response = OPENER.open(request, timeout=min(2, remaining()))
+                except urllib.error.URLError as error:
+                    if (not isinstance(error.reason, ConnectionRefusedError)
+                            or ollama_concurrency is None):
+                        raise
+                    ollama_concurrency.recover(OLLAMA_BASE, min(15, remaining()))
+                    response = OPENER.open(request, timeout=min(2, remaining()))
+                with response:
+                    inventory = json.loads(response.read().decode("utf-8"))
+                if not isinstance(inventory, dict) or not isinstance(inventory.get("models"), list):
+                    raise ValueError("Invalid Ollama inventory after wake")
+                self.checked_epoch = epoch
+            return remaining()
+        finally:
+            self.recovery_lock.release()
+
+
+def open_ollama_request(request, timeout, retry_inventory=False):
+    deadline = time.monotonic() + timeout
+    try:
+        response = OPENER.open(request, timeout=timeout)
+    except urllib.error.URLError as error:
+        # A refused connection can indicate a terminated server. Reuse
+        # the account-wide startup lease; never restart on a timeout,
+        # reset, HTTP error, or failure while consuming a response.
+        if (not isinstance(error.reason, ConnectionRefusedError)
+                or ollama_concurrency is None):
+            raise
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise
+        ollama_concurrency.recover(OLLAMA_BASE, min(15, remaining))
+        # Only inventory may be retried. Other callers receive their
+        # original failure and may submit a fresh request to the
+        # recovered service; never replay generation automatically.
+        if not retry_inventory:
+            raise
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise TimeoutError("Ollama recovery exhausted the request deadline") from error
+        response = OPENER.open(request, timeout=remaining)
+    return response
+
+
 def verify_local_ollama_model(model, timeout):
     """Check the local daemon's metadata without transmitting model inputs."""
     if not ollama_scheduler.local_model_name(model):
@@ -142,7 +234,7 @@ def verify_local_ollama_model(model, timeout):
         headers={"Content-Type": "application/json"},
         method="POST",
     )
-    with OPENER.open(request, timeout=timeout) as response:
+    with open_ollama_request(request, timeout) as response:
         metadata = json.loads(response.read().decode("utf-8"))
     if (not isinstance(metadata, dict) or metadata.get("remote_host")
             or metadata.get("remote_model")
@@ -151,7 +243,8 @@ def verify_local_ollama_model(model, timeout):
         raise ValueError("Managed inference requires verified local Ollama metadata")
 
 
-def ollama_request(endpoint, body, timeout, priority, include_queue_wait=False):
+def ollama_request(endpoint, body, timeout, priority, include_queue_wait=False,
+                   wake_recovery=None):
     prepared = ollama_scheduler.inference_payload(endpoint, body)
     reservation = ollama_scheduler.reservation_mib(endpoint, prepared)
     group = ollama_scheduler.model_group_key(endpoint, prepared)
@@ -163,6 +256,8 @@ def ollama_request(endpoint, body, timeout, priority, include_queue_wait=False):
             priority, reserve_mib=reservation, source="commit", operation=endpoint,
             group_key=group, resident_key=resident, model_key=model,
         ) as waited:
+            if wake_recovery is not None:
+                timeout = wake_recovery.prepare(timeout)
             if endpoint == "/api/generate":
                 deadline = time.monotonic() + timeout
                 verify_local_ollama_model(prepared["model"], timeout)
@@ -175,17 +270,9 @@ def ollama_request(endpoint, body, timeout, priority, include_queue_wait=False):
                 headers={"Content-Type": "application/json"} if data is not None else {},
                 method="POST" if data is not None else "GET",
             )
-            try:
-                response = OPENER.open(request, timeout=timeout)
-            except urllib.error.URLError as error:
-                # Only a refused, read-only inventory probe may start Ollama.
-                # Never replay a generation request or recover after a slow response.
-                if (endpoint != "/api/tags" or prepared is not None
-                        or not isinstance(error.reason, ConnectionRefusedError)
-                        or ollama_concurrency is None):
-                    raise
-                ollama_concurrency.recover(OLLAMA_BASE, 15)
-                response = OPENER.open(request, timeout=timeout)
+            response = open_ollama_request(
+                request, timeout, retry_inventory=endpoint == "/api/tags" and prepared is None,
+            )
             with response:
                 result = json.loads(response.read().decode("utf-8"))
     except Exception as error:
@@ -263,7 +350,7 @@ def coreml_request(endpoint, body, timeout, priority, command, models,
     return _manager_result(result, waited, include_queue_wait)
 
 
-def handle_request(value):
+def handle_request(value, wake_recovery=None):
     """Handle one validated feature request without exposing provider errors."""
     backend, endpoint, body, timeout, priority, include_queue_wait = validate_request(value)
     if backend == "coreml":
@@ -271,11 +358,13 @@ def handle_request(value):
             endpoint, body, timeout, priority,
             value["coreml_command"], value["coreml_models"], include_queue_wait,
         )
-    return ollama_request(endpoint, body, timeout, priority, include_queue_wait)
+    return ollama_request(endpoint, body, timeout, priority, include_queue_wait, wake_recovery)
 
 
-def handlers():
-    return {"inference.request": handle_request}
+def handlers(wake_recovery=None):
+    if wake_recovery is None:
+        return {"inference.request": handle_request}
+    return {"inference.request": lambda value: handle_request(value, wake_recovery)}
 
 
 def stop_event():
@@ -304,11 +393,18 @@ def serve(socket_path=None, trusted_root_pid=None, trusted_root_start=None):
             )
         )
 
+    wake_recovery = WakeRecovery()
+    watcher = threading.Thread(target=wake_recovery.watch, args=(stop,), daemon=True)
     with inference_ipc.listener(path) as server:
-        inference_ipc.serve_forever(
-            server, handlers(), stop, timeout=MANAGER_TIMEOUT,
-            authorize=authorize, max_workers=16,
-        )
+        watcher.start()
+        try:
+            inference_ipc.serve_forever(
+                server, handlers(wake_recovery), stop, timeout=MANAGER_TIMEOUT,
+                authorize=authorize, max_workers=16,
+            )
+        finally:
+            stop.set()
+            watcher.join(timeout=1)
     return 0
 
 

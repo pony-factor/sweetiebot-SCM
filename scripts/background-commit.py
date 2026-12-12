@@ -1711,6 +1711,13 @@ def work(directory, commit_only=False):
                                 conversation_context=job['context'])
                         finally:
                             core.OLLAMA_WARNING.reset(token)
+                    # Do not checkpoint unusable inference output as a ready title.
+                    # The existing generating-phase retry retains the saved commit.
+                    if (not isinstance(title, str) or not title.strip()
+                            or any(char in title for char in '\r\n\x00')
+                            or re.fullmatch(PLACEHOLDER_SUBJECT_PATTERN, title.strip())
+                            or not isinstance(description, str) or '\x00' in description):
+                        raise ValueError('Invalid generated commit message.')
                     with repository_lock(job['gitdir']):
                         recover_finalization(job['gitdir'])
                         # Earlier titles can reparent this commit while Ollama
