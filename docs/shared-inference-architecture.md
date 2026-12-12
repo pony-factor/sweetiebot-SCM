@@ -49,8 +49,8 @@ The main implementation entry points are the [Python IPC client](../scripts/infe
 ### Manager IPC is not the scheduler
 
 The version 1 IPC protocol sends one newline-delimited JSON request per Unix socket
-connection. The manager registers the inference request and a separate read-only
-residency operation. The request validator currently accepts Ollama or Core ML
+connection. The manager registers the **inference.request** operation and a separate read-only
+**inference.residency** operation. The request validator currently accepts Ollama or Core ML
 backends and the manager's supported inventory, metadata, and generation endpoints:
 **/api/tags**, **/api/show**, and **/api/generate**. The live generation contract is
 non-streaming. Although the generic IPC framing code has a bounded streaming mode,
