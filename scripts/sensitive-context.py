@@ -90,7 +90,30 @@ class LocalOllama:
         self.endpoint = f'http://{self.host}:{self.port}'
         self.digests = {}
 
+    def require_cloud_disabled(self, timeout):
+        deadline = time.monotonic() + timeout
+        for path in ("/api/status", "/api/v1/cloud"):
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                break
+            try:
+                result = self.request(path, timeout=remaining)
+                status = result.get("cloud") if path == "/api/status" else result
+            except (ContextUnavailable, OSError, ValueError, TypeError):
+                continue
+            if isinstance(status, dict) and type(status.get("disabled")) is bool:
+                if status["disabled"]:
+                    return
+                break
+        raise ContextUnavailable("contextual-cloud-not-disabled")
+
     def request(self, path, payload=None, timeout=3):
+        if path in ("/api/chat", "/api/generate", "/api/embed", "/api/embeddings"):
+            deadline = time.monotonic() + timeout
+            self.require_cloud_disabled(timeout)
+            timeout = deadline - time.monotonic()
+            if timeout <= 0:
+                raise ContextUnavailable("contextual-time-limit")
         # A direct TCP connection to a numeric loopback address bypasses DNS,
         # proxy environment variables, and HTTP redirect handling.
         payload = inference_payload(path, payload)
