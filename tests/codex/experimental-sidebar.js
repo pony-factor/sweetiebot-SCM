@@ -229,16 +229,21 @@ async function testSharedHost() {
   const [a, b] = latest();
   assert.ok(a.canSend && b.canSend);
   const server = processes[0];
-  const first = receive({ type: "send", key: a.key, text: "First shared" });
+  const tracked = { cwd, threadId: a.threadId, requestId: "shared-task-1" };
+  const first = handlers.get("sweetiebot.celestai.dispatch")({ ...tracked, text: "First shared" });
   const second = receive({ type: "send", key: b.key, text: "Second shared" });
   await settle();
   for (const [tab, id] of [[a, "turn-a"], [b, "turn-b"]]) {
     server.notify({ method: "item/agentMessage/delta", params: { threadId: tab.threadId, turnId: id, itemId: "answer", delta: id } });
     server.pending.get(tab.threadId)({ turn: { id } });
   }
-  await Promise.all([first, second]);
+  const [admitted] = await Promise.all([first, second]);
+  assert.equal(admitted.status, "admitted");
+  assert.equal(admitted.receipt.turnId, "turn-a");
   assert.deepEqual(latest().map(tab => tab.messages.map(m => m.text)), [["First shared", "turn-a"], ["Second shared", "turn-b"]]);
   server.notify({ method: "turn/completed", params: { threadId: a.threadId, turn: { id: "turn-a", status: "completed" } } });
+  const receipt = await handlers.get("sweetiebot.celestai.dispatchStatus")(tracked);
+  assert.equal(receipt.receipt.completion, "completed");
   await receive({ type: "close", key: a.key });
   await settle();
   assert.equal(server.closed, false);
@@ -246,6 +251,9 @@ async function testSharedHost() {
   assert.equal(owners.has(a.threadId), false);
   const reopened = await handlers.get("sweetiebot.celestai.open")({ cwd, threadId: a.threadId });
   assert.equal(reopened.session.threadId, a.threadId);
+  const duplicate = await handlers.get("sweetiebot.celestai.dispatch")({ ...tracked, text: "Never replay" });
+  assert.equal(duplicate.status, "existing");
+  assert.equal(duplicate.receipt.completion, "completed");
   assert.equal(processes.length, 1);
   shared = false;
   configChange({ affectsConfiguration: key => key === "sweetiebot.experimentalCodexSharedServer" });
