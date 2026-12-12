@@ -840,8 +840,33 @@ class InferenceManagerTests(unittest.TestCase):
                 ))
         coreml.generate_with_worker.assert_not_called()
 
-    def test_handler_registry_exposes_only_the_validated_request_operation(self):
-        self.assertEqual(manager.handlers(), {"inference.request": manager.handle_request})
+    def test_handler_registry_exposes_only_validated_operations(self):
+        self.assertEqual(manager.handlers(), {"inference.request": manager.handle_request,
+                                             "inference.residency": manager.handle_residency})
+
+    def test_residency_reports_only_live_coreml_models(self):
+        from model_residency import ModelResidencyRegistry
+        registry = ModelResidencyRegistry()
+        registry.coreml_loaded("worker", "live:model", lambda: True)
+        registry.coreml_loaded("dead", "dead:model", lambda: False)
+        with patch.object(manager, "REGISTRY", registry), patch.object(manager, "coreml_backend", Mock()):
+            self.assertEqual(manager.handle_residency({}), {"models": ["live:model"]})
+            registry.coreml_exited("worker")
+            self.assertEqual(manager.handle_residency({}), {"models": []})
+            with self.assertRaises(ValueError):
+                manager.handle_residency({"model": "unrequested"})
+        with patch.object(manager, "coreml_backend", None):
+            self.assertEqual(manager.handle_residency({}), {"models": None})
+
+    def test_handler_registry_preserves_wake_recovery_and_read_only_residency(self):
+        wake = Mock()
+        value = {"example": "request"}
+        with patch.object(manager, "handle_request", return_value={"ok": True}) as request:
+            handlers = manager.handlers(wake)
+            self.assertEqual(set(handlers), {"inference.request", "inference.residency"})
+            self.assertIs(handlers["inference.residency"], manager.handle_residency)
+            self.assertEqual(handlers["inference.request"](value), {"ok": True})
+            request.assert_called_once_with(value, wake)
 
 
 if __name__ == "__main__":
