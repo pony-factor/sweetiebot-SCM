@@ -167,3 +167,21 @@ Core ML and embedding-specific prewarming are not enabled by this setting.
 In a trusted VS Code window, use the command palette's **Sweetiebot: Unload Idle Local Model** command. Enter an exact local Ollama model tag and confirm the shared-service operation. Alternatively run `python3 scripts/ollama-scheduler.py --unload-idle model:latest`; the helper returns a JSON status. No automatic unloading preference changes are made.
 
 The helper refuses queued or active Sweetiebot inference, unknown inventory, remote models, ambiguous aliases, and retagged runners. It holds the exclusive shared scheduler lease through the unload request and fresh residency observation. Only confirmed absence is reported as unloaded. It does not stop the service, delete weights, or unload Core ML workers. Other Ollama clients do not necessarily share Sweetiebot's lease; Ollama remains responsible for coordinating its external workloads. The control does not guarantee that a subsequent request will not reload the model.
+
+## Cross-feature runner reuse regression
+
+The Commit system CI group runs `tests/search/inference-manager.py`. Its
+cross-feature regression sends a commit-generation request and a privacy-scan
+chat request concurrently through their production HTTP clients and the real
+shared scheduler. A private temporary directory and a loopback HTTP fixture
+supply deterministic parallel capacity and track runner allocation, identity,
+request-local options, load timing, and observed inventory. The test requires
+two simultaneous leases and one fixture runner allocation, and checks that a
+different context allocation receives a distinct runner. Run the focused test
+with `python3 tests/search/inference-manager.py InferenceManagerTests.test_simultaneous_commit_and_privacy_requests_reuse_one_runner`.
+
+The fixture does not download or execute model weights. It verifies the client,
+scheduler, and observation contract, not physical runner reuse or real token
+throughput on a particular Ollama build or machine. Live backend verification
+requires compatible installed local models, observed parallel capacity, and
+sufficient memory; matching affinity keys alone are not proof of runner reuse.
