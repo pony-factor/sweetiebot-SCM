@@ -37,7 +37,7 @@ const styles = [
   '.conversation{display:flex;flex:1;min-height:0;flex-direction:column;border-top:1px solid var(--vscode-panel-border);padding-top:8px}.chat-heading{flex:none}#status{flex:none;margin-bottom:6px;overflow-wrap:anywhere}',
   '#messages{flex:1;min-height:0;overflow:auto;overflow-wrap:anywhere;overscroll-behavior:contain}.message{padding:8px 4px;border-bottom:1px solid var(--vscode-panel-border)}.message.you{background:var(--vscode-textBlockQuote-background)}.message-role{font-size:.85em;font-weight:600;margin-bottom:4px}.message-text{white-space:pre-wrap;margin:0;user-select:text}',
   '#composer{flex:none;padding-top:8px}textarea{width:100%;resize:vertical;min-height:48px;max-height:30vh}.composer-actions{justify-content:flex-end;margin-top:5px}#hint{margin-right:auto}',
-  '.markdown pre{overflow:auto;white-space:pre-wrap;padding:8px;background:var(--vscode-textCodeBlock-background);border-radius:4px}.markdown code{font-family:var(--vscode-editor-font-family);color:var(--vscode-textPreformat-foreground)}.markdown p,.markdown ul,.markdown ol,.markdown pre,.markdown blockquote{margin:5px 0}.markdown blockquote{border-left:2px solid var(--vscode-textBlockQuote-border);padding-left:8px}.tool{border-left:2px solid var(--vscode-descriptionForeground);padding-left:7px}.tool pre{white-space:pre-wrap;overflow-wrap:anywhere}.file-actions{display:flex;flex-wrap:wrap;gap:3px;margin:4px 0}',
+  '.markdown pre{overflow:auto;white-space:pre-wrap;padding:8px;background:var(--vscode-textCodeBlock-background);border-radius:4px}.markdown code{font-family:var(--vscode-editor-font-family);color:var(--vscode-textPreformat-foreground)}.markdown p,.markdown ul,.markdown ol,.markdown pre,.markdown blockquote{margin:5px 0}.markdown blockquote{border-left:2px solid var(--vscode-textBlockQuote-border);padding-left:8px}.tool{border-left:2px solid var(--vscode-descriptionForeground);padding-left:7px}.tool pre{white-space:pre-wrap;overflow-wrap:anywhere}.file-actions{display:flex;flex-wrap:wrap;gap:3px;margin:4px 0}.file-link{display:inline;padding:0;border:0;background:transparent;color:var(--vscode-textLink-foreground);text-decoration:underline}',
   '.sr-only{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}'
 ].join("");
 
@@ -46,7 +46,7 @@ function webviewMain(document = globalThis.document, window = globalThis.window,
   const drafts = new Map();
   const scrollPositions = new Map();
   let tabs = [], selected, renderedKey;
-  let renderedMessages = [];
+  let renderedMessages = "";
   let available = false;
   const current = () => tabs.find(tab => tab.key === selected);
   const send = (type, extra = {}) => vscode.postMessage({ type, key: selected, ...extra });
@@ -95,9 +95,14 @@ function webviewMain(document = globalThis.document, window = globalThis.window,
   function markdown(parent, text) {
     // Render a conservative Markdown subset as DOM nodes. Never interpret raw HTML, URIs, or commands.
     const inline = (node, value) => {
-      const tokens = value.split(/(`[^`\n]+`|\*\*[^*\n]+\*\*|\*[^*\n]+\*)/g);
+      const tokens = value.split(/(`[^`\n]+`|\*\*[^*\n]+\*\*|\*[^*\n]+\*|\[[^\]\n]+\]\([^)\n]+\))/g);
       for (const token of tokens) {
         if (!token) continue;
+        const link = token.match(/^\[([^\]\n]+)\]\(([^)\n]+)\)$/);
+        if (link && !/^[a-z][a-z0-9+.-]*:/i.test(link[2]) && !link[2].startsWith("//") && !/\s/.test(link[2])) {
+          const button = document.createElement("button"); button.type = "button"; button.className = "file-link"; button.textContent = link[1]; button.title = "Open workspace reference " + link[2];
+          button.onclick = () => send("file", { ref: link[2] }); node.append(button); continue;
+        }
         const tag = token.startsWith("`") && token.endsWith("`") ? "code" : token.startsWith("**") && token.endsWith("**") ? "strong" : token.startsWith("*") && token.endsWith("*") ? "em" : "span";
         const child = document.createElement(tag);
         child.textContent = tag === "code" || tag === "em" ? token.slice(1, -1) : tag === "strong" ? token.slice(2, -2) : token;
