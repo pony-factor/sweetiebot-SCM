@@ -132,9 +132,9 @@ function testRenderer() {
   el("olderMessages").onclick();
   assert.equal(el("messagePage").textContent, "26–85 of 145");
   el("olderMessages").onclick();
-  assert.equal(el("messagePage").textContent, "1–60 of 145");
+  assert.equal(el("messagePage").textContent, "1–25 of 145");
   el("newerMessages").onclick();
-  assert.equal(el("messagePage").textContent, "61–120 of 145");
+  assert.equal(el("messagePage").textContent, "26–85 of 145");
   el("newerMessages").onclick();
   assert.equal(el("messagePage").textContent, "86–145 of 145");
   const tool = { role: "Tool", id: "tool", turnId: "turn", kind: "commandExecution", status: "completed", text: "output" };

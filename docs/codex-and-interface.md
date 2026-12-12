@@ -85,6 +85,16 @@ The existing per-workspace, per-branch automatic commit clock is still opt-in an
 
 Attribution receipts are deliberately in memory, invalidated on reconnect/account changes or overlapping writes, and not reconstructed from arbitrary historical transcripts. A consumed or uncertain capture is not automatically retried. With the standalone pane disabled, the original branch clock works as before. Automatic worktree transfer, Kefania/Lindsey-specific tab actions, AI review replies, conversation source links, and public sharing remain separate work; existing native SCM workflows are not replaced.
 
+### Rich conversation rendering
+
+The standalone sidebar uses a self-contained, nonce-protected [Markdown renderer](../extension/codex/experimental-sidebar-markdown.js) with DOM-only text and elements. It supports headings, paragraphs, emphasis, strikethrough, quotes, lists, read-only task checkboxes, aligned tables, streaming fenced code blocks, and basic lexical syntax coloring for common programming languages. Code and message copy controls use the native VS Code clipboard only for recorded conversation text. File references still pass the original host-side workspace containment and provenance checks; external links, raw HTML, executable URIs, and remote images are displayed literally rather than executed or fetched.
+
+Inline and block equations use a bounded native MathML subset (groups, fractions, roots, superscripts, subscripts, numbers, Greek letters, and common operators). Unsupported math is displayed as literal source. This is not a full LaTeX engine or a complete CommonMark/GFM parser; code highlighting is lexical, not a language grammar.
+
+Tool output and public reasoning summaries are collapsible; only the explicit summary field is projected, never raw reasoning content. Confirmed-turn plan updates show read-only step progress. The selected chat shows a local elapsed timer while a turn runs and its duration after completion. These timings and plan snapshots are in-memory, not historical backend accounting.
+
+The renderer mounts at most sixty transcript messages per page and preserves unchanged message nodes during streamed updates. Older/Newer controls navigate all currently loaded messages without changing conversations. Each tab retains its scroll position and page selection, and tool expansion state is bounded in memory. This reduces DOM work but does not paginate App Server history beyond the existing host loader, limit cumulative host memory, or replace full snapshot transport with incremental events. Large individual messages remain subject to existing host limits; real webview performance and MathML compatibility still need live testing.
+
 ### Issue #915 implementation audit
 
 This is a source-level inventory, not a claim that all features are released or that live integration has passed.

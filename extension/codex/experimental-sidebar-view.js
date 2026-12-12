@@ -113,7 +113,7 @@ function webviewMain(document = globalThis.document, window = globalThis.window,
     const item = prior?.node || document.createElement("article");
     item.className = message.role === "You" ? "message you" : message.role === "Tool" ? "message tool" : "message";
     const actions = {
-      openFile: ref => { if (available && selected === key) vscode.postMessage({ type: "file", key, ref }); },
+      openFile: ref => { if (message.role === "Codex" && available && selected === key) vscode.postMessage({ type: "file", key, ref }); },
       copy: text => { if (available && selected === key) vscode.postMessage({ type: "copyMessage", key, text }); }
     };
     const role = document.createElement("div");
@@ -239,7 +239,7 @@ function webviewMain(document = globalThis.document, window = globalThis.window,
     const count = current()?.messages.length || 0;
     const end = Math.min(pages.get(selected) ?? count, count);
     if (end <= PAGE_SIZE) return;
-    pages.set(selected, Math.max(PAGE_SIZE, end - PAGE_SIZE)); render(); byId("messages").scrollTop = 0;
+    pages.set(selected, end - PAGE_SIZE); render(); byId("messages").scrollTop = 0;
   };
   byId("newerMessages").onclick = () => {
     const count = current()?.messages.length || 0;
