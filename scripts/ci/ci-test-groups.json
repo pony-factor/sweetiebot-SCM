@@ -209,7 +209,8 @@
         "codex/experimental-sidebar.js"
       ],
       "syntax": [
-        "extension/codex/experimental-sidebar.js"
+        "extension/codex/experimental-sidebar.js",
+        "extension/codex/experimental-sidebar-view.js"
       ]
     },
     "codex": {
