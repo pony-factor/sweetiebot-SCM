@@ -1,0 +1,12 @@
+body { padding: 8px 12px; color: var(--vscode-foreground); font-family: var(--vscode-font-family); font-size: var(--vscode-font-size); }
+select, textarea { width: 100%; box-sizing: border-box; color: var(--vscode-input-foreground); background: var(--vscode-input-background); border: 1px solid var(--vscode-input-border, transparent); font: inherit; }
+textarea { resize: vertical; }
+button { color: var(--vscode-button-foreground); background: var(--vscode-button-background); border: 0; padding: 4px 8px; cursor: pointer; }
+button:hover { background: var(--vscode-button-hoverBackground); }
+button:disabled { opacity: .5; cursor: default; }
+.actions { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 5px; }
+h3 { font-size: inherit; border-bottom: 1px solid var(--vscode-panel-border); padding-bottom: 4px; }
+ul { list-style: none; padding: 0; }
+li { display: flex; align-items: center; gap: 4px; justify-content: space-between; min-height: 24px; }
+li span { overflow-wrap: anywhere; min-width: 0; }
+.error { color: var(--vscode-errorForeground); overflow-wrap: anywhere; }

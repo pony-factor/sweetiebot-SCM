@@ -1,0 +1,106 @@
+"use strict";
+
+const vscode = require("vscode");
+const { randomBytes } = require("node:crypto");
+const { createGit } = require("./git");
+
+function activate(context) {
+  const git = createGit();
+  const provider = {
+    resolveWebviewView(view) {
+      const webview = view.webview;
+      const nonce = randomBytes(24).toString("base64");
+      const script = webview.asWebviewUri(vscode.Uri.joinPath(context.extensionUri, "view.js"));
+      const stylesheet = webview.asWebviewUri(vscode.Uri.joinPath(context.extensionUri, "view.css"));
+      webview.options = { enableScripts: true, localResourceRoots: [context.extensionUri] };
+      webview.html = '<!doctype html><html><head><meta charset="utf-8">' +
+        '<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; script-src \'nonce-' + nonce +
+        '\'; style-src ' + webview.cspSource + ';">' +
+        '<meta name="viewport" content="width=device-width, initial-scale=1">' +
+        '<link rel="stylesheet" href="' + stylesheet + '"></head><body>' +
+        '<label for="repo">Repository</label><select id="repo"></select><p id="branch"></p>' +
+        '<textarea id="message" rows="3" placeholder="Commit message" aria-label="Commit message"></textarea>' +
+        '<div class="actions"><button id="commit">Commit</button><button id="both">Commit &amp; Push</button>' +
+        '<button id="push">Push</button><button id="refresh">Refresh</button></div>' +
+        '<p id="notice" role="status" aria-live="polite"></p>' +
+        '<h3>Staged Changes</h3><ul id="staged"></ul><h3>Changes</h3><ul id="changed"></ul>' +
+        '<h3>Conflicts</h3><ul id="conflicts"></ul>' +
+        '<script nonce="' + nonce + '" src="' + script + '"></script></body></html>';
+      let disposed = false, ready = false, busy = false, selected, roots = [];
+      let revision = 0;
+      const send = message => { if (!disposed) void webview.postMessage(message); };
+      const fail = error => send({ type: "notice", text: error.message || "Git operation failed.", error: true });
+      async function refresh() {
+        const ticket = ++revision;
+        if (!vscode.workspace.isTrusted) throw new Error("Trust this workspace before using Sweetiebot SCM.");
+        const folders = (vscode.workspace.workspaceFolders || []).filter(folder => folder.uri.scheme === "file");
+        const found = [...new Set((await Promise.all(folders.map(folder => git.rootAt(folder.uri.fsPath)))).filter(Boolean))];
+        if (disposed || ticket !== revision) return;
+        roots = found;
+        if (!roots.includes(selected)) selected = roots[0];
+        const state = selected ? await git.status(selected) : { branch: "", files: [] };
+        if (!disposed && ticket === revision) send({ type: "state", roots, root: selected, ...state });
+      }
+      async function handle(message) {
+        if (disposed || !message || typeof message !== "object") return;
+        if (message.type === "ready") ready = true;
+        if (busy) return;
+        busy = true;
+        send({ type: "busy", value: true });
+        try {
+          if (message.type === "ready" || message.type === "refresh") await refresh();
+          else if (message.type === "select" && roots.includes(message.root)) {
+            selected = message.root;
+            await refresh();
+          } else {
+            if (!vscode.workspace.isTrusted || !selected || message.root !== selected || !roots.includes(selected)) {
+              throw new Error("Select a trusted repository and refresh before acting.");
+            }
+            // A workspace folder may have been removed since the last render.
+            const current = await Promise.all((vscode.workspace.workspaceFolders || [])
+              .filter(folder => folder.uri.scheme === "file").map(folder => git.rootAt(folder.uri.fsPath)));
+            if (!current.includes(selected)) throw new Error("Repository is no longer in this workspace.");
+            const root = selected;
+            if (message.type === "stage" || message.type === "unstage") {
+              await git.change(root, message.type, message.file);
+            } else if (message.type === "commit" || message.type === "both") {
+              await git.commit(root, message.message);
+              send({ type: "committed", root });
+              if (message.type === "both") {
+                try { await git.push(root); }
+                catch (error) { throw new Error("Commit succeeded; push failed: " + error.message); }
+              }
+            } else if (message.type === "push") await git.push(root);
+            else return;
+            send({ type: "notice", text: "Done." });
+          }
+        } catch (error) { fail(error); }
+        finally {
+          if (message.type !== "ready" && message.type !== "refresh" && message.type !== "select") {
+            try { await refresh(); } catch (error) { fail(error); }
+          }
+          busy = false;
+          send({ type: "busy", value: false });
+        }
+      }
+      const listener = webview.onDidReceiveMessage(message => { void handle(message); });
+      // Refresh on focus and workspace changes, plus a bounded visible-only poll
+      // to pick up changes from terminals and other Git clients.
+      const update = () => {
+        if (ready && view.visible && !busy) void handle({ type: "refresh" });
+      };
+      const folderListener = vscode.workspace.onDidChangeWorkspaceFolders(update);
+      const visibilityListener = view.onDidChangeVisibility(update);
+      const timer = setInterval(update, 4000);
+      view.onDidDispose(() => {
+        disposed = true;
+        clearInterval(timer);
+        listener.dispose();
+        folderListener.dispose();
+        visibilityListener.dispose();
+      });
+    }
+  };
+  context.subscriptions.push(vscode.window.registerWebviewViewProvider("sweetiebotStandalone.changes", provider));
+}
+module.exports = { activate };

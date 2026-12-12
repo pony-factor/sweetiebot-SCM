@@ -1,0 +1,42 @@
+{
+  "name": "sweetiebot-standalone-scm",
+  "displayName": "Sweetiebot Standalone SCM",
+  "publisher": "pony-factor",
+  "version": "0.0.1",
+  "engines": {
+    "vscode": "^1.106.0"
+  },
+  "main": "./extension.js",
+  "activationEvents": [
+    "onView:sweetiebotStandalone.changes"
+  ],
+  "capabilities": {
+    "untrustedWorkspaces": {
+      "supported": false
+    },
+    "virtualWorkspaces": false
+  },
+  "contributes": {
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "sweetiebotStandalone",
+          "title": "Sweetiebot SCM",
+          "icon": "scm.svg"
+        }
+      ]
+    },
+    "views": {
+      "sweetiebotStandalone": [
+        {
+          "id": "sweetiebotStandalone.changes",
+          "name": "Source Control",
+          "type": "webview"
+        }
+      ]
+    }
+  },
+  "scripts": {
+    "test": "node --test git.test.js"
+  }
+}
