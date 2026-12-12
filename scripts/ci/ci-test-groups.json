@@ -46,6 +46,7 @@
         "commits/local-codex-commit.py",
         "commits/native-spellcheck-bridge.js",
         "commits/ollama-concurrency.py",
+        "commits/inference-throughput.py",
         "commits/pony-git-publish.js",
         "commits/pony-publish-retry.js",
         "commits/post_commit_spellcheck/core.py",
