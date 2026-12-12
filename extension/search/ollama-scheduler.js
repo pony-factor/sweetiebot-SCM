@@ -3,7 +3,8 @@
 const fs = require('node:fs');
 const { createHash } = require('node:crypto');
 const path = require('node:path');
-const { spawn } = require('node:child_process');
+const os = require('node:os');
+const { spawn, execFile } = require('node:child_process');
 const { resolvePythonExecutable, pythonLaunchError } = require('../ui/python-runtime');
 
 const MODEL_KEEP_ALIVE = JSON.parse(fs.readFileSync(path.join(path.dirname(helperPath()), 'model-keep-alive.json'), 'utf8')).default;
@@ -15,9 +16,61 @@ function warmContext(required) {
   return 2 ** Math.ceil(Math.log2(Math.max(4096, required)));
 }
 
-function inferencePayload(endpoint, payload) {
+function normalizedModel(name) {
+  if (typeof name !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9._:/-]{0,255}$/.test(name) ||
+      /[\r\n]/.test(name)) return '';
+  const lower = name.toLowerCase();
+  return lower.split('/').pop().includes(':') ? lower : lower + ':latest';
+}
+
+function residencyPreference(model, directory) {
+  let fd;
+  try {
+    const account = os.userInfo();
+    directory ??= path.join(account.homedir, 'Library/Application Support/Sweetiebot/ollama-scheduler');
+    const owner = fs.lstatSync(directory);
+    if (!owner.isDirectory() || owner.uid !== account.uid || owner.mode & 0o077) return MODEL_KEEP_ALIVE;
+    fd = fs.openSync(path.join(directory, 'model-residency-preferences.json'),
+      fs.constants.O_RDONLY | fs.constants.O_NONBLOCK | (fs.constants.O_NOFOLLOW ?? 0));
+    const info = fs.fstatSync(fd);
+    const limit = 65536;
+    if (!info.isFile() || info.uid !== account.uid || info.mode & 0o077 || info.size > limit) return MODEL_KEEP_ALIVE;
+    const buffer = Buffer.alloc(limit + 1);
+    let length = 0;
+    while (length < buffer.length) {
+      const count = fs.readSync(fd, buffer, length, buffer.length - length, null);
+      if (!count) break;
+      length += count;
+    }
+    if (length > limit) return MODEL_KEEP_ALIVE;
+    const policy = JSON.parse(new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(buffer.subarray(0, length)));
+    if (!policy || typeof policy !== 'object' || Array.isArray(policy) ||
+        Object.keys(policy).some(key => !['default', 'models'].includes(key))) return MODEL_KEEP_ALIVE;
+    const duration = value => {
+      if (!Number.isInteger(value) || value < -1 || value > 86400) throw new Error('Invalid residency preference');
+      return value === 1800 ? MODEL_KEEP_ALIVE : value;
+    };
+    const fallback = Object.hasOwn(policy, 'default') ? duration(policy.default) : MODEL_KEEP_ALIVE;
+    const models = Object.hasOwn(policy, 'models') ? policy.models : {};
+    if (!models || typeof models !== 'object' || Array.isArray(models)) return MODEL_KEEP_ALIVE;
+    const preferences = new Map();
+    for (const [name, value] of Object.entries(models)) {
+      const key = normalizedModel(name);
+      if (!key || preferences.has(key)) return MODEL_KEEP_ALIVE;
+      preferences.set(key, duration(value));
+    }
+    return preferences.get(normalizedModel(model)) ?? fallback;
+  } catch {
+    return MODEL_KEEP_ALIVE;
+  } finally {
+    if (fd !== undefined) fs.closeSync(fd);
+  }
+}
+
+function inferencePayload(endpoint, payload, directory) {
   if (!INFERENCE_ENDPOINTS.has(endpoint) || !payload?.model) return payload;
-  const prepared = { keep_alive: MODEL_KEEP_ALIVE, ...payload };
+  const prepared = { ...payload };
+  if (!Object.hasOwn(prepared, 'keep_alive')) prepared.keep_alive = residencyPreference(payload.model, directory);
   if (['/api/generate', '/api/chat'].includes(endpoint) && ('prompt' in payload || 'messages' in payload)) {
     const options = { ...payload.options };
     if (!Object.hasOwn(options, 'num_ctx')) {
@@ -208,4 +261,40 @@ function startModelPrewarm(vscode) {
 }
 
 
-module.exports = { startModelPrewarm, withOllamaLease, inferencePayload, reservationMiB, contextTokens, modelGroupKey, modelIdentity, warmContext, MODEL_KEEP_ALIVE, residencyMetadata };
+function registerIdleModelUnload(vscode, context) {
+  context.subscriptions.push(vscode.commands.registerCommand('sweetiebot.unloadIdleModel', async () => {
+    if (!vscode.workspace.isTrusted) {
+      vscode.window.showWarningMessage('Model unloading requires a trusted workspace.');
+      return;
+    }
+    const name = await vscode.window.showInputBox({
+      prompt: 'Exact local Ollama model tag to unload (only while Sweetiebot is idle)',
+      placeHolder: 'qwen2.5-coder:7b',
+      validateInput: value => /^[A-Za-z0-9][A-Za-z0-9._/-]*:[A-Za-z0-9][A-Za-z0-9._-]*$/.test(value) && value.length <= 256 && !/[\r\n]/.test(value)
+        ? undefined : 'Enter an exact model tag.'
+    });
+    if (!name) return;
+    const confirmed = await vscode.window.showWarningMessage(
+      'Unload this model from the shared local Ollama service? Other applications may also use it.',
+      { modal: true }, 'Unload');
+    if (confirmed !== 'Unload' || !vscode.workspace.isTrusted) return;
+    try {
+      const result = await new Promise((resolve, reject) => {
+        execFile(resolvePythonExecutable(), [helperPath(), '--unload-idle', name],
+          { timeout: 45000, maxBuffer: 65536 }, (error, stdout) => {
+            if (error) reject(error);
+            else resolve(stdout);
+          });
+      });
+      const status = JSON.parse(result).status;
+      if (status === 'unloaded') vscode.window.showInformationMessage('Idle model unloaded.');
+      else if (status === 'busy') vscode.window.showInformationMessage('Model not unloaded: Sweetiebot inference is active or queued.');
+      else if (status === 'not-resident') vscode.window.showInformationMessage('Model is not currently resident.');
+      else vscode.window.showWarningMessage('Model unloading could not be safely confirmed.');
+    } catch {
+      vscode.window.showWarningMessage('Model unloading could not be safely confirmed.');
+    }
+  }));
+}
+
+module.exports = { registerIdleModelUnload, startModelPrewarm, withOllamaLease, inferencePayload, reservationMiB, contextTokens, modelGroupKey, modelIdentity, warmContext, MODEL_KEEP_ALIVE, residencyMetadata };

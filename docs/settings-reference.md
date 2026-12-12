@@ -6,6 +6,18 @@ Open **AI & Spellcheck → Local Inference** to find the shared service and memo
 
 Model selections remain feature-specific when the inference service changes. Migration retains the normal and low-memory commit models, Core ML backend preferences, spellcheck and review models, search embedding and chat models, and sensitive-content model selections. Explicit canonical settings take precedence over legacy settings. An explicitly blank optional model remains blank; sharing a service does not require sharing a model.
 
+### Startup prewarming
+
+In the running app, open Local Inference → Startup prewarming to select up to
+three exact installed local Ollama generation model tags (one per line, in
+order). An empty list disables startup prewarming. Magic Settings saves the
+application-level `sweetiebot.prewarmModels` array; repository or workspace
+settings cannot opt in. Changes apply on subsequent trusted-window startup,
+not immediately on save. See [model residency](model-residency.md#optional-startup-prewarming)
+for the scheduler's memory and activity safeguards. Use the running app's
+Magic Settings or the application-level VS Code user setting to activate this
+preference; a standalone Git settings mirror does not enable prewarming.
+
 ### Shared inference concurrency
 
 The account-wide inference scheduler defaults to four active requests. To configure a different global ceiling (1–64), write the integer to the private `max-active` file in `~/Library/Application Support/Sweetiebot/ollama-scheduler/`. For example, in a shell:
@@ -24,11 +36,13 @@ Remove `max-active` to restore the default. An invalid or unreadable setting con
 Optional per-model ceilings use a private `model-limits.json` file in the same scheduler directory. For example, `{"qwen3:latest": 1, "nomic-embed-text": 2}` limits those models to one and two simultaneous requests respectively, across priorities, processes, and inference endpoints. Use integers from 1–64. Model names are case-insensitive and a missing tag means `:latest`; other explicit tags remain separate. Unlisted models retain the global ceiling. Missing configuration restores the default; malformed or unreadable configuration conservatively serializes requests per model. Write the file atomically with mode 0600, as with `max-active`. Lowering a limit does not cancel active work. Saturated models do not prevent eligible queued models from using remaining capacity. Global, reserved interactive, memory, and exclusive constraints remain independent. Update all installed scheduler helpers together.
 
 
+Optional model residency preferences use a private `model-residency-preferences.json` in the same scheduler directory. Set an optional default idle lifetime and per-model overrides in seconds (0–86400, or -1 for indefinite retention). For the format, precedence, and limitations, see [account-wide residency preferences](model-residency.md#account-wide-residency-preferences).
+
 | Section | What it changes |
 | --- | --- |
 | Message bar, Source control | Commit buttons/hotkeys, Codex co-author icon upload/reset, push toggle, branch strip, sync counts/arrows, labels, whitespace |
 | Commits | Provisional commit prefix and opt-in [sensitive content scanning](commits-and-spellcheck.md#sensitive-content-scanning) |
-| Local Inference | Shared Ollama service, system memory reserve, commit-title backends and models, spellcheck, search, review, and fallback sensitive-scan models |
+| Local Inference | Shared Ollama service, system memory reserve, startup prewarming, commit-title backends and models, spellcheck, search, review, and fallback sensitive-scan models |
 | AI | Commit-title behavior, instructions, generation budgets, and fallback preferences |
 | Spellchecker | Draft-title suggestions, filename proposals, post-commit Markdown, manual Spellcheck Only and its saved date-format preference |
 | Branch names, Workspaces | Name packs, worktree windows, cleanup, stack selection, trust |
@@ -37,6 +51,16 @@ Optional per-model ceilings use a private `model-limits.json` file in the same s
 | Codex, Browser, Window, Initialization | UI injection and labels, composer options, wake behavior, repair/reload |
 
 Magic Settings → Message bar → **Codex co-author button icon** uses `assets/imgs/sweetiebot.png` by default. You can upload a local PNG, JPEG, GIF or WebP (up to 2 MB), or reset to Sweetiebot. Uploaded artwork remains in private local app data and is never written to the repository or Git settings. Click **Rebuild app** after changes to update the SCM button. The co-author commit behavior and trailer remain unchanged.
+
+## Inference priority preferences
+
+In Magic Settings → AI & Spellcheck → Local Inference → Inference priority preferences, choose Default, Interactive, Normal, or Background independently for commit generation (including Core ML), Workspace Search, PR review replies, sensitive content scanning, Inkwell, and Settings/model picker requests. Default keeps the feature's existing caller priority, including its distinction between foreground and background jobs. Explicit priorities change the shared scheduler's queue ordering and eligibility for reserved interactive capacity, not its memory limits, concurrency limits, aging rules, or non-preemptive leases.
+
+The account-wide preferences use global Git keys `sweetiebot.inference-priority-commit`, `-search`, `-review`, `-privacy`, `-inkwell`, and `-settings` (each with the same `sweetiebot.inference-priority` prefix). Missing, invalid, or unreadable values preserve the caller's priority; repository-local values do not override them. Requests snapshot the effective priority before creating their ticket; changes affect new requests, not queued or running ones. Diagnostics records the effective priority. Unclassified callers retain their existing behavior.
+
+## Generation performance diagnostics
+
+Open Magic Settings → System & Diagnostics → Diagnostics to see retained successful managed Ollama generation throughput (output tokens per generation second) and estimated time to first token. The non-streaming manager estimates first-token latency using provider-reported model load, prompt evaluation, and mean output-token duration; it excludes scheduler queue wait and transport, and is not an observed streaming latency. Missing timing metadata, failed requests, and unsupported backends do not contribute to these averages. Only bounded numeric timing metadata is retained; prompts and generated responses are not logged.
 
 ## System memory reserve
 

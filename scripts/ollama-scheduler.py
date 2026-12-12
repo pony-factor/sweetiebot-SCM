@@ -56,6 +56,11 @@ AGING_NS = 30 * 10**9
 RESIDENCY_HINT_NS = 2 * 10**9
 RESIDENCY_PROBE_SECONDS = 1
 PRIORITY_ORDER = ("interactive", "normal", "background")
+PRIORITY_PREFERENCE_SOURCES = {
+    "commit": "commit", "coreml": "commit", "search": "search",
+    "review": "review", "privacy": "privacy", "inkwell": "inkwell",
+    "settings": "settings", "picker": "settings",
+}
 # Keep legacy ticket codes stable while inserting normal between existing classes.
 TICKET_PRIORITIES = ("interactive", "background", "normal")
 TICKET = re.compile(r"^ticket-([012])-(\d+)-([0-9a-f]{32})$")
@@ -79,7 +84,8 @@ DIAGNOSTIC_OUTCOMES = frozenset({"queued", "admitted", "completed", "failed", "q
 DIAGNOSTIC_NUMBERS = ("queue_ms", "duration_ms", "reserve_mib", "available_mib", "active_count",
                       "swap_in_bytes", "swap_out_bytes", "ollama_model_bytes", "ollama_vram_bytes",
                       "ollama_weight_estimate_bytes", "ollama_reconciled_bytes",
-                      "ollama_load_ns", "coreml_load_ns")
+                      "ollama_load_ns", "coreml_load_ns",
+                      "first_token_estimate_ms", "generation_millitokens_per_second")
 
 
 class QueueFullError(BlockingIOError):
@@ -128,6 +134,30 @@ def response_load_ns(result, key="load_duration"):
     """Accept only bounded, integer backend-reported nanoseconds."""
     value = result.get(key) if isinstance(result, dict) else None
     return value if type(value) is int and 0 <= value <= 2**53 - 1 else None
+
+
+def generation_timing(result):
+    """Extract bounded numeric Ollama timing metadata, never response content.
+
+    Unary results cannot reveal observed first-token latency. Estimate it from
+    load, prompt evaluation and the mean time per generated token instead.
+    """
+    if not isinstance(result, dict) or result.get("error") or result.get("done") is not True:
+        return {}
+    count = result.get("eval_count")
+    duration = result.get("eval_duration")
+    valid = lambda value: type(value) is int and 0 <= value <= 2**53 - 1
+    if not valid(count) or not valid(duration) or not count or not duration:
+        return {}
+    metrics = {}
+    rate = count * 10**12 // duration
+    if rate <= 2**53 - 1:
+        metrics["generation_millitokens_per_second"] = rate
+    load = result.get("load_duration")
+    prompt = result.get("prompt_eval_duration")
+    if valid(load) and valid(prompt):
+        metrics["first_token_estimate_ms"] = (load + prompt + duration // count) // 10**6
+    return metrics
 
 
 def write_diagnostic(directory, **fields):
@@ -374,11 +404,59 @@ def warm_context(required):
     return 1 << (max(4096, required) - 1).bit_length()
 
 
-def inference_payload(endpoint, payload):
+def residency_preference(model, directory=None):
+    """Read account-wide retention preferences; invalid files restore defaults."""
+    directory = Path(directory) if directory is not None else scheduler_directory()
+    fd = None
+    try:
+        info = directory.lstat()
+        if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
+            return MODEL_KEEP_ALIVE
+        fd = os.open(directory / "model-residency-preferences.json",
+                     os.O_RDONLY | os.O_NONBLOCK | getattr(os, "O_NOFOLLOW", 0))
+        info = os.fstat(fd)
+        if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid()
+                or info.st_mode & 0o077 or info.st_size > MODEL_LIMIT_BYTES):
+            return MODEL_KEEP_ALIVE
+        with os.fdopen(fd, "rb", closefd=False) as stream:
+            raw = stream.read(MODEL_LIMIT_BYTES + 1)
+        if len(raw) > MODEL_LIMIT_BYTES:
+            return MODEL_KEEP_ALIVE
+        policy = json.loads(raw.decode("utf-8"))
+        if not isinstance(policy, dict) or policy.keys() - {"default", "models"}:
+            return MODEL_KEEP_ALIVE
+
+        def duration(value):
+            # JSON integers have the same meaning in Python and JavaScript.
+            if type(value) not in (int, float) or not -1 <= value <= 86400 or int(value) != value:
+                raise ValueError("Invalid residency preference")
+            return "30m" if value == 1800 else int(value)
+
+        default = duration(policy["default"]) if "default" in policy else MODEL_KEEP_ALIVE
+        models = policy.get("models", {})
+        if not isinstance(models, dict):
+            return MODEL_KEEP_ALIVE
+        preferences = {}
+        for name, value in models.items():
+            key = normalized_model(name)
+            if not key or key in preferences:
+                return MODEL_KEEP_ALIVE
+            preferences[key] = duration(value)
+        return preferences.get(normalized_model(model), default)
+    except (OSError, ValueError, UnicodeError, RecursionError, OverflowError):
+        return MODEL_KEEP_ALIVE
+    finally:
+        if fd is not None:
+            os.close(fd)
+
+
+def inference_payload(endpoint, payload, directory=None):
     """Apply shared idle retention without changing model identity or options."""
     if endpoint not in INFERENCE_ENDPOINTS or not isinstance(payload, dict) or not payload.get("model"):
         return payload
-    prepared = {"keep_alive": MODEL_KEEP_ALIVE, **payload}
+    prepared = dict(payload)
+    if "keep_alive" not in prepared:
+        prepared["keep_alive"] = residency_preference(payload["model"], directory)
     if endpoint in ("/api/generate", "/api/chat") and ("prompt" in payload or "messages" in payload):
         options = dict(payload.get("options") or {})
         if "num_ctx" not in options:
@@ -641,40 +719,72 @@ def model_identity(endpoint, payload, backend="ollama"):
     return hashlib.sha256(name.encode("ascii")).hexdigest()
 
 
-def model_limits(directory):
-    """Bound model overrides by observed backend capacity; unknown Ollama is serial."""
-    parallelism = backend_parallelism(directory)
+def _model_limits(directory, parallelism):
+    """Return validated admission limits and their canonical display names."""
     fallback = parallelism if parallelism is not None else 1
     limits = {COREML_MODEL_KEY: 1}
+    named = {}
     try:
         fd = os.open(directory / MODEL_LIMIT_FILE,
                      os.O_RDONLY | os.O_NONBLOCK | getattr(os, "O_NOFOLLOW", 0))
     except FileNotFoundError:
-        return limits, fallback
+        return limits, fallback, named
     except OSError:
-        return limits, 1
+        return limits, 1, {}
     try:
         info = os.fstat(fd)
         if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid()
                 or info.st_mode & 0o077 or info.st_size > MODEL_LIMIT_BYTES):
-            return {COREML_MODEL_KEY: 1}, 1
+            return {COREML_MODEL_KEY: 1}, 1, {}
         raw = os.read(fd, MODEL_LIMIT_BYTES + 1)
         if len(raw) > MODEL_LIMIT_BYTES:
-            return {COREML_MODEL_KEY: 1}, 1
+            return {COREML_MODEL_KEY: 1}, 1, {}
         entries = json.loads(raw)
         if not isinstance(entries, dict):
-            return {COREML_MODEL_KEY: 1}, 1
+            return {COREML_MODEL_KEY: 1}, 1, {}
         for name, limit in entries.items():
             key = model_identity("/api/generate", {"model": name})
             if (not key or key in limits or type(limit) is not int
                     or not 1 <= limit <= MAX_CONFIGURED_ACTIVE):
-                return {COREML_MODEL_KEY: 1}, 1
+                return {COREML_MODEL_KEY: 1}, 1, {}
             limits[key] = min(limit, parallelism) if parallelism is not None else limit
-        return limits, fallback
+            named[normalized_model(name)] = limits[key]
+        return limits, fallback, named
     except (OSError, ValueError, UnicodeError, RecursionError):
-        return {COREML_MODEL_KEY: 1}, 1
+        return {COREML_MODEL_KEY: 1}, 1, {}
     finally:
         os.close(fd)
+
+
+def model_limits(directory):
+    """Bound model overrides by observed backend capacity; unknown Ollama is serial."""
+    limits, fallback, _ = _model_limits(directory, backend_parallelism(directory))
+    return limits, fallback
+
+
+def read_concurrency_limits(directory=None):
+    """Read current admission ceilings without creating files or contacting models."""
+    directory = Path(directory) if directory is not None else scheduler_directory()
+    try:
+        info = directory.lstat()
+        if (not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid()
+                or info.st_mode & 0o077):
+            return None
+    except FileNotFoundError:
+        pass
+    except OSError:
+        return None
+    maximum = global_active_limit(directory)
+    parallelism = backend_parallelism(directory)
+    _, fallback, named = _model_limits(directory, parallelism)
+    return {
+        "global": maximum,
+        "noninteractive": noninteractive_limit(maximum),
+        "ollamaParallelism": parallelism,
+        "ollamaDefault": min(maximum, fallback),
+        "coreml": 1,
+        "models": {name: min(maximum, limit) for name, limit in sorted(named.items())},
+    }
 
 
 def model_available(key, models, limits, fallback):
@@ -1085,6 +1195,24 @@ def record_context_admission(directory, selected, selected_class, *, eligible=la
         os.close(fd)
 
 
+def preferred_priority(priority, source):
+    """Resolve an account-wide preference once, before creating a queue ticket."""
+    feature = PRIORITY_PREFERENCE_SOURCES.get(source)
+    if feature is None:
+        return priority
+    try:
+        result = subprocess.run(
+            ["git", "config", "--global", "--get", f"sweetiebot.inference-priority-{feature}"],
+            cwd=Path.home(), capture_output=True, text=True, timeout=2, check=False,
+        )
+        value = result.stdout.strip()
+        if result.returncode == 0 and value in PRIORITY_ORDER:
+            return value
+    except (OSError, subprocess.SubprocessError):
+        pass
+    return priority
+
+
 def workload_priority():
     return "background" if os.environ.get("SWEETIEBOT_BACKGROUND_JOB") else "interactive"
 
@@ -1094,7 +1222,7 @@ def request_slot(priority="interactive", *, wait_timeout=WAIT_SECONDS,
                  cancelled=lambda: False, directory=None, reserve_mib=0, context_tokens=None,
                  memory_probe=available_memory_mib, source="unknown", operation="unknown",
                  group_key="", resident_key=None, residency_probe=probe_residency, model_key="",
-                 load_metrics=None):
+                 load_metrics=None, generation_metrics=None):
     """Hold a request lease and optional conservative memory reservation.
 
     Persist priority, arrival, context and memory reservation metadata, and
@@ -1144,6 +1272,7 @@ def request_slot(priority="interactive", *, wait_timeout=WAIT_SECONDS,
     outcome = "failed"
     source = source if source in DIAGNOSTIC_SOURCES else "unknown"
     operation = operation if operation in DIAGNOSTIC_OPERATIONS else "unknown"
+    priority = preferred_priority(priority, source)
 
     def report(event, outcome, *, memory=None, now=None):
         now = time.monotonic_ns() if now is None else now
@@ -1287,6 +1416,11 @@ def request_slot(priority="interactive", *, wait_timeout=WAIT_SECONDS,
             sample = response_load_ns(load_metrics, key)
             if sample is not None:
                 memory = {**(memory or {}), key: sample}
+        if outcome == "completed" and operation in ("/api/generate", "/api/chat") and isinstance(generation_metrics, dict):
+            timing = {key: generation_metrics[key] for key in (
+                "first_token_estimate_ms", "generation_millitokens_per_second",
+            ) if key in generation_metrics}
+            memory = {**(memory or {}), **timing}
         report("inference_finished", outcome, memory=memory, now=finished_at)
 
 
@@ -1329,6 +1463,9 @@ def prewarm_models(models, directory=None):
         if not try_lock(startup_fd):
             return warmed
         for name in selected:
+            lifetime = residency_preference(name, directory)
+            if lifetime == 0:
+                continue  # Do not load a model configured for immediate unload.
             active_fd = None
             try:
                 with guard(directory):
@@ -1364,6 +1501,7 @@ def prewarm_models(models, directory=None):
                     break
                 response = prewarm_request("/api/generate", inference_payload("/api/generate", {
                     "model": name, "stream": False, "options": {"num_ctx": PREWARM_CONTEXT},
+                    "keep_alive": lifetime,
                 }))
                 if not isinstance(response, dict) or response.get("done") is not True:
                     break
@@ -1389,12 +1527,69 @@ def prewarm_models(models, directory=None):
     return warmed
 
 
+def unload_idle_model(name, directory=None):
+    """Request unloading of one observed local model only when Sweetiebot is idle."""
+    if not isinstance(name, str) or local_model_name(name) != name:
+        return "invalid"
+    directory = Path(directory) if directory is not None else scheduler_directory()
+    active_fd = None
+    try:
+        private_directory(directory)
+        with guard(directory):
+            if any(TICKET.fullmatch(entry.name) for entry in directory.iterdir()):
+                return "busy"
+            active_fd = open_lock(directory / "active.lock")
+            if not try_lock(active_fd):
+                return "busy"
+        running = reconcile_running_models(probe_running_models())
+        matches = [model for model in running if model["name"] == name]
+        if not matches:
+            return "not-resident"
+        # Refuse ambiguous aliases or retagged runners: Ollama unloads by tag,
+        # not by a separately addressable runner identity.
+        digests = {model["digest"] for model in matches}
+        if len(digests) != 1 or any(model["name"] != name and model["digest"] in digests
+                                    for model in running):
+            return "ambiguous"
+        inventory = prewarm_request("/api/tags")
+        entries = inventory.get("models") if isinstance(inventory, dict) else None
+        if not isinstance(entries, list) or any(not isinstance(item, dict) for item in entries):
+            return "unknown"
+        installed = [item for item in entries if (item.get("name") or item.get("model")) == name]
+        if len(installed) != 1:
+            return "unknown"
+        item = installed[0]
+        digest = item.get("digest")
+        if (item.get("remote_host") or item.get("remote_model")
+                or not isinstance(digest, str)
+                or digest.removeprefix("sha256:").lower() not in digests):
+            return "ambiguous"
+        response = prewarm_request("/api/generate", {
+            "model": name, "stream": False, "keep_alive": 0,
+        })
+        if not isinstance(response, dict) or response.get("done") is not True:
+            return "unverified"
+        snapshot = refresh_ollama_residency(directory)
+        if snapshot is None or snapshot["models"] is None:
+            return "unverified"
+        if any(model["name"] == name or model["digest"] in digests
+               for model in snapshot["models"]):
+            return "unverified"
+        return "unloaded"
+    except (OSError, ValueError, TypeError):
+        return "unknown"
+    finally:
+        if active_fd is not None:
+            os.close(active_fd)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--lease", choices=PRIORITY_ORDER)
     mode.add_argument("--prewarm", nargs="+", metavar="MODEL", help="Best-effort prewarm of installed local generation models")
     mode.add_argument("--residency", action="store_true", help="Refresh the actual local Ollama residency snapshot")
+    mode.add_argument("--unload-idle", metavar="MODEL", help="Unload one exact local resident model when Sweetiebot is idle")
     parser.add_argument("--reserve-mib", type=int, default=0)
     parser.add_argument("--context-tokens", type=int, default=0)
     parser.add_argument("--source", choices=sorted(DIAGNOSTIC_SOURCES), default="unknown")
@@ -1404,6 +1599,9 @@ def main():
     args = parser.parse_args()
     if args.prewarm:
         prewarm_models(args.prewarm)
+        return 0
+    if args.unload_idle is not None:
+        print(json.dumps({"status": unload_idle_model(args.unload_idle)}))
         return 0
     if args.residency:
         print(json.dumps(refresh_ollama_residency()))

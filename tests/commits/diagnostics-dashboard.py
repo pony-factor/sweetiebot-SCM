@@ -179,6 +179,27 @@ class DiagnosticsSnapshotTests(unittest.TestCase):
             events[:] = [coreml, queue_only, inventory]
             self.assertIsNone(dashboard.read_diagnostics()["summary"]["inferenceMemorySample"])
 
+    def test_generation_timing_summary_excludes_missing_and_failed_samples(self):
+        finished = {"event": "inference_finished", "source": "commit",
+                    "operation": "/api/generate", "outcome": "completed",
+                    "timestamp": "2026-10-22T01:00:00.000+00:00"}
+        events = [
+            {**finished, "first_token_estimate_ms": 200, "generation_millitokens_per_second": 10000},
+            {**finished, "first_token_estimate_ms": 400, "generation_millitokens_per_second": 20000},
+            {**finished},
+            {**finished, "outcome": "failed", "first_token_estimate_ms": 9000},
+        ]
+        with patch.object(dashboard, "_active_jobs", return_value=[]), patch.object(
+            dashboard, "_events", return_value=[]
+        ), patch.object(dashboard, "read_inference_diagnostics", return_value=events):
+            summary = dashboard.read_diagnostics()["summary"]
+            self.assertEqual(summary["averageFirstTokenEstimateMs"], 300)
+            self.assertEqual(summary["averageGenerationMillitokensPerSecond"], 15000)
+            events.clear()
+            summary = dashboard.read_diagnostics()["summary"]
+            self.assertIsNone(summary["averageFirstTokenEstimateMs"])
+            self.assertIsNone(summary["averageGenerationMillitokensPerSecond"])
+
     def test_aggregates_only_active_jobs_and_sanitized_events(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
@@ -298,6 +319,39 @@ class DiagnosticsSnapshotTests(unittest.TestCase):
             self.assertEqual(result["events"], [])
             self.assertIsNone(result["summary"]["averageGenerationMs"])
 
+    def test_concurrency_limits_are_in_report_and_both_settings_panels(self):
+        limits = {"global": 3, "noninteractive": 2, "ollamaParallelism": 4,
+                  "ollamaDefault": 3, "coreml": 1, "models": {"fixture:latest": 2}}
+        with patch.object(dashboard, "read_concurrency_limits", return_value=limits), \
+             patch.object(dashboard, "_active_jobs", return_value=[]), \
+             patch.object(dashboard, "_events", return_value=[]):
+            self.assertEqual(dashboard.read_diagnostics()["concurrencyLimits"], limits)
+        page = configurator.render_form(
+            toolkit_settings.DEFAULT_SETTINGS, [], "Ollama offline", "token", "Save"
+        )
+        for section in ("Local Inference", "Diagnostics"):
+            panel = re.search(r'<section class="settings-panel"[^>]*><h2>' + section
+                              + r'</h2>(.*?)</section>', page, re.S)
+            self.assertIsNotNone(panel)
+            self.assertIn("data-inference-limits", panel.group(1))
+        self.assertIn("renderConcurrencyLimits(diagnosticsReport.concurrencyLimits)", page)
+        self.assertIn("element.textContent = display", page)
+        node = shutil.which("node")
+        if node:
+            match = re.search(r"  function formatConcurrencyLimits\(.*?^  \}",
+                              dashboard.DIAGNOSTICS_SCRIPT, re.M | re.S)
+            self.assertIsNotNone(match)
+            check = match.group(0) + "\n" + """
+const assert = require('node:assert/strict');
+assert.equal(formatConcurrencyLimits(null), 'Concurrency limits unavailable.');
+const limits = """ + json.dumps(limits) + """;
+assert.match(formatConcurrencyLimits(limits), /Global: 3 active requests/);
+assert.match(formatConcurrencyLimits(limits), /fixture:latest: 2/);
+assert.match(formatConcurrencyLimits({...limits, models: {}}), /No per-model overrides/);
+"""
+            result = subprocess.run([node, "-e", check], capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+
     def test_relative_time_formatter_behaves_and_embedded_script_parses(self):
         node = shutil.which("node")
         if not node:
@@ -380,6 +434,9 @@ assert.match(nodes.get('diag-memory-sample-time').textContent, /^No retained/);
         self.assertIn("renderMemoryBudget(null)", page)
         self.assertIn("Capacity shortfall", page)
         self.assertIn("Reserve pressure", page)
+        self.assertIn('id="diag-first-token"', page)
+        self.assertIn('id="diag-throughput"', page)
+        self.assertIn("not a measured streaming latency", page)
         for field in ("diag-queue-p95", "diag-ollama-load", "diag-coreml-cold", "diag-load-samples"):
             self.assertIn('id="' + field + '"', page)
         self.assertIn("formatLoadNs(summary.averageOllamaLoadNs)", page)

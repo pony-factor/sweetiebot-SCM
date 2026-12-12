@@ -21,7 +21,7 @@ from pathlib import Path
 import re
 
 from sweetiebot_diagnostics import log_path
-from ollama_scheduler import read_inference_diagnostics, read_memory_budget
+from ollama_scheduler import read_concurrency_limits, read_inference_diagnostics, read_memory_budget
 
 MARKER = "sweetiebot-background-commit.json"
 MAX_FILE_BYTES = 2 * 1024 * 1024
@@ -136,6 +136,13 @@ def read_diagnostics():
             "ollama_vram_bytes", "ollama_reconciled_bytes",
         )
     } if memory_event is not None else None)
+    successful_generations = [e for e in finished if e["outcome"] == "completed"
+                              and e["operation"] in ("/api/generate", "/api/chat")]
+
+    def average_metric(key):
+        values = [e[key] for e in successful_generations if key in e]
+        return round(sum(values) / len(values)) if values else None
+
     recent = sorted(events + inference, key=lambda e: e["timestamp"], reverse=True)
     counts = Counter(event["event"] for event in events)
     durations = [e["duration_ms"] for e in events
@@ -146,6 +153,7 @@ def read_diagnostics():
         "jobs": jobs,
         "events": recent[:60],
         "memoryBudget": read_memory_budget(),
+        "concurrencyLimits": read_concurrency_limits(),
         "summary": {
             "pending": len(jobs),
             "generating": sum(j["phase"] == "generating" for j in jobs),
@@ -165,6 +173,8 @@ def read_diagnostics():
             "ollamaLoadSamples": len(ollama_loads),
             "coremlColdStartSamples": len(coreml_loads),
             "inferenceMemorySample": memory_sample,
+            "averageFirstTokenEstimateMs": average_metric("first_token_estimate_ms"),
+            "averageGenerationMillitokensPerSecond": average_metric("generation_millitokens_per_second"),
         },
     }
 
@@ -190,6 +200,12 @@ DIAGNOSTICS_STYLE = """
 .diagnostics-explanation{margin-top:6px;font-size:12px;max-width:440px}\n.diagnostics-explanation summary{cursor:pointer;color:var(--accent)}\n.diagnostics-explanation p{margin:5px 0 0;color:var(--muted);line-height:1.4}\n#diagnostics-status{color:var(--muted);font-size:12px;min-height:18px}
 """
 
+CONCURRENCY_LIMITS_PANEL = """
+<div class="settings-group"><h3>Current inference concurrency limits</h3>
+<p class="status">Account-wide admission ceilings for new requests. Memory, priority, and backend capacity may reduce actual parallelism.</p>
+<p data-inference-limits role="status" style="white-space:pre-line;overflow-wrap:anywhere">Loading concurrency limits…</p></div>
+"""
+
 DIAGNOSTICS_PANEL = """
 <div class="diagnostics" id="diagnostics-dashboard">
 <p class="status">Live background commit queues and retained inference queued, admitted, and finished events across features. This view is read-only.</p>
@@ -209,6 +225,12 @@ DIAGNOSTICS_PANEL = """
 <div class="diagnostics-stat"><strong id="diag-memory-reconciled">—</strong><small>Reconciled memory estimate</small></div>
 </div>
 <p class="status" id="diag-memory-sample-time" aria-live="polite">No retained Ollama inference memory sample.</p>
+<h3>Generation performance</h3>
+<p class="status">Retained completed Ollama generations with provider timing metadata. First-token latency is an estimate of load + prompt evaluation + mean time per output token, not a measured streaming latency; it excludes queue wait and transport. Throughput measures output tokens per second of generation. Missing measurements are unavailable.</p>
+<div class="diagnostics-stats" aria-live="polite">
+<div class="diagnostics-stat"><strong id="diag-first-token">—</strong><small>Average estimated time to first token</small></div>
+<div class="diagnostics-stat"><strong id="diag-throughput">—</strong><small>Average generation throughput</small></div>
+</div>
 <h3>Request activity</h3>
 <div class="diagnostics-stats" aria-live="polite">
 <div class="diagnostics-stat"><strong id="diag-pending">—</strong><small>Pending commits</small></div>
@@ -235,6 +257,7 @@ DIAGNOSTICS_PANEL = """
 <div class="diagnostics-stat"><strong id="diag-memory-pressure">Unknown</strong><small>Admission pressure</small></div>
 </div>
 <p id="diagnostics-status" role="status" aria-live="polite">Loading diagnostics…</p>
+""" + CONCURRENCY_LIMITS_PANEL + """
 <h3>Queued commits — all repositories</h3>
 <div class="diagnostics-scroll"><table class="diagnostics-table"><thead><tr><th>Repository</th><th>Branch</th><th>Phase / issue</th><th>Job ID</th><th>Commit</th></tr></thead><tbody id="diagnostics-jobs"></tbody></table></div>
 <h3>Recent diagnostic events</h3>
@@ -351,6 +374,9 @@ if (diagnosticsRoot) {
           event.source, event.operation, event.priority,
           event.request_id && ('request ' + event.request_id.slice(0, 8)),
           Number.isFinite(event.queue_ms) && ('queue ' + event.queue_ms + 'ms'),
+          Number.isSafeInteger(event.first_token_estimate_ms) && ('estimated first token ' + event.first_token_estimate_ms + 'ms'),
+          Number.isSafeInteger(event.generation_millitokens_per_second) && ('generation ' + (event.generation_millitokens_per_second / 1000).toFixed(1) + ' tok/s'),
+
           Number.isSafeInteger(event.ollama_load_ns) && ('Ollama load ' + formatLoadNs(event.ollama_load_ns)),
           Number.isSafeInteger(event.coreml_load_ns) && (event.coreml_load_ns === 0
             ? 'Core ML warm cache hit' : 'Core ML cold start ' + formatLoadNs(event.coreml_load_ns)),
@@ -366,6 +392,26 @@ if (diagnosticsRoot) {
     }
   }
   relativeTimes.addEventListener('change', renderEventRows);
+  function formatConcurrencyLimits(limits) {
+    if (!limits) return 'Concurrency limits unavailable.';
+    const lines = [
+      'Global: ' + limits.global + ' active requests',
+      'Noninteractive: ' + limits.noninteractive + ' active requests',
+      'Ollama per-model default: ' + limits.ollamaDefault,
+      'Managed Ollama parallelism: ' + (limits.ollamaParallelism ?? 'unknown'),
+      'Core ML (shared worker): ' + limits.coreml
+    ];
+    const models = Object.entries(limits.models);
+    if (!models.length) lines.push('No per-model overrides.');
+    for (const [name, limit] of models) lines.push(name + ': ' + limit);
+    return lines.join('\\n');
+  }
+  function renderConcurrencyLimits(limits) {
+    const display = formatConcurrencyLimits(limits);
+    for (const element of document.querySelectorAll('[data-inference-limits]')) {
+      element.textContent = display;
+    }
+  }
   function renderMemoryBudget(budget) {
     const mib = value => Number.isFinite(value) ? value.toLocaleString() + ' MiB' : 'Unknown';
     const pressure = {
@@ -390,12 +436,15 @@ if (diagnosticsRoot) {
       diagnosticsReport = await response.json();
       const summary = diagnosticsReport.summary;
       renderMemoryBudget(diagnosticsReport.memoryBudget);
+      renderConcurrencyLimits(diagnosticsReport.concurrencyLimits);
       for (const [id, value] of [
         ['diag-pending', summary.pending],
         ['diag-generating', summary.generating],
         ['diag-blocked', summary.blocked],
         ['diag-retries', summary.retries],
         ['diag-duration', summary.averageGenerationMs === null ? '—' : (summary.averageGenerationMs / 1000).toFixed(1) + 's'],
+        ['diag-first-token', Number.isFinite(summary.averageFirstTokenEstimateMs) ? (summary.averageFirstTokenEstimateMs / 1000).toFixed(2) + 's' : '—'],
+        ['diag-throughput', Number.isFinite(summary.averageGenerationMillitokensPerSecond) ? (summary.averageGenerationMillitokensPerSecond / 1000).toFixed(1) + ' tok/s' : '—'],
         ['diag-inference-completed', summary.inferenceCompleted ?? '—'],
         ['diag-inference-failed', summary.inferenceFailed ?? '—'],
         ['diag-inference-queue', Number.isFinite(summary.averageInferenceQueueMs) ? (summary.averageInferenceQueueMs / 1000).toFixed(2) + 's' : '—'],
@@ -437,6 +486,7 @@ if (diagnosticsRoot) {
     } catch (error) {
       renderInferenceMemory(null);
       renderMemoryBudget(null);
+      renderConcurrencyLimits(null);
       diagStatus.textContent = 'Diagnostics unavailable: ' + error.message;
     } finally {
       loadingDiagnostics = false;
@@ -454,8 +504,14 @@ if (diagnosticsRoot) {
   });
   const panel = diagnosticsRoot.closest('.settings-panel');
   document.querySelector('[aria-controls="' + panel.id + '"]')?.addEventListener('click', refreshDiagnostics);
+  const limitsPanel = Array.from(document.querySelectorAll('[data-inference-limits]'))
+    .map(element => element.closest('.settings-panel')).find(element => element && element !== panel);
+  if (limitsPanel) {
+    document.querySelector('[aria-controls="' + limitsPanel.id + '"]')?.addEventListener('click', refreshDiagnostics);
+  }
   setInterval(() => {
-    if (!panel.hidden && document.getElementById('diagnostics-auto-refresh').checked) void refreshDiagnostics();
+    if ((!panel.hidden || (limitsPanel && !limitsPanel.hidden)) &&
+        document.getElementById('diagnostics-auto-refresh').checked) void refreshDiagnostics();
   }, 10000);
   void refreshDiagnostics();
 }
