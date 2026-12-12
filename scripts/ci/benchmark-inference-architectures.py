@@ -13,6 +13,7 @@ import platform
 import re
 import statistics
 import subprocess
+import threading
 import sys
 import time
 import urllib.error
@@ -323,7 +324,7 @@ def measure_batch(request, concurrency, requests, tokens, timeout, interval_ms,
     sample_memory = memory_sampler or probe_unified_memory
     roles = ["interactive" if index % 2 == 0 else "background"
              for index in range(requests)]
-    start_gate = __import__("threading").Barrier(concurrency, timeout=timeout)
+    start_gate = threading.Barrier(concurrency, timeout=timeout)
 
     def execute(index):
         if index < concurrency:
@@ -555,10 +556,21 @@ def compare_reports(dual_report, unified_report):
     identity_fields = ("model", "model_digest", "platform", "machine", "os_version", "workload")
     if any(dual_report.get(key) != unified_report.get(key) for key in identity_fields):
         raise ValueError("Reports must use the same model, hardware, and workload")
+    if (not isinstance(dual_report.get("model"), str) or not dual_report["model"]
+            or not isinstance(dual_report.get("model_digest"), str)
+            or not re.fullmatch(r"[0-9a-f]{64}", dual_report["model_digest"])
+            or not isinstance(dual_report.get("workload"), dict)):
+        raise ValueError("Reports are missing a verified model or workload identity")
     if (not isinstance(dual_memory, dict) or not isinstance(unified_memory, dict)
+            or type(dual_memory.get("physical_memory_bytes")) is not int
+            or dual_memory["physical_memory_bytes"] <= 0
             or dual_memory.get("physical_memory_bytes") != unified_memory.get("physical_memory_bytes")
-            or dual_memory.get("sampling_interval_ms") != unified_memory.get("sampling_interval_ms")):
+            or type(dual_memory.get("sampling_interval_ms")) is not int
+            or dual_memory["sampling_interval_ms"] != unified_memory.get("sampling_interval_ms")):
         raise ValueError("Reports must use matching physical-memory and sampling settings")
+    if (not isinstance(dual_report.get("batches"), list)
+            or not isinstance(unified_report.get("batches"), list)):
+        raise ValueError("Reports must contain concurrency batches")
     dual_batches = {
         row.get("concurrency"): row for row in dual_report.get("batches", [])
         if isinstance(row, dict)
