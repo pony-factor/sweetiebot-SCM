@@ -19,7 +19,7 @@ Skills are discovered for the active workspace. Disabled skills can be enabled a
 
 The panel shows connector accessibility, effective enabled/callable state, display-only tool summaries, read-only hints, disabled reasons, and plugin display names when Codex provides them. It does not install or enable connectors, and it does not invoke app tools directly. App details are read in the context of the active thread so the displayed permissions match that conversation.
 
-The panel also reads Codex plugin marketplaces and installed-plugin state. It displays marketplace, source type, installation/enabled state, availability, and public plugin metadata, but does not install, enable, or remove plugins. Side-effect approval and interactive connector elicitation remain on the official Codex client path.
+The panel also reads Codex plugin marketplaces and installed-plugin state. It displays marketplace, source type, installation/enabled state, availability, and public plugin metadata, but does not install, enable, or remove plugins. The independent pane does not implement side-effect approval or interactive connector elicitation; use the official Codex pane for those workflows.
 
 ## Instructions, plans, and agents
 
