@@ -42,7 +42,8 @@ except ImportError:
 
 
 OLLAMA_BASE = "http://127.0.0.1:11434"
-ALLOWED_ENDPOINTS = frozenset({"/api/tags", "/api/show", "/api/generate"})
+ALLOWED_ENDPOINTS = frozenset({"/api/tags", "/api/show", "/api/generate", "/api/chat"})
+OLLAMA_REQUEST_SOURCES = frozenset(ollama_scheduler.PRIORITY_PREFERENCE_SOURCES) - {"coreml"}
 MANAGER_TIMEOUT = 1200
 # The transport also has a separate 16 MiB cap on the entire IPC frame.
 MAX_REQUEST_BYTES = 4 * 1024 * 1024
@@ -162,16 +163,57 @@ def validate_generation_payload(body):
             raise ValueError("Invalid inference residency duration")
 
 
+def validate_chat_payload(body):
+    """Validate text-only local chat messages before scheduler admission."""
+    if (not isinstance(body, dict) or not valid_model_name(body.get("model"))
+            or not isinstance(body.get("messages"), list)
+            or not 1 <= len(body["messages"]) <= 128 or body.get("stream") is not False
+            or set(body) - {"model", "messages", "stream", "options", "format", "think", "keep_alive"}
+            or ("options" in body and not isinstance(body["options"], dict))
+            or ("format" in body and body["format"] != "json"
+                and not isinstance(body["format"], dict))):
+        raise ValueError("Invalid inference chat request")
+    for message in body["messages"]:
+        if (not isinstance(message, dict) or set(message) - {"role", "content", "name"}
+                or message.get("role") not in {"system", "user", "assistant", "tool"}
+                or not isinstance(message.get("content"), str)):
+            raise ValueError("Invalid inference chat message")
+        if ("name" in message and
+                (not isinstance(message["name"], str) or len(message["name"]) > 256)):
+            raise ValueError("Invalid inference chat message name")
+    if "think" in body:
+        think = body["think"]
+        if type(think) is not bool and (
+            not isinstance(think, str) or think not in {"low", "medium", "high"}
+        ):
+            raise ValueError("Invalid inference thinking mode")
+    if "keep_alive" in body:
+        duration = body["keep_alive"]
+        if not (isinstance(duration, str) or type(duration) is int
+                or (type(duration) is float and math.isfinite(duration))):
+            raise ValueError("Invalid inference residency duration")
+
+
 def validate_request(value):
     if not isinstance(value, dict):
         raise ValueError("Invalid inference manager request")
     validate_request_size(value)
     backend = value.get("backend")
     required = {"backend", "endpoint", "payload", "timeout", "priority"}
-    expected = required | ({"coreml_command", "coreml_models"} if backend == "coreml" else set())
-    if not isinstance(backend, str) or backend not in {"ollama", "coreml"} or set(value) not in (
-        expected, expected | {"include_queue_wait"},
-    ):
+    if not isinstance(backend, str) or backend not in {"ollama", "coreml"}:
+        raise ValueError("Invalid inference manager request")
+    if backend == "coreml":
+        expected = required | {"coreml_command", "coreml_models"}
+        allowed_shapes = (expected, expected | {"include_queue_wait"})
+    else:
+        allowed_shapes = (
+            required, required | {"include_queue_wait"},
+            required | {"source"}, required | {"source", "include_queue_wait"},
+        )
+        source = value.get("source", "commit")
+        if not isinstance(source, str) or source not in OLLAMA_REQUEST_SOURCES:
+            raise ValueError("Invalid inference manager source")
+    if set(value) not in allowed_shapes:
         raise ValueError("Invalid inference manager request")
     include_queue_wait = value.get("include_queue_wait", False)
     if type(include_queue_wait) is not bool:
@@ -193,6 +235,9 @@ def validate_request(value):
         if (not isinstance(body, dict) or set(body) != {"model"}
                 or not valid_model_name(body.get("model"))):
             raise ValueError("Invalid model metadata request")
+    elif endpoint == "/api/chat":
+        validate_chat_payload(body)
+        validate_generation_limits(body)
     else:
         validate_generation_payload(body)
         validate_generation_limits(body)
@@ -394,9 +439,9 @@ def verify_local_ollama_model(model, timeout):
 
 
 def ollama_request(endpoint, body, timeout, priority, include_queue_wait=False,
-                   wake_recovery=None):
+                   wake_recovery=None, source="commit"):
     deadline = monotonic() + timeout
-    if endpoint == "/api/generate":
+    if endpoint in {"/api/generate", "/api/chat"}:
         # Never leave output generation unbounded at the provider. Preserve
         # every explicit, validated setting and the caller's original payload.
         body = {**body, "options": {"num_predict": DEFAULT_OUTPUT_TOKENS,
@@ -411,7 +456,7 @@ def ollama_request(endpoint, body, timeout, priority, include_queue_wait=False,
     waited = 0.0
     try:
         with ollama_scheduler.request_slot(
-            priority, reserve_mib=reservation, source="commit", operation=endpoint,
+            priority, reserve_mib=reservation, source=source, operation=endpoint,
             group_key=group, resident_key=resident, model_key=model, load_metrics=load_metrics,
             generation_metrics=generation_metrics,
             wait_timeout=queue_timeout(timeout, include_queue_wait),
@@ -423,7 +468,7 @@ def ollama_request(endpoint, body, timeout, priority, include_queue_wait=False,
             if wake_recovery is not None:
                 wake_recovery.prepare(remaining_budget(deadline))
             inference_ipc.ensure_request_active()
-            if endpoint == "/api/generate":
+            if endpoint in {"/api/generate", "/api/chat"}:
                 verify_local_ollama_model(prepared["model"], remaining_budget(deadline))
                 require_cloud_disabled(remaining_budget(deadline))
             data = json.dumps(prepared).encode("utf-8") if prepared is not None else None
@@ -441,7 +486,7 @@ def ollama_request(endpoint, body, timeout, priority, include_queue_wait=False,
                     endpoint, json.loads(response.read().decode("utf-8")), deadline,
                 )
             load_metrics["ollama_load_ns"] = ollama_scheduler.response_load_ns(result)
-            if endpoint == "/api/generate":
+            if endpoint in {"/api/generate", "/api/chat"}:
                 generation_metrics.update(ollama_scheduler.generation_timing(result))
             # Retain admission until the provider returns; never release a live
             # backend request's reservation merely because its client vanished.
@@ -543,7 +588,12 @@ def handle_request(value, wake_recovery=None):
             endpoint, body, timeout, priority,
             value["coreml_command"], value["coreml_models"], include_queue_wait,
         )
-    return ollama_request(endpoint, body, timeout, priority, include_queue_wait, wake_recovery)
+    source = value.get("source", "commit")
+    if source == "commit":
+        return ollama_request(endpoint, body, timeout, priority, include_queue_wait, wake_recovery)
+    return ollama_request(
+        endpoint, body, timeout, priority, include_queue_wait, wake_recovery, source=source,
+    )
 
 
 def handle_residency(payload):
