@@ -365,10 +365,18 @@ class InferenceManagerTests(unittest.TestCase):
         ), patch.object(manager, "ollama_concurrency", recovery):
             with self.assertRaises(urllib.error.URLError):
                 manager.handle_request(request, wake)
+            recovery.recover.assert_not_called()
+            self.assertEqual([req.get_method() for req, _ in opener.requests], ["GET"])
             with self.assertRaises(urllib.error.URLError):
                 manager.handle_request(request, wake)
         self.assertEqual([req.get_method() for req, _ in opener.requests], ["GET", "GET", "POST"])
-        recovery.recover.assert_not_called()
+        # The failed wake probe must not trigger recovery, but the later
+        # connection refusal during generation does recover without replay.
+        recovery.recover.assert_called_once()
+        address, budget = recovery.recover.call_args.args
+        self.assertEqual(address, manager.OLLAMA_BASE)
+        self.assertGreater(budget, 0)
+        self.assertLessEqual(budget, 5)
 
     def test_queue_wait_metadata_is_opt_in_for_commit_generation(self):
         provider_result = {"response": '{"subject":"Route through manager"}'}

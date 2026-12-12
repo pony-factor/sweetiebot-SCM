@@ -226,6 +226,7 @@ class DiagnosticsSnapshotTests(unittest.TestCase):
     def test_live_inference_load_handles_parallel_and_unsafe_metadata(self):
         import ollama_scheduler as scheduler
 
+        self.load.stop()
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
             fds = []
