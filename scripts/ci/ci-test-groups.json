@@ -221,6 +221,7 @@
         "codex/countdown.js",
         "codex/drafts.js",
         "codex/drafts.py",
+        "codex/experimental-sidebar.js",
         "codex/file-drag.js",
         "codex/hide-chat-timestamps.js",
         "codex/hide-reset-times.js",
@@ -252,6 +253,7 @@
       ],
       "syntax": [
         "assets/codex/image-drop.js",
+        "extension/codex/experimental-sidebar.js",
         "assets/codex/permissions-host.js",
         "assets/codex/permissions-webview.js",
         "assets/codex/queued-edit-bridge.js",
