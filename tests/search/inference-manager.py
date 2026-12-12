@@ -171,6 +171,9 @@ class InferenceManagerTests(unittest.TestCase):
         model = "shared:test"
         digest = "a" * 64
         runners, loads, executions, admissions, overlap = {}, [], [], [], []
+        # Start with a resident runner so this test measures overlapping reuse,
+        # not the scheduler's intentional serialization of a cold model load.
+        runners[(model, 8192)] = object()
         lock = threading.Lock()
         commit_payload = {
             "model": model,
@@ -346,9 +349,9 @@ class InferenceManagerTests(unittest.TestCase):
 
             self.assertEqual(first["response"], "commit fixture")
             self.assertEqual(second["message"], {"content": "privacy fixture"})
-            self.assertEqual(sorted([first["load_duration"], second["load_duration"]]), [0, 1000000])
+            self.assertEqual(sorted([first["load_duration"], second["load_duration"]]), [0, 0])
             self.assertEqual(overlap, [2], "Both clients must hold independent concurrent leases")
-            self.assertEqual(loads, [(model, 8192)])
+            self.assertEqual(loads, [])
             self.assertEqual(len(executions), 2)
             self.assertIs(executions[0][2], executions[1][2])
             by_endpoint = {endpoint: payload for endpoint, payload, _runner in executions}
@@ -375,13 +378,13 @@ class InferenceManagerTests(unittest.TestCase):
             self.assertEqual(len(finished), 2)
             self.assertEqual({row["source"] for row in finished}, {"commit", "privacy"})
             self.assertTrue(all(row["outcome"] == "completed" for row in finished))
-            self.assertEqual(sorted(row["ollama_load_ns"] for row in finished), [0, 1000000])
+            self.assertEqual(sorted(row["ollama_load_ns"] for row in finished), [0, 0])
 
             # A different load-time context must not be mistaken for reuse.
             incompatible = {**commit_payload, "options": {**commit_payload["options"], "num_ctx": 4096}}
             third = manager.handle_request(self.request("/api/generate", incompatible))
             self.assertEqual(third["load_duration"], 1000000)
-            self.assertEqual(loads, [(model, 8192), (model, 4096)])
+            self.assertEqual(loads, [(model, 4096)])
             self.assertIsNot(executions[-1][2], executions[0][2])
             self.assertNotEqual(admissions[-1][2], admissions[0][2])
             self.assertEqual(scheduler.active_reservations(directory), [])
