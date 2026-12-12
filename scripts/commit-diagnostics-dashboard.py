@@ -21,7 +21,7 @@ from pathlib import Path
 import re
 
 from sweetiebot_diagnostics import log_path
-from ollama_scheduler import read_concurrency_limits, read_inference_diagnostics, read_cancellable_requests
+from ollama_scheduler import read_concurrency_limits, read_inference_diagnostics, read_cancellable_requests, read_runner_sharing
 
 MARKER = "sweetiebot-background-commit.json"
 MAX_FILE_BYTES = 2 * 1024 * 1024
@@ -155,6 +155,7 @@ def read_diagnostics():
     return {
         "jobs": jobs,
         "events": recent[:60],
+        "runnerSharing": read_runner_sharing(inference),
         "concurrencyLimits": read_concurrency_limits(),
         "cancellableInference": read_cancellable_requests(),
         "summary": {
@@ -263,6 +264,10 @@ DIAGNOSTICS_PANEL = """
 <div class="diagnostics-scroll"><table class="diagnostics-table"><thead><tr><th>Request</th><th>Feature</th><th>Operation</th><th>Priority</th><th>State</th><th>Action</th></tr></thead><tbody id="diagnostics-inference-controls"></tbody></table></div>
 <h3>Queued commits — all repositories</h3>
 <div class="diagnostics-scroll"><table class="diagnostics-table"><thead><tr><th>Repository</th><th>Branch</th><th>Phase / issue</th><th>Job ID</th><th>Commit</th></tr></thead><tbody id="diagnostics-jobs"></tbody></table></div>
+<h3>Model runner sharing</h3>
+<p class="status">Last observed local Ollama runners and features with matching completed requests in the past 30 minutes. This is recent usage evidence, not proof of simultaneous use or current residency. Unmatched requests, unknown runner configurations, and process-local Core ML runners cannot be attributed here.</p>
+<p id="diagnostics-runner-observation" class="status"></p>
+<div class="diagnostics-scroll"><table class="diagnostics-table"><thead><tr><th>Model</th><th>Context length</th><th>Observed runner ID</th><th>Recent features</th></tr></thead><tbody id="diagnostics-runners"></tbody></table></div>
 <h3>Recent diagnostic events</h3>
 <p class="status">Historical inference counts and averages use only retained logs (up to four commit log files and two inference log files). Inference diagnostics report request lifecycle, not model answer quality; a queued or admitted request without a finish can indicate an interrupted process or a dropped/rotated record. New successful AI generations show their final title only when Explain AI commit title choices is enabled; earlier events cannot be reconstructed.</p>
 <div class="diagnostics-scroll"><table class="diagnostics-table"><thead><tr><th>Time</th><th>Repository</th><th>Job ID</th><th>Commit</th><th>Event</th><th>Final title</th><th>Duration</th><th>Details</th></tr></thead><tbody id="diagnostics-events"></tbody></table></div>
@@ -371,6 +376,31 @@ if (diagnosticsRoot) {
         }
       });
       cell(row, '').appendChild(button);
+      rows.appendChild(row);
+    }
+  }
+  function renderRunnerRows(sharing) {
+    const rows = document.getElementById('diagnostics-runners');
+    const observation = document.getElementById('diagnostics-runner-observation');
+    rows.replaceChildren();
+    observation.textContent = sharing?.observedAt
+      ? 'Last observed: ' + new Date(sharing.observedAt).toLocaleString()
+      : 'Runner inventory unavailable.';
+    if (!sharing?.runners) {
+      placeholder(rows, 4, 'Runner sharing unknown.');
+      return;
+    }
+    if (!sharing.runners.length) placeholder(rows, 4, 'No runners in the last observation.');
+    const labels = {commit: 'Commit titles', inkwell: 'Inkwell', privacy: 'Privacy',
+      search: 'Workspace search', review: 'Review', settings: 'Settings', picker: 'Model picker'};
+    for (const runner of sharing.runners) {
+      const row = document.createElement('tr');
+      cell(row, runner.name);
+      cell(row, runner.contextLength ?? 'Unknown');
+      const id = cell(row, runner.runnerId.slice(0, 12));
+      id.title = runner.runnerId;
+      cell(row, runner.features.length ? runner.features.map(feature => labels[feature] || feature).join(', ')
+        : 'No matching recent requests');
       rows.appendChild(row);
     }
   }
@@ -517,6 +547,7 @@ if (diagnosticsRoot) {
         commit.className = 'diagnostics-job-id';
         jobRows.appendChild(row);
       }
+      renderRunnerRows(diagnosticsReport.runnerSharing);
       renderEventRows();
       exportButton.disabled = false;
       diagStatus.textContent = 'Updated ' + new Date().toLocaleTimeString()
@@ -526,6 +557,7 @@ if (diagnosticsRoot) {
       document.getElementById('diag-inference-active').textContent = '—';
       document.getElementById('diag-inference-depth').textContent = '—';
       renderInferenceMemory(null);
+      renderRunnerRows(null);
       renderConcurrencyLimits(null);
       renderCancellationRows([]);
       diagStatus.textContent = 'Diagnostics unavailable: ' + error.message;
