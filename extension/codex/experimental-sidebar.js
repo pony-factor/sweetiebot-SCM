@@ -6,6 +6,7 @@ const { randomBytes } = require("node:crypto");
 
 const VIEW = "sweetiebot.experimentalCodex";
 const SETTING = "experimentalCodexSidebar";
+const SAVED_TABS = "experimentalCodex.tabs";
 
 // The experimental UI is deliberately read-only until approval handling is implemented.
 const policy = { approvalPolicy: "never", sandbox: "read-only" };
@@ -87,12 +88,36 @@ function registerExperimentalCodex(vscode, context) {
   const tabs = new Map();
   let view;
   let count = 0;
+  const workspaceCwd = () => {
+    const folders = vscode.workspace.workspaceFolders || [];
+    return enabled() && folders.length === 1 && folders[0].uri.scheme === "file" && !vscode.env.remoteName ? folders[0].uri.fsPath : null;
+  };
+  let saving = Promise.resolve();
+  const persist = () => {
+    const cwd = workspaceCwd();
+    if (!cwd) return;
+    const ids = [...tabs.values()].filter(t => t.cwd === cwd && t.threadId).map(t => t.threadId);
+    saving = saving.then(() => context.workspaceState.update(SAVED_TABS, { cwd, ids })).catch(() => {
+      void vscode.window.showWarningMessage("Could not save experimental Codex tabs.");
+    });
+  };
+  const restore = () => {
+    const cwd = workspaceCwd();
+    if (!cwd || tabs.size) return;
+    const saved = context.workspaceState.get(SAVED_TABS);
+    if (saved?.cwd !== cwd || !Array.isArray(saved.ids)) return;
+    for (const threadId of [...new Set(saved.ids)].slice(0, 8)) {
+      if (typeof threadId !== "string" || !threadId || threadId.length > 256) continue;
+      const key = String(++count);
+      tabs.set(key, { key, label: "Chat " + count, cwd, threadId, busy: false, status: "Reconnect to resume", messages: [] });
+    }
+  };
 
   const render = () => {
     if (!view) return;
     void view.webview.postMessage({ type: "state", tabs: [...tabs.values()].map(t => ({
       key: t.key, label: t.label, status: t.status, busy: t.busy,
-      cancellable: Boolean(t.turnId && t.busy), canSend: Boolean(t.threadId && !t.busy && !t.server?.closed), messages: t.messages
+      cancellable: Boolean(t.turnId && t.busy), canSend: Boolean(t.threadId && !t.busy && t.server && !t.server.closed), reconnectable: Boolean(t.threadId && !t.busy && (!t.server || t.server.closed)), messages: t.messages
     })) });
   };
 
@@ -120,28 +145,41 @@ function registerExperimentalCodex(vscode, context) {
     render();
   }
 
-  async function createTab() {
-    const folders = vscode.workspace.workspaceFolders || [];
-    if (!enabled() || folders.length !== 1 || folders[0].uri.scheme !== "file" || vscode.env.remoteName) {
-      void vscode.window.showWarningMessage("Experimental Codex requires one trusted local workspace folder.");
-      return;
-    }
-    if (tabs.size >= 8) return;
-    const cwd = folders[0].uri.fsPath;
-    const tab = { key: String(++count), label: "Chat " + count, cwd, busy: true, status: "Connecting…", messages: [] };
-    tabs.set(tab.key, tab);
+  async function connect(tab) {
+    if (!workspaceCwd() || workspaceCwd() !== tab.cwd || !tabs.has(tab.key)) return;
+    tab.busy = true;
+    tab.status = "Connecting…";
     render();
     try {
-      tab.server = new AppServer(cwd, event => notify(tab, event), reason => {
+      tab.server = new AppServer(tab.cwd, event => notify(tab, event), reason => {
         tab.status = reason;
         tab.busy = false;
         tab.turnId = null;
         render();
       });
       await tab.server.initialize();
-      const result = await tab.server.request("thread/start", { cwd, ...policy });
-      if (typeof result?.thread?.id !== "string") throw new Error("Missing Codex thread ID");
-      tab.threadId = result.thread.id;
+      const resuming = Boolean(tab.threadId);
+      const result = await tab.server.request(resuming ? "thread/resume" : "thread/start",
+        { cwd: tab.cwd, ...policy, ...(resuming ? { threadId: tab.threadId, excludeTurns: false } : {}) });
+      const thread = result?.thread;
+      if (typeof thread?.id !== "string" || (resuming && thread.id !== tab.threadId)) throw new Error("Unexpected Codex thread ID");
+      if (!tabs.has(tab.key) || !enabled()) {
+        tab.server.close();
+        return;
+      }
+      tab.threadId = thread.id;
+      persist();
+      if (resuming && Array.isArray(thread.turns)) {
+        tab.messages = thread.turns.flatMap(turn => (turn.items || []).flatMap(item => {
+          if (item.type === "agentMessage" && typeof item.text === "string") return [{ role: "Codex", id: item.id, text: item.text }];
+          if (item.type === "userMessage" && Array.isArray(item.content)) return [{ role: "You", text: item.content.filter(part => part.type === "text").map(part => part.text).join("\n") }];
+          return [];
+        }));
+      }
+      if (thread.status?.type === "active" || thread.turns?.some(turn => turn.status === "inProgress")) {
+        tab.server.close("Thread still active; reconnect when its existing turn finishes");
+        return;
+      }
       tab.status = "Read-only · ready";
     } catch (error) {
       tab.server?.close();
@@ -152,8 +190,20 @@ function registerExperimentalCodex(vscode, context) {
     }
   }
 
+  async function createTab() {
+    const cwd = workspaceCwd();
+    if (!cwd) {
+      void vscode.window.showWarningMessage("Experimental Codex requires one trusted local workspace folder.");
+      return;
+    }
+    if (tabs.size >= 8) return;
+    const tab = { key: String(++count), label: "Chat " + count, cwd, busy: false, status: "Connecting…", messages: [] };
+    tabs.set(tab.key, tab);
+    await connect(tab);
+  }
+
   async function submit(tab, text) {
-    if (!enabled() || !tab.threadId || tab.busy || tab.server.closed ||
+    if (!enabled() || !tab.threadId || tab.busy || !tab.server || tab.server.closed ||
         typeof text !== "string" || !text.trim() || text.length > 100000) return;
     const folders = vscode.workspace.workspaceFolders || [];
     if (folders.length !== 1 || folders[0].uri.fsPath !== tab.cwd) {
@@ -188,9 +238,11 @@ function registerExperimentalCodex(vscode, context) {
         const tab = tabs.get(message.key);
         if (!tab) return;
         if (message.type === "send") return submit(tab, message.text);
+        if (message.type === "reconnect" && !tab.busy && tab.threadId && (!tab.server || tab.server.closed)) return connect(tab);
         if (message.type === "close") {
           tab.server?.close();
           tabs.delete(tab.key);
+          persist();
           return render();
         }
         if (message.type === "stop" && tab.busy && tab.turnId && !tab.server.closed) {
@@ -201,10 +253,14 @@ function registerExperimentalCodex(vscode, context) {
       nextView.onDidDispose(() => { sub.dispose(); if (view === nextView) view = undefined; });
     }
   };
+  restore();
   context.subscriptions.push(
     vscode.window.registerWebviewViewProvider(VIEW, provider, { webviewOptions: { retainContextWhenHidden: true } }),
     vscode.workspace.onDidChangeConfiguration(event => {
-      if (event.affectsConfiguration("sweetiebot." + SETTING) && !enabled()) stopAll();
+      if (event.affectsConfiguration("sweetiebot." + SETTING)) {
+        if (!enabled()) stopAll();
+        else void saving.then(() => { if (enabled()) { restore(); render(); } });
+      }
     }),
     vscode.workspace.onDidChangeWorkspaceFolders(stopAll),
     { dispose: stopAll }
@@ -217,7 +273,7 @@ function sidebarHtml() {
     '<meta http-equiv="Content-Security-Policy" content="default-src &#39;none&#39;; script-src &#39;nonce-' + nonce + '&#39;; style-src &#39;nonce-' + nonce + '&#39;">' +
     '<meta name="viewport" content="width=device-width,initial-scale=1">' +
     '<style nonce="' + nonce + '">body{font-family:var(--vscode-font-family);color:var(--vscode-foreground);padding:8px}button,textarea{font:inherit;color:var(--vscode-input-foreground);background:var(--vscode-input-background);border:1px solid var(--vscode-input-border,transparent);padding:6px}button{cursor:pointer}button:disabled{opacity:.5;cursor:default}#tabs{display:flex;flex-wrap:wrap;gap:4px;margin:8px 0}button[aria-selected=true]{border-color:var(--vscode-focusBorder)}textarea{width:100%;box-sizing:border-box;resize:vertical}#messages{white-space:pre-wrap;overflow-wrap:anywhere}small{color:var(--vscode-descriptionForeground)}p{margin:8px 0}</style></head><body>' +
-    '<button id="new">+ New chat</button><div id="tabs" role="tablist"></div><small id="status">Read-only experiment. Create a chat to start.</small><div id="messages"></div><form id="composer"><textarea id="draft" rows="4" placeholder="Ask Codex"></textarea><button id="send">Send</button> <button type="button" id="stop">Stop</button> <button type="button" id="close">Close chat</button></form>' +
+    '<button id="new">+ New chat</button><div id="tabs" role="tablist"></div><small id="status">Read-only experiment. Create a chat to start.</small><div id="messages"></div><form id="composer"><textarea id="draft" rows="4" placeholder="Ask Codex"></textarea><button id="send">Send</button> <button type="button" id="stop">Stop</button> <button type="button" id="reconnect">Reconnect</button> <button type="button" id="close">Close chat</button></form>' +
     '<script nonce="' + nonce + '">' +
     '(' + webviewMain.toString() + ')();</script></body></html>';
 }
@@ -247,12 +303,14 @@ function webviewMain() {
     byId("composer").hidden = !tab;
     byId("send").disabled = !tab?.canSend;
     byId("stop").disabled = !tab?.cancellable;
+    byId("reconnect").hidden = !tab?.reconnectable;
     byId("new").disabled = tabs.length >= 8;
   }
   byId("draft").oninput = () => drafts.set(selected, byId("draft").value);
   byId("new").onclick = () => vscode.postMessage({ type: "new" });
   byId("stop").onclick = () => vscode.postMessage({ type: "stop", key: selected });
   byId("close").onclick = () => vscode.postMessage({ type: "close", key: selected });
+  byId("reconnect").onclick = () => vscode.postMessage({ type: "reconnect", key: selected });
   byId("composer").onsubmit = event => {
     event.preventDefault();
     const text = byId("draft").value;
