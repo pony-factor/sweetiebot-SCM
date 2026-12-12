@@ -8,7 +8,7 @@ const { createWorkspacePool } = require("./experimental-sidebar-pool");
 const { claimThread } = require("./experimental-sidebar-ownership");
 const { restoreQueue, restoreRecovery, restoreCompletion, canEnqueue, snapshot } = require("./experimental-sidebar-queue");
 const { registerConversationAdapter, validThreadId } = require("./experimental-sidebar-adapter");
-const { MAX_DIFF, MAX_ATTACHMENTS, bounded, normalizeModels, projectItem, upsertItem, workspaceFile, attachmentFor, parseFileReference } = require("./experimental-sidebar-features");
+const { MAX_DIFF, MAX_ATTACHMENTS, bounded, normalizeModels, projectItem, projectPlan, upsertItem, workspaceFile, attachmentFor, parseFileReference } = require("./experimental-sidebar-features");
 
 const VIEW = "sweetiebot.experimentalCodex";
 const SETTING = "experimentalCodexSidebar";
@@ -177,6 +177,7 @@ function registerExperimentalCodex(vscode, context, makeServer,
     void view.webview.postMessage({ type: "state", available: Boolean(workspaceCwd()), tabs: [...tabs.values()].map(t => ({
       key: t.key, threadId: t.verified ? t.threadId : null, label: t.label, status: t.status, background: Boolean(t.background), completion: t.lastCompletion || null, busy: t.busy, starting: Boolean(t.starting),
       approvalCount: t.approvals?.size || 0,
+      startedAt: t.busy ? t.turnStartedAt || null : null, durationMs: t.turnDurationMs ?? null,
       cancellable: Boolean(t.turnId && t.busy && !t.interrupting), canSend: Boolean(!scmPending && t.threadId && !t.busy && !t.starting && !t.configuring && !t.queueSaving && !t.recovery && !t.queue?.length && t.server && !t.server.closed),
       cwd: t.cwd, queue: (t.queue || []).map(q => ({ id: q.id, text: q.text })), queuePaused: Boolean(t.queuePaused), queueSaving: Boolean(t.queueSaving), recovery: Boolean(t.recovery?.uncertain),
       canQueue: Boolean(t.verified && !t.connecting && !t.configuring && !t.queueSaving && !t.writeMode && !t.attachments?.length && t.server && !t.server.closed && !t.recovery?.uncertain && canEnqueue(t.queue || [], "x")),
@@ -247,6 +248,8 @@ function registerExperimentalCodex(vscode, context, makeServer,
         session.diff = "";
         session.lastCompletion = null;
         session.scmReceipt = null;
+        session.turnStartedAt = null;
+        session.turnDurationMs = null;
         session.scmAttempt = null;
         session.completedTurnId = null;
         session.queue = [];
@@ -276,6 +279,10 @@ function registerExperimentalCodex(vscode, context, makeServer,
     }
     if (!tab.turnId || eventTurn(message) !== tab.turnId) return;
     if (method === "turn/started") return;
+    if (method === "turn/plan/updated") {
+      upsertItem(tab.messages, projectPlan(params, tab.turnId));
+      render(); return;
+    }
     if (method === "model/rerouted") {
       if (tab.scmAttempt) tab.scmAttempt.model = null; // Mixed execution: do not assert one model.
       tab.serverModel = null;
@@ -283,7 +290,9 @@ function registerExperimentalCodex(vscode, context, makeServer,
     }
     else if (["item/started", "item/completed"].includes(method)) {
       if (!tab.turnId || params.turnId !== tab.turnId || params.item?.type === "userMessage") return;
-      upsertItem(tab.messages, projectItem(params.item, tab.turnId));
+      const projected = projectItem(params.item, tab.turnId);
+      if (projected?.kind === "reasoningSummary") projected.status = method === "item/completed" ? "completed" : "inProgress";
+      upsertItem(tab.messages, projected);
     } else if (["item/agentMessage/delta", "item/plan/delta", "item/commandExecution/outputDelta"].includes(method)) {
       if (!tab.turnId || params.turnId !== tab.turnId || typeof params.itemId !== "string" || typeof params.delta !== "string") return;
       let item = tab.messages.find(m => m.id === params.itemId && m.turnId === tab.turnId);
@@ -300,6 +309,8 @@ function registerExperimentalCodex(vscode, context, makeServer,
       tab.status = (params.willRetry ? "Retrying: " : "Error: ") + bounded(params.error?.message, 1000);
     } else if (method === "turn/completed" && tab.turnId && params.turn?.id === tab.turnId) {
       tab.busy = false;
+      tab.turnDurationMs = Number.isFinite(tab.turnStartedAt) ? Math.max(0, Date.now() - tab.turnStartedAt) : null;
+      tab.turnStartedAt = null;
       tab.completedTurnId = tab.turnId;
       tab.scmReceipt = completedReceipt(tab, tab.turnId, params.turn.status);
       tab.scmAttempt = null;
@@ -360,6 +371,8 @@ function registerExperimentalCodex(vscode, context, makeServer,
         tab.writeMode = false;
         tab.scmAttempt = null;
         tab.scmReceipt = null;
+        tab.turnStartedAt = null;
+        tab.turnDurationMs = null;
         tab.queuePaused = true;
         tab.submitted = false;
         if (tab.recovery) tab.recovery.uncertain = true;
@@ -525,6 +538,8 @@ function registerExperimentalCodex(vscode, context, makeServer,
       return { status: "not-admitted" };
     }
     tab.submitted = true;
+    tab.turnStartedAt = Date.now();
+    tab.turnDurationMs = null;
     tab.earlyEvents = { events: [], chars: 0 };
     tab.diff = "";
     tab.status = "Working…";
@@ -878,6 +893,14 @@ function registerExperimentalCodex(vscode, context, makeServer,
         if (message.type === "scm") return scmAction(message.action, message.key);
         const tab = tabs.get(message.key);
         if (!tab) return;
+        if (message.type === "copyMessage") {
+          if (!live(tab) || typeof message.text !== "string" || !message.text || message.text.length > 100000) return;
+          const normalized = message.text.replace(/\r\n?/g, "\n");
+          if (!tab.messages.some(item => typeof item.text === "string" && item.text.replace(/\r\n?/g, "\n").includes(normalized))) return;
+          try { await vscode.env.clipboard.writeText(message.text); }
+          catch { if (live(tab)) void vscode.window.showWarningMessage("Could not copy the conversation text."); }
+          return;
+        }
         if (message.type === "send") return submit(tab, message.text);
         if (["queue", "queuePause", "queueResume", "queueRemove"].includes(message.type)) return queueAction(tab, message);
         if (["model", "attach", "clearAttachments", "permissions"].includes(message.type)) return configure(tab, message.type);
