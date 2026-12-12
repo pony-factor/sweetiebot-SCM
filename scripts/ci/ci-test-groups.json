@@ -46,6 +46,7 @@
         "commits/local-codex-commit.py",
         "commits/native-spellcheck-bridge.js",
         "commits/ollama-concurrency.py",
+        "commits/inference-throughput.py",
         "commits/unified-memory-benchmark.py",
         "commits/pony-git-publish.js",
         "commits/pony-publish-retry.js",
@@ -76,6 +77,7 @@
         "scripts/unified-memory-benchmark.py",
         "scripts/inference-ipc.py",
         "scripts/inference-manager.py",
+        "scripts/ci/benchmark-warm-start.py",
         "scripts/inference-model-aliases.py",
         "scripts/model-residency.py",
         "scripts/runner-identity.py",
@@ -211,7 +213,8 @@
         "codex/experimental-sidebar.js"
       ],
       "syntax": [
-        "extension/codex/experimental-sidebar.js"
+        "extension/codex/experimental-sidebar.js",
+        "extension/codex/experimental-sidebar-view.js"
       ]
     },
     "codex": {

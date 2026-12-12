@@ -2,6 +2,29 @@
 
 Sweetiebot patches selected **VS Code workbench** components and supported **Codex** webview/composer elements. A setting can exist even when a particular VS Code/Codex release lacks a compatible patch anchor; the installer must reject unsupported changes safely.
 
+## Independent CelestAI pane
+
+The opt-in `sweetiebot.experimentalCodexSidebar` view is separate from the native Codex frontend. The [host](../extension/codex/experimental-sidebar.js) launches a local App Server per session, and the [renderer](../extension/codex/experimental-sidebar-view.js) owns layout, session filtering and naming, theme styling, keyboard submission, in-memory drafts, and scrolling. Existing Sweetiebot commands provide the Changes, Commit, and Settings controls; committing requires explicit user confirmation and uses the existing commit/push preferences. The agent itself remains read-only.
+
+### Issue #915 implementation audit
+
+This is a source-level inventory, not a claim that all features are released or that live integration has passed.
+
+| Requirement | Status and remaining work |
+| --- | --- |
+| Independent App Server webview prototype | Implemented; standalone opt-in view, local stdio, and mocked transport coverage. Live CLI and VS Code smoke test needed. |
+| Evaluate Agent UI SDK and Codex SDK | Source review performed; both Apache-2.0. Vue renderer and Node ESM transport require packaging, dependency/security review, and live version/concurrency tests before adoption. No SDK dependency added. |
+| Own layout, composer, session list, styling, and SCM controls | Implemented for the current prototype; renderer and host regressions exercise selection, filtering, names, draft isolation, keyboard controls, and guarded SCM commands. Live layout and accessibility testing remain. |
+| New/resumed chats, rich streaming, tools, approvals, attachments, models, native navigation/diffs | Partial: new/resumed sessions, plain-text streaming, cancellation, and basic errors. Rich Markdown, tool activity, approval UI, attachments, model/effort controls, and native file/diff navigation remain. |
+| Authentication, permissions, and native fallback | Partial: existing CLI authentication, trusted local workspace, read-only sandbox, no approval escalation, and native pane coexistence. Live authentication and permission lifecycle not verified. |
+| Preserve and migrate dispatcher, worktree, branch, commit/push, Lindsey | Partial: existing workflows remain intact and manual SCM buttons delegate to existing commands. Thread-targeted dispatcher adapter and broader integration remain. |
+| Direct new/resumed chat tabs | Partial: new tabs and reconnection to workspace-saved IDs. Arbitrary existing-thread selection/history browser remains. |
+| Focus-independent targeted delivery | Partial: webview messages target a session key and App Server thread; mocked concurrent streaming passes. Cross-window programmatic dispatcher access remains. |
+| Independent activity, queues, worktree association, recovery | Partial: activity, cancellation, workspace path checks, and saved IDs; durable queues, worktree-specific routing, and robust recovery remain. |
+| Conflicting turns, cross-thread delivery, approvals | Partial: turn-start fencing, duplicate interrupt protection, and thread/turn filtering; approvals are deliberately rejected rather than routed. |
+
+Run `python3 scripts/ci/ci-test-runner.py run codex-app-server` for the categorized standalone regression. Before claiming parity, test two live conversations in the pane, stream while switching sessions, cancel only the intended turn, reload and reconnect without duplication, verify workspace boundaries, and check the official pane still works. Do not treat existing native Codex DOM patches as implementations in the independent pane.
+
 ## GitHub history avatars
 
 Sweetiebot repairs the built-in GitHub history provider's numeric noreply avatar shortcut. GitHub App bots can use an App avatar URL rather than a user avatar URL. The repair looks up the numeric public account ID via GitHub, caches verified bot avatars, preserves requested image sizes, and leaves ordinary user avatars and unavailable lookups unchanged. It uses the existing silent GitHub session when available, never asks for sign-in, and falls back to public account metadata. No commit contents or email addresses are sent by the additional lookup. The change applies to native Source Control Graph and Timeline avatars and is removed with Sweetiebot's installer. Unsupported native extension builds are skipped; a VS Code reload is required after installation.
