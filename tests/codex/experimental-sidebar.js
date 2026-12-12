@@ -174,7 +174,7 @@ function testRenderer() {
   el("manageAccount").onclick();
   assert.deepEqual(posted.at(-1), { type: "fallback" });
   receiveState([a, {
-    ...b, canRefreshIntegrations: true, canReloadMcp: true, integrationsUpdatedAt: Date.now(), selectedSkillKey: "0", selectedSkillName: "Skill Creator",
+    ...b, messages: [{ ...tool, text: "updated output" }], durationMs: 65000, canRefreshIntegrations: true, canReloadMcp: true, integrationsUpdatedAt: Date.now(), selectedSkillKey: "0", selectedSkillName: "Skill Creator",
     integrations: {
       mcp: [{ name: "github", authStatus: "notLoggedIn", requiresAuthentication: true, runtimeStatus: "failed", toolCount: 2, toolNames: ["search", "issues"] }],
       skills: [{ key: "0", name: "skill-creator", displayName: "Skill Creator", description: "Create Codex skills", enabled: true, hasPath: true }],
@@ -191,7 +191,7 @@ function testRenderer() {
   el("skillsList").children[0].children.find(child => child.textContent === "Selected · clear").onclick();
   assert.deepEqual(posted.at(-1), { type: "clearSkill", key: "b" });
   receiveState([a, {
-    ...b, canRefreshIntegrations: true, canReloadMcp: true, selectedSkillKey: null, selectedSkillName: null,
+    ...b, messages: [{ ...tool, text: "updated output" }], durationMs: 65000, canRefreshIntegrations: true, canReloadMcp: true, selectedSkillKey: null, selectedSkillName: null,
     integrations: {
       mcp: [], skills: [
         { key: "0", name: "skill-creator", displayName: "Skill Creator", enabled: true, hasPath: true },
