@@ -19,6 +19,7 @@ const safeReceipt = r => ({
 function createDispatchLedger(state, backend) {
   let tail = Promise.resolve();
   const inFlight = new Set();
+  const earlyCompletions = new Map();
   const key = (cwd, threadId) => "experimentalCodex.dispatch:" + JSON.stringify([cwd, threadId]);
   let generation = 0;
   const serialize = fn => {
@@ -40,6 +41,7 @@ function createDispatchLedger(state, backend) {
   const matches = (r, target) => r.requestId === target.requestId && r.threadId === target.threadId;
   const validTarget = target => target && typeof target.cwd === "string" && target.cwd &&
     validId(target.threadId) && validId(target.requestId);
+  const copyTarget = target => ({ cwd: target?.cwd, threadId: target?.threadId, requestId: target?.requestId });
   const allowed = target => validTarget(target) && backend.workspace() === target.cwd;
   const session = target => backend.sessions().find(s => s.threadId === target.threadId && s.cwd === target.cwd);
   const ready = target => {
@@ -59,6 +61,7 @@ function createDispatchLedger(state, backend) {
   }
 
   async function dispatch(target, text) {
+    target = copyTarget(target);
     if (!allowed(target) || typeof text !== "string" || !text.trim() || text.length > 100000) return { status: "invalid" };
     const id = flightKey(target);
     const epoch = generation;
@@ -95,17 +98,21 @@ function createDispatchLedger(state, backend) {
         if (result?.status === "admitted" && result.threadId === target.threadId && validId(result.turnId)) {
           record.phase = "admitted";
           record.turnId = result.turnId;
-          if (allowed(target)) reconcile(record, session(target)?.lastCompletion);
+          if (allowed(target)) {
+            reconcile(record, earlyCompletions.get(id)?.get(record.turnId));
+            reconcile(record, session(target)?.lastCompletion);
+          }
         } else if (["not-admitted", "not-found"].includes(result?.status)) record.phase = "not-admitted";
         else record.phase = "uncertain";
         await write(target.cwd, target.threadId, records);
         return { status: record.phase, receipt: safeReceipt(record) };
       });
     } catch { return { status: "uncertain" }; }
-    finally { inFlight.delete(id); }
+    finally { inFlight.delete(id); earlyCompletions.delete(id); }
   }
 
   async function status(target) {
+    target = copyTarget(target);
     if (!allowed(target)) return { status: "unavailable" };
     try {
       return await serialize(async () => {
@@ -132,7 +139,15 @@ function createDispatchLedger(state, backend) {
         if (backend.workspace() !== cwd) return;
         const records = read(cwd, threadId);
         let changed = false;
-        for (const record of records) changed = reconcile(record, completion) || changed;
+        for (const record of records) {
+          const id = flightKey({ cwd, threadId, requestId: record.requestId });
+          if (record.phase === "reserved" && inFlight.has(id) && terminal.has(completion.status)) {
+            let candidates = earlyCompletions.get(id);
+            if (!candidates) earlyCompletions.set(id, candidates = new Map());
+            if (candidates.size < 8) candidates.set(completion.turnId, { turnId: completion.turnId, status: completion.status });
+          }
+          changed = reconcile(record, completion) || changed;
+        }
         if (changed) await write(cwd, threadId, records);
       });
     } catch { /* A later status query may reconcile the same confirmed turn. */ }
@@ -140,6 +155,7 @@ function createDispatchLedger(state, backend) {
 
   async function invalidate(cwd, threadIds) {
     generation++;
+    earlyCompletions.clear();
     if (!cwd) return;
     for (const threadId of new Set(threadIds.filter(validId))) {
       try {
@@ -158,6 +174,7 @@ function createDispatchLedger(state, backend) {
   }
 
   async function review(target) {
+    target = copyTarget(target);
     if (!ready(target)) return { status: "not-admitted" };
     try {
       return await serialize(async () => {
@@ -173,7 +190,7 @@ function createDispatchLedger(state, backend) {
     } catch { return { status: "storage-unavailable" }; }
   }
 
-  return { dispatch, status, observe, invalidate, review, suspend() { generation++; } };
+  return { dispatch, status, observe, invalidate, review, suspend() { generation++; earlyCompletions.clear(); } };
 }
 
 module.exports = { createDispatchLedger };
