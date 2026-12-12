@@ -3,12 +3,19 @@
 const { spawn } = require("node:child_process");
 const { createInterface } = require("node:readline");
 const { sidebarHtml } = require("./experimental-sidebar-view");
-const { registerConversationAdapter } = require("./experimental-sidebar-adapter");
+const { claimThread } = require("./experimental-sidebar-ownership");
+const { restoreQueue, restoreRecovery, restoreCompletion, canEnqueue, snapshot } = require("./experimental-sidebar-queue");
+const { registerConversationAdapter, validThreadId } = require("./experimental-sidebar-adapter");
 const { MAX_DIFF, MAX_ATTACHMENTS, bounded, normalizeModels, projectItem, upsertItem, workspaceFile, attachmentFor, parseFileReference } = require("./experimental-sidebar-features");
 
 const VIEW = "sweetiebot.experimentalCodex";
 const SETTING = "experimentalCodexSidebar";
 const SAVED_TABS = "experimentalCodex.tabs";
+const MAX_EARLY_EVENTS = 256;
+const MAX_EARLY_CHARS = 1000000;
+const MAX_APPROVAL_IDS = 4096;
+const requestIdValid = id => typeof id === "string" && id.length > 0 && id.length <= 256 || Number.isSafeInteger(id);
+const eventTurn = message => ["turn/started", "turn/completed"].includes(message.method) ? message.params?.turn?.id : message.params?.turnId;
 const SCM_COMMANDS = new Map([["scm", "workbench.view.scm"], ["commit", "sweetiebot.commit"], ["settings", "sweetiebot.openSettings"]]);
 const normalizeLabel = value => typeof value === "string" ? value.trim().replace(/\s+/g, " ").slice(0, 80) : "";
 
@@ -49,6 +56,7 @@ class AppServer {
     this.proc = launch("codex", ["app-server"], {
       cwd, shell: false, stdio: ["pipe", "pipe", "ignore"]
     });
+    this.terminated = new Promise(resolve => this.proc.once("close", resolve));
     this.lines = createInterface({ input: this.proc.stdout });
     this.lines.on("line", line => {
       try {
@@ -117,50 +125,62 @@ class AppServer {
   }
 }
 
-function registerExperimentalCodex(vscode, context, makeServer = (...args) => new AppServer(...args)) {
+function registerExperimentalCodex(vscode, context, makeServer = (...args) => new AppServer(...args),
+  claim = id => claimThread(context.globalStorageUri?.scheme === "file" ? context.globalStorageUri.fsPath : null, id)) {
   const enabled = () => vscode.workspace.isTrusted &&
     vscode.workspace.getConfiguration("sweetiebot").get(SETTING, false);
   const tabs = new Map();
-  let view;
-  let count = 0;
+  let view, adapterLifecycle;
+  let count = 0, queueSequence = 0;
   const workspaceCwd = () => {
     const folders = vscode.workspace.workspaceFolders || [];
     return enabled() && folders.length === 1 && folders[0].uri.scheme === "file" && !vscode.env.remoteName ? folders[0].uri.fsPath : null;
   };
+  const stateKey = cwd => SAVED_TABS + ":" + cwd;
   let saving = Promise.resolve();
   const persist = () => {
     const cwd = workspaceCwd();
-    if (!cwd) return;
-    const sessions = [...tabs.values()].filter(t => t.cwd === cwd && t.threadId).map(t => ({ id: t.threadId, label: t.label }));
+    if (!cwd) return Promise.resolve(false);
+    const sessions = [...tabs.values()].filter(t => t.cwd === cwd && t.threadId && t.verified).map(snapshot);
     const ids = sessions.map(t => t.id);
-    saving = saving.then(() => context.workspaceState.update(SAVED_TABS, { cwd, ids, sessions })).catch(() => {
-      void vscode.window.showWarningMessage("Could not save experimental Codex tabs.");
+    saving = saving.then(async () => {
+      try { await context.workspaceState.update(stateKey(cwd), { cwd, ids, sessions }); return true; }
+      catch { void vscode.window.showWarningMessage("Could not save experimental Codex tabs."); return false; }
     });
+    return saving;
   };
   const restore = () => {
     const cwd = workspaceCwd();
     if (!cwd || tabs.size) return;
-    const saved = context.workspaceState.get(SAVED_TABS);
+    const saved = context.workspaceState.get(stateKey(cwd)) || context.workspaceState.get(SAVED_TABS);
     if (saved?.cwd !== cwd || !Array.isArray(saved.ids)) return;
     for (const threadId of [...new Set(saved.ids)].slice(0, 8)) {
-      if (typeof threadId !== "string" || !threadId || threadId.length > 256) continue;
+      if (!validThreadId(threadId)) continue;
       const key = String(++count);
-      const label = Array.isArray(saved.sessions) ? normalizeLabel(saved.sessions.find(s => s?.id === threadId)?.label) : "";
-      tabs.set(key, { key, label: label || "Chat " + count, cwd, threadId, busy: false, status: "Reconnect to resume", messages: [] });
+      const entry = Array.isArray(saved.sessions) ? saved.sessions.find(s => s?.id === threadId) : null;
+      const label = normalizeLabel(entry?.label);
+      const completion = restoreCompletion(entry?.completion);
+      const queue = restoreQueue(entry?.queue), recovery = restoreRecovery(entry?.recovery);
+      tabs.set(key, { key, label: label || "Chat " + count, cwd, threadId, verified: true, busy: false, status: "Reconnect to resume", messages: [], queue, queuePaused: Boolean(queue.length || recovery), recovery, lastCompletion: completion, completedTurnId: completion?.turnId });
     }
   };
 
   const render = () => {
     if (!view) return;
     void view.webview.postMessage({ type: "state", available: Boolean(workspaceCwd()), tabs: [...tabs.values()].map(t => ({
-      key: t.key, label: t.label, status: t.status, busy: t.busy, starting: Boolean(t.starting),
-      cancellable: Boolean(t.turnId && t.busy && !t.interrupting), canSend: Boolean(t.threadId && !t.busy && !t.starting && !t.configuring && t.server && !t.server.closed), reconnectable: Boolean(t.threadId && !t.busy && (!t.server || t.server.closed)), messages: t.messages.map(({ files, approvalCommand, ...m }) => ({ ...m, files: files?.map(f => f.path) })),
+      key: t.key, threadId: t.verified ? t.threadId : null, label: t.label, status: t.status, background: Boolean(t.background), completion: t.lastCompletion || null, busy: t.busy, starting: Boolean(t.starting),
+      approvalCount: t.approvals?.size || 0,
+      cancellable: Boolean(t.turnId && t.busy && !t.interrupting), canSend: Boolean(t.threadId && !t.busy && !t.starting && !t.configuring && !t.queueSaving && !t.recovery && !t.queue?.length && t.server && !t.server.closed),
+      cwd: t.cwd, queue: (t.queue || []).map(q => ({ id: q.id, text: q.text })), queuePaused: Boolean(t.queuePaused), queueSaving: Boolean(t.queueSaving), recovery: Boolean(t.recovery?.uncertain),
+      canQueue: Boolean(t.verified && !t.connecting && !t.configuring && !t.queueSaving && !t.writeMode && !t.attachments?.length && t.server && !t.server.closed && !t.recovery?.uncertain && canEnqueue(t.queue || [], "x")),
+      canResumeQueue: Boolean(!t.busy && !t.starting && !t.configuring && !t.queueSaving && t.server && !t.server.closed && !t.writeMode && !t.attachments?.length && (t.queuePaused && t.queue?.length || t.recovery?.uncertain)), reconnectable: Boolean(t.threadId && !t.busy && (!t.server || t.server.closed)), messages: t.messages.map(({ files, approvalCommand, ...m }) => ({ ...m, files: files?.map(f => f.path) })),
       model: t.model?.label || "Current model", effort: t.effort || "Current effort", writeMode: Boolean(t.writeMode),
       attachments: (t.attachments || []).map(a => a.name), hasDiff: Boolean(t.diff), configuring: Boolean(t.configuring)
     })) });
   };
 
   const stopAll = () => {
+    adapterLifecycle?.revokeAll();
     for (const tab of tabs.values()) tab.server?.close();
     tabs.clear();
     render();
@@ -173,51 +193,82 @@ function registerExperimentalCodex(vscode, context, makeServer = (...args) => ne
     const { id, method, params = {} } = message;
     const server = tab.server;
     if (!server || server.closed) return;
+    if (!requestIdValid(id)) { server.close("Invalid approval request identity"); return; }
+    const seen = tab.approvalIds ||= new Set();
+    if (seen.has(id)) return;
+    if (seen.size >= MAX_APPROVAL_IDS) { server.close("Approval request limit reached; reconnect"); return; }
+    seen.add(id);
     const decline = () => { if (!server.closed) server.respond(id, "decline"); };
-    if (!live(tab) || !tab.writeMode || !tab.busy || params.threadId !== tab.threadId || params.turnId !== tab.turnId || tab.interrupting || params.networkApprovalContext || params.additionalPermissions || params.grantRoot) return decline();
+    if (!live(tab) || !tab.writeMode || !tab.busy || !tab.submitted || !tab.turnId || params.threadId !== tab.threadId || params.turnId !== tab.turnId || typeof params.itemId !== "string" || !params.itemId || tab.interrupting || params.networkApprovalContext || params.additionalPermissions || params.grantRoot) return decline();
     const available = params.availableDecisions;
     if (Array.isArray(available) && !available.includes("accept")) return decline();
     const item = tab.messages.find(m => m.id === params.itemId && m.turnId === tab.turnId);
+    if (item && (method === "item/commandExecution/requestApproval" ? item.kind !== "commandExecution" : item.kind !== "fileChange")) return decline();
+    if (!["item/commandExecution/requestApproval", "item/fileChange/requestApproval"].includes(method)) return decline();
     const preview = method === "item/commandExecution/requestApproval" ? (typeof params.command === "string" ? params.command : item?.approvalCommand) : item?.files?.length && item.files.every(f => f.diff) ? item.files.map(f => f.path + "\n" + f.diff).join("\n\n") : null;
     if (typeof preview !== "string" || !preview || preview.length > 10000) return decline();
     const pending = tab.approvals ||= new Map();
     if (pending.has(id)) return;
-    const token = {};
+    const token = { threadId: tab.threadId, turnId: tab.turnId, connection: tab.connection };
     pending.set(id, token);
+    render();
     try {
-      const answer = await vscode.window.showWarningMessage("Codex requests one-time approval in " + tab.label + ".", { modal: true, detail: "Workspace: " + tab.cwd + "\n" + (params.cwd ? "Command directory: " + bounded(params.cwd, 4096) + "\n" : "") + preview + "\n\n" + bounded(params.reason, 2000) + "\nThis may execute outside the sandbox. Only approve if you understand the operation." }, "Approve once");
-      if (!server.closed && tab.server === server && pending.get(id) === token && live(tab) && tab.busy && tab.turnId === params.turnId && !tab.interrupting) server.respond(id, answer === "Approve once" ? "accept" : "decline");
+      const answer = await vscode.window.showWarningMessage("Codex requests one-time approval in " + tab.label + ".", { modal: true, detail: "Workspace: " + tab.cwd + "\nThread: " + token.threadId + "\nTurn: " + token.turnId + "\nRequest: " + id + "\n" + (params.cwd ? "Command directory: " + bounded(params.cwd, 4096) + "\n" : "") + preview + "\n\n" + bounded(params.reason, 2000) + "\nThis may execute outside the sandbox. Only approve if you understand the operation." }, "Approve once");
+      if (!server.closed && tab.server === server && tab.connection === token.connection && pending.get(id) === token && live(tab) && tab.writeMode && tab.busy && tab.submitted && tab.threadId === token.threadId && tab.turnId === token.turnId && !tab.interrupting) server.respond(id, answer === "Approve once" ? "accept" : "decline");
     } catch { if (!server.closed && pending.get(id) === token) decline(); }
-    finally { if (pending.get(id) === token) pending.delete(id); }
+    finally { if (pending.get(id) === token) pending.delete(id); render(); }
   }
 
   function notify(tab, message) {
     const { method, params = {} } = message;
-    if (message.id !== undefined) { void approve(tab, message).catch(() => tab.server?.close("Approval response failed")); return; }
+    const server = tab.server;
+    const approval = message.id !== undefined;
+    const dispatchApproval = () => { void approve(tab, message).catch(() => server?.close("Approval response failed")); };
+    if (approval && (!live(tab) || params.threadId !== tab.threadId || !tab.busy || !tab.submitted || !tab.writeMode || tab.connecting)) { dispatchApproval(); return; }
     if (method === "account/updated") {
+      adapterLifecycle?.revokeAll();
       // No account identifier or credential crosses the webview or gets persisted.
       for (const session of tabs.values()) {
         session.writeMode = false;
         session.attachments = [];
         session.messages = [];
         session.diff = "";
+        session.lastCompletion = null;
+        session.completedTurnId = null;
+        session.queue = [];
+        session.queuePaused = true;
+        session.recovery = null;
         session.server?.close("Codex account changed. Reconnect using the current CLI account.");
       }
+      void persist();
       render();
       return;
     }
-    if (!live(tab) || params.threadId !== tab.threadId || !tab.busy) return;
-    if (method === "serverRequest/resolved") { tab.approvals?.delete(params.requestId); return; }
-    if (method === "turn/started") {
-      const id = params.turn?.id;
-      if (typeof id !== "string" || !id || (tab.turnId && tab.turnId !== id)) return;
-      tab.turnId = id;
-    } else if (["item/started", "item/completed"].includes(method)) {
+    if (!live(tab) || params.threadId !== tab.threadId || !tab.busy || tab.connecting || !tab.submitted) return;
+    if (tab.starting && !tab.turnId) {
+      const early = tab.earlyEvents;
+      if (!early) { if (approval) dispatchApproval(); return; }
+      const size = JSON.stringify(message).length;
+      if (early.events.length >= MAX_EARLY_EVENTS || early.chars + size > MAX_EARLY_CHARS) { server.close("Too many events before turn confirmation; reconnect before retrying"); return; }
+      early.events.push(message);
+      early.chars += size;
+      return;
+    }
+    if (approval) { dispatchApproval(); return; }
+    if (method === "serverRequest/resolved") {
+      const token = tab.approvals?.get(params.requestId);
+      if (token?.connection === tab.connection && token.turnId === tab.turnId && token.threadId === tab.threadId) tab.approvals.delete(params.requestId);
+      render(); return;
+    }
+    if (!tab.turnId || eventTurn(message) !== tab.turnId) return;
+    if (method === "turn/started") return;
+    else if (["item/started", "item/completed"].includes(method)) {
       if (!tab.turnId || params.turnId !== tab.turnId || params.item?.type === "userMessage") return;
       upsertItem(tab.messages, projectItem(params.item, tab.turnId));
     } else if (["item/agentMessage/delta", "item/plan/delta", "item/commandExecution/outputDelta"].includes(method)) {
       if (!tab.turnId || params.turnId !== tab.turnId || typeof params.itemId !== "string" || typeof params.delta !== "string") return;
       let item = tab.messages.find(m => m.id === params.itemId && m.turnId === tab.turnId);
+      if (item && (method === "item/commandExecution/outputDelta" ? item.kind !== "commandExecution" : item.role !== "Codex")) return;
       if (!item) {
         if (method === "item/commandExecution/outputDelta") return;
         item = { role: "Codex", id: params.itemId, turnId: tab.turnId, text: "" };
@@ -231,42 +282,93 @@ function registerExperimentalCodex(vscode, context, makeServer = (...args) => ne
     } else if (method === "turn/completed" && tab.turnId && params.turn?.id === tab.turnId) {
       tab.busy = false;
       tab.completedTurnId = tab.turnId;
+      tab.lastCompletion = { turnId: tab.turnId, status: ["completed", "failed", "interrupted"].includes(params.turn.status) ? params.turn.status : "unknown", completedAt: Date.now() };
       tab.turnId = null;
       tab.interrupting = false;
       tab.approvals?.clear();
+      tab.recovery = null;
+      tab.submitted = false;
+      tab.seenTurns.add(tab.completedTurnId);
+      if (params.turn.status !== "completed") tab.queuePaused = true;
+      void persist();
       tab.status = params.turn.status === "failed" ? "Failed: " + (bounded(params.turn.error?.message, 1000) || "Codex turn failed") : params.turn.status || "Finished";
     }
     render();
+    if (method === "turn/completed") drainQueue(tab);
   }
 
   async function connect(tab) {
     if (!workspaceCwd() || workspaceCwd() !== tab.cwd || !tabs.has(tab.key)) return;
+    if (tab.connecting) return;
+    tab.connecting = true;
     tab.busy = true;
     tab.status = "Connecting…";
     render();
     try {
-      tab.server = makeServer(tab.cwd, event => notify(tab, event), reason => {
+      const connection = {};
+      tab.connection = connection;
+      tab.approvalIds = new Set();
+      tab.seenTurns = new Set([tab.completedTurnId, tab.lastCompletion?.turnId].filter(Boolean));
+      tab.earlyEvents = null;
+      let release, ownedServer;
+      const releaseAfterExit = () => {
+        const owned = release;
+        release = null;
+        if (owned) void Promise.resolve(ownedServer.terminated).then(owned).catch(() => {
+          void vscode.window.showWarningMessage("Could not release CelestAI thread ownership. Do not reopen it until the old App Server has exited.");
+        });
+      };
+      const acquire = async id => {
+        release = await claim(id);
+        if (!live(tab) || ownedServer.closed || tab.connection !== connection) { releaseAfterExit(); return false; }
+        return true;
+      };
+      tab.server = ownedServer = makeServer(tab.cwd, event => {
+        if (live(tab) && tab.connection === connection && tab.server && !tab.server.closed) notify(tab, event);
+      }, reason => {
+        releaseAfterExit();
+        if (tab.connection !== connection) return;
+        adapterLifecycle?.revoke(tab.threadId);
         tab.status = reason;
         tab.busy = false;
         tab.turnId = null;
         tab.interrupting = false;
         tab.approvals?.clear();
+        tab.earlyEvents = null;
         tab.writeMode = false;
+        tab.queuePaused = true;
+        tab.submitted = false;
+        if (tab.recovery) tab.recovery.uncertain = true;
+        if (live(tab)) void persist();
         render();
       });
       await tab.server.initialize();
       await checkAccount(tab.server);
       if (!live(tab) || tab.server.closed) return;
       const resuming = Boolean(tab.threadId);
+      if (resuming) {
+        if (!await acquire(tab.threadId)) return;
+        const metadata = (await tab.server.request("thread/read", { threadId: tab.threadId, includeTurns: false }))?.thread;
+        if (!live(tab) || tab.server.closed) return;
+        if (metadata?.id !== tab.threadId || metadata.cwd !== tab.cwd || !["idle", "notLoaded"].includes(metadata.status?.type)) throw Error("Thread is unavailable, active, or belongs to a different workspace.");
+        if (!tab.verified) tab.label = normalizeLabel(metadata.name || metadata.preview) || tab.label;
+      }
       const result = await tab.server.request(resuming ? "thread/resume" : "thread/start",
         { cwd: tab.cwd, ...policy, ...(resuming ? { threadId: tab.threadId, excludeTurns: false } : {}) });
       const thread = result?.thread;
-      if (typeof thread?.id !== "string" || (resuming && thread.id !== tab.threadId) || (thread.cwd && thread.cwd !== tab.cwd)) throw new Error("Unexpected Codex thread identity or workspace");
-      if (!live(tab)) {
+      if (!validThreadId(thread?.id) || (resuming && thread.id !== tab.threadId) || (resuming ? thread.cwd !== tab.cwd : thread.cwd && thread.cwd !== tab.cwd)) throw new Error("Unexpected Codex thread identity or workspace");
+      if (!live(tab) || tab.server.closed) {
         tab.server.close();
         return;
       }
+      if (thread.status?.type === "active" || thread.turns?.some(turn => turn.status === "inProgress")) {
+        tab.server.close("Thread still active; reconnect when its existing turn finishes");
+        return;
+      }
+      if ([...tabs.values()].some(other => other !== tab && other.threadId === thread.id)) throw Error("Duplicate conversation identity");
+      if (!resuming && !await acquire(thread.id)) return;
       tab.threadId = thread.id;
+      tab.verified = true;
       persist();
       if (resuming) {
         let turns = Array.isArray(thread.turns) ? thread.turns : [];
@@ -278,40 +380,55 @@ function registerExperimentalCodex(vscode, context, makeServer = (...args) => ne
           } catch { if (tab.server.closed) throw Error("Disconnected while loading history"); tab.historyLimited = true; }
         }
         if (!live(tab)) return;
+        for (const turn of turns) if (typeof turn.id === "string") tab.seenTurns.add(turn.id);
         tab.messages = turns.flatMap(turn => (Array.isArray(turn.items) ? turn.items : []).map(item => projectItem(item, turn.id)).filter(Boolean));
+        const recovered = tab.recovery?.turnId && turns.find(turn => turn.id === tab.recovery.turnId && ["completed", "failed", "interrupted"].includes(turn.status));
+        if (recovered) {
+          tab.completedTurnId = recovered.id;
+          tab.lastCompletion = { turnId: recovered.id, status: recovered.status, completedAt: Date.now() };
+          tab.recovery = null;
+          void persist();
+        }
       }
-      if (thread.status?.type === "active" || thread.turns?.some(turn => turn.status === "inProgress")) {
-        tab.server.close("Thread still active; reconnect when its existing turn finishes");
-        return;
-      }
-      tab.status = tab.historyLimited ? "Read-only · recent history only" : "Read-only · ready";
+      tab.status = tab.recovery?.uncertain ? "Review history before resuming; previous delivery is uncertain" : tab.historyLimited ? "Read-only · recent history only" : "Read-only · ready";
     } catch (error) {
       tab.server?.close();
       tab.status = error.message;
     } finally {
+      tab.connecting = false;
       tab.busy = false;
+      if (tab.threadId && !tab.verified && tabs.get(tab.key) === tab) {
+        tab.server?.close();
+        tabs.delete(tab.key);
+      }
       render();
     }
   }
 
-  async function createTab(existing) {
+  async function createTab(existing, background = false) {
     const cwd = workspaceCwd();
     if (!cwd) {
       void vscode.window.showWarningMessage("Experimental Codex requires one trusted local workspace folder.");
       return;
     }
+    if (existing) {
+      if (!validThreadId(existing.id)) return;
+      const known = [...tabs.values()].find(t => t.threadId === existing.id && live(t));
+      if (known) return known;
+    }
     if (tabs.size >= 8) return;
-    if (existing && [...tabs.values()].some(t => t.threadId === existing.id)) return;
-    const tab = { key: String(++count), label: normalizeLabel(existing?.name || existing?.preview) || "Chat " + count, cwd, busy: false, status: "Connecting…", messages: [], ...(existing ? { threadId: existing.id } : {}) };
+    const tab = { key: String(++count), label: normalizeLabel(existing?.name || existing?.preview) || "Chat " + count, cwd, background, busy: false, status: "Connecting…", messages: [], queue: [], queuePaused: false, recovery: null, ...(existing ? { threadId: existing.id } : {}) };
     tabs.set(tab.key, tab);
     await connect(tab);
-    return tab;
+    return live(tab) ? tab : undefined;
   }
 
-  async function submit(tab, text, source = "composer") {
-    if (!idle(tab) || !tab.threadId ||
+  async function submit(tab, text, source = "composer", queueId) {
+    if (!idle(tab) || tab.queueSaving || tab.recovery || !tab.threadId ||
         typeof text !== "string" || !text.trim() || text.length > 100000) return { status: "not-admitted" };
-    if (source === "adapter" && (tab.writeMode || tab.attachments?.length)) return { status: "not-admitted", reason: "Use the composer for write-enabled chats or attached drafts." };
+    const queued = source === "queue";
+    if (queued ? tab.queuePaused || tab.queue?.[0]?.id !== queueId : tab.queue?.length) return { status: "not-admitted" };
+    if ((source === "adapter" || queued) && (tab.writeMode || tab.attachments?.length)) return { status: "not-admitted", reason: "Use the composer for write-enabled chats or attached drafts." };
     const folders = vscode.workspace.workspaceFolders || [];
     if (folders.length !== 1 || folders[0].uri.fsPath !== tab.cwd) {
       tab.status = "Workspace changed; open a new chat";
@@ -338,7 +455,30 @@ function registerExperimentalCodex(vscode, context, makeServer = (...args) => ne
     if (tab.model && !tab.model.image && attachments.some(a => a.input.type === "image")) { tab.status = "Selected model does not support images"; render(); return; }
     tab.busy = true;
     tab.starting = true;
+    tab.submitted = false;
     tab.completedTurnId = null;
+    const server = tab.server;
+    const entry = queued ? tab.queue.shift() : null;
+    tab.recovery = { turnId: null, uncertain: false };
+    const journal = tab.recovery;
+    tab.status = "Saving turn receipt…";
+    render();
+    const durable = await persist();
+    if (!durable || !live(tab) || tab.server !== server || server.closed || tab.recovery !== journal) {
+      if (live(tab) && tab.recovery === journal) {
+        if (entry) tab.queue.unshift(entry);
+        tab.recovery = null;
+        tab.queuePaused = true;
+        tab.status = "Could not journal the turn; nothing sent";
+        void persist();
+      }
+      tab.busy = false;
+      tab.starting = false;
+      render();
+      return { status: "not-admitted" };
+    }
+    tab.submitted = true;
+    tab.earlyEvents = { events: [], chars: 0 };
     tab.diff = "";
     tab.status = "Working…";
     tab.messages.push({ role: "You", text: text + attachments.map(a => "\n[Attachment: " + a.name + "]").join("") });
@@ -349,17 +489,86 @@ function registerExperimentalCodex(vscode, context, makeServer = (...args) => ne
       const options = tab.writeMode ? { approvalPolicy: "on-request", sandboxPolicy: { type: "workspaceWrite", writableRoots: [tab.cwd], networkAccess: false, excludeTmpdirEnvVar: true, excludeSlashTmp: true } } : turnPolicy;
       const result = await tab.server.request("turn/start", { threadId: tab.threadId, input: [{ type: "text", text, text_elements: [] }, ...attachments.map(a => a.input)], cwd: tab.cwd, ...options, ...(tab.model ? { model: tab.model.model } : {}), ...(tab.effort ? { effort: tab.effort } : {}) });
       const id = result?.turn?.id;
-      if (typeof id !== "string" || !id || (tab.turnId && tab.turnId !== id) || (tab.completedTurnId && tab.completedTurnId !== id)) throw new Error("Unexpected turn ID; reconnect before retrying");
-      if (tab.busy) tab.turnId = id;
+      if (!live(tab) || tab.server !== server || server.closed || tab.recovery !== journal || typeof id !== "string" || !id || tab.seenTurns.has(id)) throw new Error("Unexpected turn identity; reconnect before retrying");
+      tab.turnId = id;
+      journal.turnId = id;
+      void persist();
+      const early = tab.earlyEvents?.events || [];
+      tab.earlyEvents = null;
+      for (const message of early) {
+        if (server.closed || !live(tab)) break;
+        if (message.id !== undefined || eventTurn(message) === id || message.method === "serverRequest/resolved") notify(tab, message);
+      }
       return { status: "admitted", threadId: tab.threadId, turnId: id };
     } catch (error) {
-      tab.server.close();
+      tab.queuePaused = true;
+      if (tab.recovery === journal) journal.uncertain = true;
+      server.close();
+      void persist();
       tab.status = error.message;
       return { status: "uncertain", reason: "Reconnect and inspect the thread before retrying." };
     } finally {
       tab.starting = false;
+      tab.earlyEvents = null;
       render();
+      drainQueue(tab);
     }
+  }
+
+  function drainQueue(tab) {
+    if (!idle(tab) || tab.queueSaving || tab.queuePaused || tab.recovery || tab.writeMode || tab.attachments?.length || !tab.queue?.length) return;
+    const next = tab.queue[0];
+    void submit(tab, next.text, "queue", next.id).catch(() => { tab.queuePaused = true; void persist(); render(); });
+  }
+
+  async function queueAction(tab, message) {
+    if (!live(tab) || !tab.verified || tab.queueSaving) return;
+    if (message.type === "queuePause") { tab.queuePaused = true; render(); return; }
+    if (message.type === "queueResume") {
+      if (!idle(tab) || tab.writeMode || tab.attachments?.length) return;
+      tab.queueSaving = true;
+      const priorRecovery = tab.recovery;
+      const connection = tab.server;
+      try {
+        if (tab.recovery?.uncertain) {
+          const answer = await vscode.window.showWarningMessage("Review the restored conversation before continuing. The previous turn may already have been sent; it will not be replayed.", { modal: true }, "Resume without replay");
+          if (answer !== "Resume without replay" || !idle(tab) || tab.server !== connection || tab.recovery !== priorRecovery) return;
+          tab.recovery = null;
+        }
+        tab.queuePaused = false;
+        if (!await persist()) {
+          tab.queuePaused = true;
+          if (live(tab) && tab.server === connection && !connection.closed) tab.recovery = priorRecovery;
+        }
+      } finally { tab.queueSaving = false; render(); drainQueue(tab); }
+      return;
+    }
+    tab.queue ||= [];
+    const priorQueue = tab.queue;
+    const previous = [...priorQueue];
+    let addedId;
+    if (message.type === "queue") {
+      if (tab.connecting || tab.configuring || tab.writeMode || tab.attachments?.length || !tab.server || tab.server.closed || tab.recovery?.uncertain || !canEnqueue(tab.queue, message.text)) return;
+      let id;
+      do { id = "q-" + Date.now() + "-" + (++queueSequence); } while (tab.queue.some(q => q.id === id));
+      addedId = id;
+      tab.queue.push({ id, text: message.text });
+    } else if (message.type === "queueRemove") {
+      const index = tab.queue.findIndex(q => q.id === message.id);
+      if (index < 0) return;
+      tab.queue.splice(index, 1);
+    } else return;
+    tab.queueSaving = true;
+    try {
+      if (await persist()) {
+        if (message.type === "queue" && live(tab) && tab.queue.some(q => q.id === addedId) && view) void view.webview.postMessage({ type: "accepted", key: tab.key, text: message.text });
+      } else {
+        if (tab.queue === priorQueue) tab.queue = previous;
+        tab.queuePaused = true;
+        tab.status = "Queue save failed; review before resuming";
+        void persist();
+      }
+    } finally { tab.queueSaving = false; render(); drainQueue(tab); }
   }
 
   let browsing = false;
@@ -387,7 +596,7 @@ function registerExperimentalCodex(vscode, context, makeServer = (...args) => ne
   const tabsHasThread = id => [...tabs.values()].some(t => t.threadId === id);
 
   async function configure(tab, type) {
-    if (!idle(tab)) return;
+    if (!idle(tab) || tab.queueSaving || tab.queue?.length || tab.recovery) return;
     tab.configuring = true;
     render();
     try {
@@ -421,7 +630,10 @@ function registerExperimentalCodex(vscode, context, makeServer = (...args) => ne
           }
           if (!live(tab) || tab.server.closed) return;
           const choice = await vscode.window.showWarningMessage("Enable workspace writes and interactive one-time approvals for this chat?", { modal: true, detail: "Network access stays disabled. Approving a command can run it outside the sandbox. This choice is not persisted." }, "Enable for this chat");
-          if (choice === "Enable for this chat" && live(tab) && !tab.server.closed) tab.writeMode = true;
+          if (choice === "Enable for this chat" && live(tab) && !tab.server.closed) {
+            adapterLifecycle?.revoke(tab.threadId);
+            tab.writeMode = true;
+          }
         }
         tab.status = tab.writeMode ? "Workspace-write · approvals on request" : "Read-only · ready";
       }
@@ -485,6 +697,7 @@ function registerExperimentalCodex(vscode, context, makeServer = (...args) => ne
   async function interrupt(tab, expectedTurnId) {
     if (!live(tab) || !tab.busy || !tab.turnId || tab.turnId !== expectedTurnId || tab.interrupting || !tab.server || tab.server.closed) return { status: "not-admitted" };
     tab.interrupting = true;
+    tab.queuePaused = true;
     try {
       for (const id of tab.approvals?.keys() || []) tab.server.respond(id, "cancel");
       tab.approvals?.clear();
@@ -504,20 +717,30 @@ function registerExperimentalCodex(vscode, context, makeServer = (...args) => ne
     threadId: tab.threadId,
     turnId: tab.turnId || null,
     completedTurnId: tab.completedTurnId || null,
+    lastCompletion: tab.lastCompletion || null,
     activity: tab.busy || tab.starting ? "busy" : tab.configuring ? "configuring" : tab.server && !tab.server.closed ? "ready" : "offline",
     writeMode: Boolean(tab.writeMode),
-    label: tab.label
+    label: tab.label,
+    approvalCount: tab.approvals?.size || 0,
+    cwd: tab.cwd,
+    queuedCount: tab.queue?.length || 0,
+    queuePaused: Boolean(tab.queuePaused),
+    recoveryRequired: Boolean(tab.recovery?.uncertain)
   });
   if (typeof vscode.commands.registerCommand === "function") {
-    registerConversationAdapter(vscode, context, {
+    adapterLifecycle = registerConversationAdapter(vscode, context, {
       workspace: workspaceCwd,
-      sessions: () => [...tabs.values()].filter(tab => tab.threadId && live(tab)).map(sessionInfo),
+      canRoute(id) {
+        const tab = byThread(id);
+        return Boolean(tab?.verified && tab.server && !tab.server.closed && !tab.connecting && !tab.writeMode);
+      },
+      sessions: () => [...tabs.values()].filter(tab => tab.verified && tab.threadId && live(tab)).map(sessionInfo),
       async open(id) {
         let tab = id ? byThread(id) : null;
-        if (id && !tab) return { status: "not-found", reason: "Select an existing workspace conversation through History first." };
-        if (tab && !tab.busy && !tab.starting && !tab.configuring && (!tab.server || tab.server.closed)) await connect(tab);
-        if (!id) tab = await createTab();
-        if (!tab || !live(tab) || !tab.threadId || !tab.server || tab.server.closed) return { status: "unavailable" };
+        if (!tab) tab = await createTab(id ? { id } : undefined, true);
+        else if (tab.connecting) return { status: "connecting" };
+        else if (!tab.busy && !tab.starting && !tab.configuring && (!tab.server || tab.server.closed)) await connect(tab);
+        if (!tab || !live(tab) || !tab.verified || !tab.threadId || !tab.server || tab.server.closed) return { status: "unavailable" };
         return { status: "ok", session: sessionInfo(tab) };
       },
       async send(id, text) {
@@ -531,6 +754,27 @@ function registerExperimentalCodex(vscode, context, makeServer = (...args) => ne
         return interrupt(tab, turnId);
       }
     });
+  }
+
+  let promptingId = false;
+  async function resumeById() {
+    const cwd = workspaceCwd();
+    if (!cwd || promptingId) return;
+    promptingId = true;
+    try {
+      const id = await vscode.window.showInputBox({ title: "Open Codex thread by ID", prompt: "Enter the persistent thread ID for this workspace", validateInput: value => validThreadId(value.trim()) ? undefined : "Enter a valid thread ID" });
+      if (!id || !validThreadId(id.trim()) || workspaceCwd() !== cwd) return;
+      const existing = byThread(id.trim());
+      let tab = existing;
+      if (!tab) tab = await createTab({ id: id.trim() });
+      else if (!tab.busy && !tab.starting && !tab.configuring && (!tab.server || tab.server.closed)) await connect(tab);
+      if (!tab || !live(tab) || !tab.verified || tab.server?.closed) {
+        if (workspaceCwd() === cwd) void vscode.window.showWarningMessage("Could not open that thread in this workspace.");
+        return;
+      }
+      render();
+      if (view) void view.webview.postMessage({ type: "select", key: tab.key });
+    } finally { promptingId = false; }
   }
 
   const provider = {
@@ -548,10 +792,12 @@ function registerExperimentalCodex(vscode, context, makeServer = (...args) => ne
         }
         if (message.type === "new") return createTab();
         if (message.type === "history") return browseHistory();
+        if (message.type === "resumeId") return resumeById();
         if (message.type === "scm") return scmAction(message.action);
         const tab = tabs.get(message.key);
         if (!tab) return;
         if (message.type === "send") return submit(tab, message.text);
+        if (["queue", "queuePause", "queueResume", "queueRemove"].includes(message.type)) return queueAction(tab, message);
         if (["model", "attach", "clearAttachments", "permissions"].includes(message.type)) return configure(tab, message.type);
         if (["file", "diff"].includes(message.type)) return openArtifact(tab, message);
         if (message.type === "rename") {
@@ -561,8 +807,9 @@ function registerExperimentalCodex(vscode, context, makeServer = (...args) => ne
           persist();
           return render();
         }
-        if (message.type === "reconnect" && !tab.busy && tab.threadId && (!tab.server || tab.server.closed)) return connect(tab);
-        if (message.type === "close" && !tab.busy && !tab.starting && !tab.configuring) {
+        if (message.type === "reconnect" && !tab.busy && !tab.starting && !tab.queueSaving && tab.threadId && (!tab.server || tab.server.closed)) return connect(tab);
+        if (message.type === "close" && !tab.busy && !tab.starting && !tab.configuring && !tab.queueSaving && !tab.queue?.length && !tab.recovery) {
+          adapterLifecycle?.revoke(tab.threadId);
           tab.server?.close();
           tabs.delete(tab.key);
           persist();
@@ -582,7 +829,10 @@ function registerExperimentalCodex(vscode, context, makeServer = (...args) => ne
         else void saving.then(() => { if (enabled()) { restore(); render(); } });
       }
     }),
-    vscode.workspace.onDidChangeWorkspaceFolders(stopAll),
+    vscode.workspace.onDidChangeWorkspaceFolders(() => {
+      stopAll();
+      void saving.then(() => { if (workspaceCwd()) { restore(); render(); } });
+    }),
     { dispose: stopAll }
   );
 }
