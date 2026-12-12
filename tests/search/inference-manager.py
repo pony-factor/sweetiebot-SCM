@@ -849,6 +849,70 @@ class InferenceManagerTests(unittest.TestCase):
 
     @unittest.skipUnless(sys.platform.startswith("linux") or sys.platform == "darwin",
                          "Requires Unix peer credentials")
+    def test_application_restart_retires_old_manager_and_serves_new_launch(self):
+        ipc = manager.inference_ipc
+        # A separate process stands in for each application launch. Only that
+        # launch can issue the residency request; no real model is loaded.
+        client_code = """
+import json, runpy, sys
+ipc = runpy.run_path(sys.argv[1])
+path = sys.stdin.readline().strip()
+print(json.dumps(ipc["request"]("inference.residency", {}, 5, socket_path=path)))
+"""
+        with tempfile.TemporaryDirectory(dir="/tmp") as directory:
+            paths = []
+            for _ in range(2):
+                application = subprocess.Popen([
+                    sys.executable, "-c", client_code, str(_sb_path(ipc.__file__).resolve()),
+                ], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                    text=True)
+                supervisor = None
+                try:
+                    info = ipc.process_info(application.pid)
+                    self.assertIsNotNone(info)
+                    root = (application.pid, info[1])
+                    path = _sb_path(directory) / ipc.endpoint(root).name
+                    self.assertNotIn(path, paths)
+                    paths.append(path)
+                    supervisor = subprocess.Popen([
+                        sys.executable, str(_sb_path(manager.__file__).resolve()),
+                        "--supervise", "--socket-path", str(path),
+                        "--trusted-root-pid", str(root[0]), "--trusted-root-start", root[1],
+                    ], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL)
+                    deadline = time.monotonic() + 15
+                    while time.monotonic() < deadline:
+                        self.assertIsNone(supervisor.poll())
+                        if ipc.manager_available(path):
+                            break
+                        time.sleep(0.05)
+                    else:
+                        self.fail("Manager did not start for application launch")
+
+                    # The real IPC request succeeds before the application exits.
+                    output, error = application.communicate(str(path) + "\n", timeout=10)
+                    self.assertEqual(application.returncode, 0, error)
+                    self.assertIn("models", json.loads(output))
+                    # Root exit, not a manual manager restart, must stop the
+                    # supervisor and remove the retired launch's listeners.
+                    self.assertEqual(supervisor.wait(timeout=15), 0)
+                    self.assertFalse(path.exists())
+                    self.assertFalse(ipc.restart_control_path(path).exists())
+                    self.assertFalse(ipc.manager_available(path))
+                finally:
+                    if application.poll() is None:
+                        application.kill()
+                        application.communicate(timeout=5)
+                    if supervisor is not None and supervisor.poll() is None:
+                        supervisor.terminate()
+                        try:
+                            supervisor.wait(timeout=10)
+                        except subprocess.TimeoutExpired:
+                            supervisor.kill()
+                            supervisor.wait(timeout=5)
+
+    @unittest.skipUnless(sys.platform.startswith("linux") or sys.platform == "darwin",
+                         "Requires Unix peer credentials")
     def test_restart_control_replaces_supervised_manager(self):
         ipc = manager.inference_ipc
         root = (os.getpid(), ipc.process_info(os.getpid())[1])
