@@ -17,7 +17,7 @@ function createWorkspacePool(makeServer) {
   function acquire(cwd, onEvent, onExit) {
     let pool = pools.get(cwd);
     if (!pool || pool.server.closed || pool.stopping) {
-      pool = { cwd, leases: new Set(), owners: new Map(), approvals: new Map(), retired: new Map(), stopping: false };
+      pool = { cwd, leases: new Set(), owners: new Map(), approvals: new Map(), seenApprovals: new Set(), retired: new Map(), stopping: false };
       const current = pool;
       const finish = (lease, reason) => {
         if (lease.closed) return;
@@ -36,6 +36,7 @@ function createWorkspacePool(makeServer) {
         if (method === "account/updated") {
           // The host invalidates all tabs; deliver the global event only once.
           const first = [...current.leases].find(lease => !lease.closed && lease.ready);
+          if (!first && params.reason === "workspaceRoutingReady") return;
           if (first) first.onEvent(message);
           current.shutdown("Codex account changed; reconnect");
           return;
@@ -49,13 +50,14 @@ function createWorkspacePool(makeServer) {
           return;
         }
         if (id !== undefined) {
+          // Request IDs belong to the physical connection, not a tab.
+          if (current.seenApprovals.has(id)) return;
+          if (current.seenApprovals.size >= 4096) { current.shutdown("Shared approval request limit reached"); return; }
+          current.seenApprovals.add(id);
           if (!lease || lease.closed || !lease.ready) {
             current.server.respond(id, "decline");
             return;
           }
-          // Request IDs belong to the physical connection, not a tab.
-          if (current.approvals.has(id)) return;
-          if (current.approvals.size >= 4096) { current.shutdown("Shared approval request limit reached"); return; }
           current.approvals.set(id, lease);
         }
         if (!lease || lease.closed) return;
@@ -79,6 +81,7 @@ function createWorkspacePool(makeServer) {
         current.leases.clear();
         current.owners.clear();
         current.approvals.clear();
+        current.seenApprovals.clear();
         current.retired.clear();
       });
       pools.set(cwd, pool);
@@ -95,7 +98,7 @@ function createWorkspacePool(makeServer) {
     const current = pool;
     let resolve;
     const terminated = new Promise(done => { resolve = done; });
-    const lease = { onEvent, onExit, resolve, terminated, closed: false, ready: false, threadId: null, pending: 0, turnId: null, starting: false };
+    const lease = { onEvent, onExit, resolve, terminated, closed: false, ready: false, threadId: null, subscribed: false, pending: 0, turnId: null, starting: false };
     current.leases.add(lease);
 
     const assertOpen = () => {
@@ -130,12 +133,12 @@ function createWorkspacePool(makeServer) {
           if (lease.starting || lease.turnId) throw Error("Shared thread already has an active turn");
           lease.starting = true;
         }
-        if (method === "turn/interrupt" && params.turnId !== lease.turnId) throw Error("Foreign shared turn target");
+        if (method === "turn/interrupt" && (!lease.turnId || params.turnId !== lease.turnId)) throw Error("Foreign shared turn target");
         lease.pending++;
         try {
           const result = await current.server.request(method, params);
           assertOpen();
-          if (method === "thread/start" || method === "thread/resume") bind(result?.thread?.id);
+          if (method === "thread/start" || method === "thread/resume") { bind(result?.thread?.id); lease.subscribed = true; }
           if (method === "turn/start") {
             if (!validThread(result?.turn?.id)) { current.shutdown("Invalid shared turn identity"); throw Error("Invalid shared turn identity"); }
             lease.turnId = result.turn.id;
@@ -172,7 +175,7 @@ function createWorkspacePool(makeServer) {
           current.shutdown(reason);
           return;
         }
-        if (!lease.threadId) { resolve(); return; }
+        if (!lease.threadId || !lease.subscribed) { resolve(); return; }
         // Unsubscribe does not imply unload. Keep the ownership receipt until
         // thread/closed or physical exit, including on older/unknown responses.
         current.retired.set(lease.threadId, { resolve });
