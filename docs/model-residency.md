@@ -24,12 +24,14 @@ does not start, pin, unload, or evict models or change admission policy.
 `snapshot()` returns an immutable tuple of records and a separate known
 flag for Ollama. An unknown inventory is not an observed empty inventory.
 No prompts, responses, or model registry data are persisted or logged.
-The registry is designed to live in the account-wide manager when that
-process is introduced; current Core ML callers still own their own
-process-local bridge and registry instance. This change does not migrate
-clients to IPC or claim account-wide Core ML observation before that
-migration. Tests use synthetic inventories and a fake bridge; no model
-downloads are necessary.
+The current inference manager owns the registry and the Core ML bridge worker
+for its trusted launch tree. Separate launch roots may have separate manager
+instances, worker processes, and Core ML residency observations. The account-wide
+scheduler coordinates their admission and serializes Core ML inference, but it
+does not merge those process-local workers into one account-wide runner. The
+registry does not start, pin, unload, or evict models or change admission policy.
+Tests use synthetic inventories and a fake bridge; no model downloads are
+necessary.
 
 ## Keep-alive policy
 
