@@ -401,7 +401,6 @@ SETTINGS = (
     Setting("workspaceSearchEmbeddingModel", "sweetiebot.workspace-search-embedding-model", "Search embedding model", "Turns workspace passages into searchable meaning. Choose an embedding model, separate from chat models.", "Local Inference", "model"),
     Setting("workspaceSearchAskOllama", "sweetiebot.workspace-search-ask-ollama", "Ask Ollama", "Show the Ask Ollama action in EFS search results.", "Search"),
     Setting("workspaceSearchChatModel", "sweetiebot.workspace-search-chat-model", "Ask Ollama chat model", "Ollama chat model used by Ask Ollama. Leave blank to reuse a compatible loaded local model automatically.", "Local Inference", "optional_model"),
-    Setting("workspaceSearchOllamaUrl", "sweetiebot.workspace-search-ollama-url", "Shared Ollama server", "All Sweetiebot Ollama requests use http://127.0.0.1:11434. Legacy loopback URLs are normalized when saved.", "Local Inference", "url"),
     Setting("workspaceSearchMode", "sweetiebot.workspace-search-mode", "Search ranking", "Default ranking mode for search results.", "Search", "select", ("hybrid", "semantic", "exact")),
     Setting("workspaceSearchAutoReindex", "sweetiebot.workspace-search-auto-reindex", "Automatically refresh search index", "Refresh the workspace search index every two minutes.", "Search"),
     Setting("workspaceSearchResultLimit", "sweetiebot.workspace-search-result-limit", "Search result limit", "Maximum number of result passages shown.", "Search", "integer", minimum=1, maximum=100),
@@ -444,7 +443,6 @@ SETTINGS = (
     Setting("aiCommitAttempts", "sweetiebot.ai-commit-attempts", "Attempts per model step", "Maximum attempts for each emoji check or title-generation step. Choose 1–10. All steps and retries share the calculated overall budget; changes apply to new jobs immediately.", "AI", "integer", minimum=1, maximum=10),
     Setting("aiDefaultBranchDescription", "sweetiebot.ai-default-branch-description", "Default-branch descriptions", "Add a short description when generating commits on the default branch.", "AI"),
     Setting("aiEmojiPriorityRules", "sweetiebot.ai-emoji-priority-rules", "Enforce custom emoji priorities", "Check your custom emoji priority list in order and enforce the first matching rule. Requires a priority list in your commit instructions and can increase generation time. On by default.", "AI"),
-    Setting("aiModelPicker", "sweetiebot.ai-model-picker", "Model picker command", "Install the separate model-selection helper.", "AI"),
     Setting("aiCommitModel", "sweetiebot.ai-commit-model", "Normal model", "Ollama model used when memory is available.", "Local Inference", "model"),
     Setting("aiCommitLowMemoryModel", "sweetiebot.ai-commit-low-memory-model", "Low-memory model", "Smaller Ollama model used below the memory threshold.", "Local Inference", "model"),
     Setting("aiLowMemoryGiB", "sweetiebot.ai-low-memory-gib", "Low-memory threshold (GiB)", "Available-memory threshold for selecting the smaller model.", "Local Inference", "number"),
@@ -745,15 +743,6 @@ def parse_submission(values: dict[str, list[str]]) -> dict[str, bool | str]:
                 raise ValueError(f"{setting.label} must be between {setting.minimum} and {setting.maximum}.")
             if setting.name == "aiSystemMemoryReserveMiB":
                 value = str(int(number))
-        if setting.kind == "url":
-            url = urllib.parse.urlparse(value)
-            if (url.scheme != "http" or url.hostname not in {"localhost", "127.0.0.1", "::1"}
-                    or url.username is not None or url.password is not None
-                    or url.path not in ("", "/") or url.query or url.fragment):
-                raise ValueError(f"{setting.label} must be a loopback HTTP URL.")
-            if setting.name == "workspaceSearchOllamaUrl":
-                url.port  # Reject malformed ports before normalizing.
-                value = OLLAMA_URL
         parsed[setting.name] = value
     layout = parse_message_bar_layout(parsed["messageBarLayout"])
     active = set(layout["before"] + layout["after"])
@@ -1297,7 +1286,7 @@ def render_form(
             )
         if section == "Local Inference":
             groups = (
-                ("Shared service and memory", ("workspaceSearchOllamaUrl", "aiSystemMemoryReserveMiB",)),
+                ("Shared service and memory", ("aiSystemMemoryReserveMiB",)),
                 ("Inference priority preferences", ("inferencePriorityCommit", "inferencePrioritySearch", "inferencePriorityReview", "inferencePriorityPrivacy", "inferencePriorityInkwell", "inferencePrioritySettings")),
                 ("Startup prewarming", ("prewarmModels",)),
                 ("Commit title models", ("aiBackend", "aiCommitModel", "aiCommitLowMemoryModel", "aiLowMemoryGiB", "aiCoremlModel", "aiCoremlLowMemoryModel", "aiCoremlCommand",)),
@@ -1310,6 +1299,7 @@ def render_form(
             controls = (
                 '<p>Manage shared local inference and independent feature models here. '
                 'Changing a model does not change other features or their saved preferences.</p>'
+                '<p>Shared Ollama endpoint: <code>http://127.0.0.1:11434</code> (fixed).</p>'
                 + CONCURRENCY_LIMITS_PANEL
                 + "".join(
                     f'<div class="settings-group"><h3>{heading}</h3>'
@@ -2192,7 +2182,10 @@ if (settingsServerInstance) {{
 
 def extension_settings_payload(settings: dict[str, bool | str]) -> dict[str, object]:
     payload = {
-        group: {key: settings[name] for key, name in names.items()}
+        # Keep legacy URL settings readable for migration, but never write them
+        # from Magic Settings: the shared service has a fixed endpoint.
+        group: {key: settings[name] for key, name in names.items()
+                if name != "workspaceSearchOllamaUrl"}
         for group, names in VSCODE_SETTINGS.items()
     }
     for key in ("resultLimit", "maxFiles"):
