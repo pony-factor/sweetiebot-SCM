@@ -121,7 +121,7 @@ function registerExperimentalCodex(vscode, context, makeServer = (...args) => ne
   const enabled = () => vscode.workspace.isTrusted &&
     vscode.workspace.getConfiguration("sweetiebot").get(SETTING, false);
   const tabs = new Map();
-  let view;
+  let view, adapterLifecycle;
   let count = 0;
   const workspaceCwd = () => {
     const folders = vscode.workspace.workspaceFolders || [];
@@ -153,7 +153,7 @@ function registerExperimentalCodex(vscode, context, makeServer = (...args) => ne
   const render = () => {
     if (!view) return;
     void view.webview.postMessage({ type: "state", available: Boolean(workspaceCwd()), tabs: [...tabs.values()].map(t => ({
-      key: t.key, threadId: t.verified ? t.threadId : null, label: t.label, status: t.status, busy: t.busy, starting: Boolean(t.starting),
+      key: t.key, threadId: t.verified ? t.threadId : null, label: t.label, status: t.status, background: Boolean(t.background), completion: t.lastCompletion || null, busy: t.busy, starting: Boolean(t.starting),
       cancellable: Boolean(t.turnId && t.busy && !t.interrupting), canSend: Boolean(t.threadId && !t.busy && !t.starting && !t.configuring && t.server && !t.server.closed), reconnectable: Boolean(t.threadId && !t.busy && (!t.server || t.server.closed)), messages: t.messages.map(({ files, approvalCommand, ...m }) => ({ ...m, files: files?.map(f => f.path) })),
       model: t.model?.label || "Current model", effort: t.effort || "Current effort", writeMode: Boolean(t.writeMode),
       attachments: (t.attachments || []).map(a => a.name), hasDiff: Boolean(t.diff), configuring: Boolean(t.configuring)
@@ -161,6 +161,7 @@ function registerExperimentalCodex(vscode, context, makeServer = (...args) => ne
   };
 
   const stopAll = () => {
+    adapterLifecycle?.revokeAll();
     for (const tab of tabs.values()) tab.server?.close();
     tabs.clear();
     render();
@@ -195,22 +196,24 @@ function registerExperimentalCodex(vscode, context, makeServer = (...args) => ne
     const { method, params = {} } = message;
     if (message.id !== undefined) { void approve(tab, message).catch(() => tab.server?.close("Approval response failed")); return; }
     if (method === "account/updated") {
+      adapterLifecycle?.revokeAll();
       // No account identifier or credential crosses the webview or gets persisted.
       for (const session of tabs.values()) {
         session.writeMode = false;
         session.attachments = [];
         session.messages = [];
         session.diff = "";
+        session.lastCompletion = null;
         session.server?.close("Codex account changed. Reconnect using the current CLI account.");
       }
       render();
       return;
     }
-    if (!live(tab) || params.threadId !== tab.threadId || !tab.busy) return;
+    if (!live(tab) || params.threadId !== tab.threadId || !tab.busy || tab.connecting) return;
     if (method === "serverRequest/resolved") { tab.approvals?.delete(params.requestId); return; }
     if (method === "turn/started") {
       const id = params.turn?.id;
-      if (typeof id !== "string" || !id || (tab.turnId && tab.turnId !== id)) return;
+      if (typeof id !== "string" || !id || (!tab.starting && !tab.turnId) || (tab.turnId && tab.turnId !== id)) return;
       tab.turnId = id;
     } else if (["item/started", "item/completed"].includes(method)) {
       if (!tab.turnId || params.turnId !== tab.turnId || params.item?.type === "userMessage") return;
@@ -231,6 +234,7 @@ function registerExperimentalCodex(vscode, context, makeServer = (...args) => ne
     } else if (method === "turn/completed" && tab.turnId && params.turn?.id === tab.turnId) {
       tab.busy = false;
       tab.completedTurnId = tab.turnId;
+      tab.lastCompletion = { turnId: tab.turnId, status: ["completed", "failed", "interrupted"].includes(params.turn.status) ? params.turn.status : "unknown", completedAt: Date.now() };
       tab.turnId = null;
       tab.interrupting = false;
       tab.approvals?.clear();
@@ -247,7 +251,13 @@ function registerExperimentalCodex(vscode, context, makeServer = (...args) => ne
     tab.status = "Connecting…";
     render();
     try {
-      tab.server = makeServer(tab.cwd, event => notify(tab, event), reason => {
+      const connection = {};
+      tab.connection = connection;
+      tab.server = makeServer(tab.cwd, event => {
+        if (live(tab) && tab.connection === connection) notify(tab, event);
+      }, reason => {
+        if (tab.connection !== connection) return;
+        adapterLifecycle?.revoke(tab.threadId);
         tab.status = reason;
         tab.busy = false;
         tab.turnId = null;
@@ -308,7 +318,7 @@ function registerExperimentalCodex(vscode, context, makeServer = (...args) => ne
     }
   }
 
-  async function createTab(existing) {
+  async function createTab(existing, background = false) {
     const cwd = workspaceCwd();
     if (!cwd) {
       void vscode.window.showWarningMessage("Experimental Codex requires one trusted local workspace folder.");
@@ -320,7 +330,7 @@ function registerExperimentalCodex(vscode, context, makeServer = (...args) => ne
       if (known) return known;
     }
     if (tabs.size >= 8) return;
-    const tab = { key: String(++count), label: normalizeLabel(existing?.name || existing?.preview) || "Chat " + count, cwd, busy: false, status: "Connecting…", messages: [], ...(existing ? { threadId: existing.id } : {}) };
+    const tab = { key: String(++count), label: normalizeLabel(existing?.name || existing?.preview) || "Chat " + count, cwd, background, busy: false, status: "Connecting…", messages: [], ...(existing ? { threadId: existing.id } : {}) };
     tabs.set(tab.key, tab);
     await connect(tab);
     return live(tab) ? tab : undefined;
@@ -439,7 +449,10 @@ function registerExperimentalCodex(vscode, context, makeServer = (...args) => ne
           }
           if (!live(tab) || tab.server.closed) return;
           const choice = await vscode.window.showWarningMessage("Enable workspace writes and interactive one-time approvals for this chat?", { modal: true, detail: "Network access stays disabled. Approving a command can run it outside the sandbox. This choice is not persisted." }, "Enable for this chat");
-          if (choice === "Enable for this chat" && live(tab) && !tab.server.closed) tab.writeMode = true;
+          if (choice === "Enable for this chat" && live(tab) && !tab.server.closed) {
+            adapterLifecycle?.revoke(tab.threadId);
+            tab.writeMode = true;
+          }
         }
         tab.status = tab.writeMode ? "Workspace-write · approvals on request" : "Read-only · ready";
       }
@@ -522,17 +535,22 @@ function registerExperimentalCodex(vscode, context, makeServer = (...args) => ne
     threadId: tab.threadId,
     turnId: tab.turnId || null,
     completedTurnId: tab.completedTurnId || null,
+    lastCompletion: tab.lastCompletion || null,
     activity: tab.busy || tab.starting ? "busy" : tab.configuring ? "configuring" : tab.server && !tab.server.closed ? "ready" : "offline",
     writeMode: Boolean(tab.writeMode),
     label: tab.label
   });
   if (typeof vscode.commands.registerCommand === "function") {
-    registerConversationAdapter(vscode, context, {
+    adapterLifecycle = registerConversationAdapter(vscode, context, {
       workspace: workspaceCwd,
+      canRoute(id) {
+        const tab = byThread(id);
+        return Boolean(tab?.verified && tab.server && !tab.server.closed && !tab.connecting && !tab.writeMode);
+      },
       sessions: () => [...tabs.values()].filter(tab => tab.verified && tab.threadId && live(tab)).map(sessionInfo),
       async open(id) {
         let tab = id ? byThread(id) : null;
-        if (!tab) tab = await createTab(id ? { id } : undefined);
+        if (!tab) tab = await createTab(id ? { id } : undefined, true);
         else if (tab.connecting) return { status: "connecting" };
         else if (!tab.busy && !tab.starting && !tab.configuring && (!tab.server || tab.server.closed)) await connect(tab);
         if (!tab || !live(tab) || !tab.verified || !tab.threadId || !tab.server || tab.server.closed) return { status: "unavailable" };
@@ -603,6 +621,7 @@ function registerExperimentalCodex(vscode, context, makeServer = (...args) => ne
         }
         if (message.type === "reconnect" && !tab.busy && tab.threadId && (!tab.server || tab.server.closed)) return connect(tab);
         if (message.type === "close" && !tab.busy && !tab.starting && !tab.configuring) {
+          adapterLifecycle?.revoke(tab.threadId);
           tab.server?.close();
           tabs.delete(tab.key);
           persist();
