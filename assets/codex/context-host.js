@@ -229,7 +229,11 @@ function scmToolkitRegisterCodexSnapshotProvider(provider, vscode) {
         if (message?.type === 'scm-toolkit-context-response') return;
         return originalHandleMessage.call(this, webview, message);
     };
-    provider.initializeWebview = function(webview, role, onDispose, ...args) {
+    provider.initializeWebview = function(...args) {
+        // Newer Codex builds pass a view or panel instead of a separate webview and disposal event.
+        const target = args[0];
+        const webview = target.webview ?? target;
+        const onDispose = target.webview ? target.onDidDispose : args[2];
         const listener = webview.onDidReceiveMessage(message => {
             const request = pending.get(message?.id);
             if (message?.type !== 'scm-toolkit-context-response' || request?.webview !== webview) return;
@@ -383,7 +387,7 @@ function scmToolkitRegisterCodexSnapshotProvider(provider, vscode) {
                 request.reject(new Error('The Codex view closed before its text could be captured.'));
             }
         });
-        return originalInitialize.call(this, webview, role, onDispose, ...args);
+        return originalInitialize.apply(this, args);
     };
 
     const captureRaw = (includeSource, identityOnly = false, modelOnly = false, shareOnly = false, clipboard, reloadState = false, clipboardMarker, composerFocus, copyMode = 'combined', expectedThreadId, targetWebview, composerPrompt) => {
