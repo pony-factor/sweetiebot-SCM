@@ -19,8 +19,6 @@ const executeGh = async args => {
   return run(gh, args, { timeout: 120000 });
 };
 
-// Local Git refuses protected bases and active rulesets. Retry through GitHub
-// only for these exact policy failures; unrelated local errors remain fatal.
 const protectedLocalBase = reason => [
   'The base branch is protected; local Git cannot bypass its merge policy.',
   'The base branch is protected; a locally signed squash cannot bypass its merge policy.',
@@ -34,7 +32,7 @@ const protectedLocalBase = reason => [
 // branch protections and merge-queue requirements.
 async function squashMergePullRequest(url, execute = executeGh, confirmNonMain = async () => false,
   { wait = ms => new Promise(resolve => setTimeout(resolve, ms)), pollAttempts = 12, pollIntervalMs = 1000,
-    humanMerge = humanSquashMerge, readAPI, preferLocalGit = false, confirmPreserveCommits } = {}) {
+    humanMerge = humanSquashMerge, readAPI, preferLocalGit = false, confirmLocalPublication } = {}) {
   const match = String(url || '').match(/^https:\/\/github\.com\/([\w.-]+)\/([\w.-]+)\/pull\/([1-9]\d*)$/);
   if (!match) throw new Error('Could not identify the pull request. Refresh the GitHub Pull Requests view and use the merge button on its PR row.');
   const repo = `${match[1]}/${match[2]}`;
@@ -50,7 +48,7 @@ async function squashMergePullRequest(url, execute = executeGh, confirmNonMain =
     { code: 'SWEETIEBOT_MERGE_CONFLICT' }
   );
   if (pr.mergeable === 'CONFLICTING') throw conflict();
-  if (pr.baseRefName !== 'main' &&
+  if (!preferLocalGit && pr.baseRefName !== 'main' &&
       !(await confirmNonMain({ repo, number, base: pr.baseRefName }))) {
     return { merged: false, cancelled: true, repo, number, base: pr.baseRefName };
   }
@@ -104,72 +102,27 @@ async function squashMergePullRequest(url, execute = executeGh, confirmNonMain =
   if (!metadata?.user?.login || !['Bot', 'User'].includes(metadata.user.type)) {
     throw new Error('Cannot verify PR opener identity; refusing a possibly bot-authored squash.');
   }
-  let protectedBase = false;
-  if (preferLocalGit && !pr.isCrossRepository) {
+  if (preferLocalGit) {
+    if (pr.isCrossRepository) {
+      throw new Error(`PR #${number} comes from a fork. The sidebar’s local squash requires the head and base in the same repository.`);
+    }
     let landed;
     try {
-      landed = await localMerge({ allowHistoryRewrite: false, localGitMerge: true,
+      landed = await localMerge({ allowHistoryRewrite: false, localGitMerge: true, directLocal: true,
+        confirmLocalPublication: () => confirmLocalPublication?.({ repo, number, base: pr.baseRefName }),
         expected: { headSha: pr.headRefOid, head: pr.headRefName, base: pr.baseRefName, title: pr.title } });
     } catch (error) {
       if (!protectedLocalBase(error)) throw error;
-      protectedBase = true;
+      throw new Error(`PR #${number} targets \`${pr.baseRefName}\`, which has branch protections or rules. Sweetiebot requires a locally scanned squash, and this branch requires its GitHub merge policy.`);
     }
-    if (landed && !landed.merged && protectedLocalBase(landed.reason)) protectedBase = true;
-    if (!protectedBase) {
-      if (landed.published && !landed.merged) return { ...landed, repo, number, base: pr.baseRefName, pr };
-      if (landed.status === 'waiting') return { merged: false, pending: true, repo, number, base: pr.baseRefName };
-      if (!landed.merged) throw new Error(landed.reason || 'The local Git merge did not complete.');
-      return { ...await verifyLocalCompletion(landed), preserveBranch: true };
+    if (landed.cancelled || (landed.published && !landed.merged)) {
+      return { ...landed, repo, number, base: pr.baseRefName, pr };
     }
-    // GitHub alone enforces the protected base's merge policy. Its native
-    // squash path is safe only when the opener matches the original Git author.
+    if (landed.status === 'waiting') return { merged: false, pending: true, repo, number, base: pr.baseRefName };
+    if (!landed.merged) throw new Error(landed.reason || 'The local Git merge did not complete.');
+    return { ...await verifyLocalCompletion(landed), preserveBranch: true };
   }
-  const mergeProtectedPreservingCommits = async () => {
-    if (typeof confirmPreserveCommits !== 'function') {
-      throw new Error('The base is protected. Squash merging this PR would replace the verified original human Git author. Use GitHub’s Merge pull request option to preserve the original commits; local Git cannot bypass the rules.');
-    }
-    // Do not offer a merge that would preserve only bot-authored commits.
-    const originals = await readCommits(api, repo, Number(number));
-    verifiedHumanAuthor(originals);
-    const accepted = await confirmPreserveCommits({ repo, number, base: pr.baseRefName });
-    if (!accepted) return { merged: false, cancelled: true, repo, number, base: pr.baseRefName };
-    const fresh = await read();
-    if (fresh.state !== 'OPEN' || fresh.isDraft ||
-        fresh.baseRefName !== pr.baseRefName || fresh.headRefName !== pr.headRefName ||
-        fresh.headRefOid !== pr.headRefOid || fresh.title !== pr.title) {
-      throw new Error(`PR #${number} changed before the approved merge; refresh and try again.`);
-    }
-    if (fresh.mergeable === 'CONFLICTING') throw conflict();
-    const prepared = squashMessage(pr.title, Number(number), originals);
-    const response = await api(['--method', 'PUT', `repos/${repo}/pulls/${number}/merge`,
-      '-f', `sha=${pr.headRefOid}`, '-f', 'merge_method=merge',
-      '-f', `commit_title=${prepared.title}`, '-f', `commit_message=${prepared.message}`]);
-    if (response?.merged !== true || !/^[a-f0-9]{40}$/i.test(response.sha || '')) {
-      throw new Error(`GitHub did not confirm the protected-branch merge for PR #${number}.`);
-    }
-    const commit = await api([`repos/${repo}/git/commits/${response.sha}`]);
-    const parents = commit?.parents?.map(parent => parent.sha) || [];
-    if (!parents.includes(pr.headRefOid) || parents.length !== 2 ||
-        String(commit?.message || '').replace(/\r\n/g, '\n').trimEnd() !==
-          `${prepared.title}\n\n${prepared.message}`.trimEnd()) {
-      throw new Error(`PR #${number} was merged, but its original head ancestry or commit message could not be verified. Review GitHub before any cleanup.`);
-    }
-    let confirmed;
-    for (let attempt = 0; attempt < 4; attempt++) {
-      confirmed = await read();
-      if (confirmed.state === 'MERGED') break;
-      await wait(500);
-    }
-    if (confirmed.state !== 'MERGED' ||
-        confirmed.baseRefName !== pr.baseRefName || confirmed.headRefName !== pr.headRefName ||
-        confirmed.headRefOid !== pr.headRefOid) {
-      throw new Error(`GitHub accepted PR #${number}, but its merged state could not be verified. Branch cleanup was skipped.`);
-    }
-    return { merged: true, repo, number, base: pr.baseRefName, pr: confirmed,
-      sha: response.sha, method: 'merge', authorsPreserved: true };
-  };
   if (metadata.user.type === 'Bot' || /\[bot\]$/i.test(metadata.user.login)) {
-    if (protectedBase) return mergeProtectedPreservingCommits();
     const landed = await localMerge({ allowHistoryRewrite: false, localGitMerge: true });
     if (!landed.merged) throw new Error(landed.reason || 'The PR remains open; its guarded squash merge is not complete.');
     return verifyLocalCompletion(landed);
@@ -182,7 +135,6 @@ async function squashMergePullRequest(url, execute = executeGh, confirmNonMain =
   const commits = await readCommits(api, repo, Number(number));
   const human = verifiedHumanAuthor(commits);
   if (human.login.toLowerCase() !== metadata.user.login.toLowerCase()) {
-    if (protectedBase) return mergeProtectedPreservingCommits();
     const landed = await localMerge({ allowHistoryRewrite: false, localGitMerge: true });
     if (!landed.merged) throw new Error(landed.reason || 'The PR remains open; its guarded squash merge is not complete.');
     return verifyLocalCompletion(landed);
@@ -462,11 +414,11 @@ function registerGitHubPullRequestActions(vscode, context, merge = squashMergePu
       };
       const result = await merge(url, execute, confirmNonMain, {
         readAPI: appRead, preferLocalGit: true,
-        confirmPreserveCommits: async ({ number, base }) => {
-          const action = 'Merge preserving commits';
+        confirmLocalPublication: async ({ repo, number, base }) => {
+          const action = `Squash and push to ${base}`;
           const choice = await vscode.window.showWarningMessage(
-            `PR #${number} targets protected \`${base}\`. GitHub squash would change the original human Git author. Merge with the original commits instead?`,
-            { modal: true, detail: 'Uses GitHub’s native merge API. Required checks, reviews, and branch rules still apply. No local push or history rewrite.' },
+            `Squash ${repo} #${number} and push directly to ${base}?`,
+            { modal: true, detail: 'Sweetiebot scans the local squash before pushing. GitHub may leave the pull request open afterward.' },
             action
           );
           return choice === action;
