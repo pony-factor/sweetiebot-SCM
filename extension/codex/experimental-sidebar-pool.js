@@ -42,6 +42,10 @@ function createWorkspacePool(makeServer) {
           current.shutdown("Codex account changed; reconnect");
           return;
         }
+        if (id === undefined && method === "account/rateLimits/updated") {
+          for (const lease of current.leases) if (!lease.closed && lease.ready) lease.onEvent(message);
+          return;
+        }
         const threadId = params.threadId;
         const lease = current.owners.get(threadId);
         if (method === "thread/closed") {
@@ -130,6 +134,8 @@ function createWorkspacePool(makeServer) {
         } else if (method === "thread/read" || method === "thread/resume") {
           if (!validThread(params.threadId) || (method === "thread/resume" && params.cwd !== cwd)) throw Error("Invalid shared thread target");
           bind(params.threadId);
+        } else if (method === "account/rateLimits/read") {
+          if (!lease.threadId || !lease.subscribed || params.threadId !== lease.threadId) throw Error("Foreign shared usage target");
         } else if (threadMethods.has(method)) {
           if (!lease.threadId || params.threadId !== lease.threadId) throw Error("Foreign shared thread target");
         } else if (!globalMethods.has(method) || (params.cwd !== undefined && params.cwd !== cwd)) throw Error("Unsupported shared App Server operation");
