@@ -2,6 +2,7 @@
 from collections import namedtuple
 from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import contextmanager
+from contextvars import ContextVar
 import ctypes
 import errno
 import hashlib
@@ -10,6 +11,7 @@ import json
 import math
 import os
 from pathlib import Path
+import select
 import socket
 import stat
 import struct
@@ -634,6 +636,30 @@ def valid_request(value):
             and ('stream' not in value or type(value['stream']) is bool))
 
 
+_REQUEST_CONNECTION = ContextVar("inference_request_connection", default=None)
+
+
+def request_cancelled():
+    """Detect a disconnected client without consuming another protocol frame."""
+    context = _REQUEST_CONNECTION.get()
+    if context is None:
+        return False
+    connection, deadline = context
+    if time.monotonic() >= deadline:
+        return True
+    try:
+        # The protocol permits exactly one request per connection. Readability
+        # after its frame means EOF, reset, or unexpected additional input.
+        return bool(select.select([connection], [], [], 0)[0])
+    except (OSError, ValueError):
+        return True
+
+
+def ensure_request_active():
+    if request_cancelled():
+        raise InterruptedError("Inference client disconnected or deadline expired")
+
+
 def serve_stream(connection, handler, payload, deadline):
     """Stream one frame at a time so slow consumers backpressure the handler."""
     iterator = None
@@ -644,7 +670,13 @@ def serve_stream(connection, handler, payload, deadline):
         iterator = iter(result)
         # Do not prefetch or queue results: finish each socket write before
         # requesting the next item, so a slow consumer cannot grow a response queue.
-        for item in iterator:
+        while True:
+            ensure_request_active()
+            try:
+                item = next(iterator)
+            except StopIteration:
+                break
+            ensure_request_active()
             write_frame(connection, {
                 'version': VERSION, 'ok': True, 'stream': True, 'result': item
             }, deadline)
@@ -688,12 +720,18 @@ def serve_connection(connection, handlers, timeout=DEFAULT_TIMEOUT, *, authorize
             if message['operation'] not in handlers:
                 raise IPCError('Unsupported inference IPC request')
             handler = handlers[message['operation']]
-            if streaming:
-                serve_stream(connection, handler, message['payload'], deadline)
-            else:
-                result = handler(message['payload'])
-                # Preserve provider output unchanged; operation consumers own parsing and validation.
-                write_frame(connection, {'version': VERSION, 'ok': True, 'result': result}, deadline)
+            token = _REQUEST_CONNECTION.set((connection, deadline))
+            try:
+                ensure_request_active()
+                if streaming:
+                    serve_stream(connection, handler, message['payload'], deadline)
+                else:
+                    result = handler(message['payload'])
+                    ensure_request_active()
+                    # Preserve provider output unchanged; operation consumers own parsing and validation.
+                    write_frame(connection, {'version': VERSION, 'ok': True, 'result': result}, deadline)
+            finally:
+                _REQUEST_CONNECTION.reset(token)
         except Exception:
             # Do not expose exception details, model data, or arbitrary paths.
             response = {'version': VERSION, 'ok': False}

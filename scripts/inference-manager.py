@@ -142,7 +142,9 @@ def ollama_request(endpoint, body, timeout, priority, include_queue_wait=False):
         with ollama_scheduler.request_slot(
             priority, reserve_mib=reservation, source="commit", operation=endpoint,
             group_key=group, resident_key=resident, model_key=model,
+            cancelled=inference_ipc.request_cancelled,
         ) as waited:
+            inference_ipc.ensure_request_active()
             data = json.dumps(prepared).encode("utf-8") if prepared is not None else None
             request = urllib.request.Request(
                 OLLAMA_BASE + endpoint, data=data,
@@ -158,10 +160,15 @@ def ollama_request(endpoint, body, timeout, priority, include_queue_wait=False):
                         or not isinstance(error.reason, ConnectionRefusedError)
                         or ollama_concurrency is None):
                     raise
+                inference_ipc.ensure_request_active()
                 ollama_concurrency.recover(OLLAMA_BASE, 15)
+                inference_ipc.ensure_request_active()
                 response = OPENER.open(request, timeout=timeout)
             with response:
                 result = json.loads(response.read().decode("utf-8"))
+            # Retain admission until the provider returns; never release a live
+            # backend request's reservation merely because its client vanished.
+            inference_ipc.ensure_request_active()
     except Exception as error:
         if include_queue_wait:
             return _manager_error(error, waited)
@@ -181,6 +188,7 @@ def _load_coreml_runner(identity):
 
 
 def _execute_coreml_request(worker, request):
+    inference_ipc.ensure_request_active()
     return coreml_backend.generate_with_worker(
         worker, request["payload"], request["timeout"],
     )
@@ -224,12 +232,15 @@ def coreml_request(endpoint, body, timeout, priority, command, models,
         with ollama_scheduler.request_slot(
             priority, reserve_mib=reservation, source="coreml",
             operation=endpoint, model_key=model,
+            cancelled=inference_ipc.request_cancelled,
         ) as waited:
+            inference_ipc.ensure_request_active()
             result = _COREML_HANDLER({
                 "command": command,
                 "payload": body,
                 "timeout": timeout,
             })
+            inference_ipc.ensure_request_active()
     except Exception as error:
         if include_queue_wait:
             return _manager_error(error, waited)

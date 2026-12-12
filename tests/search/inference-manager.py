@@ -101,6 +101,18 @@ class InferenceManagerTests(unittest.TestCase):
         self.assertGreater(kwargs["reserve_mib"], 0)
         self.assertEqual(slots[0][0][0], "interactive")
 
+    def test_cancelled_client_cannot_dispatch_after_admission(self):
+        opener = FakeOpener({"response": "must not run"})
+        slots = []
+        payload = {"model": "spell:test", "prompt": "test", "stream": False}
+        with patch.object(manager, "OPENER", opener), patch.object(
+            manager.ollama_scheduler, "request_slot", side_effect=self.fake_slot(slots)
+        ), patch.object(manager.inference_ipc, "request_cancelled", return_value=True):
+            with self.assertRaises(InterruptedError):
+                manager.handle_request(self.request("/api/generate", payload))
+        self.assertEqual(opener.requests, [])
+        self.assertTrue(slots[0][1]["cancelled"]())
+
     def test_inventory_and_metadata_are_registered_non_streaming_operations(self):
         for endpoint, payload, expected_method, expected in (
             ("/api/tags", None, "GET", {"models": []}),
