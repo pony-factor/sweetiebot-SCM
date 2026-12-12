@@ -3,6 +3,7 @@
 const { spawn } = require("node:child_process");
 const { createInterface } = require("node:readline");
 const { sidebarHtml } = require("./experimental-sidebar-view");
+const { modelSnapshot, readRepository, sameCheckout, completedReceipt, eligibleAutomatic } = require("./experimental-sidebar-scm");
 const { createWorkspacePool } = require("./experimental-sidebar-pool");
 const { claimThread } = require("./experimental-sidebar-ownership");
 const { restoreQueue, restoreRecovery, restoreCompletion, canEnqueue, snapshot } = require("./experimental-sidebar-queue");
@@ -180,6 +181,7 @@ function registerExperimentalCodex(vscode, context, makeServer,
       cwd: t.cwd, queue: (t.queue || []).map(q => ({ id: q.id, text: q.text })), queuePaused: Boolean(t.queuePaused), queueSaving: Boolean(t.queueSaving), recovery: Boolean(t.recovery?.uncertain),
       canQueue: Boolean(t.verified && !t.connecting && !t.configuring && !t.queueSaving && !t.writeMode && !t.attachments?.length && t.server && !t.server.closed && !t.recovery?.uncertain && canEnqueue(t.queue || [], "x")),
       canResumeQueue: Boolean(!t.busy && !t.starting && !t.configuring && !t.queueSaving && t.server && !t.server.closed && !t.writeMode && !t.attachments?.length && (t.queuePaused && t.queue?.length || t.recovery?.uncertain)), reconnectable: Boolean(t.threadId && !t.busy && (!t.server || t.server.closed)), messages: t.messages.map(({ files, approvalCommand, ...m }) => ({ ...m, files: files?.map(f => f.path) })),
+      scmAttributed: Boolean(t.scmReceipt && !t.scmReceipt.consumed),
       model: t.model?.label || "Current model", effort: t.effort || "Current effort", writeMode: Boolean(t.writeMode),
       attachments: (t.attachments || []).map(a => a.name), hasDiff: Boolean(t.diff), configuring: Boolean(t.configuring)
     })) });
@@ -243,6 +245,8 @@ function registerExperimentalCodex(vscode, context, makeServer,
         session.messages = [];
         session.diff = "";
         session.lastCompletion = null;
+        session.scmReceipt = null;
+        session.scmAttempt = null;
         session.completedTurnId = null;
         session.queue = [];
         session.queuePaused = true;
@@ -271,6 +275,10 @@ function registerExperimentalCodex(vscode, context, makeServer,
     }
     if (!tab.turnId || eventTurn(message) !== tab.turnId) return;
     if (method === "turn/started") return;
+    if (method === "model/rerouted") {
+      if (tab.scmAttempt) tab.scmAttempt.model = null; // Mixed execution: do not assert one model.
+      return;
+    }
     else if (["item/started", "item/completed"].includes(method)) {
       if (!tab.turnId || params.turnId !== tab.turnId || params.item?.type === "userMessage") return;
       upsertItem(tab.messages, projectItem(params.item, tab.turnId));
@@ -291,6 +299,8 @@ function registerExperimentalCodex(vscode, context, makeServer,
     } else if (method === "turn/completed" && tab.turnId && params.turn?.id === tab.turnId) {
       tab.busy = false;
       tab.completedTurnId = tab.turnId;
+      tab.scmReceipt = completedReceipt(tab, tab.turnId, params.turn.status);
+      tab.scmAttempt = null;
       tab.lastCompletion = { turnId: tab.turnId, status: ["completed", "failed", "interrupted"].includes(params.turn.status) ? params.turn.status : "unknown", completedAt: Date.now() };
       void adapterLifecycle?.dispatcher.observe(tab.cwd, tab.threadId, tab.lastCompletion);
       tab.turnId = null;
@@ -346,6 +356,8 @@ function registerExperimentalCodex(vscode, context, makeServer,
         tab.approvals?.clear();
         tab.earlyEvents = null;
         tab.writeMode = false;
+        tab.scmAttempt = null;
+        tab.scmReceipt = null;
         tab.queuePaused = true;
         tab.submitted = false;
         if (tab.recovery) tab.recovery.uncertain = true;
@@ -378,6 +390,7 @@ function registerExperimentalCodex(vscode, context, makeServer,
       if ([...tabs.values()].some(other => other !== tab && other.threadId === thread.id)) throw Error("Duplicate conversation identity");
       if (!resuming && !await acquire(thread.id)) return;
       tab.threadId = thread.id;
+      tab.serverModel = modelSnapshot(result.model, result.reasoningEffort);
       tab.verified = true;
       persist();
       if (resuming) {
@@ -467,6 +480,24 @@ function registerExperimentalCodex(vscode, context, makeServer,
     tab.busy = true;
     tab.starting = true;
     tab.submitted = false;
+    tab.scmReceipt = null;
+    tab.scmAttempt = null;
+    if (tab.writeMode) {
+      // Concurrent writers cannot be attributed independently in one worktree.
+      const others = [...tabs.values()].filter(other => other !== tab && other.cwd === tab.cwd);
+      const ambiguous = others.some(other => other.busy || other.starting || other.scmReceipt && !other.scmReceipt.consumed);
+      for (const other of others) { other.scmReceipt = null; other.scmAttempt = null; }
+      const connection = tab.server;
+      try {
+        const checkout = await readRepository(vscode, tab.cwd);
+        if (!live(tab) || tab.server !== connection || connection.closed || !tab.writeMode) {
+          tab.busy = false; tab.starting = false; render(); return { status: "not-admitted" };
+        }
+        if (!ambiguous && !others.some(other => other.busy || other.starting) && checkout) tab.scmAttempt = {
+          checkout, model: modelSnapshot(tab.model?.model || tab.serverModel?.name, tab.effort || tab.serverModel?.effort)
+        };
+      } catch { /* Missing Git metadata must not prevent a normal chat. */ }
+    }
     tab.completedTurnId = null;
     const server = tab.server;
     const entry = queued ? tab.queue.shift() : null;
@@ -684,14 +715,26 @@ function registerExperimentalCodex(vscode, context, makeServer,
   }
 
   let scmPending = false;
-  async function scmAction(action) {
-    const command = SCM_COMMANDS.get(action);
+  async function scmAction(action, key) {
+    const command = action === "commitAttributed" ? "sweetiebot.commitWithCodex" : SCM_COMMANDS.get(action);
     const cwd = workspaceCwd();
     if (!command || !cwd || scmPending) return;
     scmPending = true;
     try {
       const uri = vscode.workspace.workspaceFolders[0].uri;
-      if (action === "commit") {
+      if (action === "commitAttributed") {
+        const tab = tabs.get(key), receipt = tab?.scmReceipt;
+        if (!tab || !receipt || receipt.consumed || !idle(tab) || [...tabs.values()].some(t => t.busy || t.starting || t.configuring)) return;
+        const checkout = await readRepository(vscode, cwd);
+        if (!sameCheckout(receipt.checkout, checkout) || !checkout.paths.length) return;
+        const accepted = await vscode.window.showWarningMessage("Commit with attribution from this CelestAI conversation?", { modal: true, detail: "Workspace: " + cwd + "\nBranch: " + checkout.branch + "\nThread: " + receipt.threadId + "\nTurn: " + receipt.turnId + "\nModel: " + (receipt.model?.name || "Unverified; generic Codex credit") + "\nReview the staged changes first. Your normal commit and push preferences apply." }, "Continue");
+        if (accepted !== "Continue" || !live(tab) || tab.scmReceipt !== receipt || receipt.consumed || [...tabs.values()].some(t => t.busy || t.starting || t.configuring)) return;
+        const fresh = await readRepository(vscode, cwd);
+        if (!sameCheckout(checkout, fresh) || !live(tab) || tab.scmReceipt !== receipt || receipt.consumed || [...tabs.values()].some(t => t.busy || t.starting || t.configuring)) return;
+        receipt.consumed = true;
+        try { await vscode.commands.executeCommand(command, uri, { standaloneModel: receipt.model, expectedBranch: fresh.branch, expectedHead: fresh.head, codexCommitContext: false, allowGeneratedMessage: true }); }
+        finally { render(); }
+      } else if (action === "commit") {
         const accepted = await vscode.window.showWarningMessage("Run the existing Sweetiebot commit workflow for this workspace? Your normal commit and push preferences apply.", { modal: true }, "Continue");
         if (accepted !== "Continue" || workspaceCwd() !== cwd) return;
         await vscode.commands.executeCommand(command, uri);
@@ -739,6 +782,19 @@ function registerExperimentalCodex(vscode, context, makeServer,
     recoveryRequired: Boolean(tab.recovery?.uncertain)
   });
   if (typeof vscode.commands.registerCommand === "function") {
+    context.subscriptions.push(vscode.commands.registerCommand("sweetiebot.celestai.claimAutoCommit", async uri => {
+      const cwd = workspaceCwd();
+      if (!cwd || uri?.scheme !== "file" || uri.fsPath !== cwd) return { mode: "native" };
+      if (scmPending || [...tabs.values()].some(tab => tab.busy || tab.starting || tab.configuring || tab.recovery)) return { mode: "blocked" };
+      const candidates = [...tabs.values()].filter(tab => tab.scmReceipt && !tab.scmReceipt.consumed);
+      if (candidates.length !== 1) return { mode: "blocked" };
+      const tab = candidates[0], receipt = tab.scmReceipt;
+      const checkout = await readRepository(vscode, cwd);
+      if (!live(tab) || tab.scmReceipt !== receipt || !eligibleAutomatic(receipt, checkout) || scmPending || [...tabs.values()].some(t => t.busy || t.starting || t.configuring || t.recovery)) return { mode: "blocked" };
+      receipt.consumed = true;
+      render();
+      return { mode: "standalone", model: receipt.model, branch: checkout.branch, head: checkout.head, paths: checkout.paths };
+    }));
     adapterLifecycle = registerConversationAdapter(vscode, context, {
       workspace: workspaceCwd,
       canRoute(id) {
@@ -804,7 +860,7 @@ function registerExperimentalCodex(vscode, context, makeServer,
         if (message.type === "new") return createTab();
         if (message.type === "history") return browseHistory();
         if (message.type === "resumeId") return resumeById();
-        if (message.type === "scm") return scmAction(message.action);
+        if (message.type === "scm") return scmAction(message.action, message.key);
         const tab = tabs.get(message.key);
         if (!tab) return;
         if (message.type === "send") return submit(tab, message.text);
