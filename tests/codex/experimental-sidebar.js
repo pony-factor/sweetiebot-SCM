@@ -63,6 +63,11 @@ function testRenderer() {
   receive({ data: { type: "select", key: "a" } });
   assert.equal(el("draft").value, "Draft A");
   assert.equal(el("messages").scrollTop, 42);
+  const background = { key: "c", label: "Background", background: true, canSend: true, messages: [], completion: { turnId: "bg", status: "completed" } };
+  receiveState([a, b, background]);
+  assert.equal(el("chat-title").textContent, "Alpha");
+  assert.equal(el("tabs").children.find(child => child.dataset.sessionKey === "c").children[1].textContent, "Finished");
+  receiveState([a, b]);
   const before = el("messages").replacements;
   receiveState([a, { ...b, messages: [{ role: "Codex", text: "Background" }] }]);
   assert.equal(el("messages").replacements, before);
@@ -377,6 +382,7 @@ async function main() {
   assert.equal(newSession.status, "ok");
   const target = servers.at(-1);
   const targetId = newSession.session.threadId;
+  assert.equal(latest().at(-1).background, true);
   const acceptedBefore = outputs.filter(x => x.type === "accepted").length;
   const sending = adapter("send", { threadId: targetId, text: "Direct prompt" });
   assert.equal((await adapter("send", { threadId: targetId, text: "Overlap" })).status, "not-admitted");
@@ -389,7 +395,10 @@ async function main() {
   assert.equal((await adapter("cancel", { threadId: targetId, turnId: "direct-turn" })).status, "requested");
   event(target, "turn/completed", { threadId: targetId, turn: { id: "direct-turn", status: "interrupted" } });
   const adapterState = await adapter("sessions");
-  assert.equal(adapterState.sessions.find(t => t.threadId === targetId).completedTurnId, "direct-turn");
+  const completed = adapterState.sessions.find(t => t.threadId === targetId);
+  assert.equal(completed.completedTurnId, "direct-turn");
+  assert.equal(completed.lastCompletion.status, "interrupted");
+  assert.equal(latest().find(t => t.threadId === targetId).completion.turnId, "direct-turn");
   assert.ok(!JSON.stringify(adapterState).includes("Direct prompt"));
   assert.ok(!JSON.stringify(outputs).includes("private@example.invalid"));
   event(servers[2], "account/updated", { authMode: "chatgpt" });
