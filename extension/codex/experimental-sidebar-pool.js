@@ -71,6 +71,7 @@ function createWorkspacePool(makeServer) {
           else if (agentLease) {
             current.agentOwners.delete(threadId);
             agentLease.agentThreads.delete(threadId);
+            agentLease.verifiedAgentThreads.delete(threadId);
           }
           return;
         }
@@ -137,7 +138,7 @@ function createWorkspacePool(makeServer) {
     const current = pool;
     let resolve;
     const terminated = new Promise(done => { resolve = done; });
-    const lease = { onEvent, onExit, resolve, terminated, closed: false, ready: false, threadId: null, agentThreads: new Set(), subscribed: false, pending: 0, turnId: null, starting: false };
+    const lease = { onEvent, onExit, resolve, terminated, closed: false, ready: false, threadId: null, agentThreads: new Set(), verifiedAgentThreads: new Set(), subscribed: false, pending: 0, turnId: null, starting: false };
     current.leases.add(lease);
 
     const assertOpen = () => {
@@ -163,16 +164,16 @@ function createWorkspacePool(makeServer) {
         if (method === "thread/start") {
           if (lease.threadId || params.cwd !== cwd) throw Error("Invalid shared thread start");
         } else if (method === "thread/read" && params.threadId !== lease.threadId) {
-          if (!validThread(params.threadId) || !lease.agentThreads.has(params.threadId) || params.includeTurns !== true) throw Error("Unverified shared subagent target");
+          if (!validThread(params.threadId) || !lease.agentThreads.has(params.threadId)) throw Error("Unverified shared subagent target");
         } else if (method === "thread/read" || method === "thread/resume") {
           if (!validThread(params.threadId) || (method === "thread/resume" && params.cwd !== cwd)) throw Error("Invalid shared thread target");
           bind(params.threadId);
         } else if (method === "account/rateLimits/read") {
           if (!lease.threadId || !lease.subscribed || params.threadId !== lease.threadId) throw Error("Foreign shared usage target");
         } else if (threadMethods.has(method)) {
-          const verifiedAgentRead = method === "thread/read" && params.threadId !== lease.threadId &&
-            lease.agentThreads.has(params.threadId) && params.includeTurns === true;
-          if (!lease.threadId || (params.threadId !== lease.threadId && !verifiedAgentRead)) throw Error("Foreign shared thread target");
+          const verifiedAgentRead = method === "thread/read" && params.threadId !== lease.threadId && lease.agentThreads.has(params.threadId);
+          const verifiedAgentTurns = method === "thread/turns/list" && params.threadId !== lease.threadId && lease.verifiedAgentThreads.has(params.threadId);
+          if (!lease.threadId || (params.threadId !== lease.threadId && !verifiedAgentRead && !verifiedAgentTurns)) throw Error("Foreign shared thread target");
         } else if (!globalMethods.has(method) || (params.cwd !== undefined && params.cwd !== cwd)) throw Error("Unsupported shared App Server operation");
         if (["skills/list", "plugin/list", "plugin/installed"].includes(method) && (!Array.isArray(params.cwds) || params.cwds.length !== 1 || params.cwds[0] !== cwd)) throw Error("Foreign shared integration-discovery workspace");
         if (method === "app/read" && (!Array.isArray(params.appIds) || params.appIds.length > 100 || params.appIds.some(id => typeof id !== "string" || id.length > 256))) throw Error("Invalid shared connector lookup");
@@ -196,6 +197,7 @@ function createWorkspacePool(makeServer) {
               current.shutdown("Shared subagent thread ownership could not be verified");
               throw Error("Unexpected shared subagent thread identity");
             }
+            lease.verifiedAgentThreads.add(params.threadId);
           }
           if (method === "thread/start" || method === "thread/resume") {
             bind(result?.thread?.id);
@@ -240,6 +242,7 @@ function createWorkspacePool(makeServer) {
         if (prior && prior !== lease) throw Error("Subagent thread belongs to another shared conversation");
         current.agentOwners.set(id, lease);
         lease.agentThreads.add(id);
+        lease.verifiedAgentThreads.delete(id);
       },
       close(reason = "Disconnected") {
         if (lease.closed) return;
@@ -252,6 +255,7 @@ function createWorkspacePool(makeServer) {
         if (lease.threadId) current.owners.delete(lease.threadId);
         for (const childId of lease.agentThreads) if (current.agentOwners.get(childId) === lease) current.agentOwners.delete(childId);
         lease.agentThreads.clear();
+        lease.verifiedAgentThreads.clear();
         if (!current.leases.size) {
           Promise.resolve(current.server.terminated).then(resolve);
           current.shutdown(reason);

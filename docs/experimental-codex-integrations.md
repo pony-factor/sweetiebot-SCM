@@ -23,7 +23,7 @@ The panel also reads Codex plugin marketplaces and installed-plugin state. It di
 
 ## Instructions, plans, and agents
 
-The panel displays instruction-source paths reported by `thread/start` and `thread/resume`, including applicable `AGENTS.md` files. It does not read or rewrite those files. Existing plan updates remain visible. Completed subagent tool calls retrieve the child thread and show its final assistant response inside the parent conversation only after verifying the child thread ID, parent thread ID, and workspace. Private task prompts and raw tool arguments are never projected.
+The panel displays instruction-source paths reported by `thread/start` and `thread/resume`, including applicable `AGENTS.md` files. It does not read or rewrite those files. Existing plan updates remain visible. Completed subagent tool calls read child-thread metadata, then page full turn items with `thread/turns/list` and show the final assistant response inside the parent conversation only after verifying the child thread ID, parent thread ID, and workspace. Private task prompts and raw tool arguments are never projected.
 
 Changing collaboration modes is not enabled because the available mode-list API is experimental. Cloud task delegation and retrieval are not exposed through the stable App Server methods reviewed for this implementation.
 

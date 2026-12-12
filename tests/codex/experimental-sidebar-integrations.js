@@ -125,7 +125,8 @@ async function testSharedIntegrationMethodScopes() {
     async request(method, params) {
       calls.push({ method, params });
       if (method === "thread/start") return { thread: { id: "thread-integration", cwd: "/workspace", status: { type: "idle" } } };
-      if (method === "thread/read") return { thread: { id: params.threadId, parentThreadId: "thread-integration", cwd: "/workspace", turns: [] } };
+      if (method === "thread/read") return { thread: { id: params.threadId, parentThreadId: "thread-integration", cwd: "/workspace", historyMode: "paginated", turns: [] } };
+      if (method === "thread/turns/list") return { data: [], nextCursor: null, backwardsCursor: null };
       return {};
     },
     respond() {},
@@ -140,8 +141,12 @@ async function testSharedIntegrationMethodScopes() {
   emit({ method: "item/completed", params: { threadId, turnId: "turn-1", item: {
     id: "agent-call", type: "collabAgentToolCall", receiverThreadIds: ["child-thread"]
   } } });
-  await lease.request("thread/read", { threadId: "child-thread", includeTurns: true });
-  await assert.rejects(lease.request("thread/read", { threadId: "foreign-child", includeTurns: true }));
+  await lease.request("thread/read", { threadId: "child-thread" });
+  await lease.request("thread/turns/list", { threadId: "child-thread", limit: 50, sortDirection: "desc", itemsView: "full" });
+  await assert.rejects(lease.request("thread/turns/list", { threadId: "foreign-child", limit: 50, sortDirection: "desc", itemsView: "full" }));
+  lease.registerAgentThread("history-child");
+  await lease.request("thread/read", { threadId: "history-child" });
+  await lease.request("thread/turns/list", { threadId: "history-child", limit: 50, sortDirection: "desc", itemsView: "full" });
   await lease.request("mcpServerStatus/list", { threadId, limit: 100, detail: "toolsAndAuthOnly" });
   await lease.request("mcpServer/oauth/login", { threadId, name: "github" });
   await lease.request("app/list", { threadId, cursor: null, limit: 100 });
@@ -156,7 +161,7 @@ async function testSharedIntegrationMethodScopes() {
   await assert.rejects(lease.request("plugin/list", { cwds: ["/outside"] }));
   await assert.rejects(lease.request("mcpServerStatus/list", { threadId: "foreign-thread" }));
   assert.deepEqual(calls.map(call => call.method), [
-    "thread/start", "thread/read", "mcpServerStatus/list", "mcpServer/oauth/login", "app/list",
+    "thread/start", "thread/read", "thread/turns/list", "thread/read", "thread/turns/list", "mcpServerStatus/list", "mcpServer/oauth/login", "app/list",
     "app/installed", "skills/list", "app/read", "plugin/list", "plugin/installed", "skills/config/write", "config/mcpServer/reload"
   ]);
   lease.close();

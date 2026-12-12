@@ -435,12 +435,20 @@ function registerExperimentalCodex(vscode, context, makeServer,
       tab.subagentLoads.add(agent.threadId);
       agent.loading = true;
       render();
-      void server.request("thread/read", { threadId: agent.threadId, includeTurns: true }).then(result => {
+      void server.request("thread/read", { threadId: agent.threadId }).then(async result => {
+        const child = result?.thread;
+        if (child?.id !== agent.threadId || child.parentThreadId !== parentThreadId || child.cwd !== cwd) {
+          throw Error("Subagent thread ownership could not be verified");
+        }
+        const page = await server.request("thread/turns/list", {
+          threadId: agent.threadId, limit: 50, sortDirection: "desc", itemsView: "full"
+        });
+        const turns = Array.isArray(page?.data) ? [...page.data].reverse() : [];
         const currentItem = tab.messages.find(message => message.id === item.id && message.turnId === item.turnId);
         const currentAgent = currentItem?.agents?.find(value => value.threadId === agent.threadId);
         if (!live(tab) || tab.server !== server || tab.connection !== connection || !currentAgent) return;
         currentAgent.loading = false;
-        currentAgent.result = projectSubagentResult(result?.thread, parentThreadId, agent.threadId, cwd) || "No final response was recorded.";
+        currentAgent.result = projectSubagentResult({ ...child, turns }, parentThreadId, agent.threadId, cwd) || "No final response was recorded.";
         render();
       }).catch(() => {
         const currentItem = tab.messages.find(message => message.id === item.id && message.turnId === item.turnId);

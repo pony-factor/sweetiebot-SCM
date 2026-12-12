@@ -552,11 +552,7 @@ async function main() {
         if (method === "thread/start") return Promise.resolve({ thread: { id: threadId } });
         if (method === "thread/read") {
           if (params.threadId === "agent-child") return Promise.resolve({ thread: {
-            id: "agent-child", parentThreadId: threadId, cwd,
-            turns: [{ id: "agent-turn", status: "completed", items: [
-              { type: "agentMessage", id: "agent-commentary", phase: "commentary", text: "Working…" },
-              { type: "agentMessage", id: "agent-final", phase: "final_answer", text: "Verified subagent result" }
-            ] }]
+            id: "agent-child", parentThreadId: threadId, cwd, historyMode: "paginated", turns: []
           } });
           if (params.threadId === "unknown") return Promise.reject(Error("Unknown thread"));
           return Promise.resolve({ thread: { id: params.threadId, cwd: params.threadId === "foreign" ? "/outside" : cwd, status: { type: params.threadId === "active" ? "active" : "notLoaded" }, ...(params.threadId === "direct-existing" ? { name: "Direct existing" } : {}) } });
@@ -565,7 +561,13 @@ async function main() {
         if (method === "turn/start") return new Promise(resolve => { this.finishStart = resolve; });
         if (method === "turn/interrupt") return Promise.resolve({});
         if (method === "model/list") return Promise.resolve({ data: [{ model: "test-model", displayName: "Test", supportedReasoningEfforts: [{ reasoningEffort: "high" }], defaultReasoningEffort: "high" }] });
-        if (method === "thread/turns/list") return Promise.resolve({ data: [] });
+        if (method === "thread/turns/list" && params.threadId === "agent-child") return Promise.resolve({ data: [{
+          id: "agent-turn", status: "completed", items: [
+            { type: "agentMessage", id: "agent-commentary", phase: "commentary", text: "Working…" },
+            { type: "agentMessage", id: "agent-final", phase: "final_answer", text: "Verified subagent result" }
+          ]
+        }], nextCursor: null, backwardsCursor: null });
+        if (method === "thread/turns/list") return Promise.resolve({ data: [], nextCursor: null, backwardsCursor: null });
         if (method === "thread/list") return Promise.resolve({ data: [{ id: "foreign", cwd: "/outside" }, { id: "active", cwd, status: { type: "active" } }, { id: "previous", cwd, name: "Previous chat" }] });
         throw Error("Unexpected method " + method);
       },
