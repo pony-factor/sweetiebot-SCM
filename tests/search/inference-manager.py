@@ -98,6 +98,7 @@ class InferenceManagerTests(unittest.TestCase):
         self.assertGreater(prepared["options"]["num_ctx"], 0)
         self.assertGreater(timeout, 0)
         self.assertLessEqual(timeout, 5)
+        self.assertEqual(prepared["options"]["num_predict"], 128)
         self.assertEqual(len(slots), 1)
         kwargs = slots[0][1]
         self.assertEqual(kwargs["source"], "commit")
@@ -377,9 +378,12 @@ class InferenceManagerTests(unittest.TestCase):
         coreml.available.assert_called_once_with(identity)
         coreml.worker_for.assert_called_once_with(identity)
         worker.start.assert_called_once_with()
-        coreml.generate_with_worker.assert_called_once_with(
-            worker, value["payload"], value["timeout"],
-        )
+        coreml.generate_with_worker.assert_called_once()
+        actual_worker, actual_payload, actual_timeout = coreml.generate_with_worker.call_args.args
+        self.assertIs(actual_worker, worker)
+        self.assertEqual(actual_payload, value["payload"])
+        self.assertGreater(actual_timeout, 0)
+        self.assertLessEqual(actual_timeout, value["timeout"])
         self.assertEqual(len(slots), 1)
         self.assertEqual(slots[0][1]["source"], "coreml")
         self.assertEqual(slots[0][1]["operation"], "/api/generate")
@@ -718,7 +722,10 @@ class InferenceManagerTests(unittest.TestCase):
                 "model": "spell:test", "prompt": "Fix typo", "stream": False,
             }), wake)
         self.assertEqual(result["response"], "recovered")
-        recovery.recover.assert_called_once_with(manager.OLLAMA_BASE, 5)
+        recovery.recover.assert_called_once()
+        self.assertEqual(recovery.recover.call_args.args[0], manager.OLLAMA_BASE)
+        self.assertGreater(recovery.recover.call_args.args[1], 0)
+        self.assertLessEqual(recovery.recover.call_args.args[1], 5)
         self.assertEqual([req.get_method() for req, _ in opener.requests], ["GET", "GET", "POST", "POST"])
 
     def test_wake_probe_failure_does_not_submit_generation_and_retries_on_next_request(self):
@@ -805,6 +812,119 @@ class InferenceManagerTests(unittest.TestCase):
         self.assertEqual(result, {
             "manager_error": "http", "status": 503, "queue_wait_ms": 500,
         })
+
+    def test_feature_deadlines_preserve_schema_and_token_budget(self):
+        for account_queue_wait in (False, True):
+            with self.subTest(account_queue_wait=account_queue_wait):
+                now = [100.0]
+                slots = []
+                opener = FakeOpener(LOCAL_METADATA, {"response": '{"filename":"fixed.md"}'})
+                schema = {
+                    "type": "object", "properties": {"filename": {"type": "string"}},
+                    "required": ["filename"], "additionalProperties": False,
+                }
+                payload = {
+                    "model": "spell:test", "prompt": "Fix filename", "stream": False,
+                    "format": schema, "options": {"num_predict": 100, "temperature": 0},
+                }
+
+                @contextmanager
+                def slot(*_args, **kwargs):
+                    slots.append(kwargs)
+                    now[0] += 2
+                    yield 2.0
+
+                with patch.object(manager, "monotonic", side_effect=lambda: now[0]), patch.object(
+                    manager, "OPENER", opener
+                ), patch.object(manager.ollama_scheduler, "request_slot", side_effect=slot):
+                    result = manager.handle_request(self.request(
+                        "/api/generate", payload, include_queue_wait=account_queue_wait,
+                    ))
+                request, timeout = opener.requests[-1]
+                prepared = json.loads(request.data)
+                self.assertEqual(prepared["format"], schema)
+                self.assertEqual(prepared["options"]["num_predict"], 100)
+                self.assertEqual(prepared["options"]["temperature"], 0)
+                self.assertFalse(prepared["stream"])
+                self.assertEqual(timeout, 5 if account_queue_wait else 3)
+                self.assertEqual(slots[0]["wait_timeout"],
+                                 manager.ollama_scheduler.WAIT_SECONDS if account_queue_wait else 5)
+                if account_queue_wait:
+                    self.assertEqual(result["queue_wait_ms"], 2000)
+
+    def test_expired_feature_does_not_start_provider(self):
+        now = [100.0]
+        opener = FakeOpener()
+
+        @contextmanager
+        def slot(*_args, **_kwargs):
+            now[0] += 5
+            yield 5.0
+
+        with patch.object(manager, "monotonic", side_effect=lambda: now[0]), patch.object(
+            manager, "OPENER", opener
+        ), patch.object(manager.ollama_scheduler, "request_slot", side_effect=slot):
+            with self.assertRaises(TimeoutError):
+                manager.handle_request(self.request(
+                    "/api/generate",
+                    {"model": "spell:test", "prompt": "test", "stream": False},
+                ))
+        self.assertEqual(opener.requests, [])
+
+    def test_late_or_malformed_provider_results_fail_closed(self):
+        for payload, elapsed, error in (
+            ({"response": "late"}, 6, TimeoutError),
+            ({"response": ["not text"]}, 0, ValueError),
+        ):
+            with self.subTest(error=error):
+                now = [100.0]
+                response = Response(payload)
+
+                def read():
+                    now[0] += elapsed
+                    return json.dumps(payload).encode("utf-8")
+
+                response.read = read
+                opener = Mock()
+                opener.open.side_effect = [Response(LOCAL_METADATA), response]
+                with patch.object(manager, "monotonic", side_effect=lambda: now[0]), patch.object(
+                    manager, "OPENER", opener
+                ), patch.object(
+                    manager.ollama_scheduler, "request_slot", side_effect=self.fake_slot([])
+                ):
+                    with self.assertRaises(error):
+                        manager.handle_request(self.request(
+                            "/api/generate",
+                            {"model": "spell:test", "prompt": "test", "stream": False},
+                        ))
+
+    def test_coreml_cold_start_consumes_feature_deadline(self):
+        now = [100.0]
+        worker = Mock()
+
+        def start():
+            now[0] += 5
+            return worker
+
+        worker.start.side_effect = start
+        coreml = SimpleNamespace(
+            available=Mock(return_value=True),
+            worker_for=Mock(return_value=worker),
+            generate_with_worker=Mock(),
+        )
+        with patch.object(manager, "monotonic", side_effect=lambda: now[0]), patch.object(
+            manager, "_COREML_HANDLER", manager._create_coreml_handler()
+        ), patch.object(manager, "coreml_backend", coreml), patch.object(
+            manager.ollama_scheduler, "request_slot", side_effect=self.fake_slot([])
+        ):
+            with self.assertRaises(TimeoutError):
+                manager.handle_request(self.request(
+                    "/api/generate",
+                    {"model": "spell:test", "prompt": "test", "stream": False},
+                    backend="coreml", coreml_command="/local/coreml-worker",
+                    coreml_models=["spell:test"],
+                ))
+        coreml.generate_with_worker.assert_not_called()
 
     def test_handler_registry_exposes_only_the_validated_request_operation(self):
         self.assertEqual(manager.handlers(), {"inference.request": manager.handle_request})

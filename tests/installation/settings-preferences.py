@@ -42,8 +42,14 @@ from tests.fixtures.configurator_support import form_values
 class SettingsPreferencesTests(unittest.TestCase):
     def test_gear_page_covers_every_toolkit_and_extension_setting(self):
         controls = {setting.name: setting.git_key for setting in configurator.SETTINGS}
-        self.assertEqual(controls, toolkit_settings.SETTING_KEYS)
-        self.assertEqual(set(controls), set(toolkit_settings.DEFAULT_SETTINGS))
+        # Retired controls retain their compatibility keys for existing installations.
+        retired = {
+            "workspaceSearchOllamaUrl": "sweetiebot.workspace-search-ollama-url",
+            "aiModelPicker": "sweetiebot.ai-model-picker",
+        }
+        self.assertFalse(set(controls) & set(retired))
+        self.assertEqual({**controls, **retired}, toolkit_settings.SETTING_KEYS)
+        self.assertEqual(set(controls) | set(retired), set(toolkit_settings.DEFAULT_SETTINGS))
         package = json.loads((Path(__file__).parent.parent.parent / "extension/package.json").read_text())
         properties = set(package["contributes"]["configuration"]["properties"])
         exposed = {
@@ -350,13 +356,26 @@ class SettingsPreferencesTests(unittest.TestCase):
 
     def test_search_preferences_reject_values_outside_runtime_contract(self):
         for key, value in (("workspaceSearchResultLimit", "101"), ("workspaceSearchMaxFiles", "1.5"),
-                           ("workspaceSearchMaxFileSizeMB", "nan"), ("workspaceSearchMode", "invalid"),
-                           ("workspaceSearchOllamaUrl", "https://example.com")):
+                           ("workspaceSearchMaxFileSizeMB", "nan"), ("workspaceSearchMode", "invalid")):
             with self.subTest(key=key):
                 values = form_values()
                 values[key] = [value]
                 with self.assertRaises(ValueError):
                     configurator.parse_submission(values)
+
+    def test_retired_inference_controls_do_not_write_legacy_preferences(self):
+        values = form_values()
+        # A stale browser form must not overwrite stored compatibility keys.
+        values["workspaceSearchOllamaUrl"] = ["http://localhost:11435"]
+        values["aiModelPicker"] = ["true"]
+        parsed = configurator.parse_submission(values)
+        for name in ("workspaceSearchOllamaUrl", "aiModelPicker"):
+            self.assertNotIn(name, parsed)
+            self.assertNotIn(name, {setting.name for setting in configurator.SETTINGS})
+        payload = configurator.extension_settings_payload(parsed)
+        self.assertNotIn("ollamaUrl", payload["workspaceSearch"])
+        self.assertEqual(parsed["aiCommitModel"], install.DEFAULT_SETTINGS["aiCommitModel"])
+        self.assertIn("embeddingModel", payload["workspaceSearch"])
 
     def test_manual_spellcheck_preview_defaults_off_and_has_own_model(self):
         values = form_values()
