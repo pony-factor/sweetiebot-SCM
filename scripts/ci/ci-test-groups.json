@@ -207,7 +207,8 @@
       "label": "Standalone Codex App Server",
       "tests": [
         "codex/experimental-sidebar.js",
-        "codex/experimental-sidebar-routing.js"
+        "codex/experimental-sidebar-routing.js",
+        "codex/experimental-sidebar-ownership.js"
       ],
       "syntax": [
         "extension/codex/experimental-sidebar.js",
@@ -215,7 +216,8 @@
         "extension/codex/experimental-sidebar-features.js",
         "extension/codex/experimental-sidebar-adapter.js",
         "extension/codex/experimental-sidebar-routing.js",
-        "extension/codex/experimental-sidebar-queue.js"
+        "extension/codex/experimental-sidebar-queue.js",
+        "extension/codex/experimental-sidebar-ownership.js"
       ]
     },
     "codex": {
