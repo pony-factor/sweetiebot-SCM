@@ -11,7 +11,7 @@ function sidebarHtml() {
     '<header><div class="heading"><h1>CelestAI</h1><span class="muted">Experimental</span></div>' +
     '<nav aria-label="Source control"><button type="button" id="scm" title="Open Source Control">Changes</button>' +
     '<button type="button" id="commit" title="Run the existing Sweetiebot commit workflow">Commit…</button>' +
-    '<button type="button" id="settings" title="Open Sweetiebot settings">Settings</button></nav></header>' +
+    '<button type="button" id="settings" title="Open Sweetiebot settings">Settings</button><button type="button" id="fallback" title="Use the official Codex extension">Official Codex</button></nav></header>' +
     '<section class="sessions" aria-label="Sessions"><div class="heading"><h2>Sessions</h2><div class="actions"><button type="button" id="history">History</button><button type="button" id="new">+ New chat</button></div></div>' +
     '<input id="filter" type="search" aria-label="Filter sessions" placeholder="Filter sessions"><div id="tabs" role="group" aria-label="Chat sessions"></div></section>' +
     '<main class="conversation"><div class="heading chat-heading"><h2 id="chat-title">Conversation</h2><div class="actions"><button type="button" id="diff" title="Open turn patch in a native editor">Patch</button><button type="button" id="rename" title="Rename session">Rename</button><button type="button" id="close" title="Close idle session">Close</button></div></div>' +
@@ -210,6 +210,7 @@ function webviewMain(document = globalThis.document, window = globalThis.window,
   };
   byId("new").onclick = () => vscode.postMessage({ type: "new" });
   byId("history").onclick = () => vscode.postMessage({ type: "history" });
+  byId("fallback").onclick = () => vscode.postMessage({ type: "fallback" });
   for (const id of ["model", "permissions", "attach", "clearAttachments", "diff"]) byId(id).onclick = () => send(id);
   for (const id of ["stop", "close", "reconnect", "rename"]) byId(id).onclick = () => send(id);
   for (const action of ["scm", "commit", "settings"]) byId(action).onclick = () => vscode.postMessage({ type: "scm", action });
