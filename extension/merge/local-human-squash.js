@@ -36,7 +36,7 @@ function localSquashReceiptDirectory(platform = process.platform, home = os.home
 async function humanSquashMerge(repository, number, {
   api, nativeAPI, git, gitToken, expected, resolutionPatch = null, resolutionHunks = [], repairChecks = false, checkOptions = {}, decisions = [], changeAudit = [], operation = 'merge', explicitSync = false, onProgress = () => {},
   localGitMerge = false, allowHistoryRewrite = false, rewriteReason = '', offerAuthorChoice = false, requireSignedCommit = false, commitProposal,
-  directLocal = false, repositoryPath,
+  directLocal = false, repositoryPath, confirmLocalPublication,
   publicationDirectory = localSquashReceiptDirectory(),
   temporaryDirectory = () => fs.mkdtemp(path.join(os.tmpdir(), 'sweetiebot-human-squash-')),
   getAppActor = configuredMergeActor
@@ -327,6 +327,11 @@ async function humanSquashMerge(repository, number, {
       throw Error('The PR must be confirmed mergeable with no outstanding merge policy blocker.');
     }
     await checkBaseWritable();
+    if (confirmLocalPublication) {
+      if (repositoryInfo.allow_squash_merge === false) throw Error('Squash merging is disabled for this repository.');
+      if (!await confirmLocalPublication()) return { merged: false, cancelled: true, number, base };
+      await checkBaseWritable();
+    }
   }
   if (operation === 'sync') await checkHeadWritable();
   let temp, pushedSha, retainReview = false, conflicts = [];
