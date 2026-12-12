@@ -264,7 +264,7 @@ class ArchitectureBenchmarkTests(unittest.TestCase):
         self.assertEqual(row["background_requests"], 2)
         self.assertGreater(row["aggregate_tokens_per_second"], 0)
         self.assertGreaterEqual(row["latency_ms"]["p95"], row["latency_ms"]["p50"])
-        self.assertEqual(row["manager_queue_wait_ms_p50"], 3)
+        self.assertEqual(row["shared_scheduler_queue_wait_ms_p50"], 3)
         self.assertEqual(row["peak_used_estimate_bytes"], 160)
         self.assertEqual(row["peak_increase_over_warmed_baseline_bytes"], 60)
         self.assertEqual(len(seen), 4)
