@@ -48,7 +48,8 @@ queue admission, model selection, and payload size limits remain manager concern
 The envelope is not itself an authorization decision or a diagnostic record: do not
 log payloads or prompts. This contract does not change live client routing yet.
 
-For the step-by-step integration workflow and current manager limitations, see [Adding inference consumers](adding-inference-consumers.md).
+For the step-by-step integration workflow and current manager limitations, see
+[Adding inference consumers](adding-inference-consumers.md).
 
 ## Required interface for new local AI features
 
