@@ -1,6 +1,7 @@
 "use strict";
 
 const { randomBytes } = require("node:crypto");
+const { renderConversationMarkdown } = require("./experimental-sidebar-markdown");
 
 function sidebarHtml() {
   const nonce = randomBytes(24).toString("hex");
@@ -16,10 +17,10 @@ function sidebarHtml() {
     '<section class="sessions" aria-label="Sessions"><div class="heading"><h2>Sessions</h2><div class="actions"><button type="button" id="history">History</button><button type="button" id="resumeId">Open ID…</button><button type="button" id="new">+ New chat</button></div></div>' +
     '<input id="filter" type="search" aria-label="Filter sessions" placeholder="Filter sessions"><div id="tabs" role="group" aria-label="Chat sessions"></div></section>' +
     '<main class="conversation"><div class="heading chat-heading"><h2 id="chat-title">Conversation</h2><div class="actions"><button type="button" id="diff" title="Open turn patch in a native editor">Patch</button><button type="button" id="rename" title="Rename session">Rename</button><button type="button" id="close" title="Close idle session">Close</button></div></div>' +
-    '<div id="thread-id" class="muted"></div><div id="worktree" class="muted"></div><div id="status" role="status" class="muted"></div><div id="messages" role="region" aria-label="Messages" tabindex="0"></div>' +
+    '<div id="thread-id" class="muted"></div><div id="worktree" class="muted"></div><div id="status" role="status" class="muted"></div><div class="actions history-page"><button type="button" id="olderMessages">Older</button><span id="messagePage" class="muted"></span><button type="button" id="newerMessages">Newer</button></div><div id="messages" role="region" aria-label="Messages" tabindex="0"></div>' +
     '<section id="queue-panel" hidden aria-label="Queued prompts"><div class="heading"><h2 id="queue-title">Queue</h2><div class="actions"><button type="button" id="queuePause">Pause</button><button type="button" id="queueResume">Resume</button></div></div><div id="queue-items"></div></section><form id="composer"><label class="sr-only" for="draft">Message</label><div class="actions"><button type="button" id="model">Model</button><button type="button" id="permissions">Read-only</button></div><div class="actions"><button type="button" id="attach">Attach…</button><button type="button" id="clearAttachments">Clear</button><span class="muted" id="attachments"></span></div><textarea id="draft" rows="3" placeholder="Ask Codex…"></textarea>' +
     '<div class="composer-actions"><span class="muted" id="hint">Ctrl/⌘ + Enter to send</span><button type="button" id="reconnect">Reconnect</button><button type="button" id="stop">Stop</button><button type="button" id="queue" title="Save an unsent read-only prompt locally in this workspace">Queue</button><button id="send" type="submit">Send</button></div></form></main>' +
-    '<script nonce="' + nonce + '">(' + webviewMain.toString() + ')();</script></body></html>';
+    '<script nonce="' + nonce + '">(' + webviewMain.toString() + ')(document,window,acquireVsCodeApi(),(' + renderConversationMarkdown.toString() + '));</script></body></html>';
 }
 
 const styles = [
@@ -39,15 +40,19 @@ const styles = [
   '#messages{flex:1;min-height:0;overflow:auto;overflow-wrap:anywhere;overscroll-behavior:contain}.message{padding:8px 4px;border-bottom:1px solid var(--vscode-panel-border)}.message.you{background:var(--vscode-textBlockQuote-background)}.message-role{font-size:.85em;font-weight:600;margin-bottom:4px}.message-text{white-space:pre-wrap;margin:0;user-select:text}',
   '#composer{flex:none;padding-top:8px}textarea{width:100%;resize:vertical;min-height:48px;max-height:30vh}.composer-actions{justify-content:flex-end;margin-top:5px}#hint{margin-right:auto}',
   '.markdown pre{overflow:auto;white-space:pre-wrap;padding:8px;background:var(--vscode-textCodeBlock-background);border-radius:4px}.markdown code{font-family:var(--vscode-editor-font-family);color:var(--vscode-textPreformat-foreground)}.markdown p,.markdown ul,.markdown ol,.markdown pre,.markdown blockquote{margin:5px 0}.markdown blockquote{border-left:2px solid var(--vscode-textBlockQuote-border);padding-left:8px}.tool{border-left:2px solid var(--vscode-descriptionForeground);padding-left:7px}.tool pre{white-space:pre-wrap;overflow-wrap:anywhere}.file-actions{display:flex;flex-wrap:wrap;gap:3px;margin:4px 0}.file-link{display:inline;padding:0;border:0;background:transparent;color:var(--vscode-textLink-foreground);text-decoration:underline}',
+  '.history-page{justify-content:center;margin-bottom:3px}.history-page:has(button[hidden]){min-height:0}.message-toolbar,.code-toolbar{display:flex;align-items:center;justify-content:space-between;gap:5px}.message-toolbar button,.code-toolbar button{font-size:.85em;padding:2px 5px}.code-block{background:var(--vscode-textCodeBlock-background);border-radius:4px;padding:5px}.code-block pre{margin:0;white-space:pre;overflow:auto}.syntax-keyword{color:var(--vscode-symbolIcon-keywordForeground,var(--vscode-textLink-foreground))}.syntax-string{color:var(--vscode-symbolIcon-stringForeground,var(--vscode-textPreformat-foreground))}.syntax-number{color:var(--vscode-symbolIcon-numberForeground,var(--vscode-textPreformat-foreground))}.syntax-comment{color:var(--vscode-descriptionForeground);font-style:italic}.table-scroll{overflow-x:auto}.markdown table{border-collapse:collapse;width:100%}.markdown td,.markdown th{border:1px solid var(--vscode-panel-border);padding:4px 6px;vertical-align:top}.markdown th{background:var(--vscode-textBlockQuote-background)}.align-right{text-align:right}.align-center{text-align:center}.markdown math[display=block]{overflow:auto;display:block;margin:8px 0}.markdown .math-source{white-space:pre-wrap}.markdown hr{border:0;border-top:1px solid var(--vscode-panel-border)}.tool summary{cursor:pointer;font-weight:600}.tool details[open] summary{margin-bottom:6px}.tool pre{max-height:40vh;overflow:auto}.plan-step{display:flex;gap:6px;align-items:baseline}.plan-step input{flex:none}.message{content-visibility:auto;contain-intrinsic-size:auto 80px}',
   '.sr-only{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}'
 ].join("");
 
-function webviewMain(document = globalThis.document, window = globalThis.window, vscode = acquireVsCodeApi()) {
+function webviewMain(document = globalThis.document, window = globalThis.window, vscode = acquireVsCodeApi(), markdown = renderConversationMarkdown) {
   const byId = id => document.getElementById(id);
   const drafts = new Map();
   const scrollPositions = new Map();
   let tabs = [], selected, renderedKey;
-  let renderedMessages = "";
+  const PAGE_SIZE = 60;
+  const pages = new Map();
+  const expanded = new Map();
+  let renderedNodes = new Map();
   let available = false;
   const current = () => tabs.find(tab => tab.key === selected);
   const send = (type, extra = {}) => vscode.postMessage({ type, key: selected, ...extra });
@@ -97,45 +102,51 @@ function webviewMain(document = globalThis.document, window = globalThis.window,
     list.scrollTop = top;
   }
 
-  function markdown(parent, text) {
-    // Render a conservative Markdown subset as DOM nodes. Never interpret raw HTML, URIs, or commands.
-    const inline = (node, value) => {
-      const tokens = value.split(/(`[^`\n]+`|\*\*[^*\n]+\*\*|\*[^*\n]+\*|\[[^\]\n]+\]\([^)\n]+\))/g);
-      for (const token of tokens) {
-        if (!token) continue;
-        const link = token.match(/^\[([^\]\n]+)\]\(([^)\n]+)\)$/);
-        if (link && !/^[a-z][a-z0-9+.-]*:/i.test(link[2]) && !link[2].startsWith("//") && !/\s/.test(link[2])) {
-          const button = document.createElement("button"); button.type = "button"; button.className = "file-link"; button.textContent = link[1]; button.title = "Open workspace reference " + link[2];
-          button.onclick = () => send("file", { ref: link[2] }); node.append(button); continue;
-        }
-        const tag = token.startsWith("`") && token.endsWith("`") ? "code" : token.startsWith("**") && token.endsWith("**") ? "strong" : token.startsWith("*") && token.endsWith("*") ? "em" : "span";
-        const child = document.createElement(tag);
-        child.textContent = tag === "code" || tag === "em" ? token.slice(1, -1) : tag === "strong" ? token.slice(2, -2) : token;
-        node.append(child);
-      }
+  function renderMessage(message, key, index, prior) {
+    const item = prior?.node || document.createElement("article");
+    item.className = message.role === "You" ? "message you" : message.role === "Tool" ? "message tool" : "message";
+    const actions = {
+      openFile: ref => { if (available && selected === key) vscode.postMessage({ type: "file", key, ref }); },
+      copy: text => { if (available && selected === key) vscode.postMessage({ type: "copyMessage", key, text }); }
     };
-    let fence = null, list = null, listTag = "";
-    for (const line of String(text).split("\n")) {
-      if (/^\s*```/.test(line)) {
-        if (fence) fence = null;
-        else { const pre = document.createElement("pre"); fence = document.createElement("code"); pre.append(fence); parent.append(pre); }
-        list = null;
-        continue;
+    const role = document.createElement("div");
+    role.className = "message-role";
+    role.textContent = message.role === "Tool" ? (message.kind === "reasoningSummary" ? "Reasoning summary" : message.kind === "turnPlan" ? "Plan" : message.kind || "Tool") + " · " + (message.status || "") : message.role;
+    const body = document.createElement(message.role === "Tool" && !["reasoningSummary","turnPlan"].includes(message.kind) ? "pre" : "div");
+    body.className = "message-text";
+    if (message.role === "Codex" || message.kind === "reasoningSummary") { body.className += " markdown"; markdown(document, body, message.text, actions); }
+    else if (message.kind === "turnPlan") {
+      if (message.text) { const p = document.createElement("p"); p.textContent = message.text; body.append(p); }
+      for (const step of message.steps || []) {
+        const row = document.createElement("div"); row.className = "plan-step";
+        const check = document.createElement("input"); check.type = "checkbox"; check.disabled = true; check.checked = step.status === "completed"; check.setAttribute("aria-label", step.status);
+        const label = document.createElement("span"); label.textContent = step.step + (step.status === "inProgress" ? " (in progress)" : "");
+        row.append(check, label); body.append(row);
       }
-      if (fence) { fence.textContent += line + "\n"; continue; }
-      const bullet = line.match(/^\s*(?:([-*+])|(\d+)\.)\s+(.*)$/);
-      if (bullet) {
-        const tag = bullet[2] ? "ol" : "ul";
-        if (!list || tag !== listTag) { list = document.createElement(tag); listTag = tag; parent.append(list); }
-        const li = document.createElement("li"); inline(li, bullet[3]); list.append(li); continue;
+    } else body.textContent = message.text;
+    const copy = document.createElement("button"); copy.type = "button"; copy.textContent = "Copy"; copy.onclick = () => actions.copy(message.text);
+    const content = [role, body, copy];
+    for (const path of message.files || []) {
+      const row = document.createElement("div"); row.className = "file-actions";
+      for (const diff of [false, true]) {
+        const button = document.createElement("button"); button.type = "button";
+        button.textContent = diff ? "Git diff" : "Open " + path;
+        button.onclick = () => { if (available && selected === key) vscode.postMessage({ type: "file", key, path, diff }); };
+        row.append(button);
       }
-      list = null;
-      if (!line.trim()) continue;
-      const heading = line.match(/^(#{1,6})\s+(.*)$/);
-      const quote = line.match(/^>\s?(.*)$/);
-      const node = document.createElement(heading ? "h" + heading[1].length : quote ? "blockquote" : "p");
-      inline(node, heading ? heading[2] : quote ? quote[1] : line); parent.append(node);
+      content.push(row);
     }
+    if (message.role === "Tool") {
+      const details = document.createElement("details"), summary = document.createElement("summary");
+      summary.textContent = role.textContent;
+      const stateKey = JSON.stringify([key, index, message.turnId, message.id]);
+      details.open = prior?.details?.open ?? expanded.get(stateKey) ?? (message.kind === "turnPlan" || message.status === "inProgress");
+      details.ontoggle = () => { expanded.set(stateKey, details.open); if (expanded.size > 1000) expanded.delete(expanded.keys().next().value); };
+      details.append(summary, ...content); item.replaceChildren(details);
+      return { node: item, details };
+    }
+    item.replaceChildren(...content);
+    return { node: item };
   }
 
   function render() {
@@ -154,35 +165,28 @@ function webviewMain(document = globalThis.document, window = globalThis.window,
     const nearBottom = messages.scrollHeight - messages.clientHeight - messages.scrollTop < 40;
     const previousTop = messages.scrollTop;
     const nextMessages = tab?.messages || [];
-    const snapshot = JSON.stringify(nextMessages);
-    const messagesChanged = changed || snapshot !== renderedMessages;
-    if (messagesChanged) {
-      messages.replaceChildren(...nextMessages.map(message => {
-        const item = document.createElement("article");
-        item.className = message.role === "You" ? "message you" : message.role === "Tool" ? "message tool" : "message";
-        const role = document.createElement("div");
-        role.className = "message-role";
-        role.textContent = message.role === "Tool" ? (message.kind || "Tool") + " · " + (message.status || "") : message.role;
-        const body = document.createElement(message.role === "Tool" ? "pre" : "div");
-        body.className = "message-text";
-        if (message.role === "Codex") { body.className += " markdown"; markdown(body, message.text); }
-        else body.textContent = message.text;
-        item.append(role, body);
-        for (const path of message.files || []) {
-          const row = document.createElement("div"); row.className = "file-actions";
-          for (const diff of [false, true]) {
-            const button = document.createElement("button"); button.type = "button";
-            button.textContent = diff ? "Git diff" : "Open " + path;
-            button.onclick = () => send("file", { path, diff }); row.append(button);
-          }
-          item.append(row);
-        }
-        return item;
-      }));
-      renderedMessages = snapshot;
-      if (changed) messages.scrollTop = scrollPositions.get(selected) ?? messages.scrollHeight;
-      else messages.scrollTop = nearBottom ? messages.scrollHeight : previousTop;
+    const end = Math.min(pages.get(selected) ?? nextMessages.length, nextMessages.length);
+    const start = Math.max(0, end - PAGE_SIZE);
+    byId("olderMessages").hidden = start === 0;
+    byId("newerMessages").hidden = end === nextMessages.length;
+    byId("messagePage").textContent = nextMessages.length > PAGE_SIZE ? (start + 1) + "–" + end + " of " + nextMessages.length : "";
+    if (changed) renderedNodes = new Map();
+    const nextNodes = new Map();
+    for (let index = start; index < end; index++) {
+      const message = nextMessages[index];
+      const identity = JSON.stringify([index, message.turnId, message.id, message.role]);
+      const signature = JSON.stringify(message);
+      const prior = renderedNodes.get(identity);
+      const entry = prior?.signature === signature ? prior : { ...renderMessage(message, selected, index, prior), signature };
+      nextNodes.set(identity, entry);
     }
+    const nodes = [...nextNodes.values()].map(entry => entry.node);
+    const membershipChanged = changed || nodes.length !== messages.children.length || nodes.some((node, index) => messages.children[index] !== node);
+    if (membershipChanged) messages.replaceChildren(...nodes);
+    renderedNodes = nextNodes;
+    if (changed) messages.scrollTop = scrollPositions.get(selected) ?? messages.scrollHeight;
+    else if (nearBottom && !pages.has(selected)) messages.scrollTop = messages.scrollHeight;
+    else messages.scrollTop = previousTop;
     renderedKey = selected;
     byId("composer").hidden = !tab;
     byId("send").disabled = !available || !tab?.canSend;
@@ -219,6 +223,18 @@ function webviewMain(document = globalThis.document, window = globalThis.window,
     byId("commitAttributed").disabled = !available || !tab?.scmAttributed || tabs.some(t => t.busy || t.starting || t.configuring);
   }
 
+  byId("olderMessages").onclick = () => {
+    const count = current()?.messages.length || 0;
+    const end = Math.min(pages.get(selected) ?? count, count);
+    if (end <= PAGE_SIZE) return;
+    pages.set(selected, Math.max(PAGE_SIZE, end - PAGE_SIZE)); render(); byId("messages").scrollTop = 0;
+  };
+  byId("newerMessages").onclick = () => {
+    const count = current()?.messages.length || 0;
+    const end = Math.min((pages.get(selected) ?? count) + PAGE_SIZE, count);
+    if (end === count) pages.delete(selected); else pages.set(selected, end);
+    render(); byId("messages").scrollTop = end === count ? byId("messages").scrollHeight : 0;
+  };
   byId("filter").oninput = renderSessions;
   byId("draft").oninput = () => drafts.set(selected, byId("draft").value);
   byId("draft").onkeydown = event => {
@@ -279,6 +295,7 @@ function webviewMain(document = globalThis.document, window = globalThis.window,
     }
     for (const key of drafts.keys()) if (!tabs.some(t => t.key === key)) drafts.delete(key);
     for (const key of scrollPositions.keys()) if (!tabs.some(t => t.key === key)) scrollPositions.delete(key);
+    for (const key of pages.keys()) if (!tabs.some(t => t.key === key)) pages.delete(key);
     render();
   });
   render();
