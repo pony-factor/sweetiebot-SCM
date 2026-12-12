@@ -95,6 +95,18 @@ Tool output and public reasoning summaries are collapsible; only the explicit su
 
 The renderer mounts at most sixty transcript messages per page and preserves unchanged message nodes during streamed updates. Older/Newer controls navigate all currently loaded messages without changing conversations. Each tab retains its scroll position and page selection, and tool expansion state is bounded in memory. This reduces DOM work but does not paginate App Server history beyond the existing host loader, limit cumulative host memory, or replace full snapshot transport with incremental events. Large individual messages remain subject to existing host limits; real webview performance and MathML compatibility still need live testing.
 
+### Composer and editor context
+
+Each open tab retains its own in-memory text draft. **Save draft** explicitly saves up to 100,000 characters in the existing local worktree/thread workspace state so it can survive reload or reconnect. Saving an empty draft clears the saved copy. The exact saved text is cleared when admitted for sending or durably enqueued; a newer unsaved draft is preserved by the renderer. Closing the tab removes its open-tab record, including the saved draft. Observed account changes clear local drafts and attachments; late save acknowledgments are fenced. This is ordinary workspace storage, not encrypted credential storage: do not save secrets. Unsent attachment bytes are intentionally not persisted.
+
+**Previous prompt** and **Next prompt** recall up to 100 loaded user messages in the selected conversation without automatically submitting anything. Messages marked as containing attachments are excluded to avoid reusing incomplete attachment context. Returning to the newest position restores the original draft.
+
+Pause an existing read-only queue before editing or moving an entry. Multiline edits retain its request identity, and earlier/later controls change only unsent queue order. The owner validates the queue bounds and persists each mutation before resuming delivery. The existing Remove and Resume controls remain available.
+
+**Attach selection** explicitly captures a bounded selection (up to 90,000 characters) from the active local text editor. The native confirmation identifies the destination thread, canonical workspace file, and line range. The attachment is a snapshot of the selected text, including unsaved edits, not ongoing editor access. The file must pass the existing realpath containment and regular-file checks. Attachment chips show their names and permit individual removal, alongside the existing file picker and Clear control. The four-attachment limit, model checks, and read-only queue/dispatcher restrictions are unchanged.
+
+Ordinary text pasting and the existing multiline composer and keyboard shortcuts remain available. Clipboard image ingestion, explorer/editor drag-and-drop, automatic context collection, symbol and directory pickers, slash commands, steering, dictation, and durable attachment drafts remain follow-up work. The editor selection and attachment controls require live VS Code validation in addition to the mocked regression suite.
+
 ### Issue #915 implementation audit
 
 This is a source-level inventory, not a claim that all features are released or that live integration has passed.
