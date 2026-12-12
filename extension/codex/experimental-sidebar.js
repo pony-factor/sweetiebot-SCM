@@ -11,9 +11,34 @@ const SAVED_TABS = "experimentalCodex.tabs";
 const SCM_COMMANDS = new Map([["scm", "workbench.view.scm"], ["commit", "sweetiebot.commit"], ["settings", "sweetiebot.openSettings"]]);
 const normalizeLabel = value => typeof value === "string" ? value.trim().replace(/\s+/g, " ").slice(0, 80) : "";
 
-// The experimental UI is deliberately read-only until approval handling is implemented.
+// The experimental pane starts read-only. Never widen Codex’s existing policy.
 const policy = { approvalPolicy: "never", sandbox: "read-only" };
 const turnPolicy = { approvalPolicy: "never", sandboxPolicy: { type: "readOnly" } };
+
+async function checkAccount(server) {
+  // Codex owns credentials and token refresh. Inspect only whether auth is required.
+  const result = await server.request("account/read", { refreshToken: false });
+  if (typeof result?.requiresOpenaiAuth !== "boolean" ||
+      (result.requiresOpenaiAuth && !result.account)) {
+    throw Error("Codex sign-in required or unavailable. Sign in using the official Codex pane or CLI, then reconnect.");
+  }
+}
+
+async function permitsWorkspaceWrite(server, cwd) {
+  // Unrecognized or restricted configurations must use the official client.
+  const { config } = await server.request("config/read", { cwd, includeLayers: false }) || {};
+  if (!config || config.sandbox_mode !== "workspace-write" || config.approval_policy !== "on-request" ||
+      (config.approvals_reviewer != null && config.approvals_reviewer !== "user") ||
+      config.permissions != null || config.default_permissions != null ||
+      config.permission_profile != null) return false;
+  const { requirements } = await server.request("configRequirements/read", {}) || {};
+  if (requirements === null) return true;
+  if (!requirements || typeof requirements !== "object") return false;
+  const allows = (values, expected) => values == null || (Array.isArray(values) && values.includes(expected));
+  return allows(requirements.allowedSandboxModes, "workspace-write") &&
+    allows(requirements.allowedApprovalPolicies, "on-request") &&
+    allows(requirements.allowedApprovalsReviewers, "user");
+}
 
 class AppServer {
   constructor(cwd, onEvent, onExit, launch = spawn) {
@@ -168,6 +193,18 @@ function registerExperimentalCodex(vscode, context, makeServer = (...args) => ne
   function notify(tab, message) {
     const { method, params = {} } = message;
     if (message.id !== undefined) { void approve(tab, message).catch(() => tab.server?.close("Approval response failed")); return; }
+    if (method === "account/updated") {
+      // No account identifier or credential crosses the webview or gets persisted.
+      for (const session of tabs.values()) {
+        session.writeMode = false;
+        session.attachments = [];
+        session.messages = [];
+        session.diff = "";
+        session.server?.close("Codex account changed. Reconnect using the current CLI account.");
+      }
+      render();
+      return;
+    }
     if (!live(tab) || params.threadId !== tab.threadId || !tab.busy) return;
     if (method === "serverRequest/resolved") { tab.approvals?.delete(params.requestId); return; }
     if (method === "turn/started") {
@@ -213,9 +250,12 @@ function registerExperimentalCodex(vscode, context, makeServer = (...args) => ne
         tab.turnId = null;
         tab.interrupting = false;
         tab.approvals?.clear();
+        tab.writeMode = false;
         render();
       });
       await tab.server.initialize();
+      await checkAccount(tab.server);
+      if (!live(tab) || tab.server.closed) return;
       const resuming = Boolean(tab.threadId);
       const result = await tab.server.request(resuming ? "thread/resume" : "thread/start",
         { cwd: tab.cwd, ...policy, ...(resuming ? { threadId: tab.threadId, excludeTurns: false } : {}) });
@@ -275,6 +315,22 @@ function registerExperimentalCodex(vscode, context, makeServer = (...args) => ne
       render();
       return;
     }
+    if (tab.writeMode) {
+      tab.configuring = true;
+      render();
+      try {
+        if (!await permitsWorkspaceWrite(tab.server, tab.cwd)) {
+          tab.writeMode = false;
+          tab.status = "Codex permission policy changed. Review the official Codex settings before retrying.";
+          return;
+        }
+      } catch {
+        tab.writeMode = false;
+        tab.status = "Could not verify Codex permission policy. Use the official Codex pane or reconnect.";
+        return;
+      } finally { tab.configuring = false; render(); }
+      if (!idle(tab) || !tab.writeMode) return;
+    }
     const attachments = tab.attachments || [];
     if (tab.model && !tab.model.image && attachments.some(a => a.input.type === "image")) { tab.status = "Selected model does not support images"; render(); return; }
     tab.busy = true;
@@ -287,7 +343,7 @@ function registerExperimentalCodex(vscode, context, makeServer = (...args) => ne
     if (view) void view.webview.postMessage({ type: "accepted", key: tab.key, text });
     render();
     try {
-      const options = tab.writeMode ? { approvalPolicy: "on-request", sandboxPolicy: { type: "workspaceWrite", writableRoots: [tab.cwd], networkAccess: false } } : turnPolicy;
+      const options = tab.writeMode ? { approvalPolicy: "on-request", sandboxPolicy: { type: "workspaceWrite", writableRoots: [tab.cwd], networkAccess: false, excludeTmpdirEnvVar: true, excludeSlashTmp: true } } : turnPolicy;
       const result = await tab.server.request("turn/start", { threadId: tab.threadId, input: [{ type: "text", text, text_elements: [] }, ...attachments.map(a => a.input)], cwd: tab.cwd, ...options, ...(tab.model ? { model: tab.model.model } : {}), ...(tab.effort ? { effort: tab.effort } : {}) });
       const id = result?.turn?.id;
       if (typeof id !== "string" || !id || (tab.turnId && tab.turnId !== id) || (tab.completedTurnId && tab.completedTurnId !== id)) throw new Error("Unexpected turn ID; reconnect before retrying");
@@ -308,14 +364,18 @@ function registerExperimentalCodex(vscode, context, makeServer = (...args) => ne
     browsing = true;
     let server;
     try {
-      server = makeServer(cwd, () => {}, () => {});
+      server = makeServer(cwd, message => {
+        if (message.method === "account/updated") server?.close("Codex account changed");
+      }, () => {});
       await server.initialize();
+      await checkAccount(server);
+      if (workspaceCwd() !== cwd || server.closed) return;
       const result = await server.request("thread/list", { cwd, limit: 100, sourceKinds: ["cli", "vscode", "appServer"] });
       const choices = (Array.isArray(result?.data) ? result.data : []).filter(t => t?.cwd === cwd && typeof t.id === "string" && t.id.length <= 256 && t.status?.type !== "active" && !tabsHasThread(t.id))
         .map(t => ({ label: normalizeLabel(t.name || t.preview) || t.id, description: t.id, thread: t }));
       if (workspaceCwd() !== cwd) return;
       const choice = await vscode.window.showQuickPick(choices, { title: "Resume a recent workspace conversation" });
-      if (choice && workspaceCwd() === cwd) await createTab(choice.thread);
+      if (choice && workspaceCwd() === cwd && !server.closed) await createTab(choice.thread);
     } catch { void vscode.window.showWarningMessage("Could not list Codex history."); }
     finally { server?.close(); browsing = false; }
   }
@@ -350,8 +410,13 @@ function registerExperimentalCodex(vscode, context, makeServer = (...args) => ne
       else if (type === "permissions") {
         if (tab.writeMode) tab.writeMode = false;
         else {
+          if (!await permitsWorkspaceWrite(tab.server, tab.cwd)) {
+            tab.status = "Existing Codex policy does not allow this permission mode. Use the official Codex pane.";
+            return;
+          }
+          if (!live(tab) || tab.server.closed) return;
           const choice = await vscode.window.showWarningMessage("Enable workspace writes and interactive one-time approvals for this chat?", { modal: true, detail: "Network access stays disabled. Approving a command can run it outside the sandbox. This choice is not persisted." }, "Enable for this chat");
-          if (choice === "Enable for this chat" && live(tab)) tab.writeMode = true;
+          if (choice === "Enable for this chat" && live(tab) && !tab.server.closed) tab.writeMode = true;
         }
         tab.status = tab.writeMode ? "Workspace-write · approvals on request" : "Read-only · ready";
       }
@@ -420,6 +485,11 @@ function registerExperimentalCodex(vscode, context, makeServer = (...args) => ne
       const sub = view.webview.onDidReceiveMessage(async message => {
         if (view !== nextView || !enabled() || !message || typeof message !== "object") return;
         if (message.type === "ready") return render();
+        if (message.type === "fallback") {
+          const choice = await vscode.window.showInformationMessage("The official Codex extension remains available from its own Activity Bar icon. Sign in or manage permissions there; existing chats are not transferred automatically.", "Open experimental pane setting");
+          if (choice === "Open experimental pane setting") await vscode.commands.executeCommand("workbench.action.openSettings", "sweetiebot.experimentalCodexSidebar");
+          return;
+        }
         if (message.type === "new") return createTab();
         if (message.type === "history") return browseHistory();
         if (message.type === "scm") return scmAction(message.action);
@@ -470,4 +540,4 @@ function registerExperimentalCodex(vscode, context, makeServer = (...args) => ne
   );
 }
 
-module.exports = { AppServer, registerExperimentalCodex, sidebarHtml };
+module.exports = { AppServer, registerExperimentalCodex, sidebarHtml, checkAccount, permitsWorkspaceWrite };
