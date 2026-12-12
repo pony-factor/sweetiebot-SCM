@@ -3,7 +3,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const http = require('node:http');
-const {startNativeSpellcheckBridge, registerNativeSpellcheckBridge, validDraft, validReply, blockquotesUnchanged}
+const {startNativeSpellcheckBridge, registerNativeSpellcheckBridge, validDraft, validReply, blockquotesUnchanged, localSpellcheck}
   = require('../../extension/commits/spellcheck/native-bridge');
 
 function request(port, ticket, method, path, data, headers = {}) {
@@ -136,13 +136,12 @@ test('the transport refuses invalid or excessively large draft and reply types',
   assert.equal(validReply({status: 'complete', result: {title: null, body: 'ok'}}), false);
 });
 
-test('explicit VS Code command opens only the native browser and returns a review document', async () => {
+test('manual spellcheck command returns a review document without opening a browser', async () => {
   const calls = [], handlers = {}, subscriptions = [];
   const vscode = {
     commands: {
       registerCommand(name, fn) { handlers[name] = fn; return {dispose() {delete handlers[name];}}; },
-      async getCommands() { return ['workbench.action.browser.open']; },
-      async executeCommand(name, params) {calls.push([name, params]);}
+      async executeCommand() {throw new Error('No browser or other command may be invoked');}
     },
     workspace: {
       getConfiguration() {return {get(name) {return name === 'spellcheckDateFormat' ? 'day-first' : undefined;}};},
@@ -150,24 +149,39 @@ test('explicit VS Code command opens only the native browser and returns a revie
     },
     window: {async showTextDocument(spec) {calls.push(['show', spec]);}},
   };
-  const session = {
-    url: 'https://chatgpt.com/#sweetiebot_spellcheck=1&port=1234&ticket=' + 'f'.repeat(64),
-    completed: Promise.resolve({title: '', body: 'Corrected result.'}),
-    cancel() {throw new Error('must not cancel successful result');}
-  };
   registerNativeSpellcheckBridge(vscode, {subscriptions}, async (draft, options) => {
     assert.deepEqual(draft, {title: '', body: 'Fxi teh words.'});
     assert.equal(options.dateFormat, 'day-first');
-    return session;
+    return {title: '', body: 'Corrected result.'};
   });
-  assert.equal(typeof handlers['sweetiebot.spellcheckWithChatGPT'], 'function');
   assert.deepEqual(await handlers['sweetiebot.spellcheckWithChatGPT']('Fxi teh words.'),
     {title: '', body: 'Corrected result.'});
-  assert.equal(calls[0][0], 'workbench.action.browser.open');
-  assert.equal(calls[1][0], 'document');
-  assert.equal(calls[1][1].content, 'Corrected result.');
-  assert.equal(calls[2][0], 'show');
+  assert.equal(calls[0][0], 'document');
+  assert.equal(calls[0][1].content, 'Corrected result.');
+  assert.equal(calls[1][0], 'show');
   subscriptions.forEach(x => x.dispose());
+});
+
+test('manual local spelling uses the configured local model and refuses invalid or quote-altering output', async () => {
+  const draft = {title: '', body: '> Exact quote\n\nFxi teh words.'};
+  const config = async key => {assert.equal(key, 'sweetiebot.spellcheck-model'); return 'fixture:latest';};
+  const calls = [];
+  const request = async (...args) => {
+    calls.push(args);
+    return {message: {content: JSON.stringify({body: '> Exact quote\n\nFix the words.'})}};
+  };
+  const result = await localSpellcheck(draft, {dateFormat: 'iso'}, {config, request});
+  assert.equal(result.body, '> Exact quote\n\nFix the words.');
+  assert.equal(calls[0][0], 'http://127.0.0.1:11434');
+  assert.equal(calls[0][1], '/api/chat');
+  assert.equal(calls[0][2].model, 'fixture:latest');
+  assert.equal(calls[0][2].messages[1].content, draft.body);
+  await assert.rejects(localSpellcheck(draft, {}, {config, request: async () => ({
+    message: {content: JSON.stringify({body: '> Changed quote\n\nFix the words.'})}
+  })}), /unsafe correction/);
+  await assert.rejects(localSpellcheck(draft, {}, {config, request: async () => {
+    throw new Error('Local service unavailable');
+  }}), /Local service unavailable/);
 });
 
 

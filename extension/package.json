@@ -169,13 +169,13 @@
       },
       {
         "command": "sweetiebot.suggestCommitTitleWithChatGPT",
-        "title": "Suggest Commit Title with ChatGPT Project",
+        "title": "Suggest Commit Title Locally",
         "category": "Sweetiebot",
         "icon": "$(sparkle)"
       },
       {
         "command": "sweetiebot.spellcheckWithChatGPT",
-        "title": "Review Text with ChatGPT Spellcheck Only",
+        "title": "Review Text with Local Spellcheck Only",
         "category": "Sweetiebot",
         "icon": "$(edit)"
       },
@@ -726,7 +726,7 @@
           "type": "string",
           "default": "",
           "scope": "resource",
-          "description": "Optional shared ChatGPT Project for PR drafting, pony-profile research, batch squash-merges, and interactive ChatGPT reviews unless overridden by chatgptReviewProjectUrl. Automatic commit titles and post-commit spellcheck remain on local Ollama."
+          "description": "Optional shared ChatGPT Project for PR drafting, pony-profile research, batch squash-merges, and interactive online reviews. Commit titles and spellchecking use local inference."
         },
         "sweetiebot.spellcheckDateFormat": {
           "type": "string",
@@ -741,13 +741,13 @@
           ],
           "default": "preserve",
           "scope": "application",
-          "description": "Preferred date formatting for manual ChatGPT Spellcheck Only reviews. Only unambiguous full dates in editable prose are normalized; ambiguous dates, citations, links and quoted content are preserved."
+          "description": "Preferred date formatting for manual local Spellcheck Only reviews. Only unambiguous full dates in editable prose are normalized; ambiguous dates, citations, links and quoted content are preserved."
         },
         "sweetiebot.chatgptReviewProjectUrl": {
           "type": "string",
           "default": "",
           "scope": "resource",
-          "description": "Optional dedicated ChatGPT Project for native Spellcheck Only and manually requested ChatGPT commit titles. Leave blank to inherit chatgptProjectUrl (or regular chats when both are blank). Must be an HTTPS https://chatgpt.com/g/g-p-.../project URL. Never redirects failed Project access to ordinary chat."
+          "description": "Legacy review Project preference for external workflows. Local spellchecking and commit-title generation do not use it."
         },
         "sweetiebot.automaticAppRepair": {
           "type": "boolean",

@@ -54,21 +54,40 @@ async function postLocalInference(url, payload, timeoutMs, signal, post = postJs
       Array.isArray(metadata.model_info) || !Object.keys(metadata.model_info).length) {
     throw new Error('Managed inference requires verified local Ollama metadata.');
   }
+  await requireCloudDisabled(url, deadline, signal, post);
   const remaining = deadline - performance.now();
   if (remaining <= 0) throw new Error('Local model verification exhausted the inference deadline.');
   return post(url, payload, remaining, signal);
 }
 
+async function requireCloudDisabled(url, deadline, signal, request = postJson) {
+  for (const path of ['/api/status', '/api/v1/cloud']) {
+    const remaining = deadline - performance.now();
+    if (remaining <= 0 || signal?.aborted) break;
+    let result;
+    try {
+      result = await request(new URL(path, url), undefined, remaining, signal);
+    } catch { continue; }
+    const status = path === '/api/status' ? result?.cloud : result;
+    if (typeof status?.disabled === 'boolean') {
+      if (status.disabled) return;
+      break;
+    }
+  }
+  throw new Error('Ollama cloud features must be disabled (OLLAMA_NO_CLOUD=1); restart Ollama.');
+}
+
 function postJson(url, payload, timeoutMs, signal) {
-  const body = Buffer.from(JSON.stringify(payload));
+  const body = payload === undefined ? undefined : Buffer.from(JSON.stringify(payload));
   return new Promise((resolve, reject) => {
     const request = http.request({
       protocol: url.protocol,
       hostname: url.hostname,
       port: url.port,
       path: `${url.pathname}${url.search}`,
-      method: 'POST',
-      headers: { 'content-type': 'application/json', 'content-length': body.length },
+      method: body === undefined ? 'GET' : 'POST',
+      agent: false,
+      headers: body === undefined ? {} : { 'content-type': 'application/json', 'content-length': body.length },
       timeout: timeoutMs, signal
     }, response => {
       const chunks = [];
@@ -194,4 +213,4 @@ async function ask(settings, model, query, results, signal = undefined) {
   return String(response.message?.content || '').trim();
 }
 
-module.exports = { normalizeBaseUrl, requestJson, getJson, embedTexts, resolveChatModel, ask, readGitConfig, postLocalInference };
+module.exports = { normalizeBaseUrl, requestJson, getJson, embedTexts, resolveChatModel, ask, readGitConfig, postLocalInference, requireCloudDisabled };

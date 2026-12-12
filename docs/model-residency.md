@@ -168,6 +168,16 @@ In a trusted VS Code window, use the command palette's **Sweetiebot: Unload Idle
 
 The helper refuses queued or active Sweetiebot inference, unknown inventory, remote models, ambiguous aliases, and retagged runners. It holds the exclusive shared scheduler lease through the unload request and fresh residency observation. Only confirmed absence is reported as unloaded. It does not stop the service, delete weights, or unload Core ML workers. Other Ollama clients do not necessarily share Sweetiebot's lease; Ollama remains responsible for coordinating its external workloads. The control does not guarantee that a subsequent request will not reload the model.
 
+## Settings diagnostics
+
+The local Diagnostics dashboard refreshes resident model names by backend using
+Ollama's bounded local running-model probe and the current trusted launcher's
+existing inference manager registry for Core ML. It does not start a manager,
+load models, or contact external services. Empty and unavailable inventories
+are distinct. Other launchers' Core ML workers are not inferred from installed
+models or historical requests. Model names in this view are not included in
+new diagnostic logs or report exports.
+
 ## Cross-feature runner reuse regression
 
 The Commit system CI group runs `tests/search/inference-manager.py`. Its

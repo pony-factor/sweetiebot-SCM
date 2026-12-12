@@ -171,6 +171,8 @@ def recover(url, timeout, state_directory=None):
             )
         environment = os.environ.copy()
         environment["OLLAMA_HOST"] = "127.0.0.1:11434"
+        # Privacy is mandatory, not an inherited user preference.
+        environment["OLLAMA_NO_CLOUD"] = "1"
         # Residency is independent of Sweetiebot's request admission limit.
         # Ollama checks model and context memory requirements and evicts idle
         # runners when necessary. Do not reserve memory or force preloads.

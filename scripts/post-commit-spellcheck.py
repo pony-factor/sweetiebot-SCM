@@ -48,6 +48,88 @@ PUSH_GATE_TIMEOUT_SECONDS = 300
 HUNK_RE = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@")
 DEFAULT_INKWELL_CHECKOUT = "~/GitHub/pony-factor/inkwell-SO"
 
+# Inkwell is trusted local code, but its configured provider is not a trust
+# boundary. Interpose the supported CLI's fetch transport before importing it.
+# Use direct HTTP to the fixed loopback daemon, never fetch redirects or proxies.
+INKWELL_LOCAL_BOOTSTRAP = r"""
+import http from 'node:http';
+import { pathToFileURL } from 'node:url';
+
+function localRequest(path, method, body, signal) {
+  return new Promise((resolve, reject) => {
+    const req = http.request({
+      hostname: '127.0.0.1', port: 11434, path, method,
+      agent: false, signal: signal || AbortSignal.timeout(120000),
+      headers: body === undefined ? {} : {'Content-Type': 'application/json',
+        'Content-Length': Buffer.byteLength(body)}
+    }, res => {
+      if (res.statusCode < 200 || res.statusCode >= 300) {
+        res.resume();
+        reject(new Error('Local Ollama request failed'));
+        return;
+      }
+      const chunks = [];
+      let size = 0;
+      res.on('data', chunk => {
+        size += chunk.length;
+        if (size > 4 * 1024 * 1024) {
+          req.destroy(new Error('Local Ollama response exceeded its limit'));
+        } else chunks.push(chunk);
+      });
+      res.on('error', reject);
+      res.on('aborted', () => reject(new Error('Local Ollama response interrupted')));
+      res.on('end', () => resolve(new Response(Buffer.concat(chunks), {
+        status: res.statusCode, headers: {'Content-Type': 'application/json'}
+      })));
+    });
+    req.on('error', reject);
+    req.setTimeout(120000, () => req.destroy(new Error('Local Ollama timed out')));
+    req.end(body);
+  });
+}
+
+async function cloudDisabled(signal) {
+  let status;
+  try {
+    status = (await (await localRequest('/api/status', 'GET', undefined, signal)).json()).cloud;
+    if (typeof status?.disabled !== 'boolean') throw new Error('Unknown cloud status');
+  } catch {
+    status = await (await localRequest('/api/v1/cloud', 'GET', undefined, signal)).json();
+  }
+  if (status?.disabled !== true) throw new Error('Local spellcheck requires Ollama cloud features to be disabled');
+}
+
+globalThis.fetch = async (input, options = {}) => {
+  const url = new URL(input);
+  if (url.protocol !== 'http:' || !['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname)
+      || url.port !== '11434' || url.username || url.password || url.search || url.hash
+      || !['/api/chat', '/api/show'].includes(url.pathname)
+      || options.method !== 'POST' || typeof options.body !== 'string') {
+    throw new Error('Inkwell spellcheck requires the local Ollama service');
+  }
+  const payload = JSON.parse(options.body);
+  const model = payload?.model;
+  if (typeof model !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9._/-]*(?::[A-Za-z0-9][A-Za-z0-9._-]*)?$/.test(model)
+      || (model.includes(':') && /(?:^|-)cloud$|^local$/i.test(model.split(':').at(-1)))) {
+    throw new Error('Inkwell spellcheck requires an installed local model');
+  }
+  const metadataBody = JSON.stringify({model});
+  if (url.pathname === '/api/show') {
+    return localRequest('/api/show', 'POST', metadataBody, options.signal);
+  }
+  await cloudDisabled(options.signal);
+  const metadata = await (await localRequest('/api/show', 'POST', metadataBody, options.signal)).json();
+  if (!metadata || metadata.remote_host || metadata.remote_model || !metadata.model_info
+      || typeof metadata.model_info !== 'object' || Array.isArray(metadata.model_info)
+      || !Object.keys(metadata.model_info).length) {
+    throw new Error('Inkwell spellcheck requires verified local model metadata');
+  }
+  return localRequest('/api/chat', 'POST', options.body, options.signal);
+};
+await import(pathToFileURL(process.argv[1]).href);
+"""
+
+
 
 def load_core() -> ModuleType:
     spec = importlib.util.spec_from_file_location(
@@ -188,7 +270,7 @@ def inkwell_command(core: ModuleType) -> list[str]:
     )
     if not node:
         raise RuntimeError("Node.js is unavailable for Inkwell post-commit spellcheck.")
-    return [node, str(entry)]
+    return [node, '--input-type=module', '-e', INKWELL_LOCAL_BOOTSTRAP, str(entry)]
 
 
 def request_inkwell(command: list[str], path: str, content: str, ranges: list[tuple[int, int]]) -> dict:
