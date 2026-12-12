@@ -136,6 +136,13 @@ def read_diagnostics():
             "ollama_vram_bytes", "ollama_reconciled_bytes",
         )
     } if memory_event is not None else None)
+    successful_generations = [e for e in finished if e["outcome"] == "completed"
+                              and e["operation"] in ("/api/generate", "/api/chat")]
+
+    def average_metric(key):
+        values = [e[key] for e in successful_generations if key in e]
+        return round(sum(values) / len(values)) if values else None
+
     recent = sorted(events + inference, key=lambda e: e["timestamp"], reverse=True)
     counts = Counter(event["event"] for event in events)
     durations = [e["duration_ms"] for e in events
@@ -165,6 +172,8 @@ def read_diagnostics():
             "ollamaLoadSamples": len(ollama_loads),
             "coremlColdStartSamples": len(coreml_loads),
             "inferenceMemorySample": memory_sample,
+            "averageFirstTokenEstimateMs": average_metric("first_token_estimate_ms"),
+            "averageGenerationMillitokensPerSecond": average_metric("generation_millitokens_per_second"),
         },
     }
 
@@ -215,6 +224,12 @@ DIAGNOSTICS_PANEL = """
 <div class="diagnostics-stat"><strong id="diag-memory-reconciled">—</strong><small>Reconciled memory estimate</small></div>
 </div>
 <p class="status" id="diag-memory-sample-time" aria-live="polite">No retained Ollama inference memory sample.</p>
+<h3>Generation performance</h3>
+<p class="status">Retained completed Ollama generations with provider timing metadata. First-token latency is an estimate of load + prompt evaluation + mean time per output token, not a measured streaming latency; it excludes queue wait and transport. Throughput measures output tokens per second of generation. Missing measurements are unavailable.</p>
+<div class="diagnostics-stats" aria-live="polite">
+<div class="diagnostics-stat"><strong id="diag-first-token">—</strong><small>Average estimated time to first token</small></div>
+<div class="diagnostics-stat"><strong id="diag-throughput">—</strong><small>Average generation throughput</small></div>
+</div>
 <h3>Request activity</h3>
 <div class="diagnostics-stats" aria-live="polite">
 <div class="diagnostics-stat"><strong id="diag-pending">—</strong><small>Pending commits</small></div>
@@ -349,6 +364,9 @@ if (diagnosticsRoot) {
           event.source, event.operation, event.priority,
           event.request_id && ('request ' + event.request_id.slice(0, 8)),
           Number.isFinite(event.queue_ms) && ('queue ' + event.queue_ms + 'ms'),
+          Number.isSafeInteger(event.first_token_estimate_ms) && ('estimated first token ' + event.first_token_estimate_ms + 'ms'),
+          Number.isSafeInteger(event.generation_millitokens_per_second) && ('generation ' + (event.generation_millitokens_per_second / 1000).toFixed(1) + ' tok/s'),
+
           Number.isSafeInteger(event.ollama_load_ns) && ('Ollama load ' + formatLoadNs(event.ollama_load_ns)),
           Number.isSafeInteger(event.coreml_load_ns) && (event.coreml_load_ns === 0
             ? 'Core ML warm cache hit' : 'Core ML cold start ' + formatLoadNs(event.coreml_load_ns)),
@@ -399,6 +417,8 @@ if (diagnosticsRoot) {
         ['diag-blocked', summary.blocked],
         ['diag-retries', summary.retries],
         ['diag-duration', summary.averageGenerationMs === null ? '—' : (summary.averageGenerationMs / 1000).toFixed(1) + 's'],
+        ['diag-first-token', Number.isFinite(summary.averageFirstTokenEstimateMs) ? (summary.averageFirstTokenEstimateMs / 1000).toFixed(2) + 's' : '—'],
+        ['diag-throughput', Number.isFinite(summary.averageGenerationMillitokensPerSecond) ? (summary.averageGenerationMillitokensPerSecond / 1000).toFixed(1) + ' tok/s' : '—'],
         ['diag-inference-completed', summary.inferenceCompleted ?? '—'],
         ['diag-inference-failed', summary.inferenceFailed ?? '—'],
         ['diag-inference-queue', Number.isFinite(summary.averageInferenceQueueMs) ? (summary.averageInferenceQueueMs / 1000).toFixed(2) + 's' : '—'],
