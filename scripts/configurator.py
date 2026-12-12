@@ -449,6 +449,7 @@ SETTINGS = (
     Setting("aiCommitLowMemoryModel", "sweetiebot.ai-commit-low-memory-model", "Low-memory model", "Smaller Ollama model used below the memory threshold.", "Local Inference", "model"),
     Setting("aiLowMemoryGiB", "sweetiebot.ai-low-memory-gib", "Low-memory threshold (GiB)", "Available-memory threshold for selecting the smaller model.", "Local Inference", "number"),
     Setting("aiSystemMemoryReserveMiB", "sweetiebot.ai-system-memory-reserve-mib", "System memory reserve (MiB)", "Account-wide memory headroom required before overlapping inference requests. Default 4096 MiB. A single request may still run so Ollama can evict idle models.", "Local Inference", "integer", minimum=1, maximum=2147483647),
+    Setting("prewarmModels", "sweetiebot.prewarm-models", "Startup model prewarming", "Optional ordered list of up to three exact installed local Ollama generation model tags, one per line. Leave blank to disable. Applies on trusted window startup; busy or memory-constrained systems skip prewarming. Does not download models or start Ollama.", "Local Inference", "prewarm_models"),
     Setting("squashOmitBulletsForEmojiTitles", "sweetiebot.squash-omit-bullets-for-emoji-titles", "Omit hyphens when every commit title starts with an emoji", "Remove the leading hyphens only when every included commit title begins with an emoji. Mixed titles keep their bullets. Off by default.", "Pull requests"),
     Setting("squashTrailerSeparatorStyle", "sweetiebot.squash-trailer-separator-style", "Squash co-author separator", "Divider between squash summaries and Co-authored-by trailers: Hyphens (---------), Underscores (__________), or None. Underscores remain the default.", "Pull requests", "select", ("underscores", "hyphens", "none")),
     Setting("filterSyncCommitSummaries", "sweetiebot.filter-sync-commit-summaries", "Exclude sync commits from squash summaries", "Hide routine Sync brach/branch to main commits and their descriptions in generated PR squash summaries, while preserving all author and co-author credits. On by default.", "Pull requests"),
@@ -575,6 +576,23 @@ def validate_models(settings: dict) -> None:
         raise ValueError(f"{name} does not support embeddings. Choose an embedding model such as qwen3-embedding:0.6b.")
 
 
+def valid_prewarm_model(name):
+    return (isinstance(name, str) and len(name) <= 256
+            and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._/-]*:[A-Za-z0-9][A-Za-z0-9._-]*", name)
+            is not None)
+
+
+def parse_prewarm_models(value):
+    """Validate the ordered, explicit startup allowlist without contacting Ollama."""
+    names = [line.strip() for line in value.split("\n") if line.strip()]
+    if any(not valid_prewarm_model(name) for name in names):
+        raise ValueError("Startup prewarming requires exact model tags (name:tag), one per line.")
+    names = list(dict.fromkeys(names))
+    if len(names) > 3:
+        raise ValueError("Startup prewarming supports at most three distinct model tags.")
+    return names
+
+
 def parse_submission(values: dict[str, list[str]]) -> dict[str, bool | str]:
     parsed: dict[str, bool | str] = {}
 
@@ -623,6 +641,9 @@ def parse_submission(values: dict[str, list[str]]) -> dict[str, bool | str]:
             continue
         if setting.kind in {"color", "color_picker"}:
             parsed[setting.name] = validate_color(raw_value)
+            continue
+        if setting.kind == "prewarm_models":
+            parsed[setting.name] = "\n".join(parse_prewarm_models(raw_value))
             continue
         if setting.kind == "textarea":
             if "\x00" in raw_value:
@@ -967,6 +988,14 @@ def _setting_control(setting: Setting, current: object) -> str:
             f'placeholder="rainy-day&#10;my-oc">{html.escape(value)}</textarea></label>'
         )
 
+    if setting.kind == "prewarm_models":
+        return (
+            '<label class="setting textarea-row">'
+            f'<span><strong>{label}</strong><small>{description}</small></span>'
+            f'<textarea name="{name}" rows="3" spellcheck="false" '
+            f'placeholder="qwen2.5-coder:7b">{html.escape(str(current or ""))}</textarea></label>'
+        )
+
     if setting.kind == "textarea":
         return (
             '<label class="setting textarea-row">'
@@ -1262,6 +1291,7 @@ def render_form(
         if section == "Local Inference":
             groups = (
                 ("Shared service and memory", ("workspaceSearchOllamaUrl", "aiSystemMemoryReserveMiB",)),
+                ("Startup prewarming", ("prewarmModels",)),
                 ("Commit title models", ("aiBackend", "aiCommitModel", "aiCommitLowMemoryModel", "aiLowMemoryGiB", "aiCoremlModel", "aiCoremlLowMemoryModel", "aiCoremlCommand",)),
                 ("Spellcheck", ("spellcheckModel", "spellcheckThinkingEffort",)),
                 ("Workspace Search", ("workspaceSearchEmbeddingModel", "workspaceSearchChatModel",)),
@@ -2160,6 +2190,7 @@ def extension_settings_payload(settings: dict[str, bool | str]) -> dict[str, obj
     for key in ("resultLimit", "maxFiles"):
         payload["workspaceSearch"][key] = int(settings[VSCODE_SETTINGS["workspaceSearch"][key]])
     payload["workspaceSearch"]["maxFileSizeMB"] = float(settings["workspaceSearchMaxFileSizeMB"])
+    payload["vscodeSettings"]["prewarmModels"] = parse_prewarm_models(str(settings["prewarmModels"]))
     payload["vscodeSettings"]["pullRequestRefreshIntervalSeconds"] = int(settings["pullRequestRefreshIntervalSeconds"])
     for key in ("mergeSidebarWidthPercent", "mergeTimelineHeightPercent", "mergeRefreshIntervalSeconds", "githubRateLimitCooldownSeconds", "preparedWorktreesPerRepository", "preparedWorktreeIdleMinutes"):
         payload["vscodeSettings"][key] = int(settings[key])
@@ -2170,7 +2201,13 @@ def apply_vscode_settings(current, payload):
     for group, names in VSCODE_SETTINGS.items():
         for key, name in names.items():
             if key in payload.get(group, {}):
-                current[name] = payload[group][key]
+                value = payload[group][key]
+                if name == "prewarmModels":
+                    # Mirror the runtime's accepted startup list, never a workspace override.
+                    value = "\n".join(list(dict.fromkeys(
+                        model for model in value if valid_prewarm_model(model)
+                    ))[:3]) if isinstance(value, list) else ""
+                current[name] = value
     if current.get("postCommitAction") not in {"none", "push"}:
         current["postCommitAction"] = "none"
 

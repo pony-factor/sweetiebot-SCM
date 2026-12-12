@@ -6,6 +6,18 @@ Open **AI & Spellcheck → Local Inference** to find the shared service and memo
 
 Model selections remain feature-specific when the inference service changes. Migration retains the normal and low-memory commit models, Core ML backend preferences, spellcheck and review models, search embedding and chat models, and sensitive-content model selections. Explicit canonical settings take precedence over legacy settings. An explicitly blank optional model remains blank; sharing a service does not require sharing a model.
 
+### Startup prewarming
+
+In the running app, open Local Inference → Startup prewarming to select up to
+three exact installed local Ollama generation model tags (one per line, in
+order). An empty list disables startup prewarming. Magic Settings saves the
+application-level `sweetiebot.prewarmModels` array; repository or workspace
+settings cannot opt in. Changes apply on subsequent trusted-window startup,
+not immediately on save. See [model residency](model-residency.md#optional-startup-prewarming)
+for the scheduler's memory and activity safeguards. Use the running app's
+Magic Settings or the application-level VS Code user setting to activate this
+preference; a standalone Git settings mirror does not enable prewarming.
+
 ### Shared inference concurrency
 
 The account-wide inference scheduler defaults to four active requests. To configure a different global ceiling (1–64), write the integer to the private `max-active` file in `~/Library/Application Support/Sweetiebot/ollama-scheduler/`. For example, in a shell:
@@ -28,7 +40,7 @@ Optional per-model ceilings use a private `model-limits.json` file in the same s
 | --- | --- |
 | Message bar, Source control | Commit buttons/hotkeys, Codex co-author icon upload/reset, push toggle, branch strip, sync counts/arrows, labels, whitespace |
 | Commits | Provisional commit prefix and opt-in [sensitive content scanning](commits-and-spellcheck.md#sensitive-content-scanning) |
-| Local Inference | Shared Ollama service, system memory reserve, commit-title backends and models, spellcheck, search, review, and fallback sensitive-scan models |
+| Local Inference | Shared Ollama service, system memory reserve, startup prewarming, commit-title backends and models, spellcheck, search, review, and fallback sensitive-scan models |
 | AI | Commit-title behavior, instructions, generation budgets, and fallback preferences |
 | Spellchecker | Draft-title suggestions, filename proposals, post-commit Markdown, manual Spellcheck Only and its saved date-format preference |
 | Branch names, Workspaces | Name packs, worktree windows, cleanup, stack selection, trust |
