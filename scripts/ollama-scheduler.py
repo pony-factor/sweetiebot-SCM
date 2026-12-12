@@ -82,8 +82,11 @@ REQUEST_OPTIONS = frozenset({"num_predict", "temperature", "top_k", "top_p", "mi
 DIAGNOSTIC_BYTES = 1024 * 1024
 DIAGNOSTIC_SOURCES = frozenset({"unknown", "commit", "coreml", "inkwell", "privacy", "search", "review", "settings", "picker"})
 DIAGNOSTIC_OPERATIONS = INFERENCE_ENDPOINTS | frozenset({"/api/tags", "/api/show", "/api/ps", "/api/pull", "unknown"})
-DIAGNOSTIC_EVENTS = frozenset({"inference_queued", "inference_admitted", "inference_finished"})
-DIAGNOSTIC_OUTCOMES = frozenset({"queued", "admitted", "completed", "failed", "queue_timeout", "queue_full", "cancelled", "abandoned"})
+DIAGNOSTIC_EVENTS = frozenset({"inference_queued", "inference_admitted", "inference_finished",
+                               "model_loaded", "model_reused", "model_evicted",
+                               "model_reuse_candidate", "model_prewarmed", "model_unloaded"})
+DIAGNOSTIC_OUTCOMES = frozenset({"queued", "admitted", "completed", "failed", "queue_timeout", "queue_full", "cancelled", "abandoned",
+                                 "observed", "candidate"})
 DIAGNOSTIC_NUMBERS = ("queue_ms", "duration_ms", "reserve_mib", "available_mib", "active_count",
                       "swap_in_bytes", "swap_out_bytes", "ollama_model_bytes", "ollama_vram_bytes",
                       "ollama_weight_estimate_bytes", "ollama_reconciled_bytes",
@@ -140,6 +143,11 @@ def diagnostic_record(item):
         value = item.get(key)
         if type(value) is int and 0 <= value <= 2**53 - 1:
             result[key] = value
+    if result["event"].startswith("model_"):
+        count = item.get("model_count")
+        if type(count) is not int or not 1 <= count <= 2**53 - 1:
+            return None
+        result["model_count"] = count
     return result
 
 
@@ -357,6 +365,44 @@ def observed_memory(models):
             "ollama_vram_bytes": memory["ollama_vram_bytes"]}
 
 
+def previous_resident_identities(directory):
+    """Read the preceding private, bounded observation, not installed tags."""
+    try:
+        fd = os.open(directory / "residency.json", os.O_RDONLY |
+                     getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0))
+        with os.fdopen(fd, "rb") as handle:
+            info = os.fstat(handle.fileno())
+            if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid()
+                    or info.st_mode & 0o077 or info.st_size > RESIDENCY_BYTES):
+                return None
+            data = handle.read(RESIDENCY_BYTES + 1)
+        if len(data) > RESIDENCY_BYTES:
+            return None
+        models = reconcile_running_models(json.loads(data))
+        return resident_identities(models)
+    except (OSError, ValueError, TypeError, UnicodeError):
+        return None
+
+
+def resident_identities(models):
+    return {(model["name"], model["digest"], model.get("context_length", -1))
+            for model in models}
+
+
+def report_residency_changes(directory, previous, models):
+    """Log counts only; disappearance is not proof of why a runner left."""
+    if previous is None or models is None:
+        return
+    current = resident_identities(models)
+    observation_id = uuid.uuid4().hex
+    for event, count in (("model_loaded", len(current - previous)),
+                         ("model_evicted", len(previous - current))):
+        if count:
+            write_diagnostic(directory, event=event, outcome="observed",
+                             source="unknown", operation="/api/ps", priority="background",
+                             request_id=observation_id, model_count=count)
+
+
 def refresh_ollama_residency(directory=None, *, probe=None, installed_probe=None):
     """Replace the account-wide observation; None means unknown, not unloaded.
 
@@ -372,6 +418,7 @@ def refresh_ollama_residency(directory=None, *, probe=None, installed_probe=None
         fd = open_lock(directory / "residency.lock")
         if not try_lock(fd):
             return None
+        previous = previous_resident_identities(directory)
         try:
             models = reconcile_running_models((probe or probe_running_models)())
         except Exception:
@@ -399,6 +446,7 @@ def refresh_ollama_residency(directory=None, *, probe=None, installed_probe=None
             json.dump(snapshot, handle, separators=(",", ":"))
         os.replace(temporary, directory / "residency.json")
         temporary = None
+        report_residency_changes(directory, previous, models)
         return snapshot
     except (OSError, ValueError, TypeError):
         return None
@@ -857,6 +905,50 @@ def system_memory_reserve_mib():
     except (OSError, subprocess.SubprocessError):
         pass
     return HEADROOM_MIB
+
+
+def read_memory_budget(directory=None):
+    """Observe the shared admission budget without admitting inference or probing models."""
+    available = available_memory_mib()
+    headroom = system_memory_reserve_mib()
+    directory = Path(directory) if directory is not None else scheduler_directory()
+    reserved = None
+    try:
+        info = directory.lstat()
+    except FileNotFoundError:
+        reserved = 0
+    except OSError:
+        pass
+    else:
+        if stat.S_ISDIR(info.st_mode) and info.st_uid == os.getuid() and not info.st_mode & 0o077:
+            try:
+                fd = open_lock(directory / "queue.lock")
+                try:
+                    # Diagnostics must not wait behind an admission or hold the
+                    # guard during the OS memory probe.
+                    if try_lock(fd):
+                        reserved = sum(active_reservations(directory))
+                finally:
+                    os.close(fd)
+            except OSError:
+                pass
+    remaining = None
+    pressure = "unknown"
+    if available is not None and reserved is not None:
+        remaining = max(0, available - reserved - headroom)
+        if available < reserved:
+            pressure = "capacity-shortfall"
+        elif available < reserved + headroom:
+            pressure = "reserve-pressure"
+        else:
+            pressure = "within-budget"
+    return {
+        "availableMiB": available,
+        "systemReserveMiB": headroom,
+        "activeReservationsMiB": reserved,
+        "remainingMiB": remaining,
+        "pressure": pressure,
+    }
 
 
 def can_admit(weights, requested, available, priority="interactive", *,
@@ -1476,6 +1568,7 @@ def request_slot(priority="interactive", *, wait_timeout=WAIT_SECONDS,
     waited = False
     request_id = uuid.uuid4().hex
     admitted = None
+    reuse_candidate = False
     active_count = None
     outcome = "failed"
     source = source if source in DIAGNOSTIC_SOURCES else "unknown"
@@ -1571,6 +1664,8 @@ def request_slot(priority="interactive", *, wait_timeout=WAIT_SECONDS,
                                 metadata = f"{rank} {model_key}" if model_key else str(rank)
                                 os.write(reservation_fd, metadata.encode("ascii"))
                             active_count = len(weights) + 1
+                            reuse_candidate = bool(resident_key and read_residency_hint(
+                                ticket_fd, time.monotonic_ns()))
                             record_group(directory, group_key, time.monotonic_ns())
                             record_context_admission(directory, ticket, context_class(context_tokens),
                                                      eligible=eligible)
@@ -1589,6 +1684,8 @@ def request_slot(priority="interactive", *, wait_timeout=WAIT_SECONDS,
         swap = (probe_swap_activity() if operation in INFERENCE_ENDPOINTS and source != "coreml"
                 else None)
         report("inference_admitted", "admitted", memory=swap)
+        if reuse_candidate:
+            report("model_reuse_candidate", "candidate", memory={"model_count": 1})
         yield (admitted - started) / 10**9 if waited else 0.0
         outcome = "completed"
     except QueueFullError:
@@ -1650,6 +1747,11 @@ def request_slot(priority="interactive", *, wait_timeout=WAIT_SECONDS,
             sample = response_load_ns(load_metrics, key)
             if sample is not None:
                 memory = {**(memory or {}), key: sample}
+                # Core ML explicitly reports cache misses versus zero-duration hits.
+                # Ollama timing alone cannot establish actual loading or reuse.
+                if source == "coreml":
+                    report("model_reused" if sample == 0 else "model_loaded",
+                           "observed", memory={"model_count": 1}, now=finished_at)
         if outcome == "completed" and operation in ("/api/generate", "/api/chat") and isinstance(generation_metrics, dict):
             timing = {key: generation_metrics[key] for key in (
                 "first_token_estimate_ms", "generation_millitokens_per_second",
@@ -1746,6 +1848,9 @@ def prewarm_models(models, directory=None):
                            for model in snapshot["models"]):
                     break
                 warmed.append(name)
+                write_diagnostic(directory, event="model_prewarmed", outcome="observed",
+                                 source="settings", operation="/api/generate", priority="background",
+                                 request_id=uuid.uuid4().hex, model_count=1)
             except Exception:
                 # Startup is optional; a failed load or probe must not retry
                 # or interfere with normal on-demand inference.
@@ -1809,6 +1914,9 @@ def unload_idle_model(name, directory=None):
         if any(model["name"] == name or model["digest"] in digests
                for model in snapshot["models"]):
             return "unverified"
+        write_diagnostic(directory, event="model_unloaded", outcome="observed",
+                         source="settings", operation="/api/generate", priority="background",
+                         request_id=uuid.uuid4().hex, model_count=len(matches))
         return "unloaded"
     except (OSError, ValueError, TypeError):
         return "unknown"

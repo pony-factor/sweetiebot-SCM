@@ -46,6 +46,8 @@
         "commits/local-codex-commit.py",
         "commits/native-spellcheck-bridge.js",
         "commits/ollama-concurrency.py",
+        "commits/inference-throughput.py",
+        "commits/unified-memory-benchmark.py",
         "commits/pony-git-publish.js",
         "commits/pony-publish-retry.js",
         "commits/post_commit_spellcheck/core.py",
@@ -56,13 +58,17 @@
         "commits/spellcheck-preview.js",
         "commits/coreml-backend.py",
         "search/inference-ipc.py",
+        "search/inference-consumer-docs.py",
         "search/inference-manager.py",
+        "search/inference-migration-docs.py",
         "search/model-aliases.py",
         "search/model-residency.py",
         "search/runner-identity.py",
         "search/inference-runner-identity.py",
         "search/inference-cold-start.py",
-        "search/inference-interface-policy.py"
+        "search/inference-interface-policy.py",
+        "search/inference-architecture-docs.py",
+        "commits/inference-architecture-comparison.py"
       ],
       "syntax": [
         "extension/codex/attribution.js",
@@ -72,8 +78,10 @@
         "extension/search/ollama.js",
         "extension/search/ollama-scheduler.js",
         "scripts/ollama-scheduler.py",
+        "scripts/unified-memory-benchmark.py",
         "scripts/inference-ipc.py",
         "scripts/inference-manager.py",
+        "scripts/ci/benchmark-warm-start.py",
         "scripts/inference-model-aliases.py",
         "scripts/model-residency.py",
         "scripts/runner-identity.py",
@@ -94,7 +102,8 @@
         "scripts/sensitive-media.py",
         "scripts/push-protection.py",
         "scripts/coreml-backend.py",
-        "scripts/ci/check-inference-interface.py"
+        "scripts/ci/check-inference-interface.py",
+        "scripts/ci/benchmark-inference-architectures.py"
       ]
     },
     "branches": {

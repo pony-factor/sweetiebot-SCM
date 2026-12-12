@@ -23,7 +23,8 @@ import re
 from sweetiebot_diagnostics import log_path
 from ollama_scheduler import (read_concurrency_limits, read_inference_diagnostics,
                               read_cancellable_requests, read_runner_sharing,
-                              probe_running_models, reconcile_running_models)
+                              probe_running_models, reconcile_running_models,
+                              read_memory_budget)
 import inference_ipc
 
 MARKER = "sweetiebot-background-commit.json"
@@ -181,6 +182,7 @@ def read_diagnostics():
     return {
         "jobs": jobs,
         "events": recent[:60],
+        "memoryBudget": read_memory_budget(),
         "residentModels": resident_models(),
         "runnerSharing": read_runner_sharing(inference),
         "concurrencyLimits": read_concurrency_limits(),
@@ -241,7 +243,7 @@ CONCURRENCY_LIMITS_PANEL = """
 
 DIAGNOSTICS_PANEL = """
 <div class="diagnostics" id="diagnostics-dashboard">
-<p class="status">Live background commit queues and retained inference queued, admitted, and finished events across features. Use the live request controls below to cancel supported inference requests.</p>
+<p class="status">Live background commit queues and retained inference queued, admitted, and finished events across features, plus model lifecycle observations. Use the live request controls below to cancel supported inference requests.</p>
 <div class="diagnostics-toolbar">
 <small>Operational metadata is logged by default. Enable Explain AI commit title choices in AI settings to include validated generated titles and optional explanations in local logs and JSON exports. Prompts, staged source code/diffs, chat context, commit bodies, credentials, and raw model responses are never logged. Queue errors may include local paths.</small>
 <label><input type="checkbox" id="diagnostics-auto-refresh" checked> Auto-refresh (10s)</label>
@@ -282,6 +284,15 @@ DIAGNOSTICS_PANEL = """
 </div>
 <p class="status">Queue latency measures scheduler wait, not generation. The average includes finished requests that never reached admission; the 95th percentile includes only admitted requests. Ollama reports load duration for both warm and cold requests, so it is a cold-start proxy, not proof of a reload. Core ML measures actual model-cache misses (warm hits report zero). Older backends or requests without timing are unavailable, not zero.</p>
 <p class="status" id="diag-load-samples" aria-live="polite"></p>
+<h3>Current inference memory budget</h3>
+<p class="status">Live scheduler estimates in MiB, not measured model RSS. Remaining headroom subtracts active weighted reservations and the configured system reserve from available memory. Pressure describes this admission budget, not an OS pressure severity or a guarantee that a new request fits. A first request may still run; exclusive operations and other admission limits are independent.</p>
+<div class="diagnostics-stats" aria-live="polite">
+<div class="diagnostics-stat"><strong id="diag-memory-available">—</strong><small>Available memory</small></div>
+<div class="diagnostics-stat"><strong id="diag-memory-reserve">—</strong><small>System reserve</small></div>
+<div class="diagnostics-stat"><strong id="diag-memory-active">—</strong><small>Active reservations</small></div>
+<div class="diagnostics-stat"><strong id="diag-memory-remaining">—</strong><small>Remaining headroom</small></div>
+<div class="diagnostics-stat"><strong id="diag-memory-pressure">Unknown</strong><small>Admission pressure</small></div>
+</div>
 <p id="diagnostics-status" role="status" aria-live="polite">Loading diagnostics…</p>
 <p class="status">Active inference leases and queue depth are live account-wide scheduler snapshots, including metadata requests and exclusive prewarming or unloading. They count admitted work, not confirmed backend execution; a dash means the snapshot is unavailable. Unmanaged inference is not counted.</p>
 """ + CONCURRENCY_LIMITS_PANEL + """
@@ -299,7 +310,7 @@ DIAGNOSTICS_PANEL = """
 <p id="diagnostics-runner-observation" class="status"></p>
 <div class="diagnostics-scroll"><table class="diagnostics-table"><thead><tr><th>Model</th><th>Context length</th><th>Observed runner ID</th><th>Recent features</th></tr></thead><tbody id="diagnostics-runners"></tbody></table></div>
 <h3>Recent diagnostic events</h3>
-<p class="status">Historical inference counts and averages use only retained logs (up to four commit log files and two inference log files). Inference diagnostics report request lifecycle, not model answer quality; a queued or admitted request without a finish can indicate an interrupted process or a dropped/rotated record. New successful AI generations show their final title only when Explain AI commit title choices is enabled; earlier events cannot be reconstructed.</p>
+<p class="status">Historical inference counts and averages use only retained logs (up to four commit log files and two inference log files). Model load and eviction events for Ollama are changes between known running inventories, not proof of their cause. A reuse candidate is a fresh scheduler hint, not a confirmed cache hit; Core ML reports cache hits directly. Inference diagnostics report request lifecycle, not model answer quality; a queued or admitted request without a finish can indicate an interrupted process or a dropped/rotated record. New successful AI generations show their final title only when Explain AI commit title choices is enabled; earlier events cannot be reconstructed.</p>
 <div class="diagnostics-scroll"><table class="diagnostics-table"><thead><tr><th>Time</th><th>Repository</th><th>Job ID</th><th>Commit</th><th>Event</th><th>Final title</th><th>Duration</th><th>Details</th></tr></thead><tbody id="diagnostics-events"></tbody></table></div>
 </div>
 """
@@ -510,6 +521,7 @@ if (diagnosticsRoot) {
           Number.isFinite(event.reserve_mib) && ('reserved ' + event.reserve_mib + ' MiB'),
           Number.isFinite(event.available_mib) && ('available ' + event.available_mib + ' MiB'),
           Number.isFinite(event.active_count) && ('active at admission ' + event.active_count),
+          Number.isSafeInteger(event.model_count) && ('models / runners ' + event.model_count),
           Number.isSafeInteger(event.ollama_weight_estimate_bytes) && ('estimated weights ' + formatInferenceMemory(event.ollama_weight_estimate_bytes)),
           Number.isSafeInteger(event.ollama_model_bytes) && ('observed model allocation ' + formatInferenceMemory(event.ollama_model_bytes)),
           Number.isSafeInteger(event.ollama_vram_bytes) && ('observed VRAM ' + formatInferenceMemory(event.ollama_vram_bytes)),
@@ -539,6 +551,21 @@ if (diagnosticsRoot) {
       element.textContent = display;
     }
   }
+  function renderMemoryBudget(budget) {
+    const mib = value => Number.isFinite(value) ? value.toLocaleString() + ' MiB' : 'Unknown';
+    const pressure = {
+      'within-budget': 'Within budget',
+      'reserve-pressure': 'Reserve pressure',
+      'capacity-shortfall': 'Capacity shortfall'
+    }[budget?.pressure] || 'Unknown';
+    for (const [id, value] of [
+      ['diag-memory-available', mib(budget?.availableMiB)],
+      ['diag-memory-reserve', mib(budget?.systemReserveMiB)],
+      ['diag-memory-active', mib(budget?.activeReservationsMiB)],
+      ['diag-memory-remaining', mib(budget?.remainingMiB)],
+      ['diag-memory-pressure', pressure]
+    ]) document.getElementById(id).textContent = value;
+  }
   async function refreshDiagnostics() {
     if (loadingDiagnostics) return;
     loadingDiagnostics = true;
@@ -547,6 +574,7 @@ if (diagnosticsRoot) {
       if (!response.ok) throw new Error('Local diagnostics request failed (' + response.status + ').');
       diagnosticsReport = await response.json();
       const summary = diagnosticsReport.summary;
+      renderMemoryBudget(diagnosticsReport.memoryBudget);
       renderConcurrencyLimits(diagnosticsReport.concurrencyLimits);
       renderCancellationRows(diagnosticsReport.cancellableInference || []);
       for (const [id, value] of [
@@ -603,6 +631,7 @@ if (diagnosticsRoot) {
       document.getElementById('diag-inference-active').textContent = '—';
       document.getElementById('diag-inference-depth').textContent = '—';
       renderInferenceMemory(null);
+      renderMemoryBudget(null);
       renderResidentModels(null);
       renderRunnerRows(null);
       renderConcurrencyLimits(null);
