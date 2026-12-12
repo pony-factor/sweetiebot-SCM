@@ -26,6 +26,7 @@ import urllib.request
 
 import inference_ipc
 import ollama_scheduler
+from model_residency import REGISTRY
 
 try:
     import coreml_backend
@@ -248,8 +249,20 @@ def handle_request(value):
     return ollama_request(endpoint, body, timeout, priority, include_queue_wait)
 
 
+def handle_residency(payload):
+    """Read live manager-owned Core ML observations without loading a runner."""
+    if payload != {}:
+        raise ValueError("Invalid residency request")
+    if coreml_backend is None:
+        return {"models": None}
+    _, records = REGISTRY.snapshot()
+    return {"models": sorted({record.model for record in records
+                              if record.backend == "coreml"})}
+
+
 def handlers():
-    return {"inference.request": handle_request}
+    return {"inference.request": handle_request,
+            "inference.residency": handle_residency}
 
 
 def stop_event():

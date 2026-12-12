@@ -21,7 +21,8 @@ from pathlib import Path
 import re
 
 from sweetiebot_diagnostics import log_path
-from ollama_scheduler import read_inference_diagnostics
+from ollama_scheduler import read_inference_diagnostics, probe_running_models, reconcile_running_models
+import inference_ipc
 
 MARKER = "sweetiebot-background-commit.json"
 MAX_FILE_BYTES = 2 * 1024 * 1024
@@ -111,6 +112,29 @@ def _events():
     return sorted(result, key=lambda e: e["timestamp"], reverse=True)
 
 
+def resident_models():
+    """Observe local runners only; unavailable observations are not empty."""
+    try:
+        models = reconcile_running_models(probe_running_models())
+        ollama = sorted({model["name"] for model in models})
+    except Exception:
+        ollama = None
+    coreml = None
+    try:
+        # Do not launch a manager for a read-only dashboard.
+        socket = inference_ipc.endpoint(inference_ipc.trusted_launch_root())
+        result = inference_ipc.request("inference.residency", {}, timeout=0.5,
+                                       socket_path=socket)
+        names = result.get("models") if isinstance(result, dict) else None
+        if isinstance(names, list) and all(isinstance(name, str) and
+                re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:/-]{0,511}", name)
+                for name in names):
+            coreml = sorted(set(names))
+    except Exception:
+        pass
+    return {"Ollama": ollama, "Core ML": coreml}
+
+
 def read_diagnostics():
     """Never expose messages, prompts, diffs, or raw job journal contents."""
     jobs, events = _active_jobs(), _events()
@@ -126,6 +150,7 @@ def read_diagnostics():
     return {
         "jobs": jobs,
         "events": recent[:60],
+        "residentModels": resident_models(),
         "summary": {
             "pending": len(jobs),
             "generating": sum(j["phase"] == "generating" for j in jobs),
@@ -185,6 +210,9 @@ DIAGNOSTICS_PANEL = """
 <div class="diagnostics-stat"><strong id="diag-inference-queue">—</strong><small>Average inference queue wait</small></div>
 </div>
 <p id="diagnostics-status" role="status" aria-live="polite">Loading diagnostics…</p>
+<h3>Currently resident models</h3>
+<p class="status">Live local Ollama runners and Core ML runners observed by this launcher's inference manager. Unavailable is not the same as empty. Model names are displayed locally and omitted from report exports.</p>
+<div class="diagnostics-scroll"><table class="diagnostics-table"><thead><tr><th>Backend</th><th>Resident model</th></tr></thead><tbody id="diagnostics-resident-models"></tbody></table></div>
 <h3>Queued commits — all repositories</h3>
 <div class="diagnostics-scroll"><table class="diagnostics-table"><thead><tr><th>Repository</th><th>Branch</th><th>Phase / issue</th><th>Job ID</th><th>Commit</th></tr></thead><tbody id="diagnostics-jobs"></tbody></table></div>
 <h3>Recent diagnostic events</h3>
@@ -227,6 +255,21 @@ if (diagnosticsRoot) {
     cell(row, message).colSpan = columns;
     parent.appendChild(row);
   };
+  function renderResidentModels(inventory) {
+    const rows = document.getElementById('diagnostics-resident-models');
+    rows.replaceChildren();
+    for (const backend of ['Ollama', 'Core ML']) {
+      const models = inventory?.[backend];
+      const names = Array.isArray(models)
+        ? (models.length ? models : ['No resident models']) : ['Unavailable'];
+      for (const name of names) {
+        const row = document.createElement('tr');
+        cell(row, backend);
+        cell(row, name);
+        rows.appendChild(row);
+      }
+    }
+  }
   function renderEventRows() {
     eventRows.replaceChildren();
     if (!diagnosticsReport || !diagnosticsReport.events.length) {
@@ -327,12 +370,14 @@ if (diagnosticsRoot) {
         commit.className = 'diagnostics-job-id';
         jobRows.appendChild(row);
       }
+      renderResidentModels(diagnosticsReport.residentModels);
       renderEventRows();
       exportButton.disabled = false;
       diagStatus.textContent = 'Updated ' + new Date().toLocaleTimeString()
         + ' · ' + summary.eventsRetained + ' retained events · '
         + summary.generated + ' timed titles · ' + summary.fallbacks + ' fallbacks';
     } catch (error) {
+      renderResidentModels(null);
       diagStatus.textContent = 'Diagnostics unavailable: ' + error.message;
     } finally {
       loadingDiagnostics = false;
@@ -341,7 +386,8 @@ if (diagnosticsRoot) {
   document.getElementById('diagnostics-refresh').addEventListener('click', refreshDiagnostics);
   exportButton.addEventListener('click', () => {
     if (!diagnosticsReport) return;
-    const url = URL.createObjectURL(new Blob([JSON.stringify(diagnosticsReport, null, 2)], {type: 'application/json'}));
+    const {residentModels, ...exportedReport} = diagnosticsReport;
+    const url = URL.createObjectURL(new Blob([JSON.stringify(exportedReport, null, 2)], {type: 'application/json'}));
     const link = document.createElement('a');
     link.href = url;
     link.download = 'sweetiebot-diagnostics.json';

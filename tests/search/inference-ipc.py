@@ -50,10 +50,13 @@ class InferenceIPCTests(unittest.TestCase):
         self.addCleanup(thread.join, 6)
         return thread
 
-    def test_only_manager_request_operation_is_allowed(self):
-        self.assertEqual(ipc.INFERENCE_OPERATIONS, frozenset({'inference.request'}))
+    def test_only_manager_request_and_residency_operations_are_allowed(self):
+        self.assertEqual(ipc.INFERENCE_OPERATIONS, frozenset({'inference.request', 'inference.residency'}))
         self.assertTrue(ipc.valid_request({
             'version': ipc.VERSION, 'operation': 'inference.request', 'payload': {}
+        }))
+        self.assertTrue(ipc.valid_request({
+            'version': ipc.VERSION, 'operation': 'inference.residency', 'payload': {}
         }))
 
     def test_command_operations_are_rejected_by_both_clients(self):

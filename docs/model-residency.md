@@ -136,3 +136,13 @@ eviction. It does not start Ollama, download models, pin runners, or retry
 failed loads. A successful load must be observed with the expected digest.
 The feature is limited to the existing local Ollama generation transport;
 Core ML and embedding-specific prewarming are not enabled by this setting.
+
+## Settings diagnostics
+
+The local Diagnostics dashboard refreshes resident model names by backend using
+Ollama's bounded local running-model probe and the current trusted launcher's
+existing inference manager registry for Core ML. It does not start a manager,
+load models, or contact external services. Empty and unavailable inventories
+are distinct. Other launchers' Core ML workers are not inferred from installed
+models or historical requests. Model names in this view are not included in
+new diagnostic logs or report exports.

@@ -322,8 +322,23 @@ class InferenceManagerTests(unittest.TestCase):
             "manager_error": "http", "status": 503, "queue_wait_ms": 500,
         })
 
-    def test_handler_registry_exposes_only_the_validated_request_operation(self):
-        self.assertEqual(manager.handlers(), {"inference.request": manager.handle_request})
+    def test_handler_registry_exposes_only_validated_operations(self):
+        self.assertEqual(manager.handlers(), {"inference.request": manager.handle_request,
+                                             "inference.residency": manager.handle_residency})
+
+    def test_residency_reports_only_live_coreml_models(self):
+        from model_residency import ModelResidencyRegistry
+        registry = ModelResidencyRegistry()
+        registry.coreml_loaded("worker", "live:model", lambda: True)
+        registry.coreml_loaded("dead", "dead:model", lambda: False)
+        with patch.object(manager, "REGISTRY", registry), patch.object(manager, "coreml_backend", Mock()):
+            self.assertEqual(manager.handle_residency({}), {"models": ["live:model"]})
+            registry.coreml_exited("worker")
+            self.assertEqual(manager.handle_residency({}), {"models": []})
+            with self.assertRaises(ValueError):
+                manager.handle_residency({"model": "unrequested"})
+        with patch.object(manager, "coreml_backend", None):
+            self.assertEqual(manager.handle_residency({}), {"models": None})
 
 
 if __name__ == "__main__":
