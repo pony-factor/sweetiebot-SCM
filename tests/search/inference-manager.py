@@ -150,6 +150,26 @@ class InferenceManagerTests(unittest.TestCase):
                 self.assertEqual(slots[0][1]["reserve_mib"], 0)
                 self.assertEqual(slots[0][1]["source"], "commit")
 
+    def test_provider_model_load_timing_reaches_request_diagnostics(self):
+        slots = []
+        payload = {"model": "spell:test", "prompt": "Fix typo", "stream": False}
+        response = {"response": "fixed", "load_duration": 123456789}
+        with patch.object(manager, "OPENER", FakeOpener(LOCAL_METADATA, response)), patch.object(
+            manager.ollama_scheduler, "request_slot", side_effect=self.fake_slot(slots)
+        ):
+            self.assertEqual(manager.handle_request(self.request("/api/generate", payload)), response)
+        self.assertEqual(slots[0][1]["load_metrics"], {"ollama_load_ns": 123456789})
+        slots.clear()
+        with patch.object(manager, "coreml_backend", Mock()), patch.object(
+            manager, "_COREML_HANDLER", return_value={"response": "fixed", "model_load_duration_ns": 0}
+        ), patch.object(manager.ollama_scheduler, "request_slot", side_effect=self.fake_slot(slots)):
+            result = manager.handle_request(self.request(
+                "/api/generate", payload, backend="coreml", coreml_command="/local/coreml-worker",
+                coreml_models=["spell:test"],
+            ))
+        self.assertEqual(result, {"response": "fixed"})
+        self.assertEqual(slots[0][1]["load_metrics"], {"coreml_load_ns": 0})
+
     def test_coreml_generation_uses_the_same_scheduler_and_manager_owned_worker(self):
         slots = []
         response = {"response": '{"subject":"Fix spelling"}'}

@@ -78,7 +78,8 @@ DIAGNOSTIC_EVENTS = frozenset({"inference_queued", "inference_admitted", "infere
 DIAGNOSTIC_OUTCOMES = frozenset({"queued", "admitted", "completed", "failed", "queue_timeout", "queue_full", "cancelled", "abandoned"})
 DIAGNOSTIC_NUMBERS = ("queue_ms", "duration_ms", "reserve_mib", "available_mib", "active_count",
                       "swap_in_bytes", "swap_out_bytes", "ollama_model_bytes", "ollama_vram_bytes",
-                      "ollama_weight_estimate_bytes", "ollama_reconciled_bytes")
+                      "ollama_weight_estimate_bytes", "ollama_reconciled_bytes",
+                      "ollama_load_ns", "coreml_load_ns")
 
 
 class QueueFullError(BlockingIOError):
@@ -121,6 +122,12 @@ def diagnostic_record(item):
         if type(value) is int and 0 <= value <= 2**53 - 1:
             result[key] = value
     return result
+
+
+def response_load_ns(result, key="load_duration"):
+    """Accept only bounded, integer backend-reported nanoseconds."""
+    value = result.get(key) if isinstance(result, dict) else None
+    return value if type(value) is int and 0 <= value <= 2**53 - 1 else None
 
 
 def write_diagnostic(directory, **fields):
@@ -1042,7 +1049,8 @@ def workload_priority():
 def request_slot(priority="interactive", *, wait_timeout=WAIT_SECONDS,
                  cancelled=lambda: False, directory=None, reserve_mib=0, context_tokens=None,
                  memory_probe=available_memory_mib, source="unknown", operation="unknown",
-                 group_key="", resident_key=None, residency_probe=probe_residency, model_key=""):
+                 group_key="", resident_key=None, residency_probe=probe_residency, model_key="",
+                 load_metrics=None):
     """Hold a request lease and optional conservative memory reservation.
 
     Persist priority, arrival, context and memory reservation metadata, and
@@ -1229,6 +1237,12 @@ def request_slot(priority="interactive", *, wait_timeout=WAIT_SECONDS,
             else:
                 snapshot = refresh_ollama_residency(directory, probe=lambda: None)
             memory = snapshot["memory"] if snapshot is not None else None
+        if (admitted is not None and outcome == "completed" and operation in INFERENCE_ENDPOINTS
+                and isinstance(load_metrics, dict)):
+            key = "coreml_load_ns" if source == "coreml" else "ollama_load_ns"
+            sample = response_load_ns(load_metrics, key)
+            if sample is not None:
+                memory = {**(memory or {}), key: sample}
         report("inference_finished", outcome, memory=memory, now=finished_at)
 
 
@@ -1357,13 +1371,20 @@ def main():
     # The extension holds stdin open during its HTTP request. Parent exit
     # closes the pipe even if its request was still queued.
     cancelled = lambda: bool(select.select([sys.stdin], [], [], 0)[0])
+    load_metrics = {}
     try:
         with request_slot(args.lease, cancelled=cancelled, reserve_mib=args.reserve_mib,
                           context_tokens=args.context_tokens, source=args.source,
                           operation=args.operation, group_key=args.group_key,
-                          resident_key=residency_key(args.operation, metadata), model_key=args.model_key):
+                          resident_key=residency_key(args.operation, metadata), model_key=args.model_key,
+                          load_metrics=load_metrics):
             print("ready", flush=True)
-            status = sys.stdin.buffer.read(1)
+            # The extension writes one small atomic completion message. Legacy
+            # one-byte statuses remain valid; do not wait for optional timing.
+            completion = os.read(sys.stdin.fileno(), 32)
+            status = completion[:1]
+            if status == b"1" and re.fullmatch(rb":[0-9]{1,16}", completion[1:]):
+                load_metrics["ollama_load_ns"] = int(completion[2:])
             if status == b"0":
                 raise ClientFailed()
             if status == b"2":
