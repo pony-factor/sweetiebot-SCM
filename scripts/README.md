@@ -18,6 +18,7 @@ double-clicked on macOS or run with `bash scripts/install.command`. It builds
 
 - `ai-commit.py`, `background-commit.py`, `sweetiebot-async-commit.py`: commit wrappers and durable finalization.
 - `inference-manager.py`, `inference-ipc.py`: shared local inference routing and the private account-wide manager socket.
+- `unified-memory-benchmark.py`: sample peak system-wide unified-memory use during a local workload on Apple Silicon.
 - `local-codex-commit.py`, `post-commit-spellcheck.py`, `commit-hotkey.py`: co-author commits, spellchecking, and shortcuts.
 - `commit-diagnostics-dashboard.py`, `sweetiebot-diagnostics.py`: operational diagnostics.
 - `branch-names.py`, `branch-name-packs.json`: branch-name selection and character packs.
