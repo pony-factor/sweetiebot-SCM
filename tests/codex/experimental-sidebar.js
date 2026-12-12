@@ -163,7 +163,7 @@ function testRenderer() {
   receiveState([a, { ...b, messages: [{ ...tool, text: "updated output" }], durationMs: 65000 }]);
   assert.equal(el("messages").children[0].children[0].open, true);
   assert.equal(el("elapsed").textContent, "Last turn · 1:05");
-  receiveState([a, { ...b, account: { type: "chatgpt", plan: "plus", workspace: "Personal" }, canRefreshUsage: true, limits: { observedAt: Date.now(), ordinaryAllowed: false, buckets: [{ name: "Codex", primary: { usedPercent: 25, minutes: 300, resetsAt: 0 }, secondary: { usedPercent: 50, minutes: 10080, resetsAt: null } }] }, tokenUsage: { total: 400, last: 100, contextWindow: 1000 } }]);
+  receiveState([a, { ...b, messages: [{ ...tool, text: "updated output" }], account: { type: "chatgpt", plan: "plus", workspace: "Personal" }, canRefreshUsage: true, limits: { observedAt: Date.now(), ordinaryAllowed: false, buckets: [{ name: "Codex", primary: { usedPercent: 25, minutes: 300, resetsAt: 0 }, secondary: { usedPercent: 50, minutes: 10080, resetsAt: null } }] }, tokenUsage: { total: 400, last: 100, contextWindow: 1000 } }]);
   assert.equal(el("accountInfo").textContent, "ChatGPT · plus · Personal");
   assert.match(el("quotaInfo").textContent, /5-hour: 75% remaining.*Reset time reached; refresh to verify/);
   assert.match(el("quotaInfo").textContent, /Weekly: 50% remaining/);
