@@ -21,6 +21,7 @@ import math
 from pathlib import Path
 import signal
 import threading
+from time import monotonic
 import urllib.error
 import urllib.request
 
@@ -131,7 +132,30 @@ def _manager_error(error, waited):
     return response
 
 
+def remaining_budget(deadline):
+    remaining = deadline - monotonic()
+    if remaining <= 0:
+        raise TimeoutError("Feature inference deadline exceeded")
+    return remaining
+
+
+def checked_result(endpoint, result, deadline):
+    remaining_budget(deadline)
+    if (not isinstance(result, dict)
+            or (endpoint == "/api/generate" and not isinstance(result.get("response"), str))):
+        raise ValueError("Invalid inference provider response")
+    return result
+
+
+def queue_timeout(timeout, include_queue_wait):
+    # Only commit generation explicitly excludes shared admission from its budget.
+    return ollama_scheduler.WAIT_SECONDS if include_queue_wait else min(
+        timeout, ollama_scheduler.WAIT_SECONDS,
+    )
+
+
 def ollama_request(endpoint, body, timeout, priority, include_queue_wait=False):
+    deadline = monotonic() + timeout
     prepared = ollama_scheduler.inference_payload(endpoint, body)
     reservation = ollama_scheduler.reservation_mib(endpoint, prepared)
     group = ollama_scheduler.model_group_key(endpoint, prepared)
@@ -142,7 +166,10 @@ def ollama_request(endpoint, body, timeout, priority, include_queue_wait=False):
         with ollama_scheduler.request_slot(
             priority, reserve_mib=reservation, source="commit", operation=endpoint,
             group_key=group, resident_key=resident, model_key=model,
+            wait_timeout=queue_timeout(timeout, include_queue_wait),
         ) as waited:
+            if include_queue_wait:
+                deadline = monotonic() + timeout
             data = json.dumps(prepared).encode("utf-8") if prepared is not None else None
             request = urllib.request.Request(
                 OLLAMA_BASE + endpoint, data=data,
@@ -150,7 +177,7 @@ def ollama_request(endpoint, body, timeout, priority, include_queue_wait=False):
                 method="POST" if data is not None else "GET",
             )
             try:
-                response = OPENER.open(request, timeout=timeout)
+                response = OPENER.open(request, timeout=remaining_budget(deadline))
             except urllib.error.URLError as error:
                 # Only a refused, read-only inventory probe may start Ollama.
                 # Never replay a generation request or recover after a slow response.
@@ -158,10 +185,16 @@ def ollama_request(endpoint, body, timeout, priority, include_queue_wait=False):
                         or not isinstance(error.reason, ConnectionRefusedError)
                         or ollama_concurrency is None):
                     raise
+                remaining_budget(deadline)
+                # The inventory client explicitly allows this bounded recovery.
+                recovery_start = monotonic()
                 ollama_concurrency.recover(OLLAMA_BASE, 15)
-                response = OPENER.open(request, timeout=timeout)
+                deadline += min(15, monotonic() - recovery_start)
+                response = OPENER.open(request, timeout=remaining_budget(deadline))
             with response:
-                result = json.loads(response.read().decode("utf-8"))
+                result = checked_result(
+                    endpoint, json.loads(response.read().decode("utf-8")), deadline,
+                )
     except Exception as error:
         if include_queue_wait:
             return _manager_error(error, waited)
@@ -182,7 +215,7 @@ def _load_coreml_runner(identity):
 
 def _execute_coreml_request(worker, request):
     return coreml_backend.generate_with_worker(
-        worker, request["payload"], request["timeout"],
+        worker, request["payload"], remaining_budget(request["deadline"]),
     )
 
 
@@ -217,6 +250,7 @@ def coreml_request(endpoint, body, timeout, priority, command, models,
         if include_queue_wait:
             return _manager_error(error, 0)
         raise error
+    deadline = monotonic() + timeout
     reservation = ollama_scheduler.reservation_mib(endpoint, body)
     model = ollama_scheduler.model_identity(endpoint, body, backend="coreml")
     waited = 0.0
@@ -224,12 +258,17 @@ def coreml_request(endpoint, body, timeout, priority, command, models,
         with ollama_scheduler.request_slot(
             priority, reserve_mib=reservation, source="coreml",
             operation=endpoint, model_key=model,
+            wait_timeout=queue_timeout(timeout, include_queue_wait),
         ) as waited:
+            if include_queue_wait:
+                deadline = monotonic() + timeout
+            remaining_budget(deadline)
             result = _COREML_HANDLER({
                 "command": command,
                 "payload": body,
-                "timeout": timeout,
+                "deadline": deadline,
             })
+            result = checked_result(endpoint, result, deadline)
     except Exception as error:
         if include_queue_wait:
             return _manager_error(error, waited)
