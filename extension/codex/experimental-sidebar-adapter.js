@@ -36,6 +36,7 @@ function registerConversationAdapter(vscode, context, backend, transport = { cre
   register("dispatch", options => dispatcher.dispatch(options, options.text));
   register("dispatchStatus", options => dispatcher.status(options));
   register("reviewDispatch", async options => {
+    options = { cwd: options.cwd, threadId: options.threadId, requestId: options.requestId };
     if (!validThreadId(options.threadId) || !validThreadId(options.requestId)) return { status: "invalid" };
     const current = await dispatcher.status(options);
     if (!["reserved", "admitted", "uncertain"].includes(current.status)) return current;
@@ -44,6 +45,7 @@ function registerConversationAdapter(vscode, context, backend, transport = { cre
     return dispatcher.review(options);
   });
   register("createRoute", async options => {
+    options = { cwd: options.cwd, threadId: options.threadId };
     const id = options.threadId;
     if (!validThreadId(id) || !backend.canRoute(id)) return { status: "unavailable" };
     const target = backend.sessions().find(session => session.threadId === id);
