@@ -196,7 +196,7 @@ function testRenderer() {
       mcp: [], skills: [
         { key: "0", name: "skill-creator", displayName: "Skill Creator", enabled: true, hasPath: true },
         { key: "1", name: "disabled-skill", displayName: "Disabled Skill", enabled: false, hasPath: true }
-      ], apps: [], instructionSources: []
+      ], apps: [{ id: "github", name: "GitHub", description: "Repository connector", accessible: true, enabled: true, callable: false, pluginDisplayNames: ["GitHub Tools"], tools: [{ name: "search", title: "Search", isEnabled: true, isReadOnly: true }] }], instructionSources: ["/workspace/AGENTS.md"]
     }
   }]);
   el("skillsList").children[0].children.find(child => child.textContent === "Use next message").onclick();
