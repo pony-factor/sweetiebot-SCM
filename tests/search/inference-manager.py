@@ -188,10 +188,18 @@ class InferenceManagerTests(unittest.TestCase):
             # uses the real account-wide scheduler in an isolated directory.
             real_slot = scheduler.request_slot
 
+            privacy_ready = threading.Event()
+
             def slot(*args, **kwargs):
-                admissions.append((kwargs["source"], kwargs["group_key"], kwargs["model_key"]))
+                if kwargs["operation"] in scheduler.INFERENCE_ENDPOINTS:
+                    admissions.append((kwargs["source"], kwargs["group_key"], kwargs["model_key"]))
+                    if kwargs["source"] == "privacy":
+                        privacy_ready.set()
+                # Keep the caller's shorter admission deadline, while bounding
+                # this fixture's wait even for clients using the default.
+                kwargs["wait_timeout"] = min(kwargs.get("wait_timeout", 5), 5)
                 return real_slot(*args, **kwargs, directory=directory,
-                                 memory_probe=lambda: 1000000, wait_timeout=5)
+                                 memory_probe=lambda: 1000000)
 
             def at_overlap():
                 overlap.append(len(scheduler.active_reservations(directory)))
@@ -201,6 +209,17 @@ class InferenceManagerTests(unittest.TestCase):
             class Provider(BaseHTTPRequestHandler):
                 def log_message(self, *_args):
                     pass
+
+                def do_GET(self):
+                    if self.path != "/api/status":
+                        self.send_error(404)
+                        return
+                    body = json.dumps({"cloud": {"disabled": True}}).encode("utf-8")
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
 
                 def do_POST(self):
                     payload = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
@@ -255,14 +274,18 @@ class InferenceManagerTests(unittest.TestCase):
                 (sensitive_context, "workload_priority", lambda: "interactive"),
                 (sensitive_context, "OLLAMA_PORT", server.server_port),
                 (manager, "OLLAMA_BASE", origin),
+                (manager, "require_cloud_disabled", REQUIRE_CLOUD_DISABLED),
             ):
                 stack.enter_context(patch.object(target, name, replacement))
 
             privacy = sensitive_context.LocalOllama(origin)
             with ThreadPoolExecutor(max_workers=2) as pool:
+                scan = pool.submit(privacy.request, "/api/chat", privacy_payload, 15)
+                # The privacy client's exclusive metadata admission must finish
+                # before either generation holds a lease at the overlap barrier.
+                self.assertTrue(privacy_ready.wait(5), "Privacy preflight did not finish")
                 commit = pool.submit(manager.handle_request,
                                      self.request("/api/generate", commit_payload, timeout=15))
-                scan = pool.submit(privacy.request, "/api/chat", privacy_payload, 15)
                 first, second = commit.result(20), scan.result(20)
 
             self.assertEqual(first["response"], "commit fixture")
@@ -288,7 +311,8 @@ class InferenceManagerTests(unittest.TestCase):
             self.assertEqual([(row["name"], row["digest"], row["context_length"])
                               for row in snapshot["models"]], [(model, digest, 8192)])
             finished = [row for row in scheduler.read_inference_diagnostics(directory)
-                        if row["event"] == "inference_finished"]
+                        if row["event"] == "inference_finished"
+                        and row["operation"] in scheduler.INFERENCE_ENDPOINTS]
             self.assertEqual(len(finished), 2)
             self.assertEqual({row["source"] for row in finished}, {"commit", "privacy"})
             self.assertTrue(all(row["outcome"] == "completed" for row in finished))
