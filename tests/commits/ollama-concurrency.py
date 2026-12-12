@@ -412,6 +412,52 @@ class SystemMemoryReserveTests(unittest.TestCase):
                 self.assertEqual(scheduler.system_memory_reserve_mib(), 4096)
 
 
+class InferencePriorityPreferenceTests(unittest.TestCase):
+    def test_global_preferences_preserve_default_and_validate_choices(self):
+        for source, feature in (
+            ("commit", "commit"), ("coreml", "commit"), ("search", "search"),
+            ("review", "review"), ("privacy", "privacy"), ("inkwell", "inkwell"),
+            ("settings", "settings"), ("picker", "settings"),
+        ):
+            for value, expected in (("normal", "normal"), ("interactive", "interactive"),
+                                    ("background", "background"), ("default", "interactive"),
+                                    ("invalid", "interactive"), ("", "interactive")):
+                with self.subTest(source=source, value=value), patch.object(
+                    scheduler.subprocess, "run",
+                    return_value=SimpleNamespace(returncode=0, stdout=value),
+                ) as run:
+                    self.assertEqual(scheduler.preferred_priority("interactive", source), expected)
+                    self.assertEqual(run.call_args.args[0], [
+                        "git", "config", "--global", "--get",
+                        f"sweetiebot.inference-priority-{feature}",
+                    ])
+                    self.assertEqual(run.call_args.kwargs["cwd"], Path.home())
+        with patch.object(scheduler.subprocess, "run") as run:
+            self.assertEqual(scheduler.preferred_priority("background", "unknown"), "background")
+            run.assert_not_called()
+        with patch.object(scheduler.subprocess, "run",
+                          return_value=SimpleNamespace(returncode=1, stdout="interactive")):
+            self.assertEqual(scheduler.preferred_priority("background", "commit"), "background")
+        for error in (OSError(), subprocess.TimeoutExpired("git", 2)):
+            with patch.object(scheduler.subprocess, "run", side_effect=error):
+                self.assertEqual(scheduler.preferred_priority("background", "commit"), "background")
+
+    def test_effective_priority_reaches_admission_and_diagnostics(self):
+        with tempfile.TemporaryDirectory() as folder:
+            directory = Path(folder)
+            with patch.object(scheduler, "preferred_priority", return_value="background") as preference:
+                with scheduler.request_slot("interactive", directory=directory,
+                                            source="review", operation="/api/show"):
+                    pass
+            preference.assert_called_once_with("interactive", "review")
+            records = scheduler.read_inference_diagnostics(directory)
+            self.assertEqual(len(records), 3)
+            self.assertEqual({record["priority"] for record in records}, {"background"})
+            self.assertEqual({record["event"] for record in records}, {
+                "inference_queued", "inference_admitted", "inference_finished",
+            })
+
+
 class SharedSchedulerTests(unittest.TestCase):
     def test_managed_backend_capabilities_require_the_live_startup_lease(self):
         with tempfile.TemporaryDirectory() as folder:
