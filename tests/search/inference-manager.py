@@ -429,8 +429,9 @@ class InferenceManagerTests(unittest.TestCase):
         wall = Mock(return_value=10)
         wake = manager.WakeRecovery(wall, lambda: 10)
         wall.return_value = 70
-        opener = FakeOpener(urllib.error.URLError(TimeoutError()), {"models": []},
-                            urllib.error.URLError(ConnectionRefusedError()))
+        timeout_error = urllib.error.URLError(TimeoutError())
+        refusal = urllib.error.URLError(ConnectionRefusedError())
+        opener = FakeOpener(timeout_error, {"models": []}, refusal)
         recovery = SimpleNamespace(recover=Mock())
         request = self.request("/api/generate", {
             "model": "spell:test", "prompt": "Fix typo", "stream": False,
@@ -438,12 +439,20 @@ class InferenceManagerTests(unittest.TestCase):
         with patch.object(manager, "OPENER", opener), patch.object(
             manager.ollama_scheduler, "request_slot", side_effect=self.fake_slot([])
         ), patch.object(manager, "ollama_concurrency", recovery):
-            with self.assertRaises(urllib.error.URLError):
+            with self.assertRaises(urllib.error.URLError) as first:
                 manager.handle_request(request, wake)
-            with self.assertRaises(urllib.error.URLError):
+            self.assertIs(first.exception, timeout_error)
+            self.assertEqual([req.get_method() for req, _ in opener.requests], ["GET"])
+            recovery.recover.assert_not_called()
+            with self.assertRaises(urllib.error.URLError) as second:
                 manager.handle_request(request, wake)
+            self.assertIs(second.exception, refusal)
         self.assertEqual([req.get_method() for req, _ in opener.requests], ["GET", "GET", "POST"])
-        recovery.recover.assert_not_called()
+        recovery.recover.assert_called_once()
+        base, budget = recovery.recover.call_args.args
+        self.assertEqual(base, manager.OLLAMA_BASE)
+        self.assertGreater(budget, 0)
+        self.assertLessEqual(budget, 5)
 
     def test_queue_wait_metadata_is_opt_in_for_commit_generation(self):
         provider_result = {"response": '{"subject":"Route through manager"}'}
