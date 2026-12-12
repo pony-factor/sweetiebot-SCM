@@ -24,6 +24,8 @@ Remove `max-active` to restore the default. An invalid or unreadable setting con
 Optional per-model ceilings use a private `model-limits.json` file in the same scheduler directory. For example, `{"qwen3:latest": 1, "nomic-embed-text": 2}` limits those models to one and two simultaneous requests respectively, across priorities, processes, and inference endpoints. Use integers from 1–64. Model names are case-insensitive and a missing tag means `:latest`; other explicit tags remain separate. Unlisted models retain the global ceiling. Missing configuration restores the default; malformed or unreadable configuration conservatively serializes requests per model. Write the file atomically with mode 0600, as with `max-active`. Lowering a limit does not cancel active work. Saturated models do not prevent eligible queued models from using remaining capacity. Global, reserved interactive, memory, and exclusive constraints remain independent. Update all installed scheduler helpers together.
 
 
+Optional model residency preferences use a private `model-residency-preferences.json` in the same scheduler directory. Set an optional default idle lifetime and per-model overrides in seconds (0–86400, or -1 for indefinite retention). For the format, precedence, and limitations, see [account-wide residency preferences](model-residency.md#account-wide-residency-preferences).
+
 | Section | What it changes |
 | --- | --- |
 | Message bar, Source control | Commit buttons/hotkeys, Codex co-author icon upload/reset, push toggle, branch strip, sync counts/arrows, labels, whitespace |

@@ -820,6 +820,50 @@ class SharedSchedulerTests(unittest.TestCase):
                 explicit = {**payload, "keep_alive": lifetime}
                 self.assertEqual(scheduler.inference_payload(endpoint, explicit)["keep_alive"], lifetime)
 
+    def test_residency_preferences_are_live_private_and_shared(self):
+        js = Path(scheduler.__file__).resolve().parents[1] / "extension/search/ollama-scheduler.js"
+        script = ("const s = require(process.argv[1]); "
+                  "console.log(JSON.stringify(JSON.parse(process.argv[3]).map(([e,p]) => "
+                  "s.inferencePayload(e,p,process.argv[2]))));")
+        cases = [(endpoint, {"model": name, "input": "text"})
+                 for endpoint in ("/api/generate", "/api/chat", "/api/embed", "/api/embeddings")
+                 for name in ("warm", "WARM:latest", "cold:latest", "other")]
+        cases += [("/api/embed", {"model": "warm", "input": "text", "keep_alive": 0}),
+                  ("/api/show", {"model": "warm"})]
+        with tempfile.TemporaryDirectory() as folder:
+            directory = Path(folder)
+            config = directory / "model-residency-preferences.json"
+
+            def check(expected):
+                python = [scheduler.inference_payload(e, p, directory) for e, p in cases]
+                self.assertEqual([p.get("keep_alive") for p in python], expected * 4 + [0, None])
+                node = subprocess.run(["node", "-e", script, str(js), folder, json.dumps(cases)],
+                                      capture_output=True, text=True, check=True, timeout=10)
+                self.assertEqual(json.loads(node.stdout), python)
+
+            check(["30m"] * 4)
+            config.write_text(json.dumps({"default": 120, "models": {"warm": -1, "cold": 0}}))
+            config.chmod(0o600)
+            check([-1, -1, 0, 120])
+            config.write_text(json.dumps({"default": 1800, "models": {"warm": 15}}))
+            check([15, 15, "30m", "30m"])
+            config.chmod(0o644)
+            check(["30m"] * 4)
+            config.chmod(0o600)
+            for bad in ({"default": True}, {"default": 86401}, {"default": -2},
+                        {"default": 1.5}, {"models": {"warm": 0, "WARM:latest": -1}},
+                        {"models": []}, {"unknown": 1}):
+                config.write_text(json.dumps(bad))
+                check(["30m"] * 4)
+            config.write_bytes(b"x" * 65537)
+            check(["30m"] * 4)
+            config.unlink()
+            target = directory / "target"
+            target.write_text('{"default": 0}')
+            target.chmod(0o600)
+            config.symlink_to(target)
+            check(["30m"] * 4)
+
     def test_keep_alive_policy_matches_javascript_and_grouping(self):
         policy = json.loads(Path(scheduler.__file__).with_name("model-keep-alive.json").read_text())
         self.assertEqual(scheduler.MODEL_KEEP_ALIVE, policy["default"])
