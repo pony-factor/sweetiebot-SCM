@@ -22,6 +22,7 @@ from pathlib import Path
 import signal
 import threading
 import time
+from time import monotonic
 import urllib.error
 import urllib.request
 
@@ -231,6 +232,28 @@ def _manager_error(error, waited):
     return response
 
 
+def remaining_budget(deadline):
+    remaining = deadline - monotonic()
+    if remaining <= 0:
+        raise TimeoutError("Feature inference deadline exceeded")
+    return remaining
+
+
+def checked_result(endpoint, result, deadline):
+    remaining_budget(deadline)
+    if (not isinstance(result, dict)
+            or (endpoint == "/api/generate" and not isinstance(result.get("response"), str))):
+        raise ValueError("Invalid inference provider response")
+    return result
+
+
+def queue_timeout(timeout, include_queue_wait):
+    # Only commit generation explicitly excludes shared admission from its budget.
+    return ollama_scheduler.WAIT_SECONDS if include_queue_wait else min(
+        timeout, ollama_scheduler.WAIT_SECONDS,
+    )
+
+
 class WakeRecovery:
     """Revalidate the local backend after a suspended or delayed heartbeat.
 
@@ -302,10 +325,10 @@ class WakeRecovery:
 
 
 def open_ollama_request(request, timeout, retry_inventory=False):
-    deadline = time.monotonic() + timeout
+    deadline = monotonic() + timeout
     try:
         inference_ipc.ensure_request_active()
-        response = OPENER.open(request, timeout=timeout)
+        response = OPENER.open(request, timeout=remaining_budget(deadline))
     except urllib.error.URLError as error:
         # A refused connection can indicate a terminated server. Reuse
         # the account-wide startup lease; never restart on a timeout,
@@ -313,7 +336,7 @@ def open_ollama_request(request, timeout, retry_inventory=False):
         if (not isinstance(error.reason, ConnectionRefusedError)
                 or ollama_concurrency is None):
             raise
-        remaining = deadline - time.monotonic()
+        remaining = deadline - monotonic()
         if remaining <= 0:
             raise
         inference_ipc.ensure_request_active()
@@ -324,7 +347,7 @@ def open_ollama_request(request, timeout, retry_inventory=False):
         # recovered service; never replay generation automatically.
         if not retry_inventory:
             raise
-        remaining = deadline - time.monotonic()
+        remaining = deadline - monotonic()
         if remaining <= 0:
             raise TimeoutError("Ollama recovery exhausted the request deadline") from error
         inference_ipc.ensure_request_active()
@@ -353,6 +376,7 @@ def verify_local_ollama_model(model, timeout):
 
 def ollama_request(endpoint, body, timeout, priority, include_queue_wait=False,
                    wake_recovery=None):
+    deadline = monotonic() + timeout
     if endpoint == "/api/generate":
         # Never leave output generation unbounded at the provider. Preserve
         # every explicit, validated setting and the caller's original payload.
@@ -371,18 +395,17 @@ def ollama_request(endpoint, body, timeout, priority, include_queue_wait=False,
             priority, reserve_mib=reservation, source="commit", operation=endpoint,
             group_key=group, resident_key=resident, model_key=model, load_metrics=load_metrics,
             generation_metrics=generation_metrics,
+            wait_timeout=queue_timeout(timeout, include_queue_wait),
             cancelled=inference_ipc.request_cancelled,
         ) as waited:
             inference_ipc.ensure_request_active()
+            if include_queue_wait:
+                deadline = monotonic() + timeout
             if wake_recovery is not None:
-                timeout = wake_recovery.prepare(timeout)
+                wake_recovery.prepare(remaining_budget(deadline))
             inference_ipc.ensure_request_active()
             if endpoint == "/api/generate":
-                deadline = time.monotonic() + timeout
-                verify_local_ollama_model(prepared["model"], timeout)
-                timeout = deadline - time.monotonic()
-                if timeout <= 0:
-                    raise TimeoutError("Local model verification exhausted the inference deadline")
+                verify_local_ollama_model(prepared["model"], remaining_budget(deadline))
             data = json.dumps(prepared).encode("utf-8") if prepared is not None else None
             request = urllib.request.Request(
                 OLLAMA_BASE + endpoint, data=data,
@@ -390,10 +413,13 @@ def ollama_request(endpoint, body, timeout, priority, include_queue_wait=False,
                 method="POST" if data is not None else "GET",
             )
             response = open_ollama_request(
-                request, timeout, retry_inventory=endpoint == "/api/tags" and prepared is None,
+                request, remaining_budget(deadline),
+                retry_inventory=endpoint == "/api/tags" and prepared is None,
             )
             with response:
-                result = json.loads(response.read().decode("utf-8"))
+                result = checked_result(
+                    endpoint, json.loads(response.read().decode("utf-8")), deadline,
+                )
             load_metrics["ollama_load_ns"] = ollama_scheduler.response_load_ns(result)
             if endpoint == "/api/generate":
                 generation_metrics.update(ollama_scheduler.generation_timing(result))
@@ -421,7 +447,7 @@ def _load_coreml_runner(identity):
 def _execute_coreml_request(worker, request):
     inference_ipc.ensure_request_active()
     return coreml_backend.generate_with_worker(
-        worker, request["payload"], request["timeout"],
+        worker, request["payload"], remaining_budget(request["deadline"]),
     )
 
 
@@ -456,6 +482,7 @@ def coreml_request(endpoint, body, timeout, priority, command, models,
         if include_queue_wait:
             return _manager_error(error, 0)
         raise error
+    deadline = monotonic() + timeout
     reservation = ollama_scheduler.reservation_mib(endpoint, body)
     model = ollama_scheduler.model_identity(endpoint, body, backend="coreml")
     load_metrics = {}
@@ -464,14 +491,19 @@ def coreml_request(endpoint, body, timeout, priority, command, models,
         with ollama_scheduler.request_slot(
             priority, reserve_mib=reservation, source="coreml",
             operation=endpoint, model_key=model, load_metrics=load_metrics,
+            wait_timeout=queue_timeout(timeout, include_queue_wait),
             cancelled=inference_ipc.request_cancelled,
         ) as waited:
             inference_ipc.ensure_request_active()
+            if include_queue_wait:
+                deadline = monotonic() + timeout
+            remaining_budget(deadline)
             result = _COREML_HANDLER({
                 "command": command,
                 "payload": body,
-                "timeout": timeout,
+                "deadline": deadline,
             })
+            result = checked_result(endpoint, result, deadline)
             load_metrics["coreml_load_ns"] = ollama_scheduler.response_load_ns(result, "model_load_duration_ns")
             if isinstance(result, dict) and "model_load_duration_ns" in result:
                 result = {key: value for key, value in result.items() if key != "model_load_duration_ns"}

@@ -164,6 +164,16 @@ server. Timeouts, connection resets, HTTP errors, and interrupted responses
 do not trigger startup or replay. Running externally managed servers and
 their configuration remain untouched.
 
+Feature requests retain their requested timeout, including scheduler admission
+and Core ML cold-start acquisition. Expired requests do not begin generation;
+late or malformed provider responses are rejected. Commit generation alone opts
+into separate, bounded queue-wait accounting to preserve its existing retry
+budget. Ollama startup and wake recovery also consume the remaining request budget.
+The manager forwards feature-specific structured output and token options;
+commit titles, subject spellcheck, and filename spellcheck still use their own
+output validators. Filename spellcheck uses the same deadline policy as subject
+spellcheck rather than the commit-generation queue-wait exception.
+
 Run the cross-language regression tests with
 `python3 tests/search/inference-ipc.py` and the manager routing regressions with
 `python3 tests/search/inference-manager.py` (Node.js is required for the
