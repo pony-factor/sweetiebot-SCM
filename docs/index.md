@@ -16,6 +16,6 @@ The [root README](../README.md) provides a short overview. These guides document
 | [Troubleshooting](troubleshooting.md) | Diagnostics and non-destructive first steps |
 | [Development and testing](development-and-testing.md) | Source map, CI inventory and documentation standards |
 
-Specialized guides: [AI review thread replies](ai-review-reply.md) and [distinct GitHub App identities](distinct-github-apps.md).
+Specialized guides: [AI review thread replies](ai-review-reply.md), [distinct GitHub App identities](distinct-github-apps.md), and [model residency and memory budgeting](model-residency.md).
 
 **Status:** Documentation describes features present in the audited revision, not unmerged proposals. Some functionality is opt-in or depends on Ollama, `gh`, separate local runners, GitHub permissions, supported VS Code/Codex patch anchors or macOS integration. A source file or test file is not proof of a passing live execution. Prefer current Magic Settings for effective configuration.
