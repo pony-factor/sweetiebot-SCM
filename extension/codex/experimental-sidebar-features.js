@@ -1,0 +1,99 @@
+"use strict";
+
+const path = require("node:path");
+const fs = require("node:fs/promises");
+
+const MAX_TEXT = 100000;
+const MAX_DIFF = 1000000;
+const MAX_ATTACHMENT = 5 * 1024 * 1024;
+const MAX_ATTACHMENTS = 4;
+
+function bounded(value, max = MAX_TEXT) {
+  return typeof value === "string" ? value.slice(0, max) : "";
+}
+
+function normalizeModels(data) {
+  return (Array.isArray(data) ? data : []).slice(0, 200).filter(m =>
+    m && typeof m.model === "string" && m.model.length <= 256 && !m.hidden).map(m => ({
+    model: m.model,
+    label: bounded(m.displayName, 120) || m.model,
+    efforts: (Array.isArray(m.supportedReasoningEfforts) ? m.supportedReasoningEfforts : [])
+      .map(e => e?.reasoningEffort).filter(e => typeof e === "string" && /^[a-zA-Z0-9_-]{1,40}$/.test(e)),
+    defaultEffort: bounded(m.defaultReasoningEffort, 40),
+    image: !Array.isArray(m.inputModalities) || m.inputModalities.includes("image")
+  }));
+}
+
+function projectItem(item, turnId) {
+  if (!item || typeof item.id !== "string") return null;
+  if (item.type === "agentMessage") return { role: "Codex", id: item.id, turnId, text: bounded(item.text) };
+  if (item.type === "userMessage") {
+    return { role: "You", id: item.id, turnId, text: (Array.isArray(item.content) ? item.content : [])
+      .map(part => part?.type === "text" ? bounded(part.text) : "[Attachment]").join("\n").slice(0, MAX_TEXT) };
+  }
+  const status = bounded(item.status, 40) || "inProgress";
+  let text, files = [];
+  switch (item.type) {
+    case "commandExecution":
+      text = bounded(item.command, 2000) + (item.aggregatedOutput ? "\n" + bounded(item.aggregatedOutput, 20000) : "");
+      break;
+    case "fileChange":
+      files = (Array.isArray(item.changes) ? item.changes : []).slice(0, 100)
+        .filter(change => typeof change?.path === "string" && change.path.length <= 4096)
+        .map(change => ({ path: change.path, diff: bounded(change.diff, MAX_DIFF) }));
+      text = files.map(file => file.path).join("\n") || "File changes";
+      break;
+    case "mcpToolCall":
+      text = [bounded(item.server, 120), bounded(item.tool, 120)].filter(Boolean).join(" / ") || "MCP tool";
+      break;
+    case "dynamicToolCall": text = bounded(item.tool, 120) || "Tool call"; break;
+    case "webSearch": text = bounded(item.query, 2000) || "Web search"; break;
+    case "plan": return { role: "Codex", id: item.id, turnId, text: bounded(item.text) };
+    default: return null; // Never expose hidden reasoning or arbitrary raw tool arguments.
+  }
+  return { role: "Tool", id: item.id, turnId, kind: item.type, status, text, files };
+}
+
+function upsertItem(messages, next) {
+  if (!next) return;
+  const index = messages.findIndex(item => item.id === next.id && item.turnId === next.turnId);
+  if (index < 0) messages.push(next);
+  else messages[index] = next;
+}
+
+function inside(root, target) {
+  const relative = path.relative(root, target);
+  return relative !== "" && relative !== ".." && !relative.startsWith(".." + path.sep) && !path.isAbsolute(relative);
+}
+
+async function workspaceFile(cwd, requested, io = fs) {
+  if (typeof requested !== "string" || !requested || requested.length > 4096 || requested.includes("\0")) throw Error("Invalid file path");
+  const root = await io.realpath(cwd);
+  const candidate = path.resolve(root, requested);
+  if (!inside(root, candidate)) throw Error("File is outside the workspace");
+  const canonical = await io.realpath(candidate);
+  if (!inside(root, canonical)) throw Error("File is outside the workspace");
+  const stat = await io.stat(canonical);
+  if (!stat.isFile()) throw Error("Not a regular file");
+  return { path: canonical, size: stat.size, name: path.basename(canonical) };
+}
+
+async function attachmentFor(cwd, requested, io = fs) {
+  const file = await workspaceFile(cwd, requested, io);
+  if (file.size > MAX_ATTACHMENT) throw Error("Attachment exceeds 5 MiB");
+  const ext = path.extname(file.path).toLowerCase();
+  if ([".png", ".jpg", ".jpeg", ".webp", ".gif"].includes(ext)) {
+    // Use bytes, not a mutable path or a remote URL, for the explicit attachment.
+    const bytes = await io.readFile(file.path);
+    if (bytes.length > MAX_ATTACHMENT) throw Error("Attachment exceeds 5 MiB");
+    const mime = { ".png": "png", ".jpg": "jpeg", ".jpeg": "jpeg", ".webp": "webp", ".gif": "gif" }[ext];
+    return { name: file.name, input: { type: "image", url: "data:image/" + mime + ";base64," + bytes.toString("base64") } };
+  }
+  if (file.size > MAX_TEXT) throw Error("Text attachment exceeds 100 KB");
+  const bytes = await io.readFile(file.path);
+  if (bytes.length > MAX_TEXT || bytes.includes(0)) throw Error("Only bounded text or supported images can be attached");
+  const text = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+  return { name: file.name, input: { type: "text", text: "User-attached file " + file.name + ":\n" + text, text_elements: [] } };
+}
+
+module.exports = { MAX_TEXT, MAX_DIFF, MAX_ATTACHMENTS, bounded, normalizeModels, projectItem, upsertItem, workspaceFile, attachmentFor };
