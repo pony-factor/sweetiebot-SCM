@@ -160,27 +160,87 @@ class ArchitectureBenchmarkTests(unittest.TestCase):
         self.assertEqual(commit_payload["options"]["num_predict"], 16)
         self.assertEqual(commit_payload["format"]["required"], ["subject", "description"])
 
-    def test_unified_requester_uses_shared_manager_priorities_and_queue_wait(self):
-        calls = []
+    def test_search_scheduler_request_uses_shared_lease_and_direct_chat_endpoint(self):
+        class Lease:
+            def __enter__(self):
+                return 0.012
 
-        def manager(endpoint, payload, timeout, priority="normal",
-                    include_queue_wait=False, source="commit"):
-            calls.append((endpoint, payload, timeout, priority, include_queue_wait, source))
+            def __exit__(self, _type, _value, _traceback):
+                return False
+
+        class Scheduler:
+            def __init__(self):
+                self.slot = None
+
+            def reservation_mib(self, endpoint, payload):
+                self.asserted_endpoint = endpoint
+                self.asserted_payload = payload
+                return 9000
+
+            def model_identity(self, endpoint, payload):
+                return "local-model-identity"
+
+            def model_group_key(self, endpoint, payload):
+                return "local-model-group"
+
+            def residency_key(self, endpoint, payload):
+                return ("local-model", payload["options"]["num_ctx"])
+
+            def request_slot(self, priority, **kwargs):
+                self.slot = (priority, kwargs)
+                return Lease()
+
+        client = FakeClient()
+        scheduler = Scheduler()
+        payload = benchmark.workload_request("interactive", MODEL, 2, 24, 4096)[1]
+        result, queue_wait = benchmark.request_search_via_scheduler(
+            client, payload, 30, scheduler=scheduler,
+        )
+        self.assertEqual(result["eval_count"], 24)
+        self.assertEqual(queue_wait, 12)
+        self.assertEqual(client.calls[0][1], "/api/chat")
+        self.assertEqual(scheduler.asserted_endpoint, "/api/chat")
+        self.assertIs(scheduler.asserted_payload, payload)
+        priority, slot = scheduler.slot
+        self.assertEqual(priority, "interactive")
+        self.assertEqual(slot["source"], "search")
+        self.assertEqual(slot["operation"], "/api/chat")
+        self.assertEqual(slot["reserve_mib"], 9000)
+        self.assertEqual(slot["wait_timeout"], 30)
+        self.assertEqual(slot["model_key"], "local-model-identity")
+        self.assertEqual(slot["group_key"], "local-model-group")
+        self.assertEqual(slot["resident_key"], ("local-model", 4096))
+        self.assertEqual(slot["context_tokens"], 4096)
+
+    def test_unified_requester_uses_scheduler_for_search_and_manager_for_commit(self):
+        search_client = FakeClient()
+        search_calls = []
+        manager_calls = []
+
+        def search_request(client, payload, timeout):
+            search_calls.append((client, payload, timeout))
+            return {"done": True, "eval_count": 12}, 7
+
+        def manager(endpoint, payload, timeout, priority="normal", include_queue_wait=False):
+            manager_calls.append((endpoint, payload, timeout, priority, include_queue_wait))
             return {"manager_result": {"done": True, "eval_count": 12}, "queue_wait_ms": 7}
 
-        request = benchmark.make_unified_requester(manager, MODEL, 4096, 30)
+        request = benchmark.make_unified_requester(
+            search_client, manager, MODEL, 4096, 30, search_request,
+        )
         result, queue_wait = request("interactive", 2, 24)
         self.assertEqual(result["eval_count"], 12)
         self.assertEqual(queue_wait, 7)
-        self.assertEqual(calls[0][0], "/api/chat")
-        self.assertEqual(calls[0][3:], ("interactive", True, "search"))
-        self.assertIn("Workspace passages", calls[0][1]["messages"][1]["content"])
+        self.assertEqual(manager_calls, [])
+        self.assertIs(search_calls[0][0], search_client)
+        self.assertEqual(search_calls[0][1]["messages"][0]["role"], "system")
+        self.assertIn("Workspace passages", search_calls[0][1]["messages"][1]["content"])
         result, queue_wait = request("background", 3, 16)
         self.assertEqual(result["eval_count"], 12)
         self.assertEqual(queue_wait, 7)
-        self.assertEqual(calls[1][0], "/api/generate")
-        self.assertEqual(calls[1][3:], ("background", True, "commit"))
-        self.assertEqual(calls[1][1]["options"]["num_predict"], 16)
+        self.assertEqual(manager_calls[0][0], "/api/generate")
+        self.assertEqual(manager_calls[0][3:], ("background", True))
+        self.assertEqual(manager_calls[0][1]["options"]["num_predict"], 16)
 
     def test_batch_measures_mixed_requests_latency_throughput_and_memory(self):
         rendezvous = threading.Barrier(2, timeout=3)
@@ -247,39 +307,43 @@ class ArchitectureBenchmarkTests(unittest.TestCase):
         self.assertEqual(len(clients["http://127.0.0.1:11434"].calls), 5)
         self.assertEqual(len(clients["http://127.0.0.1:11435"].calls), 5)
 
-    def test_run_unified_architecture_uses_manager_for_both_workload_lanes(self):
+    def test_run_unified_architecture_uses_scheduler_search_and_manager_commit_paths(self):
         control = FakeClient()
         calls = []
+        search_calls = []
 
-        def manager(endpoint, payload, timeout, priority="normal",
-                    include_queue_wait=False, source="commit"):
-            calls.append((endpoint, priority, source, include_queue_wait))
+        def search_request(client, payload, timeout):
+            search_calls.append((client, payload, timeout))
+            return {"done": True, "eval_count": 8}, 3
+
+        def manager(endpoint, payload, timeout, priority="normal", include_queue_wait=False):
+            calls.append((endpoint, priority, include_queue_wait))
             if endpoint == "/api/tags":
                 return {"models": [{"name": MODEL, "digest": DIGEST}]}
             if endpoint == "/api/show":
                 return {"model_info": {"general.architecture": "qwen"}}
             return {"manager_result": {"done": True, "eval_count": 8}, "queue_wait_ms": 0}
 
-        previous_cloud_setting = os.environ.get("OLLAMA_NO_CLOUD")
         with patch.object(benchmark, "require_apple_silicon"):
             report = benchmark.run_architecture(
                 "unified", MODEL, requests=2, tokens=8, context=1024,
                 concurrency=(1,), timeout=5, interval_ms=10,
                 client_factory=lambda host, timeout: control,
                 manager_call=manager,
+                search_request=search_request,
                 memory_sampler=lambda: sample(200),
             )
-        self.assertEqual(os.environ.get("OLLAMA_NO_CLOUD"), previous_cloud_setting)
         self.assertEqual(report["architecture"], "unified")
         self.assertEqual(report["model_digest"], DIGEST)
         self.assertEqual(report["batches"][0]["completed"], 2)
         self.assertEqual([call[0] for call in calls],
-                         ["/api/tags", "/api/show", "/api/chat", "/api/generate",
-                          "/api/chat", "/api/generate"])
-        self.assertEqual([call[1:3] for call in calls[2:]],
-                         [("interactive", "search"), ("background", "commit"),
-                          ("interactive", "search"), ("background", "commit")])
-        self.assertTrue(all(call[3] for call in calls[2:]))
+                         ["/api/tags", "/api/show", "/api/generate", "/api/generate"])
+        self.assertEqual([call[1:] for call in calls[2:]],
+                         [("background", True), ("background", True)])
+        self.assertEqual(len(search_calls), 2)
+        self.assertTrue(all(call[0] is control for call in search_calls))
+        self.assertTrue(all(call[1]["messages"][0]["role"] == "system"
+                            for call in search_calls))
 
     def report(self, architecture, rate=10, p95=100, peak=700):
         return {
@@ -297,7 +361,7 @@ class ArchitectureBenchmarkTests(unittest.TestCase):
                 "concurrency_levels": [1],
                 "timeout_seconds": 300,
                 "warmup_output_tokens": 8,
-                "request_mix": "alternating interactive and background",
+                "request_mix": "alternating workspace search and commit generation",
             },
             "memory": {
                 "physical_memory_bytes": 1000,
