@@ -40,8 +40,7 @@ const styles = [
   '.sr-only{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}'
 ].join("");
 
-function webviewMain() {
-  const vscode = acquireVsCodeApi();
+function webviewMain(document = globalThis.document, window = globalThis.window, vscode = acquireVsCodeApi()) {
   const byId = id => document.getElementById(id);
   const drafts = new Map();
   const scrollPositions = new Map();
@@ -109,15 +108,15 @@ function webviewMain() {
     const messagesChanged = changed || nextMessages.length !== renderedMessages.length || nextMessages.some((message, i) => message.role !== renderedMessages[i]?.role || message.text !== renderedMessages[i]?.text);
     if (messagesChanged) {
       messages.replaceChildren(...nextMessages.map(message => {
-      const item = document.createElement("article");
-      item.className = message.role === "You" ? "message you" : "message";
-      const role = document.createElement("div");
-      role.className = "message-role";
-      role.textContent = message.role;
-      const body = document.createElement("p");
-      body.className = "message-text";
-      body.textContent = message.text;
-      item.append(role, body);
+        const item = document.createElement("article");
+        item.className = message.role === "You" ? "message you" : "message";
+        const role = document.createElement("div");
+        role.className = "message-role";
+        role.textContent = message.role;
+        const body = document.createElement("p");
+        body.className = "message-text";
+        body.textContent = message.text;
+        item.append(role, body);
         return item;
       }));
       renderedMessages = nextMessages.map(({ role, text }) => ({ role, text }));
@@ -126,11 +125,12 @@ function webviewMain() {
     }
     renderedKey = selected;
     byId("composer").hidden = !tab;
-    byId("send").disabled = !tab?.canSend;
-    byId("stop").disabled = !tab?.cancellable;
+    byId("send").disabled = !available || !tab?.canSend;
+    byId("stop").disabled = !available || !tab?.cancellable;
     byId("reconnect").hidden = !tab?.reconnectable;
-    byId("rename").disabled = !tab;
-    byId("close").disabled = !tab || tab.busy || tab.starting;
+    byId("reconnect").disabled = !available;
+    byId("rename").disabled = !available || !tab;
+    byId("close").disabled = !available || !tab || tab.busy || tab.starting;
     byId("new").disabled = !available || tabs.length >= 8;
     for (const id of ["scm", "commit", "settings"]) byId(id).disabled = !available;
   }
@@ -153,7 +153,7 @@ function webviewMain() {
   byId("composer").onsubmit = event => {
     event.preventDefault();
     const text = byId("draft").value;
-    if (!current()?.canSend || !text.trim()) return;
+    if (!available || !current()?.canSend || !text.trim()) return;
     send("send", { text });
   };
   window.addEventListener("message", event => {
