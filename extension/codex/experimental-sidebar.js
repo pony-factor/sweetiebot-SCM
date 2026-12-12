@@ -6,7 +6,7 @@ const { sidebarHtml } = require("./experimental-sidebar-view");
 const { modelSnapshot, readRepository, sameCheckout, completedReceipt, eligibleAutomatic } = require("./experimental-sidebar-scm");
 const { createWorkspacePool } = require("./experimental-sidebar-pool");
 const { claimThread } = require("./experimental-sidebar-ownership");
-const { restoreQueue, restoreRecovery, restoreCompletion, canEnqueue, snapshot } = require("./experimental-sidebar-queue");
+const { restoreQueue, restoreRecovery, restoreCompletion, canEnqueue, editQueue, moveQueue, restoreDraft, snapshot } = require("./experimental-sidebar-queue");
 const { registerConversationAdapter, validThreadId } = require("./experimental-sidebar-adapter");
 const { MAX_DIFF, MAX_ATTACHMENTS, bounded, normalizeModels, projectItem, projectPlan, upsertItem, workspaceFile, attachmentFor, parseFileReference } = require("./experimental-sidebar-features");
 
@@ -168,7 +168,7 @@ function registerExperimentalCodex(vscode, context, makeServer,
       const label = normalizeLabel(entry?.label);
       const completion = restoreCompletion(entry?.completion);
       const queue = restoreQueue(entry?.queue), recovery = restoreRecovery(entry?.recovery);
-      tabs.set(key, { key, label: label || "Chat " + count, cwd, threadId, verified: true, busy: false, status: "Reconnect to resume", messages: [], queue, queuePaused: Boolean(queue.length || recovery), recovery, lastCompletion: completion, completedTurnId: completion?.turnId });
+      tabs.set(key, { key, label: label || "Chat " + count, cwd, threadId, verified: true, busy: false, status: "Reconnect to resume", messages: [], savedDraft: restoreDraft(entry?.draft), queue, queuePaused: Boolean(queue.length || recovery), recovery, lastCompletion: completion, completedTurnId: completion?.turnId });
     }
   };
 
@@ -179,7 +179,7 @@ function registerExperimentalCodex(vscode, context, makeServer,
       approvalCount: t.approvals?.size || 0,
       startedAt: t.busy ? t.turnStartedAt || null : null, durationMs: t.turnDurationMs ?? null,
       cancellable: Boolean(t.turnId && t.busy && !t.interrupting), canSend: Boolean(!scmPending && t.threadId && !t.busy && !t.starting && !t.configuring && !t.queueSaving && !t.recovery && !t.queue?.length && t.server && !t.server.closed),
-      cwd: t.cwd, queue: (t.queue || []).map(q => ({ id: q.id, text: q.text })), queuePaused: Boolean(t.queuePaused), queueSaving: Boolean(t.queueSaving), recovery: Boolean(t.recovery?.uncertain),
+      cwd: t.cwd, savedDraft: t.savedDraft || "", queue: (t.queue || []).map(q => ({ id: q.id, text: q.text })), queuePaused: Boolean(t.queuePaused), queueSaving: Boolean(t.queueSaving), recovery: Boolean(t.recovery?.uncertain),
       canQueue: Boolean(t.verified && !t.connecting && !t.configuring && !t.queueSaving && !t.writeMode && !t.attachments?.length && t.server && !t.server.closed && !t.recovery?.uncertain && canEnqueue(t.queue || [], "x")),
       canResumeQueue: Boolean(!t.busy && !t.starting && !t.configuring && !t.queueSaving && t.server && !t.server.closed && !t.writeMode && !t.attachments?.length && (t.queuePaused && t.queue?.length || t.recovery?.uncertain)), reconnectable: Boolean(t.threadId && !t.busy && (!t.server || t.server.closed)), messages: t.messages.map(({ files, approvalCommand, ...m }) => ({ ...m, files: files?.map(f => f.path) })),
       scmAttributed: Boolean(t.scmReceipt && !t.scmReceipt.consumed),
@@ -244,6 +244,7 @@ function registerExperimentalCodex(vscode, context, makeServer,
       for (const session of tabs.values()) {
         session.writeMode = false;
         session.attachments = [];
+        session.savedDraft = "";
         session.messages = [];
         session.diff = "";
         session.lastCompletion = null;
@@ -257,6 +258,7 @@ function registerExperimentalCodex(vscode, context, makeServer,
         session.recovery = null;
         session.server?.close("Codex account changed. Reconnect using the current CLI account.");
       }
+      if (view) void view.webview.postMessage({ type: "resetDrafts" });
       void persist();
       render();
       return;
@@ -519,6 +521,8 @@ function registerExperimentalCodex(vscode, context, makeServer,
     tab.completedTurnId = null;
     const server = tab.server;
     const entry = queued ? tab.queue.shift() : null;
+    const oldDraft = tab.savedDraft;
+    if (source === "composer" && oldDraft === text) tab.savedDraft = "";
     tab.recovery = { turnId: null, uncertain: false };
     const journal = tab.recovery;
     tab.status = "Saving turn receipt…";
@@ -527,6 +531,7 @@ function registerExperimentalCodex(vscode, context, makeServer,
     if (!durable || !live(tab) || tab.server !== server || server.closed || tab.recovery !== journal) {
       if (live(tab) && tab.recovery === journal) {
         if (entry) tab.queue.unshift(entry);
+        if (source === "composer" && oldDraft === text) tab.savedDraft = oldDraft;
         tab.recovery = null;
         tab.queuePaused = true;
         tab.status = "Could not journal the turn; nothing sent";
@@ -615,17 +620,25 @@ function registerExperimentalCodex(vscode, context, makeServer,
       do { id = "q-" + Date.now() + "-" + (++queueSequence); } while (tab.queue.some(q => q.id === id));
       addedId = id;
       tab.queue.push({ id, text: message.text });
+    } else if (message.type === "queueEdit" || message.type === "queueMove") {
+      if (!tab.queuePaused) return;
+      const next = message.type === "queueEdit" ? editQueue(tab.queue, message.id, message.text) : moveQueue(tab.queue, message.id, message.direction);
+      if (!next) return;
+      tab.queue.splice(0, tab.queue.length, ...next);
     } else if (message.type === "queueRemove") {
       const index = tab.queue.findIndex(q => q.id === message.id);
       if (index < 0) return;
       tab.queue.splice(index, 1);
     } else return;
+    const previousDraft = tab.savedDraft;
+    if (message.type === "queue" && previousDraft === message.text) tab.savedDraft = "";
     tab.queueSaving = true;
     try {
       if (await persist()) {
         if (message.type === "queue" && live(tab) && tab.queue.some(q => q.id === addedId) && view) void view.webview.postMessage({ type: "accepted", key: tab.key, text: message.text });
       } else {
         if (tab.queue === priorQueue) tab.queue = previous;
+        if (message.type === "queue" && previousDraft === message.text && live(tab) && tab.savedDraft === "") tab.savedDraft = previousDraft;
         tab.queuePaused = true;
         tab.status = "Queue save failed; review before resuming";
         void persist();
@@ -657,7 +670,18 @@ function registerExperimentalCodex(vscode, context, makeServer,
   }
   const tabsHasThread = id => [...tabs.values()].some(t => t.threadId === id);
 
-  async function configure(tab, type) {
+  async function saveDraft(tab, text) {
+    if (!live(tab) || !tab.verified || tab.queueSaving || tab.starting || typeof text !== "string" || text.length > 100000) return;
+    const previous = tab.savedDraft;
+    tab.savedDraft = text;
+    tab.queueSaving = true;
+    try {
+      if (!await persist()) { if (live(tab) && tab.savedDraft === text) tab.savedDraft = previous; }
+      else if (live(tab) && view) void view.webview.postMessage({ type: "draftSaved", key: tab.key, text });
+    } finally { tab.queueSaving = false; render(); drainQueue(tab); }
+  }
+
+  async function configure(tab, type, message = {}) {
     if (!idle(tab) || tab.queueSaving || tab.queue?.length || tab.recovery) return;
     tab.configuring = true;
     render();
@@ -682,6 +706,22 @@ function registerExperimentalCodex(vscode, context, makeServer,
           next.push(await attachmentFor(tab.cwd, uri.fsPath));
         }
         if (live(tab)) tab.attachments = [...(tab.attachments || []), ...next];
+      } else if (type === "attachSelection") {
+        const editor = vscode.window.activeTextEditor;
+        if (!editor || editor.document.uri.scheme !== "file" || editor.selection.isEmpty || (tab.attachments?.length || 0) >= MAX_ATTACHMENTS) return;
+        const selection = editor.selection;
+        const text = editor.document.getText(selection);
+        if (!text || text.length > 90000) throw Error("Select at most 90,000 characters.");
+        const connection = tab.server;
+        const file = await workspaceFile(tab.cwd, editor.document.uri.fsPath);
+        const name = file.name + ":" + (selection.start.line + 1) + "–" + (selection.end.line + 1);
+        const accepted = await vscode.window.showWarningMessage("Attach the selected editor text to this chat?", { modal: true, detail: "Thread: " + tab.threadId + "\nFile: " + file.path + "\nSelection: " + name + " (" + text.length + " characters)" }, "Attach selection");
+        if (accepted === "Attach selection" && live(tab) && tab.server === connection && !connection.closed && (tab.attachments?.length || 0) < MAX_ATTACHMENTS) {
+          tab.attachments = [...(tab.attachments || []), { name, input: { type: "text", text: "User-selected editor text from " + name + ":\n" + text, text_elements: [] } }];
+        }
+      } else if (type === "removeAttachment") {
+        const index = message.index;
+        if (Number.isInteger(index) && index >= 0 && index < (tab.attachments?.length || 0) && tab.attachments[index].name === message.name) tab.attachments = tab.attachments.filter((_, i) => i !== index);
       } else if (type === "clearAttachments") tab.attachments = [];
       else if (type === "permissions") {
         if (tab.writeMode) tab.writeMode = false;
@@ -901,9 +941,10 @@ function registerExperimentalCodex(vscode, context, makeServer,
           catch { if (live(tab)) void vscode.window.showWarningMessage("Could not copy the conversation text."); }
           return;
         }
+        if (message.type === "saveDraft") return saveDraft(tab, message.text);
         if (message.type === "send") return submit(tab, message.text);
-        if (["queue", "queuePause", "queueResume", "queueRemove"].includes(message.type)) return queueAction(tab, message);
-        if (["model", "attach", "clearAttachments", "permissions"].includes(message.type)) return configure(tab, message.type);
+        if (["queue", "queuePause", "queueResume", "queueRemove", "queueEdit", "queueMove"].includes(message.type)) return queueAction(tab, message);
+        if (["model", "attach", "attachSelection", "removeAttachment", "clearAttachments", "permissions"].includes(message.type)) return configure(tab, message.type, message);
         if (["file", "diff"].includes(message.type)) return openArtifact(tab, message);
         if (message.type === "rename") {
           const label = normalizeLabel(await vscode.window.showInputBox({ title: "Rename Codex session", value: tab.label, prompt: "Stored only in this workspace", validateInput: value => normalizeLabel(value) ? undefined : "Enter a session name" }));
