@@ -185,6 +185,11 @@ class StartupPrewarmTests(unittest.TestCase):
         ])
         self.assertEqual(self.warm("model:latest"), [])
         self.assertEqual(len(self.requests), 2)
+        events = self.scheduler.read_inference_diagnostics(self.directory)
+        self.assertEqual([(e["event"], e["model_count"]) for e in events],
+                         [("model_prewarmed", 1)])
+        self.assertNotIn("model:latest", (self.directory / "inference.jsonl").read_text())
+        self.assertNotIn(self.digest, (self.directory / "inference.jsonl").read_text())
 
     def test_memory_unknown_or_low_never_loads(self):
         from unittest.mock import patch

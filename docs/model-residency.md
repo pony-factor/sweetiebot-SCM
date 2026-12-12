@@ -161,3 +161,30 @@ eviction. It does not start Ollama, download models, pin runners, or retry
 failed loads. A successful load must be observed with the expected digest.
 The feature is limited to the existing local Ollama generation transport;
 Core ML and embedding-specific prewarming are not enabled by this setting.
+
+## Privacy-safe model lifecycle diagnostics
+
+The existing account-wide, private and rotating inference JSONL log records
+scheduler queue, admission and completion events plus model lifecycle
+observations. Ollama's `model_loaded` and `model_evicted` events count additions
+and removals between consecutive known local running inventories. They do
+not identify the cause (including external loads, expiry, restarts or pressure).
+The initial observation and any transition across an unavailable inventory
+establish a baseline without claiming loads or evictions. Unchanged inventory
+alone is not evidence of model reuse. A fresh resident hint at admission
+records `model_reuse_candidate`, not a confirmed backend cache hit. Successful
+verified startup prewarming records `model_prewarmed` separately.
+
+Core ML's successful generation timing explicitly distinguishes a positive
+model-load duration from a zero-duration cache hit; these record
+`model_loaded` or `model_reused` with the scheduler request ID. Ollama load
+duration is still only a timing proxy. Model counts can overlap across
+observations and prewarming and are not unique-model totals.
+
+Records contain allowlisted events, outcomes, sources, operations, priorities,
+timestamps, ephemeral request or observation IDs, and bounded numeric metrics.
+No model names, digests, runner IDs, prompts, outputs, paths, or exception
+details are added. There are no new backend probes, network destinations, or
+changes to admission or eviction policy. The Diagnostics view displays the
+retained events using the existing local log; contention or rotation may
+drop observations and recording is best effort.
