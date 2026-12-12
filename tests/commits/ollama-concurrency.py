@@ -2238,5 +2238,54 @@ withOllamaLease('interactive', () => new Promise(resolve => {
             self.assertEqual(finished["ollama_reconciled_bytes"], 100)
 
 
+class SchedulingPolicyDocumentationTests(unittest.TestCase):
+    def test_priority_and_pending_queue_policy_is_documented(self):
+        root = Path(__file__).resolve().parents[2]
+        document = (root / "docs/local-inference-inventory.md").read_text(encoding="utf-8")
+        heading = "### Scheduling priorities and queue capacity"
+        self.assertIn(heading, document)
+        section = document.split(heading, 1)[1].split("\\n### ", 1)[0]
+        normalized = " ".join(section.split()).lower()
+        required = (
+            "interactive, normal, then background",
+            "caller determines the default class",
+            "account-wide per-feature preferences",
+            "at least 30 seconds",
+            "highest effective queue rank",
+            "original class",
+            "64 pending tickets",
+            "eight slots reserved for interactive",
+            "56 pending slots",
+            "retryable queue-full result",
+            "cancellation, timeout, and abandoned-ticket cleanup",
+            "settings-reference.md#inference-priority-preferences",
+            "../readme.md#troubleshooting",
+        )
+        for phrase in required:
+            with self.subTest(phrase=phrase):
+                self.assertIn(phrase, normalized)
+        self.assertTrue((root / "docs/settings-reference.md").is_file())
+        self.assertTrue((root / "README.md").is_file())
+
+    def test_interactive_reservation_documentation_matches_scheduler(self):
+        root = Path(__file__).resolve().parents[2]
+        document = (root / "docs/local-inference-inventory.md").read_text(encoding="utf-8")
+        heading = "### Interactive admission reserve"
+        self.assertIn(heading, document)
+        section = document.split(heading, 1)[1].split("\\n### ", 1)[0]
+        normalized = " ".join(section.split()).lower()
+        self.assertIn(f"defaults to {scheduler.MAX_ACTIVE}", normalized)
+        self.assertIn(f"from 1 through {scheduler.MAX_CONFIGURED_ACTIVE}", normalized)
+        self.assertIn("when the ceiling exceeds one", normalized)
+        self.assertIn("max(1, ceiling - 1)", normalized)
+        self.assertIn("at a ceiling of one", normalized)
+        self.assertEqual(scheduler.INTERACTIVE_RESERVED_SLOTS, 1)
+        self.assertEqual(scheduler.noninteractive_limit(1), 1)
+        self.assertEqual(scheduler.noninteractive_limit(scheduler.MAX_ACTIVE),
+                         scheduler.MAX_ACTIVE - 1)
+        self.assertEqual(scheduler.noninteractive_limit(scheduler.MAX_CONFIGURED_ACTIVE),
+                         scheduler.MAX_CONFIGURED_ACTIVE - 1)
+
+
 if __name__ == "__main__":
     unittest.main()
