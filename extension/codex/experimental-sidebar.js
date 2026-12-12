@@ -177,7 +177,7 @@ function registerExperimentalCodex(vscode, context, makeServer,
     void view.webview.postMessage({ type: "state", available: Boolean(workspaceCwd()), tabs: [...tabs.values()].map(t => ({
       key: t.key, threadId: t.verified ? t.threadId : null, label: t.label, status: t.status, background: Boolean(t.background), completion: t.lastCompletion || null, busy: t.busy, starting: Boolean(t.starting),
       approvalCount: t.approvals?.size || 0,
-      cancellable: Boolean(t.turnId && t.busy && !t.interrupting), canSend: Boolean(t.threadId && !t.busy && !t.starting && !t.configuring && !t.queueSaving && !t.recovery && !t.queue?.length && t.server && !t.server.closed),
+      cancellable: Boolean(t.turnId && t.busy && !t.interrupting), canSend: Boolean(!scmPending && t.threadId && !t.busy && !t.starting && !t.configuring && !t.queueSaving && !t.recovery && !t.queue?.length && t.server && !t.server.closed),
       cwd: t.cwd, queue: (t.queue || []).map(q => ({ id: q.id, text: q.text })), queuePaused: Boolean(t.queuePaused), queueSaving: Boolean(t.queueSaving), recovery: Boolean(t.recovery?.uncertain),
       canQueue: Boolean(t.verified && !t.connecting && !t.configuring && !t.queueSaving && !t.writeMode && !t.attachments?.length && t.server && !t.server.closed && !t.recovery?.uncertain && canEnqueue(t.queue || [], "x")),
       canResumeQueue: Boolean(!t.busy && !t.starting && !t.configuring && !t.queueSaving && t.server && !t.server.closed && !t.writeMode && !t.attachments?.length && (t.queuePaused && t.queue?.length || t.recovery?.uncertain)), reconnectable: Boolean(t.threadId && !t.busy && (!t.server || t.server.closed)), messages: t.messages.map(({ files, approvalCommand, ...m }) => ({ ...m, files: files?.map(f => f.path) })),
@@ -750,6 +750,8 @@ function registerExperimentalCodex(vscode, context, makeServer,
       void vscode.window.showWarningMessage("Could not open the requested Sweetiebot SCM action.");
     } finally {
       scmPending = false;
+      render();
+      for (const tab of tabs.values()) drainQueue(tab);
     }
   }
 

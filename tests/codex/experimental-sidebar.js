@@ -31,7 +31,7 @@ function testRenderer() {
     focus() { document.activeElement = this; }
     requestSubmit() { this.onsubmit({ preventDefault() {} }); }
   }
-  for (const id of ["tabs", "filter", "messages", "chat-title", "status", "composer", "draft", "send", "stop", "reconnect", "rename", "close", "new", "scm", "commit", "settings", "history", "model", "permissions", "attach", "clearAttachments", "attachments", "diff", "fallback", "resumeId", "thread-id", "worktree", "queue-panel", "queue-title", "queue-items", "queue", "queuePause", "queueResume"]) {
+  for (const id of ["tabs", "filter", "messages", "chat-title", "status", "composer", "draft", "send", "stop", "reconnect", "rename", "close", "new", "scm", "commit", "commitAttributed", "settings", "history", "model", "permissions", "attach", "clearAttachments", "attachments", "diff", "fallback", "resumeId", "thread-id", "worktree", "queue-panel", "queue-title", "queue-items", "queue", "queuePause", "queueResume"]) {
     elements.set(id, new Element());
   }
   const el = id => elements.get(id);
@@ -103,6 +103,10 @@ function testRenderer() {
   assert.equal(el("draft").value, "");
   el("commit").onclick();
   assert.deepEqual(posted.at(-1), { type: "scm", action: "commit" });
+  receiveState([a, { ...b, scmAttributed: true }]);
+  assert.equal(el("commitAttributed").hidden, false);
+  el("commitAttributed").onclick();
+  assert.deepEqual(posted.at(-1), { type: "scm", action: "commitAttributed", key: "b" });
   receiveState([a, { ...b, busy: true, canSend: false, cancellable: true }]);
   assert.equal(el("close").disabled, true);
   el("draft").onkeydown({ key: "Escape", preventDefault() {} });
@@ -176,7 +180,10 @@ async function testSharedHost() {
   let provider, receive, configChange, shared = true, counter = 0;
   const dispose = () => ({ dispose() {} });
   const cwd = "/shared/worktree";
+  const root = { scheme: "file", fsPath: cwd };
+  const repository = { rootUri: root, state: { HEAD: { name: "topic", commit: "a".repeat(40) }, indexChanges: [], workingTreeChanges: [], untrackedChanges: [], mergeChanges: [] }, async status() {} };
   const vscode = {
+    extensions: { getExtension: () => ({ activate: async () => ({ getAPI: () => ({ repositories: [repository] }) }) }) },
     env: {},
     workspace: {
       isTrusted: true, workspaceFolders: [{ uri: { scheme: "file", fsPath: cwd } }],
@@ -185,7 +192,7 @@ async function testSharedHost() {
       onDidChangeWorkspaceFolders: dispose
     },
     commands: { registerCommand(name, fn) { handlers.set(name, fn); return dispose(); } },
-    window: { registerWebviewViewProvider(_id, value) { provider = value; return dispose(); }, async showWarningMessage() {} }
+    window: { registerWebviewViewProvider(_id, value) { provider = value; return dispose(); }, async showWarningMessage(_message, _options, action) { return action === "Enable for this chat" ? action : undefined; } }
   };
   const context = { subscriptions: [], workspaceState: { get: key => state.get(key), update: async (key, value) => state.set(key, value) } };
   const factory = (directory, notify, exit) => {
@@ -198,8 +205,10 @@ async function testSharedHost() {
       async request(method, params) {
         calls.push(method);
         if (method === "account/read") return { requiresOpenaiAuth: false, account: null };
+        if (method === "config/read") return { config: { sandbox_mode: "workspace-write", approval_policy: "on-request", approvals_reviewer: "user" } };
+        if (method === "configRequirements/read") return { requirements: null };
         if (method === "thread/start") return { thread: { id: "shared-" + (++counter), cwd: directory, status: { type: "idle" } } };
-        if (method === "thread/read" || method === "thread/resume") return { thread: { id: params.threadId, cwd: directory, status: { type: "idle" }, turns: [] } };
+        if (method === "thread/read" || method === "thread/resume") return { model: "GPT-6.2", reasoningEffort: "high", thread: { id: params.threadId, cwd: directory, status: { type: "idle" }, turns: [] } };
         if (method === "thread/turns/list") return { data: [] };
         if (method === "turn/start") return new Promise(resolve => pending.set(params.threadId, resolve));
         if (method === "thread/unsubscribe") return { status: "notLoaded" };
@@ -255,6 +264,28 @@ async function testSharedHost() {
   assert.equal(duplicate.status, "existing");
   assert.equal(duplicate.receipt.completion, "completed");
   assert.equal(processes.length, 1);
+  server.notify({ method: "turn/completed", params: { threadId: b.threadId, turn: { id: "turn-b", status: "completed" } } });
+  const reopenedKey = latest().find(tab => tab.threadId === a.threadId).key;
+  await receive({ type: "permissions", key: reopenedKey });
+  assert.equal(latest().find(tab => tab.key === reopenedKey).writeMode, true);
+  const editing = receive({ type: "send", key: reopenedKey, text: "Edit the tracked file" });
+  await settle();
+  server.pending.get(a.threadId)({ turn: { id: "edit-turn" } });
+  await editing;
+  repository.state.workingTreeChanges = [{ uri: { fsPath: cwd + "/tracked.txt" } }];
+  server.notify({ method: "item/completed", params: { threadId: a.threadId, turnId: "edit-turn", item: { id: "file", type: "fileChange", status: "completed", changes: [{ path: "tracked.txt", diff: "+new" }] } } });
+  server.notify({ method: "turn/completed", params: { threadId: a.threadId, turn: { id: "edit-turn", status: "completed" } } });
+  assert.equal(latest().find(tab => tab.key === reopenedKey).scmAttributed, true);
+  const auto = handlers.get("sweetiebot.celestai.claimAutoCommit");
+  assert.equal((await auto(root, "wrong", repository.state.HEAD.commit)).mode, "blocked");
+  const claimed = await auto(root, "topic", repository.state.HEAD.commit);
+  assert.equal(claimed.mode, "standalone");
+  assert.deepEqual(claimed.model, { name: "GPT-6.2", effort: "high" });
+  assert.deepEqual(claimed.paths, ["tracked.txt"]);
+  assert.equal((await auto(root, "topic", repository.state.HEAD.commit)).mode, "blocked");
+  assert.equal((await receive({ type: "send", key: reopenedKey, text: "Wait for commit" })).status, "not-admitted");
+  handlers.get("sweetiebot.celestai.releaseAutoCommit")(claimed.token);
+  assert.equal(latest().find(tab => tab.key === reopenedKey).canSend, true);
   shared = false;
   configChange({ affectsConfiguration: key => key === "sweetiebot.experimentalCodexSharedServer" });
   await settle();
