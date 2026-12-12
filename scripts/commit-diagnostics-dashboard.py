@@ -21,7 +21,7 @@ from pathlib import Path
 import re
 
 from sweetiebot_diagnostics import log_path
-from ollama_scheduler import read_concurrency_limits, read_inference_diagnostics, read_cancellable_requests
+from ollama_scheduler import read_concurrency_limits, read_inference_diagnostics, read_cancellable_requests, read_runner_sharing
 
 MARKER = "sweetiebot-background-commit.json"
 MAX_FILE_BYTES = 2 * 1024 * 1024
@@ -115,6 +115,9 @@ def read_diagnostics():
     """Never expose messages, prompts, diffs, or raw job journal contents."""
     jobs, events = _active_jobs(), _events()
     inference = read_inference_diagnostics()
+    from ollama_scheduler import read_inference_load
+
+    load = read_inference_load()
     finished = [e for e in inference if e["event"] == "inference_finished"]
     queue_times = [e["queue_ms"] for e in finished if "queue_ms" in e]
     admitted_waits = sorted(e["queue_ms"] for e in finished if "duration_ms" in e and "queue_ms" in e)
@@ -152,6 +155,7 @@ def read_diagnostics():
     return {
         "jobs": jobs,
         "events": recent[:60],
+        "runnerSharing": read_runner_sharing(inference),
         "concurrencyLimits": read_concurrency_limits(),
         "cancellableInference": read_cancellable_requests(),
         "summary": {
@@ -165,6 +169,8 @@ def read_diagnostics():
             "eventsRetained": len(recent),
             "inferenceCompleted": sum(e["outcome"] == "completed" for e in finished),
             "inferenceFailed": sum(e["outcome"] in ("failed", "queue_timeout", "queue_full", "cancelled", "abandoned") for e in finished),
+            "inferenceActive": load["active"],
+            "inferenceQueueDepth": load["queued"],
             "inferenceQueueTimeouts": sum(e["outcome"] == "queue_timeout" for e in finished),
             "averageInferenceQueueMs": round(sum(queue_times) / len(queue_times)) if queue_times else None,
             "p95AdmittedQueueMs": admitted_waits[(95 * len(admitted_waits) + 99) // 100 - 1] if admitted_waits else None,
@@ -238,6 +244,8 @@ DIAGNOSTICS_PANEL = """
 <div class="diagnostics-stat"><strong id="diag-blocked">—</strong><small>Blocked</small></div>
 <div class="diagnostics-stat"><strong id="diag-retries">—</strong><small>Logged retries</small></div>
 <div class="diagnostics-stat"><strong id="diag-duration">—</strong><small>Average generation</small></div>
+<div class="diagnostics-stat"><strong id="diag-inference-active">—</strong><small>Active inference leases</small></div>
+<div class="diagnostics-stat"><strong id="diag-inference-depth">—</strong><small>Inference queue depth</small></div>
 <div class="diagnostics-stat"><strong id="diag-inference-completed">—</strong><small>Inference requests completed</small></div>
 <div class="diagnostics-stat"><strong id="diag-inference-failed">—</strong><small>Inference requests failed or cancelled</small></div>
 <div class="diagnostics-stat"><strong id="diag-inference-queue">—</strong><small>Average inference queue wait</small></div>
@@ -248,6 +256,7 @@ DIAGNOSTICS_PANEL = """
 <p class="status">Queue latency measures scheduler wait, not generation. The average includes finished requests that never reached admission; the 95th percentile includes only admitted requests. Ollama reports load duration for both warm and cold requests, so it is a cold-start proxy, not proof of a reload. Core ML measures actual model-cache misses (warm hits report zero). Older backends or requests without timing are unavailable, not zero.</p>
 <p class="status" id="diag-load-samples" aria-live="polite"></p>
 <p id="diagnostics-status" role="status" aria-live="polite">Loading diagnostics…</p>
+<p class="status">Active inference leases and queue depth are live account-wide scheduler snapshots, including metadata requests and exclusive prewarming or unloading. They count admitted work, not confirmed backend execution; a dash means the snapshot is unavailable. Unmanaged inference is not counted.</p>
 """ + CONCURRENCY_LIMITS_PANEL + """
 <h3>Cancellable inference requests</h3>
 <p class="status">Live requests from cancellation-aware extension clients across windows. Cancelling a queued request prevents admission; cancelling an admitted request asks its transport to stop. Its lease remains held until transport cleanup. Blocking Python and Core ML requests are not yet supported. No model or shared service is stopped.</p>
@@ -255,8 +264,12 @@ DIAGNOSTICS_PANEL = """
 <div class="diagnostics-scroll"><table class="diagnostics-table"><thead><tr><th>Request</th><th>Feature</th><th>Operation</th><th>Priority</th><th>State</th><th>Action</th></tr></thead><tbody id="diagnostics-inference-controls"></tbody></table></div>
 <h3>Queued commits — all repositories</h3>
 <div class="diagnostics-scroll"><table class="diagnostics-table"><thead><tr><th>Repository</th><th>Branch</th><th>Phase / issue</th><th>Job ID</th><th>Commit</th></tr></thead><tbody id="diagnostics-jobs"></tbody></table></div>
+<h3>Model runner sharing</h3>
+<p class="status">Last observed local Ollama runners and features with matching completed requests in the past 30 minutes. This is recent usage evidence, not proof of simultaneous use or current residency. Unmatched requests, unknown runner configurations, and process-local Core ML runners cannot be attributed here.</p>
+<p id="diagnostics-runner-observation" class="status"></p>
+<div class="diagnostics-scroll"><table class="diagnostics-table"><thead><tr><th>Model</th><th>Context length</th><th>Observed runner ID</th><th>Recent features</th></tr></thead><tbody id="diagnostics-runners"></tbody></table></div>
 <h3>Recent diagnostic events</h3>
-<p class="status">Counts and averages use only retained logs (up to four commit log files and two inference log files). Model load and eviction events for Ollama are changes between known running inventories, not proof of their cause. A reuse candidate is a fresh scheduler hint, not a confirmed cache hit; Core ML reports cache hits directly. Inference diagnostics report request lifecycle, not model answer quality; a queued or admitted request without a finish can indicate an interrupted process or a dropped/rotated record. New successful AI generations show their final title only when Explain AI commit title choices is enabled; earlier events cannot be reconstructed.</p>
+<p class="status">Historical inference counts and averages use only retained logs (up to four commit log files and two inference log files). Model load and eviction events for Ollama are changes between known running inventories, not proof of their cause. A reuse candidate is a fresh scheduler hint, not a confirmed cache hit; Core ML reports cache hits directly. Inference diagnostics report request lifecycle, not model answer quality; a queued or admitted request without a finish can indicate an interrupted process or a dropped/rotated record. New successful AI generations show their final title only when Explain AI commit title choices is enabled; earlier events cannot be reconstructed.</p>
 <div class="diagnostics-scroll"><table class="diagnostics-table"><thead><tr><th>Time</th><th>Repository</th><th>Job ID</th><th>Commit</th><th>Event</th><th>Final title</th><th>Duration</th><th>Details</th></tr></thead><tbody id="diagnostics-events"></tbody></table></div>
 </div>
 """
@@ -363,6 +376,31 @@ if (diagnosticsRoot) {
         }
       });
       cell(row, '').appendChild(button);
+      rows.appendChild(row);
+    }
+  }
+  function renderRunnerRows(sharing) {
+    const rows = document.getElementById('diagnostics-runners');
+    const observation = document.getElementById('diagnostics-runner-observation');
+    rows.replaceChildren();
+    observation.textContent = sharing?.observedAt
+      ? 'Last observed: ' + new Date(sharing.observedAt).toLocaleString()
+      : 'Runner inventory unavailable.';
+    if (!sharing?.runners) {
+      placeholder(rows, 4, 'Runner sharing unknown.');
+      return;
+    }
+    if (!sharing.runners.length) placeholder(rows, 4, 'No runners in the last observation.');
+    const labels = {commit: 'Commit titles', inkwell: 'Inkwell', privacy: 'Privacy',
+      search: 'Workspace search', review: 'Review', settings: 'Settings', picker: 'Model picker'};
+    for (const runner of sharing.runners) {
+      const row = document.createElement('tr');
+      cell(row, runner.name);
+      cell(row, runner.contextLength ?? 'Unknown');
+      const id = cell(row, runner.runnerId.slice(0, 12));
+      id.title = runner.runnerId;
+      cell(row, runner.features.length ? runner.features.map(feature => labels[feature] || feature).join(', ')
+        : 'No matching recent requests');
       rows.appendChild(row);
     }
   }
@@ -476,6 +514,8 @@ if (diagnosticsRoot) {
         ['diag-first-token', Number.isFinite(summary.averageFirstTokenEstimateMs) ? (summary.averageFirstTokenEstimateMs / 1000).toFixed(2) + 's' : '—'],
         ['diag-throughput', Number.isFinite(summary.averageGenerationMillitokensPerSecond) ? (summary.averageGenerationMillitokensPerSecond / 1000).toFixed(1) + ' tok/s' : '—'],
         ['diag-inference-completed', summary.inferenceCompleted ?? '—'],
+        ['diag-inference-active', summary.inferenceActive ?? '—'],
+        ['diag-inference-depth', summary.inferenceQueueDepth ?? '—'],
         ['diag-inference-failed', summary.inferenceFailed ?? '—'],
         ['diag-inference-queue', Number.isFinite(summary.averageInferenceQueueMs) ? (summary.averageInferenceQueueMs / 1000).toFixed(2) + 's' : '—'],
         ['diag-queue-p95', Number.isFinite(summary.p95AdmittedQueueMs) ? (summary.p95AdmittedQueueMs / 1000).toFixed(2) + 's' : '—'],
@@ -508,13 +548,17 @@ if (diagnosticsRoot) {
         commit.className = 'diagnostics-job-id';
         jobRows.appendChild(row);
       }
+      renderRunnerRows(diagnosticsReport.runnerSharing);
       renderEventRows();
       exportButton.disabled = false;
       diagStatus.textContent = 'Updated ' + new Date().toLocaleTimeString()
         + ' · ' + summary.eventsRetained + ' retained events · '
         + summary.generated + ' timed titles · ' + summary.fallbacks + ' fallbacks';
     } catch (error) {
+      document.getElementById('diag-inference-active').textContent = '—';
+      document.getElementById('diag-inference-depth').textContent = '—';
       renderInferenceMemory(null);
+      renderRunnerRows(null);
       renderConcurrencyLimits(null);
       renderCancellationRows([]);
       diagStatus.textContent = 'Diagnostics unavailable: ' + error.message;
