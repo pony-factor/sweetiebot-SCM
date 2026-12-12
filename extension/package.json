@@ -426,6 +426,12 @@
           "scope": "application",
           "description": "Enable the additional read-only Codex App Server sidebar for trusted local workspaces. The official Codex sidebar remains unchanged."
         },
+        "sweetiebot.experimentalCodexSharedServer": {
+          "type": "boolean",
+          "default": false,
+          "scope": "application",
+          "description": "Share one local Codex App Server across experimental CelestAI tabs in a workspace. Requires reviewed Codex 0.177.3 protocol metadata. Disable for isolated per-tab processes."
+        },
         "sweetiebot.stagingGroups": {
           "type": "boolean",
           "default": false,
