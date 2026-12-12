@@ -747,9 +747,9 @@ class InferenceManagerTests(unittest.TestCase):
             manager.ollama_scheduler, "request_slot", side_effect=self.fake_slot(slots)
         ):
             result = manager.handle_request(
-                self.request("/api/chat", payload, source="search"),
+                self.request("/api/chat", payload, source="search", include_queue_wait=True),
             )
-        self.assertEqual(result, response)
+        self.assertEqual(result, {"manager_result": response, "queue_wait_ms": 0})
         requests = [request for request, _timeout in opener.requests]
         self.assertEqual(
             [request.full_url for request in requests],
@@ -767,6 +767,7 @@ class InferenceManagerTests(unittest.TestCase):
         self.assertEqual(len(slots), 1)
         self.assertEqual(slots[0][1]["source"], "search")
         self.assertEqual(slots[0][1]["operation"], "/api/chat")
+        self.assertEqual(slots[0][1]["wait_timeout"], 5.0)
         self.assertGreater(slots[0][1]["reserve_mib"], 0)
 
     def test_request_limits_reject_before_backend_dispatch(self):
