@@ -890,7 +890,7 @@ print(json.dumps(ipc["request"]("inference.residency", {}, 5, socket_path=path))
                         self.fail("Manager did not start for application launch")
 
                     # The real IPC request succeeds before the application exits.
-                    output, error = application.communicate(str(path) + "\\n", timeout=10)
+                    output, error = application.communicate(str(path) + "\n", timeout=10)
                     self.assertEqual(application.returncode, 0, error)
                     self.assertIn("models", json.loads(output))
                     # Root exit, not a manual manager restart, must stop the
@@ -902,7 +902,7 @@ print(json.dumps(ipc["request"]("inference.residency", {}, 5, socket_path=path))
                 finally:
                     if application.poll() is None:
                         application.kill()
-                    application.communicate(timeout=5)
+                        application.communicate(timeout=5)
                     if supervisor is not None and supervisor.poll() is None:
                         supervisor.terminate()
                         try:
