@@ -451,6 +451,8 @@ function registerBackgroundCommit(vscode, context) {
         signoff: options.signoff ?? configuration.get('alwaysSignOff') === true,
         noVerify: options.noVerify === true,
         ...(expectedBranch ? {expectedBranch} : {}),
+        ...(options.expectedHead ? {expectedHead: options.expectedHead} : {}),
+        ...(options.expectedPaths !== undefined ? {expectedPaths: options.expectedPaths} : {}),
         ...(options.paths ? {paths: options.paths} : {}), description: options.description ?? '',
         skipSpellcheck: options.skipSpellcheck === true,
         remote: vscode.workspace.getConfiguration('sweetiebot', root).get('remote', 'origin')
