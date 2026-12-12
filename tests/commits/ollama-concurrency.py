@@ -412,6 +412,52 @@ class SystemMemoryReserveTests(unittest.TestCase):
                 self.assertEqual(scheduler.system_memory_reserve_mib(), 4096)
 
 
+class InferencePriorityPreferenceTests(unittest.TestCase):
+    def test_global_preferences_preserve_default_and_validate_choices(self):
+        for source, feature in (
+            ("commit", "commit"), ("coreml", "commit"), ("search", "search"),
+            ("review", "review"), ("privacy", "privacy"), ("inkwell", "inkwell"),
+            ("settings", "settings"), ("picker", "settings"),
+        ):
+            for value, expected in (("normal", "normal"), ("interactive", "interactive"),
+                                    ("background", "background"), ("default", "interactive"),
+                                    ("invalid", "interactive"), ("", "interactive")):
+                with self.subTest(source=source, value=value), patch.object(
+                    scheduler.subprocess, "run",
+                    return_value=SimpleNamespace(returncode=0, stdout=value),
+                ) as run:
+                    self.assertEqual(scheduler.preferred_priority("interactive", source), expected)
+                    self.assertEqual(run.call_args.args[0], [
+                        "git", "config", "--global", "--get",
+                        f"sweetiebot.inference-priority-{feature}",
+                    ])
+                    self.assertEqual(run.call_args.kwargs["cwd"], Path.home())
+        with patch.object(scheduler.subprocess, "run") as run:
+            self.assertEqual(scheduler.preferred_priority("background", "unknown"), "background")
+            run.assert_not_called()
+        with patch.object(scheduler.subprocess, "run",
+                          return_value=SimpleNamespace(returncode=1, stdout="interactive")):
+            self.assertEqual(scheduler.preferred_priority("background", "commit"), "background")
+        for error in (OSError(), subprocess.TimeoutExpired("git", 2)):
+            with patch.object(scheduler.subprocess, "run", side_effect=error):
+                self.assertEqual(scheduler.preferred_priority("background", "commit"), "background")
+
+    def test_effective_priority_reaches_admission_and_diagnostics(self):
+        with tempfile.TemporaryDirectory() as folder:
+            directory = Path(folder)
+            with patch.object(scheduler, "preferred_priority", return_value="background") as preference:
+                with scheduler.request_slot("interactive", directory=directory,
+                                            source="review", operation="/api/show"):
+                    pass
+            preference.assert_called_once_with("interactive", "review")
+            records = scheduler.read_inference_diagnostics(directory)
+            self.assertEqual(len(records), 3)
+            self.assertEqual({record["priority"] for record in records}, {"background"})
+            self.assertEqual({record["event"] for record in records}, {
+                "inference_queued", "inference_admitted", "inference_finished",
+            })
+
+
 class SharedSchedulerTests(unittest.TestCase):
     def test_managed_backend_capabilities_require_the_live_startup_lease(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -483,6 +529,50 @@ class SharedSchedulerTests(unittest.TestCase):
                 setting.write_text(invalid)
                 self.assertEqual(scheduler.model_limits(directory),
                                  ({scheduler.COREML_MODEL_KEY: 1}, 1))
+
+    def test_read_concurrency_limits_matches_admission_and_live_preferences(self):
+        with tempfile.TemporaryDirectory() as folder:
+            directory = Path(folder) / "scheduler"
+            defaults = scheduler.read_concurrency_limits(directory)
+            self.assertEqual(defaults, {
+                "global": 4, "noninteractive": 3, "ollamaParallelism": None,
+                "ollamaDefault": 1, "coreml": 1, "models": {},
+            })
+            self.assertFalse(directory.exists())
+            directory.mkdir(mode=0o700)
+            global_file = directory / scheduler.GLOBAL_LIMIT_FILE
+            global_file.write_text("3")
+            global_file.chmod(0o600)
+            model_file = directory / scheduler.MODEL_LIMIT_FILE
+            model_file.write_text('{"Shared": 5, "other:test": 2}')
+            model_file.chmod(0o600)
+            with patch.object(scheduler, "backend_parallelism", return_value=4):
+                snapshot = scheduler.read_concurrency_limits(directory)
+                self.assertEqual(snapshot["global"], 3)
+                self.assertEqual(snapshot["noninteractive"], 2)
+                self.assertEqual(snapshot["ollamaParallelism"], 4)
+                self.assertEqual(snapshot["ollamaDefault"], 3)
+                limits, fallback = scheduler.model_limits(directory)
+                self.assertEqual(snapshot["ollamaDefault"], min(3, fallback))
+                for name, value in snapshot["models"].items():
+                    key = scheduler.model_identity("/api/generate", {"model": name})
+                    self.assertEqual(value, min(3, limits[key]))
+                self.assertEqual(snapshot["models"], {"shared:latest": 3, "other:test": 2})
+                global_file.write_text("1")
+                self.assertEqual(scheduler.read_concurrency_limits(directory)["models"],
+                                 {"shared:latest": 1, "other:test": 1})
+                model_file.write_text('{"Shared": 5, "shared:latest": 2}')
+                invalid = scheduler.read_concurrency_limits(directory)
+                self.assertEqual(invalid["models"], {})
+                self.assertEqual(invalid["ollamaDefault"], 1)
+            model_file.write_text('{"shared": 3}')
+            global_file.write_text("4")
+            self.assertEqual(scheduler.read_concurrency_limits(directory)["models"],
+                             {"shared:latest": 3})
+            global_file.write_text("invalid")
+            self.assertEqual(scheduler.read_concurrency_limits(directory)["global"], 1)
+            directory.chmod(0o755)
+            self.assertIsNone(scheduler.read_concurrency_limits(directory))
 
     def test_unidentified_requests_use_the_global_limit_not_a_model_cap(self):
         self.assertTrue(scheduler.model_available("", {"": 3}, {}, 1))
@@ -706,6 +796,34 @@ class SharedSchedulerTests(unittest.TestCase):
             self.assertFalse(any(r["event"] == "inference_queued" and r["request_id"] == cancelled["request_id"] for r in records))
             self.assertNotIn("private failure text", (directory / "inference.jsonl").read_text())
 
+    def test_generation_metrics_retained_only_on_successful_generation(self):
+        with tempfile.TemporaryDirectory() as folder:
+            directory = Path(folder)
+            metrics = {"first_token_estimate_ms": 350,
+                       "generation_millitokens_per_second": 20000,
+                       "response": "private fixture"}
+            with scheduler.request_slot(directory=directory, source="commit",
+                                        operation="/api/generate", generation_metrics=metrics):
+                pass
+            with self.assertRaises(ValueError):
+                with scheduler.request_slot(directory=directory, source="commit",
+                                            operation="/api/generate", generation_metrics=metrics):
+                    raise ValueError("fixture failure")
+            with scheduler.request_slot(directory=directory, source="commit",
+                                        operation="/api/tags", generation_metrics=metrics):
+                pass
+            records = scheduler.read_inference_diagnostics(directory)
+            measured = [r for r in records if "first_token_estimate_ms" in r]
+            self.assertEqual(len(measured), 1)
+            self.assertEqual(measured[0]["outcome"], "completed")
+            self.assertEqual(measured[0]["event"], "inference_finished")
+            self.assertEqual(measured[0]["first_token_estimate_ms"], 350)
+            self.assertEqual(measured[0]["generation_millitokens_per_second"], 20000)
+            self.assertNotIn("private fixture", json.dumps(records))
+            self.assertNotIn("first_token_estimate_ms", scheduler.diagnostic_record({
+                **measured[0], "first_token_estimate_ms": True,
+            }))
+
     def test_diagnostics_rotation_and_malformed_record_rejection(self):
         with tempfile.TemporaryDirectory() as folder:
             directory = Path(folder)
@@ -744,7 +862,7 @@ class SharedSchedulerTests(unittest.TestCase):
         )
         import select
         with tempfile.TemporaryDirectory() as folder:
-            for status in (b"1", b"0", b""):
+            for status in (b"1", b"1:250000000", b"1:invalid", b"0", b""):
                 with subprocess.Popen([sys.executable, "-c", code, scheduler.__file__, folder],
                                       stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as proc:
                     self.assertTrue(select.select([proc.stdout], [], [], 5)[0])
@@ -755,6 +873,28 @@ class SharedSchedulerTests(unittest.TestCase):
             self.assertEqual({r["outcome"] for r in records if r["event"] == "inference_finished"},
                              {"completed", "failed", "abandoned"})
             self.assertEqual({r["priority"] for r in records}, {"normal"})
+            self.assertEqual([r["ollama_load_ns"] for r in records if "ollama_load_ns" in r],
+                             [250000000])
+
+    def test_load_timing_is_bounded_and_only_recorded_on_successful_inference(self):
+        with tempfile.TemporaryDirectory() as folder:
+            directory = Path(folder)
+            for value in (0, 123456789, -1, True, 2**53, "123"):
+                metrics = {"coreml_load_ns": value, "prompt": "PRIVATE"}
+                with scheduler.request_slot(directory=directory, source="coreml",
+                                            operation="/api/generate", load_metrics=metrics):
+                    pass
+            with self.assertRaises(RuntimeError):
+                with scheduler.request_slot(directory=directory, source="coreml",
+                                            operation="/api/generate", load_metrics={"coreml_load_ns": 5}):
+                    raise RuntimeError("failed")
+            records = scheduler.read_inference_diagnostics(directory)
+            self.assertEqual([r["coreml_load_ns"] for r in records if "coreml_load_ns" in r],
+                             [0, 123456789])
+            self.assertNotIn("PRIVATE", json.dumps(records))
+        for value in (None, True, -1, 2**53, 0.5, "42"):
+            self.assertIsNone(scheduler.response_load_ns({"load_duration": value}))
+        self.assertEqual(scheduler.response_load_ns({"load_duration": 0}), 0)
 
     def test_cross_feature_model_residency_preserves_model_and_options(self):
         for endpoint in ("/api/generate", "/api/chat", "/api/embed"):
@@ -797,6 +937,50 @@ class SharedSchedulerTests(unittest.TestCase):
             for lifetime in (0, -1, "2m"):
                 explicit = {**payload, "keep_alive": lifetime}
                 self.assertEqual(scheduler.inference_payload(endpoint, explicit)["keep_alive"], lifetime)
+
+    def test_residency_preferences_are_live_private_and_shared(self):
+        js = Path(scheduler.__file__).resolve().parents[1] / "extension/search/ollama-scheduler.js"
+        script = ("const s = require(process.argv[1]); "
+                  "console.log(JSON.stringify(JSON.parse(process.argv[3]).map(([e,p]) => "
+                  "s.inferencePayload(e,p,process.argv[2]))));")
+        cases = [(endpoint, {"model": name, "input": "text"})
+                 for endpoint in ("/api/generate", "/api/chat", "/api/embed", "/api/embeddings")
+                 for name in ("warm", "WARM:latest", "cold:latest", "other")]
+        cases += [("/api/embed", {"model": "warm", "input": "text", "keep_alive": 0}),
+                  ("/api/show", {"model": "warm"})]
+        with tempfile.TemporaryDirectory() as folder:
+            directory = Path(folder)
+            config = directory / "model-residency-preferences.json"
+
+            def check(expected):
+                python = [scheduler.inference_payload(e, p, directory) for e, p in cases]
+                self.assertEqual([p.get("keep_alive") for p in python], expected * 4 + [0, None])
+                node = subprocess.run(["node", "-e", script, str(js), folder, json.dumps(cases)],
+                                      capture_output=True, text=True, check=True, timeout=10)
+                self.assertEqual(json.loads(node.stdout), python)
+
+            check(["30m"] * 4)
+            config.write_text(json.dumps({"default": 120, "models": {"warm": -1, "cold": 0}}))
+            config.chmod(0o600)
+            check([-1, -1, 0, 120])
+            config.write_text(json.dumps({"default": 1800, "models": {"warm": 15}}))
+            check([15, 15, "30m", "30m"])
+            config.chmod(0o644)
+            check(["30m"] * 4)
+            config.chmod(0o600)
+            for bad in ({"default": True}, {"default": 86401}, {"default": -2},
+                        {"default": 1.5}, {"models": {"warm": 0, "WARM:latest": -1}},
+                        {"models": []}, {"unknown": 1}):
+                config.write_text(json.dumps(bad))
+                check(["30m"] * 4)
+            config.write_bytes(b"x" * 65537)
+            check(["30m"] * 4)
+            config.unlink()
+            target = directory / "target"
+            target.write_text('{"default": 0}')
+            target.chmod(0o600)
+            config.symlink_to(target)
+            check(["30m"] * 4)
 
     def test_keep_alive_policy_matches_javascript_and_grouping(self):
         policy = json.loads(Path(scheduler.__file__).with_name("model-keep-alive.json").read_text())
