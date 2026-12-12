@@ -8,6 +8,21 @@ The opt-in `sweetiebot.experimentalCodexSidebar` view is separate from the nativ
 
 The App Server owns authentication. The pane checks account availability with `account/read` and no requested token refresh, never reads credential files, and does not expose account payloads to the webview. An account-change notification invalidates experimental connections and clears their in-memory transcript, attachments, and write opt-ins. Use the **Official Codex** button for sign-in or permission-management instructions and the opt-out setting. The native Activity Bar pane and existing official Codex customizations remain unchanged; no automatic conversation transfer or sign-out is performed.
 
+### Incremental backend integration
+
+The [conversation adapter](../extension/codex/experimental-sidebar-adapter.js) is an extension-host command boundary, not another dispatcher, Git implementation, or network service. It is available only when the standalone pane is enabled in a trusted local single-folder workspace. Every call requires the exact local workspace/worktree path as `cwd`. Calls target the extension host of that window; selecting or focusing a sidebar is not required.
+
+| Command | Arguments in addition to `cwd` | Result |
+| --- | --- | --- |
+| `sweetiebot.celestai.sessions` | None | Session/thread IDs, activity, and active or most recent completed turn ID; no transcript. |
+| `sweetiebot.celestai.open` | Optional `threadId` | Create a new session, or reconnect a known workspace session. Use the History picker first for an arbitrary existing thread. |
+| `sweetiebot.celestai.send` | `threadId`, `text` | Admitted with confirmed turn ID, not admitted, or uncertain. Read-only sessions with no pending attachments only. |
+| `sweetiebot.celestai.cancel` | `threadId`, `turnId` | Request interruption of that exact active turn, or return not admitted/uncertain. |
+
+The adapter shares the composer host's turn admission, cancellation, authentication, and permission checks. It neither selects a conversation nor acknowledges or clears an unrelated composer draft. Callers must not automatically replay uncertain requests or silently fall back to a native Codex send: reconnect and inspect the thread first. A cancellation acknowledgment is not a completed turn.
+
+Existing dispatcher clients can opt into these commands incrementally. Existing worktree/branch commands and native Codex handoff, commit/push queues, Kefania, Lindsey, and attribution workflows are unchanged. The Changes, Commit, and Settings controls continue to delegate to existing commands. There is no automatic dispatcher migration, cross-window broker, worktree handoff for standalone threads, or standalone automatic commit attribution yet. Those integrations require follow-up changes and live validation; never infer that a thread should move to another checkout or grant write access based on a dispatcher request.
+
 ### Issue #915 implementation audit
 
 This is a source-level inventory, not a claim that all features are released or that live integration has passed.
@@ -19,9 +34,9 @@ This is a source-level inventory, not a claim that all features are released or 
 | Own layout, composer, session list, styling, and SCM controls | Implemented for the current prototype; renderer and host regressions exercise selection, filtering, names, draft isolation, keyboard controls, and guarded SCM commands. Live layout and accessibility testing remain. |
 | New/resumed chats, rich streaming, tools, approvals, attachments, models, native navigation/diffs | Implemented at prototype scope: recent workspace history, streamed safe Markdown (headings, lists, emphasis, quotes, and code), projected tool activity, bounded text/image attachments, live model/effort catalog selection, one-time command/file approval dialogs, cancellation/error notifications, native workspace file/line navigation, Git diffs, and a native unified patch preview. Full live verification and broader Markdown, tool requests, catalog/history pagination, and attachment formats remain. |
 | Authentication, permissions, and native fallback | Implemented at prototype scope: Codex-managed authentication checks, account-change invalidation, trusted local workspace, read-only default, effective/managed policy checks before write opt-in and submission, one-time native approval dialogs, and an explicit official-pane fallback. Live authentication and permission lifecycle not verified. |
-| Preserve and migrate dispatcher, worktree, branch, commit/push, Lindsey | Partial: existing workflows remain intact and manual SCM buttons delegate to existing commands. Thread-targeted dispatcher adapter and broader integration remain. |
+| Preserve and migrate dispatcher, worktree, branch, commit/push, Lindsey | Partial: existing workflows remain intact; manual SCM buttons delegate to existing commands. A small thread-targeted extension-host adapter is implemented and mock-tested. Dispatcher client migration, standalone worktree handoffs, and attribution integration remain. |
 | Direct new/resumed chat tabs | Implemented at prototype scope: new tabs, reconnection to workspace-saved IDs, and a recent workspace history picker excluding active and already-open threads. Full pagination and live cross-process coordination remain. |
-| Focus-independent targeted delivery | Partial: webview messages target a session key and App Server thread; mocked concurrent streaming passes. Cross-window programmatic dispatcher access remains. |
+| Focus-independent targeted delivery | Partial: the local extension-host adapter can open, send, and cancel by workspace/thread without focusing a pane; mocked concurrent streaming passes. Cross-window routing and dispatcher client integration remain. |
 | Independent activity, queues, worktree association, recovery | Partial: activity, cancellation, workspace path checks, and saved IDs; durable queues, worktree-specific routing, and robust recovery remain. |
 | Conflicting turns, cross-thread delivery, approvals | Partial: turn-start fencing, duplicate interrupt protection, and thread/turn filtering; command/file approval requests are scoped to the originating thread and turn, with explicit one-time native confirmation in opted-in sessions. Unsupported requests, network grants, and additional permission grants remain unavailable. |
 
