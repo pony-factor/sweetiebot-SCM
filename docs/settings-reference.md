@@ -107,7 +107,7 @@ Magic Settings organizes its existing pages under **Source Control & Commits**, 
 | `sweetiebot.autoPublishPullRequests` | `true` | Publish *completed eligible* Kefania drafts |
 | `sweetiebot.kefaniaAutoShareCodexChat` | `false` | Opt in to making a public snapshot of the active Codex chat when clicking Kefania |
 | `sweetiebot.postCommitSpellcheck` | `true` | Permit a globally enabled post-commit spellcheck in this repo |
-| `sweetiebot.spellcheckDateFormat` | `preserve` | Date style used in manual ChatGPT Spellcheck Only reviews; configurable in Magic Settings → Spellchecker |
+| `sweetiebot.spellcheckDateFormat` | `preserve` | Date style used in manual local Spellcheck Only reviews; configurable in Magic Settings → Spellchecker |
 | `sweetiebot.aiReviewModel` | `qwen2.5-coder:7b` | Dedicated Ollama model for inline PR review replies; choose in Local Inference |
 | `sweetiebot.workspaceSearch.mode` | `hybrid` | Blend text and semantic ranking |
 | `sweetiebot.workspaceSearch.embeddingModel` | `qwen3-embedding:0.6b` | Local embedding model name |

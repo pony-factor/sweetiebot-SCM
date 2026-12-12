@@ -101,6 +101,31 @@ class DiagnosticsSnapshotTests(unittest.TestCase):
         controls = patch.object(dashboard, "read_cancellable_requests", return_value=[])
         controls.start()
         self.addCleanup(controls.stop)
+        self.running = patch.object(dashboard, "probe_running_models", return_value={"models": []})
+        self.running.start()
+        self.addCleanup(self.running.stop)
+        self.coreml = patch.object(dashboard.inference_ipc, "request", return_value={"models": []})
+        self.coreml.start()
+        self.addCleanup(self.coreml.stop)
+        self.root = patch.object(dashboard.inference_ipc, "trusted_launch_root", return_value=(1, "test"))
+        self.root.start()
+        self.addCleanup(self.root.stop)
+
+    def test_resident_models_distinguish_live_empty_and_unavailable(self):
+        self.assertEqual(dashboard.resident_models(), {"Ollama": [], "Core ML": []})
+        with patch.object(dashboard, "probe_running_models", return_value={"models": [
+            {"name": "local:model", "digest": "a" * 64},
+            {"name": "remote:model", "remote_host": "example.invalid"},
+        ]}), patch.object(dashboard.inference_ipc, "request",
+                          return_value={"models": ["live:model"]}):
+            self.assertEqual(dashboard.resident_models(),
+                             {"Ollama": ["local:model"], "Core ML": ["live:model"]})
+        with patch.object(dashboard, "probe_running_models", side_effect=OSError), \
+             patch.object(dashboard.inference_ipc, "request", side_effect=OSError):
+            self.assertEqual(dashboard.resident_models(), {"Ollama": None, "Core ML": None})
+        with patch.object(dashboard.inference_ipc, "request",
+                          return_value={"models": ["<unsafe>"]}):
+            self.assertIsNone(dashboard.resident_models()["Core ML"])
 
     def test_shared_inference_summary_and_event_details(self):
         import ollama_scheduler as scheduler
@@ -606,6 +631,9 @@ assert.match(nodes.get('diag-memory-sample-time').textContent, /^No retained/);
         self.assertIn('id="diagnostics-inference-controls"', page)
         self.assertIn("'/diagnostics/cancel-inference' + location.search", page)
         self.assertIn("Cancellation requested; waiting for the client to finish.", page)
+        self.assertIn("diagnostics-resident-models", page)
+        self.assertIn("renderResidentModels(diagnosticsReport.residentModels)", page)
+        self.assertIn("const {residentModels, ...exportedReport}", page)
         self.assertIn("inference queued, admitted, and finished events", page)
         self.assertIn(Path("commit-diagnostics-dashboard.py"), workspace_search.source_files())
 
