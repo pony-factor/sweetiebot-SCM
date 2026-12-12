@@ -32,6 +32,14 @@ single wire contract for Python and JavaScript inference clients. An example:
 - `payload` preserves the existing model, options, streaming, and provider-specific fields.
   Inventory operations use an empty object. Model-bearing operations require a model;
   generate and chat also allow model-only requests for existing residency behavior.
+  Model identifiers use the scheduler’s bounded ASCII tag syntax (1–256 characters),
+  including namespaced and tagged models, but not URL schemes.
+
+The installed commit inference manager validates its narrower live request shape
+before scheduler admission or backend dispatch. Generation requires a string
+prompt and explicit non-streaming mode; optional options, structured format,
+thinking mode, and residency duration are checked without modifying their values.
+The common envelope still supports other operations and provider extensions.
 
 The envelope rejects unknown fields and versions. Provider-specific payload fields
 remain extensible, so explicit options, images, structured formats, and keep-alive

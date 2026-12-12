@@ -15,7 +15,7 @@
     "payload": {
       "type": "object",
       "properties": {
-        "model": { "type": "string", "pattern": "\\S" },
+        "model": { "type": "string", "minLength": 1, "maxLength": 256, "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,255}(?![\\s\\S])", "not": { "pattern": "://" } },
         "stream": { "type": "boolean" },
         "format": {
           "description": "Ollama structured output mode or a JSON Schema object.",

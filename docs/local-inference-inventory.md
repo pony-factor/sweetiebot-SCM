@@ -123,6 +123,17 @@ from model-server requests. This documentation-only audit does not claim that
 runtime migration, live concurrency, or external model residency has been
 verified; those require a running supported installation and later tasks.
 
+### Current concurrency limits
+
+Local Inference settings and Diagnostics display the current account-wide global
+and noninteractive admission ceilings, the default Ollama per-model ceiling,
+effective named overrides, verified managed-server parallelism (or unknown), and
+the shared serial Core ML worker. The read-only snapshot uses the scheduler's
+validated configuration and caps model ceilings by the global limit. It is
+refreshed with Diagnostics and included in its JSON report; it does not change
+preferences, start Ollama, or guarantee that memory and priority permit that
+many simultaneous requests.
+
 ### External inference authorization
 
 Managed Ollama generation and the shared extension inference transport verify

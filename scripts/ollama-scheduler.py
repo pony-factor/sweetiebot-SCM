@@ -78,7 +78,8 @@ DIAGNOSTIC_EVENTS = frozenset({"inference_queued", "inference_admitted", "infere
 DIAGNOSTIC_OUTCOMES = frozenset({"queued", "admitted", "completed", "failed", "queue_timeout", "queue_full", "cancelled", "abandoned"})
 DIAGNOSTIC_NUMBERS = ("queue_ms", "duration_ms", "reserve_mib", "available_mib", "active_count",
                       "swap_in_bytes", "swap_out_bytes", "ollama_model_bytes", "ollama_vram_bytes",
-                      "ollama_weight_estimate_bytes", "ollama_reconciled_bytes")
+                      "ollama_weight_estimate_bytes", "ollama_reconciled_bytes",
+                      "ollama_load_ns", "coreml_load_ns")
 
 
 class QueueFullError(BlockingIOError):
@@ -121,6 +122,12 @@ def diagnostic_record(item):
         if type(value) is int and 0 <= value <= 2**53 - 1:
             result[key] = value
     return result
+
+
+def response_load_ns(result, key="load_duration"):
+    """Accept only bounded, integer backend-reported nanoseconds."""
+    value = result.get(key) if isinstance(result, dict) else None
+    return value if type(value) is int and 0 <= value <= 2**53 - 1 else None
 
 
 def write_diagnostic(directory, **fields):
@@ -634,40 +641,72 @@ def model_identity(endpoint, payload, backend="ollama"):
     return hashlib.sha256(name.encode("ascii")).hexdigest()
 
 
-def model_limits(directory):
-    """Bound model overrides by observed backend capacity; unknown Ollama is serial."""
-    parallelism = backend_parallelism(directory)
+def _model_limits(directory, parallelism):
+    """Return validated admission limits and their canonical display names."""
     fallback = parallelism if parallelism is not None else 1
     limits = {COREML_MODEL_KEY: 1}
+    named = {}
     try:
         fd = os.open(directory / MODEL_LIMIT_FILE,
                      os.O_RDONLY | os.O_NONBLOCK | getattr(os, "O_NOFOLLOW", 0))
     except FileNotFoundError:
-        return limits, fallback
+        return limits, fallback, named
     except OSError:
-        return limits, 1
+        return limits, 1, {}
     try:
         info = os.fstat(fd)
         if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid()
                 or info.st_mode & 0o077 or info.st_size > MODEL_LIMIT_BYTES):
-            return {COREML_MODEL_KEY: 1}, 1
+            return {COREML_MODEL_KEY: 1}, 1, {}
         raw = os.read(fd, MODEL_LIMIT_BYTES + 1)
         if len(raw) > MODEL_LIMIT_BYTES:
-            return {COREML_MODEL_KEY: 1}, 1
+            return {COREML_MODEL_KEY: 1}, 1, {}
         entries = json.loads(raw)
         if not isinstance(entries, dict):
-            return {COREML_MODEL_KEY: 1}, 1
+            return {COREML_MODEL_KEY: 1}, 1, {}
         for name, limit in entries.items():
             key = model_identity("/api/generate", {"model": name})
             if (not key or key in limits or type(limit) is not int
                     or not 1 <= limit <= MAX_CONFIGURED_ACTIVE):
-                return {COREML_MODEL_KEY: 1}, 1
+                return {COREML_MODEL_KEY: 1}, 1, {}
             limits[key] = min(limit, parallelism) if parallelism is not None else limit
-        return limits, fallback
+            named[normalized_model(name)] = limits[key]
+        return limits, fallback, named
     except (OSError, ValueError, UnicodeError, RecursionError):
-        return {COREML_MODEL_KEY: 1}, 1
+        return {COREML_MODEL_KEY: 1}, 1, {}
     finally:
         os.close(fd)
+
+
+def model_limits(directory):
+    """Bound model overrides by observed backend capacity; unknown Ollama is serial."""
+    limits, fallback, _ = _model_limits(directory, backend_parallelism(directory))
+    return limits, fallback
+
+
+def read_concurrency_limits(directory=None):
+    """Read current admission ceilings without creating files or contacting models."""
+    directory = Path(directory) if directory is not None else scheduler_directory()
+    try:
+        info = directory.lstat()
+        if (not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid()
+                or info.st_mode & 0o077):
+            return None
+    except FileNotFoundError:
+        pass
+    except OSError:
+        return None
+    maximum = global_active_limit(directory)
+    parallelism = backend_parallelism(directory)
+    _, fallback, named = _model_limits(directory, parallelism)
+    return {
+        "global": maximum,
+        "noninteractive": noninteractive_limit(maximum),
+        "ollamaParallelism": parallelism,
+        "ollamaDefault": min(maximum, fallback),
+        "coreml": 1,
+        "models": {name: min(maximum, limit) for name, limit in sorted(named.items())},
+    }
 
 
 def model_available(key, models, limits, fallback):
@@ -1116,7 +1155,8 @@ def workload_priority():
 def request_slot(priority="interactive", *, wait_timeout=WAIT_SECONDS,
                  cancelled=lambda: False, directory=None, reserve_mib=0, context_tokens=None,
                  memory_probe=available_memory_mib, source="unknown", operation="unknown",
-                 group_key="", resident_key=None, residency_probe=probe_residency, model_key=""):
+                 group_key="", resident_key=None, residency_probe=probe_residency, model_key="",
+                 load_metrics=None):
     """Hold a request lease and optional conservative memory reservation.
 
     Persist priority, arrival, context and memory reservation metadata, and
@@ -1303,6 +1343,12 @@ def request_slot(priority="interactive", *, wait_timeout=WAIT_SECONDS,
             else:
                 snapshot = refresh_ollama_residency(directory, probe=lambda: None)
             memory = snapshot["memory"] if snapshot is not None else None
+        if (admitted is not None and outcome == "completed" and operation in INFERENCE_ENDPOINTS
+                and isinstance(load_metrics, dict)):
+            key = "coreml_load_ns" if source == "coreml" else "ollama_load_ns"
+            sample = response_load_ns(load_metrics, key)
+            if sample is not None:
+                memory = {**(memory or {}), key: sample}
         report("inference_finished", outcome, memory=memory, now=finished_at)
 
 
@@ -1431,13 +1477,20 @@ def main():
     # The extension holds stdin open during its HTTP request. Parent exit
     # closes the pipe even if its request was still queued.
     cancelled = lambda: bool(select.select([sys.stdin], [], [], 0)[0])
+    load_metrics = {}
     try:
         with request_slot(args.lease, cancelled=cancelled, reserve_mib=args.reserve_mib,
                           context_tokens=args.context_tokens, source=args.source,
                           operation=args.operation, group_key=args.group_key,
-                          resident_key=residency_key(args.operation, metadata), model_key=args.model_key):
+                          resident_key=residency_key(args.operation, metadata), model_key=args.model_key,
+                          load_metrics=load_metrics):
             print("ready", flush=True)
-            status = sys.stdin.buffer.read(1)
+            # The extension writes one small atomic completion message. Legacy
+            # one-byte statuses remain valid; do not wait for optional timing.
+            completion = os.read(sys.stdin.fileno(), 32)
+            status = completion[:1]
+            if status == b"1" and re.fullmatch(rb":[0-9]{1,16}", completion[1:]):
+                load_metrics["ollama_load_ns"] = int(completion[2:])
             if status == b"0":
                 raise ClientFailed()
             if status == b"2":
