@@ -35,6 +35,11 @@ import workspace_search
 class DiagnosticsSnapshotTests(unittest.TestCase):
     def setUp(self):
         # Avoid reading real account-wide diagnostics in isolated fixtures.
+        import ollama_scheduler as scheduler
+        self.load = patch.object(scheduler, "read_inference_load",
+                                 return_value={"active": None, "queued": None})
+        self.load.start()
+        self.addCleanup(self.load.stop)
         self.inference = patch.object(dashboard, "read_inference_diagnostics", return_value=[])
         self.inference.start()
         self.addCleanup(self.inference.stop)
@@ -182,6 +187,73 @@ class DiagnosticsSnapshotTests(unittest.TestCase):
             self.assertEqual(result["events"], [])
             self.assertIsNone(result["summary"]["averageGenerationMs"])
 
+    def test_live_inference_load_counts_only_held_leases(self):
+        import ollama_scheduler as scheduler
+
+        self.load.stop()
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            self.assertEqual(scheduler.read_inference_load(root / "missing"),
+                             {"active": 0, "queued": 0})
+            self.assertEqual(scheduler.read_inference_load(root),
+                             {"active": 0, "queued": 0})
+            self.assertEqual(list(root.iterdir()), [])
+            with scheduler.request_slot(directory=root):
+                with scheduler.guard(root):
+                    pending = root / ("ticket-0-1-" + "a" * 32)
+                    stale = root / ("ticket-1-2-" + "b" * 32)
+                    fd = scheduler.open_lock(pending)
+                    os.close(scheduler.open_lock(stale))
+                    self.assertTrue(scheduler.try_lock(fd))
+                    self.assertEqual(scheduler.read_inference_load(root),
+                                     {"active": None, "queued": None})
+                try:
+                    with patch.object(scheduler, "scheduler_directory", return_value=root), patch.dict(os.environ, {
+                        "SWEETIEBOT_COMMIT_JOBS": str(root / "jobs"),
+                        "SWEETIEBOT_LOG_FILE": str(root / "commit.log"),
+                    }):
+                        result = dashboard.read_diagnostics()
+                    self.assertEqual(result["summary"]["inferenceActive"], 1)
+                    self.assertEqual(result["summary"]["inferenceQueueDepth"], 1)
+                    self.assertTrue(stale.exists())
+                    self.assertTrue(pending.exists())
+                finally:
+                    os.close(fd)
+            self.assertEqual(scheduler.read_inference_load(root),
+                             {"active": 0, "queued": 0})
+            self.assertTrue(stale.exists())
+
+    def test_live_inference_load_handles_parallel_and_unsafe_metadata(self):
+        import ollama_scheduler as scheduler
+
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            fds = []
+            try:
+                with scheduler.guard(root):
+                    active_fd = scheduler.open_lock(root / "active.lock")
+                    fds.append(active_fd)
+                    self.assertTrue(scheduler.try_lock(active_fd, shared=True))
+                    for suffix in ("a", "b"):
+                        fd = scheduler.open_lock(root / ("active-8192-" + suffix * 32))
+                        fds.append(fd)
+                        self.assertTrue(scheduler.try_lock(fd))
+                    stale = root / ("active-8192-" + "c" * 32)
+                    os.close(scheduler.open_lock(stale))
+                self.assertEqual(scheduler.read_inference_load(root),
+                                 {"active": 2, "queued": 0})
+                self.assertTrue(stale.exists())
+            finally:
+                for fd in fds:
+                    os.close(fd)
+            self.assertEqual(scheduler.read_inference_load(root),
+                             {"active": 0, "queued": 0})
+            unsafe = root / ("ticket-0-3-" + "d" * 32)
+            unsafe.symlink_to(stale)
+            self.assertEqual(scheduler.read_inference_load(root),
+                             {"active": None, "queued": None})
+            self.assertTrue(unsafe.is_symlink())
+
     def test_relative_time_formatter_behaves_and_embedded_script_parses(self):
         node = shutil.which("node")
         if not node:
@@ -219,6 +291,10 @@ assert.equal(relativeTime('not-a-date', now), 'not-a-date');
         self.assertIn('>Diagnostics</button>', page)
         self.assertIn("'/diagnostics' + location.search", page)
         self.assertIn("diag-duration", page)
+        self.assertIn('id="diag-inference-active"', page)
+        self.assertIn('id="diag-inference-depth"', page)
+        self.assertIn("summary.inferenceActive ?? '—'", page)
+        self.assertIn("summary.inferenceQueueDepth ?? '—'", page)
         self.assertIn("Operational metadata is logged by default", page)
         self.assertIn("raw model responses are never logged", page)
         self.assertIn("<th>Final title</th>", page)

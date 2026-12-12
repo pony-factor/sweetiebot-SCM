@@ -115,6 +115,9 @@ def read_diagnostics():
     """Never expose messages, prompts, diffs, or raw job journal contents."""
     jobs, events = _active_jobs(), _events()
     inference = read_inference_diagnostics()
+    from ollama_scheduler import read_inference_load
+
+    load = read_inference_load()
     finished = [e for e in inference if e["event"] == "inference_finished"]
     queue_times = [e["queue_ms"] for e in finished if "queue_ms" in e]
     recent = sorted(events + inference, key=lambda e: e["timestamp"], reverse=True)
@@ -137,6 +140,8 @@ def read_diagnostics():
             "eventsRetained": len(recent),
             "inferenceCompleted": sum(e["outcome"] == "completed" for e in finished),
             "inferenceFailed": sum(e["outcome"] in ("failed", "queue_timeout", "queue_full", "cancelled", "abandoned") for e in finished),
+            "inferenceActive": load["active"],
+            "inferenceQueueDepth": load["queued"],
             "inferenceQueueTimeouts": sum(e["outcome"] == "queue_timeout" for e in finished),
             "averageInferenceQueueMs": round(sum(queue_times) / len(queue_times)) if queue_times else None,
         },
@@ -180,15 +185,18 @@ DIAGNOSTICS_PANEL = """
 <div class="diagnostics-stat"><strong id="diag-blocked">—</strong><small>Blocked</small></div>
 <div class="diagnostics-stat"><strong id="diag-retries">—</strong><small>Logged retries</small></div>
 <div class="diagnostics-stat"><strong id="diag-duration">—</strong><small>Average generation</small></div>
+<div class="diagnostics-stat"><strong id="diag-inference-active">—</strong><small>Active inference leases</small></div>
+<div class="diagnostics-stat"><strong id="diag-inference-depth">—</strong><small>Inference queue depth</small></div>
 <div class="diagnostics-stat"><strong id="diag-inference-completed">—</strong><small>Inference requests completed</small></div>
 <div class="diagnostics-stat"><strong id="diag-inference-failed">—</strong><small>Inference requests failed or cancelled</small></div>
 <div class="diagnostics-stat"><strong id="diag-inference-queue">—</strong><small>Average inference queue wait</small></div>
 </div>
 <p id="diagnostics-status" role="status" aria-live="polite">Loading diagnostics…</p>
+<p class="status">Active inference leases and queue depth are live account-wide scheduler snapshots, including metadata requests and exclusive prewarming. They count admitted work, not confirmed backend execution; a dash means the snapshot is unavailable. Unmanaged inference is not counted.</p>
 <h3>Queued commits — all repositories</h3>
 <div class="diagnostics-scroll"><table class="diagnostics-table"><thead><tr><th>Repository</th><th>Branch</th><th>Phase / issue</th><th>Job ID</th><th>Commit</th></tr></thead><tbody id="diagnostics-jobs"></tbody></table></div>
 <h3>Recent diagnostic events</h3>
-<p class="status">Counts and averages use only retained logs (up to four commit log files and two inference log files). Inference diagnostics report request lifecycle, not model answer quality; a queued or admitted request without a finish can indicate an interrupted process or a dropped/rotated record. New successful AI generations show their final title only when Explain AI commit title choices is enabled; earlier events cannot be reconstructed.</p>
+<p class="status">Historical inference counts and averages use only retained logs (up to four commit log files and two inference log files). Inference diagnostics report request lifecycle, not model answer quality; a queued or admitted request without a finish can indicate an interrupted process or a dropped/rotated record. New successful AI generations show their final title only when Explain AI commit title choices is enabled; earlier events cannot be reconstructed.</p>
 <div class="diagnostics-scroll"><table class="diagnostics-table"><thead><tr><th>Time</th><th>Repository</th><th>Job ID</th><th>Commit</th><th>Event</th><th>Final title</th><th>Duration</th><th>Details</th></tr></thead><tbody id="diagnostics-events"></tbody></table></div>
 </div>
 """
@@ -302,6 +310,8 @@ if (diagnosticsRoot) {
         ['diag-retries', summary.retries],
         ['diag-duration', summary.averageGenerationMs === null ? '—' : (summary.averageGenerationMs / 1000).toFixed(1) + 's'],
         ['diag-inference-completed', summary.inferenceCompleted ?? '—'],
+        ['diag-inference-active', summary.inferenceActive ?? '—'],
+        ['diag-inference-depth', summary.inferenceQueueDepth ?? '—'],
         ['diag-inference-failed', summary.inferenceFailed ?? '—'],
         ['diag-inference-queue', Number.isFinite(summary.averageInferenceQueueMs) ? (summary.averageInferenceQueueMs / 1000).toFixed(2) + 's' : '—']
       ]) document.getElementById(id).textContent = String(value);
@@ -333,6 +343,8 @@ if (diagnosticsRoot) {
         + ' · ' + summary.eventsRetained + ' retained events · '
         + summary.generated + ' timed titles · ' + summary.fallbacks + ' fallbacks';
     } catch (error) {
+      document.getElementById('diag-inference-active').textContent = '—';
+      document.getElementById('diag-inference-depth').textContent = '—';
       diagStatus.textContent = 'Diagnostics unavailable: ' + error.message;
     } finally {
       loadingDiagnostics = false;

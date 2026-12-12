@@ -786,6 +786,80 @@ def try_lock(fd, shared=False):
         return False
 
 
+@contextmanager
+def _diagnostic_lock(path):
+    """Open existing private lock metadata without creating or reading it."""
+    fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+                 | getattr(os, "O_NONBLOCK", 0))
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
+            raise PermissionError("Invalid scheduler diagnostic lock.")
+        yield fd
+    finally:
+        os.close(fd)
+
+
+def read_inference_load(directory=None):
+    """Sample live account-wide scheduler leases, not retained event logs.
+
+    Never create or reap metadata, wait for admission, or read request contents.
+    Unknown counts distinguish an unsafe or busy snapshot from an idle queue.
+    """
+    directory = Path(directory) if directory is not None else scheduler_directory()
+    unknown = {"active": None, "queued": None}
+    idle = {"active": 0, "queued": 0}
+    try:
+        info = directory.lstat()
+    except FileNotFoundError:
+        return idle
+    except OSError:
+        return unknown
+    if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
+        return unknown
+    try:
+        # Serialize the brief observation with admissions and other readers.
+        # A contended guard is not an empty queue.
+        with _diagnostic_lock(directory / "queue.lock") as queue_fd:
+            if not try_lock(queue_fd):
+                return unknown
+            queued = active = 0
+            for entry in directory.iterdir():
+                is_ticket = TICKET.fullmatch(entry.name)
+                if not is_ticket and not ACTIVE.fullmatch(entry.name):
+                    continue
+                with _diagnostic_lock(entry) as fd:
+                    if not try_lock(fd):
+                        if is_ticket:
+                            queued += 1
+                        else:
+                            active += 1
+            # Exclusive compatibility work (including optional prewarming)
+            # holds active.lock without creating a reservation file.
+            try:
+                with _diagnostic_lock(directory / "active.lock") as fd:
+                    if not try_lock(fd, shared=True):
+                        active = 1
+            except FileNotFoundError:
+                if active:
+                    return unknown
+            return {"active": active, "queued": queued}
+    except FileNotFoundError:
+        # A new scheduler directory may exist before its first admission.
+        # If lease metadata is already present, do not claim it is idle.
+        try:
+            if not (directory / "queue.lock").exists() and not any(
+                TICKET.fullmatch(entry.name) or ACTIVE.fullmatch(entry.name)
+                or entry.name == "active.lock" for entry in directory.iterdir()
+            ):
+                return idle
+        except OSError:
+            pass
+        return unknown
+    except OSError:
+        return unknown
+
+
 def read_group(directory, now):
     """Read bounded, advisory affinity state under the queue guard."""
     try:
