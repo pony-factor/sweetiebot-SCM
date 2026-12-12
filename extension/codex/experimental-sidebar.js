@@ -131,7 +131,7 @@ function registerExperimentalCodex(vscode, context, makeServer = (...args) => ne
   const persist = () => {
     const cwd = workspaceCwd();
     if (!cwd) return;
-    const sessions = [...tabs.values()].filter(t => t.cwd === cwd && t.threadId).map(t => ({ id: t.threadId, label: t.label }));
+    const sessions = [...tabs.values()].filter(t => t.cwd === cwd && t.threadId && t.verified).map(t => ({ id: t.threadId, label: t.label }));
     const ids = sessions.map(t => t.id);
     saving = saving.then(() => context.workspaceState.update(SAVED_TABS, { cwd, ids, sessions })).catch(() => {
       void vscode.window.showWarningMessage("Could not save experimental Codex tabs.");
@@ -146,14 +146,14 @@ function registerExperimentalCodex(vscode, context, makeServer = (...args) => ne
       if (typeof threadId !== "string" || !threadId || threadId.length > 256) continue;
       const key = String(++count);
       const label = Array.isArray(saved.sessions) ? normalizeLabel(saved.sessions.find(s => s?.id === threadId)?.label) : "";
-      tabs.set(key, { key, label: label || "Chat " + count, cwd, threadId, busy: false, status: "Reconnect to resume", messages: [] });
+      tabs.set(key, { key, label: label || "Chat " + count, cwd, threadId, verified: true, busy: false, status: "Reconnect to resume", messages: [] });
     }
   };
 
   const render = () => {
     if (!view) return;
     void view.webview.postMessage({ type: "state", available: Boolean(workspaceCwd()), tabs: [...tabs.values()].map(t => ({
-      key: t.key, label: t.label, status: t.status, busy: t.busy, starting: Boolean(t.starting),
+      key: t.key, threadId: t.verified ? t.threadId : null, label: t.label, status: t.status, busy: t.busy, starting: Boolean(t.starting),
       cancellable: Boolean(t.turnId && t.busy && !t.interrupting), canSend: Boolean(t.threadId && !t.busy && !t.starting && !t.configuring && t.server && !t.server.closed), reconnectable: Boolean(t.threadId && !t.busy && (!t.server || t.server.closed)), messages: t.messages.map(({ files, approvalCommand, ...m }) => ({ ...m, files: files?.map(f => f.path) })),
       model: t.model?.label || "Current model", effort: t.effort || "Current effort", writeMode: Boolean(t.writeMode),
       attachments: (t.attachments || []).map(a => a.name), hasDiff: Boolean(t.diff), configuring: Boolean(t.configuring)
@@ -241,6 +241,8 @@ function registerExperimentalCodex(vscode, context, makeServer = (...args) => ne
 
   async function connect(tab) {
     if (!workspaceCwd() || workspaceCwd() !== tab.cwd || !tabs.has(tab.key)) return;
+    if (tab.connecting) return;
+    tab.connecting = true;
     tab.busy = true;
     tab.status = "Connecting…";
     render();
@@ -258,15 +260,22 @@ function registerExperimentalCodex(vscode, context, makeServer = (...args) => ne
       await checkAccount(tab.server);
       if (!live(tab) || tab.server.closed) return;
       const resuming = Boolean(tab.threadId);
+      if (resuming) {
+        const metadata = (await tab.server.request("thread/read", { threadId: tab.threadId, includeTurns: false }))?.thread;
+        if (!live(tab) || tab.server.closed) return;
+        if (metadata?.id !== tab.threadId || metadata.cwd !== tab.cwd || !["idle", "notLoaded"].includes(metadata.status?.type)) throw Error("Thread is unavailable, active, or belongs to a different workspace.");
+        if (!tab.verified) tab.label = normalizeLabel(metadata.name || metadata.preview) || tab.label;
+      }
       const result = await tab.server.request(resuming ? "thread/resume" : "thread/start",
         { cwd: tab.cwd, ...policy, ...(resuming ? { threadId: tab.threadId, excludeTurns: false } : {}) });
       const thread = result?.thread;
-      if (typeof thread?.id !== "string" || (resuming && thread.id !== tab.threadId) || (thread.cwd && thread.cwd !== tab.cwd)) throw new Error("Unexpected Codex thread identity or workspace");
+      if (typeof thread?.id !== "string" || (resuming && thread.id !== tab.threadId) || (resuming ? thread.cwd !== tab.cwd : thread.cwd && thread.cwd !== tab.cwd)) throw new Error("Unexpected Codex thread identity or workspace");
       if (!live(tab)) {
         tab.server.close();
         return;
       }
       tab.threadId = thread.id;
+      tab.verified = true;
       persist();
       if (resuming) {
         let turns = Array.isArray(thread.turns) ? thread.turns : [];
@@ -289,7 +298,12 @@ function registerExperimentalCodex(vscode, context, makeServer = (...args) => ne
       tab.server?.close();
       tab.status = error.message;
     } finally {
+      tab.connecting = false;
       tab.busy = false;
+      if (!tab.verified && tabs.get(tab.key) === tab) {
+        tab.server?.close();
+        tabs.delete(tab.key);
+      }
       render();
     }
   }
@@ -300,12 +314,15 @@ function registerExperimentalCodex(vscode, context, makeServer = (...args) => ne
       void vscode.window.showWarningMessage("Experimental Codex requires one trusted local workspace folder.");
       return;
     }
+    if (existing) {
+      const known = [...tabs.values()].find(t => t.threadId === existing.id && live(t));
+      if (known) return known;
+    }
     if (tabs.size >= 8) return;
-    if (existing && [...tabs.values()].some(t => t.threadId === existing.id)) return;
     const tab = { key: String(++count), label: normalizeLabel(existing?.name || existing?.preview) || "Chat " + count, cwd, busy: false, status: "Connecting…", messages: [], ...(existing ? { threadId: existing.id } : {}) };
     tabs.set(tab.key, tab);
     await connect(tab);
-    return tab;
+    return live(tab) ? tab : undefined;
   }
 
   async function submit(tab, text, source = "composer") {
@@ -511,13 +528,13 @@ function registerExperimentalCodex(vscode, context, makeServer = (...args) => ne
   if (typeof vscode.commands.registerCommand === "function") {
     registerConversationAdapter(vscode, context, {
       workspace: workspaceCwd,
-      sessions: () => [...tabs.values()].filter(tab => tab.threadId && live(tab)).map(sessionInfo),
+      sessions: () => [...tabs.values()].filter(tab => tab.verified && tab.threadId && live(tab)).map(sessionInfo),
       async open(id) {
         let tab = id ? byThread(id) : null;
-        if (id && !tab) return { status: "not-found", reason: "Select an existing workspace conversation through History first." };
-        if (tab && !tab.busy && !tab.starting && !tab.configuring && (!tab.server || tab.server.closed)) await connect(tab);
-        if (!id) tab = await createTab();
-        if (!tab || !live(tab) || !tab.threadId || !tab.server || tab.server.closed) return { status: "unavailable" };
+        if (!tab) tab = await createTab(id ? { id } : undefined);
+        else if (tab.connecting) return { status: "connecting" };
+        else if (!tab.busy && !tab.starting && !tab.configuring && (!tab.server || tab.server.closed)) await connect(tab);
+        if (!tab || !live(tab) || !tab.verified || !tab.threadId || !tab.server || tab.server.closed) return { status: "unavailable" };
         return { status: "ok", session: sessionInfo(tab) };
       },
       async send(id, text) {
@@ -531,6 +548,28 @@ function registerExperimentalCodex(vscode, context, makeServer = (...args) => ne
         return interrupt(tab, turnId);
       }
     });
+  }
+
+  let promptingId = false;
+  async function resumeById() {
+    const cwd = workspaceCwd();
+    if (!cwd || promptingId) return;
+    promptingId = true;
+    try {
+      const valid = id => typeof id === "string" && /^[A-Za-z0-9_-]{1,256}$/.test(id);
+      const id = await vscode.window.showInputBox({ title: "Open Codex thread by ID", prompt: "Enter the persistent thread ID for this workspace", validateInput: value => valid(value.trim()) ? undefined : "Enter a valid thread ID" });
+      if (!id || !valid(id.trim()) || workspaceCwd() !== cwd) return;
+      const existing = byThread(id.trim());
+      let tab = existing;
+      if (!tab) tab = await createTab({ id: id.trim() });
+      else if (!tab.busy && !tab.starting && !tab.configuring && (!tab.server || tab.server.closed)) await connect(tab);
+      if (!tab || !live(tab) || !tab.verified) {
+        if (workspaceCwd() === cwd) void vscode.window.showWarningMessage("Could not open that thread in this workspace.");
+        return;
+      }
+      render();
+      if (view) void view.webview.postMessage({ type: "select", key: tab.key });
+    } finally { promptingId = false; }
   }
 
   const provider = {
@@ -548,6 +587,7 @@ function registerExperimentalCodex(vscode, context, makeServer = (...args) => ne
         }
         if (message.type === "new") return createTab();
         if (message.type === "history") return browseHistory();
+        if (message.type === "resumeId") return resumeById();
         if (message.type === "scm") return scmAction(message.action);
         const tab = tabs.get(message.key);
         if (!tab) return;
