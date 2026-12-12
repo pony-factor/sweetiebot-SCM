@@ -283,8 +283,14 @@ async function main() {
     servers.push(server);
     return server;
   }
+  const owners = new Set();
+  const claim = async id => {
+    if (owners.has(id)) throw Error("Thread already owned");
+    owners.add(id);
+    return async () => { owners.delete(id); };
+  };
   const mount = () => {
-    registerExperimentalCodex(vscode, context, backend);
+    registerExperimentalCodex(vscode, context, backend, claim);
     provider.resolveWebviewView({
       webview: {
         postMessage(message) { outputs.push(message); return Promise.resolve(true); },
@@ -489,6 +495,11 @@ async function main() {
     assert.equal(latest().length, 3);
   }
   assert.equal((await adapter("open", { threadId: "../foreign" })).status, "invalid");
+  owners.add("other-window");
+  assert.equal((await adapter("open", { threadId: "other-window" })).status, "unavailable");
+  assert.deepEqual(servers.at(-1).calls.map(c => c.method), ["account/read"]);
+  assert.equal(owners.has("other-window"), true);
+  owners.delete("other-window");
   const initialCount = servers.length;
   const opening = adapter("open", { threadId: "direct-existing" });
   const duplicate = await adapter("open", { threadId: "direct-existing" });
@@ -503,6 +514,8 @@ async function main() {
   assert.deepEqual(outputs.at(-1), { type: "select", key: latest().at(-1).key });
   const directKey = latest().at(-1).key;
   await receive({ type: "close", key: directKey });
+  await settle();
+  assert.equal(owners.has("direct-existing"), false);
   await receive({ type: "resumeId" });
   assert.equal(servers.length, initialCount + 2);
   assert.equal(latest().at(-1).threadId, "direct-existing");
