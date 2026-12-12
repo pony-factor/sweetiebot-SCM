@@ -3,7 +3,7 @@
 const { spawn } = require("node:child_process");
 const { createInterface } = require("node:readline");
 const { sidebarHtml } = require("./experimental-sidebar-view");
-const { projectAccount, projectLimits, projectTokenUsage } = require("./experimental-sidebar-usage");
+const { projectAccount, projectLimits, projectTokenUsage, createTurnKeepAwake } = require("./experimental-sidebar-usage");
 const { modelSnapshot, readRepository, sameCheckout, completedReceipt, eligibleAutomatic } = require("./experimental-sidebar-scm");
 const { createWorkspacePool } = require("./experimental-sidebar-pool");
 const { claimThread } = require("./experimental-sidebar-ownership");
@@ -139,6 +139,8 @@ function registerExperimentalCodex(vscode, context, makeServer,
   const pool = createWorkspacePool(launch);
   const makeConnection = (...args) => vscode.workspace.getConfiguration("sweetiebot").get(SHARED_SETTING, false) ? pool.acquire(...args) : launch(...args);
   const tabs = new Map();
+  const keepAwake = makeServer ? null : createTurnKeepAwake();
+  const updateWake = () => keepAwake?.update(Boolean(workspaceCwd() && vscode.workspace.getConfiguration("sweetiebot").get("codexKeepAwake", true) && [...tabs.values()].some(tab => tab.submitted && tab.busy && !tab.interrupting && !tab.approvals?.size && tab.server && !tab.server.closed)));
   let view, adapterLifecycle;
   let count = 0, queueSequence = 0;
   const workspaceCwd = () => {
@@ -175,6 +177,7 @@ function registerExperimentalCodex(vscode, context, makeServer,
   };
 
   const render = () => {
+    updateWake();
     if (!view) return;
     void view.webview.postMessage({ type: "state", available: Boolean(workspaceCwd()), tabs: [...tabs.values()].map(t => ({
       key: t.key, threadId: t.verified ? t.threadId : null, label: t.label, status: t.status, background: Boolean(t.background), completion: t.lastCompletion || null, busy: t.busy, starting: Boolean(t.starting),
@@ -1017,6 +1020,7 @@ function registerExperimentalCodex(vscode, context, makeServer,
   context.subscriptions.push(
     vscode.window.registerWebviewViewProvider(VIEW, provider, { webviewOptions: { retainContextWhenHidden: true } }),
     vscode.workspace.onDidChangeConfiguration(event => {
+      if (event.affectsConfiguration("sweetiebot.codexKeepAwake")) updateWake();
       if (event.affectsConfiguration("sweetiebot." + SHARED_SETTING)) {
         stopAll();
         void saving.then(() => { if (enabled()) { restore(); render(); } });
@@ -1031,7 +1035,7 @@ function registerExperimentalCodex(vscode, context, makeServer,
       stopAll();
       void saving.then(() => { if (workspaceCwd()) { restore(); render(); } });
     }),
-    { dispose: stopAll }
+    { dispose() { keepAwake?.dispose(); stopAll(); } }
   );
 }
 
