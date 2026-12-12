@@ -160,7 +160,7 @@ class SettingsControlsTests(unittest.TestCase):
         self.assertEqual(configurator.extension_settings_payload(parsed)["vscodeSettings"]["spellcheckDateFormat"],
                          "day-first")
         page = configurator.render_form(parsed, [], "Ready", "test-token", "Save")
-        self.assertIn("<h3>ChatGPT Spellcheck Only</h3>", page)
+        self.assertIn("<h3>Local Spellcheck Only</h3>", page)
         self.assertIn('name="spellcheckDateFormat"', page)
         self.assertIn('<option value="day-first" selected>6 May 2026</option>', page)
         for format_name in ("preserve", "month-first", "day-first", "iso", "us-numeric", "day-numeric"):
