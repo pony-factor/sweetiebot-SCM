@@ -1,4 +1,6 @@
 """Cross-language contract tests with an isolated private Unix socket."""
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 import importlib.util
 import json
 from pathlib import Path
@@ -528,7 +530,7 @@ with ipc['listener'](sys.argv[2]) as server:
         self.assertTrue(ipc.is_trusted_descendant(os.getpid(), root_pid, root[1]))
         self.assertFalse(ipc.is_trusted_descendant(os.getpid(), root_pid, 'stale-start'))
 
-    def test_request_manager_starts_one_shared_service_and_never_relaunches_it(self):
+    def test_concurrent_manager_startup_starts_one_shared_service_and_never_relaunches_it(self):
         child_code = """import os, runpy, sys, threading
 ipc = runpy.run_path(sys.argv[1])
 stop = threading.Event()
@@ -555,8 +557,49 @@ with ipc['listener'](sys.argv[2]) as server:
             str(ROOT / "scripts/inference-ipc.py"), str(self.path),
         ]
         payload = {"prompt": "draft spellcheck", "unicode": "🦄"}
-        manager_pid = None
+        spawned = []
+        contender = threading.Event()
+        barrier = threading.Barrier(2)
+        real_lease = ipc.manager_lease
+        real_spawn = ipc.os.posix_spawn
+
+        @contextmanager
+        def observe_lease(path):
+            try:
+                with real_lease(path):
+                    yield
+            except BlockingIOError:
+                if path == self.path.with_name(self.path.name + ".startup"):
+                    contender.set()
+                raise
+
+        def spawn_once(*args, **kwargs):
+            # Keep the actual startup lease held until the other caller has
+            # attempted acquisition and observed contention.
+            if not contender.wait(5):
+                raise AssertionError("Concurrent caller did not contend for startup")
+            pid = real_spawn(*args, **kwargs)
+            spawned.append(pid)
+            return pid
+
+        def request_pid():
+            barrier.wait(5)
+            return ipc.request_manager(
+                "inference.request", {"action": "report_pid"}, 5,
+                socket_path=self.path, command=command, startup_timeout=10,
+            )
+
         try:
+            with patch.object(ipc, "manager_lease", observe_lease), \
+                    patch.object(ipc.os, "posix_spawn", side_effect=spawn_once):
+                with ThreadPoolExecutor(max_workers=2) as pool:
+                    pending = [pool.submit(request_pid) for _ in range(2)]
+                    pids = [future.result(timeout=20) for future in pending]
+                self.assertEqual(len(spawned), 1)
+                self.assertEqual(pids, [spawned[0], spawned[0]])
+            with self.assertRaises(OSError):
+                with ipc.listener(self.path):
+                    self.fail("Replaced the concurrently started manager")
             self.assertEqual(
                 ipc.request_manager(
                     "inference.request", {"action": "echo_value", "value": payload},
@@ -564,10 +607,10 @@ with ipc['listener'](sys.argv[2]) as server:
                 ),
                 payload,
             )
-            manager_pid = ipc.request_manager(
+            self.assertEqual(ipc.request_manager(
                 "inference.request", {"action": "report_pid"}, 5,
                 socket_path=self.path, command=[sys.executable, "-c", "raise SystemExit(99)"],
-            )
+            ), spawned[0])
             # A live manager is reused even when a later caller supplies a bad
             # fallback command; only the first caller owns startup.
             self.assertEqual(
@@ -590,13 +633,16 @@ with ipc['listener'](sys.argv[2]) as server:
                 )
             except (OSError, ipc.IPCError):
                 pass
-            if manager_pid is not None:
+            for pid in spawned:
                 deadline = time.monotonic() + 5
                 while time.monotonic() < deadline:
-                    waited, _status = os.waitpid(manager_pid, os.WNOHANG)
-                    if waited == manager_pid:
+                    waited, _status = os.waitpid(pid, os.WNOHANG)
+                    if waited == pid:
                         break
                     time.sleep(0.05)
+                else:
+                    os.kill(pid, signal.SIGKILL)
+                    os.waitpid(pid, 0)
 
     def test_recovery_refuses_unsafe_endpoint_and_live_legacy_listener(self):
         self.path.write_text('not a socket')
