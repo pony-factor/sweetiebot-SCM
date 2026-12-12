@@ -644,6 +644,36 @@ with ipc['listener'](sys.argv[2]) as server:
                 thread.join(5)
         self.assertEqual(calls, [])
 
+    def test_disconnected_request_cancels_cooperative_handler(self):
+        entered = threading.Event()
+        cancelled = threading.Event()
+
+        def handler(_payload):
+            entered.set()
+            limit = time.monotonic() + 3
+            while time.monotonic() < limit:
+                if ipc.request_cancelled():
+                    cancelled.set()
+                    ipc.ensure_request_active()
+                time.sleep(0.01)
+            return {}
+
+        with ipc.listener(self.path) as server:
+            thread = self.serve(server, {'inference.request': handler})
+            with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
+                client.connect(str(self.path))
+                ipc.write_frame(client, {
+                    'version': ipc.VERSION, 'operation': 'inference.request', 'payload': {}
+                }, time.monotonic() + 2)
+                self.assertTrue(entered.wait(2))
+            self.assertTrue(cancelled.wait(2))
+            thread.join(2)
+            self.assertFalse(thread.is_alive())
+            # The next client has a separate request context.
+            thread = self.serve(server, {'inference.request': lambda _: ipc.request_cancelled()})
+            self.assertFalse(ipc.request('inference.request', {}, socket_path=self.path))
+            thread.join(2)
+
     def test_deadline_and_frame_limit(self):
         import time
         first, second = socket.socketpair()

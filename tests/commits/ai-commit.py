@@ -589,6 +589,28 @@ class SharedInferenceManagerRoutingTests(unittest.TestCase):
         self.assertEqual(manager_request["coreml_models"], ["primary-model", "fallback-model"])
         self.assertEqual(manager_request["priority"], "interactive")
 
+    def test_uncertain_generation_outcome_does_not_retry_another_backend(self):
+        calls = []
+
+        @ai_commit.backend_preference
+        def generate(*args, **kwargs):
+            calls.append(ai_commit.COMMIT_BACKEND.get())
+            raise ai_commit.UncertainInferenceOutcome("lost reply")
+
+        with patch.object(ai_commit, "configured_backends", return_value=("ollama", "coreml")):
+            with self.assertRaises(ai_commit.UncertainInferenceOutcome):
+                generate("", "", [], require_model=True)
+        self.assertEqual(calls, ["ollama"])
+
+    def test_generation_lost_reply_is_not_a_retryable_transport_error(self):
+        payload = {"model": "model:latest", "prompt": "test", "stream": False}
+        with patch.object(ai_commit, "coreml_backend_enabled", return_value=False), patch.object(
+            ai_commit, "configured_ollama_endpoint", return_value="http://127.0.0.1:11434"
+        ), patch.object(ai_commit.inference_ipc, "request_manager", side_effect=TimeoutError) as request:
+            with self.assertRaises(ai_commit.UncertainInferenceOutcome):
+                ai_commit.ollama_json("/api/generate", payload, timeout=5)
+        request.assert_called_once()
+
     def test_manager_http_errors_keep_retryable_status_and_queue_wait(self):
         failure = {"manager_error": "http", "status": 503, "queue_wait_ms": 250}
         deadline = ai_commit.time.monotonic() + 60

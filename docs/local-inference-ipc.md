@@ -52,7 +52,14 @@ Streaming and non-streaming requests each use one connection and the existing
 retain their original one-frame response contract. Closing the Python generator or
 breaking from the JavaScript async iterator closes the client connection; handlers
 should use generator cleanup to release request resources. Requests are never
-replayed after partial output.
+replayed after partial output. Once a complete request frame has arrived, the
+connection also acts as a cancellation token: scheduler admission checks for
+disconnects, and the manager checks again before provider dispatch. Work that
+has already entered a blocking provider call retains its admission reservation
+until that call returns or reaches its provider timeout. An uncertain generation
+result is not automatically replayed by commit generation, including across
+preferred backends; a new explicit user action is separate from a retry.
+Completed responses that fail feature output validation may still be retried.
 
 ## Backpressure and consumer disconnects
 

@@ -284,6 +284,7 @@ class WakeRecovery:
             self.observe()
 
     def prepare(self, timeout):
+        inference_ipc.ensure_request_active()
         epoch = self.observe()
         if epoch == self.checked_epoch:
             return timeout
@@ -298,6 +299,7 @@ class WakeRecovery:
         if not self.recovery_lock.acquire(timeout=remaining()):
             raise TimeoutError("Timed out waiting for Ollama wake recovery")
         try:
+            inference_ipc.ensure_request_active()
             epoch = self.observe()
             if epoch != self.checked_epoch:
                 request = urllib.request.Request(OLLAMA_BASE + "/api/tags", method="GET")
@@ -307,13 +309,16 @@ class WakeRecovery:
                     if (not isinstance(error.reason, ConnectionRefusedError)
                             or ollama_concurrency is None):
                         raise
+                    inference_ipc.ensure_request_active()
                     ollama_concurrency.recover(OLLAMA_BASE, min(15, remaining()))
+                    inference_ipc.ensure_request_active()
                     response = OPENER.open(request, timeout=min(2, remaining()))
                 with response:
                     inventory = json.loads(response.read().decode("utf-8"))
                 if not isinstance(inventory, dict) or not isinstance(inventory.get("models"), list):
                     raise ValueError("Invalid Ollama inventory after wake")
                 self.checked_epoch = epoch
+            inference_ipc.ensure_request_active()
             return remaining()
         finally:
             self.recovery_lock.release()
@@ -322,6 +327,7 @@ class WakeRecovery:
 def open_ollama_request(request, timeout, retry_inventory=False):
     deadline = monotonic() + timeout
     try:
+        inference_ipc.ensure_request_active()
         response = OPENER.open(request, timeout=remaining_budget(deadline))
     except urllib.error.URLError as error:
         # A refused connection can indicate a terminated server. Reuse
@@ -333,7 +339,9 @@ def open_ollama_request(request, timeout, retry_inventory=False):
         remaining = deadline - monotonic()
         if remaining <= 0:
             raise
+        inference_ipc.ensure_request_active()
         ollama_concurrency.recover(OLLAMA_BASE, min(15, remaining))
+        inference_ipc.ensure_request_active()
         # Only inventory may be retried. Other callers receive their
         # original failure and may submit a fresh request to the
         # recovered service; never replay generation automatically.
@@ -342,6 +350,7 @@ def open_ollama_request(request, timeout, retry_inventory=False):
         remaining = deadline - monotonic()
         if remaining <= 0:
             raise TimeoutError("Ollama recovery exhausted the request deadline") from error
+        inference_ipc.ensure_request_active()
         response = OPENER.open(request, timeout=remaining)
     return response
 
@@ -387,11 +396,14 @@ def ollama_request(endpoint, body, timeout, priority, include_queue_wait=False,
             group_key=group, resident_key=resident, model_key=model, load_metrics=load_metrics,
             generation_metrics=generation_metrics,
             wait_timeout=queue_timeout(timeout, include_queue_wait),
+            cancelled=inference_ipc.request_cancelled,
         ) as waited:
+            inference_ipc.ensure_request_active()
             if include_queue_wait:
                 deadline = monotonic() + timeout
             if wake_recovery is not None:
                 wake_recovery.prepare(remaining_budget(deadline))
+            inference_ipc.ensure_request_active()
             if endpoint == "/api/generate":
                 verify_local_ollama_model(prepared["model"], remaining_budget(deadline))
             data = json.dumps(prepared).encode("utf-8") if prepared is not None else None
@@ -411,6 +423,9 @@ def ollama_request(endpoint, body, timeout, priority, include_queue_wait=False,
             load_metrics["ollama_load_ns"] = ollama_scheduler.response_load_ns(result)
             if endpoint == "/api/generate":
                 generation_metrics.update(ollama_scheduler.generation_timing(result))
+            # Retain admission until the provider returns; never release a live
+            # backend request's reservation merely because its client vanished.
+            inference_ipc.ensure_request_active()
     except Exception as error:
         if include_queue_wait:
             return _manager_error(error, waited)
@@ -430,6 +445,7 @@ def _load_coreml_runner(identity):
 
 
 def _execute_coreml_request(worker, request):
+    inference_ipc.ensure_request_active()
     return coreml_backend.generate_with_worker(
         worker, request["payload"], remaining_budget(request["deadline"]),
     )
@@ -476,7 +492,9 @@ def coreml_request(endpoint, body, timeout, priority, command, models,
             priority, reserve_mib=reservation, source="coreml",
             operation=endpoint, model_key=model, load_metrics=load_metrics,
             wait_timeout=queue_timeout(timeout, include_queue_wait),
+            cancelled=inference_ipc.request_cancelled,
         ) as waited:
+            inference_ipc.ensure_request_active()
             if include_queue_wait:
                 deadline = monotonic() + timeout
             remaining_budget(deadline)
@@ -489,6 +507,7 @@ def coreml_request(endpoint, body, timeout, priority, command, models,
             load_metrics["coreml_load_ns"] = ollama_scheduler.response_load_ns(result, "model_load_duration_ns")
             if isinstance(result, dict) and "model_load_duration_ns" in result:
                 result = {key: value for key, value in result.items() if key != "model_load_duration_ns"}
+            inference_ipc.ensure_request_active()
     except Exception as error:
         if include_queue_wait:
             return _manager_error(error, waited)
