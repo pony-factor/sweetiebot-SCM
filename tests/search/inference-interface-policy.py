@@ -118,7 +118,7 @@ class InferenceInterfacePolicyTests(unittest.TestCase):
 
 
 
-            ollamaUrl: cfg.get('ollamaUrl', 'http://127.0.0.1:11434')
+        ollamaUrl: cfg.get('ollamaUrl', 'http://127.0.0.1:11434')
         """
         self.assertFalse(policy.has_direct_local_inference_transport(source))
 
