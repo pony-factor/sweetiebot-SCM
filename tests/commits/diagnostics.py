@@ -160,6 +160,8 @@ class CommitDiagnosticsTests(unittest.TestCase):
 
     def test_request_errors_are_logged_with_retry_status(self):
         from urllib.error import HTTPError
+        error = HTTPError("http://localhost", 503, "busy", None, None)
+        self.addCleanup(error.close)
         with ExitStack() as stack:
             for name, value in [
                 ("installed_local_model_names", {"local"}),
@@ -170,7 +172,7 @@ class CommitDiagnosticsTests(unittest.TestCase):
             ]:
                 stack.enter_context(patch.object(ai_commit, name, return_value=value))
             stack.enter_context(patch.object(
-                ai_commit, "ollama_json", side_effect=HTTPError("http://localhost", 503, "busy", None, None)
+                ai_commit, "ollama_json", side_effect=error
             ))
             stack.enter_context(patch.object(ai_commit.time, "sleep"))
             events = stack.enter_context(patch.object(ai_commit, "log_event"))
