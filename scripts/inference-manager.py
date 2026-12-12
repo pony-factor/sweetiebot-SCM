@@ -21,6 +21,7 @@ import math
 from pathlib import Path
 import signal
 import threading
+import time
 import urllib.error
 import urllib.request
 
@@ -131,6 +132,25 @@ def _manager_error(error, waited):
     return response
 
 
+def verify_local_ollama_model(model, timeout):
+    """Check the local daemon's metadata without transmitting model inputs."""
+    if not ollama_scheduler.local_model_name(model):
+        raise ValueError("Managed inference requires a local Ollama model")
+    request = urllib.request.Request(
+        OLLAMA_BASE + "/api/show",
+        data=json.dumps({"model": model}).encode("utf-8"),
+        headers={"Content-Type": "application/json"},
+        method="POST",
+    )
+    with OPENER.open(request, timeout=timeout) as response:
+        metadata = json.loads(response.read().decode("utf-8"))
+    if (not isinstance(metadata, dict) or metadata.get("remote_host")
+            or metadata.get("remote_model")
+            or not isinstance(metadata.get("model_info"), dict)
+            or not metadata["model_info"]):
+        raise ValueError("Managed inference requires verified local Ollama metadata")
+
+
 def ollama_request(endpoint, body, timeout, priority, include_queue_wait=False):
     prepared = ollama_scheduler.inference_payload(endpoint, body)
     reservation = ollama_scheduler.reservation_mib(endpoint, prepared)
@@ -143,6 +163,12 @@ def ollama_request(endpoint, body, timeout, priority, include_queue_wait=False):
             priority, reserve_mib=reservation, source="commit", operation=endpoint,
             group_key=group, resident_key=resident, model_key=model,
         ) as waited:
+            if endpoint == "/api/generate":
+                deadline = time.monotonic() + timeout
+                verify_local_ollama_model(prepared["model"], timeout)
+                timeout = deadline - time.monotonic()
+                if timeout <= 0:
+                    raise TimeoutError("Local model verification exhausted the inference deadline")
             data = json.dumps(prepared).encode("utf-8") if prepared is not None else None
             request = urllib.request.Request(
                 OLLAMA_BASE + endpoint, data=data,
