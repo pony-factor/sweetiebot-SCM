@@ -53,20 +53,57 @@ class SettingsPreferencesTests(unittest.TestCase):
         }
         # Session flags are generated internally; repository push preferences
         # are managed by the SCM checkbox, the repository spellcheck allowance
-        # is independent of the global spellcheck checkbox, and model prewarming
-        # remains an application-scoped VS Code setting.
+        # is independent of the global spellcheck checkbox.
         self.assertEqual(properties - exposed, {
             "sweetiebot.repositoryPushPreferences",
             "sweetiebot.postCommitSpellcheck",
             "sweetiebot.startCompactPRSession",
             "sweetiebot.startExpandedMergeSession",
-            "sweetiebot.prewarmModels",
         })
         self.assertFalse(exposed - properties)
         page = configurator.render_form(install.DEFAULT_SETTINGS, [], "Ready", "test-token", "Save")
         for name in controls:
             if name not in {"branchNameDisabledPacks", "kefaniaShowCloseButton"}:
                 self.assertIn(f'name="{name}"', page)
+
+    def test_startup_prewarming_preferences_round_trip(self):
+        import workspace_search
+
+        self.assertEqual(toolkit_settings.DEFAULT_SETTINGS["prewarmModels"], "")
+        values = form_values()
+        self.assertEqual(configurator.extension_settings_payload(
+            configurator.parse_submission(values))["vscodeSettings"]["prewarmModels"], [])
+        values["prewarmModels"] = ["qwen:7b\nlibrary/model:latest\nqwen:7b"]
+        parsed = configurator.parse_submission(values)
+        self.assertEqual(parsed["prewarmModels"], "qwen:7b\nlibrary/model:latest")
+        payload = configurator.extension_settings_payload(parsed)
+        self.assertEqual(payload["vscodeSettings"]["prewarmModels"], ["qwen:7b", "library/model:latest"])
+        current = dict(install.DEFAULT_SETTINGS)
+        configurator.apply_vscode_settings(current, payload)
+        self.assertEqual(current["prewarmModels"], parsed["prewarmModels"])
+        page = configurator.render_form(current, [], "Offline", "token", "Save")
+        self.assertIn('name="prewarmModels"', page)
+        self.assertIn("qwen:7b\nlibrary/model:latest", page)
+        manifest = workspace_search.render_package(current)["contributes"]["configuration"]["properties"]
+        self.assertEqual(manifest["sweetiebot.prewarmModels"]["default"], [])
+        self.assertEqual(manifest["sweetiebot.prewarmModels"]["scope"], "application")
+        # Unset or explicitly empty global settings must not resurrect the Git mirror.
+        configurator.apply_vscode_settings(current, {"vscodeSettings": {"prewarmModels": []}})
+        self.assertEqual(current["prewarmModels"], "")
+
+    def test_startup_prewarming_rejects_invalid_or_excessive_models(self):
+        for value in ("missing-tag", "https://example.org/model:tag", "model:tag extra",
+                      "model:tag\x00", "model:" + "a" * 251, "a:1\nb:2\nc:3\nd:4"):
+            with self.subTest(value=value):
+                values = form_values()
+                values["prewarmModels"] = [value]
+                with self.assertRaises(ValueError):
+                    configurator.parse_submission(values)
+        current = dict(install.DEFAULT_SETTINGS)
+        configurator.apply_vscode_settings(current, {"vscodeSettings": {
+            "prewarmModels": [None, "invalid", "a:1", "a:1", "b:2", "c:3", "d:4"],
+        }})
+        self.assertEqual(current["prewarmModels"], "a:1\nb:2\nc:3")
 
     def test_magic_settings_filter_preserves_native_configuration(self):
         native = "parseSetting(e,t){if(!this.matchesScope(t))return;return {key:e}}"
