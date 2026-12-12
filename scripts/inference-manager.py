@@ -346,6 +346,24 @@ def open_ollama_request(request, timeout, retry_inventory=False):
     return response
 
 
+def require_cloud_disabled(timeout):
+    """Require affirmative cloud-disabled evidence from the fixed local daemon."""
+    deadline = monotonic() + timeout
+    for path in ("/api/status", "/api/v1/cloud"):
+        try:
+            request = urllib.request.Request(OLLAMA_BASE + path, method="GET")
+            with open_ollama_request(request, remaining_budget(deadline)) as response:
+                result = json.loads(response.read().decode("utf-8"))
+            status = result.get("cloud") if path == "/api/status" and isinstance(result, dict) else result
+            if isinstance(status, dict) and type(status.get("disabled")) is bool:
+                if status["disabled"]:
+                    return
+                break
+        except (OSError, ValueError, TypeError, UnicodeError):
+            continue
+    raise ValueError("Ollama cloud features must be disabled (OLLAMA_NO_CLOUD=1); restart Ollama.")
+
+
 def verify_local_ollama_model(model, timeout):
     """Check the local daemon's metadata without transmitting model inputs."""
     if not ollama_scheduler.local_model_name(model):
@@ -394,6 +412,7 @@ def ollama_request(endpoint, body, timeout, priority, include_queue_wait=False,
                 wake_recovery.prepare(remaining_budget(deadline))
             if endpoint == "/api/generate":
                 verify_local_ollama_model(prepared["model"], remaining_budget(deadline))
+                require_cloud_disabled(remaining_budget(deadline))
             data = json.dumps(prepared).encode("utf-8") if prepared is not None else None
             request = urllib.request.Request(
                 OLLAMA_BASE + endpoint, data=data,
