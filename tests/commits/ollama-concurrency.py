@@ -850,6 +850,110 @@ class SharedSchedulerTests(unittest.TestCase):
                 pass
             self.assertFalse((directory / "protected").exists())
 
+    def test_settings_cancels_only_live_cooperating_requests(self):
+        code = (
+            "import importlib.util, sys; from pathlib import Path; "
+            "spec=importlib.util.spec_from_file_location('scheduler', sys.argv[1]); "
+            "module=importlib.util.module_from_spec(spec); spec.loader.exec_module(module); "
+            "module.scheduler_directory=lambda: Path(sys.argv[2]); "
+            "sys.argv=['scheduler','--lease','normal','--source','search','--operation','/api/embed']; "
+            "raise SystemExit(module.main())"
+        )
+        import select
+        with tempfile.TemporaryDirectory() as folder, ExitStack() as stack:
+            directory = Path(folder)
+
+            def child():
+                proc = subprocess.Popen([sys.executable, "-c", code, scheduler.__file__, folder],
+                                        stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+
+                def cleanup():
+                    if proc.poll() is None:
+                        proc.kill()
+                    proc.communicate()
+
+                stack.callback(cleanup)
+                return proc
+
+            def live(state):
+                deadline = time.monotonic() + 5
+                while time.monotonic() < deadline:
+                    for record in scheduler.read_cancellable_requests(directory):
+                        if record["state"] == state:
+                            return record
+                    time.sleep(.02)
+                self.fail("Expected live cancellation record did not materialize.")
+
+            stale = directory / ("control-" + "b" * 32)
+            stale.touch(mode=0o600)
+            protected = directory / "protected"
+            protected.write_text("unchanged")
+            (directory / ("control-" + "c" * 32)).symlink_to(protected)
+            self.assertFalse(scheduler.read_cancellable_requests(directory))
+            self.assertFalse(stale.exists())
+            self.assertEqual(protected.read_text(), "unchanged")
+            active = child()
+            self.assertTrue(select.select([active.stdout], [], [], 5)[0])
+            self.assertEqual(active.stdout.readline(), b"ready\n")
+            admitted = live("admitted")
+            queued = child()
+            pending = live("queued")
+            self.assertNotEqual(pending["requestId"], admitted["requestId"])
+            with self.assertRaises(ValueError):
+                scheduler.cancel_inference_request("../active.lock", directory)
+            self.assertFalse(scheduler.cancel_inference_request("0" * 32, directory))
+            self.assertTrue(scheduler.cancel_inference_request(pending["requestId"], directory))
+            self.assertEqual(queued.wait(timeout=5), scheduler.CONTROL_CANCELLED_EXIT)
+            self.assertFalse(scheduler.cancel_inference_request(pending["requestId"], directory))
+            self.assertIsNone(active.poll())
+            self.assertTrue(scheduler.cancel_inference_request(admitted["requestId"], directory))
+            self.assertTrue(select.select([active.stdout], [], [], 5)[0])
+            self.assertEqual(active.stdout.readline(), b"cancel\n")
+            self.assertTrue(live("admitted")["cancelRequested"])
+            # A cancellation notification is not a completion acknowledgement.
+            with self.assertRaises(TimeoutError):
+                with scheduler.request_slot(directory=directory, wait_timeout=.05):
+                    self.fail("Cancellation released the active lease too early.")
+            active.communicate(input=b"2", timeout=5)
+            self.assertEqual(active.returncode, 0)
+            self.assertFalse(scheduler.read_cancellable_requests(directory))
+            self.assertFalse(scheduler.cancel_inference_request(admitted["requestId"], directory))
+            with scheduler.request_slot(directory=directory):
+                self.assertFalse(scheduler.read_cancellable_requests(directory))
+            finished = [r for r in scheduler.read_inference_diagnostics(directory)
+                        if r["event"] == "inference_finished"]
+            self.assertEqual({r["request_id"] for r in finished if r["outcome"] == "cancelled"},
+                             {pending["requestId"], admitted["requestId"]})
+
+    def test_javascript_accepts_settings_cancellation_protocol(self):
+        with tempfile.TemporaryDirectory() as folder:
+            helper = Path(folder) / "control-helper"
+            helper.write_text("#!/bin/sh\nprintf 'ready\\n'\nsleep 0.2\nprintf 'cancel\\n'\ncat >/dev/null\n")
+            helper.chmod(0o700)
+            js = Path(scheduler.__file__).resolve().parents[1] / "extension/search/ollama-scheduler.js"
+            code = (
+                "const assert = require('node:assert/strict'); "
+                "const { withOllamaLease } = require(process.argv[1]); "
+                "let cleaned = false; "
+                "const task = signal => new Promise(resolve => { "
+                "const finish = () => setTimeout(() => { cleaned = true; resolve({}); }, 20); "
+                "if (signal.aborted) finish(); else signal.addEventListener('abort', finish, {once: true}); }); "
+                "assert.rejects(withOllamaLease('interactive', task), {name: 'AbortError'}) "
+                ".then(() => assert.equal(cleaned, true)).catch(error => { "
+                "console.error(error); process.exitCode = 1; });"
+            )
+            subprocess.run(["node", "-e", code, str(js)], check=True, timeout=10,
+                           env={**scheduler.os.environ, "SWEETIEBOT_PYTHON": str(helper)})
+            helper.write_text("#!/bin/sh\nexit 76\n")
+            code = (
+                "const assert = require('node:assert/strict'); "
+                "const { withOllamaLease } = require(process.argv[1]); "
+                "assert.rejects(withOllamaLease('interactive', () => assert.fail('admitted')), "
+                "{name: 'AbortError'}).catch(error => { console.error(error); process.exitCode = 1; });"
+            )
+            subprocess.run(["node", "-e", code, str(js)], check=True, timeout=10,
+                           env={**scheduler.os.environ, "SWEETIEBOT_PYTHON": str(helper)})
+
     def test_helper_reports_completion_failure_and_abandonment(self):
         code = (
             "import importlib.util, sys; from pathlib import Path; "

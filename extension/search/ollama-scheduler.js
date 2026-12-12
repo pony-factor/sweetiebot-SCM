@@ -212,6 +212,7 @@ function withOllamaLease(priority, task, reserveMiB = 0, source = 'unknown', ope
     child.stdin.on('error', fail);
     child.stderr.resume();
     child.on('close', code => {
+      if (!granted && code === 76) return finish(cancellation(), undefined, null);
       if (!granted && code === 75) {
         const error = new Error('The shared Ollama request queue is full. Retry later.');
         error.code = 'OLLAMA_QUEUE_FULL';
@@ -220,21 +221,30 @@ function withOllamaLease(priority, task, reserveMiB = 0, source = 'unknown', ope
       fail(new Error('The shared Ollama scheduler lease ended unexpectedly.'));
     });
     child.stdout.on('data', chunk => {
-      if (finished || granted) return;
+      if (finished) return;
       output += chunk.toString();
-      if (!output.includes('\n')) return;
-      if (output !== 'ready\n') return fail(new Error('Invalid Ollama scheduler lease response.'));
-      granted = true;
-      clearTimeout(queueTimer);
-      Promise.resolve().then(() => {
-        if (cancelled) throw cancelled;
-        return task(controller.signal);
-      }).then(result => {
-        const load = result?.load_duration;
-        const timing = INFERENCE_ENDPOINTS.has(operation) && Number.isSafeInteger(load) && load >= 0
-          ? ':' + String(load) : '';
-        finish(cancelled, result, cancelled ? '2' : '1' + timing);
-      }, fail);
+      while (output.includes('\n') && !finished) {
+        const end = output.indexOf('\n');
+        const message = output.slice(0, end);
+        output = output.slice(end + 1);
+        if (granted && message === 'cancel') {
+          onAbort();
+          continue;
+        }
+        if (granted || message !== 'ready') return fail(new Error('Invalid Ollama scheduler lease response.'));
+        granted = true;
+        clearTimeout(queueTimer);
+        Promise.resolve().then(() => {
+          if (cancelled) throw cancelled;
+          return task(controller.signal);
+        }).then(result => {
+          const load = result?.load_duration;
+          const timing = INFERENCE_ENDPOINTS.has(operation) && Number.isSafeInteger(load) && load >= 0
+            ? ':' + String(load) : '';
+          finish(cancelled, result, cancelled ? '2' : '1' + timing);
+        }, fail);
+      }
+      if (output.length > 32) fail(new Error('Invalid Ollama scheduler lease response.'));
     });
     callerSignal?.addEventListener('abort', onAbort, { once: true });
     if (callerSignal?.aborted) onAbort();
