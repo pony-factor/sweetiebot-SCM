@@ -11,6 +11,7 @@ function sidebarHtml() {
     '<header><div class="heading"><h1>CelestAI</h1><span class="muted">Experimental</span></div>' +
     '<nav aria-label="Source control"><button type="button" id="scm" title="Open Source Control">Changes</button>' +
     '<button type="button" id="commit" title="Run the existing Sweetiebot commit workflow">Commit…</button>' +
+    '<button type="button" id="commitAttributed" title="Commit using the selected completed CelestAI turn">Commit with Codex…</button>' +
     '<button type="button" id="settings" title="Open Sweetiebot settings">Settings</button><button type="button" id="fallback" title="Use the official Codex extension">Official Codex</button></nav></header>' +
     '<section class="sessions" aria-label="Sessions"><div class="heading"><h2>Sessions</h2><div class="actions"><button type="button" id="history">History</button><button type="button" id="resumeId">Open ID…</button><button type="button" id="new">+ New chat</button></div></div>' +
     '<input id="filter" type="search" aria-label="Filter sessions" placeholder="Filter sessions"><div id="tabs" role="group" aria-label="Chat sessions"></div></section>' +
@@ -214,6 +215,8 @@ function webviewMain(document = globalThis.document, window = globalThis.window,
     byId("diff").disabled = !available || !tab?.hasDiff;
     byId("close").disabled ||= Boolean(tab?.configuring || tab?.queueSaving || queue.length || tab?.recovery);
     for (const id of ["scm", "commit", "settings"]) byId(id).disabled = !available;
+    byId("commitAttributed").hidden = !tab?.scmAttributed;
+    byId("commitAttributed").disabled = !available || !tab?.scmAttributed || tabs.some(t => t.busy || t.starting || t.configuring);
   }
 
   byId("filter").oninput = renderSessions;
@@ -240,6 +243,10 @@ function webviewMain(document = globalThis.document, window = globalThis.window,
   for (const id of ["queuePause", "queueResume"]) byId(id).onclick = () => send(id);
   for (const id of ["stop", "close", "reconnect", "rename"]) byId(id).onclick = () => send(id);
   for (const action of ["scm", "commit", "settings"]) byId(action).onclick = () => vscode.postMessage({ type: "scm", action });
+  byId("commitAttributed").onclick = () => {
+    const tab = current();
+    if (available && tab?.scmAttributed && !byId("commitAttributed").disabled) vscode.postMessage({ type: "scm", action: "commitAttributed", key: tab.key });
+  };
   byId("composer").onsubmit = event => {
     event.preventDefault();
     const text = byId("draft").value;
