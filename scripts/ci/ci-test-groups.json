@@ -206,13 +206,15 @@
     "codex-app-server": {
       "label": "Standalone Codex App Server",
       "tests": [
-        "codex/experimental-sidebar.js"
+        "codex/experimental-sidebar.js",
+        "codex/experimental-sidebar-routing.js"
       ],
       "syntax": [
         "extension/codex/experimental-sidebar.js",
         "extension/codex/experimental-sidebar-view.js",
         "extension/codex/experimental-sidebar-features.js",
-        "extension/codex/experimental-sidebar-adapter.js"
+        "extension/codex/experimental-sidebar-adapter.js",
+        "extension/codex/experimental-sidebar-routing.js"
       ]
     },
     "codex": {
