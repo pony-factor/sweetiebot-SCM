@@ -231,9 +231,17 @@ def request_via_manager(endpoint, payload, timeout, priority="normal",
     }
     if include_queue_wait:
         request["include_queue_wait"] = True
-    return inference_ipc.request_manager(
-        "inference.request", request, timeout=timeout + 60,
-    )
+    previous_cloud_setting = os.environ.get("OLLAMA_NO_CLOUD")
+    os.environ["OLLAMA_NO_CLOUD"] = "1"
+    try:
+        return inference_ipc.request_manager(
+            "inference.request", request, timeout=timeout + 60,
+        )
+    finally:
+        if previous_cloud_setting is None:
+            os.environ.pop("OLLAMA_NO_CLOUD", None)
+        else:
+            os.environ["OLLAMA_NO_CLOUD"] = previous_cloud_setting
 
 
 def verify_unified_model(model, manager_call):
@@ -440,7 +448,6 @@ def run_architecture(architecture, model, requests=8, tokens=128, context=4096,
         raise ValueError("Unknown inference architecture")
     validate_workload(model, requests, tokens, context, timeout, concurrency, interval_ms)
     require_apple_silicon()
-    os.environ["OLLAMA_NO_CLOUD"] = "1"
     sample_memory = memory_sampler or probe_unified_memory
 
     if architecture == "dual-server":
