@@ -31,7 +31,7 @@ function testRenderer() {
     focus() { document.activeElement = this; }
     requestSubmit() { this.onsubmit({ preventDefault() {} }); }
   }
-  for (const id of ["tabs", "filter", "messages", "chat-title", "status", "composer", "draft", "send", "stop", "reconnect", "rename", "close", "new", "scm", "commit", "settings", "history", "model", "permissions", "attach", "clearAttachments", "attachments", "diff", "fallback", "resumeId", "thread-id"]) {
+  for (const id of ["tabs", "filter", "messages", "chat-title", "status", "composer", "draft", "send", "stop", "reconnect", "rename", "close", "new", "scm", "commit", "settings", "history", "model", "permissions", "attach", "clearAttachments", "attachments", "diff", "fallback", "resumeId", "thread-id", "worktree", "queue-panel", "queue-title", "queue-items", "queue", "queuePause", "queueResume"]) {
     elements.set(id, new Element());
   }
   const el = id => elements.get(id);
@@ -53,6 +53,14 @@ function testRenderer() {
   links[0].onclick();
   assert.deepEqual(posted.at(-1), { type: "file", key: "a", ref: "src/notes.md#L12" });
   assert.equal(el("thread-id").textContent, "Thread: thread-a");
+  receiveState([{ ...a, cwd: "/trusted/project", canQueue: true, queue: [{ id: "q-1", text: "Queued draft" }], queuePaused: true, canResumeQueue: true }]);
+  assert.equal(el("worktree").textContent, "Worktree: /trusted/project");
+  assert.equal(el("queue-title").textContent, "Queue (1) · paused");
+  el("queue-items").children[0].children[1].onclick();
+  assert.deepEqual(posted.at(-1), { type: "queueRemove", key: "a", id: "q-1" });
+  el("queueResume").onclick();
+  assert.deepEqual(posted.at(-1), { type: "queueResume", key: "a" });
+  receiveState([a]);
   el("resumeId").onclick();
   assert.deepEqual(posted.at(-1), { type: "resumeId" });
   draft("Draft A");
@@ -196,7 +204,8 @@ async function main() {
   const responses = [];
   const opened = [];
   let name = "  Research   session  ";
-  let provider, receive, configChange;
+  let provider, receive, configChange, workspaceChange;
+  const settle = async () => { for (let i = 0; i < 500; i++) await Promise.resolve(); };
   let enabled = true;
   const disposable = () => ({ dispose() {} });
   const vscode = {
@@ -206,7 +215,7 @@ async function main() {
       workspaceFolders: [{ uri: { scheme: "file", fsPath: "/trusted/project" } }],
       getConfiguration: () => ({ get: () => enabled }),
       onDidChangeConfiguration(fn) { configChange = fn; return disposable(); },
-      onDidChangeWorkspaceFolders: disposable,
+      onDidChangeWorkspaceFolders(fn) { workspaceChange = fn; return disposable(); },
       async openTextDocument(options) { return options; }
     },
     commands: {
@@ -320,13 +329,19 @@ async function main() {
   assert.equal((await adapter("send", { threadId: "thread-2", text: "No automated writes" })).status, "not-admitted");
   const first = receive({ type: "send", key: a, text: "First" });
   const second = receive({ type: "send", key: b, text: "Second" });
-  for (let i = 0; i < 10 && !servers[1].finishStart; i++) await Promise.resolve();
+  await settle();
   assert.equal(typeof servers[1].finishStart, "function");
   assert.equal(servers[0].calls.at(-1).params.sandboxPolicy.type, "readOnly");
   assert.equal(servers[0].calls.at(-1).params.model, "test-model");
   assert.equal(servers[0].calls.at(-1).params.effort, "high");
   assert.equal(servers[1].calls.at(-1).params.sandboxPolicy.type, "workspaceWrite");
   assert.equal(servers[1].calls.at(-1).params.sandboxPolicy.networkAccess, false);
+  await receive({ type: "queue", key: a, text: "Queued A first" });
+  await receive({ type: "queue", key: a, text: "Queued A second" });
+  await receive({ type: "queue", key: b, text: "Do not queue writes" });
+  assert.deepEqual(latest()[0].queue.map(q => q.text), ["Queued A first", "Queued A second"]);
+  assert.equal(latest()[1].queue.length, 0);
+  await receive({ type: "queuePause", key: a });
   await receive({ type: "close", key: a });
   assert.equal(latest().length, 2);
   assert.equal(servers[0].closed, false);
@@ -359,7 +374,9 @@ async function main() {
   assert.equal(servers[0].calls.filter(c => c.method === "turn/start").length, 1);
   servers[0].finishStart({ turn: { id: "turn-a" } });
   await first;
-  assert.equal(latest()[0].canSend, true);
+  assert.equal(latest()[0].canSend, false);
+  assert.equal(latest()[0].queuePaused, true);
+  assert.equal(servers[0].calls.filter(c => c.method === "turn/start").length, 1);
 
   servers[1].finishStart({ turn: { id: "turn-b" } });
   await second;
@@ -382,8 +399,7 @@ async function main() {
   assert.equal((await adapter("sessions")).status, "unavailable");
   await receive({ type: "scm", action: "commit" });
   assert.equal(commands.length, 3);
-  await Promise.resolve();
-  await Promise.resolve();
+  await settle();
   enabled = true;
   mount();
   await receive({ type: "ready" });
@@ -394,6 +410,27 @@ async function main() {
   assert.deepEqual(servers[2].calls[1], { method: "thread/read", params: { threadId: "thread-1", includeTurns: false } });
   assert.equal(servers[2].calls[2].method, "thread/resume");
   assert.equal(servers[2].calls[2].params.threadId, "thread-1");
+  assert.equal(latest()[0].queuePaused, true);
+  assert.deepEqual(latest()[0].queue.map(q => q.text), ["Queued A first", "Queued A second"]);
+  assert.equal(servers[2].calls.filter(c => c.method === "turn/start").length, 0);
+  const restoredKey = latest()[0].key;
+  await receive({ type: "queueResume", key: restoredKey });
+  await settle();
+  const recoveredServer = servers[2];
+  assert.equal(recoveredServer.calls.at(-1).params.input[0].text, "Queued A first");
+  event(recoveredServer, "turn/started", { threadId: "thread-1", turn: { id: "queued-first" } });
+  recoveredServer.finishStart({ turn: { id: "queued-first" } });
+  await settle();
+  event(recoveredServer, "turn/completed", { threadId: "thread-1", turn: { id: "queued-first", status: "completed" } });
+  await settle();
+  assert.equal(recoveredServer.calls.at(-1).params.input[0].text, "Queued A second");
+  event(recoveredServer, "turn/started", { threadId: "thread-1", turn: { id: "queued-second" } });
+  recoveredServer.finishStart({ turn: { id: "queued-second" } });
+  await settle();
+  event(recoveredServer, "turn/completed", { threadId: "thread-1", turn: { id: "queued-second", status: "completed" } });
+  await settle();
+  assert.equal(latest()[0].queue.length, 0);
+  assert.equal(latest()[0].completion.turnId, "queued-second");
   await receive({ type: "history" });
   assert.equal(latest().length, 3);
   assert.equal(latest().at(-1).label, "Previous chat");
@@ -442,11 +479,13 @@ async function main() {
   const acceptedBefore = outputs.filter(x => x.type === "accepted").length;
   const sending = adapter("send", { threadId: targetId, text: "Direct prompt" });
   assert.equal((await adapter("send", { threadId: targetId, text: "Overlap" })).status, "not-admitted");
+  await settle();
   assert.equal(target.calls.at(-1).params.sandboxPolicy.type, "readOnly");
   event(target, "turn/started", { threadId: targetId, turn: { id: "direct-turn" } });
   target.finishStart({ turn: { id: "direct-turn" } });
   assert.deepEqual(await sending, { status: "admitted", threadId: targetId, turnId: "direct-turn" });
   assert.equal(outputs.filter(x => x.type === "accepted").length, acceptedBefore);
+  await receive({ type: "queue", key: latest().find(t => t.threadId === targetId).key, text: "After cancel" });
   assert.equal((await adapter("cancel", { threadId: targetId, turnId: "stale-turn" })).status, "not-admitted");
   assert.equal((await adapter("cancel", { threadId: targetId, turnId: "direct-turn" })).status, "requested");
   event(target, "turn/completed", { threadId: targetId, turn: { id: "direct-turn", status: "interrupted" } });
@@ -454,10 +493,16 @@ async function main() {
   const completed = adapterState.sessions.find(t => t.threadId === targetId);
   assert.equal(completed.completedTurnId, "direct-turn");
   assert.equal(completed.lastCompletion.status, "interrupted");
+  assert.equal(completed.queuedCount, 1);
+  assert.equal(completed.queuePaused, true);
+  assert.equal(completed.cwd, "/trusted/project");
+  assert.ok(!JSON.stringify(adapterState).includes("After cancel"));
   assert.equal(latest().find(t => t.threadId === targetId).completion.turnId, "direct-turn");
   assert.ok(!JSON.stringify(adapterState).includes("Direct prompt"));
   assert.ok(!JSON.stringify(outputs).includes("private@example.invalid"));
   event(servers[2], "account/updated", { authMode: "chatgpt" });
+  await settle();
+  assert.ok(latest().every(t => t.queue.length === 0));
   assert.ok(latest().every(t => !t.canSend && !t.writeMode && t.messages.length === 0));
   signedIn = false;
   await receive({ type: "reconnect", key: latest()[0].key });
