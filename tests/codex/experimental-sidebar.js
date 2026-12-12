@@ -191,7 +191,7 @@ function testRenderer() {
   el("skillsList").children[0].children.find(child => child.textContent === "Selected · clear").onclick();
   assert.deepEqual(posted.at(-1), { type: "clearSkill", key: "b" });
   receiveState([a, {
-    ...b, canReloadMcp: true, selectedSkillKey: null, selectedSkillName: null,
+    ...b, canRefreshIntegrations: true, canReloadMcp: true, selectedSkillKey: null, selectedSkillName: null,
     integrations: {
       mcp: [], skills: [
         { key: "0", name: "skill-creator", displayName: "Skill Creator", enabled: true, hasPath: true },
