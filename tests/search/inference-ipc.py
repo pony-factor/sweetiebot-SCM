@@ -50,10 +50,13 @@ class InferenceIPCTests(unittest.TestCase):
         self.addCleanup(thread.join, 6)
         return thread
 
-    def test_only_manager_request_operation_is_allowed(self):
-        self.assertEqual(ipc.INFERENCE_OPERATIONS, frozenset({'inference.request'}))
+    def test_only_manager_request_and_residency_operations_are_allowed(self):
+        self.assertEqual(ipc.INFERENCE_OPERATIONS, frozenset({'inference.request', 'inference.residency'}))
         self.assertTrue(ipc.valid_request({
             'version': ipc.VERSION, 'operation': 'inference.request', 'payload': {}
+        }))
+        self.assertTrue(ipc.valid_request({
+            'version': ipc.VERSION, 'operation': 'inference.residency', 'payload': {}
         }))
 
     def test_command_operations_are_rejected_by_both_clients(self):
@@ -643,6 +646,36 @@ with ipc['listener'](sys.argv[2]) as server:
                     self.assertEqual(json.loads(client.recv(1024)), {'version': 1, 'ok': False})
                 thread.join(5)
         self.assertEqual(calls, [])
+
+    def test_disconnected_request_cancels_cooperative_handler(self):
+        entered = threading.Event()
+        cancelled = threading.Event()
+
+        def handler(_payload):
+            entered.set()
+            limit = time.monotonic() + 3
+            while time.monotonic() < limit:
+                if ipc.request_cancelled():
+                    cancelled.set()
+                    ipc.ensure_request_active()
+                time.sleep(0.01)
+            return {}
+
+        with ipc.listener(self.path) as server:
+            thread = self.serve(server, {'inference.request': handler})
+            with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
+                client.connect(str(self.path))
+                ipc.write_frame(client, {
+                    'version': ipc.VERSION, 'operation': 'inference.request', 'payload': {}
+                }, time.monotonic() + 2)
+                self.assertTrue(entered.wait(2))
+            self.assertTrue(cancelled.wait(2))
+            thread.join(2)
+            self.assertFalse(thread.is_alive())
+            # The next client has a separate request context.
+            thread = self.serve(server, {'inference.request': lambda _: ipc.request_cancelled()})
+            self.assertFalse(ipc.request('inference.request', {}, socket_path=self.path))
+            thread.join(2)
 
     def test_deadline_and_frame_limit(self):
         import time

@@ -21,7 +21,10 @@ from pathlib import Path
 import re
 
 from sweetiebot_diagnostics import log_path
-from ollama_scheduler import read_concurrency_limits, read_inference_diagnostics, read_cancellable_requests, read_runner_sharing
+from ollama_scheduler import (read_concurrency_limits, read_inference_diagnostics,
+                              read_cancellable_requests, read_runner_sharing,
+                              probe_running_models, reconcile_running_models)
+import inference_ipc
 
 MARKER = "sweetiebot-background-commit.json"
 MAX_FILE_BYTES = 2 * 1024 * 1024
@@ -111,6 +114,29 @@ def _events():
     return sorted(result, key=lambda e: e["timestamp"], reverse=True)
 
 
+def resident_models():
+    """Observe local runners only; unavailable observations are not empty."""
+    try:
+        models = reconcile_running_models(probe_running_models())
+        ollama = sorted({model["name"] for model in models})
+    except Exception:
+        ollama = None
+    coreml = None
+    try:
+        # Do not launch a manager for a read-only dashboard.
+        socket = inference_ipc.endpoint(inference_ipc.trusted_launch_root())
+        result = inference_ipc.request("inference.residency", {}, timeout=0.5,
+                                       socket_path=socket)
+        names = result.get("models") if isinstance(result, dict) else None
+        if isinstance(names, list) and all(isinstance(name, str) and
+                re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:/-]{0,511}", name)
+                for name in names):
+            coreml = sorted(set(names))
+    except Exception:
+        pass
+    return {"Ollama": ollama, "Core ML": coreml}
+
+
 def read_diagnostics():
     """Never expose messages, prompts, diffs, or raw job journal contents."""
     jobs, events = _active_jobs(), _events()
@@ -155,6 +181,7 @@ def read_diagnostics():
     return {
         "jobs": jobs,
         "events": recent[:60],
+        "residentModels": resident_models(),
         "runnerSharing": read_runner_sharing(inference),
         "concurrencyLimits": read_concurrency_limits(),
         "cancellableInference": read_cancellable_requests(),
@@ -262,6 +289,9 @@ DIAGNOSTICS_PANEL = """
 <p class="status">Live requests from cancellation-aware extension clients across windows. Cancelling a queued request prevents admission; cancelling an admitted request asks its transport to stop. Its lease remains held until transport cleanup. Blocking Python and Core ML requests are not yet supported. No model or shared service is stopped.</p>
 <p id="diagnostics-cancel-status" role="status" aria-live="polite"></p>
 <div class="diagnostics-scroll"><table class="diagnostics-table"><thead><tr><th>Request</th><th>Feature</th><th>Operation</th><th>Priority</th><th>State</th><th>Action</th></tr></thead><tbody id="diagnostics-inference-controls"></tbody></table></div>
+<h3>Currently resident models</h3>
+<p class="status">Live local Ollama runners and Core ML runners observed by this launcher's inference manager. Unavailable is not the same as empty. Model names are displayed locally and omitted from report exports.</p>
+<div class="diagnostics-scroll"><table class="diagnostics-table"><thead><tr><th>Backend</th><th>Resident model</th></tr></thead><tbody id="diagnostics-resident-models"></tbody></table></div>
 <h3>Queued commits — all repositories</h3>
 <div class="diagnostics-scroll"><table class="diagnostics-table"><thead><tr><th>Repository</th><th>Branch</th><th>Phase / issue</th><th>Job ID</th><th>Commit</th></tr></thead><tbody id="diagnostics-jobs"></tbody></table></div>
 <h3>Model runner sharing</h3>
@@ -330,6 +360,21 @@ if (diagnosticsRoot) {
     cell(row, message).colSpan = columns;
     parent.appendChild(row);
   };
+  function renderResidentModels(inventory) {
+    const rows = document.getElementById('diagnostics-resident-models');
+    rows.replaceChildren();
+    for (const backend of ['Ollama', 'Core ML']) {
+      const models = inventory?.[backend];
+      const names = Array.isArray(models)
+        ? (models.length ? models : ['No resident models']) : ['Unavailable'];
+      for (const name of names) {
+        const row = document.createElement('tr');
+        cell(row, backend);
+        cell(row, name);
+        rows.appendChild(row);
+      }
+    }
+  }
   const pendingCancellations = new Set();
   function renderCancellationRows(requests) {
     const rows = document.getElementById('diagnostics-inference-controls');
@@ -548,6 +593,7 @@ if (diagnosticsRoot) {
         commit.className = 'diagnostics-job-id';
         jobRows.appendChild(row);
       }
+      renderResidentModels(diagnosticsReport.residentModels);
       renderRunnerRows(diagnosticsReport.runnerSharing);
       renderEventRows();
       exportButton.disabled = false;
@@ -558,6 +604,7 @@ if (diagnosticsRoot) {
       document.getElementById('diag-inference-active').textContent = '—';
       document.getElementById('diag-inference-depth').textContent = '—';
       renderInferenceMemory(null);
+      renderResidentModels(null);
       renderRunnerRows(null);
       renderConcurrencyLimits(null);
       renderCancellationRows([]);
@@ -569,7 +616,8 @@ if (diagnosticsRoot) {
   document.getElementById('diagnostics-refresh').addEventListener('click', refreshDiagnostics);
   exportButton.addEventListener('click', () => {
     if (!diagnosticsReport) return;
-    const url = URL.createObjectURL(new Blob([JSON.stringify(diagnosticsReport, null, 2)], {type: 'application/json'}));
+    const {residentModels, ...exportedReport} = diagnosticsReport;
+    const url = URL.createObjectURL(new Blob([JSON.stringify(exportedReport, null, 2)], {type: 'application/json'}));
     const link = document.createElement('a');
     link.href = url;
     link.download = 'sweetiebot-diagnostics.json';
