@@ -22,6 +22,9 @@ from unittest.mock import Mock, patch
 import inference_manager as manager
 
 
+LOCAL_METADATA = {"model_info": {"general.architecture": "fixture"}}
+
+
 class Response:
     def __init__(self, payload):
         self.payload = payload
@@ -70,7 +73,7 @@ class InferenceManagerTests(unittest.TestCase):
 
     def test_ollama_generation_uses_prepared_payload_and_shared_scheduler(self):
         response = {"response": '{"subject":"Fix spelling"}'}
-        opener = FakeOpener(response)
+        opener = FakeOpener(LOCAL_METADATA, response)
         slots = []
         payload = {
             "model": "spell:test", "prompt": "Fix the typo", "stream": False,
@@ -81,8 +84,11 @@ class InferenceManagerTests(unittest.TestCase):
         ):
             result = manager.handle_request(self.request("/api/generate", payload))
         self.assertEqual(result, response)
-        self.assertEqual(len(opener.requests), 1)
-        request, timeout = opener.requests[0]
+        self.assertEqual(len(opener.requests), 2)
+        metadata_request, _ = opener.requests[0]
+        self.assertEqual(metadata_request.full_url, manager.OLLAMA_BASE + "/api/show")
+        self.assertEqual(json.loads(metadata_request.data), {"model": "spell:test"})
+        request, timeout = opener.requests[1]
         self.assertEqual(request.full_url, manager.OLLAMA_BASE + "/api/generate")
         self.assertEqual(request.get_method(), "POST")
         prepared = json.loads(request.data)
@@ -90,7 +96,8 @@ class InferenceManagerTests(unittest.TestCase):
         self.assertEqual(prepared["prompt"], "Fix the typo")
         self.assertEqual(prepared["keep_alive"], manager.ollama_scheduler.MODEL_KEEP_ALIVE)
         self.assertGreater(prepared["options"]["num_ctx"], 0)
-        self.assertEqual(timeout, 5)
+        self.assertGreater(timeout, 0)
+        self.assertLessEqual(timeout, 5)
         self.assertEqual(len(slots), 1)
         kwargs = slots[0][1]
         self.assertEqual(kwargs["source"], "commit")
@@ -100,6 +107,30 @@ class InferenceManagerTests(unittest.TestCase):
         ))
         self.assertGreater(kwargs["reserve_mib"], 0)
         self.assertEqual(slots[0][0][0], "interactive")
+
+    def test_generation_requires_local_model_verification_before_sending_inputs(self):
+        cases = (
+            ("fixture:cloud", None, 0),
+            ("fixture:large-cloud", None, 0),
+            ("fixture:test", {"remote_host": "example.invalid", **LOCAL_METADATA}, 1),
+            ("fixture:test", {"remote_model": "external", **LOCAL_METADATA}, 1),
+            ("fixture:test", {}, 1),
+            ("fixture:test", {"model_info": []}, 1),
+        )
+        for model, metadata, expected_requests in cases:
+            with self.subTest(model=model, metadata=metadata):
+                opener = FakeOpener(*([metadata] if metadata is not None else []))
+                with patch.object(manager, "OPENER", opener), patch.object(
+                    manager.ollama_scheduler, "request_slot", side_effect=self.fake_slot([])
+                ):
+                    with self.assertRaises(ValueError):
+                        manager.handle_request(self.request("/api/generate", {
+                            "model": model, "prompt": "fixture input", "stream": False,
+                        }))
+                self.assertEqual(len(opener.requests), expected_requests)
+                for request, _ in opener.requests:
+                    self.assertEqual(request.full_url, manager.OLLAMA_BASE + "/api/show")
+                    self.assertEqual(json.loads(request.data), {"model": model})
 
     def test_inventory_and_metadata_are_registered_non_streaming_operations(self):
         for endpoint, payload, expected_method, expected in (
@@ -266,7 +297,8 @@ class InferenceManagerTests(unittest.TestCase):
     def test_generation_after_termination_recovers_without_replaying_failed_request(self):
         payload = {"model": "spell:test", "prompt": "Fix typo", "stream": False}
         refusal = urllib.error.URLError(ConnectionRefusedError())
-        opener = FakeOpener({"response": "before"}, refusal, {"response": "after"})
+        opener = FakeOpener(LOCAL_METADATA, {"response": "before"}, refusal,
+                            LOCAL_METADATA, {"response": "after"})
         recovery = SimpleNamespace(recover=Mock())
         slots = []
         with patch.object(manager, "OPENER", opener), patch.object(
@@ -277,15 +309,31 @@ class InferenceManagerTests(unittest.TestCase):
             with self.assertRaises(urllib.error.URLError) as failed:
                 manager.handle_request(self.request("/api/generate", payload))
             self.assertIs(failed.exception, refusal)
-            self.assertEqual(len(opener.requests), 2)
+            self.assertEqual(len(opener.requests), 3)
+            self.assertEqual(opener.requests[-1][0].full_url, manager.OLLAMA_BASE + "/api/show")
             recovery.recover.assert_called_once()
             self.assertEqual(recovery.recover.call_args.args[0], manager.OLLAMA_BASE)
             self.assertGreater(recovery.recover.call_args.args[1], 0)
             self.assertLessEqual(recovery.recover.call_args.args[1], 5)
             self.assertEqual(manager.handle_request(self.request("/api/generate", payload)),
                              {"response": "after"})
-        self.assertEqual(len(opener.requests), 3)
+        self.assertEqual(len(opener.requests), 5)
         self.assertEqual(len(slots), 3)
+
+    def test_verified_generation_refusal_recovers_without_replay(self):
+        payload = {"model": "spell:test", "prompt": "Fix typo", "stream": False}
+        refusal = urllib.error.URLError(ConnectionRefusedError())
+        opener = FakeOpener(LOCAL_METADATA, refusal)
+        recovery = SimpleNamespace(recover=Mock())
+        with patch.object(manager, "OPENER", opener), patch.object(
+            manager.ollama_scheduler, "request_slot", side_effect=self.fake_slot([])
+        ), patch.object(manager, "ollama_concurrency", recovery):
+            with self.assertRaises(urllib.error.URLError) as failed:
+                manager.handle_request(self.request("/api/generate", payload))
+        self.assertIs(failed.exception, refusal)
+        self.assertEqual([req.full_url.rsplit("/", 1)[1] for req, _ in opener.requests],
+                         ["show", "generate"])
+        recovery.recover.assert_called_once()
 
     def test_metadata_refusal_recovers_without_replaying_request(self):
         opener = FakeOpener(urllib.error.URLError(ConnectionRefusedError()))
@@ -319,8 +367,9 @@ class InferenceManagerTests(unittest.TestCase):
             with self.subTest(monotonic_advance=monotonic_advance):
                 wall, monotonic = Mock(return_value=10), Mock(return_value=10)
                 wake = manager.WakeRecovery(wall, monotonic)
-                opener = FakeOpener({"response": "before"}, {"models": []},
-                                    {"response": "after"}, {"response": "again"})
+                opener = FakeOpener(LOCAL_METADATA, {"response": "before"}, {"models": []},
+                                    LOCAL_METADATA, {"response": "after"},
+                                    LOCAL_METADATA, {"response": "again"})
                 with patch.object(manager, "OPENER", opener), patch.object(
                     manager.ollama_scheduler, "request_slot", side_effect=self.fake_slot([])
                 ):
@@ -331,14 +380,14 @@ class InferenceManagerTests(unittest.TestCase):
                     self.assertEqual(manager.handle_request(request, wake)["response"], "after")
                     self.assertEqual(manager.handle_request(request, wake)["response"], "again")
                 self.assertEqual([req.full_url.rsplit("/", 1)[1] for req, _ in opener.requests],
-                                 ["generate", "tags", "generate", "generate"])
+                                 ["show", "generate", "tags", "show", "generate", "show", "generate"])
 
     def test_wake_recovers_only_refused_read_only_probe_within_budget(self):
         wall = Mock(return_value=10)
         wake = manager.WakeRecovery(wall, lambda: 10)
         wall.return_value = 70
         opener = FakeOpener(urllib.error.URLError(ConnectionRefusedError()),
-                            {"models": []}, {"response": "recovered"})
+                            {"models": []}, LOCAL_METADATA, {"response": "recovered"})
         recovery = SimpleNamespace(recover=Mock())
         with patch.object(manager, "OPENER", opener), patch.object(
             manager.ollama_scheduler, "request_slot", side_effect=self.fake_slot([])
@@ -348,7 +397,7 @@ class InferenceManagerTests(unittest.TestCase):
             }), wake)
         self.assertEqual(result["response"], "recovered")
         recovery.recover.assert_called_once_with(manager.OLLAMA_BASE, 5)
-        self.assertEqual([req.get_method() for req, _ in opener.requests], ["GET", "GET", "POST"])
+        self.assertEqual([req.get_method() for req, _ in opener.requests], ["GET", "GET", "POST", "POST"])
 
     def test_wake_probe_failure_does_not_submit_generation_and_retries_on_next_request(self):
         wall = Mock(return_value=10)
@@ -365,13 +414,14 @@ class InferenceManagerTests(unittest.TestCase):
         ), patch.object(manager, "ollama_concurrency", recovery):
             with self.assertRaises(urllib.error.URLError):
                 manager.handle_request(request, wake)
-            self.assertEqual([req.get_method() for req, _ in opener.requests], ["GET"])
             recovery.recover.assert_not_called()
+            self.assertEqual([req.get_method() for req, _ in opener.requests], ["GET"])
             with self.assertRaises(urllib.error.URLError):
                 manager.handle_request(request, wake)
         self.assertEqual([req.get_method() for req, _ in opener.requests], ["GET", "GET", "POST"])
-        # A refused generation connection may recover the service for future
-        # callers, but the failed POST must never be replayed.
+        self.assertEqual(opener.requests[-1][0].full_url, manager.OLLAMA_BASE + "/api/show")
+        # A refused verification connection may recover the service for future
+        # callers, but must not submit generation for the failed request.
         recovery.recover.assert_called_once()
         base, budget = recovery.recover.call_args.args
         self.assertEqual(base, manager.OLLAMA_BASE)
@@ -380,7 +430,7 @@ class InferenceManagerTests(unittest.TestCase):
 
     def test_queue_wait_metadata_is_opt_in_for_commit_generation(self):
         provider_result = {"response": '{"subject":"Route through manager"}'}
-        opener = FakeOpener(provider_result)
+        opener = FakeOpener(LOCAL_METADATA, provider_result)
         captured = {}
 
         @contextmanager
@@ -412,7 +462,7 @@ class InferenceManagerTests(unittest.TestCase):
     def test_queue_wait_metadata_preserves_retryable_http_errors(self):
         error = urllib.error.HTTPError(
             manager.OLLAMA_BASE + "/api/generate", 503, "busy", {}, None)
-        opener = FakeOpener(error)
+        opener = FakeOpener(LOCAL_METADATA, error)
 
         @contextmanager
         def slot(*_args, **_kwargs):
