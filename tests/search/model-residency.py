@@ -1,10 +1,10 @@
 """Test the shared manager's model residency observations without model weights."""
 import importlib.util
-from pathlib import Path
 import re
 import sys
 import threading
 import unittest
+from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 SPEC = importlib.util.spec_from_file_location("model_residency", ROOT / "scripts/model-residency.py")
@@ -278,7 +278,6 @@ class StartupPrewarmTests(unittest.TestCase):
         self.assertTrue(self.running)
         self.assertFalse(any(e["event"] == "model_unloaded" for e in
                              self.scheduler.read_inference_diagnostics(self.directory)))
-
 
 
 class ResidencyDocumentationTests(unittest.TestCase):

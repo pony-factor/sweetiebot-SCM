@@ -226,7 +226,6 @@ that would double-count unified memory. Existing Ollama allocation and weight
 estimates remain separate diagnostic values.
 
 
-
 These artifact-weight, running-allocation, and reconciled-residency observations
 are diagnostic accounting only. They do not feed the admission reservation
 formula above or establish free memory. Keep scheduler reservations, Ollama
