@@ -404,11 +404,59 @@ def warm_context(required):
     return 1 << (max(4096, required) - 1).bit_length()
 
 
-def inference_payload(endpoint, payload):
+def residency_preference(model, directory=None):
+    """Read account-wide retention preferences; invalid files restore defaults."""
+    directory = Path(directory) if directory is not None else scheduler_directory()
+    fd = None
+    try:
+        info = directory.lstat()
+        if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
+            return MODEL_KEEP_ALIVE
+        fd = os.open(directory / "model-residency-preferences.json",
+                     os.O_RDONLY | os.O_NONBLOCK | getattr(os, "O_NOFOLLOW", 0))
+        info = os.fstat(fd)
+        if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid()
+                or info.st_mode & 0o077 or info.st_size > MODEL_LIMIT_BYTES):
+            return MODEL_KEEP_ALIVE
+        with os.fdopen(fd, "rb", closefd=False) as stream:
+            raw = stream.read(MODEL_LIMIT_BYTES + 1)
+        if len(raw) > MODEL_LIMIT_BYTES:
+            return MODEL_KEEP_ALIVE
+        policy = json.loads(raw.decode("utf-8"))
+        if not isinstance(policy, dict) or policy.keys() - {"default", "models"}:
+            return MODEL_KEEP_ALIVE
+
+        def duration(value):
+            # JSON integers have the same meaning in Python and JavaScript.
+            if type(value) not in (int, float) or not -1 <= value <= 86400 or int(value) != value:
+                raise ValueError("Invalid residency preference")
+            return "30m" if value == 1800 else int(value)
+
+        default = duration(policy["default"]) if "default" in policy else MODEL_KEEP_ALIVE
+        models = policy.get("models", {})
+        if not isinstance(models, dict):
+            return MODEL_KEEP_ALIVE
+        preferences = {}
+        for name, value in models.items():
+            key = normalized_model(name)
+            if not key or key in preferences:
+                return MODEL_KEEP_ALIVE
+            preferences[key] = duration(value)
+        return preferences.get(normalized_model(model), default)
+    except (OSError, ValueError, UnicodeError, RecursionError, OverflowError):
+        return MODEL_KEEP_ALIVE
+    finally:
+        if fd is not None:
+            os.close(fd)
+
+
+def inference_payload(endpoint, payload, directory=None):
     """Apply shared idle retention without changing model identity or options."""
     if endpoint not in INFERENCE_ENDPOINTS or not isinstance(payload, dict) or not payload.get("model"):
         return payload
-    prepared = {"keep_alive": MODEL_KEEP_ALIVE, **payload}
+    prepared = dict(payload)
+    if "keep_alive" not in prepared:
+        prepared["keep_alive"] = residency_preference(payload["model"], directory)
     if endpoint in ("/api/generate", "/api/chat") and ("prompt" in payload or "messages" in payload):
         options = dict(payload.get("options") or {})
         if "num_ctx" not in options:
@@ -1371,6 +1419,9 @@ def prewarm_models(models, directory=None):
         if not try_lock(startup_fd):
             return warmed
         for name in selected:
+            lifetime = residency_preference(name, directory)
+            if lifetime == 0:
+                continue  # Do not load a model configured for immediate unload.
             active_fd = None
             try:
                 with guard(directory):
@@ -1406,6 +1457,7 @@ def prewarm_models(models, directory=None):
                     break
                 response = prewarm_request("/api/generate", inference_payload("/api/generate", {
                     "model": name, "stream": False, "options": {"num_ctx": PREWARM_CONTEXT},
+                    "keep_alive": lifetime,
                 }))
                 if not isinstance(response, dict) or response.get("done") is not True:
                     break
