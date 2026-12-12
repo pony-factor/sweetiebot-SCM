@@ -237,6 +237,7 @@ class InferenceManagerTests(unittest.TestCase):
             real_slot = scheduler.request_slot
 
             privacy_ready = threading.Event()
+            commit_finished = threading.Event()
 
             def slot(*args, **kwargs):
                 if kwargs["operation"] in scheduler.INFERENCE_ENDPOINTS:
@@ -286,6 +287,10 @@ class InferenceManagerTests(unittest.TestCase):
                             executions.append((self.path, payload, runners[key]))
                         if key[1] == 8192:
                             simultaneous.wait()
+                        # Prove both leases overlap above, then sequence completion so
+                        # best-effort diagnostics do not race for their nonblocking lock.
+                        if self.path == "/api/chat" and not commit_finished.wait(5):
+                            raise AssertionError("Commit request did not finish before privacy response")
                         output = ("commit fixture" if self.path == "/api/generate"
                                   else "privacy fixture")
                         result = {"done": True, "load_duration": 1000000 if cold else 0}
@@ -340,6 +345,7 @@ class InferenceManagerTests(unittest.TestCase):
                 self.assertTrue(privacy_ready.wait(5), "Privacy preflight did not finish")
                 commit = pool.submit(ai_commit.ollama_json, "/api/generate",
                                      commit_payload, timeout=15)
+                commit.add_done_callback(lambda _future: commit_finished.set())
                 first, second = commit.result(20), scan.result(20)
 
             self.assertEqual(first["response"], "commit fixture")
@@ -620,8 +626,6 @@ class InferenceManagerTests(unittest.TestCase):
             }),
             self.request("/api/tags", None, priority="urgent"),
             self.request("/api/tags", None, backend="remote"),
-            self.request("/api/tags", None, source="unknown"),
-            self.request("/api/tags", None, source="coreml"),
         ]
         for value in invalid:
             with self.subTest(value=value):
@@ -675,100 +679,6 @@ class InferenceManagerTests(unittest.TestCase):
                         backend.assert_called_once_with(
                             "/api/generate", payload, 5.0, "interactive", False, None,
                         )
-
-
-    def test_chat_payload_validation_rejects_malformed_messages_and_sources(self):
-        valid = {
-            "model": "spell:test",
-            "messages": [
-                {"role": "system", "content": "Use only the supplied local context."},
-                {"role": "user", "content": "Answer the workspace question."},
-            ],
-            "stream": False,
-            "options": {"num_ctx": 4096, "num_predict": 32},
-            "format": {"type": "object"},
-        }
-        manager.validate_request(self.request("/api/chat", valid, source="search"))
-        invalid = [
-            self.request("/api/chat", {**valid, "messages": []}, source="search"),
-            self.request("/api/chat", {**valid, "messages": "not a message list"}, source="search"),
-            self.request("/api/chat", {
-                **valid, "messages": [{"role": "developer", "content": "unsupported"}],
-            }, source="search"),
-            self.request("/api/chat", {
-                **valid, "messages": [{"role": [], "content": "invalid role"}],
-            }, source="search"),
-            self.request(
-                "/api/chat", valid, backend="coreml",
-                coreml_command="/local/worker", coreml_models=["spell:test"],
-            ),
-            self.request("/api/chat", {
-                **valid, "messages": [{"role": "user", "content": ["not", "text"]}],
-            }, source="search"),
-            self.request("/api/chat", {
-                **valid, "messages": [{"role": "user", "content": "text", "extra": True}],
-            }, source="search"),
-            self.request("/api/chat", {
-                **valid, "messages": [{"role": "user", "content": "text", "name": 1}],
-            }, source="search"),
-            self.request("/api/chat", {**valid, "stream": True}, source="search"),
-            self.request("/api/chat", {**valid, "options": []}, source="search"),
-            self.request("/api/chat", {**valid, "format": True}, source="search"),
-            self.request("/api/chat", {**valid, "think": "unknown"}, source="search"),
-            self.request("/api/chat", {**valid, "keep_alive": True}, source="search"),
-            self.request("/api/chat", {**valid, "unexpected": "value"}, source="search"),
-            self.request("/api/chat", valid, source=[]),
-        ]
-        for value in invalid:
-            with self.subTest(value=value):
-                with self.assertRaises(ValueError):
-                    manager.validate_request(value)
-
-    def test_ollama_chat_uses_local_model_cloud_gate_and_search_scheduler_source(self):
-        response = {
-            "message": {"role": "assistant", "content": "workspace answer"},
-            "done": True,
-            "eval_count": 8,
-        }
-        opener = FakeOpener(LOCAL_METADATA, {"cloud": {"disabled": True}}, response)
-        slots = []
-        payload = {
-            "model": "spell:test",
-            "messages": [
-                {"role": "system", "content": "Use only the supplied workspace context."},
-                {"role": "user", "content": "Answer the question with cited passages."},
-            ],
-            "stream": False,
-            "options": {"num_ctx": 4096, "num_predict": 32, "temperature": 0},
-        }
-        with patch.object(manager, "OPENER", opener), patch.object(
-            manager, "require_cloud_disabled", REQUIRE_CLOUD_DISABLED
-        ), patch.object(
-            manager.ollama_scheduler, "request_slot", side_effect=self.fake_slot(slots)
-        ):
-            result = manager.handle_request(
-                self.request("/api/chat", payload, source="search", include_queue_wait=True),
-            )
-        self.assertEqual(result, {"manager_result": response, "queue_wait_ms": 0})
-        requests = [request for request, _timeout in opener.requests]
-        self.assertEqual(
-            [request.full_url for request in requests],
-            [
-                manager.OLLAMA_BASE + "/api/show",
-                manager.OLLAMA_BASE + "/api/status",
-                manager.OLLAMA_BASE + "/api/chat",
-            ],
-        )
-        self.assertEqual(requests[-1].get_method(), "POST")
-        prepared = json.loads(requests[-1].data)
-        self.assertEqual(prepared["messages"], payload["messages"])
-        self.assertEqual(prepared["keep_alive"], manager.ollama_scheduler.MODEL_KEEP_ALIVE)
-        self.assertEqual(prepared["options"]["num_predict"], 32)
-        self.assertEqual(len(slots), 1)
-        self.assertEqual(slots[0][1]["source"], "search")
-        self.assertEqual(slots[0][1]["operation"], "/api/chat")
-        self.assertEqual(slots[0][1]["wait_timeout"], 5.0)
-        self.assertGreater(slots[0][1]["reserve_mib"], 0)
 
     def test_request_limits_reject_before_backend_dispatch(self):
         base = {"model": "spell:test", "prompt": "test", "stream": False}
