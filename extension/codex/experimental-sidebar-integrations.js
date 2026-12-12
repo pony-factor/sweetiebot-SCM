@@ -122,14 +122,17 @@ function requiresMcpAuthentication(server) {
 
 function safeAuthorizationUrl(value) {
   if (typeof value !== "string" || value.length > 4096) return null;
-  try {
-    const url = new URL(value);
-    const localHttp = url.protocol === "http:" && ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname);
-    if ((url.protocol !== "https:" && !localHttp) || !url.hostname || url.username || url.password) return null;
-    return url.toString();
-  } catch {
-    return null;
-  }
+  const candidate = value.trim();
+  if (/[\u0000-\u0020\\]/.test(candidate)) return null;
+  const match = /^([a-z][a-z0-9+.-]*):\/\/([^/?#]+)(?:[/?#]|$)/i.exec(candidate);
+  if (!match) return null;
+  const protocol = match[1].toLowerCase() + ":";
+  const authority = match[2];
+  if (authority.includes("@") || /[\s\\]/.test(authority)) return null;
+  const hostname = authority.replace(/:\d+$/, "").toLowerCase();
+  const localHttp = protocol === "http:" && ["localhost", "127.0.0.1", "[::1]"].includes(hostname);
+  if ((protocol !== "https:" && !localHttp) || !hostname) return null;
+  return candidate;
 }
 
 function buildTurnInput(text, attachments = [], skill = null) {
