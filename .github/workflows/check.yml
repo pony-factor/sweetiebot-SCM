@@ -142,6 +142,8 @@ jobs:
             label: GitHub pull requests
           - group: codex
             label: Codex
+          - group: codex-app-server
+            label: Standalone Codex App Server
           - group: kefania
             label: Kefania GitHub App auth, PR workflows, and chat UI
           - group: lindsey

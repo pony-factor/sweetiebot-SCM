@@ -3,14 +3,8 @@ name: Codex queue release compatibility
 on:
   workflow_call:
   workflow_dispatch:
+  # Publish an explicit scope decision even on unrelated pull requests.
   pull_request:
-    paths:
-      - '.github/workflows/codex-queue-compatibility.yml'
-      - 'scripts/ci/check-codex-queue-compatibility.py'
-      - 'scripts/importaliases.py'
-      - 'scripts/codex-*.py'
-      - 'assets/codex/**'
-      - 'tests/codex/**'
   schedule:
     # Daily to catch upstream releases even without Sweetiebot changes.
     - cron: '23 10 * * *'
@@ -19,8 +13,79 @@ permissions:
   contents: read
 
 jobs:
+  adapter-scope:
+    name: Official Codex adapter scope
+    runs-on: ubuntu-latest
+    outputs:
+      relevant: ${{ steps.scope.outputs.relevant }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Determine whether native adapter compatibility is relevant
+        id: scope
+        shell: bash
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          if [[ "$EVENT" != pull_request ]]; then
+            echo "relevant=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          # Production adapters, their payloads, and release regression tests.
+          # The independent App Server UI is not a private bundle adapter.
+          paths=(
+            scripts/ci/check-codex-queue-compatibility.py
+            scripts/importaliases.py
+            scripts/codex-queued-edit.py
+            scripts/codex-composer.py
+            assets/codex/queued-edit.js
+            assets/codex/queued-edit-bridge.js
+            assets/codex/clipboard-submit.js
+            assets/codex/send-wing.js
+            assets/codex/send-interrupt.js
+            assets/codex/composer/
+            assets/codex/placeholders.js
+            tests/codex/queue-release-compatibility.py
+            tests/codex/composer.py
+            tests/codex/clipboard-submit.js
+            tests/codex/queued-edit.py
+            tests/codex/queued-edit.js
+            tests/codex/queue-pause.js
+            tests/codex/__init__.py
+          )
+          merge_base=$(git merge-base "$BASE_SHA" "$HEAD_SHA")
+          status=0
+          git diff --quiet "$merge_base" "$HEAD_SHA" -- "${paths[@]}" || status=$?
+          case "$status" in
+            0) ;;
+            1) echo "relevant=true" >> "$GITHUB_OUTPUT"; exit 0 ;;
+            *) exit "$status" ;;
+          esac
+          # A change to the actual release runner also requires the live probe.
+          # Scope-only workflow changes leave that runner untouched.
+          workflow=.github/workflows/codex-queue-compatibility.yml
+          for revision in "$merge_base" "$HEAD_SHA"; do
+            git show "$revision:$workflow" |
+              awk '/^  current-release:$/ { job=1 } job && /^    runs-on:/ { body=1 } body' > "$RUNNER_TEMP/queue-$revision"
+            test -s "$RUNNER_TEMP/queue-$revision"
+          done
+          status=0
+          cmp -s "$RUNNER_TEMP/queue-$merge_base" "$RUNNER_TEMP/queue-$HEAD_SHA" || status=$?
+          case "$status" in
+            0) echo "relevant=false" >> "$GITHUB_OUTPUT"
+               echo "No native queue adapter or release runner changes." ;;
+            1) echo "relevant=true" >> "$GITHUB_OUTPUT" ;;
+            *) exit "$status" ;;
+          esac
+
   current-release:
     name: Queue adapters (${{ matrix.channel }})
+    needs: adapter-scope
+    if: needs.adapter-scope.outputs.relevant == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     strategy:

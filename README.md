@@ -16,6 +16,14 @@ The bulk-merge completion page displays the full cannon illustration by [Cerberu
 
 Browse the [documentation index](docs/index.md) for installation, settings, commits, worktrees, PR workflows, Workspace Search, Codex/UI, troubleshooting, and development. The [functionality audit](docs/functionality-audit.md) links implemented behavior to source and tests and distinguishes code inspection from live macOS verification.
 
+## Experimental Codex Chats
+
+Enable `sweetiebot.experimentalCodexSidebar` in VS Code's user settings to show a separate Codex Chats activity-bar view. It is off by default and does not replace the official Codex extension. Use a trusted local window with exactly one workspace folder, and install and authenticate the Codex CLI separately so `codex` is on the extension host's PATH.
+
+The prototype runs one local [Codex App Server](https://developers.openai.com/codex/app-server) process per tab over stdio, with explicit read-only sandboxing and no approval escalation. Start independent chats, send prompts, read streamed plain-text responses, or stop a turn. Thread IDs are saved in workspace state; reconnect explicitly after reload rather than starting duplicate conversations. Closing a tab removes its saved entry, not the underlying Codex history. Disabling the setting stops the experimental processes.
+
+This is a parallel proof of concept for #915, not feature parity. Rich Markdown, attachments, model/effort selection, approval UI, and dispatcher/SCM migration are not implemented. The official Codex sidebar remains available for normal editing and approval workflows.
+
 ## Installation
 
 ### Local inference and privacy
