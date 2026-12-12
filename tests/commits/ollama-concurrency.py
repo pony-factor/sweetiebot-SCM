@@ -1287,6 +1287,71 @@ class SharedSchedulerTests(unittest.TestCase):
             with scheduler.request_slot("normal", **kwargs):
                 self.assertEqual(scheduler.active_reservation_state(directory), ([8192] * 4, 1))
 
+    def test_interactive_admission_during_sustained_background_work(self):
+        with tempfile.TemporaryDirectory() as folder, ExitStack() as stack:
+            directory = Path(folder)
+            kwargs = dict(directory=directory, reserve_mib=8192,
+                          memory_probe=lambda: 1000000, wait_timeout=5)
+            # Keep two background jobs alive for the entire test. Rotate a
+            # third job through the remaining lower-priority capacity.
+            for _ in range(2):
+                stack.enter_context(scheduler.request_slot("background", **kwargs))
+            entered = [threading.Event() for _ in range(5)]
+            release = [threading.Event() for _ in entered]
+
+            def background(index):
+                with scheduler.request_slot("background", **kwargs):
+                    entered[index].set()
+                    if not release[index].wait(30):
+                        raise TimeoutError("Test did not release the background lease.")
+
+            def await_background_ticket():
+                deadline = time.monotonic() + 5
+                while not list(directory.glob("ticket-1-*")):
+                    if time.monotonic() >= deadline:
+                        self.fail("Replacement background request did not queue.")
+                    time.sleep(.02)
+
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                try:
+                    current = pool.submit(background, 0)
+                    self.assertTrue(entered[0].wait(5))
+                    for index in range(1, len(entered)):
+                        with self.subTest(round=index):
+                            replacement = pool.submit(background, index)
+                            await_background_ticket()
+                            self.assertFalse(entered[index].is_set())
+                            self.assertEqual(scheduler.active_reservation_state(directory),
+                                             ([8192] * 3, 3))
+
+                            # A real queued background request must not block
+                            # interactive admission or cause preemption.
+                            with scheduler.request_slot("interactive", **kwargs):
+                                self.assertEqual(scheduler.active_reservation_state(directory),
+                                                 ([8192] * 4, 3))
+                                self.assertFalse(current.done())
+                                self.assertFalse(entered[index].is_set())
+
+                                # The next background request must make
+                                # progress while interactive work is active.
+                                release[index - 1].set()
+                                current.result(5)
+                                self.assertTrue(entered[index].wait(5))
+                                self.assertEqual(scheduler.active_reservation_state(directory),
+                                                 ([8192] * 4, 3))
+                            current = replacement
+                            self.assertEqual(scheduler.active_reservation_state(directory),
+                                             ([8192] * 3, 3))
+                    release[-1].set()
+                    current.result(5)
+                finally:
+                    for event in release:
+                        event.set()
+            self.assertEqual(scheduler.active_reservation_state(directory), ([8192] * 2, 2))
+            stack.close()
+            self.assertEqual(scheduler.active_reservation_state(directory), ([], 0))
+            self.assertFalse(list(directory.glob("ticket-*")))
+
     def test_configured_global_limit_and_live_changes(self):
         with tempfile.TemporaryDirectory() as folder, ExitStack() as stack:
             directory = Path(folder)
