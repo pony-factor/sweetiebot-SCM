@@ -51,7 +51,7 @@ function projectItem(item, turnId) {
     case "plan": return { role: "Codex", id: item.id, turnId, text: bounded(item.text) };
     default: return null; // Never expose hidden reasoning or arbitrary raw tool arguments.
   }
-  return { role: "Tool", id: item.id, turnId, kind: item.type, status, text, files };
+  return { role: "Tool", id: item.id, turnId, kind: item.type, status, text, files, ...(item.type === "commandExecution" && typeof item.command === "string" && item.command.length <= 10000 ? { approvalCommand: item.command } : {}) };
 }
 
 function upsertItem(messages, next) {
@@ -59,6 +59,16 @@ function upsertItem(messages, next) {
   const index = messages.findIndex(item => item.id === next.id && item.turnId === next.turnId);
   if (index < 0) messages.push(next);
   else messages[index] = next;
+}
+
+function parseFileReference(value) {
+  if (typeof value !== "string" || value.length > 4096 || !value || /[\s\x00-\x1f]/.test(value) || /^[a-z][a-z0-9+.-]*:/i.test(value) || value.startsWith("//")) return null;
+  const match = value.match(/^([^#]+?)(?:#L([1-9]\d{0,7})(?:-L[1-9]\d{0,7})?)?$/);
+  if (!match) return null;
+  let name;
+  try { name = decodeURIComponent(match[1]); } catch { return null; }
+  if (!name || /[\x00-\x1f]/.test(name) || /^[a-z][a-z0-9+.-]*:/i.test(name) || name.startsWith("//")) return null;
+  return { path: name, line: match[2] ? Number(match[2]) : null };
 }
 
 function inside(root, target) {
@@ -96,4 +106,4 @@ async function attachmentFor(cwd, requested, io = fs) {
   return { name: file.name, input: { type: "text", text: "User-attached file " + file.name + ":\n" + text, text_elements: [] } };
 }
 
-module.exports = { MAX_TEXT, MAX_DIFF, MAX_ATTACHMENTS, bounded, normalizeModels, projectItem, upsertItem, workspaceFile, attachmentFor };
+module.exports = { MAX_TEXT, MAX_DIFF, MAX_ATTACHMENTS, bounded, normalizeModels, projectItem, upsertItem, workspaceFile, attachmentFor, parseFileReference };
