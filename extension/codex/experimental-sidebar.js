@@ -186,6 +186,7 @@ function registerExperimentalCodex(vscode, context, makeServer,
   };
 
   const stopAll = () => {
+    adapterLifecycle?.dispatcher.suspend();
     adapterLifecycle?.revokeAll();
     pool.closeAll();
     for (const tab of tabs.values()) tab.server?.close();
@@ -233,6 +234,7 @@ function registerExperimentalCodex(vscode, context, makeServer,
     const dispatchApproval = () => { void approve(tab, message).catch(() => server?.close("Approval response failed")); };
     if (approval && (!live(tab) || params.threadId !== tab.threadId || !tab.busy || !tab.submitted || !tab.writeMode || tab.connecting)) { dispatchApproval(); return; }
     if (method === "account/updated") {
+      void adapterLifecycle?.dispatcher.invalidate(tab.cwd, [...tabs.values()].filter(session => session.cwd === tab.cwd).map(session => session.threadId));
       adapterLifecycle?.revokeAll();
       // No account identifier or credential crosses the webview or gets persisted.
       for (const session of tabs.values()) {
@@ -290,6 +292,7 @@ function registerExperimentalCodex(vscode, context, makeServer,
       tab.busy = false;
       tab.completedTurnId = tab.turnId;
       tab.lastCompletion = { turnId: tab.turnId, status: ["completed", "failed", "interrupted"].includes(params.turn.status) ? params.turn.status : "unknown", completedAt: Date.now() };
+      void adapterLifecycle?.dispatcher.observe(tab.cwd, tab.threadId, tab.lastCompletion);
       tab.turnId = null;
       tab.interrupting = false;
       tab.approvals?.clear();
@@ -393,6 +396,7 @@ function registerExperimentalCodex(vscode, context, makeServer,
         if (recovered) {
           tab.completedTurnId = recovered.id;
           tab.lastCompletion = { turnId: recovered.id, status: recovered.status, completedAt: Date.now() };
+          void adapterLifecycle?.dispatcher.observe(tab.cwd, tab.threadId, tab.lastCompletion);
           tab.recovery = null;
           void persist();
         }
