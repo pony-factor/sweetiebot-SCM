@@ -245,6 +245,7 @@ function registerExperimentalCodex(vscode, context, makeServer,
         session.writeMode = false;
         session.attachments = [];
         session.savedDraft = "";
+        session.draftEpoch = (session.draftEpoch || 0) + 1;
         session.messages = [];
         session.diff = "";
         session.lastCompletion = null;
@@ -631,14 +632,15 @@ function registerExperimentalCodex(vscode, context, makeServer,
       tab.queue.splice(index, 1);
     } else return;
     const previousDraft = tab.savedDraft;
+    const draftEpoch = tab.draftEpoch;
     if (message.type === "queue" && previousDraft === message.text) tab.savedDraft = "";
     tab.queueSaving = true;
     try {
       if (await persist()) {
-        if (message.type === "queue" && live(tab) && tab.queue.some(q => q.id === addedId) && view) void view.webview.postMessage({ type: "accepted", key: tab.key, text: message.text });
+        if (message.type === "queue" && live(tab) && tab.draftEpoch === draftEpoch && tab.queue.some(q => q.id === addedId) && view) void view.webview.postMessage({ type: "accepted", key: tab.key, text: message.text });
       } else {
         if (tab.queue === priorQueue) tab.queue = previous;
-        if (message.type === "queue" && previousDraft === message.text && live(tab) && tab.savedDraft === "") tab.savedDraft = previousDraft;
+        if (message.type === "queue" && previousDraft === message.text && live(tab) && tab.draftEpoch === draftEpoch && tab.savedDraft === "") tab.savedDraft = previousDraft;
         tab.queuePaused = true;
         tab.status = "Queue save failed; review before resuming";
         void persist();
@@ -673,11 +675,12 @@ function registerExperimentalCodex(vscode, context, makeServer,
   async function saveDraft(tab, text) {
     if (!live(tab) || !tab.verified || tab.queueSaving || tab.starting || typeof text !== "string" || text.length > 100000) return;
     const previous = tab.savedDraft;
+    const epoch = tab.draftEpoch;
     tab.savedDraft = text;
     tab.queueSaving = true;
     try {
-      if (!await persist()) { if (live(tab) && tab.savedDraft === text) tab.savedDraft = previous; }
-      else if (live(tab) && view) void view.webview.postMessage({ type: "draftSaved", key: tab.key, text });
+      if (!await persist()) { if (live(tab) && tab.draftEpoch === epoch && tab.savedDraft === text) tab.savedDraft = previous; }
+      else if (live(tab) && tab.draftEpoch === epoch && view) void view.webview.postMessage({ type: "draftSaved", key: tab.key, text });
     } finally { tab.queueSaving = false; render(); drainQueue(tab); }
   }
 
