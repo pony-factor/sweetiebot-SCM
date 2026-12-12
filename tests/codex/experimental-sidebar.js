@@ -4,7 +4,7 @@ const assert = require("node:assert/strict");
 const { registerExperimentalCodex, sidebarHtml } = require("../../extension/codex/experimental-sidebar");
 
 const { webviewMain } = require("../../extension/codex/experimental-sidebar-view");
-const { normalizeModels, projectItem, workspaceFile, attachmentFor } = require("../../extension/codex/experimental-sidebar-features");
+const { normalizeModels, projectItem, workspaceFile, attachmentFor, parseFileReference } = require("../../extension/codex/experimental-sidebar-features");
 
 function testRenderer() {
   const posted = [];
@@ -39,10 +39,16 @@ function testRenderer() {
   const draft = value => { el("draft").value = value; el("draft").oninput(); };
   webviewMain(document, { addEventListener(type, fn) { assert.equal(type, "message"); receive = fn; } }, { postMessage: message => posted.push(message) });
   assert.equal(posted[0].type, "ready");
-  const a = { key: "a", label: "Alpha", canSend: true, messages: [{ role: "Codex", text: "<script>literal</script>" }] };
+  const a = { key: "a", label: "Alpha", canSend: true, messages: [{ role: "Codex", text: "<script>literal</script>" }, { role: "Codex", text: "**bold** [notes](src/notes.md#L12) [bad](command:git.push)" }] };
   const b = { key: "b", label: "Beta", canSend: true, messages: [] };
   receiveState([a]);
   assert.equal(el("messages").children[0].children[1].children[0].children[0].textContent, "<script>literal</script>");
+  const inline = el("messages").children[1].children[1].children[0].children;
+  assert.ok(inline.some(node => node.tag === "strong" && node.textContent === "bold"));
+  const links = inline.filter(node => node.tag === "button");
+  assert.equal(links.length, 1);
+  links[0].onclick();
+  assert.deepEqual(posted.at(-1), { type: "file", key: "a", ref: "src/notes.md#L12" });
   draft("Draft A");
   el("messages").scrollTop = 42;
   receiveState([a, b]);
@@ -97,6 +103,8 @@ async function main() {
   assert.equal((await attachmentFor("/trusted/project", "notes.txt", io)).input.text, "User-attached file notes.txt:\ntext");
   await assert.rejects(workspaceFile("/trusted/project", "../outside", io), /outside/);
   await assert.rejects(workspaceFile("/trusted/project", "escape", io), /outside/);
+  assert.deepEqual(parseFileReference("src/notes.md#L12-L14"), { path: "src/notes.md", line: 12 });
+  for (const bad of ["command:git.push", "https://example.com", "//example.com/file", "%63ommand%3Agit.push"]) assert.equal(parseFileReference(bad), null);
   const state = new Map();
   const servers = [];
   const outputs = [];
@@ -105,6 +113,7 @@ async function main() {
   let approvalAnswer;
   let enableWrite = false;
   const responses = [];
+  const opened = [];
   let name = "  Research   session  ";
   let provider, receive, configChange;
   let enabled = true;
@@ -116,7 +125,8 @@ async function main() {
       workspaceFolders: [{ uri: { scheme: "file", fsPath: "/trusted/project" } }],
       getConfiguration: () => ({ get: () => enabled }),
       onDidChangeConfiguration(fn) { configChange = fn; return disposable(); },
-      onDidChangeWorkspaceFolders: disposable
+      onDidChangeWorkspaceFolders: disposable,
+      async openTextDocument(options) { return options; }
     },
     commands: { async executeCommand(...args) { commands.push(args); } },
     window: {
@@ -131,6 +141,7 @@ async function main() {
         return options?.modal && confirmCommit ? "Continue" : undefined;
       },
       async showQuickPick(items) { return items[0]; },
+      async showTextDocument(doc) { opened.push(doc); },
       async showInputBox() { return name; }
     }
   };
@@ -151,6 +162,7 @@ async function main() {
         if (method === "turn/interrupt") return Promise.resolve({});
         if (method === "model/list") return Promise.resolve({ data: [{ model: "test-model", displayName: "Test", supportedReasoningEfforts: [{ reasoningEffort: "high" }], defaultReasoningEffort: "high" }] });
         if (method === "thread/turns/list") return Promise.resolve({ data: [] });
+        if (method === "thread/list") return Promise.resolve({ data: [{ id: "foreign", cwd: "/outside" }, { id: "active", cwd, status: { type: "active" } }, { id: "previous", cwd, name: "Previous chat" }] });
         throw Error("Unexpected method " + method);
       },
       respond(id, decision) { responses.push({ threadId, id, decision }); },
@@ -235,6 +247,8 @@ async function main() {
   assert.equal(responses.at(-1).decision, "decline");
   event(servers[1], "turn/diff/updated", { threadId: "thread-2", turnId: "turn-b", diff: "--- a/file\n+++ b/file" });
   assert.equal(latest()[1].hasDiff, true);
+  await receive({ type: "diff", key: b });
+  assert.deepEqual(opened.at(-1), { language: "diff", content: "--- a/file\n+++ b/file" });
 
   event(servers[0], "turn/completed", { threadId: "thread-1", turn: { id: "turn-a", status: "completed" } });
   assert.equal(latest()[0].canSend, false);
@@ -271,6 +285,14 @@ async function main() {
   await receive({ type: "reconnect", key: latest()[0].key });
   assert.equal(servers[2].calls[0].method, "thread/resume");
   assert.equal(servers[2].calls[0].params.threadId, "thread-1");
+  await receive({ type: "history" });
+  assert.equal(latest().length, 3);
+  assert.equal(latest().at(-1).label, "Previous chat");
+  assert.equal(servers.at(-1).calls[0].method, "thread/resume");
+  assert.equal(servers.at(-1).calls[0].params.threadId, "previous");
+  assert.ok(servers[3].closed);
+  await receive({ type: "history" });
+  assert.equal(latest().length, 3);
   console.log("Experimental Codex sidebar regression checks passed");
 }
 
