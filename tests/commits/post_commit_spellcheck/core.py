@@ -14,6 +14,7 @@ for _sb_parent in _sb_path(__file__).resolve().parents:
 import json
 from pathlib import Path
 import subprocess
+import shutil
 import tempfile
 from contextlib import nullcontext
 from types import SimpleNamespace
@@ -24,6 +25,31 @@ import post_commit_spellcheck as worker
 
 
 class InkwellHandoffTests(unittest.TestCase):
+    @unittest.skipUnless(shutil.which("node"), "Node.js is required")
+    def test_inkwell_bootstrap_rejects_nonlocal_endpoints_and_cloud_tags(self):
+        with tempfile.TemporaryDirectory() as directory:
+            entry = Path(directory) / "fixture.mjs"
+            entry.write_text("""
+import assert from 'node:assert/strict';
+const payload = {model: 'fixture:latest', messages: [{role: 'user', content: 'fixture'}]};
+const request = (url, value = payload) => fetch(url, {
+  method: 'POST', body: JSON.stringify(value)
+});
+await assert.rejects(request('https://example.invalid/api/chat'), /local Ollama service/);
+await assert.rejects(request('http://127.0.0.1:11435/api/chat'), /local Ollama service/);
+await assert.rejects(request('http://127.0.0.1:11434/api/pull'), /local Ollama service/);
+await assert.rejects(request('http://127.0.0.1:11434/api/chat',
+  {...payload, model: 'fixture:cloud'}), /installed local model/);
+process.stdout.write('ok');
+""")
+            result = subprocess.run(
+                [shutil.which("node"), "--input-type=module", "-e",
+                 worker.INKWELL_LOCAL_BOOTSTRAP, str(entry)],
+                capture_output=True, text=True, timeout=15,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(result.stdout, "ok")
+
     def test_transfers_document_ranges_and_applies_only_returned_lines(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory).resolve()
