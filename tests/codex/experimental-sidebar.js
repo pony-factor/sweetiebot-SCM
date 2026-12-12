@@ -122,6 +122,7 @@ async function main() {
   const servers = [];
   const outputs = [];
   const commands = [];
+  const adapterCommands = new Map();
   let confirmCommit = false;
   let approvalAnswer;
   let enableWrite = false;
@@ -144,7 +145,10 @@ async function main() {
       onDidChangeWorkspaceFolders: disposable,
       async openTextDocument(options) { return options; }
     },
-    commands: { async executeCommand(...args) { commands.push(args); } },
+    commands: {
+      async executeCommand(...args) { commands.push(args); },
+      registerCommand(name, handler) { adapterCommands.set(name, handler); return disposable(); }
+    },
     window: {
       registerWebviewViewProvider(id, value) {
         assert.equal(id, "sweetiebot.experimentalCodex");
@@ -202,6 +206,7 @@ async function main() {
     });
   };
   const latest = () => outputs.filter(x => x.type === "state").at(-1).tabs;
+  const adapter = (name, options = {}) => adapterCommands.get("sweetiebot.celestai." + name)({ cwd: "/trusted/project", ...options });
   const event = (server, method, params) => server.notify({ method, params });
 
   mount();
@@ -244,6 +249,7 @@ async function main() {
   allowWritePolicy = true;
   await receive({ type: "permissions", key: b });
   assert.equal(latest()[1].writeMode, true);
+  assert.equal((await adapter("send", { threadId: "thread-2", text: "No automated writes" })).status, "not-admitted");
   const first = receive({ type: "send", key: a, text: "First" });
   const second = receive({ type: "send", key: b, text: "Second" });
   for (let i = 0; i < 10 && !servers[1].finishStart; i++) await Promise.resolve();
@@ -305,6 +311,7 @@ async function main() {
   assert.ok(servers.every(s => s.closed));
   await receive({ type: "new" });
   assert.equal(servers.length, 2);
+  assert.equal((await adapter("sessions")).status, "unavailable");
   await receive({ type: "scm", action: "commit" });
   assert.equal(commands.length, 3);
   await Promise.resolve();
@@ -326,6 +333,30 @@ async function main() {
   assert.ok(servers[3].closed);
   await receive({ type: "history" });
   assert.equal(latest().length, 3);
+  assert.equal((await adapter("sessions", { cwd: "/other/worktree" })).status, "unavailable");
+  assert.equal((await adapter("open", { threadId: "unknown" })).status, "not-found");
+  assert.equal((await adapter("send", { threadId: "unknown", text: "Wrong thread" })).status, "not-found");
+  const known = await adapter("open", { threadId: "thread-1" });
+  assert.equal(known.status, "ok");
+  assert.equal(known.session.threadId, "thread-1");
+  const newSession = await adapter("open");
+  assert.equal(newSession.status, "ok");
+  const target = servers.at(-1);
+  const targetId = newSession.session.threadId;
+  const acceptedBefore = outputs.filter(x => x.type === "accepted").length;
+  const sending = adapter("send", { threadId: targetId, text: "Direct prompt" });
+  assert.equal((await adapter("send", { threadId: targetId, text: "Overlap" })).status, "not-admitted");
+  assert.equal(target.calls.at(-1).params.sandboxPolicy.type, "readOnly");
+  event(target, "turn/started", { threadId: targetId, turn: { id: "direct-turn" } });
+  target.finishStart({ turn: { id: "direct-turn" } });
+  assert.deepEqual(await sending, { status: "admitted", threadId: targetId, turnId: "direct-turn" });
+  assert.equal(outputs.filter(x => x.type === "accepted").length, acceptedBefore);
+  assert.equal((await adapter("cancel", { threadId: targetId, turnId: "stale-turn" })).status, "not-admitted");
+  assert.equal((await adapter("cancel", { threadId: targetId, turnId: "direct-turn" })).status, "requested");
+  event(target, "turn/completed", { threadId: targetId, turn: { id: "direct-turn", status: "interrupted" } });
+  const adapterState = await adapter("sessions");
+  assert.equal(adapterState.sessions.find(t => t.threadId === targetId).completedTurnId, "direct-turn");
+  assert.ok(!JSON.stringify(adapterState).includes("Direct prompt"));
   assert.ok(!JSON.stringify(outputs).includes("private@example.invalid"));
   event(servers[2], "account/updated", { authMode: "chatgpt" });
   assert.ok(latest().every(t => !t.canSend && !t.writeMode && t.messages.length === 0));

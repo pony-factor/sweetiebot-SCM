@@ -3,6 +3,7 @@
 const { spawn } = require("node:child_process");
 const { createInterface } = require("node:readline");
 const { sidebarHtml } = require("./experimental-sidebar-view");
+const { registerConversationAdapter } = require("./experimental-sidebar-adapter");
 const { MAX_DIFF, MAX_ATTACHMENTS, bounded, normalizeModels, projectItem, upsertItem, workspaceFile, attachmentFor, parseFileReference } = require("./experimental-sidebar-features");
 
 const VIEW = "sweetiebot.experimentalCodex";
@@ -304,11 +305,13 @@ function registerExperimentalCodex(vscode, context, makeServer = (...args) => ne
     const tab = { key: String(++count), label: normalizeLabel(existing?.name || existing?.preview) || "Chat " + count, cwd, busy: false, status: "Connecting…", messages: [], ...(existing ? { threadId: existing.id } : {}) };
     tabs.set(tab.key, tab);
     await connect(tab);
+    return tab;
   }
 
-  async function submit(tab, text) {
+  async function submit(tab, text, source = "composer") {
     if (!idle(tab) || !tab.threadId ||
-        typeof text !== "string" || !text.trim() || text.length > 100000) return;
+        typeof text !== "string" || !text.trim() || text.length > 100000) return { status: "not-admitted" };
+    if (source === "adapter" && (tab.writeMode || tab.attachments?.length)) return { status: "not-admitted", reason: "Use the composer for write-enabled chats or attached drafts." };
     const folders = vscode.workspace.workspaceFolders || [];
     if (folders.length !== 1 || folders[0].uri.fsPath !== tab.cwd) {
       tab.status = "Workspace changed; open a new chat";
@@ -340,7 +343,7 @@ function registerExperimentalCodex(vscode, context, makeServer = (...args) => ne
     tab.status = "Working…";
     tab.messages.push({ role: "You", text: text + attachments.map(a => "\n[Attachment: " + a.name + "]").join("") });
     tab.attachments = [];
-    if (view) void view.webview.postMessage({ type: "accepted", key: tab.key, text });
+    if (source === "composer" && view) void view.webview.postMessage({ type: "accepted", key: tab.key, text });
     render();
     try {
       const options = tab.writeMode ? { approvalPolicy: "on-request", sandboxPolicy: { type: "workspaceWrite", writableRoots: [tab.cwd], networkAccess: false, excludeTmpdirEnvVar: true, excludeSlashTmp: true } } : turnPolicy;
@@ -348,9 +351,11 @@ function registerExperimentalCodex(vscode, context, makeServer = (...args) => ne
       const id = result?.turn?.id;
       if (typeof id !== "string" || !id || (tab.turnId && tab.turnId !== id) || (tab.completedTurnId && tab.completedTurnId !== id)) throw new Error("Unexpected turn ID; reconnect before retrying");
       if (tab.busy) tab.turnId = id;
+      return { status: "admitted", threadId: tab.threadId, turnId: id };
     } catch (error) {
       tab.server.close();
       tab.status = error.message;
+      return { status: "uncertain", reason: "Reconnect and inspect the thread before retrying." };
     } finally {
       tab.starting = false;
       render();
@@ -477,6 +482,57 @@ function registerExperimentalCodex(vscode, context, makeServer = (...args) => ne
     }
   }
 
+  async function interrupt(tab, expectedTurnId) {
+    if (!live(tab) || !tab.busy || !tab.turnId || tab.turnId !== expectedTurnId || tab.interrupting || !tab.server || tab.server.closed) return { status: "not-admitted" };
+    tab.interrupting = true;
+    try {
+      for (const id of tab.approvals?.keys() || []) tab.server.respond(id, "cancel");
+      tab.approvals?.clear();
+      render();
+      await tab.server.request("turn/interrupt", { threadId: tab.threadId, turnId: expectedTurnId });
+      return { status: "requested", threadId: tab.threadId, turnId: expectedTurnId };
+    } catch (error) {
+      tab.server.close();
+      tab.status = error.message;
+      render();
+      return { status: "uncertain", reason: "Reconnect and inspect the thread before retrying." };
+    }
+  }
+
+  const byThread = id => [...tabs.values()].find(tab => tab.threadId === id && live(tab));
+  const sessionInfo = tab => ({
+    threadId: tab.threadId,
+    turnId: tab.turnId || null,
+    completedTurnId: tab.completedTurnId || null,
+    activity: tab.busy || tab.starting ? "busy" : tab.configuring ? "configuring" : tab.server && !tab.server.closed ? "ready" : "offline",
+    writeMode: Boolean(tab.writeMode),
+    label: tab.label
+  });
+  if (typeof vscode.commands.registerCommand === "function") {
+    registerConversationAdapter(vscode, context, {
+      workspace: workspaceCwd,
+      sessions: () => [...tabs.values()].filter(tab => tab.threadId && live(tab)).map(sessionInfo),
+      async open(id) {
+        let tab = id ? byThread(id) : null;
+        if (id && !tab) return { status: "not-found", reason: "Select an existing workspace conversation through History first." };
+        if (tab && !tab.busy && !tab.starting && !tab.configuring && (!tab.server || tab.server.closed)) await connect(tab);
+        if (!id) tab = await createTab();
+        if (!tab || !live(tab) || !tab.threadId || !tab.server || tab.server.closed) return { status: "unavailable" };
+        return { status: "ok", session: sessionInfo(tab) };
+      },
+      async send(id, text) {
+        const tab = byThread(id);
+        if (!tab) return { status: "not-found" };
+        return submit(tab, text, "adapter");
+      },
+      async cancel(id, turnId) {
+        const tab = byThread(id);
+        if (!tab) return { status: "not-found" };
+        return interrupt(tab, turnId);
+      }
+    });
+  }
+
   const provider = {
     resolveWebviewView(nextView) {
       view = nextView;
@@ -512,16 +568,7 @@ function registerExperimentalCodex(vscode, context, makeServer = (...args) => ne
           persist();
           return render();
         }
-        if (message.type === "stop" && tab.busy && tab.turnId && !tab.interrupting && !tab.server.closed) {
-          tab.interrupting = true;
-          try {
-            for (const id of tab.approvals?.keys() || []) tab.server.respond(id, "cancel");
-            tab.approvals?.clear();
-            render();
-            await tab.server.request("turn/interrupt", { threadId: tab.threadId, turnId: tab.turnId });
-          }
-          catch (error) { tab.server.close(); tab.status = error.message; render(); }
-        }
+        if (message.type === "stop") return interrupt(tab, tab.turnId);
       });
       nextView.onDidDispose(() => { sub.dispose(); if (view === nextView) view = undefined; });
     }
