@@ -56,6 +56,11 @@ AGING_NS = 30 * 10**9
 RESIDENCY_HINT_NS = 2 * 10**9
 RESIDENCY_PROBE_SECONDS = 1
 PRIORITY_ORDER = ("interactive", "normal", "background")
+PRIORITY_PREFERENCE_SOURCES = {
+    "commit": "commit", "coreml": "commit", "search": "search",
+    "review": "review", "privacy": "privacy", "inkwell": "inkwell",
+    "settings": "settings", "picker": "settings",
+}
 # Keep legacy ticket codes stable while inserting normal between existing classes.
 TICKET_PRIORITIES = ("interactive", "background", "normal")
 TICKET = re.compile(r"^ticket-([012])-(\d+)-([0-9a-f]{32})$")
@@ -1098,6 +1103,24 @@ def record_context_admission(directory, selected, selected_class, *, eligible=la
         os.close(fd)
 
 
+def preferred_priority(priority, source):
+    """Resolve an account-wide preference once, before creating a queue ticket."""
+    feature = PRIORITY_PREFERENCE_SOURCES.get(source)
+    if feature is None:
+        return priority
+    try:
+        result = subprocess.run(
+            ["git", "config", "--global", "--get", f"sweetiebot.inference-priority-{feature}"],
+            cwd=Path.home(), capture_output=True, text=True, timeout=2, check=False,
+        )
+        value = result.stdout.strip()
+        if result.returncode == 0 and value in PRIORITY_ORDER:
+            return value
+    except (OSError, subprocess.SubprocessError):
+        pass
+    return priority
+
+
 def workload_priority():
     return "background" if os.environ.get("SWEETIEBOT_BACKGROUND_JOB") else "interactive"
 
@@ -1157,6 +1180,7 @@ def request_slot(priority="interactive", *, wait_timeout=WAIT_SECONDS,
     outcome = "failed"
     source = source if source in DIAGNOSTIC_SOURCES else "unknown"
     operation = operation if operation in DIAGNOSTIC_OPERATIONS else "unknown"
+    priority = preferred_priority(priority, source)
 
     def report(event, outcome, *, memory=None, now=None):
         now = time.monotonic_ns() if now is None else now
