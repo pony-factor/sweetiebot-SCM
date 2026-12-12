@@ -164,7 +164,11 @@ function webviewMain(document = globalThis.document, window = globalThis.window,
       const selected = tab?.selectedSkillKey === skill.key;
       button.textContent = !skill.enabled ? "Enable" : selected ? "Selected · clear" : skill.hasPath ? "Use next message" : "No invocation path";
       button.disabled = !available || !tab?.canReloadMcp || (skill.enabled && !skill.hasPath);
-      button.onclick = () => send(!skill.enabled ? "enableSkill" : selected ? "clearSkill" : "selectSkill", { skillKey: skill.key });
+      button.onclick = () => {
+        if (!skill.enabled) send("enableSkill", { skillKey: skill.key });
+        else if (selected) send("clearSkill");
+        else send("selectSkill", { skillKey: skill.key });
+      };
       row.append(button);
       return row;
     });
