@@ -30,7 +30,7 @@ function testRenderer() {
     focus() { document.activeElement = this; }
     requestSubmit() { this.onsubmit({ preventDefault() {} }); }
   }
-  for (const id of ["tabs", "filter", "messages", "chat-title", "status", "composer", "draft", "send", "stop", "reconnect", "rename", "close", "new", "scm", "commit", "settings", "history", "model", "permissions", "attach", "clearAttachments", "attachments", "diff", "fallback"]) {
+  for (const id of ["tabs", "filter", "messages", "chat-title", "status", "composer", "draft", "send", "stop", "reconnect", "rename", "close", "new", "scm", "commit", "settings", "history", "model", "permissions", "attach", "clearAttachments", "attachments", "diff", "fallback", "resumeId", "thread-id"]) {
     elements.set(id, new Element());
   }
   const el = id => elements.get(id);
@@ -41,7 +41,7 @@ function testRenderer() {
   assert.equal(posted[0].type, "ready");
   el("fallback").onclick();
   assert.deepEqual(posted.at(-1), { type: "fallback" });
-  const a = { key: "a", label: "Alpha", canSend: true, messages: [{ role: "Codex", text: "<script>literal</script>" }, { role: "Codex", text: "**bold** [notes](src/notes.md#L12) [bad](command:git.push)" }] };
+  const a = { key: "a", threadId: "thread-a", label: "Alpha", canSend: true, messages: [{ role: "Codex", text: "<script>literal</script>" }, { role: "Codex", text: "**bold** [notes](src/notes.md#L12) [bad](command:git.push)" }] };
   const b = { key: "b", label: "Beta", canSend: true, messages: [] };
   receiveState([a]);
   assert.equal(el("messages").children[0].children[1].children[0].children[0].textContent, "<script>literal</script>");
@@ -51,13 +51,16 @@ function testRenderer() {
   assert.equal(links.length, 1);
   links[0].onclick();
   assert.deepEqual(posted.at(-1), { type: "file", key: "a", ref: "src/notes.md#L12" });
+  assert.equal(el("thread-id").textContent, "Thread: thread-a");
+  el("resumeId").onclick();
+  assert.deepEqual(posted.at(-1), { type: "resumeId" });
   draft("Draft A");
   el("messages").scrollTop = 42;
   receiveState([a, b]);
   assert.equal(el("chat-title").textContent, "Beta");
   assert.equal(el("draft").value, "");
   draft("Draft B");
-  select("a");
+  receive({ data: { type: "select", key: "a" } });
   assert.equal(el("draft").value, "Draft A");
   assert.equal(el("messages").scrollTop, 42);
   const before = el("messages").replacements;
@@ -181,7 +184,11 @@ async function main() {
         if (method === "config/read") return Promise.resolve({ config: { sandbox_mode: allowWritePolicy ? "workspace-write" : "read-only", approval_policy: "on-request", approvals_reviewer: "user" } });
         if (method === "configRequirements/read") return Promise.resolve({ requirements: null });
         if (method === "thread/start") return Promise.resolve({ thread: { id: threadId } });
-        if (method === "thread/resume") return Promise.resolve({ thread: { id: params.threadId, turns: [] } });
+        if (method === "thread/read") {
+          if (params.threadId === "unknown") return Promise.reject(Error("Unknown thread"));
+          return Promise.resolve({ thread: { id: params.threadId, cwd: params.threadId === "foreign" ? "/outside" : cwd, status: { type: params.threadId === "active" ? "active" : "notLoaded" }, ...(params.threadId === "direct-existing" ? { name: "Direct existing" } : {}) } });
+        }
+        if (method === "thread/resume") return Promise.resolve({ thread: { id: params.threadId, cwd, status: { type: "idle" }, turns: [] } });
         if (method === "turn/start") return new Promise(resolve => { this.finishStart = resolve; });
         if (method === "turn/interrupt") return Promise.resolve({});
         if (method === "model/list") return Promise.resolve({ data: [{ model: "test-model", displayName: "Test", supportedReasoningEfforts: [{ reasoningEffort: "high" }], defaultReasoningEffort: "high" }] });
@@ -323,18 +330,45 @@ async function main() {
   assert.ok(latest().every(t => t.reconnectable));
   assert.equal(latest()[0].label, "Research session");
   await receive({ type: "reconnect", key: latest()[0].key });
-  assert.equal(servers[2].calls[1].method, "thread/resume");
-  assert.equal(servers[2].calls[1].params.threadId, "thread-1");
+  assert.deepEqual(servers[2].calls[1], { method: "thread/read", params: { threadId: "thread-1", includeTurns: false } });
+  assert.equal(servers[2].calls[2].method, "thread/resume");
+  assert.equal(servers[2].calls[2].params.threadId, "thread-1");
   await receive({ type: "history" });
   assert.equal(latest().length, 3);
   assert.equal(latest().at(-1).label, "Previous chat");
-  assert.equal(servers.at(-1).calls[1].method, "thread/resume");
-  assert.equal(servers.at(-1).calls[1].params.threadId, "previous");
+  assert.equal(servers.at(-1).calls[2].method, "thread/resume");
+  assert.equal(servers.at(-1).calls[2].params.threadId, "previous");
   assert.ok(servers[3].closed);
   await receive({ type: "history" });
   assert.equal(latest().length, 3);
   assert.equal((await adapter("sessions", { cwd: "/other/worktree" })).status, "unavailable");
-  assert.equal((await adapter("open", { threadId: "unknown" })).status, "not-found");
+  for (const id of ["unknown", "foreign", "active"]) {
+    assert.equal((await adapter("open", { threadId: id })).status, "unavailable");
+    assert.deepEqual(servers.at(-1).calls.map(c => c.method), ["account/read", "thread/read"]);
+    assert.ok(servers.at(-1).closed);
+    assert.equal(latest().length, 3);
+  }
+  assert.equal((await adapter("open", { threadId: "../foreign" })).status, "invalid");
+  const initialCount = servers.length;
+  const opening = adapter("open", { threadId: "direct-existing" });
+  const duplicate = await adapter("open", { threadId: "direct-existing" });
+  assert.equal(duplicate.status, "connecting");
+  assert.equal((await opening).session.threadId, "direct-existing");
+  assert.equal(servers.length, initialCount + 1);
+  assert.deepEqual(servers.at(-1).calls.map(c => c.method), ["account/read", "thread/read", "thread/resume", "thread/turns/list"]);
+  assert.equal(latest().at(-1).label, "Direct existing");
+  name = "direct-existing";
+  await receive({ type: "resumeId" });
+  assert.equal(servers.length, initialCount + 1);
+  assert.deepEqual(outputs.at(-1), { type: "select", key: latest().at(-1).key });
+  const directKey = latest().at(-1).key;
+  await receive({ type: "close", key: directKey });
+  await receive({ type: "resumeId" });
+  assert.equal(servers.length, initialCount + 2);
+  assert.equal(latest().at(-1).threadId, "direct-existing");
+  assert.deepEqual(outputs.at(-1), { type: "select", key: latest().at(-1).key });
+  assert.ok(commands.every(args => !args[0].startsWith("chatgpt.")));
+
   assert.equal((await adapter("send", { threadId: "unknown", text: "Wrong thread" })).status, "not-found");
   const known = await adapter("open", { threadId: "thread-1" });
   assert.equal(known.status, "ok");
