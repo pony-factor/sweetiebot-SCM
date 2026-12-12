@@ -753,6 +753,20 @@ def window_title_naming_edits(js):
         r'([\w$]+)=\3!==this.folderLocationKey;'
         r'if\(this.folderLocationKey=\3,\1===this.title\)'
         r'\4&&this.onDidChangeEmitter.fire\(\);else\{', js)
+    # VS Code 1.150 includes session workspace metadata in the command-center
+    # key. Preserve both native metadata sources and the unchanged-title event.
+    session_update = re.search(
+        r'doUpdateTitle\(\)\{let ([\w$]+)=this.getFullWindowTitle\(\),'
+        r'([\w$]+)=this.folderLocationInfo,([\w$]+)=\2\?'
+        r'`\$\{\2.uri.toString\(\)\}\|\$\{\2.label\}\|'
+        r'\$\{\2.description\?\?""\}\|\$\{\2.icon\?\.id\?\?""\}`:"",'
+        r'([\w$]+)=this.sessionWorkspaceTitle,([\w$]+)=`\$\{\3\}\|'
+        r'\$\{\4\?`\$\{\4.label\}\|\$\{\4.icon\?\.id\?\?""\}\|'
+        r'\$\{\4.color\?\?""\}\|\$\{\4.branch\?\?""\}`:""\}`,'
+        r'([\w$]+)=\5!==this.commandCenterKey;'
+        r'if\(this.commandCenterKey=\5,\1===this.title\)'
+        r'\6&&this.onDidChangeEmitter.fire\(\);else\{', js)
+    folder_update = folder_update or session_update
     if update:
         update_edit = (update.group(0), f'doUpdateTitle(){{let {update.group(1)}=this.getFullWindowTitle(),scmToolkitHeading=this.getWindowTitle();if({update.group(1)}!==this.title||scmToolkitHeading!==this.scmToolkitHeading){{this.scmToolkitHeading=scmToolkitHeading;')
     elif folder_update:

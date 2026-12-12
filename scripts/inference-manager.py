@@ -269,11 +269,12 @@ def ollama_request(endpoint, body, timeout, priority, include_queue_wait=False,
     resident = ollama_scheduler.residency_key(endpoint, prepared) if group else None
     model = ollama_scheduler.model_identity(endpoint, prepared, backend="ollama")
     generation_metrics = {}
+    load_metrics = {}
     waited = 0.0
     try:
         with ollama_scheduler.request_slot(
             priority, reserve_mib=reservation, source="commit", operation=endpoint,
-            group_key=group, resident_key=resident, model_key=model,
+            group_key=group, resident_key=resident, model_key=model, load_metrics=load_metrics,
             generation_metrics=generation_metrics,
         ) as waited:
             if wake_recovery is not None:
@@ -295,6 +296,7 @@ def ollama_request(endpoint, body, timeout, priority, include_queue_wait=False,
             )
             with response:
                 result = json.loads(response.read().decode("utf-8"))
+            load_metrics["ollama_load_ns"] = ollama_scheduler.response_load_ns(result)
             if endpoint == "/api/generate":
                 generation_metrics.update(ollama_scheduler.generation_timing(result))
     except Exception as error:
@@ -354,17 +356,21 @@ def coreml_request(endpoint, body, timeout, priority, command, models,
         raise error
     reservation = ollama_scheduler.reservation_mib(endpoint, body)
     model = ollama_scheduler.model_identity(endpoint, body, backend="coreml")
+    load_metrics = {}
     waited = 0.0
     try:
         with ollama_scheduler.request_slot(
             priority, reserve_mib=reservation, source="coreml",
-            operation=endpoint, model_key=model,
+            operation=endpoint, model_key=model, load_metrics=load_metrics,
         ) as waited:
             result = _COREML_HANDLER({
                 "command": command,
                 "payload": body,
                 "timeout": timeout,
             })
+            load_metrics["coreml_load_ns"] = ollama_scheduler.response_load_ns(result, "model_load_duration_ns")
+            if isinstance(result, dict) and "model_load_duration_ns" in result:
+                result = {key: value for key, value in result.items() if key != "model_load_duration_ns"}
     except Exception as error:
         if include_queue_wait:
             return _manager_error(error, waited)

@@ -772,7 +772,7 @@ class SharedSchedulerTests(unittest.TestCase):
         )
         import select
         with tempfile.TemporaryDirectory() as folder:
-            for status in (b"1", b"0", b""):
+            for status in (b"1", b"1:250000000", b"1:invalid", b"0", b""):
                 with subprocess.Popen([sys.executable, "-c", code, scheduler.__file__, folder],
                                       stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as proc:
                     self.assertTrue(select.select([proc.stdout], [], [], 5)[0])
@@ -783,6 +783,28 @@ class SharedSchedulerTests(unittest.TestCase):
             self.assertEqual({r["outcome"] for r in records if r["event"] == "inference_finished"},
                              {"completed", "failed", "abandoned"})
             self.assertEqual({r["priority"] for r in records}, {"normal"})
+            self.assertEqual([r["ollama_load_ns"] for r in records if "ollama_load_ns" in r],
+                             [250000000])
+
+    def test_load_timing_is_bounded_and_only_recorded_on_successful_inference(self):
+        with tempfile.TemporaryDirectory() as folder:
+            directory = Path(folder)
+            for value in (0, 123456789, -1, True, 2**53, "123"):
+                metrics = {"coreml_load_ns": value, "prompt": "PRIVATE"}
+                with scheduler.request_slot(directory=directory, source="coreml",
+                                            operation="/api/generate", load_metrics=metrics):
+                    pass
+            with self.assertRaises(RuntimeError):
+                with scheduler.request_slot(directory=directory, source="coreml",
+                                            operation="/api/generate", load_metrics={"coreml_load_ns": 5}):
+                    raise RuntimeError("failed")
+            records = scheduler.read_inference_diagnostics(directory)
+            self.assertEqual([r["coreml_load_ns"] for r in records if "coreml_load_ns" in r],
+                             [0, 123456789])
+            self.assertNotIn("PRIVATE", json.dumps(records))
+        for value in (None, True, -1, 2**53, 0.5, "42"):
+            self.assertIsNone(scheduler.response_load_ns({"load_duration": value}))
+        self.assertEqual(scheduler.response_load_ns({"load_duration": 0}), 0)
 
     def test_cross_feature_model_residency_preserves_model_and_options(self):
         for endpoint in ("/api/generate", "/api/chat", "/api/embed"):
