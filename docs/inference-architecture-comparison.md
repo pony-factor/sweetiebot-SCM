@@ -20,9 +20,20 @@ and [local inference IPC guide](local-inference-ipc.md).
 
 ## What the benchmark measures
 
-Both modes run the same alternating interactive/background request mix, exact
-model tag and model digest, prompt shape, context size, output-token limit, seed,
-request count, and concurrency levels.
+Both modes run the same alternating, production-shaped feature mix against the
+same exact model tag and digest:
+
+- Interactive workspace Ask Ollama requests use the real `/api/chat` message
+  structure, including a system instruction, a developer question, and cited
+  workspace passages.
+- Background commit-generation requests use `/api/generate`, a staged-diff
+  summary, and the JSON subject/description schema used by the Commit system.
+
+The prompt fixtures contain anonymized, fixed workspace and diff examples rather
+than private repository contents. Both feature lanes use the same bounded context,
+output-token limit, seed, request count, and concurrency levels. The profile name
+is recorded in each report, and reports with different workload profiles cannot
+be compared.
 
 Each mode warms both workload lanes before measuring. The report includes:
 
@@ -32,15 +43,25 @@ Each mode warms both workload lanes before measuring. The report includes:
 - System-wide memory before warm-up, after warm-up, and at the highest sampled
   point during the workload.
 
-The dual-server mode routes interactive requests to the search server and
-background requests to the commit server. The unified mode sends both lanes
-through the manager, preserving their interactive and background priorities.
-The same installed model digest must be present in both legacy servers and the
-unified manager's server.
+The dual-server mode routes interactive chat requests to the search server and
+background commit-generation requests to the commit server. The unified mode
+sends both request types through the manager, identifying the sources as
+`search` and `commit` and preserving their interactive and background
+priorities. The same installed model digest must be present in both legacy
+servers and the unified manager's server.
+
+The repository's required Commit system CI group also runs
+`tests/search/inference-manager.py`. Its cross-feature regression invokes the
+production commit-generation and privacy-scan HTTP clients concurrently through
+the real shared scheduler, using an isolated loopback provider fixture to verify
+admission, leases, and runner identity deterministically. That test does not
+execute model weights; this opt-in benchmark exercises the installed model with
+real feature-shaped `/api/chat` and `/api/generate` traffic.
 
 This is a controlled daemon-and-transport topology comparison, not a replay of
-every historical VS Code client, cache, or process-level lock. The legacy mode
-intentionally sends requests directly to its two local Ollama endpoints.
+private user prompts, caches, or every historical VS Code process lock. The
+legacy mode intentionally sends requests directly to its two local Ollama
+endpoints.
 
 ## Run the comparison
 

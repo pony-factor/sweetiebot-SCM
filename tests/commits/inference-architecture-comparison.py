@@ -51,7 +51,7 @@ class FakeClient:
             if self.remote:
                 result["remote_model"] = "remote"
             return result
-        if path == "/api/generate":
+        if path in {"/api/chat", "/api/generate"}:
             return {"done": True, "eval_count": payload["options"]["num_predict"]}
         raise AssertionError(path)
 
@@ -110,6 +110,12 @@ class ArchitectureBenchmarkTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "cloud features are enabled"):
             benchmark.verify_cloud_disabled(FakeClient(cloud_disabled=False))
 
+    def test_local_client_allows_chat_and_generate_feature_endpoints(self):
+        client = benchmark.LocalOllamaClient("http://127.0.0.1:11434", opener=object())
+        with patch.object(client, "_request", return_value={"done": True}) as request:
+            self.assertEqual(client.post_json("/api/chat", {"model": MODEL}), {"done": True})
+        request.assert_called_once_with("/api/chat", {"model": MODEL})
+
     def test_model_verification_requires_exact_local_digest_and_metadata(self):
         client = FakeClient(digest="sha256:" + DIGEST)
         self.assertEqual(benchmark.verify_local_model(client, MODEL), DIGEST)
@@ -142,24 +148,39 @@ class ArchitectureBenchmarkTests(unittest.TestCase):
         request("background", 2, 16)
         self.assertEqual(len(interactive.calls), 1)
         self.assertEqual(len(background.calls), 1)
-        self.assertEqual(interactive.calls[0][1], "/api/generate")
-        self.assertEqual(interactive.calls[0][2]["options"]["num_ctx"], 4096)
-        self.assertEqual(background.calls[0][2]["options"]["num_predict"], 16)
+        chat_path, chat_payload = interactive.calls[0][1:]
+        commit_path, commit_payload = background.calls[0][1:]
+        self.assertEqual(chat_path, "/api/chat")
+        self.assertEqual([message["role"] for message in chat_payload["messages"]],
+                         ["system", "user"])
+        self.assertIn("Workspace passages", chat_payload["messages"][1]["content"])
+        self.assertEqual(chat_payload["options"]["num_ctx"], 4096)
+        self.assertEqual(commit_path, "/api/generate")
+        self.assertIn("Staged diff", commit_payload["prompt"])
+        self.assertEqual(commit_payload["options"]["num_predict"], 16)
+        self.assertEqual(commit_payload["format"]["required"], ["subject", "description"])
 
     def test_unified_requester_uses_shared_manager_priorities_and_queue_wait(self):
         calls = []
 
-        def manager(endpoint, payload, timeout, priority="normal", include_queue_wait=False):
-            calls.append((endpoint, payload, timeout, priority, include_queue_wait))
+        def manager(endpoint, payload, timeout, priority="normal",
+                    include_queue_wait=False, source="commit"):
+            calls.append((endpoint, payload, timeout, priority, include_queue_wait, source))
             return {"manager_result": {"done": True, "eval_count": 12}, "queue_wait_ms": 7}
 
         request = benchmark.make_unified_requester(manager, MODEL, 4096, 30)
-        result, queue_wait = request("background", 3, 24)
+        result, queue_wait = request("interactive", 2, 24)
         self.assertEqual(result["eval_count"], 12)
         self.assertEqual(queue_wait, 7)
-        self.assertEqual(calls[0][0], "/api/generate")
-        self.assertEqual(calls[0][3:], ("background", True))
-        self.assertEqual(calls[0][1]["options"]["num_predict"], 24)
+        self.assertEqual(calls[0][0], "/api/chat")
+        self.assertEqual(calls[0][3:], ("interactive", True, "search"))
+        self.assertIn("Workspace passages", calls[0][1]["messages"][1]["content"])
+        result, queue_wait = request("background", 3, 16)
+        self.assertEqual(result["eval_count"], 12)
+        self.assertEqual(queue_wait, 7)
+        self.assertEqual(calls[1][0], "/api/generate")
+        self.assertEqual(calls[1][3:], ("background", True, "commit"))
+        self.assertEqual(calls[1][1]["options"]["num_predict"], 16)
 
     def test_batch_measures_mixed_requests_latency_throughput_and_memory(self):
         rendezvous = threading.Barrier(2, timeout=3)
@@ -230,8 +251,9 @@ class ArchitectureBenchmarkTests(unittest.TestCase):
         control = FakeClient()
         calls = []
 
-        def manager(endpoint, payload, timeout, priority="normal", include_queue_wait=False):
-            calls.append((endpoint, priority, include_queue_wait))
+        def manager(endpoint, payload, timeout, priority="normal",
+                    include_queue_wait=False, source="commit"):
+            calls.append((endpoint, priority, source, include_queue_wait))
             if endpoint == "/api/tags":
                 return {"models": [{"name": MODEL, "digest": DIGEST}]}
             if endpoint == "/api/show":
@@ -252,9 +274,12 @@ class ArchitectureBenchmarkTests(unittest.TestCase):
         self.assertEqual(report["model_digest"], DIGEST)
         self.assertEqual(report["batches"][0]["completed"], 2)
         self.assertEqual([call[0] for call in calls],
-                         ["/api/tags", "/api/show", "/api/generate", "/api/generate",
-                          "/api/generate", "/api/generate"])
-        self.assertTrue(all(call[2] for call in calls[2:]))
+                         ["/api/tags", "/api/show", "/api/chat", "/api/generate",
+                          "/api/chat", "/api/generate"])
+        self.assertEqual([call[1:3] for call in calls[2:]],
+                         [("interactive", "search"), ("background", "commit"),
+                          ("interactive", "search"), ("background", "commit")])
+        self.assertTrue(all(call[3] for call in calls[2:]))
 
     def report(self, architecture, rate=10, p95=100, peak=700):
         return {

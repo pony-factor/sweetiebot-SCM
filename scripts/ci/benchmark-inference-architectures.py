@@ -141,7 +141,7 @@ class LocalOllamaClient:
         return self._request(path, None)
 
     def post_json(self, path, payload):
-        if path not in {"/api/show", "/api/generate"}:
+        if path not in {"/api/show", "/api/chat", "/api/generate"}:
             raise ValueError("Unsupported local Ollama operation")
         return self._request(path, payload)
 
@@ -213,7 +213,7 @@ def verify_local_model(client, model):
 
 
 def request_via_manager(endpoint, payload, timeout, priority="normal",
-                         include_queue_wait=False):
+                         include_queue_wait=False, source="commit"):
     """Send one request through the installed, shared local inference manager."""
     scripts = str(Path(__file__).resolve().parents[1])
     if scripts not in sys.path:
@@ -228,6 +228,7 @@ def request_via_manager(endpoint, payload, timeout, priority="normal",
         "payload": payload,
         "timeout": timeout,
         "priority": priority,
+        "source": source,
     }
     if include_queue_wait:
         request["include_queue_wait"] = True
@@ -247,45 +248,109 @@ def verify_unified_model(model, manager_call):
     return digest
 
 
-def generation_payload(model, index, tokens, context):
-    return {
-        "model": model,
-        "prompt": (
-            f"Exercise {index}: list consecutive integers starting at 1, "
-            "one per line, without explanation."
-        ),
-        "stream": False,
-        "keep_alive": "30m",
-        "options": {
-            "num_predict": tokens,
-            "num_ctx": context,
-            "temperature": 0,
-            "seed": 42,
-        },
+def workload_request(role, model, index, tokens, context):
+    """Build bounded, anonymized payloads matching two real feature request shapes."""
+    options = {
+        "num_predict": tokens,
+        "num_ctx": context,
+        "seed": 42,
     }
+    if role == "interactive":
+        return "/api/chat", {
+            "model": model,
+            "stream": False,
+            "keep_alive": "30m",
+            "messages": [
+                {
+                    "role": "system",
+                    "content": (
+                        "Answer only from the supplied workspace search passages. "
+                        "Cite passages with [n]. If the passages do not answer the "
+                        "question, say so."
+                    ),
+                },
+                {
+                    "role": "user",
+                    "content": (
+                        f"Question: Explain how shared inference admission protects "
+                        f"interactive workspace questions while commit generation is "
+                        f"running. Request {index}.\n\n"
+                        "Workspace passages:\n"
+                        "[1] docs/local-inference-ipc.md: Feature requests use a private "
+                        "local Unix-domain socket. The manager validates each request, "
+                        "applies account-wide admission, and retains its lease until "
+                        "the provider request completes.\n\n"
+                        "[2] scripts/ollama-scheduler.py: Interactive, normal, and "
+                        "background priorities share a bounded queue and model "
+                        "residency policy."
+                    ),
+                },
+            ],
+            "options": {**options, "temperature": 0},
+        }
+    if role == "background":
+        return "/api/generate", {
+            "model": model,
+            "prompt": (
+                "Write a Git commit message. Return only a JSON object with subject "
+                "and description strings.\n"
+                "Output rules: subject maximum 72 characters and begin with an "
+                "imperative verb; description must be empty; describe the behavior "
+                "change, not file counts.\n\n"
+                "Staged diff stat:\n"
+                "2 files changed, 14 insertions(+), 3 deletions(-)\n\n"
+                "Staged file context:\n"
+                "extension/search/ollama.js routes Ask Ollama requests through the "
+                "shared local scheduler.\n"
+                "scripts/inference-manager.py retains request admission until the "
+                "provider finishes.\n\n"
+                "Staged diff:\n"
+                "diff --git a/extension/search/ollama.js b/extension/search/ollama.js\n"
+                "+  return withOllamaLease(priority, ...);\n"
+                "diff --git a/scripts/inference-manager.py "
+                "b/scripts/inference-manager.py\n"
+                "+  with ollama_scheduler.request_slot(...):\n\n"
+                "Return only the JSON commit message."
+            ),
+            "stream": False,
+            "keep_alive": "30m",
+            "format": {
+                "type": "object",
+                "properties": {
+                    "subject": {"type": "string"},
+                    "description": {"type": "string"},
+                },
+                "required": ["subject", "description"],
+                "additionalProperties": False,
+            },
+            "options": {**options, "temperature": 0},
+        }
+    raise ValueError("Unknown inference workload lane")
 
 
 def make_dual_requester(clients, model, context):
-    """Route the legacy search/interactive and commit/background lanes separately."""
+    """Route Ask Ollama and commit-generation workloads to their legacy servers."""
     def request(role, index, tokens):
         if role not in clients:
             raise ValueError("Unknown legacy inference lane")
-        result = clients[role].post_json(
-            "/api/generate", generation_payload(model, index, tokens, context),
-        )
+        endpoint, payload = workload_request(role, model, index, tokens, context)
+        result = clients[role].post_json(endpoint, payload)
         return result, None
     return request
 
 
 def make_unified_requester(manager_call, model, context, timeout):
-    """Route both workload lanes through the manager with their scheduler priorities."""
+    """Route both feature workloads through the shared manager and priorities."""
     def request(role, index, tokens):
+        endpoint, payload = workload_request(role, model, index, tokens, context)
+        source = "search" if role == "interactive" else "commit"
         result = manager_call(
-            "/api/generate",
-            generation_payload(model, index, tokens, context),
+            endpoint,
+            payload,
             timeout,
             priority=role,
             include_queue_wait=True,
+            source=source,
         )
         if (not isinstance(result, dict) or not isinstance(result.get("manager_result"), dict)
                 or type(result.get("queue_wait_ms")) is not int
@@ -527,7 +592,8 @@ def run_architecture(architecture, model, requests=8, tokens=128, context=4096,
             "concurrency_levels": list(concurrency),
             "timeout_seconds": timeout,
             "warmup_output_tokens": min(tokens, 8),
-            "request_mix": "alternating interactive and background",
+            "profile": "workspace-ask-chat-plus-commit-generation-v1",
+            "request_mix": "alternating interactive Ask Ollama /api/chat and background commit /api/generate",
         },
         "memory": {
             "physical_memory_bytes": warmed.physical_memory_bytes,
