@@ -365,3 +365,24 @@ metadata so admission time is added back to the generation deadline without
 holding a second scheduler lease in the background worker. The manager returns
 provider errors as bounded categories and HTTP status codes, preserving the
 existing retry and fallback decisions without exposing prompts or exception text.
+
+## Interactive latency benchmark
+
+The Commit system CI suite records five individual interactive requests with
+an idle scheduler and five with all three background slots occupied and a
+fourth background request queued. Run just this benchmark from the repository
+root:
+
+```sh
+python3 tests/commits/ollama-concurrency.py SharedSchedulerTests.test_benchmark_individual_interactive_latency_under_background_load
+```
+
+Each `interactive-latency-benchmark` JSON line includes its condition, request
+number, queue/admission latency in milliseconds, and total completion latency
+(including an identical 10 ms synthetic execution and lease cleanup). The
+scheduler uses isolated temporary storage and a fixed available-memory probe.
+The benchmark asserts that interactive requests complete while background
+leases remain held and queued work does not take the reserved slot; it does
+not impose a machine-specific performance threshold. Compare samples within
+the same run. This measures scheduler overhead, not live model token latency
+or GPU contention.

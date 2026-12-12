@@ -1,8 +1,8 @@
 # Shared inference scheduler audit
 
 This guide records the current source-level audit of every Sweetiebot-managed local
-inference feature. It complements the historical consumer inventory, which describes
-the pre-migration architecture.
+inference feature. It complements the historical consumer inventory, the shared
+inference architecture, and the shared inference migration and recovery guide.
 
 ## Shared admission boundary
 
