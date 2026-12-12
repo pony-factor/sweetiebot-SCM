@@ -1,8 +1,9 @@
 "use strict";
 const vscode = acquireVsCodeApi();
 const $ = id => document.getElementById(id);
-let root, busy = false, files = [];
-const drafts = vscode.getState()?.drafts || {};
+let root, branch, detached = true, busy = false, files = [];
+const drafts = Object.assign(Object.create(null), vscode.getState()?.drafts || {});
+const draftKey = (repo, name) => JSON.stringify([repo, name]);
 const save = () => vscode.setState({ drafts });
 function send(type, extra = {}) { vscode.postMessage({ type, root, ...extra }); }
 function render() {
@@ -41,20 +42,46 @@ function render() {
   $("repo").disabled = busy;
   $("message").disabled = busy || !root;
   $("refresh").disabled = busy;
+  $("suggest").disabled = busy || !root || !files.some(file => file.staged) || files.some(file => file.conflict);
+  $("switch").disabled = busy || !root || !!files.length || !$("branches").value || $("branches").value === branch;
+  $("newBranch").disabled = busy || !root || !!files.length;
+  $("sync").disabled = busy || !root || detached || !!files.length;
+  for (const id of ["publish", "findPr", "createPr"]) $(id).disabled = busy || !root || detached;
+  $("branches").disabled = busy || !root;
 }
 $("repo").addEventListener("change", () => send("select", { root: $("repo").value }));
 $("message").addEventListener("input", () => {
-  if (root) { drafts[root] = $("message").value; save(); }
+  if (root) { drafts[draftKey(root, branch)] = $("message").value; save(); }
   render();
 });
-for (const id of ["commit", "both", "push", "refresh"]) {
+$("branches").addEventListener("change", render);
+$("switch").addEventListener("click", () => send("switch", { branch: $("branches").value }));
+for (const id of ["commit", "both", "push", "refresh", "suggest", "newBranch", "sync", "publish", "findPr", "createPr"]) {
   $(id).addEventListener("click", () => send(id, { message: $("message").value }));
 }
 window.addEventListener("message", ({ data }) => {
   if (data.type === "state") {
-    if (data.root !== root) $("message").value = drafts[data.root] || "";
+    if (data.root !== root || data.branch !== branch) {
+      $("message").value = drafts[draftKey(data.root, data.branch)] || drafts[data.root] || "";
+      if (data.root && Object.hasOwn(drafts, data.root)) {
+        drafts[draftKey(data.root, data.branch)] = $("message").value;
+        delete drafts[data.root];
+        save();
+      }
+      $("prStatus").textContent = "";
+    }
     root = data.root;
+    branch = data.branch;
+    detached = data.detached;
     files = data.files;
+    const selectedBranch = $("branches").value;
+    $("branches").replaceChildren();
+    for (const name of data.branches || []) {
+      const option = document.createElement("option");
+      option.value = option.textContent = name;
+      $("branches").append(option);
+    }
+    $("branches").value = (data.branches || []).includes(selectedBranch) ? selectedBranch : branch;
     $("repo").replaceChildren();
     for (const repo of data.roots) {
       const option = document.createElement("option");
@@ -66,9 +93,15 @@ window.addEventListener("message", ({ data }) => {
     $("branch").textContent = root ? data.branch : "No Git repository in this workspace.";
   } else if (data.type === "busy") busy = data.value;
   else if (data.type === "committed") {
-    delete drafts[data.root];
+    delete drafts[draftKey(data.root, data.branch)];
     save();
-    if (root === data.root) $("message").value = "";
+    if (root === data.root && branch === data.branch) $("message").value = "";
+  } else if (data.type === "suggested" && root === data.root && branch === data.branch) {
+    $("message").value = data.draft;
+    drafts[draftKey(root, branch)] = data.draft;
+    save();
+  } else if (data.type === "prStatus" && root === data.root) {
+    $("prStatus").textContent = data.text;
   } else if (data.type === "notice") {
     $("notice").textContent = data.text;
     $("notice").classList.toggle("error", !!data.error);

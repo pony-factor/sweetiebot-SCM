@@ -3,6 +3,7 @@
 const vscode = require("vscode");
 const { randomBytes } = require("node:crypto");
 const { createGit } = require("./git");
+const pullRequests = require("./pull-requests");
 
 function activate(context) {
   const git = createGit();
@@ -19,9 +20,15 @@ function activate(context) {
         '<meta name="viewport" content="width=device-width, initial-scale=1">' +
         '<link rel="stylesheet" href="' + stylesheet + '"></head><body>' +
         '<label for="repo">Repository</label><select id="repo"></select><p id="branch"></p>' +
+        '<label for="branches">Local branches</label><select id="branches"></select>' +
+        '<div class="actions"><button id="switch">Switch</button><button id="newBranch">New branch</button>' +
+        '<button id="sync">Sync (FF only)</button><button id="publish">Publish branch</button></div>' +
         '<textarea id="message" rows="3" placeholder="Commit message" aria-label="Commit message"></textarea>' +
+        '<div class="actions"><button id="suggest">Generate AI message</button></div>' +
         '<div class="actions"><button id="commit">Commit</button><button id="both">Commit &amp; Push</button>' +
         '<button id="push">Push</button><button id="refresh">Refresh</button></div>' +
+        '<h3>Pull Requests</h3><div class="actions"><button id="findPr">Find PR</button>' +
+        '<button id="createPr">Create PR</button></div><p id="prStatus" role="status"></p>' +
         '<p id="notice" role="status" aria-live="polite"></p>' +
         '<h3>Staged Changes</h3><ul id="staged"></ul><h3>Changes</h3><ul id="changed"></ul>' +
         '<h3>Conflicts</h3><ul id="conflicts"></ul>' +
@@ -38,7 +45,8 @@ function activate(context) {
         if (disposed || ticket !== revision) return;
         roots = found;
         if (!roots.includes(selected)) selected = roots[0];
-        const state = selected ? await git.status(selected) : { branch: "", files: [] };
+        const state = selected ? { ...await git.status(selected), branches: await git.branches(selected) } :
+          { branch: "", files: [], branches: [], detached: true };
         if (!disposed && ticket === revision) send({ type: "state", roots, root: selected, ...state });
       }
       async function handle(message) {
@@ -64,14 +72,58 @@ function activate(context) {
             if (message.type === "stage" || message.type === "unstage") {
               await git.change(root, message.type, message.file);
             } else if (message.type === "commit" || message.type === "both") {
+              const branch = (await git.status(root)).branch;
               await git.commit(root, message.message);
-              send({ type: "committed", root });
+              send({ type: "committed", root, branch });
               if (message.type === "both") {
                 try { await git.push(root); }
                 catch (error) { throw new Error("Commit succeeded; push failed: " + error.message); }
               }
             } else if (message.type === "push") await git.push(root);
-            else return;
+            else if (message.type === "switch") await git.switchBranch(root, message.branch);
+            else if (message.type === "newBranch") {
+              const name = await vscode.window.showInputBox({ prompt: "New local branch from current HEAD", ignoreFocusOut: true });
+              if (!name) return;
+              await git.switchBranch(root, name, true);
+            } else if (message.type === "sync") await git.sync(root);
+            else if (message.type === "suggest") {
+              if (typeof message.message === "string" && message.message.trim() &&
+                  await vscode.window.showWarningMessage("Replace the current draft with an AI-generated message?",
+                    { modal: true }, "Replace draft") !== "Replace draft") return;
+              const branch = (await git.status(root)).branch;
+              const draft = await git.suggest(root);
+              send({ type: "suggested", root, branch, draft });
+            } else if (["publish", "findPr", "createPr"].includes(message.type)) {
+              const remotes = await git.remotes(root);
+              if (!remotes.length) throw new Error("Add a Git remote first.");
+              const remote = remotes.length === 1 ? remotes[0] :
+                await vscode.window.showQuickPick(remotes, { placeHolder: "Choose Git remote" });
+              if (!remote) return;
+              if (message.type === "publish") {
+                const branch = await git.currentBranch(root);
+                if (await vscode.window.showWarningMessage("Publish " + branch + " to " + remote + " and set upstream?",
+                    { modal: true }, "Publish") !== "Publish") return;
+                if (await git.currentBranch(root) !== branch) throw new Error("Branch changed; retry publication.");
+                await git.publish(root, remote);
+              } else {
+                let result;
+                if (message.type === "findPr") result = await pullRequests.find(vscode, git, root, remote);
+                else {
+                  const base = await vscode.window.showInputBox({ prompt: "Target base branch (for example main)" });
+                  if (!base) return;
+                  result = await pullRequests.create(vscode, git, root, remote, base);
+                }
+                send({ type: "prStatus", root, text: result?.url ? "PR available: " + result.url :
+                  message.type === "findPr" ? "No open PR found." : result?.reason || "No PR created." });
+                if (result?.url) {
+                  const url = vscode.Uri.parse(result.url);
+                  if (url.scheme !== "https" || url.authority.toLowerCase() !== "github.com" ||
+                      !/^\/[\w.-]+\/[\w.-]+\/pull\/\d+$/.test(url.path))
+                    throw new Error("Unexpected PR URL.");
+                  await vscode.env.openExternal(url);
+                }
+              }
+            } else return;
             send({ type: "notice", text: "Done." });
           }
         } catch (error) { fail(error); }

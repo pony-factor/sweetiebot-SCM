@@ -72,7 +72,11 @@ function createGit({ run = execute, wrapper = process.env.SCM_TOOLKIT_AI_WRAPPER
         return call(root, ["symbolic-ref", "--short", "HEAD"]);
       })
     ]);
-    return { branch: branch.trim(), files: parseStatus(raw) };
+    const named = await call(root, ["symbolic-ref", "--quiet", "--short", "HEAD"]).catch(error => {
+      if (error.code !== 1) throw error;
+      return "";
+    });
+    return { branch: named.trim() || branch.trim(), detached: !named.trim(), files: parseStatus(raw) };
   }
   async function change(root, action, file) {
     const current = (await status(root)).files.find(item => item.file === file);
@@ -102,6 +106,95 @@ function createGit({ run = execute, wrapper = process.env.SCM_TOOLKIT_AI_WRAPPER
     await call(root, ["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{upstream}"]);
     return call(root, ["push"], true);
   }
-  return { rootAt, status, change, commit, push };
+  async function branches(root) {
+    return (await call(root, ["for-each-ref", "--format=%(refname:lstrip=2)", "refs/heads"]))
+      .split(/\r?\n/).filter(Boolean);
+  }
+  async function checkBranch(root, name) {
+    if (typeof name !== "string" || !name || name.startsWith("-") || name.includes("@{") ||
+        /[\x00-\x20\x7f]/.test(name) ||
+        (await call(root, ["check-ref-format", "--branch", name])).trim() !== name) {
+      throw new Error("Invalid branch name.");
+    }
+    return name;
+  }
+  async function requireClean(root) {
+    if ((await status(root)).files.length) throw new Error("Commit or stash changes before switching or syncing branches.");
+  }
+  async function switchBranch(root, name, create = false) {
+    await checkBranch(root, name);
+    const exists = (await branches(root)).includes(name);
+    if (exists === create) throw new Error(create ? "Branch already exists." : "Local branch no longer exists.");
+    await requireClean(root);
+    return call(root, create ? ["switch", "-c", name] : ["switch", "--no-guess", name], true);
+  }
+  async function sync(root) {
+    await requireClean(root);
+    const state = await status(root);
+    if (state.detached) throw new Error("Select a named branch before syncing.");
+    await call(root, ["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{upstream}"]);
+    return call(root, ["pull", "--ff-only", "--no-rebase", "--no-autostash"], true);
+  }
+  async function remotes(root) {
+    return (await call(root, ["remote"])).split(/\r?\n/).filter(Boolean);
+  }
+  async function currentBranch(root) {
+    const state = await status(root);
+    if (state.detached) throw new Error("Select a named branch first.");
+    return checkBranch(root, state.branch);
+  }
+  async function publish(root, remote) {
+    if (typeof remote !== "string" || remote.startsWith("-") || !(await remotes(root)).includes(remote))
+      throw new Error("Select an existing Git remote.");
+    const branch = await currentBranch(root);
+    return call(root, ["push", "--set-upstream", remote, "refs/heads/" + branch + ":refs/heads/" + branch], true);
+  }
+  async function remoteInfo(root, remote) {
+    if (typeof remote !== "string" || remote.startsWith("-") || !(await remotes(root)).includes(remote))
+      throw new Error("Select an existing Git remote.");
+    const [fetch, push] = await Promise.all([
+      call(root, ["remote", "get-url", remote]), call(root, ["remote", "get-url", "--push", remote])
+    ]);
+    return { fetch: fetch.trim(), push: push.trim() };
+  }
+  async function publishedHead(root, remote, branch) {
+    await checkBranch(root, branch);
+    await remoteInfo(root, remote);
+    const ref = "refs/heads/" + branch;
+    const raw = await call(root, ["ls-remote", "--heads", remote, ref]);
+    const match = raw.split(/\r?\n/).map(line => line.split("\t")).find(row => row[1] === ref);
+    if (!match || !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(match[0])) throw new Error("Publish the branch before creating a PR.");
+    return match[0];
+  }
+  async function head(root) {
+    return (await call(root, ["rev-parse", "--verify", "HEAD"])).trim();
+  }
+  async function snapshot(root) {
+    const [index, ref, tip] = await Promise.all([
+      call(root, ["ls-files", "--stage", "-z"]),
+      call(root, ["symbolic-ref", "--quiet", "HEAD"]).catch(() => ""),
+      head(root).catch(() => "")
+    ]);
+    return JSON.stringify([index, ref, tip]);
+  }
+  async function suggest(root) {
+    const state = await status(root);
+    if (state.files.some(file => file.conflict) || !state.files.some(file => file.staged))
+      throw new Error("Stage changes and resolve conflicts before generating a title.");
+    if (!path.isAbsolute(wrapper)) throw new Error("Sweetiebot Git wrapper must be an absolute path.");
+    try { await checkWrapper(wrapper); }
+    catch { throw new Error("Install or repair the Sweetiebot Git wrapper before generating a title."); }
+    const before = await snapshot(root);
+    const result = await run("python3", [path.join(__dirname, "generate-title.py"), wrapper], {
+      cwd: root, env: environment(), timeout: 540000, maxBuffer: 1024 * 1024
+    });
+    if (await snapshot(root) !== before) throw new Error("Staged changes or branch changed during generation. Try again.");
+    const data = JSON.parse(result.stdout);
+    if (typeof data.title !== "string" || !data.title.trim() || /[\r\n\x00]/.test(data.title) ||
+        typeof data.description !== "string" || data.description.includes("\0")) throw new Error("Invalid generated commit message.");
+    return [data.title, data.description].filter(Boolean).join("\n\n");
+  }
+  return { rootAt, status, change, commit, push, branches, switchBranch, sync, remotes, currentBranch,
+    publish, remoteInfo, publishedHead, head, suggest, checkBranch };
 }
 module.exports = { environment, parseStatus, literal, createGit };

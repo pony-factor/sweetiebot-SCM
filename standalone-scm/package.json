@@ -2,7 +2,7 @@
   "name": "sweetiebot-standalone-scm",
   "displayName": "Sweetiebot Standalone SCM",
   "publisher": "pony-factor",
-  "version": "0.0.1",
+  "version": "0.0.2",
   "engines": {
     "vscode": "^1.106.0"
   },
@@ -37,6 +37,6 @@
     }
   },
   "scripts": {
-    "test": "node --test git.test.js"
+    "test": "node --test git.test.js pull-requests.test.js"
   }
 }

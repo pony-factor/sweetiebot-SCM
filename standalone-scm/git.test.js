@@ -40,3 +40,46 @@ test("missing wrapper fails closed", async () => {
     run: async (_, args) => ({ stdout: args[0] === "status" ? "M  a\0" : "main\n" }) });
   await assert.rejects(git.commit("/repo", "message"), /wrapper is unavailable/);
 });
+
+test("branch switching and publishing use protected wrapper with exact ref", async () => {
+  const calls = [];
+  const git = createGit({ wrapper: "/wrapper", checkWrapper: async () => {},
+    run: async (exe, args) => {
+      calls.push([exe, ...args]);
+      const outputs = { "for-each-ref": "main\ntopic\n", "check-ref-format": args[2] + "\n",
+        "rev-parse": "main\n", "symbolic-ref": "main\n", "status": "", "remote": "origin\n" };
+      return { stdout: outputs[args[0]] || "" };
+    } });
+  await git.switchBranch("/repo", "topic");
+  await git.switchBranch("/repo", "new-topic", true);
+  await git.publish("/repo", "origin");
+  await assert.rejects(git.switchBranch("/repo", "--force"), /Invalid branch/);
+  assert.deepEqual(calls.filter(call => call[0] === "/wrapper"), [
+    ["/wrapper", "switch", "--no-guess", "topic"],
+    ["/wrapper", "switch", "-c", "new-topic"],
+    ["/wrapper", "push", "--set-upstream", "origin", "refs/heads/main:refs/heads/main"]
+  ]);
+});
+test("branch switch refuses dirty checkout", async () => {
+  const git = createGit({ wrapper: "/wrapper", checkWrapper: async () => {},
+    run: async (_, args) => ({ stdout: ({ "check-ref-format": "topic\n", "for-each-ref": "topic\n",
+      "status": " M file\0", "rev-parse": "main\n", "symbolic-ref": "main\n" })[args[0]] || "" }) });
+  await assert.rejects(git.switchBranch("/repo", "topic"), /Commit or stash/);
+});
+
+test("AI draft uses installed engine and rejects changed index", async () => {
+  let indexReads = 0, changeIndex = false;
+  const git = createGit({ wrapper: "/wrapper", checkWrapper: async () => {},
+    run: async (exe, args) => {
+      if (exe === "python3") {
+        assert.equal(args[1], "/wrapper");
+        return { stdout: JSON.stringify({ title: "Generated title", description: "Details" }) };
+      }
+      const outputs = { status: "M  file\0", "symbolic-ref": "main\n", "rev-parse": "main\n",
+        "ls-files": changeIndex ? String(++indexReads) : "same" };
+      return { stdout: outputs[args[0]] || "" };
+    } });
+  assert.equal(await git.suggest("/repo"), "Generated title\n\nDetails");
+  changeIndex = true;
+  await assert.rejects(git.suggest("/repo"), /changed during generation/);
+});
