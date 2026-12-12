@@ -58,6 +58,7 @@
         "commits/coreml-backend.py",
         "search/inference-ipc.py",
         "search/inference-manager.py",
+        "search/inference-migration-docs.py",
         "search/model-aliases.py",
         "search/model-residency.py",
         "search/runner-identity.py",

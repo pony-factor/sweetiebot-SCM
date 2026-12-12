@@ -14,6 +14,7 @@ The [root README](../README.md) provides a short overview. These guides document
 | [Workspace Search / EFS](workspace-search.md) | Exact/semantic/hybrid indexing, limits and privacy |
 | [Codex and interface](codex-and-interface.md) | Composer, Integrated Browser and workbench customizations |
 | [Troubleshooting](troubleshooting.md) | Diagnostics and non-destructive first steps |
+| [Shared inference migration and recovery](shared-inference-migration.md) | Consumer migration, manager recovery, and inference troubleshooting |
 | [Development and testing](development-and-testing.md) | Source map, CI inventory and documentation standards |
 
 Specialized guides: [AI review thread replies](ai-review-reply.md) and [distinct GitHub App identities](distinct-github-apps.md).
