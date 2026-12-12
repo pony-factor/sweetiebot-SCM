@@ -3,6 +3,7 @@
 // Local extension-host boundary. Do not forward arbitrary RPC methods, command
 // names, transcripts, credentials, or permission overrides from callers.
 const PREFIX = "sweetiebot.celestai.";
+const validThreadId = id => typeof id === "string" && /^[A-Za-z0-9_-]{1,256}$/.test(id);
 
 function registerConversationAdapter(vscode, context, backend) {
   const allowed = options => {
@@ -18,7 +19,7 @@ function registerConversationAdapter(vscode, context, backend) {
   };
   register("sessions", () => ({ status: "ok", sessions: backend.sessions() }));
   register("open", options => {
-    if (options.threadId !== undefined && (typeof options.threadId !== "string" || !options.threadId || options.threadId.length > 256)) return { status: "invalid" };
+    if (options.threadId !== undefined && !validThreadId(options.threadId)) return { status: "invalid" };
     return backend.open(options.threadId);
   });
   register("send", options => {
@@ -32,4 +33,4 @@ function registerConversationAdapter(vscode, context, backend) {
   });
 }
 
-module.exports = { registerConversationAdapter };
+module.exports = { registerConversationAdapter, validThreadId };
