@@ -151,6 +151,39 @@ class QueuedEditPatchTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'Unsupported'):
                 patcher.patch_files(directory)
 
+    def test_row_discovery_does_not_require_optional_default_message(self):
+        with tempfile.TemporaryDirectory() as directory:
+            assets = Path(directory) / 'webview/assets'
+            assets.mkdir(parents=True)
+            source = ROWS.replace(',defaultMessage:`Preview`', '')
+            (assets / 'store.js').write_text(STORE)
+            (assets / 'rows.js').write_text(source)
+            (assets / 'translations.js').write_text(
+                'const entry={id:"composer.queuedMessage.preview.trigger.label"};')
+            patches = patcher.patch_files(directory)
+            self.assertEqual(len(patches), 2)
+            for path, original, patched in patches:
+                kind = 'rows' if path.name == 'rows.js' else 'store'
+                self.assertEqual(patcher.transform(patched, kind, False), original)
+                self.assertEqual(patcher.transform(patched, kind), patched)
+                subprocess.run(['node', '--input-type=module', '--check'], input=patched,
+                               text=True, capture_output=True, check=True)
+            self.assertEqual((assets / 'rows.js').read_text(), source)
+
+    def test_missing_row_capability_reports_bounded_anchor_counts(self):
+        with tempfile.TemporaryDirectory() as directory:
+            assets = Path(directory) / 'webview/assets'
+            assets.mkdir(parents=True)
+            (assets / 'store.js').write_text(STORE)
+            source = ROWS.replace('fullMessageText:', 'privateNativeProp:')
+            (assets / 'rows.js').write_text(source)
+            with self.assertRaisesRegex(ValueError, 'rows=0') as error:
+                patcher.patch_files(directory)
+            self.assertIn('Row anchor counts', str(error.exception))
+            self.assertIn('(1, 0, 1, 1, 1)', str(error.exception))
+            self.assertNotIn('privateNativeProp', str(error.exception))
+            self.assertEqual((assets / 'rows.js').read_text(), source)
+
     def test_restoration_refuses_changed_or_incomplete_patches(self):
         patched = patcher.transform(STORE, 'store')
         changed = patched.replace('scmToolkitRegisterQueueStore(thread,', 'changedAdapter(thread,', 1)
