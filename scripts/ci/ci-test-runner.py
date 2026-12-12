@@ -30,6 +30,75 @@ ROOT = Path(__file__).resolve().parents[2]
 CONFIG = Path(__file__).resolve().with_name("ci-test-groups.json")
 EXECUTION_UNAVAILABLE = 125  # Distinguish a failed spawn from a failed test.
 
+# Explicit regression contract for the consumers in docs/local-inference-inventory.md.
+# Keep the suites in their existing exclusive CI groups; this is not a second run.
+INFERENCE_REGRESSIONS = {
+    "Commit generation (foreground, background, async, and Codex context)": (
+        "commits/ai-commit.py",
+        "commits/title-generation.py",
+        "commits/title-validation.py",
+        "commits/emoji-and-context.py",
+        "commits/async-commit.py",
+        "commits/background-commit.py",
+    ),
+    "Core ML backend": (
+        "commits/coreml-backend.py",
+    ),
+    "Draft and manual commit-subject spelling": (
+        "commits/manual-spellcheck.py",
+        "commits/spellcheck-preview.js",
+    ),
+    "Manual local text spelling and title suggestions": (
+        "commits/native-spellcheck-bridge.js",
+        "commits/chatgpt-commit-title.js",
+    ),
+    "Filename spelling": (
+        "spellcheck/filename-spellcheck.js",
+    ),
+    "Workspace embeddings and Ask Ollama": (
+        "search/workspace_search/core.js",
+        "search/workspace_search/index.js",
+        "search/workspace_search/view.js",
+    ),
+    "Inline PR review replies": (
+        "pr/ai-review-reply.js",
+    ),
+    "Sensitive text classification and push protection": (
+        "commits/sensitive-context.py",
+        "commits/sensitive-scan.py",
+        "commits/push-protection.py",
+    ),
+    "Sensitive media classification and native OCR": (
+        "commits/sensitive-media.py",
+    ),
+    "Post-commit Inkwell handoff": (
+        "commits/post_commit_spellcheck/core.py",
+    ),
+    "Settings and standalone model selection": (
+        "installation/model-setup.py",
+        "ui/model-picker.py",
+        "installation/settings-controls.py",
+    ),
+    "Shared manager, IPC, scheduling, lifecycle, and local transport": (
+        "search/inference-manager.py",
+        "search/inference-ipc.py",
+        "search/inference-runner-identity.py",
+        "search/inference-cold-start.py",
+        "search/inference-interface-policy.py",
+        "commits/ollama-concurrency.py",
+        "security/inference-endpoints.js",
+        "installation/packaged-runtime.py",
+    ),
+}
+
+
+def inference_regression_problems(groups):
+    """Require every migrated feature's regression files in the ordinary CI matrix."""
+    assigned = {name for spec in groups.values() for name in spec.get("tests", [])}
+    return [f"Missing required inference regression for {feature}: {name}"
+            for feature, tests in INFERENCE_REGRESSIONS.items()
+            for name in tests if name not in assigned]
+
 
 def inventory(verbose=False):
     data = json.loads(CONFIG.read_text(encoding="utf-8"))
@@ -70,6 +139,7 @@ def inventory(verbose=False):
         problems.append("Unassigned test files: " + ", ".join(missing))
     if obsolete:
         problems.append("Missing test files: " + ", ".join(obsolete))
+    problems.extend(inference_regression_problems(groups))
     if problems:
         for problem in problems:
             print(f"::error::{problem}", file=sys.stderr)
@@ -77,6 +147,8 @@ def inventory(verbose=False):
     if verbose:
         print(f"Verified {len(actual)} test files with unique owners in "
               f"{len(groups)} grouped jobs and the existing browser integration workflow.")
+    if verbose:
+        print(f"Verified required regression assignments for {len(INFERENCE_REGRESSIONS)} local inference feature groups.")
     return data
 
 
