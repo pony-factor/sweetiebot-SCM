@@ -221,7 +221,8 @@
         "codex/experimental-sidebar-pool.js",
         "codex/experimental-sidebar-dispatch.js",
         "codex/experimental-sidebar-scm.js",
-        "codex/experimental-sidebar-markdown.js"
+        "codex/experimental-sidebar-markdown.js",
+        "codex/experimental-sidebar-usage.js"
       ],
       "syntax": [
         "extension/codex/experimental-sidebar.js",
@@ -234,7 +235,8 @@
         "extension/codex/experimental-sidebar-pool.js",
         "extension/codex/experimental-sidebar-dispatch.js",
         "extension/codex/experimental-sidebar-scm.js",
-        "extension/codex/experimental-sidebar-markdown.js"
+        "extension/codex/experimental-sidebar-markdown.js",
+        "extension/codex/experimental-sidebar-usage.js"
       ]
     },
     "codex": {
