@@ -1,6 +1,7 @@
 """Deterministic coverage for the Apple Silicon inference architecture benchmark."""
 import importlib.util
 from pathlib import Path
+import os
 import sys
 import threading
 import unittest
@@ -208,6 +209,7 @@ class ArchitectureBenchmarkTests(unittest.TestCase):
             "http://127.0.0.1:11434": FakeClient(),
             "http://127.0.0.1:11435": FakeClient(),
         }
+        previous_cloud_setting = os.environ.get("OLLAMA_NO_CLOUD")
         with patch.object(benchmark, "require_apple_silicon"):
             report = benchmark.run_architecture(
                 "dual-server", MODEL, requests=2, tokens=8, context=1024,
@@ -215,6 +217,7 @@ class ArchitectureBenchmarkTests(unittest.TestCase):
                 client_factory=lambda host, timeout: clients[host],
                 memory_sampler=lambda: sample(200),
             )
+        self.assertEqual(os.environ.get("OLLAMA_NO_CLOUD"), previous_cloud_setting)
         self.assertEqual(report["architecture"], "dual-server")
         self.assertEqual(report["model_digest"], DIGEST)
         self.assertEqual(report["topology"]["interactive_search"], "http://127.0.0.1:11434")
@@ -235,6 +238,7 @@ class ArchitectureBenchmarkTests(unittest.TestCase):
                 return {"model_info": {"general.architecture": "qwen"}}
             return {"manager_result": {"done": True, "eval_count": 8}, "queue_wait_ms": 0}
 
+        previous_cloud_setting = os.environ.get("OLLAMA_NO_CLOUD")
         with patch.object(benchmark, "require_apple_silicon"):
             report = benchmark.run_architecture(
                 "unified", MODEL, requests=2, tokens=8, context=1024,
@@ -243,6 +247,7 @@ class ArchitectureBenchmarkTests(unittest.TestCase):
                 manager_call=manager,
                 memory_sampler=lambda: sample(200),
             )
+        self.assertEqual(os.environ.get("OLLAMA_NO_CLOUD"), previous_cloud_setting)
         self.assertEqual(report["architecture"], "unified")
         self.assertEqual(report["model_digest"], DIGEST)
         self.assertEqual(report["batches"][0]["completed"], 2)
