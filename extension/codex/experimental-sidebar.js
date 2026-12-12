@@ -190,6 +190,7 @@ function registerExperimentalCodex(vscode, context, makeServer,
   const stopAll = () => {
     adapterLifecycle?.dispatcher.suspend();
     adapterLifecycle?.revokeAll();
+    if (autoClaim) { autoClaim = null; scmPending = false; }
     pool.closeAll();
     for (const tab of tabs.values()) tab.server?.close();
     tabs.clear();
@@ -277,6 +278,7 @@ function registerExperimentalCodex(vscode, context, makeServer,
     if (method === "turn/started") return;
     if (method === "model/rerouted") {
       if (tab.scmAttempt) tab.scmAttempt.model = null; // Mixed execution: do not assert one model.
+      tab.serverModel = null;
       return;
     }
     else if (["item/started", "item/completed"].includes(method)) {
@@ -448,7 +450,7 @@ function registerExperimentalCodex(vscode, context, makeServer,
   }
 
   async function submit(tab, text, source = "composer", queueId) {
-    if (!idle(tab) || tab.queueSaving || tab.recovery || !tab.threadId ||
+    if (!idle(tab) || scmPending || tab.queueSaving || tab.recovery || !tab.threadId ||
         typeof text !== "string" || !text.trim() || text.length > 100000) return { status: "not-admitted" };
     const queued = source === "queue";
     if (queued ? tab.queuePaused || tab.queue?.[0]?.id !== queueId : tab.queue?.length) return { status: "not-admitted" };
@@ -473,7 +475,7 @@ function registerExperimentalCodex(vscode, context, makeServer,
         tab.status = "Could not verify Codex permission policy. Use the official Codex pane or reconnect.";
         return;
       } finally { tab.configuring = false; render(); }
-      if (!idle(tab) || !tab.writeMode) return;
+      if (!idle(tab) || scmPending || !tab.writeMode) return;
     }
     const attachments = tab.attachments || [];
     if (tab.model && !tab.model.image && attachments.some(a => a.input.type === "image")) { tab.status = "Selected model does not support images"; render(); return; }
@@ -494,9 +496,12 @@ function registerExperimentalCodex(vscode, context, makeServer,
           tab.busy = false; tab.starting = false; render(); return { status: "not-admitted" };
         }
         if (!ambiguous && !others.some(other => other.busy || other.starting) && checkout) tab.scmAttempt = {
-          checkout, model: modelSnapshot(tab.model?.model || tab.serverModel?.name, tab.effort || tab.serverModel?.effort)
+          checkout, model: modelSnapshot(tab.model?.model || tab.serverModel?.name, tab.model ? tab.effort : tab.serverModel?.effort)
         };
       } catch { /* Missing Git metadata must not prevent a normal chat. */ }
+      if (!live(tab) || tab.server !== connection || connection.closed || !tab.writeMode) {
+        tab.busy = false; tab.starting = false; tab.scmAttempt = null; render(); return { status: "not-admitted" };
+      }
     }
     tab.completedTurnId = null;
     const server = tab.server;
@@ -714,7 +719,7 @@ function registerExperimentalCodex(vscode, context, makeServer,
     } catch { if (live(tab)) void vscode.window.showWarningMessage("Could not open the workspace file or diff."); }
   }
 
-  let scmPending = false;
+  let scmPending = false, autoClaim = null;
   async function scmAction(action, key) {
     const command = action === "commitAttributed" ? "sweetiebot.commitWithCodex" : SCM_COMMANDS.get(action);
     const cwd = workspaceCwd();
@@ -782,7 +787,10 @@ function registerExperimentalCodex(vscode, context, makeServer,
     recoveryRequired: Boolean(tab.recovery?.uncertain)
   });
   if (typeof vscode.commands.registerCommand === "function") {
-    context.subscriptions.push(vscode.commands.registerCommand("sweetiebot.celestai.claimAutoCommit", async uri => {
+    context.subscriptions.push(vscode.commands.registerCommand("sweetiebot.celestai.releaseAutoCommit", token => {
+      if (autoClaim && token === autoClaim) { autoClaim = null; scmPending = false; render(); }
+    }));
+    context.subscriptions.push(vscode.commands.registerCommand("sweetiebot.celestai.claimAutoCommit", async (uri, expectedBranch, expectedHead) => {
       const cwd = workspaceCwd();
       if (!cwd || uri?.scheme !== "file" || uri.fsPath !== cwd) return { mode: "native" };
       if (scmPending || [...tabs.values()].some(tab => tab.busy || tab.starting || tab.configuring || tab.recovery)) return { mode: "blocked" };
@@ -790,10 +798,12 @@ function registerExperimentalCodex(vscode, context, makeServer,
       if (candidates.length !== 1) return { mode: "blocked" };
       const tab = candidates[0], receipt = tab.scmReceipt;
       const checkout = await readRepository(vscode, cwd);
-      if (!live(tab) || tab.scmReceipt !== receipt || !eligibleAutomatic(receipt, checkout) || scmPending || [...tabs.values()].some(t => t.busy || t.starting || t.configuring || t.recovery)) return { mode: "blocked" };
+      if (!live(tab) || tab.scmReceipt !== receipt || !eligibleAutomatic(receipt, checkout) || checkout.branch !== expectedBranch || checkout.head !== expectedHead || scmPending || [...tabs.values()].some(t => t.busy || t.starting || t.configuring || t.recovery)) return { mode: "blocked" };
       receipt.consumed = true;
+      scmPending = true;
+      autoClaim = Object.freeze({});
       render();
-      return { mode: "standalone", model: receipt.model, branch: checkout.branch, head: checkout.head, paths: checkout.paths };
+      return { mode: "standalone", model: receipt.model, branch: checkout.branch, head: checkout.head, paths: checkout.paths, token: autoClaim };
     }));
     adapterLifecycle = registerConversationAdapter(vscode, context, {
       workspace: workspaceCwd,
