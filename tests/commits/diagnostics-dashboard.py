@@ -43,6 +43,9 @@ class DiagnosticsSnapshotTests(unittest.TestCase):
         self.inference = patch.object(dashboard, "read_inference_diagnostics", return_value=[])
         self.inference.start()
         self.addCleanup(self.inference.stop)
+        self.budget = patch.object(dashboard, "read_memory_budget", return_value={"pressure": "unknown"})
+        self.budget.start()
+        self.addCleanup(self.budget.stop)
         self.sharing = patch.object(dashboard, "read_runner_sharing", return_value={"observedAt": None, "runners": None})
         self.sharing.start()
         self.addCleanup(self.sharing.stop)
@@ -58,6 +61,54 @@ class DiagnosticsSnapshotTests(unittest.TestCase):
         self.root = patch.object(dashboard.inference_ipc, "trusted_launch_root", return_value=(1, "test"))
         self.root.start()
         self.addCleanup(self.root.stop)
+
+    def test_live_memory_budget_uses_current_reserve_and_live_leases(self):
+        import ollama_scheduler as scheduler
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            active = root / ("active-8192-" + "a" * 32)
+            stale = root / ("active-4096-" + "b" * 32)
+            fd = scheduler.open_lock(active)
+            self.addCleanup(os.close, fd)
+            self.assertTrue(scheduler.try_lock(fd))
+            stale.touch(mode=0o600)
+            with patch.object(scheduler, "system_memory_reserve_mib", return_value=4096), \
+                 patch.object(scheduler, "available_memory_mib") as probe:
+                for available, remaining, pressure in (
+                    (16384, 4096, "within-budget"),
+                    (12288, 0, "within-budget"),
+                    (12287, 0, "reserve-pressure"),
+                    (8191, 0, "capacity-shortfall"),
+                    (None, None, "unknown"),
+                ):
+                    with self.subTest(available=available):
+                        probe.return_value = available
+                        self.assertEqual(scheduler.read_memory_budget(root), {
+                            "availableMiB": available, "systemReserveMiB": 4096,
+                            "activeReservationsMiB": 8192, "remainingMiB": remaining,
+                            "pressure": pressure,
+                        })
+                probe.return_value = 16384
+                with scheduler.guard(root):
+                    busy = scheduler.read_memory_budget(root)
+                self.assertIsNone(busy["activeReservationsMiB"])
+                self.assertIsNone(busy["remainingMiB"])
+                self.assertEqual(busy["pressure"], "unknown")
+                with patch.object(scheduler, "system_memory_reserve_mib", return_value=8192):
+                    self.assertEqual(scheduler.read_memory_budget(root)["remainingMiB"], 0)
+                missing = root / "not-created"
+                self.assertEqual(scheduler.read_memory_budget(missing)["activeReservationsMiB"], 0)
+                self.assertFalse(missing.exists())
+
+    def test_diagnostics_exports_current_budget(self):
+        budget = {"availableMiB": 16384, "systemReserveMiB": 4096,
+                  "activeReservationsMiB": 8192, "remainingMiB": 4096,
+                  "pressure": "within-budget"}
+        with patch.object(dashboard, "_active_jobs", return_value=[]), \
+             patch.object(dashboard, "_events", return_value=[]), \
+             patch.object(dashboard, "read_memory_budget", return_value=budget) as collect:
+            self.assertEqual(dashboard.read_diagnostics()["memoryBudget"], budget)
+            collect.assert_called_once()
 
     def test_resident_models_distinguish_live_empty_and_unavailable(self):
         self.assertEqual(dashboard.resident_models(), {"Ollama": [], "Core ML": []})
@@ -535,6 +586,12 @@ assert.match(nodes.get('diag-memory-sample-time').textContent, /^No retained/);
         self.assertIn('>Diagnostics</button>', page)
         self.assertIn("'/diagnostics' + location.search", page)
         self.assertIn("diag-duration", page)
+        for name in ("available", "reserve", "active", "remaining", "pressure"):
+            self.assertIn(f'id="diag-memory-{name}"', page)
+        self.assertIn("renderMemoryBudget(diagnosticsReport.memoryBudget)", page)
+        self.assertIn("renderMemoryBudget(null)", page)
+        self.assertIn("Capacity shortfall", page)
+        self.assertIn("Reserve pressure", page)
         self.assertIn('id="diag-inference-active"', page)
         self.assertIn('id="diag-inference-depth"', page)
         self.assertIn("summary.inferenceActive ?? '—'", page)

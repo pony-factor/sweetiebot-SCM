@@ -23,7 +23,8 @@ import re
 from sweetiebot_diagnostics import log_path
 from ollama_scheduler import (read_concurrency_limits, read_inference_diagnostics,
                               read_cancellable_requests, read_runner_sharing,
-                              probe_running_models, reconcile_running_models)
+                              probe_running_models, reconcile_running_models,
+                              read_memory_budget)
 import inference_ipc
 
 MARKER = "sweetiebot-background-commit.json"
@@ -181,6 +182,7 @@ def read_diagnostics():
     return {
         "jobs": jobs,
         "events": recent[:60],
+        "memoryBudget": read_memory_budget(),
         "residentModels": resident_models(),
         "runnerSharing": read_runner_sharing(inference),
         "concurrencyLimits": read_concurrency_limits(),
@@ -282,6 +284,15 @@ DIAGNOSTICS_PANEL = """
 </div>
 <p class="status">Queue latency measures scheduler wait, not generation. The average includes finished requests that never reached admission; the 95th percentile includes only admitted requests. Ollama reports load duration for both warm and cold requests, so it is a cold-start proxy, not proof of a reload. Core ML measures actual model-cache misses (warm hits report zero). Older backends or requests without timing are unavailable, not zero.</p>
 <p class="status" id="diag-load-samples" aria-live="polite"></p>
+<h3>Current inference memory budget</h3>
+<p class="status">Live scheduler estimates in MiB, not measured model RSS. Remaining headroom subtracts active weighted reservations and the configured system reserve from available memory. Pressure describes this admission budget, not an OS pressure severity or a guarantee that a new request fits. A first request may still run; exclusive operations and other admission limits are independent.</p>
+<div class="diagnostics-stats" aria-live="polite">
+<div class="diagnostics-stat"><strong id="diag-memory-available">—</strong><small>Available memory</small></div>
+<div class="diagnostics-stat"><strong id="diag-memory-reserve">—</strong><small>System reserve</small></div>
+<div class="diagnostics-stat"><strong id="diag-memory-active">—</strong><small>Active reservations</small></div>
+<div class="diagnostics-stat"><strong id="diag-memory-remaining">—</strong><small>Remaining headroom</small></div>
+<div class="diagnostics-stat"><strong id="diag-memory-pressure">Unknown</strong><small>Admission pressure</small></div>
+</div>
 <p id="diagnostics-status" role="status" aria-live="polite">Loading diagnostics…</p>
 <p class="status">Active inference leases and queue depth are live account-wide scheduler snapshots, including metadata requests and exclusive prewarming or unloading. They count admitted work, not confirmed backend execution; a dash means the snapshot is unavailable. Unmanaged inference is not counted.</p>
 """ + CONCURRENCY_LIMITS_PANEL + """
@@ -540,6 +551,21 @@ if (diagnosticsRoot) {
       element.textContent = display;
     }
   }
+  function renderMemoryBudget(budget) {
+    const mib = value => Number.isFinite(value) ? value.toLocaleString() + ' MiB' : 'Unknown';
+    const pressure = {
+      'within-budget': 'Within budget',
+      'reserve-pressure': 'Reserve pressure',
+      'capacity-shortfall': 'Capacity shortfall'
+    }[budget?.pressure] || 'Unknown';
+    for (const [id, value] of [
+      ['diag-memory-available', mib(budget?.availableMiB)],
+      ['diag-memory-reserve', mib(budget?.systemReserveMiB)],
+      ['diag-memory-active', mib(budget?.activeReservationsMiB)],
+      ['diag-memory-remaining', mib(budget?.remainingMiB)],
+      ['diag-memory-pressure', pressure]
+    ]) document.getElementById(id).textContent = value;
+  }
   async function refreshDiagnostics() {
     if (loadingDiagnostics) return;
     loadingDiagnostics = true;
@@ -548,6 +574,7 @@ if (diagnosticsRoot) {
       if (!response.ok) throw new Error('Local diagnostics request failed (' + response.status + ').');
       diagnosticsReport = await response.json();
       const summary = diagnosticsReport.summary;
+      renderMemoryBudget(diagnosticsReport.memoryBudget);
       renderConcurrencyLimits(diagnosticsReport.concurrencyLimits);
       renderCancellationRows(diagnosticsReport.cancellableInference || []);
       for (const [id, value] of [
@@ -604,6 +631,7 @@ if (diagnosticsRoot) {
       document.getElementById('diag-inference-active').textContent = '—';
       document.getElementById('diag-inference-depth').textContent = '—';
       renderInferenceMemory(null);
+      renderMemoryBudget(null);
       renderResidentModels(null);
       renderRunnerRows(null);
       renderConcurrencyLimits(null);
