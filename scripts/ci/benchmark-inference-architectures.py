@@ -506,7 +506,7 @@ def measure_batch(request, concurrency, requests, tokens, timeout, interval_ms,
             "p50": round(statistics.median(latencies), 3) if latencies else None,
             "p95": round(percentile(latencies, 0.95), 3) if latencies else None,
         },
-        "manager_queue_wait_ms_p50": (
+        "shared_scheduler_queue_wait_ms_p50": (
             round(statistics.median(queue_waits), 3) if queue_waits else None
         ),
         "peak_used_estimate_bytes": peak_used,
@@ -722,6 +722,9 @@ def compare_reports(dual_report, unified_report):
             "unified_p95_latency_change_percent": _percent_change(new_p95, old_p95),
             "dual_server_failures": old.get("failed"),
             "unified_failures": new.get("failed"),
+            "unified_shared_scheduler_queue_wait_ms_p50": new.get(
+                "shared_scheduler_queue_wait_ms_p50"
+            ),
         })
     dual_peak = dual_memory.get("peak_used_estimate_bytes")
     unified_peak = unified_memory.get("peak_used_estimate_bytes")
