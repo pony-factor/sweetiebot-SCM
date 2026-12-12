@@ -1402,6 +1402,158 @@ class SharedSchedulerTests(unittest.TestCase):
                     self.assertEqual(scheduler.active_reservations(directory), [8192])
             self.assertEqual(scheduler.active_reservations(directory), [])
 
+    def test_shared_model_across_repositories_worktrees_and_window_processes(self):
+        """Exercise real extension helper leases with a synthetic account and runner."""
+        import os
+        import select
+        import shlex
+
+        js = Path(scheduler.__file__).resolve().parents[1] / "extension/search/ollama-scheduler.js"
+        with tempfile.TemporaryDirectory() as folder, ExitStack() as stack:
+            root = Path(folder)
+            account = root / "account"
+            account.mkdir()
+            directory = account / "Library/Application Support/Sweetiebot/ollama-scheduler"
+            directory.mkdir(parents=True, mode=0o700)
+            for name, value in ((scheduler.GLOBAL_LIMIT_FILE, "4"),
+                                (scheduler.MODEL_LIMIT_FILE, '{"shared:latest":2}')):
+                setting = directory / name
+                setting.write_text(value)
+                setting.chmod(0o600)
+
+            # Real independent repositories and a linked worktree; no user Git
+            # configuration, hooks, installed models, or live Ollama are used.
+            env = {"PATH": os.environ["PATH"], "HOME": str(account),
+                   "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"}
+            def git(cwd, *args):
+                subprocess.run(["git", "-c", "core.hooksPath=" + os.devnull,
+                                "-c", "commit.gpgsign=false", "-c", "user.name=Fixture",
+                                "-c", "user.email=fixture@example.invalid", *args],
+                               cwd=cwd, env=env, check=True, capture_output=True, timeout=15)
+
+            first, second, worktree = (root / name for name in ("repo-a", "repo-b", "linked"))
+            for repo in (first, second):
+                repo.mkdir()
+                git(repo, "init", "-b", "main")
+                git(repo, "commit", "--allow-empty", "-m", "fixture")
+            git(first, "worktree", "add", "-b", "topic", str(worktree))
+            self.assertTrue((worktree / ".git").is_file())
+
+            # Keep production scheduler_directory() and the actual CLI pipe
+            # protocol. Substitute only OS account lookup, host capacity, and
+            # provider inventory so no machine-specific state can affect CI.
+            helper = root / "fixture-helper.py"
+            helper.write_text(
+                "import functools, importlib.util, pathlib, pwd, sys, types\n"
+                "script = pathlib.Path(sys.argv[1])\n"
+                "sys.path.insert(0, str(script.parent))\n"
+                "spec = importlib.util.spec_from_file_location('scheduler', script)\n"
+                "module = importlib.util.module_from_spec(spec)\n"
+                "spec.loader.exec_module(module)\n"
+                "pwd.getpwuid = lambda uid: types.SimpleNamespace(pw_dir=" + repr(str(account)) + ")\n"
+                "module.backend_parallelism = lambda directory: 4\n"
+                "module.preferred_priority = lambda priority, source: priority\n"
+                "module.system_memory_reserve_mib = lambda: 4096\n"
+                "module.request_slot = functools.partial(module.request_slot, "
+                "memory_probe=lambda: 1000000, wait_timeout=20)\n"
+                "model = dict(name='shared:latest', digest='a'*64, context_length=4096, "
+                "size=1024, size_vram=512)\n"
+                "module.probe_running_models = lambda: {'models': [model]}\n"
+                "module.probe_installed_models = lambda: {'models': [model]}\n"
+                "sys.argv = sys.argv[1:]\n"
+                "raise SystemExit(module.main())\n"
+            )
+            launcher = root / "fixture-python"
+            launcher.write_text("#!/bin/sh\nexec " + shlex.quote(sys.executable)
+                                + " " + shlex.quote(str(helper)) + ' "$@"\n')
+            launcher.chmod(0o700)
+
+            code = """
+const { withOllamaLease, modelGroupKey, modelIdentity } = require(process.argv[1]);
+const prompt = process.argv[2];
+const payload = { model: 'shared:latest', prompt, options: { num_ctx: 4096,
+  temperature: Number(process.argv[3]) } };
+const operation = '/api/generate';
+const group = modelGroupKey(operation, payload);
+withOllamaLease('interactive', () => new Promise(resolve => {
+  console.log(JSON.stringify({ prompt, group, model: modelIdentity(operation, payload) }));
+  process.stdin.once('data', () => { process.stdin.pause(); resolve({load_duration: 0}); });
+  process.stdin.resume();
+}), 8192, 'search', operation, group, payload).catch(error => {
+  console.error(error); process.exitCode = 1;
+});
+"""
+            def window(cwd, marker, temperature):
+                # Distinct window HOME values must not split the OS-account queue.
+                home = root / ("home-" + marker)
+                home.mkdir()
+                proc = subprocess.Popen(
+                    ["node", "-e", code, str(js), marker, str(temperature)],
+                    cwd=cwd, env={**env, "HOME": str(home), "SWEETIEBOT_PYTHON": str(launcher)},
+                    stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                )
+                def cleanup():
+                    if proc.poll() is None:
+                        proc.kill()
+                    proc.communicate(timeout=15)
+                stack.callback(cleanup)
+                return proc
+
+            def admitted(proc, marker):
+                self.assertTrue(select.select([proc.stdout], [], [], 15)[0],
+                                "Window never acquired its shared lease")
+                line = proc.stdout.readline()
+                self.assertTrue(line, "Window exited before admission")
+                record = json.loads(line)
+                self.assertEqual(record["prompt"], marker)
+                return record
+
+            def finish(proc):
+                _, stderr = proc.communicate(input="\n", timeout=15)
+                self.assertEqual(proc.returncode, 0, stderr)
+
+            def active_models():
+                with scheduler.guard(directory):
+                    return scheduler.active_model_state(directory)[2]
+
+            a = window(first, "first", 0.1)
+            a_record = admitted(a, "first")
+            b = window(worktree, "worktree", 0.8)
+            b_record = admitted(b, "worktree")
+            payload = {"model": "shared:latest", "prompt": "fixture",
+                       "options": {"num_ctx": 4096}}
+            key = scheduler.model_identity("/api/generate", payload)
+            group = scheduler.model_group_key("/api/generate", payload)
+            self.assertEqual(a_record["model"], key)
+            self.assertEqual(b_record["model"], key)
+            self.assertEqual(a_record["group"], group)
+            self.assertEqual(b_record["group"], group)
+            self.assertEqual(active_models(), {key: 2})
+
+            c = window(second, "second-repo", 0.4)
+            deadline = time.monotonic() + 10
+            while not list(directory.glob("ticket-*")):
+                self.assertLess(time.monotonic(), deadline, "Third window did not queue")
+                time.sleep(0.02)
+            self.assertFalse(select.select([c.stdout], [], [], 0.1)[0])
+            self.assertEqual(active_models(), {key: 2})
+            finish(a)
+            c_record = admitted(c, "second-repo")
+            self.assertEqual(c_record["model"], key)
+            self.assertEqual(c_record["group"], group)
+            self.assertEqual(active_models(), {key: 2})
+            finish(b)
+            self.assertEqual(active_models(), {key: 1})
+            finish(c)
+            self.assertEqual(active_models(), {})
+            self.assertFalse(list(directory.glob("ticket-*")))
+            snapshot = json.loads((directory / "residency.json").read_text())
+            self.assertEqual(len(snapshot["models"]), 1)
+            self.assertEqual(snapshot["models"][0]["name"], "shared:latest")
+            self.assertEqual(snapshot["models"][0]["digest"], "a" * 64)
+            for marker in ("first", "worktree", "second-repo"):
+                self.assertFalse((root / ("home-" + marker) / "Library").exists())
+
     def test_grouping_is_bounded_by_priority_aging_and_admission_count(self):
         with tempfile.TemporaryDirectory() as folder, ExitStack() as stack:
             directory = Path(folder)
