@@ -283,7 +283,7 @@ class ArchitectureBenchmarkTests(unittest.TestCase):
             memory_sampler=lambda: sample(110),
         )
         self.assertEqual((row["completed"], row["failed"], row["output_tokens"]), (1, 2, 8))
-        self.assertEqual(row["manager_queue_wait_ms_p50"], None)
+        self.assertEqual(row["shared_scheduler_queue_wait_ms_p50"], None)
 
     def test_run_dual_architecture_verifies_both_servers_and_records_report(self):
         clients = {

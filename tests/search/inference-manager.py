@@ -236,15 +236,12 @@ class InferenceManagerTests(unittest.TestCase):
             # uses the real account-wide scheduler in an isolated directory.
             real_slot = scheduler.request_slot
 
-            privacy_ready = threading.Event()
             commit_finished = threading.Event()
 
             def slot(*args, **kwargs):
                 if kwargs["operation"] in scheduler.INFERENCE_ENDPOINTS:
                     admissions.append((kwargs["source"], kwargs["priority"],
                                        kwargs["group_key"], kwargs["model_key"]))
-                    if kwargs["source"] == "privacy":
-                        privacy_ready.set()
                 # Keep the caller's shorter admission deadline, while bounding
                 # this fixture's wait even for clients using the default.
                 kwargs["wait_timeout"] = min(kwargs.get("wait_timeout", 5), 5)
@@ -340,12 +337,11 @@ class InferenceManagerTests(unittest.TestCase):
             privacy = sensitive_context.LocalOllama(origin)
             with ThreadPoolExecutor(max_workers=2) as pool:
                 scan = pool.submit(privacy.request, "/api/chat", privacy_payload, 15)
-                # The privacy client's exclusive metadata admission must finish
-                # before either generation holds a lease at the overlap barrier.
-                self.assertTrue(privacy_ready.wait(5), "Privacy preflight did not finish")
                 commit = pool.submit(ai_commit.ollama_json, "/api/generate",
                                      commit_payload, timeout=15)
                 commit.add_done_callback(lambda _future: commit_finished.set())
+                # The provider barrier releases only after both real clients have
+                # acquired independent scheduler leases for their inference calls.
                 first, second = commit.result(20), scan.result(20)
 
             self.assertEqual(first["response"], "commit fixture")
