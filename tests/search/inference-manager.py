@@ -155,6 +155,185 @@ class InferenceManagerTests(unittest.TestCase):
         self.assertGreater(kwargs["reserve_mib"], 0)
         self.assertEqual(slots[0][0][0], "interactive")
 
+    def test_simultaneous_commit_and_privacy_requests_reuse_one_runner(self):
+        """Exercise two production clients against a deterministic local runner fixture."""
+        from concurrent.futures import ThreadPoolExecutor
+        from contextlib import ExitStack
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+        from pathlib import Path
+        import tempfile
+        import threading
+
+        import sensitive_context
+
+        scheduler = manager.ollama_scheduler
+        model = "shared:test"
+        digest = "a" * 64
+        runners, loads, executions, admissions, overlap = {}, [], [], [], []
+        lock = threading.Lock()
+        commit_payload = {
+            "model": model, "prompt": "synthetic commit",
+            "stream": False, "options": {"num_ctx": 8192, "temperature": 0.2, "num_predict": 32},
+        }
+        privacy_payload = {
+            "model": model, "messages": [{"role": "user", "content": "synthetic review"}],
+            "stream": False, "options": {"num_ctx": 8192, "temperature": 0, "num_predict": 1024},
+        }
+
+        def inventory():
+            with lock:
+                return {"models": [
+                    {"name": name, "digest": digest, "context_length": context,
+                     "size": 1024, "size_vram": 0}
+                    for name, context in runners
+                ]}
+
+        with tempfile.TemporaryDirectory() as folder, ExitStack() as stack:
+            directory = Path(folder)
+
+            # Only the backend and hardware evidence are simulated. Admission
+            # uses the real account-wide scheduler in an isolated directory.
+            real_slot = scheduler.request_slot
+
+            privacy_ready = threading.Event()
+
+            def slot(*args, **kwargs):
+                if kwargs["operation"] in scheduler.INFERENCE_ENDPOINTS:
+                    admissions.append((kwargs["source"], kwargs["group_key"], kwargs["model_key"]))
+                    if kwargs["source"] == "privacy":
+                        privacy_ready.set()
+                # Keep the caller's shorter admission deadline, while bounding
+                # this fixture's wait even for clients using the default.
+                kwargs["wait_timeout"] = min(kwargs.get("wait_timeout", 5), 5)
+                return real_slot(*args, **kwargs, directory=directory,
+                                 memory_probe=lambda: 1000000)
+
+            def at_overlap():
+                overlap.append(len(scheduler.active_reservations(directory)))
+
+            simultaneous = threading.Barrier(2, action=at_overlap, timeout=5)
+
+            class Provider(BaseHTTPRequestHandler):
+                def log_message(self, *_args):
+                    pass
+
+                def do_GET(self):
+                    if self.path != "/api/status":
+                        self.send_error(404)
+                        return
+                    body = json.dumps({"cloud": {"disabled": True}}).encode("utf-8")
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+
+                def do_POST(self):
+                    payload = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                    if self.path == "/api/show":
+                        result = LOCAL_METADATA
+                    elif self.path in ("/api/generate", "/api/chat"):
+                        # The synthetic backend records actual fixture allocations,
+                        # independently of the scheduler's affinity key.
+                        key = (payload["model"], payload["options"]["num_ctx"])
+                        with lock:
+                            cold = key not in runners
+                            if cold:
+                                runners[key] = object()
+                                loads.append(key)
+                            executions.append((self.path, payload, runners[key]))
+                        if key[1] == 8192:
+                            simultaneous.wait()
+                        output = ("commit fixture" if self.path == "/api/generate"
+                                  else "privacy fixture")
+                        result = {"done": True, "load_duration": 1000000 if cold else 0}
+                        if self.path == "/api/generate":
+                            result["response"] = output
+                        else:
+                            result["message"] = {"content": output}
+                    else:
+                        self.send_error(404)
+                        return
+                    body = json.dumps(result).encode("utf-8")
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+
+            server = stack.enter_context(ThreadingHTTPServer(("127.0.0.1", 0), Provider))
+            thread = threading.Thread(target=server.serve_forever, daemon=True)
+            thread.start()
+            stack.callback(thread.join, 5)
+            stack.callback(server.shutdown)
+            origin = f"http://127.0.0.1:{server.server_port}"
+
+            for target, name, replacement in (
+                (scheduler, "scheduler_directory", lambda: directory),
+                (scheduler, "backend_parallelism", lambda _directory: 2),
+                (scheduler, "preferred_priority", lambda priority, _source: priority),
+                (scheduler, "system_memory_reserve_mib", lambda: scheduler.HEADROOM_MIB),
+                (scheduler, "probe_swap_activity", lambda: None),
+                (scheduler, "probe_running_models", inventory),
+                (scheduler, "probe_installed_models", lambda: {"models": [{"name": model, "digest": digest, "size": 1024}]}),
+                (scheduler, "request_slot", slot),
+                (sensitive_context, "request_slot", slot),
+                (sensitive_context, "workload_priority", lambda: "interactive"),
+                (sensitive_context, "OLLAMA_PORT", server.server_port),
+                (manager, "OLLAMA_BASE", origin),
+                (manager, "require_cloud_disabled", REQUIRE_CLOUD_DISABLED),
+            ):
+                stack.enter_context(patch.object(target, name, replacement))
+
+            privacy = sensitive_context.LocalOllama(origin)
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                scan = pool.submit(privacy.request, "/api/chat", privacy_payload, 15)
+                # The privacy client's exclusive metadata admission must finish
+                # before either generation holds a lease at the overlap barrier.
+                self.assertTrue(privacy_ready.wait(5), "Privacy preflight did not finish")
+                commit = pool.submit(manager.handle_request,
+                                     self.request("/api/generate", commit_payload, timeout=15))
+                first, second = commit.result(20), scan.result(20)
+
+            self.assertEqual(first["response"], "commit fixture")
+            self.assertEqual(second["message"], {"content": "privacy fixture"})
+            self.assertEqual(sorted([first["load_duration"], second["load_duration"]]), [0, 1000000])
+            self.assertEqual(overlap, [2], "Both clients must hold independent concurrent leases")
+            self.assertEqual(loads, [(model, 8192)])
+            self.assertEqual(len(executions), 2)
+            self.assertIs(executions[0][2], executions[1][2])
+            by_endpoint = {endpoint: payload for endpoint, payload, _runner in executions}
+            for endpoint, original in (("/api/generate", commit_payload), ("/api/chat", privacy_payload)):
+                self.assertEqual(by_endpoint[endpoint], {**original, "keep_alive": scheduler.MODEL_KEEP_ALIVE})
+                self.assertNotIn("keep_alive", original)
+            self.assertEqual({entry[0] for entry in admissions}, {"commit", "privacy"})
+            self.assertEqual(len(admissions), 2)
+            self.assertTrue(admissions[0][1])
+            self.assertEqual(admissions[0][1:], admissions[1][1:])
+            self.assertEqual(scheduler.active_reservations(directory), [])
+
+            # The reported inventory and diagnostic timing must agree with the
+            # actual fixture allocations, not just with compatible request keys.
+            snapshot = scheduler.refresh_ollama_residency(directory)
+            self.assertEqual([(row["name"], row["digest"], row["context_length"])
+                              for row in snapshot["models"]], [(model, digest, 8192)])
+            finished = [row for row in scheduler.read_inference_diagnostics(directory)
+                        if row["event"] == "inference_finished"
+                        and row["operation"] in scheduler.INFERENCE_ENDPOINTS]
+            self.assertEqual(len(finished), 2)
+            self.assertEqual({row["source"] for row in finished}, {"commit", "privacy"})
+            self.assertTrue(all(row["outcome"] == "completed" for row in finished))
+            self.assertEqual(sorted(row["ollama_load_ns"] for row in finished), [0, 1000000])
+
+            # A different load-time context must not be mistaken for reuse.
+            incompatible = {**commit_payload, "options": {**commit_payload["options"], "num_ctx": 4096}}
+            third = manager.handle_request(self.request("/api/generate", incompatible))
+            self.assertEqual(third["load_duration"], 1000000)
+            self.assertEqual(loads, [(model, 8192), (model, 4096)])
+            self.assertIsNot(executions[-1][2], executions[0][2])
+            self.assertNotEqual(admissions[-1][1], admissions[0][1])
+            self.assertEqual(scheduler.active_reservations(directory), [])
+
     def test_generation_timing_is_numeric_and_preserves_unary_response(self):
         response = {"response": "fixture output", "done": True, "eval_count": 10,
                     "eval_duration": 500000000, "load_duration": 100000000,
@@ -849,6 +1028,70 @@ class InferenceManagerTests(unittest.TestCase):
 
     @unittest.skipUnless(sys.platform.startswith("linux") or sys.platform == "darwin",
                          "Requires Unix peer credentials")
+    def test_application_restart_retires_old_manager_and_serves_new_launch(self):
+        ipc = manager.inference_ipc
+        # A separate process stands in for each application launch. Only that
+        # launch can issue the residency request; no real model is loaded.
+        client_code = """
+import json, runpy, sys
+ipc = runpy.run_path(sys.argv[1])
+path = sys.stdin.readline().strip()
+print(json.dumps(ipc["request"]("inference.residency", {}, 5, socket_path=path)))
+"""
+        with tempfile.TemporaryDirectory(dir="/tmp") as directory:
+            paths = []
+            for _ in range(2):
+                application = subprocess.Popen([
+                    sys.executable, "-c", client_code, str(_sb_path(ipc.__file__).resolve()),
+                ], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                    text=True)
+                supervisor = None
+                try:
+                    info = ipc.process_info(application.pid)
+                    self.assertIsNotNone(info)
+                    root = (application.pid, info[1])
+                    path = _sb_path(directory) / ipc.endpoint(root).name
+                    self.assertNotIn(path, paths)
+                    paths.append(path)
+                    supervisor = subprocess.Popen([
+                        sys.executable, str(_sb_path(manager.__file__).resolve()),
+                        "--supervise", "--socket-path", str(path),
+                        "--trusted-root-pid", str(root[0]), "--trusted-root-start", root[1],
+                    ], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL)
+                    deadline = time.monotonic() + 15
+                    while time.monotonic() < deadline:
+                        self.assertIsNone(supervisor.poll())
+                        if ipc.manager_available(path):
+                            break
+                        time.sleep(0.05)
+                    else:
+                        self.fail("Manager did not start for application launch")
+
+                    # The real IPC request succeeds before the application exits.
+                    output, error = application.communicate(str(path) + "\n", timeout=10)
+                    self.assertEqual(application.returncode, 0, error)
+                    self.assertIn("models", json.loads(output))
+                    # Root exit, not a manual manager restart, must stop the
+                    # supervisor and remove the retired launch's listeners.
+                    self.assertEqual(supervisor.wait(timeout=15), 0)
+                    self.assertFalse(path.exists())
+                    self.assertFalse(ipc.restart_control_path(path).exists())
+                    self.assertFalse(ipc.manager_available(path))
+                finally:
+                    if application.poll() is None:
+                        application.kill()
+                        application.communicate(timeout=5)
+                    if supervisor is not None and supervisor.poll() is None:
+                        supervisor.terminate()
+                        try:
+                            supervisor.wait(timeout=10)
+                        except subprocess.TimeoutExpired:
+                            supervisor.kill()
+                            supervisor.wait(timeout=5)
+
+    @unittest.skipUnless(sys.platform.startswith("linux") or sys.platform == "darwin",
+                         "Requires Unix peer credentials")
     def test_restart_control_replaces_supervised_manager(self):
         ipc = manager.inference_ipc
         root = (os.getpid(), ipc.process_info(os.getpid())[1])
@@ -946,6 +1189,65 @@ class InferenceManagerTests(unittest.TestCase):
             self.assertIs(handlers["inference.residency"], manager.handle_residency)
             self.assertEqual(handlers["inference.request"](value), {"ok": True})
             request.assert_called_once_with(value, wake)
+
+
+class WarmStartupBenchmarkTests(unittest.TestCase):
+    def setUp(self):
+        import importlib.util
+        path = _sb_path(__file__).resolve().parents[2] / "scripts/ci/benchmark-warm-start.py"
+        spec = importlib.util.spec_from_file_location("warm_start_benchmark", path)
+        self.benchmark = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(self.benchmark)
+        self.inventory = {"models": [{"name": "fixture:test", "digest": "fixture-digest",
+                                      "context_length": 4096}]}
+
+    def test_warm_samples_exclude_prime_and_report_distinct_timing(self):
+        ticks = iter([0, 1000, 2000, 2200, 3000, 3400])
+        responses = [
+            {"manager_result": {"done": True, "load_duration": load,
+                                "response": "not included"}, "queue_wait_ms": queue}
+            for load, queue in [(800, 10), (20, 2), (40, 4)]
+        ]
+        request = Mock(side_effect=responses)
+        probe = Mock(return_value=self.inventory)
+        report = self.benchmark.benchmark("fixture:test", 2, request=request,
+                                          probe=probe, clock=lambda: next(ticks))
+        self.assertEqual(report["priming"], {"wall_ns": 1000, "provider_load_ns": 800,
+                                             "queue_wait_ms": 10})
+        self.assertEqual(report["warm_median"], {"wall_ns": 300, "provider_load_ns": 30,
+                                                 "queue_wait_ms": 3})
+        self.assertEqual(report["sample_count"], 2)
+        self.assertEqual(len(report["warm_samples"]), 2)
+        self.assertEqual(request.call_count, 3)
+        self.assertEqual(probe.call_count, 5)
+        for call in request.call_args_list:
+            self.assertEqual(call.args[0], "inference.request")
+            self.assertEqual(call.args[1]["payload"]["options"]["num_ctx"], 4096)
+            self.assertEqual(call.args[1]["priority"], "background")
+        self.assertNotIn("not included", json.dumps(report))
+        self.assertNotIn("fixture-digest", json.dumps(report))
+
+    def test_lost_or_changed_residency_is_not_counted_as_warm(self):
+        request = Mock(return_value={"manager_result": {"done": True, "load_duration": 0},
+                                     "queue_wait_ms": 0})
+        for inventory in ({"models": []}, {"models": [
+                {**self.inventory["models"][0], "digest": "changed"}]}):
+            with self.subTest(inventory=inventory):
+                probe = Mock(side_effect=[self.inventory, self.inventory, inventory])
+                with self.assertRaises(ValueError):
+                    self.benchmark.benchmark("fixture:test", 1, request=request, probe=probe)
+
+    def test_missing_timing_and_invalid_parameters_fail_closed(self):
+        request = Mock(return_value={"manager_result": {"done": True}, "queue_wait_ms": 0})
+        with self.assertRaises(ValueError):
+            self.benchmark.benchmark("fixture:test", 1, request=request)
+        request.reset_mock()
+        for model, count in (("fixture:cloud", 1), ("fixture", 1), ("fixture:test", 0),
+                             ("fixture:test", 31)):
+            with self.assertRaises(ValueError):
+                self.benchmark.benchmark(model, count, request=request)
+        request.assert_not_called()
+
 
 
 
