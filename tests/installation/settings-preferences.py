@@ -92,6 +92,33 @@ class SettingsPreferencesTests(unittest.TestCase):
         configurator.apply_vscode_settings(current, {"vscodeSettings": {"experimentalCodexSidebar": False}})
         self.assertFalse(current["experimentalCodexSidebar"])
 
+    def test_standalone_scm_and_history_are_independent_opt_ins(self):
+        import workspace_search
+
+        for key, other in (("experimentalStandaloneScm", "experimentalStandaloneHistory"),
+                           ("experimentalStandaloneHistory", "experimentalStandaloneScm")):
+            self.assertFalse(toolkit_settings.DEFAULT_SETTINGS[key])
+            values = form_values()
+            values[key] = ["true"]
+            payload = configurator.extension_settings_payload(configurator.parse_submission(values))
+            self.assertTrue(payload["vscodeSettings"][key])
+            self.assertFalse(payload["vscodeSettings"][other])
+            current = dict(install.DEFAULT_SETTINGS)
+            configurator.apply_vscode_settings(current, payload)
+            self.assertTrue(current[key])
+            self.assertFalse(current[other])
+            manifest = workspace_search.render_package(current)["contributes"]
+            prop = manifest["configuration"]["properties"]["sweetiebot." + key]
+            self.assertFalse(prop["default"])
+            self.assertEqual(prop["scope"], "application")
+            self.assertIn("config.sweetiebot.experimentalStandaloneScm",
+                          manifest["views"]["sweetiebotStandaloneScm"][0]["when"])
+            command = next(c for c in manifest["commands"] if c["command"] == "sweetiebot.openStandaloneHistory")
+            self.assertIn("config.sweetiebot.experimentalStandaloneHistory", command["enablement"])
+            self.assertNotIn("experimentalStandaloneScm", command["enablement"])
+            configurator.apply_vscode_settings(current, {"vscodeSettings": {key: False}})
+            self.assertFalse(current[key])
+
     def test_startup_prewarming_preferences_round_trip(self):
         import workspace_search
 

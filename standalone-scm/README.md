@@ -2,7 +2,9 @@
 
 This development extension provides an independent activity-bar container using public VS Code webview APIs. It does not patch the workbench. Its ordinary Git actions do not call native SCM commands or the built-in Git extension API. During the parallel migration, managed worktree actions delegate to the existing Sweetiebot companion extension, which still uses the native Git API internally.
 
-From the repository root:
+In a normal Sweetiebot installation, open Magic Settings → Source control and enable Standalone Source Control and/or Standalone History Graph (both experimental). Each is off by default and leaves native VS Code views unchanged. The graph can be opened from the Command Palette or Source Control title bar independently of the sidebar. Settings are application-wide; only trusted local workspaces are supported.
+
+For separate development testing from the repository root:
 
     code --new-window --extensionDevelopmentPath="$PWD/standalone-scm" .
 
@@ -20,7 +22,7 @@ Find PR and Create PR reuse the existing GitHub/Kefania services in the sibling 
 
 Phase four adds a separate History editor tab, opened from the standalone SCM branch bar, view title, or Sweetiebot: Open History Graph command. The graph reads local Git history directly; it is independent of both SCM sidebars and does not fetch or mutate refs. Select all local refs or current-branch history, load up to 5,000 commits in 100-commit increments, search loaded rows without breaking topology, inspect commit metadata and a read-only first-parent patch, select any merge parent for changed-file comparison, open individual UTF-8 file diffs in the native read-only diff editor, and copy the full SHA or subject. Selection is restored after refresh when still visible. The existing privacy audit is available through the companion when installed; binary and files exceeding 1 MiB are rejected for text diffs. Reopening focuses the existing tab for that checkout. The Open in New Window button uses VS Code's editor-window action when available; the tab can also be moved using the native editor controls. Refresh reloads the local snapshot. History does not require the companion extension or Git wrapper.
 
-This is not a full replacement yet: full native graph action parity, fully independent worktree lifecycle and cleanup, staging groups, automated background commits, and PR review/merge remain outside the prototype. It does not change the standard installer or automatically disable native SCM. Use an isolated test checkout and avoid concurrent writes from other SCM clients.
+This is not a full replacement yet: full native graph action parity, fully independent worktree lifecycle and cleanup, staging groups, automated background commits, and PR review/merge remain outside the prototype. The standard installer includes these files but does not enable the experimental features or automatically disable native SCM. Use an isolated test checkout and avoid concurrent writes from other SCM clients.
 
 Run unit tests from the repository root:
 
