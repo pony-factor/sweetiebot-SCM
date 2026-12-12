@@ -3,6 +3,7 @@
 const fs = require('node:fs');
 const { createHash } = require('node:crypto');
 const path = require('node:path');
+const os = require('node:os');
 const { spawn } = require('node:child_process');
 const { resolvePythonExecutable, pythonLaunchError } = require('../ui/python-runtime');
 
@@ -15,9 +16,61 @@ function warmContext(required) {
   return 2 ** Math.ceil(Math.log2(Math.max(4096, required)));
 }
 
-function inferencePayload(endpoint, payload) {
+function normalizedModel(name) {
+  if (typeof name !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9._:/-]{0,255}$/.test(name) ||
+      /[\r\n]/.test(name)) return '';
+  const lower = name.toLowerCase();
+  return lower.split('/').pop().includes(':') ? lower : lower + ':latest';
+}
+
+function residencyPreference(model, directory) {
+  let fd;
+  try {
+    const account = os.userInfo();
+    directory ??= path.join(account.homedir, 'Library/Application Support/Sweetiebot/ollama-scheduler');
+    const owner = fs.lstatSync(directory);
+    if (!owner.isDirectory() || owner.uid !== account.uid || owner.mode & 0o077) return MODEL_KEEP_ALIVE;
+    fd = fs.openSync(path.join(directory, 'model-residency-preferences.json'),
+      fs.constants.O_RDONLY | fs.constants.O_NONBLOCK | (fs.constants.O_NOFOLLOW ?? 0));
+    const info = fs.fstatSync(fd);
+    const limit = 65536;
+    if (!info.isFile() || info.uid !== account.uid || info.mode & 0o077 || info.size > limit) return MODEL_KEEP_ALIVE;
+    const buffer = Buffer.alloc(limit + 1);
+    let length = 0;
+    while (length < buffer.length) {
+      const count = fs.readSync(fd, buffer, length, buffer.length - length, null);
+      if (!count) break;
+      length += count;
+    }
+    if (length > limit) return MODEL_KEEP_ALIVE;
+    const policy = JSON.parse(new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(buffer.subarray(0, length)));
+    if (!policy || typeof policy !== 'object' || Array.isArray(policy) ||
+        Object.keys(policy).some(key => !['default', 'models'].includes(key))) return MODEL_KEEP_ALIVE;
+    const duration = value => {
+      if (!Number.isInteger(value) || value < -1 || value > 86400) throw new Error('Invalid residency preference');
+      return value === 1800 ? MODEL_KEEP_ALIVE : value;
+    };
+    const fallback = Object.hasOwn(policy, 'default') ? duration(policy.default) : MODEL_KEEP_ALIVE;
+    const models = Object.hasOwn(policy, 'models') ? policy.models : {};
+    if (!models || typeof models !== 'object' || Array.isArray(models)) return MODEL_KEEP_ALIVE;
+    const preferences = new Map();
+    for (const [name, value] of Object.entries(models)) {
+      const key = normalizedModel(name);
+      if (!key || preferences.has(key)) return MODEL_KEEP_ALIVE;
+      preferences.set(key, duration(value));
+    }
+    return preferences.get(normalizedModel(model)) ?? fallback;
+  } catch {
+    return MODEL_KEEP_ALIVE;
+  } finally {
+    if (fd !== undefined) fs.closeSync(fd);
+  }
+}
+
+function inferencePayload(endpoint, payload, directory) {
   if (!INFERENCE_ENDPOINTS.has(endpoint) || !payload?.model) return payload;
-  const prepared = { keep_alive: MODEL_KEEP_ALIVE, ...payload };
+  const prepared = { ...payload };
+  if (!Object.hasOwn(prepared, 'keep_alive')) prepared.keep_alive = residencyPreference(payload.model, directory);
   if (['/api/generate', '/api/chat'].includes(endpoint) && ('prompt' in payload || 'messages' in payload)) {
     const options = { ...payload.options };
     if (!Object.hasOwn(options, 'num_ctx')) {
@@ -112,7 +165,7 @@ function residencyMetadata(operation, payload) {
 }
 
 // The helper holds the same kernel lease used by Python callers. The
-// control pipe carries no model inputs or outputs.
+// control pipe carries only a status and optional numeric model-load timing.
 function withOllamaLease(priority, task, reserveMiB = 0, source = 'unknown', operation = 'unknown', groupKey = '', payload = null, callerSignal = undefined) {
   const cancellation = () => new DOMException('Ollama request was cancelled.', 'AbortError');
   if (callerSignal?.aborted) return Promise.reject(cancellation());
@@ -177,7 +230,10 @@ function withOllamaLease(priority, task, reserveMiB = 0, source = 'unknown', ope
         if (cancelled) throw cancelled;
         return task(controller.signal);
       }).then(result => {
-        finish(cancelled, result, cancelled ? '2' : '1');
+        const load = result?.load_duration;
+        const timing = INFERENCE_ENDPOINTS.has(operation) && Number.isSafeInteger(load) && load >= 0
+          ? ':' + String(load) : '';
+        finish(cancelled, result, cancelled ? '2' : '1' + timing);
       }, fail);
     });
     callerSignal?.addEventListener('abort', onAbort, { once: true });

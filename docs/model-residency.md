@@ -43,6 +43,28 @@ normal grouping. This is an idle lifetime, not a guarantee of residency:
 Ollama may still evict idle models under memory pressure. Core ML worker
 lifetimes remain independent.
 
+### Account-wide residency preferences
+
+Create a private (mode 0600) `model-residency-preferences.json` in
+`~/Library/Application Support/Sweetiebot/ollama-scheduler/` to override
+idle retention across Python and extension clients:
+
+```json
+{"default": 300, "models": {"qwen3:latest": -1, "nomic-embed-text": 0}}
+```
+
+Both fields are optional. Values are whole seconds from 0 to 86400, or
+-1 to request indefinite retention. Zero requests unloading after use.
+Exact model tags take precedence over the default; names are case-insensitive
+and an omitted tag means `:latest`. Explicit request lifetimes take precedence
+over both. Unlisted models inherit the configured default or packaged 30 minutes.
+Write changes atomically; subsequent requests read them without restarting.
+Missing, malformed, oversized, nonprivate, or symlinked files restore the
+packaged default. Nonstandard lifetimes opt out of the existing warm-affinity
+optimization. A zero-lifetime model is skipped during optional startup
+prewarming. Preferences do not pin models, force eviction, change memory
+admission, or unload already resident models immediately.
+
 ## Model-weight estimates
 
 `estimate_ollama_weight_bytes()` uses the local `/api/tags` artifact size as
@@ -118,8 +140,11 @@ requires fresh semantic demand; no explicit prewarming is performed here.
 
 ## Optional startup prewarming
 
-Set the application-level VS Code user setting `sweetiebot.prewarmModels`
-to an ordered array of exact installed local generation model tags, such as
+In the running app, open Magic Settings → AI & Spellcheck → Local Inference →
+Startup prewarming. Enter up to three exact installed local generation model
+tags, one per line, in priority order; clear the list to disable prewarming.
+Saving through Magic Settings updates the application-level VS Code user setting
+`sweetiebot.prewarmModels` (an ordered array of exact tags), such as
 `["qwen2.5-coder:7b"]`. The default empty array performs no startup work.
 A trusted window launches the existing scheduler helper without waiting for
 it. The same helper can be invoked explicitly with

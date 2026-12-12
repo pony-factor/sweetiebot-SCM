@@ -17,6 +17,25 @@ if a matching handler is registered. This is not a general-purpose RPC or
 process-control interface; manager launch commands remain trusted local
 configuration, never request data.
 
+## Request budgets
+
+Before backend dispatch or scheduler admission, the installed manager limits
+the compact, ASCII-escaped JSON request object to 4 MiB, independently of the
+16 MiB transport frame cap. Each container may contain at most 1,024 items,
+parameter names at most 256 characters, nesting depth at most 24, and the
+request at most 16,384 value nodes. Numbers must be finite; integers must fit
+in a signed 64-bit value.
+
+Generation input is limited to 128 KiB of UTF-8 text, explicit context to
+262,144 tokens, and explicit output to 32,768 tokens. The manager also
+bounds batch size (4,096), thread count (256), GPU layer count (-1 through
+256), and GPU index (0 through 255). Context, output, batch, and thread
+counts must be positive integers. Ollama requests without an explicit output
+count default to 1,024 tokens; the Core ML adapter retains its existing
+lower output bound. Invalid or oversized requests are rejected before model
+work begins rather than silently truncated. These are admission ceilings,
+not promises that a particular model or machine can accommodate the request.
+
 ## Streaming responses
 
 Use Python request_stream(operation, payload) or JavaScript
