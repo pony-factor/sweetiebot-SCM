@@ -53,6 +53,7 @@ class AppServer {
   }
 
   request(method, params) {
+    if (this.closed) return Promise.reject(new Error("App Server is disconnected"));
     return new Promise((resolve, reject) => {
       const id = ++this.nextId;
       const timer = setTimeout(() => this.close("App Server request timed out; reconnect before retrying"), 30000);
@@ -82,7 +83,7 @@ class AppServer {
   }
 }
 
-function registerExperimentalCodex(vscode, context) {
+function registerExperimentalCodex(vscode, context, makeServer = (...args) => new AppServer(...args)) {
   const enabled = () => vscode.workspace.isTrusted &&
     vscode.workspace.getConfiguration("sweetiebot").get(SETTING, false);
   const tabs = new Map();
@@ -117,7 +118,7 @@ function registerExperimentalCodex(vscode, context) {
     if (!view) return;
     void view.webview.postMessage({ type: "state", tabs: [...tabs.values()].map(t => ({
       key: t.key, label: t.label, status: t.status, busy: t.busy,
-      cancellable: Boolean(t.turnId && t.busy), canSend: Boolean(t.threadId && !t.busy && t.server && !t.server.closed), reconnectable: Boolean(t.threadId && !t.busy && (!t.server || t.server.closed)), messages: t.messages
+      cancellable: Boolean(t.turnId && t.busy && !t.interrupting), canSend: Boolean(t.threadId && !t.busy && !t.starting && t.server && !t.server.closed), reconnectable: Boolean(t.threadId && !t.busy && (!t.server || t.server.closed)), messages: t.messages
     })) });
   };
 
@@ -128,18 +129,29 @@ function registerExperimentalCodex(vscode, context) {
   };
 
   function notify(tab, { method, params = {} }) {
-    if (params.threadId !== tab.threadId || !tab.busy) return;
-    if (method === "turn/started") tab.turnId = params.turn?.id;
-    else if (method === "item/agentMessage/delta" && params.turnId === tab.turnId && typeof params.delta === "string") {
-      let item = tab.messages.find(m => m.role === "Codex" && m.id === params.itemId);
+    if (!tabs.has(tab.key) || params.threadId !== tab.threadId || !tab.busy) return;
+    if (method === "turn/started") {
+      const id = params.turn?.id;
+      if (typeof id !== "string" || !id || (tab.turnId && tab.turnId !== id)) return;
+      tab.turnId = id;
+    } else if (method === "item/agentMessage/delta" || method === "item/completed") {
+      if (!tab.turnId || params.turnId !== tab.turnId) return;
+      const final = method === "item/completed";
+      if (final && params.item?.type !== "agentMessage") return;
+      const id = final ? params.item.id : params.itemId;
+      const text = final ? params.item.text : params.delta;
+      if (typeof id !== "string" || typeof text !== "string") return;
+      let item = tab.messages.find(m => m.role === "Codex" && m.id === id && m.turnId === tab.turnId);
       if (!item) {
-        item = { role: "Codex", id: params.itemId, text: "" };
+        item = { role: "Codex", id, turnId: tab.turnId, text: "" };
         tab.messages.push(item);
       }
-      item.text += params.delta;
-    } else if (method === "turn/completed" && params.turn?.id === tab.turnId) {
+      item.text = final ? text : item.text + text;
+    } else if (method === "turn/completed" && tab.turnId && params.turn?.id === tab.turnId) {
       tab.busy = false;
+      tab.completedTurnId = tab.turnId;
       tab.turnId = null;
+      tab.interrupting = false;
       tab.status = params.turn.status || "Finished";
     }
     render();
@@ -151,10 +163,11 @@ function registerExperimentalCodex(vscode, context) {
     tab.status = "Connecting…";
     render();
     try {
-      tab.server = new AppServer(tab.cwd, event => notify(tab, event), reason => {
+      tab.server = makeServer(tab.cwd, event => notify(tab, event), reason => {
         tab.status = reason;
         tab.busy = false;
         tab.turnId = null;
+        tab.interrupting = false;
         render();
       });
       await tab.server.initialize();
@@ -203,7 +216,7 @@ function registerExperimentalCodex(vscode, context) {
   }
 
   async function submit(tab, text) {
-    if (!enabled() || !tab.threadId || tab.busy || !tab.server || tab.server.closed ||
+    if (!enabled() || !tab.threadId || tab.busy || tab.starting || !tab.server || tab.server.closed ||
         typeof text !== "string" || !text.trim() || text.length > 100000) return;
     const folders = vscode.workspace.workspaceFolders || [];
     if (folders.length !== 1 || folders[0].uri.fsPath !== tab.cwd) {
@@ -212,16 +225,22 @@ function registerExperimentalCodex(vscode, context) {
       return;
     }
     tab.busy = true;
+    tab.starting = true;
+    tab.completedTurnId = null;
     tab.status = "Working…";
     tab.messages.push({ role: "You", text });
     if (view) void view.webview.postMessage({ type: "accepted", key: tab.key, text });
     render();
     try {
-      // The turn/started notification supplies the ID before streamed items.
-      await tab.server.request("turn/start", { threadId: tab.threadId, input: [{ type: "text", text }], cwd: tab.cwd, ...turnPolicy });
+      const result = await tab.server.request("turn/start", { threadId: tab.threadId, input: [{ type: "text", text }], cwd: tab.cwd, ...turnPolicy });
+      const id = result?.turn?.id;
+      if (typeof id !== "string" || !id || (tab.turnId && tab.turnId !== id) || (tab.completedTurnId && tab.completedTurnId !== id)) throw new Error("Unexpected turn ID; reconnect before retrying");
+      if (tab.busy) tab.turnId = id;
     } catch (error) {
       tab.server.close();
       tab.status = error.message;
+    } finally {
+      tab.starting = false;
       render();
     }
   }
@@ -232,7 +251,7 @@ function registerExperimentalCodex(vscode, context) {
       view.webview.options = { enableScripts: true, localResourceRoots: [] };
       view.webview.html = sidebarHtml();
       const sub = view.webview.onDidReceiveMessage(async message => {
-        if (!enabled() || !message || typeof message !== "object") return;
+        if (view !== nextView || !enabled() || !message || typeof message !== "object") return;
         if (message.type === "ready") return render();
         if (message.type === "new") return createTab();
         const tab = tabs.get(message.key);
@@ -245,7 +264,9 @@ function registerExperimentalCodex(vscode, context) {
           persist();
           return render();
         }
-        if (message.type === "stop" && tab.busy && tab.turnId && !tab.server.closed) {
+        if (message.type === "stop" && tab.busy && tab.turnId && !tab.interrupting && !tab.server.closed) {
+          tab.interrupting = true;
+          render();
           try { await tab.server.request("turn/interrupt", { threadId: tab.threadId, turnId: tab.turnId }); }
           catch (error) { tab.server.close(); tab.status = error.message; render(); }
         }
