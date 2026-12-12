@@ -133,6 +133,64 @@ class ColdStartTests(unittest.TestCase):
                          {'version': 1, 'ok': True, 'result': second_options})
         self.assertEqual(loads, [resolve({'options': first_options})])
 
+    def test_incompatible_runner_configurations_isolate_concurrent_acquisition(self):
+        spec = importlib.util.spec_from_file_location(
+            'inference_runner_identity', ROOT / 'scripts/inference-runner-identity.py')
+        identity = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(identity)
+        defaults = {'num_ctx': 4096, 'num_batch': 128, 'num_gpu': 1}
+
+        def resolve(payload):
+            return identity.runner_identity('ollama', 'a' * 64, defaults, payload)
+
+        # Hold the baseline cold start while incompatible requests complete.
+        # A compatible request must still join the original pending load.
+        baseline = {'options': {}, 'prompt': 'baseline'}
+        compatible = {'options': {'temperature': 0.9}, 'prompt': 'compatible'}
+        incompatible = [
+            {'options': {'num_ctx': 8192}, 'prompt': 'context'},
+            {'options': {'num_batch': 256}, 'prompt': 'batch'},
+            {'options': {'num_gpu': 0}, 'prompt': 'device'},
+        ]
+        baseline_key = resolve(baseline)
+        loads = []
+        runners = {}
+
+        def load(key):
+            loads.append(key)
+            runner = runners.setdefault(key, object())
+            if key == baseline_key:
+                self.started.set()
+                self.wait(self.release)
+            return runner
+
+        def execute(runner, payload):
+            return runner, payload['prompt']
+
+        handler = self.coordinator.model_handler(resolve, load, execute)
+        first = self.pool.submit(handler, baseline)
+        try:
+            self.wait(self.started)
+            for payload in incompatible:
+                with self.subTest(options=payload['options']):
+                    key = resolve(payload)
+                    self.assertNotEqual(key, baseline_key)
+                    other_runner, prompt = self.pool.submit(handler, payload).result(5)
+                    self.assertIs(other_runner, runners[key])
+                    self.assertIsNot(other_runner, runners[baseline_key])
+                    self.assertEqual(prompt, payload['prompt'])
+            second = self.pool.submit(handler, compatible)
+            self.wait(self.joined)
+            self.assertFalse(first.done())
+            self.assertFalse(second.done())
+        finally:
+            self.release.set()
+
+        self.assertEqual(first.result(5), (runners[baseline_key], 'baseline'))
+        self.assertEqual(second.result(5), (runners[baseline_key], 'compatible'))
+        self.assertEqual(loads, [baseline_key] + [resolve(p) for p in incompatible])
+        self.assertEqual(len(set(runners.values())), 4)
+
     def test_start_failure_reaches_waiters_and_cools_down(self):
         calls = []
 
