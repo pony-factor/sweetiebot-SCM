@@ -122,6 +122,38 @@ from model-server requests. This documentation-only audit does not claim that
 runtime migration, live concurrency, or external model residency has been
 verified; those require a running supported installation and later tasks.
 
+### Required migration regressions
+
+The existing required Checks workflow runs the migration regression files in
+its ordinary test groups, without a second overlapping suite. The inventory
+validator in `scripts/ci/ci-test-runner.py` requires every file in the explicit
+`INFERENCE_REGRESSIONS` feature map to remain assigned to an ordinary group.
+The installation CI routing regression also checks that each owner is in the
+workflow matrix and that removing any mapped file is detected.
+
+| Feature | Required CI group(s) |
+| --- | --- |
+| Commit generation (foreground, background, async, and Codex context) | Commit system |
+| Core ML backend | Commit system |
+| Draft and manual commit-subject spelling | Commit system |
+| Manual local text spelling and title suggestions | Commit system |
+| Filename spelling | EFS and workspace search |
+| Workspace embeddings and Ask Ollama | EFS and workspace search |
+| Inline PR review replies | GitHub pull requests |
+| Sensitive text classification and push protection | Commit system |
+| Sensitive media classification and native OCR | Commit system |
+| Post-commit Inkwell handoff | Commit system |
+| Settings and standalone model selection | Installation and configuration; Browser and UI |
+| Shared manager, IPC, scheduling, lifecycle, and local transport | Commit system; Security and workspace trust; Installation and configuration |
+
+Run `python3 scripts/ci/ci-test-runner.py verify` to check the inventory, then
+run each owning group with `python3 scripts/ci/ci-test-runner.py run GROUP`
+using the Python, Node, and browser dependencies configured by Checks. The
+feature map is an assignment guarantee, not a claim that tests passed; inspect
+the required CI result for the exact PR head. The fixtures cover Sweetiebot's
+managed request paths and the Inkwell handoff, not live model quality or the
+external Inkwell implementation.
+
 ### Current concurrency limits
 
 Local Inference settings and Diagnostics display the current account-wide global

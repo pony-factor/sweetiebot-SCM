@@ -776,6 +776,10 @@ def serve_forever(server, handlers, stop, timeout=DEFAULT_TIMEOUT, *, authorize,
                 if stop.is_set():
                     break
                 raise
+            if stop.is_set():
+                connection.close()
+                capacity.release()
+                break
             try:
                 future = executor.submit(
                     serve_connection, connection, handlers, timeout, authorize=authorize
@@ -856,6 +860,61 @@ def manager_available(path):
         except (ConnectionRefusedError, FileNotFoundError):
             return False
         return True
+
+
+def restart_control_path(path):
+    """Use a separate, narrowly scoped control socket, not the inference RPC."""
+    return path.with_name(path.name + ".ctl")
+
+
+def serve_restart_control(server, stop, trusted_root):
+    """Accept only a fixed graceful restart request from the trusted launch tree."""
+    server.settimeout(0.25)
+    while not stop.is_set():
+        try:
+            connection, _address = server.accept()
+        except socket.timeout:
+            continue
+        with connection:
+            try:
+                peer = peer_credentials(connection)
+                if (peer.uid != os.getuid()
+                        or not is_trusted_descendant(peer.pid, *trusted_root)):
+                    continue
+                deadline = time.monotonic() + 1
+                message = read_frame(connection, deadline)
+                if (not isinstance(message, dict) or set(message) != {"restart"}
+                        or message["restart"] is not True or stop.is_set()):
+                    continue
+                # Stop accepting new inference work; serve_forever drains its
+                # admitted handlers before the supervised process exits.
+                stop.set()
+                write_frame(connection, {"accepted": True}, deadline)
+            except (OSError, IPCError, ValueError):
+                # No request replay or process signalling on a failed handshake.
+                continue
+
+
+def restart_manager(*, socket_path=None, trusted_root=None):
+    """Request a graceful restart of an existing manager in this launch tree."""
+    root = trusted_root if trusted_root is not None else trusted_launch_root()
+    if not is_trusted_descendant(os.getpid(), *root):
+        raise IPCError("The inference manager belongs to another launch tree")
+    path = Path(socket_path) if socket_path is not None else endpoint(root)
+    control = restart_control_path(path)
+    try:
+        check_socket(control)
+        deadline = time.monotonic() + 2
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as connection:
+            connection.settimeout(remaining(deadline))
+            connection.connect(str(control))
+            write_frame(connection, {"restart": True}, deadline)
+            result = read_frame(connection, deadline)
+        if (not isinstance(result, dict) or set(result) != {"accepted"}
+                or result["accepted"] is not True):
+            raise IPCError("Invalid restart acknowledgement")
+    except (OSError, IPCError, ValueError):
+        raise IPCError("Restart was not acknowledged. Check the manager before retrying.") from None
 
 
 def ensure_manager(*, socket_path=None, command=None, startup_timeout=5,
