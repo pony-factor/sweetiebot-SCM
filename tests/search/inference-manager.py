@@ -240,6 +240,7 @@ class InferenceManagerTests(unittest.TestCase):
             real_slot = scheduler.request_slot
 
             commit_finished = threading.Event()
+            privacy_admitted = threading.Event()
 
             def slot(*args, **kwargs):
                 if kwargs["operation"] in scheduler.INFERENCE_ENDPOINTS:
@@ -286,6 +287,8 @@ class InferenceManagerTests(unittest.TestCase):
                                 loads.append(key)
                             executions.append((self.path, payload, runners[key]))
                         if key[1] == 8192:
+                            if self.path == "/api/chat":
+                                privacy_admitted.set()
                             simultaneous.wait()
                         # Prove both leases overlap above, then sequence completion so
                         # best-effort diagnostics do not race for their nonblocking lock.
@@ -340,6 +343,11 @@ class InferenceManagerTests(unittest.TestCase):
             privacy = sensitive_context.LocalOllama(origin)
             with ThreadPoolExecutor(max_workers=2) as pool:
                 scan = pool.submit(privacy.request, "/api/chat", privacy_payload, 15)
+                # The privacy client acquires an exclusive metadata/status lease
+                # before its shared generation lease. Let that preflight finish
+                # before starting commit generation, otherwise the fixture barrier
+                # can deadlock behind the exclusive lease.
+                self.assertTrue(privacy_admitted.wait(5), "Privacy preflight did not finish")
                 commit = pool.submit(ai_commit.ollama_json, "/api/generate",
                                      commit_payload, timeout=15)
                 commit.add_done_callback(lambda _future: commit_finished.set())
