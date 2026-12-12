@@ -415,12 +415,18 @@ class InferenceManagerTests(unittest.TestCase):
             with self.assertRaises(urllib.error.URLError):
                 manager.handle_request(request, wake)
             recovery.recover.assert_not_called()
-            self.assertEqual(len(opener.requests), 1)
+            self.assertEqual([req.get_method() for req, _ in opener.requests], ["GET"])
             with self.assertRaises(urllib.error.URLError):
                 manager.handle_request(request, wake)
         self.assertEqual([req.get_method() for req, _ in opener.requests], ["GET", "GET", "POST"])
         self.assertEqual(opener.requests[-1][0].full_url, manager.OLLAMA_BASE + "/api/show")
+        # A refused verification connection may recover the service for future
+        # callers, but must not submit generation for the failed request.
         recovery.recover.assert_called_once()
+        base, budget = recovery.recover.call_args.args
+        self.assertEqual(base, manager.OLLAMA_BASE)
+        self.assertGreater(budget, 0)
+        self.assertLessEqual(budget, 5)
 
     def test_queue_wait_metadata_is_opt_in_for_commit_generation(self):
         provider_result = {"response": '{"subject":"Route through manager"}'}

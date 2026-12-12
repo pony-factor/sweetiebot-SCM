@@ -117,6 +117,20 @@ def read_diagnostics():
     inference = read_inference_diagnostics()
     finished = [e for e in inference if e["event"] == "inference_finished"]
     queue_times = [e["queue_ms"] for e in finished if "queue_ms" in e]
+    # Keep every value tied to the same retained observation. A failed admitted
+    # request can invalidate previous residency; never substitute older totals.
+    memory_event = max(
+        (e for e in finished if e["source"] != "coreml"
+         and e["operation"] in ("/api/generate", "/api/chat", "/api/embed", "/api/embeddings")
+         and "duration_ms" in e),
+        key=lambda e: e["timestamp"], default=None,
+    )
+    memory_sample = ({
+        key: memory_event.get(key) for key in (
+            "timestamp", "ollama_weight_estimate_bytes", "ollama_model_bytes",
+            "ollama_vram_bytes", "ollama_reconciled_bytes",
+        )
+    } if memory_event is not None else None)
     recent = sorted(events + inference, key=lambda e: e["timestamp"], reverse=True)
     counts = Counter(event["event"] for event in events)
     durations = [e["duration_ms"] for e in events
@@ -140,6 +154,7 @@ def read_diagnostics():
             "inferenceFailed": sum(e["outcome"] in ("failed", "queue_timeout", "queue_full", "cancelled", "abandoned") for e in finished),
             "inferenceQueueTimeouts": sum(e["outcome"] == "queue_timeout" for e in finished),
             "averageInferenceQueueMs": round(sum(queue_times) / len(queue_times)) if queue_times else None,
+            "inferenceMemorySample": memory_sample,
         },
     }
 
@@ -181,6 +196,16 @@ DIAGNOSTICS_PANEL = """
 <button type="button" id="diagnostics-refresh">Refresh</button>
 <button type="button" id="diagnostics-export" disabled>Export report</button>
 </div>
+<h3>Inference memory — Ollama</h3>
+<p class="status">Latest retained sample after an admitted inference request, not a live system memory reading. Model-weight estimates exclude context and KV cache. Reported VRAM can overlap model allocations; do not add the two. The reconciled estimate uses the larger of estimated weights and observed allocation for each runner. Core ML memory is not measured by these counters.</p>
+<div class="diagnostics-stats" aria-live="polite">
+<div class="diagnostics-stat"><strong id="diag-memory-weights">—</strong><small>Estimated model weights</small></div>
+<div class="diagnostics-stat"><strong id="diag-memory-models">—</strong><small>Observed model allocation</small></div>
+<div class="diagnostics-stat"><strong id="diag-memory-vram">—</strong><small>Observed VRAM allocation</small></div>
+<div class="diagnostics-stat"><strong id="diag-memory-reconciled">—</strong><small>Reconciled memory estimate</small></div>
+</div>
+<p class="status" id="diag-memory-sample-time" aria-live="polite">No retained Ollama inference memory sample.</p>
+<h3>Request activity</h3>
 <div class="diagnostics-stats" aria-live="polite">
 <div class="diagnostics-stat"><strong id="diag-pending">—</strong><small>Pending commits</small></div>
 <div class="diagnostics-stat"><strong id="diag-generating">—</strong><small>Generating titles</small></div>
@@ -223,6 +248,22 @@ if (diagnosticsRoot) {
       : abs < 27648000 ? ['month', 2592000]
       : ['year', 31536000];
     return relativeFormatter.format(Math.round(diff / seconds), unit);
+  }
+  function formatInferenceMemory(value) {
+    if (!Number.isSafeInteger(value) || value < 0) return 'Unavailable';
+    if (value > 0 && value < 104857.6) return '<0.1 MiB';
+    return (value / 1048576).toFixed(1) + ' MiB';
+  }
+  function renderInferenceMemory(sample) {
+    for (const [id, key] of [
+      ['diag-memory-weights', 'ollama_weight_estimate_bytes'],
+      ['diag-memory-models', 'ollama_model_bytes'],
+      ['diag-memory-vram', 'ollama_vram_bytes'],
+      ['diag-memory-reconciled', 'ollama_reconciled_bytes']
+    ]) document.getElementById(id).textContent = formatInferenceMemory(sample?.[key]);
+    document.getElementById('diag-memory-sample-time').textContent = sample?.timestamp
+      ? 'Last retained sample: ' + new Date(sample.timestamp).toLocaleString()
+      : 'No retained Ollama inference memory sample.';
   }
   const cell = (row, value) => {
     const td = document.createElement('td');
@@ -289,7 +330,11 @@ if (diagnosticsRoot) {
           Number.isFinite(event.queue_ms) && ('queue ' + event.queue_ms + 'ms'),
           Number.isFinite(event.reserve_mib) && ('reserved ' + event.reserve_mib + ' MiB'),
           Number.isFinite(event.available_mib) && ('available ' + event.available_mib + ' MiB'),
-          Number.isFinite(event.active_count) && ('active at admission ' + event.active_count)
+          Number.isFinite(event.active_count) && ('active at admission ' + event.active_count),
+          Number.isSafeInteger(event.ollama_weight_estimate_bytes) && ('estimated weights ' + formatInferenceMemory(event.ollama_weight_estimate_bytes)),
+          Number.isSafeInteger(event.ollama_model_bytes) && ('observed model allocation ' + formatInferenceMemory(event.ollama_model_bytes)),
+          Number.isSafeInteger(event.ollama_vram_bytes) && ('observed VRAM ' + formatInferenceMemory(event.ollama_vram_bytes)),
+          Number.isSafeInteger(event.ollama_reconciled_bytes) && ('reconciled estimate ' + formatInferenceMemory(event.ollama_reconciled_bytes))
         ].filter(Boolean).join(' · ') || '—');
         eventRows.appendChild(row);
     }
@@ -334,6 +379,7 @@ if (diagnosticsRoot) {
         ['diag-inference-failed', summary.inferenceFailed ?? '—'],
         ['diag-inference-queue', Number.isFinite(summary.averageInferenceQueueMs) ? (summary.averageInferenceQueueMs / 1000).toFixed(2) + 's' : '—']
       ]) document.getElementById(id).textContent = String(value);
+      renderInferenceMemory(summary.inferenceMemorySample);
       jobRows.replaceChildren();
       if (!diagnosticsReport.jobs.length) placeholder(jobRows, 5, 'No pending background commits.');
       for (const job of diagnosticsReport.jobs) {
@@ -362,6 +408,7 @@ if (diagnosticsRoot) {
         + ' · ' + summary.eventsRetained + ' retained events · '
         + summary.generated + ' timed titles · ' + summary.fallbacks + ' fallbacks';
     } catch (error) {
+      renderInferenceMemory(null);
       renderConcurrencyLimits(null);
       diagStatus.textContent = 'Diagnostics unavailable: ' + error.message;
     } finally {
