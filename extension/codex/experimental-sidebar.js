@@ -3,7 +3,7 @@
 const { spawn } = require("node:child_process");
 const { createInterface } = require("node:readline");
 const { sidebarHtml } = require("./experimental-sidebar-view");
-const { MAX_DIFF, MAX_ATTACHMENTS, bounded, normalizeModels, projectItem, upsertItem, workspaceFile, attachmentFor } = require("./experimental-sidebar-features");
+const { MAX_DIFF, MAX_ATTACHMENTS, bounded, normalizeModels, projectItem, upsertItem, workspaceFile, attachmentFor, parseFileReference } = require("./experimental-sidebar-features");
 
 const VIEW = "sweetiebot.experimentalCodex";
 const SETTING = "experimentalCodexSidebar";
@@ -128,7 +128,7 @@ function registerExperimentalCodex(vscode, context, makeServer = (...args) => ne
     if (!view) return;
     void view.webview.postMessage({ type: "state", available: Boolean(workspaceCwd()), tabs: [...tabs.values()].map(t => ({
       key: t.key, label: t.label, status: t.status, busy: t.busy, starting: Boolean(t.starting),
-      cancellable: Boolean(t.turnId && t.busy && !t.interrupting), canSend: Boolean(t.threadId && !t.busy && !t.starting && !t.configuring && t.server && !t.server.closed), reconnectable: Boolean(t.threadId && !t.busy && (!t.server || t.server.closed)), messages: t.messages.map(({ files, ...m }) => ({ ...m, files: files?.map(f => f.path) })),
+      cancellable: Boolean(t.turnId && t.busy && !t.interrupting), canSend: Boolean(t.threadId && !t.busy && !t.starting && !t.configuring && t.server && !t.server.closed), reconnectable: Boolean(t.threadId && !t.busy && (!t.server || t.server.closed)), messages: t.messages.map(({ files, approvalCommand, ...m }) => ({ ...m, files: files?.map(f => f.path) })),
       model: t.model?.label || "Current model", effort: t.effort || "Current effort", writeMode: Boolean(t.writeMode),
       attachments: (t.attachments || []).map(a => a.name), hasDiff: Boolean(t.diff), configuring: Boolean(t.configuring)
     })) });
@@ -152,7 +152,7 @@ function registerExperimentalCodex(vscode, context, makeServer = (...args) => ne
     const available = params.availableDecisions;
     if (Array.isArray(available) && !available.includes("accept")) return decline();
     const item = tab.messages.find(m => m.id === params.itemId && m.turnId === tab.turnId);
-    const preview = method === "item/commandExecution/requestApproval" ? (typeof params.command === "string" ? params.command : item?.text) : item?.files?.length && item.files.every(f => f.diff) ? item.files.map(f => f.path + "\n" + f.diff).join("\n\n") : null;
+    const preview = method === "item/commandExecution/requestApproval" ? (typeof params.command === "string" ? params.command : item?.approvalCommand) : item?.files?.length && item.files.every(f => f.diff) ? item.files.map(f => f.path + "\n" + f.diff).join("\n\n") : null;
     if (typeof preview !== "string" || !preview || preview.length > 10000) return decline();
     const pending = tab.approvals ||= new Map();
     if (pending.has(id)) return;
@@ -365,14 +365,27 @@ function registerExperimentalCodex(vscode, context, makeServer = (...args) => ne
       if (message.type === "diff" && tab.diff) {
         const doc = await vscode.workspace.openTextDocument({ language: "diff", content: tab.diff });
         if (live(tab)) await vscode.window.showTextDocument(doc, { preview: true });
-      } else if (message.type === "file" && typeof message.path === "string") {
-        // Only a recorded file-change item can supply the target, never a free-form command or URI.
-        if (!tab.messages.some(m => m.files?.some(f => f.path === message.path))) return;
-        const file = await workspaceFile(tab.cwd, message.path);
+      } else if (message.type === "file") {
+        let requested, line = null;
+        if (typeof message.ref === "string" && message.diff !== true) {
+          const parsed = parseFileReference(message.ref);
+          if (!parsed || !tab.messages.some(m => m.role === "Codex" && [...m.text.matchAll(/\[[^\]\n]+\]\(([^)\n]+)\)/g)].some(match => match[1] === message.ref))) return;
+          requested = parsed.path;
+          line = parsed.line;
+        } else {
+          if (typeof message.path !== "string" || !tab.messages.some(m => m.files?.some(f => f.path === message.path))) return;
+          requested = message.path;
+        }
+        const file = await workspaceFile(tab.cwd, requested);
         if (!live(tab)) return;
         const uri = vscode.Uri.file(file.path);
         if (message.diff === true) await vscode.commands.executeCommand("git.openChange", uri);
-        else await vscode.window.showTextDocument(await vscode.workspace.openTextDocument(uri), { preview: true });
+        else {
+          const doc = await vscode.workspace.openTextDocument(uri);
+          if (!live(tab)) return;
+          const selection = line ? new vscode.Range(Math.min(line - 1, Math.max(0, doc.lineCount - 1)), 0, Math.min(line - 1, Math.max(0, doc.lineCount - 1)), 0) : undefined;
+          await vscode.window.showTextDocument(doc, { preview: true, ...(selection ? { selection } : {}) });
+        }
       }
     } catch { if (live(tab)) void vscode.window.showWarningMessage("Could not open the workspace file or diff."); }
   }
