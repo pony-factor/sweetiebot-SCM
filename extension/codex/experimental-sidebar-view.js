@@ -17,7 +17,7 @@ function sidebarHtml() {
     '<section class="sessions" aria-label="Sessions"><div class="heading"><h2>Sessions</h2><div class="actions"><button type="button" id="history">History</button><button type="button" id="resumeId">Open ID…</button><button type="button" id="new">+ New chat</button></div></div>' +
     '<input id="filter" type="search" aria-label="Filter sessions" placeholder="Filter sessions"><div id="tabs" role="group" aria-label="Chat sessions"></div></section>' +
     '<main class="conversation"><div class="heading chat-heading"><h2 id="chat-title">Conversation</h2><div class="actions"><button type="button" id="diff" title="Open turn patch in a native editor">Patch</button><button type="button" id="rename" title="Rename session">Rename</button><button type="button" id="close" title="Close idle session">Close</button></div></div>' +
-    '<div id="thread-id" class="muted"></div><div id="worktree" class="muted"></div><div id="status" role="status" class="muted"></div><div class="actions history-page"><button type="button" id="olderMessages">Older</button><span id="messagePage" class="muted"></span><button type="button" id="newerMessages">Newer</button></div><div id="messages" role="region" aria-label="Messages" tabindex="0"></div>' +
+    '<div id="thread-id" class="muted"></div><div id="worktree" class="muted"></div><div id="status" role="status" class="muted"></div><div id="elapsed" class="muted"></div><div class="actions history-page"><button type="button" id="olderMessages">Older</button><span id="messagePage" class="muted"></span><button type="button" id="newerMessages">Newer</button></div><div id="messages" role="region" aria-label="Messages" tabindex="0"></div>' +
     '<section id="queue-panel" hidden aria-label="Queued prompts"><div class="heading"><h2 id="queue-title">Queue</h2><div class="actions"><button type="button" id="queuePause">Pause</button><button type="button" id="queueResume">Resume</button></div></div><div id="queue-items"></div></section><form id="composer"><label class="sr-only" for="draft">Message</label><div class="actions"><button type="button" id="model">Model</button><button type="button" id="permissions">Read-only</button></div><div class="actions"><button type="button" id="attach">Attach…</button><button type="button" id="clearAttachments">Clear</button><span class="muted" id="attachments"></span></div><textarea id="draft" rows="3" placeholder="Ask Codex…"></textarea>' +
     '<div class="composer-actions"><span class="muted" id="hint">Ctrl/⌘ + Enter to send</span><button type="button" id="reconnect">Reconnect</button><button type="button" id="stop">Stop</button><button type="button" id="queue" title="Save an unsent read-only prompt locally in this workspace">Queue</button><button id="send" type="submit">Send</button></div></form></main>' +
     '<script nonce="' + nonce + '">(' + webviewMain.toString() + ')(document,window,acquireVsCodeApi(),(' + renderConversationMarkdown.toString() + '));</script></body></html>';
@@ -56,6 +56,13 @@ function webviewMain(document = globalThis.document, window = globalThis.window,
   let available = false;
   const current = () => tabs.find(tab => tab.key === selected);
   const send = (type, extra = {}) => vscode.postMessage({ type, key: selected, ...extra });
+  function updateElapsed() {
+    const tab = current();
+    const ms = tab?.busy && Number.isFinite(tab.startedAt) ? Math.max(0, Date.now() - tab.startedAt) : tab?.durationMs;
+    const seconds = Math.floor(ms / 1000);
+    byId("elapsed").textContent = Number.isFinite(ms) ? (tab?.busy ? "Working · " : "Last turn · ") + Math.floor(seconds / 60) + ":" + String(seconds % 60).padStart(2, "0") : "";
+  }
+  window.setInterval?.(updateElapsed, 1000);
 
   function select(key) {
     if (key === selected) return;
@@ -156,6 +163,7 @@ function webviewMain(document = globalThis.document, window = globalThis.window,
     }
     const tab = current();
     renderSessions();
+    updateElapsed();
     byId("chat-title").textContent = tab?.label || "Conversation";
     byId("thread-id").textContent = tab?.threadId ? "Thread: " + tab.threadId : "";
     byId("worktree").textContent = tab?.cwd ? "Worktree: " + tab.cwd : "";
@@ -165,6 +173,7 @@ function webviewMain(document = globalThis.document, window = globalThis.window,
     const nearBottom = messages.scrollHeight - messages.clientHeight - messages.scrollTop < 40;
     const previousTop = messages.scrollTop;
     const nextMessages = tab?.messages || [];
+    if (pages.has(selected) && pages.get(selected) >= nextMessages.length) pages.delete(selected);
     const end = Math.min(pages.get(selected) ?? nextMessages.length, nextMessages.length);
     const start = Math.max(0, end - PAGE_SIZE);
     byId("olderMessages").hidden = start === 0;
@@ -172,12 +181,15 @@ function webviewMain(document = globalThis.document, window = globalThis.window,
     byId("messagePage").textContent = nextMessages.length > PAGE_SIZE ? (start + 1) + "–" + end + " of " + nextMessages.length : "";
     if (changed) renderedNodes = new Map();
     const nextNodes = new Map();
+    let contentChanged = changed;
     for (let index = start; index < end; index++) {
       const message = nextMessages[index];
       const identity = JSON.stringify([index, message.turnId, message.id, message.role]);
       const signature = JSON.stringify(message);
       const prior = renderedNodes.get(identity);
-      const entry = prior?.signature === signature ? prior : { ...renderMessage(message, selected, index, prior), signature };
+      const same = prior?.signature === signature;
+      if (!same) contentChanged = true;
+      const entry = same ? prior : { ...renderMessage(message, selected, index, prior), signature };
       nextNodes.set(identity, entry);
     }
     const nodes = [...nextNodes.values()].map(entry => entry.node);
@@ -185,7 +197,7 @@ function webviewMain(document = globalThis.document, window = globalThis.window,
     if (membershipChanged) messages.replaceChildren(...nodes);
     renderedNodes = nextNodes;
     if (changed) messages.scrollTop = scrollPositions.get(selected) ?? messages.scrollHeight;
-    else if (nearBottom && !pages.has(selected)) messages.scrollTop = messages.scrollHeight;
+    else if ((contentChanged || membershipChanged) && nearBottom && !pages.has(selected)) messages.scrollTop = messages.scrollHeight;
     else messages.scrollTop = previousTop;
     renderedKey = selected;
     byId("composer").hidden = !tab;
