@@ -488,7 +488,7 @@ class FilenameSpellcheckTests(unittest.TestCase):
         response = {"response": '{"filename":"finra-dropping.wd"}'}
         with patch.object(
             ai_commit, "configured_spellcheck_model", return_value="spell:test"
-        ), patch.object(ai_commit, "ollama_json", return_value=response) as request:
+        ), patch.object(ai_commit, "spellcheck_json", return_value=response) as request:
             self.assertEqual(ai_commit.spellcheck_filename("finra-droppn.wd"), "finra-dropping.wd")
         request.assert_called_once()
         self.assertEqual(request.call_args.args[0], "/api/generate")
@@ -501,7 +501,7 @@ class FilenameSpellcheckTests(unittest.TestCase):
         self.assertEqual(request.call_args.kwargs["timeout"], 60)
 
     def test_hidden_or_nonword_filenames_skip_inference(self):
-        with patch.object(ai_commit, "ollama_json") as request:
+        with patch.object(ai_commit, "spellcheck_json") as request:
             self.assertIsNone(ai_commit.spellcheck_filename(".env"))
             self.assertIsNone(ai_commit.spellcheck_filename("123"))
         request.assert_not_called()

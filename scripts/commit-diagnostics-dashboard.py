@@ -22,7 +22,8 @@ import re
 
 from sweetiebot_diagnostics import log_path
 from ollama_scheduler import (read_concurrency_limits, read_inference_diagnostics,
-                              probe_running_models, reconcile_running_models)
+                              read_cancellable_requests, probe_running_models,
+                              reconcile_running_models)
 import inference_ipc
 
 MARKER = "sweetiebot-background-commit.json"
@@ -140,6 +141,9 @@ def read_diagnostics():
     """Never expose messages, prompts, diffs, or raw job journal contents."""
     jobs, events = _active_jobs(), _events()
     inference = read_inference_diagnostics()
+    from ollama_scheduler import read_inference_load
+
+    load = read_inference_load()
     finished = [e for e in inference if e["event"] == "inference_finished"]
     queue_times = [e["queue_ms"] for e in finished if "queue_ms" in e]
     admitted_waits = sorted(e["queue_ms"] for e in finished if "duration_ms" in e and "queue_ms" in e)
@@ -179,6 +183,7 @@ def read_diagnostics():
         "events": recent[:60],
         "residentModels": resident_models(),
         "concurrencyLimits": read_concurrency_limits(),
+        "cancellableInference": read_cancellable_requests(),
         "summary": {
             "pending": len(jobs),
             "generating": sum(j["phase"] == "generating" for j in jobs),
@@ -190,6 +195,8 @@ def read_diagnostics():
             "eventsRetained": len(recent),
             "inferenceCompleted": sum(e["outcome"] == "completed" for e in finished),
             "inferenceFailed": sum(e["outcome"] in ("failed", "queue_timeout", "queue_full", "cancelled", "abandoned") for e in finished),
+            "inferenceActive": load["active"],
+            "inferenceQueueDepth": load["queued"],
             "inferenceQueueTimeouts": sum(e["outcome"] == "queue_timeout" for e in finished),
             "averageInferenceQueueMs": round(sum(queue_times) / len(queue_times)) if queue_times else None,
             "p95AdmittedQueueMs": admitted_waits[(95 * len(admitted_waits) + 99) // 100 - 1] if admitted_waits else None,
@@ -233,7 +240,7 @@ CONCURRENCY_LIMITS_PANEL = """
 
 DIAGNOSTICS_PANEL = """
 <div class="diagnostics" id="diagnostics-dashboard">
-<p class="status">Live background commit queues and retained inference queued, admitted, and finished events across features. This view is read-only.</p>
+<p class="status">Live background commit queues and retained inference queued, admitted, and finished events across features. Use the live request controls below to cancel supported inference requests.</p>
 <div class="diagnostics-toolbar">
 <small>Operational metadata is logged by default. Enable Explain AI commit title choices in AI settings to include validated generated titles and optional explanations in local logs and JSON exports. Prompts, staged source code/diffs, chat context, commit bodies, credentials, and raw model responses are never logged. Queue errors may include local paths.</small>
 <label><input type="checkbox" id="diagnostics-auto-refresh" checked> Auto-refresh (10s)</label>
@@ -263,6 +270,8 @@ DIAGNOSTICS_PANEL = """
 <div class="diagnostics-stat"><strong id="diag-blocked">—</strong><small>Blocked</small></div>
 <div class="diagnostics-stat"><strong id="diag-retries">—</strong><small>Logged retries</small></div>
 <div class="diagnostics-stat"><strong id="diag-duration">—</strong><small>Average generation</small></div>
+<div class="diagnostics-stat"><strong id="diag-inference-active">—</strong><small>Active inference leases</small></div>
+<div class="diagnostics-stat"><strong id="diag-inference-depth">—</strong><small>Inference queue depth</small></div>
 <div class="diagnostics-stat"><strong id="diag-inference-completed">—</strong><small>Inference requests completed</small></div>
 <div class="diagnostics-stat"><strong id="diag-inference-failed">—</strong><small>Inference requests failed or cancelled</small></div>
 <div class="diagnostics-stat"><strong id="diag-inference-queue">—</strong><small>Average inference queue wait</small></div>
@@ -273,14 +282,19 @@ DIAGNOSTICS_PANEL = """
 <p class="status">Queue latency measures scheduler wait, not generation. The average includes finished requests that never reached admission; the 95th percentile includes only admitted requests. Ollama reports load duration for both warm and cold requests, so it is a cold-start proxy, not proof of a reload. Core ML measures actual model-cache misses (warm hits report zero). Older backends or requests without timing are unavailable, not zero.</p>
 <p class="status" id="diag-load-samples" aria-live="polite"></p>
 <p id="diagnostics-status" role="status" aria-live="polite">Loading diagnostics…</p>
+<p class="status">Active inference leases and queue depth are live account-wide scheduler snapshots, including metadata requests and exclusive prewarming or unloading. They count admitted work, not confirmed backend execution; a dash means the snapshot is unavailable. Unmanaged inference is not counted.</p>
 """ + CONCURRENCY_LIMITS_PANEL + """
+<h3>Cancellable inference requests</h3>
+<p class="status">Live requests from cancellation-aware extension clients across windows. Cancelling a queued request prevents admission; cancelling an admitted request asks its transport to stop. Its lease remains held until transport cleanup. Blocking Python and Core ML requests are not yet supported. No model or shared service is stopped.</p>
+<p id="diagnostics-cancel-status" role="status" aria-live="polite"></p>
+<div class="diagnostics-scroll"><table class="diagnostics-table"><thead><tr><th>Request</th><th>Feature</th><th>Operation</th><th>Priority</th><th>State</th><th>Action</th></tr></thead><tbody id="diagnostics-inference-controls"></tbody></table></div>
 <h3>Currently resident models</h3>
 <p class="status">Live local Ollama runners and Core ML runners observed by this launcher's inference manager. Unavailable is not the same as empty. Model names are displayed locally and omitted from report exports.</p>
 <div class="diagnostics-scroll"><table class="diagnostics-table"><thead><tr><th>Backend</th><th>Resident model</th></tr></thead><tbody id="diagnostics-resident-models"></tbody></table></div>
 <h3>Queued commits — all repositories</h3>
 <div class="diagnostics-scroll"><table class="diagnostics-table"><thead><tr><th>Repository</th><th>Branch</th><th>Phase / issue</th><th>Job ID</th><th>Commit</th></tr></thead><tbody id="diagnostics-jobs"></tbody></table></div>
 <h3>Recent diagnostic events</h3>
-<p class="status">Counts and averages use only retained logs (up to four commit log files and two inference log files). Inference diagnostics report request lifecycle, not model answer quality; a queued or admitted request without a finish can indicate an interrupted process or a dropped/rotated record. New successful AI generations show their final title only when Explain AI commit title choices is enabled; earlier events cannot be reconstructed.</p>
+<p class="status">Historical inference counts and averages use only retained logs (up to four commit log files and two inference log files). Inference diagnostics report request lifecycle, not model answer quality; a queued or admitted request without a finish can indicate an interrupted process or a dropped/rotated record. New successful AI generations show their final title only when Explain AI commit title choices is enabled; earlier events cannot be reconstructed.</p>
 <div class="diagnostics-scroll"><table class="diagnostics-table"><thead><tr><th>Time</th><th>Repository</th><th>Job ID</th><th>Commit</th><th>Event</th><th>Final title</th><th>Duration</th><th>Details</th></tr></thead><tbody id="diagnostics-events"></tbody></table></div>
 </div>
 """
@@ -354,6 +368,55 @@ if (diagnosticsRoot) {
         cell(row, name);
         rows.appendChild(row);
       }
+    }
+  }
+  const pendingCancellations = new Set();
+  function renderCancellationRows(requests) {
+    const rows = document.getElementById('diagnostics-inference-controls');
+    if (!rows) return;
+    rows.replaceChildren();
+    if (!requests.length) placeholder(rows, 6, 'No cancellable inference requests.');
+    for (const request of requests) {
+      const row = document.createElement('tr');
+      const id = cell(row, request.requestId.slice(0, 8));
+      id.title = request.requestId;
+      cell(row, request.source);
+      cell(row, request.operation);
+      cell(row, request.priority);
+      cell(row, request.cancelRequested ? 'Cancellation requested' : request.state);
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.textContent = 'Cancel request';
+      button.setAttribute('aria-label', 'Cancel inference request ' + request.requestId.slice(0, 8));
+      button.disabled = request.cancelRequested || pendingCancellations.has(request.requestId);
+      button.addEventListener('click', async () => {
+        if (pendingCancellations.has(request.requestId)) return;
+        pendingCancellations.add(request.requestId);
+        button.disabled = true;
+        const status = document.getElementById('diagnostics-cancel-status');
+        try {
+          const response = await fetch('/diagnostics/cancel-inference' + location.search, {
+            method: 'POST', headers: {'Content-Type': 'application/json'},
+            body: JSON.stringify({requestId: request.requestId})
+          });
+          if (response.status === 409) {
+            status.textContent = 'Request is no longer cancellable. Refreshing live activity.';
+          } else if (!response.ok) {
+            throw new Error('Cancellation request failed (' + response.status + ').');
+          } else {
+            request.cancelRequested = true;
+            status.textContent = 'Cancellation requested; waiting for the client to finish.';
+          }
+        } catch (error) {
+          status.textContent = error.message;
+        } finally {
+          pendingCancellations.delete(request.requestId);
+          button.disabled = request.cancelRequested;
+          void refreshDiagnostics();
+        }
+      });
+      cell(row, '').appendChild(button);
+      rows.appendChild(row);
     }
   }
   function renderEventRows() {
@@ -455,6 +518,7 @@ if (diagnosticsRoot) {
       diagnosticsReport = await response.json();
       const summary = diagnosticsReport.summary;
       renderConcurrencyLimits(diagnosticsReport.concurrencyLimits);
+      renderCancellationRows(diagnosticsReport.cancellableInference || []);
       for (const [id, value] of [
         ['diag-pending', summary.pending],
         ['diag-generating', summary.generating],
@@ -464,6 +528,8 @@ if (diagnosticsRoot) {
         ['diag-first-token', Number.isFinite(summary.averageFirstTokenEstimateMs) ? (summary.averageFirstTokenEstimateMs / 1000).toFixed(2) + 's' : '—'],
         ['diag-throughput', Number.isFinite(summary.averageGenerationMillitokensPerSecond) ? (summary.averageGenerationMillitokensPerSecond / 1000).toFixed(1) + ' tok/s' : '—'],
         ['diag-inference-completed', summary.inferenceCompleted ?? '—'],
+        ['diag-inference-active', summary.inferenceActive ?? '—'],
+        ['diag-inference-depth', summary.inferenceQueueDepth ?? '—'],
         ['diag-inference-failed', summary.inferenceFailed ?? '—'],
         ['diag-inference-queue', Number.isFinite(summary.averageInferenceQueueMs) ? (summary.averageInferenceQueueMs / 1000).toFixed(2) + 's' : '—'],
         ['diag-queue-p95', Number.isFinite(summary.p95AdmittedQueueMs) ? (summary.p95AdmittedQueueMs / 1000).toFixed(2) + 's' : '—'],
@@ -503,9 +569,12 @@ if (diagnosticsRoot) {
         + ' · ' + summary.eventsRetained + ' retained events · '
         + summary.generated + ' timed titles · ' + summary.fallbacks + ' fallbacks';
     } catch (error) {
+      document.getElementById('diag-inference-active').textContent = '—';
+      document.getElementById('diag-inference-depth').textContent = '—';
       renderInferenceMemory(null);
       renderResidentModels(null);
       renderConcurrencyLimits(null);
+      renderCancellationRows([]);
       diagStatus.textContent = 'Diagnostics unavailable: ' + error.message;
     } finally {
       loadingDiagnostics = false;
