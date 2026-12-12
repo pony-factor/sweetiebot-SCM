@@ -52,7 +52,46 @@ class FakeOpener:
         return Response(response)
 
 
+REQUIRE_CLOUD_DISABLED = manager.require_cloud_disabled
+
+
 class InferenceManagerTests(unittest.TestCase):
+    def setUp(self):
+        # Transport/recovery tests use synthetic provider responses; the cloud
+        # policy tests below restore the real gate with explicit status fixtures.
+        cloud = patch.object(manager, "require_cloud_disabled")
+        cloud.start()
+        self.addCleanup(cloud.stop)
+
+    def test_cloud_state_must_be_verified_before_generation(self):
+        payload = {"model": "spell:test", "prompt": "fixture input", "stream": False}
+        cases = (
+            ([{"cloud": {"disabled": True}}], True),
+            ([{}, {"disabled": True}], True),
+            ([{"cloud": {"disabled": False}}], False),
+            ([{}, {"disabled": False}], False),
+            ([{}, {"disabled": "true"}], False),
+            ([{}, {}], False),
+        )
+        for statuses, allowed in cases:
+            with self.subTest(statuses=statuses):
+                opener = FakeOpener(LOCAL_METADATA, *statuses, {"response": "ok"})
+                with patch.object(manager, "OPENER", opener), patch.object(
+                    manager, "require_cloud_disabled", REQUIRE_CLOUD_DISABLED
+                ), patch.object(manager.ollama_scheduler, "request_slot",
+                                side_effect=self.fake_slot([])):
+                    if allowed:
+                        self.assertEqual(manager.handle_request(self.request("/api/generate", payload)),
+                                         {"response": "ok"})
+                    else:
+                        with self.assertRaisesRegex(ValueError, "OLLAMA_NO_CLOUD=1"):
+                            manager.handle_request(self.request("/api/generate", payload))
+                requests = [req for req, _ in opener.requests]
+                self.assertEqual(requests[0].full_url, manager.OLLAMA_BASE + "/api/show")
+                self.assertEqual(requests[1].full_url, manager.OLLAMA_BASE + "/api/status")
+                self.assertIsNone(requests[1].data)
+                self.assertEqual(any(req.full_url.endswith("/api/generate") for req in requests), allowed)
+
     def request(self, endpoint, payload, **overrides):
         value = {
             "backend": "ollama",
