@@ -1,6 +1,6 @@
 'use strict';
 
-const { coauthorTrailer, readCommitGitSetting } = require('./manual');
+const { coauthorTrailer, coauthorTrailerForModel, readCommitGitSetting } = require('./manual');
 
 const AUTO_COMMIT_INTERVAL_MS = 30_000;
 const AUTO_COMMIT_KEY_PREFIX = 'sweetiebot.autoCommitForBranch.v1:';
@@ -61,12 +61,26 @@ async function scanAutoCodexCommits(vscode, store, busy = new Set(), reported = 
           || repository.state.mergeChanges?.length
           || repository.inputBox?.value?.trim()
           || !hasPendingChanges(repository.state)) return;
+      let attribution = { mode: 'native' };
+      // Only the owning local standalone workspace participates. Existing native
+      // branch clocks in other repositories retain their original behavior.
+      const folder = vscode.workspace.workspaceFolders;
+      if (folder?.length === 1 && folder[0].uri.fsPath === root.fsPath &&
+          vscode.workspace.getConfiguration('sweetiebot').get('experimentalCodexSidebar', false)) {
+        if (typeof vscode.commands.getCommands !== 'function' ||
+            !(await vscode.commands.getCommands(true)).includes('sweetiebot.celestai.claimAutoCommit')) return;
+        attribution = await vscode.commands.executeCommand('sweetiebot.celestai.claimAutoCommit', root);
+        if (attribution?.mode !== 'standalone' || attribution.branch !== branch ||
+            repository.state.HEAD?.commit !== attribution.head ||
+            !isAutoCommitEnabled(store, root, branch) || repository.inputBox?.value?.trim()) return;
+      }
       const result = await vscode.commands.executeCommand('sweetiebot.queueCommit', root, {
         all: true,
         codex: false,
-        trailer: coauthorTrailer(name, email),
+        trailer: attribution.mode === 'standalone' ? coauthorTrailerForModel(name, email, attribution.model) : coauthorTrailer(name, email),
         push: false,
-        expectedBranch: branch
+        expectedBranch: branch,
+        ...(attribution.mode === 'standalone' ? { expectedHead: attribution.head, expectedPaths: attribution.paths } : {})
       });
       if (result?.queued) reported.delete(root.fsPath);
     } catch (error) {
