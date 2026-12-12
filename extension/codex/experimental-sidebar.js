@@ -152,7 +152,8 @@ function registerExperimentalCodex(vscode, context, makeServer = (...args) => ne
       const entry = Array.isArray(saved.sessions) ? saved.sessions.find(s => s?.id === threadId) : null;
       const label = normalizeLabel(entry?.label);
       const completion = restoreCompletion(entry?.completion);
-      tabs.set(key, { key, label: label || "Chat " + count, cwd, threadId, verified: true, busy: false, status: "Reconnect to resume", messages: [], queue: restoreQueue(entry?.queue), queuePaused: true, recovery: restoreRecovery(entry?.recovery), lastCompletion: completion, completedTurnId: completion?.turnId });
+      const queue = restoreQueue(entry?.queue), recovery = restoreRecovery(entry?.recovery);
+      tabs.set(key, { key, label: label || "Chat " + count, cwd, threadId, verified: true, busy: false, status: "Reconnect to resume", messages: [], queue, queuePaused: Boolean(queue.length || recovery), recovery, lastCompletion: completion, completedTurnId: completion?.turnId });
     }
   };
 
@@ -161,7 +162,7 @@ function registerExperimentalCodex(vscode, context, makeServer = (...args) => ne
     void view.webview.postMessage({ type: "state", available: Boolean(workspaceCwd()), tabs: [...tabs.values()].map(t => ({
       key: t.key, threadId: t.verified ? t.threadId : null, label: t.label, status: t.status, background: Boolean(t.background), completion: t.lastCompletion || null, busy: t.busy, starting: Boolean(t.starting),
       cancellable: Boolean(t.turnId && t.busy && !t.interrupting), canSend: Boolean(t.threadId && !t.busy && !t.starting && !t.configuring && !t.queueSaving && !t.recovery && !t.queue?.length && t.server && !t.server.closed),
-      cwd: t.cwd, queue: (t.queue || []).map(q => ({ id: q.id, text: q.text })), queuePaused: Boolean(t.queuePaused), recovery: Boolean(t.recovery?.uncertain),
+      cwd: t.cwd, queue: (t.queue || []).map(q => ({ id: q.id, text: q.text })), queuePaused: Boolean(t.queuePaused), queueSaving: Boolean(t.queueSaving), recovery: Boolean(t.recovery?.uncertain),
       canQueue: Boolean(t.verified && !t.connecting && !t.configuring && !t.queueSaving && !t.writeMode && !t.attachments?.length && t.server && !t.server.closed && !t.recovery?.uncertain && canEnqueue(t.queue || [], "x")),
       canResumeQueue: Boolean(!t.busy && !t.starting && !t.configuring && !t.queueSaving && t.server && !t.server.closed && !t.writeMode && !t.attachments?.length && (t.queuePaused && t.queue?.length || t.recovery?.uncertain)), reconnectable: Boolean(t.threadId && !t.busy && (!t.server || t.server.closed)), messages: t.messages.map(({ files, approvalCommand, ...m }) => ({ ...m, files: files?.map(f => f.path) })),
       model: t.model?.label || "Current model", effort: t.effort || "Current effort", writeMode: Boolean(t.writeMode),
@@ -405,6 +406,8 @@ function registerExperimentalCodex(vscode, context, makeServer = (...args) => ne
     const entry = queued ? tab.queue.shift() : null;
     tab.recovery = { turnId: null, uncertain: false };
     const journal = tab.recovery;
+    tab.status = "Saving turn receipt…";
+    render();
     const durable = await persist();
     if (!durable || !live(tab) || tab.server !== server || server.closed || tab.recovery !== journal) {
       if (live(tab) && tab.recovery === journal) {
@@ -439,7 +442,7 @@ function registerExperimentalCodex(vscode, context, makeServer = (...args) => ne
     } catch (error) {
       tab.queuePaused = true;
       if (tab.recovery === journal) journal.uncertain = true;
-      tab.server.close();
+      server.close();
       void persist();
       tab.status = error.message;
       return { status: "uncertain", reason: "Reconnect and inspect the thread before retrying." };
