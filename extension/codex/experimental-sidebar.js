@@ -128,6 +128,7 @@ function registerExperimentalCodex(vscode, context, makeServer = (...args) => ne
     const folders = vscode.workspace.workspaceFolders || [];
     return enabled() && folders.length === 1 && folders[0].uri.scheme === "file" && !vscode.env.remoteName ? folders[0].uri.fsPath : null;
   };
+  const stateKey = cwd => SAVED_TABS + ":" + cwd;
   let saving = Promise.resolve();
   const persist = () => {
     const cwd = workspaceCwd();
@@ -135,7 +136,7 @@ function registerExperimentalCodex(vscode, context, makeServer = (...args) => ne
     const sessions = [...tabs.values()].filter(t => t.cwd === cwd && t.threadId && t.verified).map(snapshot);
     const ids = sessions.map(t => t.id);
     saving = saving.then(async () => {
-      try { await context.workspaceState.update(SAVED_TABS, { cwd, ids, sessions }); return true; }
+      try { await context.workspaceState.update(stateKey(cwd), { cwd, ids, sessions }); return true; }
       catch { void vscode.window.showWarningMessage("Could not save experimental Codex tabs."); return false; }
     });
     return saving;
@@ -143,7 +144,7 @@ function registerExperimentalCodex(vscode, context, makeServer = (...args) => ne
   const restore = () => {
     const cwd = workspaceCwd();
     if (!cwd || tabs.size) return;
-    const saved = context.workspaceState.get(SAVED_TABS);
+    const saved = context.workspaceState.get(stateKey(cwd)) || context.workspaceState.get(SAVED_TABS);
     if (saved?.cwd !== cwd || !Array.isArray(saved.ids)) return;
     for (const threadId of [...new Set(saved.ids)].slice(0, 8)) {
       if (!validThreadId(threadId)) continue;
@@ -222,7 +223,7 @@ function registerExperimentalCodex(vscode, context, makeServer = (...args) => ne
       render();
       return;
     }
-    if (!live(tab) || params.threadId !== tab.threadId || !tab.busy || tab.connecting) return;
+    if (!live(tab) || params.threadId !== tab.threadId || !tab.busy || tab.connecting || !tab.submitted) return;
     if (method === "serverRequest/resolved") { tab.approvals?.delete(params.requestId); return; }
     if (method === "turn/started") {
       const id = params.turn?.id;
@@ -253,6 +254,7 @@ function registerExperimentalCodex(vscode, context, makeServer = (...args) => ne
       tab.interrupting = false;
       tab.approvals?.clear();
       tab.recovery = null;
+      tab.submitted = false;
       if (params.turn.status !== "completed") tab.queuePaused = true;
       void persist();
       tab.status = params.turn.status === "failed" ? "Failed: " + (bounded(params.turn.error?.message, 1000) || "Codex turn failed") : params.turn.status || "Finished";
@@ -283,8 +285,9 @@ function registerExperimentalCodex(vscode, context, makeServer = (...args) => ne
         tab.approvals?.clear();
         tab.writeMode = false;
         tab.queuePaused = true;
+        tab.submitted = false;
         if (tab.recovery) tab.recovery.uncertain = true;
-        void persist();
+        if (live(tab)) void persist();
         render();
       });
       await tab.server.initialize();
@@ -396,6 +399,7 @@ function registerExperimentalCodex(vscode, context, makeServer = (...args) => ne
     if (tab.model && !tab.model.image && attachments.some(a => a.input.type === "image")) { tab.status = "Selected model does not support images"; render(); return; }
     tab.busy = true;
     tab.starting = true;
+    tab.submitted = false;
     tab.completedTurnId = null;
     const server = tab.server;
     const entry = queued ? tab.queue.shift() : null;
@@ -403,7 +407,7 @@ function registerExperimentalCodex(vscode, context, makeServer = (...args) => ne
     const journal = tab.recovery;
     const durable = await persist();
     if (!durable || !live(tab) || tab.server !== server || server.closed || tab.recovery !== journal) {
-      if (live(tab) && tab.recovery === journal && !server.closed) {
+      if (live(tab) && tab.recovery === journal) {
         if (entry) tab.queue.unshift(entry);
         tab.recovery = null;
         tab.queuePaused = true;
@@ -415,6 +419,7 @@ function registerExperimentalCodex(vscode, context, makeServer = (...args) => ne
       render();
       return { status: "not-admitted" };
     }
+    tab.submitted = true;
     tab.diff = "";
     tab.status = "Working…";
     tab.messages.push({ role: "You", text: text + attachments.map(a => "\n[Attachment: " + a.name + "]").join("") });
@@ -457,22 +462,31 @@ function registerExperimentalCodex(vscode, context, makeServer = (...args) => ne
     if (message.type === "queueResume") {
       if (!idle(tab) || tab.writeMode || tab.attachments?.length) return;
       tab.queueSaving = true;
+      const priorRecovery = tab.recovery;
+      const connection = tab.server;
       try {
         if (tab.recovery?.uncertain) {
           const answer = await vscode.window.showWarningMessage("Review the restored conversation before continuing. The previous turn may already have been sent; it will not be replayed.", { modal: true }, "Resume without replay");
-          if (answer !== "Resume without replay" || !idle(tab)) return;
+          if (answer !== "Resume without replay" || !idle(tab) || tab.server !== connection || tab.recovery !== priorRecovery) return;
           tab.recovery = null;
         }
         tab.queuePaused = false;
-        if (!await persist()) tab.queuePaused = true;
+        if (!await persist()) {
+          tab.queuePaused = true;
+          if (live(tab) && tab.server === connection && !connection.closed) tab.recovery = priorRecovery;
+        }
       } finally { tab.queueSaving = false; render(); drainQueue(tab); }
       return;
     }
     tab.queue ||= [];
+    const priorQueue = tab.queue;
+    const previous = [...priorQueue];
+    let addedId;
     if (message.type === "queue") {
       if (tab.connecting || tab.configuring || tab.writeMode || tab.attachments?.length || !tab.server || tab.server.closed || tab.recovery?.uncertain || !canEnqueue(tab.queue, message.text)) return;
       let id;
       do { id = "q-" + Date.now() + "-" + (++queueSequence); } while (tab.queue.some(q => q.id === id));
+      addedId = id;
       tab.queue.push({ id, text: message.text });
     } else if (message.type === "queueRemove") {
       const index = tab.queue.findIndex(q => q.id === message.id);
@@ -482,8 +496,13 @@ function registerExperimentalCodex(vscode, context, makeServer = (...args) => ne
     tab.queueSaving = true;
     try {
       if (await persist()) {
-        if (message.type === "queue" && live(tab) && tab.queue.some(q => q.text === message.text) && view) void view.webview.postMessage({ type: "accepted", key: tab.key, text: message.text });
-      } else { tab.queuePaused = true; tab.status = "Queue save failed; review before resuming"; }
+        if (message.type === "queue" && live(tab) && tab.queue.some(q => q.id === addedId) && view) void view.webview.postMessage({ type: "accepted", key: tab.key, text: message.text });
+      } else {
+        if (tab.queue === priorQueue) tab.queue = previous;
+        tab.queuePaused = true;
+        tab.status = "Queue save failed; review before resuming";
+        void persist();
+      }
     } finally { tab.queueSaving = false; render(); drainQueue(tab); }
   }
 
@@ -722,7 +741,7 @@ function registerExperimentalCodex(vscode, context, makeServer = (...args) => ne
           persist();
           return render();
         }
-        if (message.type === "reconnect" && !tab.busy && tab.threadId && (!tab.server || tab.server.closed)) return connect(tab);
+        if (message.type === "reconnect" && !tab.busy && !tab.starting && !tab.queueSaving && tab.threadId && (!tab.server || tab.server.closed)) return connect(tab);
         if (message.type === "close" && !tab.busy && !tab.starting && !tab.configuring && !tab.queueSaving && !tab.queue?.length && !tab.recovery) {
           adapterLifecycle?.revoke(tab.threadId);
           tab.server?.close();
@@ -744,7 +763,10 @@ function registerExperimentalCodex(vscode, context, makeServer = (...args) => ne
         else void saving.then(() => { if (enabled()) { restore(); render(); } });
       }
     }),
-    vscode.workspace.onDidChangeWorkspaceFolders(stopAll),
+    vscode.workspace.onDidChangeWorkspaceFolders(() => {
+      stopAll();
+      void saving.then(() => { if (workspaceCwd()) { restore(); render(); } });
+    }),
     { dispose: stopAll }
   );
 }
