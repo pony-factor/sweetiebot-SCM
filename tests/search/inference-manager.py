@@ -365,6 +365,81 @@ class InferenceManagerTests(unittest.TestCase):
                             "/api/generate", payload, 5.0, "interactive", False, None,
                         )
 
+    def test_request_limits_reject_before_backend_dispatch(self):
+        base = {"model": "spell:test", "prompt": "test", "stream": False}
+        for option, invalid in (
+            ("num_ctx", manager.MAX_CONTEXT_TOKENS + 1),
+            ("num_predict", manager.MAX_OUTPUT_TOKENS + 1),
+            ("num_predict", -1),
+            ("num_predict", True),
+            ("num_batch", 4097),
+            ("num_thread", 257),
+            ("num_gpu", 257),
+            ("main_gpu", -1),
+        ):
+            with self.subTest(option=option, invalid=invalid):
+                for backend in ("ollama", "coreml"):
+                    configuration = ({"coreml_command": "/local/worker",
+                                      "coreml_models": ["spell:test"]}
+                                     if backend == "coreml" else {})
+                    value = self.request(
+                        "/api/generate", {**base, "options": {option: invalid}},
+                        backend=backend, **configuration,
+                    )
+                    with patch.object(manager, "ollama_request") as ollama, patch.object(
+                        manager, "coreml_request"
+                    ) as coreml:
+                        with self.assertRaises(ValueError):
+                            manager.handle_request(value)
+                        ollama.assert_not_called()
+                        coreml.assert_not_called()
+
+        nested = {}
+        for _ in range(manager.MAX_REQUEST_DEPTH + 1):
+            nested = {"nested": nested}
+        for extra in (
+            {"prompt": "é" * (manager.MAX_INPUT_BYTES // 2 + 1)},
+            {"format": nested},
+            {"format": {"items": [0] * (manager.MAX_CONTAINER_ITEMS + 1)}},
+            {"format": {"items": [[0] * 256 for _ in range(128)]}},
+            {"options": {"temperature": float("inf")}},
+            {"options": {"seed": 2**63}},
+        ):
+            with self.subTest(fields=tuple(extra)):
+                with patch.object(manager, "ollama_request") as dispatch:
+                    with self.assertRaises(ValueError):
+                        manager.handle_request(self.request("/api/generate", {**base, **extra}))
+                    dispatch.assert_not_called()
+
+    def test_request_size_boundary_counts_encoded_json(self):
+        value = self.request("/api/generate", {
+            "model": "spell:test", "prompt": "é", "stream": False,
+        })
+        size = len(json.dumps(value, ensure_ascii=True, separators=(",", ":")))
+        with patch.object(manager, "MAX_REQUEST_BYTES", size):
+            manager.validate_request(value)
+        with patch.object(manager, "MAX_REQUEST_BYTES", size - 1):
+            with self.assertRaisesRegex(ValueError, "too large"):
+                manager.validate_request(value)
+
+    def test_generation_limits_accept_boundaries_and_bound_default_output(self):
+        payload = {
+            "model": "spell:test", "prompt": "é" * (manager.MAX_INPUT_BYTES // 2),
+            "stream": False,
+            "options": {"num_ctx": manager.MAX_CONTEXT_TOKENS,
+                        "num_predict": manager.MAX_OUTPUT_TOKENS},
+        }
+        manager.validate_request(self.request("/api/generate", payload))
+        opener = FakeOpener(LOCAL_METADATA, {"response": "ok"})
+        original = {"model": "spell:test", "prompt": "test", "stream": False}
+        with patch.object(manager, "OPENER", opener), patch.object(
+            manager.ollama_scheduler, "request_slot", side_effect=self.fake_slot([])
+        ):
+            manager.handle_request(self.request("/api/generate", original))
+        self.assertEqual(json.loads(opener.requests[-1][0].data)["options"]["num_predict"],
+                         manager.DEFAULT_OUTPUT_TOKENS)
+        self.assertNotIn("options", original)
+
     def test_refused_inventory_probe_recovers_and_retries_within_deadline(self):
         opener = FakeOpener(
             urllib.error.URLError(ConnectionRefusedError()),
@@ -495,8 +570,9 @@ class InferenceManagerTests(unittest.TestCase):
         wall = Mock(return_value=10)
         wake = manager.WakeRecovery(wall, lambda: 10)
         wall.return_value = 70
-        opener = FakeOpener(urllib.error.URLError(TimeoutError()), {"models": []},
-                            urllib.error.URLError(ConnectionRefusedError()))
+        timeout_error = urllib.error.URLError(TimeoutError())
+        refusal = urllib.error.URLError(ConnectionRefusedError())
+        opener = FakeOpener(timeout_error, {"models": []}, refusal)
         recovery = SimpleNamespace(recover=Mock())
         request = self.request("/api/generate", {
             "model": "spell:test", "prompt": "Fix typo", "stream": False,
@@ -504,12 +580,14 @@ class InferenceManagerTests(unittest.TestCase):
         with patch.object(manager, "OPENER", opener), patch.object(
             manager.ollama_scheduler, "request_slot", side_effect=self.fake_slot([])
         ), patch.object(manager, "ollama_concurrency", recovery):
-            with self.assertRaises(urllib.error.URLError):
+            with self.assertRaises(urllib.error.URLError) as first:
                 manager.handle_request(request, wake)
-            recovery.recover.assert_not_called()
+            self.assertIs(first.exception, timeout_error)
             self.assertEqual([req.get_method() for req, _ in opener.requests], ["GET"])
-            with self.assertRaises(urllib.error.URLError):
+            recovery.recover.assert_not_called()
+            with self.assertRaises(urllib.error.URLError) as second:
                 manager.handle_request(request, wake)
+            self.assertIs(second.exception, refusal)
         self.assertEqual([req.get_method() for req, _ in opener.requests], ["GET", "GET", "POST"])
         self.assertEqual(opener.requests[-1][0].full_url, manager.OLLAMA_BASE + "/api/show")
         # A refused verification connection may recover the service for future
