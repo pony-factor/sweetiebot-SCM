@@ -43,4 +43,35 @@ function projectTokenUsage(value) {
   return total === null && last === null && contextWindow === null ? null : { total, last, contextWindow };
 }
 
-module.exports = { projectAccount, projectLimits, projectTokenUsage };
+// Bounded macOS assertion, renewed only while the owning host reports work.
+// Inject platform, spawn, and timers for tests; no shell or user input.
+function createTurnKeepAwake({ platform = process.platform, pid = process.pid,
+  spawn = require("node:child_process").spawn, schedule = setTimeout, cancel = clearTimeout } = {}) {
+  let active = false, disposed = false, child, timer;
+  function stop() {
+    if (timer !== undefined) cancel(timer);
+    timer = undefined;
+    const previous = child;
+    child = undefined;
+    try { previous?.kill(); } catch { /* The assertion is time bounded. */ }
+  }
+  function refresh() {
+    if (disposed || !active || platform !== "darwin") { stop(); return; }
+    if (timer !== undefined) return;
+    try {
+      const spawned = spawn("/usr/bin/caffeinate", ["-d", "-i", "-u", "-t", "30", "-w", String(pid)], { stdio: "ignore" });
+      child = spawned;
+      const ended = () => { if (child === spawned) child = undefined; };
+      spawned.on("error", ended);
+      spawned.on("exit", ended);
+    } catch { /* Retry at the next bounded renewal. */ }
+    timer = schedule(() => { stop(); refresh(); }, 20000);
+    timer?.unref?.();
+  }
+  return {
+    update(value) { active = value === true; refresh(); },
+    dispose() { disposed = true; active = false; stop(); }
+  };
+}
+
+module.exports = { projectAccount, projectLimits, projectTokenUsage, createTurnKeepAwake };
