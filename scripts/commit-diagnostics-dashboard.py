@@ -21,7 +21,7 @@ from pathlib import Path
 import re
 
 from sweetiebot_diagnostics import log_path
-from ollama_scheduler import read_concurrency_limits, read_inference_diagnostics, read_runner_sharing
+from ollama_scheduler import read_concurrency_limits, read_inference_diagnostics, read_cancellable_requests, read_runner_sharing
 
 MARKER = "sweetiebot-background-commit.json"
 MAX_FILE_BYTES = 2 * 1024 * 1024
@@ -154,6 +154,7 @@ def read_diagnostics():
         "events": recent[:60],
         "runnerSharing": read_runner_sharing(inference),
         "concurrencyLimits": read_concurrency_limits(),
+        "cancellableInference": read_cancellable_requests(),
         "summary": {
             "pending": len(jobs),
             "generating": sum(j["phase"] == "generating" for j in jobs),
@@ -208,7 +209,7 @@ CONCURRENCY_LIMITS_PANEL = """
 
 DIAGNOSTICS_PANEL = """
 <div class="diagnostics" id="diagnostics-dashboard">
-<p class="status">Live background commit queues and retained inference queued, admitted, and finished events across features. This view is read-only.</p>
+<p class="status">Live background commit queues and retained inference queued, admitted, and finished events across features. Use the live request controls below to cancel supported inference requests.</p>
 <div class="diagnostics-toolbar">
 <small>Operational metadata is logged by default. Enable Explain AI commit title choices in AI settings to include validated generated titles and optional explanations in local logs and JSON exports. Prompts, staged source code/diffs, chat context, commit bodies, credentials, and raw model responses are never logged. Queue errors may include local paths.</small>
 <label><input type="checkbox" id="diagnostics-auto-refresh" checked> Auto-refresh (10s)</label>
@@ -249,6 +250,10 @@ DIAGNOSTICS_PANEL = """
 <p class="status" id="diag-load-samples" aria-live="polite"></p>
 <p id="diagnostics-status" role="status" aria-live="polite">Loading diagnostics…</p>
 """ + CONCURRENCY_LIMITS_PANEL + """
+<h3>Cancellable inference requests</h3>
+<p class="status">Live requests from cancellation-aware extension clients across windows. Cancelling a queued request prevents admission; cancelling an admitted request asks its transport to stop. Its lease remains held until transport cleanup. Blocking Python and Core ML requests are not yet supported. No model or shared service is stopped.</p>
+<p id="diagnostics-cancel-status" role="status" aria-live="polite"></p>
+<div class="diagnostics-scroll"><table class="diagnostics-table"><thead><tr><th>Request</th><th>Feature</th><th>Operation</th><th>Priority</th><th>State</th><th>Action</th></tr></thead><tbody id="diagnostics-inference-controls"></tbody></table></div>
 <h3>Queued commits — all repositories</h3>
 <div class="diagnostics-scroll"><table class="diagnostics-table"><thead><tr><th>Repository</th><th>Branch</th><th>Phase / issue</th><th>Job ID</th><th>Commit</th></tr></thead><tbody id="diagnostics-jobs"></tbody></table></div>
 <h3>Model runner sharing</h3>
@@ -317,6 +322,55 @@ if (diagnosticsRoot) {
     cell(row, message).colSpan = columns;
     parent.appendChild(row);
   };
+  const pendingCancellations = new Set();
+  function renderCancellationRows(requests) {
+    const rows = document.getElementById('diagnostics-inference-controls');
+    if (!rows) return;
+    rows.replaceChildren();
+    if (!requests.length) placeholder(rows, 6, 'No cancellable inference requests.');
+    for (const request of requests) {
+      const row = document.createElement('tr');
+      const id = cell(row, request.requestId.slice(0, 8));
+      id.title = request.requestId;
+      cell(row, request.source);
+      cell(row, request.operation);
+      cell(row, request.priority);
+      cell(row, request.cancelRequested ? 'Cancellation requested' : request.state);
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.textContent = 'Cancel request';
+      button.setAttribute('aria-label', 'Cancel inference request ' + request.requestId.slice(0, 8));
+      button.disabled = request.cancelRequested || pendingCancellations.has(request.requestId);
+      button.addEventListener('click', async () => {
+        if (pendingCancellations.has(request.requestId)) return;
+        pendingCancellations.add(request.requestId);
+        button.disabled = true;
+        const status = document.getElementById('diagnostics-cancel-status');
+        try {
+          const response = await fetch('/diagnostics/cancel-inference' + location.search, {
+            method: 'POST', headers: {'Content-Type': 'application/json'},
+            body: JSON.stringify({requestId: request.requestId})
+          });
+          if (response.status === 409) {
+            status.textContent = 'Request is no longer cancellable. Refreshing live activity.';
+          } else if (!response.ok) {
+            throw new Error('Cancellation request failed (' + response.status + ').');
+          } else {
+            request.cancelRequested = true;
+            status.textContent = 'Cancellation requested; waiting for the client to finish.';
+          }
+        } catch (error) {
+          status.textContent = error.message;
+        } finally {
+          pendingCancellations.delete(request.requestId);
+          button.disabled = request.cancelRequested;
+          void refreshDiagnostics();
+        }
+      });
+      cell(row, '').appendChild(button);
+      rows.appendChild(row);
+    }
+  }
   function renderRunnerRows(sharing) {
     const rows = document.getElementById('diagnostics-runners');
     const observation = document.getElementById('diagnostics-runner-observation');
@@ -441,6 +495,7 @@ if (diagnosticsRoot) {
       diagnosticsReport = await response.json();
       const summary = diagnosticsReport.summary;
       renderConcurrencyLimits(diagnosticsReport.concurrencyLimits);
+      renderCancellationRows(diagnosticsReport.cancellableInference || []);
       for (const [id, value] of [
         ['diag-pending', summary.pending],
         ['diag-generating', summary.generating],
@@ -492,6 +547,7 @@ if (diagnosticsRoot) {
       renderInferenceMemory(null);
       renderRunnerRows(null);
       renderConcurrencyLimits(null);
+      renderCancellationRows([]);
       diagStatus.textContent = 'Diagnostics unavailable: ' + error.message;
     } finally {
       loadingDiagnostics = false;

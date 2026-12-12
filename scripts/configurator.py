@@ -62,7 +62,7 @@ from codex_composer_layout import CONFIG_SCRIPT as CODEX_LAYOUT_SCRIPT, CONFIG_S
 from window_title_configurator import WINDOW_TITLE_SCRIPT, WINDOW_TITLE_STYLE, render_heading
 from github_apps_ui import APP_PANEL, APP_SCRIPT
 from github_apps import app_status, save_app, save_mode, check_connection
-from ollama_scheduler import request_slot
+from ollama_scheduler import request_slot, cancel_inference_request
 from sensitive_context import ContextUnavailable, LocalOllama, local_model_tag
 from sensitive_policy import POLICY_KEY, parse_policies
 from sensitive_policy_settings import render_policy_settings
@@ -449,6 +449,12 @@ SETTINGS = (
     Setting("aiCommitLowMemoryModel", "sweetiebot.ai-commit-low-memory-model", "Low-memory model", "Smaller Ollama model used below the memory threshold.", "Local Inference", "model"),
     Setting("aiLowMemoryGiB", "sweetiebot.ai-low-memory-gib", "Low-memory threshold (GiB)", "Available-memory threshold for selecting the smaller model.", "Local Inference", "number"),
     Setting("aiSystemMemoryReserveMiB", "sweetiebot.ai-system-memory-reserve-mib", "System memory reserve (MiB)", "Account-wide memory headroom required before overlapping inference requests. Default 4096 MiB. A single request may still run so Ollama can evict idle models.", "Local Inference", "integer", minimum=1, maximum=2147483647),
+    Setting("inferencePriorityCommit", "sweetiebot.inference-priority-commit", "Commit generation (Ollama and Core ML) priority", "Default preserves the caller's priority. Explicit choices apply to new requests account-wide; active and queued requests are unchanged.", "Local Inference", "select", ("default", "interactive", "normal", "background")),
+    Setting("inferencePrioritySearch", "sweetiebot.inference-priority-search", "Workspace Search priority", "Default preserves the caller's priority. Explicit choices apply to new requests account-wide; active and queued requests are unchanged.", "Local Inference", "select", ("default", "interactive", "normal", "background")),
+    Setting("inferencePriorityReview", "sweetiebot.inference-priority-review", "PR review replies priority", "Default preserves the caller's priority. Explicit choices apply to new requests account-wide; active and queued requests are unchanged.", "Local Inference", "select", ("default", "interactive", "normal", "background")),
+    Setting("inferencePriorityPrivacy", "sweetiebot.inference-priority-privacy", "Sensitive content scanning priority", "Default preserves the caller's priority. Explicit choices apply to new requests account-wide; active and queued requests are unchanged.", "Local Inference", "select", ("default", "interactive", "normal", "background")),
+    Setting("inferencePriorityInkwell", "sweetiebot.inference-priority-inkwell", "Inkwell spellchecking priority", "Default preserves the caller's priority. Explicit choices apply to new requests account-wide; active and queued requests are unchanged.", "Local Inference", "select", ("default", "interactive", "normal", "background")),
+    Setting("inferencePrioritySettings", "sweetiebot.inference-priority-settings", "Settings and model picker priority", "Default preserves the caller's priority. Explicit choices apply to new requests account-wide; active and queued requests are unchanged.", "Local Inference", "select", ("default", "interactive", "normal", "background")),
     Setting("prewarmModels", "sweetiebot.prewarm-models", "Startup model prewarming", "Optional ordered list of up to three exact installed local Ollama generation model tags, one per line. Leave blank to disable. Applies on trusted window startup; busy or memory-constrained systems skip prewarming. Does not download models or start Ollama.", "Local Inference", "prewarm_models"),
     Setting("squashOmitBulletsForEmojiTitles", "sweetiebot.squash-omit-bullets-for-emoji-titles", "Omit hyphens when every commit title starts with an emoji", "Remove the leading hyphens only when every included commit title begins with an emoji. Mixed titles keep their bullets. Off by default.", "Pull requests"),
     Setting("squashTrailerSeparatorStyle", "sweetiebot.squash-trailer-separator-style", "Squash co-author separator", "Divider between squash summaries and Co-authored-by trailers: Hyphens (---------), Underscores (__________), or None. Underscores remain the default.", "Pull requests", "select", ("underscores", "hyphens", "none")),
@@ -1026,7 +1032,8 @@ def _setting_control(setting: Setting, current: object) -> str:
                        "us-numeric": "05/06/2026 (MM/DD/YYYY)",
                        "day-numeric": "06/05/2026 (DD/MM/YYYY)"}
         display_labels = (backend_labels if setting.name == "aiBackend"
-                          else date_labels if setting.name == "spellcheckDateFormat" else {})
+                          else date_labels if setting.name == "spellcheckDateFormat"
+                          else {"default": "Default (caller priority)"} if setting.name.startswith("inferencePriority") else {})
         options = "".join(
             f'<option value="{html.escape(choice, quote=True)}"'
             + (' selected' if choice == str(current) else '')
@@ -1291,6 +1298,7 @@ def render_form(
         if section == "Local Inference":
             groups = (
                 ("Shared service and memory", ("workspaceSearchOllamaUrl", "aiSystemMemoryReserveMiB",)),
+                ("Inference priority preferences", ("inferencePriorityCommit", "inferencePrioritySearch", "inferencePriorityReview", "inferencePriorityPrivacy", "inferencePriorityInkwell", "inferencePrioritySettings")),
                 ("Startup prewarming", ("prewarmModels",)),
                 ("Commit title models", ("aiBackend", "aiCommitModel", "aiCommitLowMemoryModel", "aiLowMemoryGiB", "aiCoremlModel", "aiCoremlLowMemoryModel", "aiCoremlCommand",)),
                 ("Spellcheck", ("spellcheckModel", "spellcheckThinkingEffort",)),
@@ -2376,7 +2384,7 @@ def run_configurator(
             if not self._authorized():
                 self._send("<h1>Not found</h1>", 404)
                 return
-            if (urllib.parse.urlsplit(self.path).path.startswith(("/github-apps/", "/ai-review/"))
+            if (urllib.parse.urlsplit(self.path).path.startswith(("/github-apps/", "/ai-review/", "/diagnostics/cancel-inference"))
                     or urllib.parse.urlsplit(self.path).path == "/kefania-setup/open"):
                 expected = f"http://127.0.0.1:{self.server.server_port}"
                 if self.headers.get("Origin") != expected or self.headers.get("Host") != expected[7:]:
@@ -2394,6 +2402,23 @@ def run_configurator(
                 self._send_json({"error": "Request too large."}, 413)
                 return
             data = self.rfile.read(length)
+            if path == "/diagnostics/cancel-inference":
+                if length > 128 or self.headers.get("Content-Type") != "application/json":
+                    self._send_json({"error": "Invalid cancellation request."}, 400)
+                    return
+                try:
+                    payload = json.loads(data)
+                    if not isinstance(payload, dict) or set(payload) != {"requestId"}:
+                        raise ValueError("Invalid cancellation request.")
+                    accepted = cancel_inference_request(payload["requestId"])
+                except (ValueError, UnicodeError):
+                    self._send_json({"error": "Invalid cancellation request."}, 400)
+                    return
+                except OSError:
+                    self._send_json({"error": "Cancellation control unavailable."}, 503)
+                    return
+                self._send_json({"cancelRequested": accepted}, 200 if accepted else 409)
+                return
             if path == "/kefania-setup/open":
                 try:
                     self._send_json(_open_kefania_setup())

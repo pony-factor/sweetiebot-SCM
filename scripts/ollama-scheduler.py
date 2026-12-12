@@ -46,6 +46,9 @@ MAX_CONTEXT_BYPASSES = 2
 MAX_PENDING = 64
 INTERACTIVE_PENDING_RESERVE = 8
 QUEUE_FULL_EXIT = 75
+CONTROL_CANCELLED_EXIT = 76
+CONTROL_NAME = re.compile(r"^control-([0-9a-f]{32})$")
+CONTROL_FLAG_OFFSET = 128
 HEADROOM_MIB = 4096
 SYSTEM_RESERVE_KEY = "sweetiebot.ai-system-memory-reserve-mib"
 MAX_SYSTEM_RESERVE_MIB = 2**31 - 1
@@ -56,6 +59,11 @@ AGING_NS = 30 * 10**9
 RESIDENCY_HINT_NS = 2 * 10**9
 RESIDENCY_PROBE_SECONDS = 1
 PRIORITY_ORDER = ("interactive", "normal", "background")
+PRIORITY_PREFERENCE_SOURCES = {
+    "commit": "commit", "coreml": "commit", "search": "search",
+    "review": "review", "privacy": "privacy", "inkwell": "inkwell",
+    "settings": "settings", "picker": "settings",
+}
 # Keep legacy ticket codes stable while inserting normal between existing classes.
 TICKET_PRIORITIES = ("interactive", "background", "normal")
 TICKET = re.compile(r"^ticket-([012])-(\d+)-([0-9a-f]{32})$")
@@ -100,6 +108,10 @@ class ClientAbandoned(Exception):
 
 class ClientCancelled(InterruptedError):
     pass
+
+
+class QueuedControlCancelled(ClientCancelled):
+    """A settings cancellation stopped a request before admission."""
 
 
 def diagnostic_record(item):
@@ -405,11 +417,59 @@ def warm_context(required):
     return 1 << (max(4096, required) - 1).bit_length()
 
 
-def inference_payload(endpoint, payload):
+def residency_preference(model, directory=None):
+    """Read account-wide retention preferences; invalid files restore defaults."""
+    directory = Path(directory) if directory is not None else scheduler_directory()
+    fd = None
+    try:
+        info = directory.lstat()
+        if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
+            return MODEL_KEEP_ALIVE
+        fd = os.open(directory / "model-residency-preferences.json",
+                     os.O_RDONLY | os.O_NONBLOCK | getattr(os, "O_NOFOLLOW", 0))
+        info = os.fstat(fd)
+        if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid()
+                or info.st_mode & 0o077 or info.st_size > MODEL_LIMIT_BYTES):
+            return MODEL_KEEP_ALIVE
+        with os.fdopen(fd, "rb", closefd=False) as stream:
+            raw = stream.read(MODEL_LIMIT_BYTES + 1)
+        if len(raw) > MODEL_LIMIT_BYTES:
+            return MODEL_KEEP_ALIVE
+        policy = json.loads(raw.decode("utf-8"))
+        if not isinstance(policy, dict) or policy.keys() - {"default", "models"}:
+            return MODEL_KEEP_ALIVE
+
+        def duration(value):
+            # JSON integers have the same meaning in Python and JavaScript.
+            if type(value) not in (int, float) or not -1 <= value <= 86400 or int(value) != value:
+                raise ValueError("Invalid residency preference")
+            return "30m" if value == 1800 else int(value)
+
+        default = duration(policy["default"]) if "default" in policy else MODEL_KEEP_ALIVE
+        models = policy.get("models", {})
+        if not isinstance(models, dict):
+            return MODEL_KEEP_ALIVE
+        preferences = {}
+        for name, value in models.items():
+            key = normalized_model(name)
+            if not key or key in preferences:
+                return MODEL_KEEP_ALIVE
+            preferences[key] = duration(value)
+        return preferences.get(normalized_model(model), default)
+    except (OSError, ValueError, UnicodeError, RecursionError, OverflowError):
+        return MODEL_KEEP_ALIVE
+    finally:
+        if fd is not None:
+            os.close(fd)
+
+
+def inference_payload(endpoint, payload, directory=None):
     """Apply shared idle retention without changing model identity or options."""
     if endpoint not in INFERENCE_ENDPOINTS or not isinstance(payload, dict) or not payload.get("model"):
         return payload
-    prepared = {"keep_alive": MODEL_KEEP_ALIVE, **payload}
+    prepared = dict(payload)
+    if "keep_alive" not in prepared:
+        prepared["keep_alive"] = residency_preference(payload["model"], directory)
     if endpoint in ("/api/generate", "/api/chat") and ("prompt" in payload or "messages" in payload):
         options = dict(payload.get("options") or {})
         if "num_ctx" not in options:
@@ -856,6 +916,101 @@ def try_lock(fd, shared=False):
         return False
 
 
+def _write_control(fd, state, source, operation, priority):
+    metadata = f"{state} {source} {operation} {priority}".encode("ascii")
+    os.pwrite(fd, metadata.ljust(CONTROL_FLAG_OFFSET, b"\0"), 0)
+
+
+def _control_requested(fd):
+    return fd is not None and os.pread(fd, 1, CONTROL_FLAG_OFFSET) == b"1"
+
+
+@contextmanager
+def _live_control(path):
+    """Open an existing, private control record without creating a stale target.
+
+    The caller holds the queue guard. Only the request owner holds the record's
+    lifetime lock; an unlocked record belongs to an already departed request.
+    """
+    fd = os.open(path, os.O_RDWR | getattr(os, "O_NOFOLLOW", 0) | os.O_NONBLOCK)
+    try:
+        info = os.fstat(fd)
+        if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid()
+                or info.st_mode & 0o077):
+            yield None
+        elif try_lock(fd):
+            path.unlink(missing_ok=True)
+            yield None
+        elif info.st_size != CONTROL_FLAG_OFFSET + 1:
+            yield None
+        else:
+            yield fd
+    finally:
+        os.close(fd)
+
+
+def _control_record(path, fd):
+    try:
+        data = os.pread(fd, CONTROL_FLAG_OFFSET + 1, 0)
+        state, source, operation, priority = data[:CONTROL_FLAG_OFFSET].rstrip(b"\0").decode("ascii").split(" ")
+        if (state not in ("queued", "admitted") or source not in DIAGNOSTIC_SOURCES
+                or operation not in INFERENCE_ENDPOINTS or priority not in PRIORITY_ORDER
+                or data[CONTROL_FLAG_OFFSET:] not in (b"0", b"1")):
+            return None
+        return {"requestId": CONTROL_NAME.fullmatch(path.name)[1], "state": state,
+                "source": source, "operation": operation, "priority": priority,
+                "cancelRequested": data[CONTROL_FLAG_OFFSET:] == b"1"}
+    except (OSError, UnicodeError, ValueError):
+        return None
+
+
+def _control_records(directory):
+    records = []
+    for path in directory.iterdir():
+        if not CONTROL_NAME.fullmatch(path.name):
+            continue
+        try:
+            with _live_control(path) as fd:
+                record = _control_record(path, fd) if fd is not None else None
+                if record is not None:
+                    records.append(record)
+        except OSError:
+            continue
+    return sorted(records, key=lambda record: (record["state"], record["requestId"]))
+
+
+def read_cancellable_requests(directory=None):
+    directory = Path(directory) if directory is not None else scheduler_directory()
+    try:
+        if not directory.exists():
+            return []
+        private_directory(directory)
+        with guard(directory):
+            return _control_records(directory)
+    except OSError:
+        return []
+
+
+def cancel_inference_request(request_id, directory=None):
+    """Ask a cooperating live client to cancel; never kill a process or unlock a lease."""
+    if not isinstance(request_id, str) or not re.fullmatch(r"[a-f0-9]{32}", request_id):
+        raise ValueError("Invalid inference request ID.")
+    directory = Path(directory) if directory is not None else scheduler_directory()
+    if not directory.exists():
+        return False
+    private_directory(directory)
+    path = directory / f"control-{request_id}"
+    with guard(directory):
+        try:
+            with _live_control(path) as fd:
+                if fd is None or _control_record(path, fd) is None:
+                    return False
+                os.pwrite(fd, b"1", CONTROL_FLAG_OFFSET)
+                return True
+        except FileNotFoundError:
+            return False
+
+
 def read_group(directory, now):
     """Read bounded, advisory affinity state under the queue guard."""
     try:
@@ -1170,6 +1325,24 @@ def record_context_admission(directory, selected, selected_class, *, eligible=la
         os.close(fd)
 
 
+def preferred_priority(priority, source):
+    """Resolve an account-wide preference once, before creating a queue ticket."""
+    feature = PRIORITY_PREFERENCE_SOURCES.get(source)
+    if feature is None:
+        return priority
+    try:
+        result = subprocess.run(
+            ["git", "config", "--global", "--get", f"sweetiebot.inference-priority-{feature}"],
+            cwd=Path.home(), capture_output=True, text=True, timeout=2, check=False,
+        )
+        value = result.stdout.strip()
+        if result.returncode == 0 and value in PRIORITY_ORDER:
+            return value
+    except (OSError, subprocess.SubprocessError):
+        pass
+    return priority
+
+
 def workload_priority():
     return "background" if os.environ.get("SWEETIEBOT_BACKGROUND_JOB") else "interactive"
 
@@ -1179,7 +1352,7 @@ def request_slot(priority="interactive", *, wait_timeout=WAIT_SECONDS,
                  cancelled=lambda: False, directory=None, reserve_mib=0, context_tokens=None,
                  memory_probe=available_memory_mib, source="unknown", operation="unknown",
                  group_key="", resident_key=None, residency_probe=probe_residency, model_key="",
-                 load_metrics=None, generation_metrics=None):
+                 load_metrics=None, generation_metrics=None, control=None):
     """Hold a request lease and optional conservative memory reservation.
 
     Persist priority, arrival, context and memory reservation metadata, and
@@ -1217,7 +1390,8 @@ def request_slot(priority="interactive", *, wait_timeout=WAIT_SECONDS,
             group_key = ""
             resident_key = None
     ticket = None
-    ticket_fd = active_fd = reservation_fd = None
+    ticket_fd = active_fd = reservation_fd = control_fd = None
+    control_path = None
     reservation = None
     available = None
     next_probe = 0.0
@@ -1232,6 +1406,7 @@ def request_slot(priority="interactive", *, wait_timeout=WAIT_SECONDS,
     outcome = "failed"
     source = source if source in DIAGNOSTIC_SOURCES else "unknown"
     operation = operation if operation in DIAGNOSTIC_OPERATIONS else "unknown"
+    priority = preferred_priority(priority, source)
 
     def report(event, outcome, *, memory=None, now=None, runner_id=None):
         now = time.monotonic_ns() if now is None else now
@@ -1248,6 +1423,16 @@ def request_slot(priority="interactive", *, wait_timeout=WAIT_SECONDS,
             raise InterruptedError("Ollama request was cancelled while queued.")
         with guard(directory):
             check_queue_capacity(directory, priority)
+            if control is not None and operation in INFERENCE_ENDPOINTS:
+                # Only clients with an explicit cancellation transport opt in.
+                # Prune departed control records without touching their leases.
+                _control_records(directory)
+                control_path = directory / f"control-{request_id}"
+                control_fd = open_lock(control_path, exclusive=True)
+                fcntl.flock(control_fd, fcntl.LOCK_EX)
+                _write_control(control_fd, "queued", source, operation, priority)
+                os.pwrite(control_fd, b"0", CONTROL_FLAG_OFFSET)
+                control["fd"] = control_fd
             arrival = time.monotonic_ns()
             rank = TICKET_PRIORITIES.index(priority)
             ticket = directory / f"ticket-{rank}-{arrival}-{uuid.uuid4().hex}"
@@ -1278,6 +1463,8 @@ def request_slot(priority="interactive", *, wait_timeout=WAIT_SECONDS,
                 stamp = time.monotonic_ns() if residency_probe(resident_key) else 0
                 next_residency_probe = time.monotonic() + RESIDENCY_PROBE_SECONDS
             with guard(directory):
+                if _control_requested(control_fd):
+                    raise QueuedControlCancelled("Ollama request was cancelled in diagnostics.")
                 if refresh_residency:
                     write_residency_hint(ticket_fd, stamp)
                 weights, noninteractive, models = active_model_state(directory)
@@ -1313,6 +1500,8 @@ def request_slot(priority="interactive", *, wait_timeout=WAIT_SECONDS,
                             record_group(directory, group_key, time.monotonic_ns())
                             record_context_admission(directory, ticket, context_class(context_tokens),
                                                      eligible=eligible)
+                            if control_fd is not None:
+                                _write_control(control_fd, "admitted", source, operation, priority)
                             ticket.unlink()
                             os.close(ticket_fd)
                             ticket_fd = None
@@ -1343,6 +1532,15 @@ def request_slot(priority="interactive", *, wait_timeout=WAIT_SECONDS,
     finally:
         # Closing kernel leases must not depend on successfully removing
         # their metadata. The next admission reclaims unlocked files.
+        if control_fd is not None:
+            try:
+                with guard(directory):
+                    control_path.unlink(missing_ok=True)
+            except OSError:
+                pass
+            finally:
+                control.pop("fd", None)
+                os.close(control_fd)
         if reservation_fd is not None:
             try:
                 with guard(directory):
@@ -1425,6 +1623,9 @@ def prewarm_models(models, directory=None):
         if not try_lock(startup_fd):
             return warmed
         for name in selected:
+            lifetime = residency_preference(name, directory)
+            if lifetime == 0:
+                continue  # Do not load a model configured for immediate unload.
             active_fd = None
             try:
                 with guard(directory):
@@ -1460,6 +1661,7 @@ def prewarm_models(models, directory=None):
                     break
                 response = prewarm_request("/api/generate", inference_payload("/api/generate", {
                     "model": name, "stream": False, "options": {"num_ctx": PREWARM_CONTEXT},
+                    "keep_alive": lifetime,
                 }))
                 if not isinstance(response, dict) or response.get("done") is not True:
                     break
@@ -1485,12 +1687,69 @@ def prewarm_models(models, directory=None):
     return warmed
 
 
+def unload_idle_model(name, directory=None):
+    """Request unloading of one observed local model only when Sweetiebot is idle."""
+    if not isinstance(name, str) or local_model_name(name) != name:
+        return "invalid"
+    directory = Path(directory) if directory is not None else scheduler_directory()
+    active_fd = None
+    try:
+        private_directory(directory)
+        with guard(directory):
+            if any(TICKET.fullmatch(entry.name) for entry in directory.iterdir()):
+                return "busy"
+            active_fd = open_lock(directory / "active.lock")
+            if not try_lock(active_fd):
+                return "busy"
+        running = reconcile_running_models(probe_running_models())
+        matches = [model for model in running if model["name"] == name]
+        if not matches:
+            return "not-resident"
+        # Refuse ambiguous aliases or retagged runners: Ollama unloads by tag,
+        # not by a separately addressable runner identity.
+        digests = {model["digest"] for model in matches}
+        if len(digests) != 1 or any(model["name"] != name and model["digest"] in digests
+                                    for model in running):
+            return "ambiguous"
+        inventory = prewarm_request("/api/tags")
+        entries = inventory.get("models") if isinstance(inventory, dict) else None
+        if not isinstance(entries, list) or any(not isinstance(item, dict) for item in entries):
+            return "unknown"
+        installed = [item for item in entries if (item.get("name") or item.get("model")) == name]
+        if len(installed) != 1:
+            return "unknown"
+        item = installed[0]
+        digest = item.get("digest")
+        if (item.get("remote_host") or item.get("remote_model")
+                or not isinstance(digest, str)
+                or digest.removeprefix("sha256:").lower() not in digests):
+            return "ambiguous"
+        response = prewarm_request("/api/generate", {
+            "model": name, "stream": False, "keep_alive": 0,
+        })
+        if not isinstance(response, dict) or response.get("done") is not True:
+            return "unverified"
+        snapshot = refresh_ollama_residency(directory)
+        if snapshot is None or snapshot["models"] is None:
+            return "unverified"
+        if any(model["name"] == name or model["digest"] in digests
+               for model in snapshot["models"]):
+            return "unverified"
+        return "unloaded"
+    except (OSError, ValueError, TypeError):
+        return "unknown"
+    finally:
+        if active_fd is not None:
+            os.close(active_fd)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--lease", choices=PRIORITY_ORDER)
     mode.add_argument("--prewarm", nargs="+", metavar="MODEL", help="Best-effort prewarm of installed local generation models")
     mode.add_argument("--residency", action="store_true", help="Refresh the actual local Ollama residency snapshot")
+    mode.add_argument("--unload-idle", metavar="MODEL", help="Unload one exact local resident model when Sweetiebot is idle")
     parser.add_argument("--reserve-mib", type=int, default=0)
     parser.add_argument("--context-tokens", type=int, default=0)
     parser.add_argument("--source", choices=sorted(DIAGNOSTIC_SOURCES), default="unknown")
@@ -1500,6 +1759,9 @@ def main():
     args = parser.parse_args()
     if args.prewarm:
         prewarm_models(args.prewarm)
+        return 0
+    if args.unload_idle is not None:
+        print(json.dumps({"status": unload_idle_model(args.unload_idle)}))
         return 0
     if args.residency:
         print(json.dumps(refresh_ollama_residency()))
@@ -1512,15 +1774,24 @@ def main():
     # closes the pipe even if its request was still queued.
     cancelled = lambda: bool(select.select([sys.stdin], [], [], 0)[0])
     load_metrics = {}
+    control = {}
     try:
         with request_slot(args.lease, cancelled=cancelled, reserve_mib=args.reserve_mib,
                           context_tokens=args.context_tokens, source=args.source,
                           operation=args.operation, group_key=args.group_key,
                           resident_key=residency_key(args.operation, metadata), model_key=args.model_key,
-                          load_metrics=load_metrics):
+                          load_metrics=load_metrics, control=control):
             print("ready", flush=True)
             # The extension writes one small atomic completion message. Legacy
             # one-byte statuses remain valid; do not wait for optional timing.
+            # Notify only this transport, then keep the lease until it reports
+            # completion or disconnects. Never treat a cancellation request as
+            # evidence that the provider has already stopped.
+            notified = False
+            while not select.select([sys.stdin], [], [], 0.1)[0]:
+                if not notified and _control_requested(control.get("fd")):
+                    print("cancel", flush=True)
+                    notified = True
             completion = os.read(sys.stdin.fileno(), 32)
             status = completion[:1]
             if status == b"1" and re.fullmatch(rb":[0-9]{1,16}", completion[1:]):
@@ -1531,6 +1802,8 @@ def main():
                 raise ClientCancelled()
             if status != b"1":
                 raise ClientAbandoned()
+    except QueuedControlCancelled:
+        return CONTROL_CANCELLED_EXIT
     except (ClientFailed, ClientAbandoned, ClientCancelled):
         return 0
     except QueueFullError as error:

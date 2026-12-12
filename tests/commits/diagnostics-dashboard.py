@@ -41,6 +41,9 @@ class DiagnosticsSnapshotTests(unittest.TestCase):
         self.sharing = patch.object(dashboard, "read_runner_sharing", return_value={"observedAt": None, "runners": None})
         self.sharing.start()
         self.addCleanup(self.sharing.stop)
+        controls = patch.object(dashboard, "read_cancellable_requests", return_value=[])
+        controls.start()
+        self.addCleanup(controls.stop)
 
     def test_shared_inference_summary_and_event_details(self):
         import ollama_scheduler as scheduler
@@ -465,6 +468,9 @@ assert.match(nodes.get('diag-memory-sample-time').textContent, /^No retained/);
         self.assertIn("time.title = valid ? date.toLocaleString()", page)
         self.assertIn("relativeTimes.addEventListener('change', renderEventRows)", page)
         self.assertIn("diagnostics-export", page)
+        self.assertIn('id="diagnostics-inference-controls"', page)
+        self.assertIn("'/diagnostics/cancel-inference' + location.search", page)
+        self.assertIn("Cancellation requested; waiting for the client to finish.", page)
         self.assertIn("inference queued, admitted, and finished events", page)
         self.assertIn(Path("commit-diagnostics-dashboard.py"), workspace_search.source_files())
 
@@ -484,7 +490,8 @@ class DiagnosticsServerTests(unittest.TestCase):
              patch("configurator.print"), \
              patch("configurator.read_diagnostics", return_value={
                  "jobs": [], "events": [], "summary": {"pending": 0},
-             }) as collect:
+             }) as collect, \
+             patch("configurator.cancel_inference_request", return_value=True) as cancel:
             thread = threading.Thread(
                 target=configurator.run_configurator,
                 args=(toolkit_settings.DEFAULT_SETTINGS,), daemon=True,
@@ -506,6 +513,33 @@ class DiagnosticsServerTests(unittest.TestCase):
                     urllib.request.urlopen(url("/diagnostics", authorized=False), timeout=5)
                 self.assertEqual(denied.exception.code, 404)
                 denied.exception.close()
+                origin = f"{parts.scheme}://{parts.netloc}"
+                request_id = "a" * 32
+
+                def post_control(authorized=True, request_origin=origin, payload=None):
+                    data = json.dumps(payload if payload is not None else {"requestId": request_id}).encode()
+                    request = urllib.request.Request(
+                        url("/diagnostics/cancel-inference", authorized), data=data,
+                        headers={"Origin": request_origin, "Content-Type": "application/json"}, method="POST")
+                    return urllib.request.urlopen(request, timeout=5)
+
+                for authorized, request_origin, payload, status in (
+                    (False, origin, None, 404), (True, "http://example.invalid", None, 403),
+                    (True, origin, {"other": request_id}, 400),
+                ):
+                    with self.assertRaises(urllib.error.HTTPError) as rejected:
+                        post_control(authorized, request_origin, payload)
+                    self.assertEqual(rejected.exception.code, status)
+                    rejected.exception.close()
+                cancel.assert_not_called()
+                with post_control() as response:
+                    self.assertTrue(json.load(response)["cancelRequested"])
+                cancel.assert_called_once_with(request_id)
+                cancel.return_value = False
+                with self.assertRaises(urllib.error.HTTPError) as stale:
+                    post_control()
+                self.assertEqual(stale.exception.code, 409)
+                stale.exception.close()
             finally:
                 request = urllib.request.Request(
                     url("/save"), data=b"action=cancel", method="POST")
