@@ -46,6 +46,7 @@ function webviewMain() {
   const drafts = new Map();
   const scrollPositions = new Map();
   let tabs = [], selected, renderedKey;
+  let renderedMessages = [];
   let available = false;
   const current = () => tabs.find(tab => tab.key === selected);
   const send = (type, extra = {}) => vscode.postMessage({ type, key: selected, ...extra });
@@ -104,7 +105,10 @@ function webviewMain() {
     const changed = renderedKey !== selected;
     const nearBottom = messages.scrollHeight - messages.clientHeight - messages.scrollTop < 40;
     const previousTop = messages.scrollTop;
-    messages.replaceChildren(...(tab?.messages || []).map(message => {
+    const nextMessages = tab?.messages || [];
+    const messagesChanged = changed || nextMessages.length !== renderedMessages.length || nextMessages.some((message, i) => message.role !== renderedMessages[i]?.role || message.text !== renderedMessages[i]?.text);
+    if (messagesChanged) {
+      messages.replaceChildren(...nextMessages.map(message => {
       const item = document.createElement("article");
       item.className = message.role === "You" ? "message you" : "message";
       const role = document.createElement("div");
@@ -114,17 +118,19 @@ function webviewMain() {
       body.className = "message-text";
       body.textContent = message.text;
       item.append(role, body);
-      return item;
-    }));
-    if (changed) messages.scrollTop = scrollPositions.get(selected) ?? messages.scrollHeight;
-    else messages.scrollTop = nearBottom ? messages.scrollHeight : previousTop;
+        return item;
+      }));
+      renderedMessages = nextMessages.map(({ role, text }) => ({ role, text }));
+      if (changed) messages.scrollTop = scrollPositions.get(selected) ?? messages.scrollHeight;
+      else messages.scrollTop = nearBottom ? messages.scrollHeight : previousTop;
+    }
     renderedKey = selected;
     byId("composer").hidden = !tab;
     byId("send").disabled = !tab?.canSend;
     byId("stop").disabled = !tab?.cancellable;
     byId("reconnect").hidden = !tab?.reconnectable;
     byId("rename").disabled = !tab;
-    byId("close").disabled = !tab || tab.busy;
+    byId("close").disabled = !tab || tab.busy || tab.starting;
     byId("new").disabled = !available || tabs.length >= 8;
     for (const id of ["scm", "commit", "settings"]) byId(id).disabled = !available;
   }
@@ -160,8 +166,16 @@ function webviewMain() {
       return;
     }
     if (event.data?.type !== "state") return;
+    const previousKeys = new Set(tabs.map(tab => tab.key));
     tabs = event.data.tabs;
     available = Boolean(event.data.available);
+    const added = tabs.filter(tab => !previousKeys.has(tab.key));
+    if (added.length === 1 && previousKeys.size) {
+      if (selected) scrollPositions.set(selected, byId("messages").scrollTop);
+      selected = added[0].key;
+      byId("filter").value = "";
+      byId("draft").value = drafts.get(selected) || "";
+    }
     for (const key of drafts.keys()) if (!tabs.some(t => t.key === key)) drafts.delete(key);
     for (const key of scrollPositions.keys()) if (!tabs.some(t => t.key === key)) scrollPositions.delete(key);
     render();
