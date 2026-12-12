@@ -246,7 +246,7 @@ class InferenceManagerTests(unittest.TestCase):
         payload = {"model": "spell:test", "prompt": "example", "stream": False}
         invalid = [
             self.request("/api/generate", payload, backend=[]),
-            self.request("/api/generate", payload, endpoint={}),
+            {**self.request("/api/generate", payload), "endpoint": {}},
             self.request("/api/generate", payload, priority=[]),
             self.request("/api/generate", payload, timeout=True),
             self.request("/api/generate", payload, timeout=10 ** 400),
