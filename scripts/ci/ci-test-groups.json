@@ -65,7 +65,8 @@
         "search/runner-identity.py",
         "search/inference-runner-identity.py",
         "search/inference-cold-start.py",
-        "search/inference-interface-policy.py"
+        "search/inference-interface-policy.py",
+        "search/inference-architecture-docs.py"
       ],
       "syntax": [
         "extension/codex/attribution.js",
