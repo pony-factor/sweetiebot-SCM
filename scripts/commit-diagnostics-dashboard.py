@@ -117,6 +117,11 @@ def read_diagnostics():
     inference = read_inference_diagnostics()
     finished = [e for e in inference if e["event"] == "inference_finished"]
     queue_times = [e["queue_ms"] for e in finished if "queue_ms" in e]
+    admitted_waits = sorted(e["queue_ms"] for e in finished if "duration_ms" in e and "queue_ms" in e)
+    ollama_loads = [e["ollama_load_ns"] for e in finished
+                    if e["outcome"] == "completed" and "ollama_load_ns" in e]
+    coreml_loads = [e["coreml_load_ns"] for e in finished
+                    if e["outcome"] == "completed" and e.get("coreml_load_ns", 0) > 0]
     # Keep every value tied to the same retained observation. A failed admitted
     # request can invalidate previous residency; never substitute older totals.
     memory_event = max(
@@ -153,6 +158,11 @@ def read_diagnostics():
             "inferenceFailed": sum(e["outcome"] in ("failed", "queue_timeout", "queue_full", "cancelled", "abandoned") for e in finished),
             "inferenceQueueTimeouts": sum(e["outcome"] == "queue_timeout" for e in finished),
             "averageInferenceQueueMs": round(sum(queue_times) / len(queue_times)) if queue_times else None,
+            "p95AdmittedQueueMs": admitted_waits[(95 * len(admitted_waits) + 99) // 100 - 1] if admitted_waits else None,
+            "averageOllamaLoadNs": round(sum(ollama_loads) / len(ollama_loads)) if ollama_loads else None,
+            "averageCoremlColdStartNs": round(sum(coreml_loads) / len(coreml_loads)) if coreml_loads else None,
+            "ollamaLoadSamples": len(ollama_loads),
+            "coremlColdStartSamples": len(coreml_loads),
             "inferenceMemorySample": memory_sample,
         },
     }
@@ -208,7 +218,12 @@ DIAGNOSTICS_PANEL = """
 <div class="diagnostics-stat"><strong id="diag-inference-completed">—</strong><small>Inference requests completed</small></div>
 <div class="diagnostics-stat"><strong id="diag-inference-failed">—</strong><small>Inference requests failed or cancelled</small></div>
 <div class="diagnostics-stat"><strong id="diag-inference-queue">—</strong><small>Average inference queue wait</small></div>
+<div class="diagnostics-stat"><strong id="diag-queue-p95">—</strong><small>95th percentile admitted queue wait</small></div>
+<div class="diagnostics-stat"><strong id="diag-ollama-load">—</strong><small>Average Ollama model load phase</small></div>
+<div class="diagnostics-stat"><strong id="diag-coreml-cold">—</strong><small>Average Core ML cold start</small></div>
 </div>
+<p class="status">Queue latency measures scheduler wait, not generation. The average includes finished requests that never reached admission; the 95th percentile includes only admitted requests. Ollama reports load duration for both warm and cold requests, so it is a cold-start proxy, not proof of a reload. Core ML measures actual model-cache misses (warm hits report zero). Older backends or requests without timing are unavailable, not zero.</p>
+<p class="status" id="diag-load-samples" aria-live="polite"></p>
 <p id="diagnostics-status" role="status" aria-live="polite">Loading diagnostics…</p>
 <h3>Queued commits — all repositories</h3>
 <div class="diagnostics-scroll"><table class="diagnostics-table"><thead><tr><th>Repository</th><th>Branch</th><th>Phase / issue</th><th>Job ID</th><th>Commit</th></tr></thead><tbody id="diagnostics-jobs"></tbody></table></div>
@@ -240,6 +255,12 @@ if (diagnosticsRoot) {
       : abs < 27648000 ? ['month', 2592000]
       : ['year', 31536000];
     return relativeFormatter.format(Math.round(diff / seconds), unit);
+  }
+  function formatLoadNs(value) {
+    if (!Number.isSafeInteger(value) || value < 0) return '—';
+    if (value > 0 && value < 1000000) return '<1 ms';
+    return value < 1000000000 ? Math.round(value / 1000000) + ' ms'
+      : (value / 1000000000).toFixed(2) + 's';
   }
   function formatInferenceMemory(value) {
     if (!Number.isSafeInteger(value) || value < 0) return 'Unavailable';
@@ -320,6 +341,9 @@ if (diagnosticsRoot) {
           event.source, event.operation, event.priority,
           event.request_id && ('request ' + event.request_id.slice(0, 8)),
           Number.isFinite(event.queue_ms) && ('queue ' + event.queue_ms + 'ms'),
+          Number.isSafeInteger(event.ollama_load_ns) && ('Ollama load ' + formatLoadNs(event.ollama_load_ns)),
+          Number.isSafeInteger(event.coreml_load_ns) && (event.coreml_load_ns === 0
+            ? 'Core ML warm cache hit' : 'Core ML cold start ' + formatLoadNs(event.coreml_load_ns)),
           Number.isFinite(event.reserve_mib) && ('reserved ' + event.reserve_mib + ' MiB'),
           Number.isFinite(event.available_mib) && ('available ' + event.available_mib + ' MiB'),
           Number.isFinite(event.active_count) && ('active at admission ' + event.active_count),
@@ -348,8 +372,14 @@ if (diagnosticsRoot) {
         ['diag-duration', summary.averageGenerationMs === null ? '—' : (summary.averageGenerationMs / 1000).toFixed(1) + 's'],
         ['diag-inference-completed', summary.inferenceCompleted ?? '—'],
         ['diag-inference-failed', summary.inferenceFailed ?? '—'],
-        ['diag-inference-queue', Number.isFinite(summary.averageInferenceQueueMs) ? (summary.averageInferenceQueueMs / 1000).toFixed(2) + 's' : '—']
+        ['diag-inference-queue', Number.isFinite(summary.averageInferenceQueueMs) ? (summary.averageInferenceQueueMs / 1000).toFixed(2) + 's' : '—'],
+        ['diag-queue-p95', Number.isFinite(summary.p95AdmittedQueueMs) ? (summary.p95AdmittedQueueMs / 1000).toFixed(2) + 's' : '—'],
+        ['diag-ollama-load', formatLoadNs(summary.averageOllamaLoadNs)],
+        ['diag-coreml-cold', formatLoadNs(summary.averageCoremlColdStartNs)]
       ]) document.getElementById(id).textContent = String(value);
+      document.getElementById('diag-load-samples').textContent =
+        (summary.ollamaLoadSamples ?? 0) + ' Ollama load samples · ' +
+        (summary.coremlColdStartSamples ?? 0) + ' Core ML cold-start samples';
       renderInferenceMemory(summary.inferenceMemorySample);
       jobRows.replaceChildren();
       if (!diagnosticsReport.jobs.length) placeholder(jobRows, 5, 'No pending background commits.');
