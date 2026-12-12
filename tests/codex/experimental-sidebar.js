@@ -171,7 +171,95 @@ async function testRouteAdapter() {
   assert.equal(received.length, 1);
 }
 
+async function testSharedHost() {
+  const calls = [], processes = [], handlers = new Map(), outputs = [], state = new Map(), owners = new Set();
+  let provider, receive, configChange, shared = true, counter = 0;
+  const dispose = () => ({ dispose() {} });
+  const cwd = "/shared/worktree";
+  const vscode = {
+    env: {},
+    workspace: {
+      isTrusted: true, workspaceFolders: [{ uri: { scheme: "file", fsPath: cwd } }],
+      getConfiguration: () => ({ get: key => key === "experimentalCodexSidebar" || key === "experimentalCodexSharedServer" && shared }),
+      onDidChangeConfiguration(fn) { configChange = fn; return dispose(); },
+      onDidChangeWorkspaceFolders: dispose
+    },
+    commands: { registerCommand(name, fn) { handlers.set(name, fn); return dispose(); } },
+    window: { registerWebviewViewProvider(_id, value) { provider = value; return dispose(); }, async showWarningMessage() {} }
+  };
+  const context = { subscriptions: [], workspaceState: { get: key => state.get(key), update: async (key, value) => state.set(key, value) } };
+  const factory = (directory, notify, exit) => {
+    let end;
+    const pending = new Map();
+    const server = {
+      closed: false, notify, pending,
+      terminated: new Promise(resolve => { end = resolve; }),
+      async initialize() { calls.push("initialize"); return { userAgent: "codex_cli_rs/0.177.3 (test)", platformFamily: "unix", platformOs: "linux" }; },
+      async request(method, params) {
+        calls.push(method);
+        if (method === "account/read") return { requiresOpenaiAuth: false, account: null };
+        if (method === "thread/start") return { thread: { id: "shared-" + (++counter), cwd: directory, status: { type: "idle" } } };
+        if (method === "thread/read" || method === "thread/resume") return { thread: { id: params.threadId, cwd: directory, status: { type: "idle" }, turns: [] } };
+        if (method === "thread/turns/list") return { data: [] };
+        if (method === "turn/start") return new Promise(resolve => pending.set(params.threadId, resolve));
+        if (method === "thread/unsubscribe") return { status: "notLoaded" };
+        throw Error("Unexpected " + method);
+      },
+      close(reason) { if (!this.closed) { this.closed = true; exit(reason); end(); } }
+    };
+    processes.push(server);
+    return server;
+  };
+  const claim = async id => {
+    if (owners.has(id)) throw Error("Duplicate owner");
+    owners.add(id);
+    return async () => { owners.delete(id); };
+  };
+  registerExperimentalCodex(vscode, context, factory, claim);
+  provider.resolveWebviewView({ webview: {
+    postMessage(message) { outputs.push(message); return Promise.resolve(true); },
+    onDidReceiveMessage(fn) { receive = fn; return dispose(); }
+  }, onDidDispose: dispose });
+  const latest = () => outputs.filter(x => x.type === "state").at(-1).tabs;
+  const settle = async () => { for (let i = 0; i < 500; i++) await Promise.resolve(); };
+  await receive({ type: "new" });
+  await receive({ type: "new" });
+  assert.equal(processes.length, 1);
+  assert.equal(calls.filter(method => method === "initialize").length, 1);
+  const [a, b] = latest();
+  assert.ok(a.canSend && b.canSend);
+  const server = processes[0];
+  const first = receive({ type: "send", key: a.key, text: "First shared" });
+  const second = receive({ type: "send", key: b.key, text: "Second shared" });
+  await settle();
+  for (const [tab, id] of [[a, "turn-a"], [b, "turn-b"]]) {
+    server.notify({ method: "item/agentMessage/delta", params: { threadId: tab.threadId, turnId: id, itemId: "answer", delta: id } });
+    server.pending.get(tab.threadId)({ turn: { id } });
+  }
+  await Promise.all([first, second]);
+  assert.deepEqual(latest().map(tab => tab.messages.map(m => m.text)), [["First shared", "turn-a"], ["Second shared", "turn-b"]]);
+  server.notify({ method: "turn/completed", params: { threadId: a.threadId, turn: { id: "turn-a", status: "completed" } } });
+  await receive({ type: "close", key: a.key });
+  await settle();
+  assert.equal(server.closed, false);
+  assert.equal(latest()[0].threadId, b.threadId);
+  assert.equal(owners.has(a.threadId), false);
+  const reopened = await handlers.get("sweetiebot.celestai.open")({ cwd, threadId: a.threadId });
+  assert.equal(reopened.session.threadId, a.threadId);
+  assert.equal(processes.length, 1);
+  shared = false;
+  configChange({ affectsConfiguration: key => key === "sweetiebot.experimentalCodexSharedServer" });
+  await settle();
+  assert.equal(server.closed, true);
+  assert.ok(latest().every(tab => !tab.canSend));
+  await receive({ type: "reconnect", key: latest().find(tab => tab.threadId === a.threadId).key });
+  assert.equal(processes.length, 2);
+  assert.ok(latest().find(tab => tab.threadId === a.threadId).canSend);
+  for (const subscription of context.subscriptions) subscription.dispose();
+}
+
 async function main() {
+  await testSharedHost();
   testRenderer();
   await testRouteAdapter();
   const accountServer = account => ({ request(method, params) { assert.equal(method, "account/read"); assert.deepEqual(params, { refreshToken: false }); return Promise.resolve(account); } });
@@ -220,7 +308,7 @@ async function main() {
     workspace: {
       isTrusted: true,
       workspaceFolders: [{ uri: { scheme: "file", fsPath: "/trusted/project" } }],
-      getConfiguration: () => ({ get: () => enabled }),
+      getConfiguration: () => ({ get: key => key === "experimentalCodexSidebar" ? enabled : false }),
       onDidChangeConfiguration(fn) { configChange = fn; return disposable(); },
       onDidChangeWorkspaceFolders(fn) { workspaceChange = fn; return disposable(); },
       async openTextDocument(options) { return options; }

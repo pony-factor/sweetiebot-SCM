@@ -134,7 +134,7 @@ function registerExperimentalCodex(vscode, context, makeServer,
     vscode.workspace.getConfiguration("sweetiebot").get(SETTING, false);
   const launch = makeServer || ((...args) => new AppServer(...args));
   const pool = createWorkspacePool(launch);
-  const makeConnection = (...args) => !makeServer && vscode.workspace.getConfiguration("sweetiebot").get(SHARED_SETTING, false) ? pool.acquire(...args) : launch(...args);
+  const makeConnection = (...args) => vscode.workspace.getConfiguration("sweetiebot").get(SHARED_SETTING, false) ? pool.acquire(...args) : launch(...args);
   const tabs = new Map();
   let view, adapterLifecycle;
   let count = 0, queueSequence = 0;
