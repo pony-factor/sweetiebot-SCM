@@ -174,7 +174,7 @@ function testRenderer() {
   el("manageAccount").onclick();
   assert.deepEqual(posted.at(-1), { type: "fallback" });
   receiveState([a, {
-    ...b, canRefreshIntegrations: true, canReloadMcp: true, selectedSkillKey: "0", selectedSkillName: "Skill Creator",
+    ...b, canRefreshIntegrations: true, canReloadMcp: true, integrationsUpdatedAt: Date.now(), selectedSkillKey: "0", selectedSkillName: "Skill Creator",
     integrations: {
       mcp: [{ name: "github", authStatus: "notLoggedIn", requiresAuthentication: true, runtimeStatus: "failed", toolCount: 2, toolNames: ["search", "issues"] }],
       skills: [{ key: "0", name: "skill-creator", displayName: "Skill Creator", description: "Create Codex skills", enabled: true, hasPath: true }],
@@ -184,14 +184,15 @@ function testRenderer() {
     mcpStartup: { github: { status: "failed", failureReason: "reauthenticationRequired" } }
   }]);
   assert.match(el("integrationStatus").textContent, /Updated/);
-  assert.match(el("mcpServers").children[0].textContent, /github/);
+  assert.match(el("mcpServers").children[0].children.map(child => child.textContent).join(" "), /github/);
   assert.equal(el("mcpServers").children[0].children.some(child => child.textContent === "Sign in"), true);
   el("mcpServers").children[0].children.find(child => child.textContent === "Sign in").onclick();
   assert.equal(posted.at(-1).type, "authenticateMcp");
   el("skillsList").children[0].children.find(child => child.textContent === "Selected · clear").onclick();
   assert.deepEqual(posted.at(-1), { type: "clearSkill", key: "b" });
-  assert.match(el("appsList").children[0].textContent, /Callable: No/);
-  assert.match(el("appsList").children[0].textContent, /GitHub Tools/);
+  const appText = el("appsList").children[0].children.map(child => child.textContent).join(" ");
+  assert.match(appText, /Callable: No/);
+  assert.match(appText, /GitHub Tools/);
   assert.equal(el("instructionSources").children[0].textContent, "/workspace/AGENTS.md");
   el("refreshIntegrations").onclick();
   assert.deepEqual(posted.at(-1), { type: "refreshIntegrations", key: "b" });

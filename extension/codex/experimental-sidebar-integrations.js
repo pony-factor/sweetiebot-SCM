@@ -124,7 +124,8 @@ function safeAuthorizationUrl(value) {
   if (typeof value !== "string" || value.length > 4096) return null;
   try {
     const url = new URL(value);
-    if (!["http:", "https:"].includes(url.protocol) || !url.hostname || url.username || url.password) return null;
+    const localHttp = url.protocol === "http:" && ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname);
+    if ((url.protocol !== "https:" && !localHttp) || !url.hostname || url.username || url.password) return null;
     return url.toString();
   } catch {
     return null;
