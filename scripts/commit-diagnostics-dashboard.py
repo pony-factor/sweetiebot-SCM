@@ -21,7 +21,7 @@ from pathlib import Path
 import re
 
 from sweetiebot_diagnostics import log_path
-from ollama_scheduler import read_concurrency_limits, read_inference_diagnostics
+from ollama_scheduler import read_concurrency_limits, read_inference_diagnostics, read_cancellable_requests
 
 MARKER = "sweetiebot-background-commit.json"
 MAX_FILE_BYTES = 2 * 1024 * 1024
@@ -139,6 +139,13 @@ def read_diagnostics():
             "ollama_vram_bytes", "ollama_reconciled_bytes",
         )
     } if memory_event is not None else None)
+    successful_generations = [e for e in finished if e["outcome"] == "completed"
+                              and e["operation"] in ("/api/generate", "/api/chat")]
+
+    def average_metric(key):
+        values = [e[key] for e in successful_generations if key in e]
+        return round(sum(values) / len(values)) if values else None
+
     recent = sorted(events + inference, key=lambda e: e["timestamp"], reverse=True)
     counts = Counter(event["event"] for event in events)
     durations = [e["duration_ms"] for e in events
@@ -149,6 +156,7 @@ def read_diagnostics():
         "jobs": jobs,
         "events": recent[:60],
         "concurrencyLimits": read_concurrency_limits(),
+        "cancellableInference": read_cancellable_requests(),
         "summary": {
             "pending": len(jobs),
             "generating": sum(j["phase"] == "generating" for j in jobs),
@@ -170,6 +178,8 @@ def read_diagnostics():
             "ollamaLoadSamples": len(ollama_loads),
             "coremlColdStartSamples": len(coreml_loads),
             "inferenceMemorySample": memory_sample,
+            "averageFirstTokenEstimateMs": average_metric("first_token_estimate_ms"),
+            "averageGenerationMillitokensPerSecond": average_metric("generation_millitokens_per_second"),
         },
     }
 
@@ -203,7 +213,7 @@ CONCURRENCY_LIMITS_PANEL = """
 
 DIAGNOSTICS_PANEL = """
 <div class="diagnostics" id="diagnostics-dashboard">
-<p class="status">Live background commit queues and retained inference queued, admitted, and finished events across features. This view is read-only.</p>
+<p class="status">Live background commit queues and retained inference queued, admitted, and finished events across features. Use the live request controls below to cancel supported inference requests.</p>
 <div class="diagnostics-toolbar">
 <small>Operational metadata is logged by default. Enable Explain AI commit title choices in AI settings to include validated generated titles and optional explanations in local logs and JSON exports. Prompts, staged source code/diffs, chat context, commit bodies, credentials, and raw model responses are never logged. Queue errors may include local paths.</small>
 <label><input type="checkbox" id="diagnostics-auto-refresh" checked> Auto-refresh (10s)</label>
@@ -220,6 +230,12 @@ DIAGNOSTICS_PANEL = """
 <div class="diagnostics-stat"><strong id="diag-memory-reconciled">—</strong><small>Reconciled memory estimate</small></div>
 </div>
 <p class="status" id="diag-memory-sample-time" aria-live="polite">No retained Ollama inference memory sample.</p>
+<h3>Generation performance</h3>
+<p class="status">Retained completed Ollama generations with provider timing metadata. First-token latency is an estimate of load + prompt evaluation + mean time per output token, not a measured streaming latency; it excludes queue wait and transport. Throughput measures output tokens per second of generation. Missing measurements are unavailable.</p>
+<div class="diagnostics-stats" aria-live="polite">
+<div class="diagnostics-stat"><strong id="diag-first-token">—</strong><small>Average estimated time to first token</small></div>
+<div class="diagnostics-stat"><strong id="diag-throughput">—</strong><small>Average generation throughput</small></div>
+</div>
 <h3>Request activity</h3>
 <div class="diagnostics-stats" aria-live="polite">
 <div class="diagnostics-stat"><strong id="diag-pending">—</strong><small>Pending commits</small></div>
@@ -239,8 +255,12 @@ DIAGNOSTICS_PANEL = """
 <p class="status">Queue latency measures scheduler wait, not generation. The average includes finished requests that never reached admission; the 95th percentile includes only admitted requests. Ollama reports load duration for both warm and cold requests, so it is a cold-start proxy, not proof of a reload. Core ML measures actual model-cache misses (warm hits report zero). Older backends or requests without timing are unavailable, not zero.</p>
 <p class="status" id="diag-load-samples" aria-live="polite"></p>
 <p id="diagnostics-status" role="status" aria-live="polite">Loading diagnostics…</p>
-<p class="status">Active inference leases and queue depth are live account-wide scheduler snapshots, including metadata requests and exclusive prewarming. They count admitted work, not confirmed backend execution; a dash means the snapshot is unavailable. Unmanaged inference is not counted.</p>
+<p class="status">Active inference leases and queue depth are live account-wide scheduler snapshots, including metadata requests and exclusive prewarming or unloading. They count admitted work, not confirmed backend execution; a dash means the snapshot is unavailable. Unmanaged inference is not counted.</p>
 """ + CONCURRENCY_LIMITS_PANEL + """
+<h3>Cancellable inference requests</h3>
+<p class="status">Live requests from cancellation-aware extension clients across windows. Cancelling a queued request prevents admission; cancelling an admitted request asks its transport to stop. Its lease remains held until transport cleanup. Blocking Python and Core ML requests are not yet supported. No model or shared service is stopped.</p>
+<p id="diagnostics-cancel-status" role="status" aria-live="polite"></p>
+<div class="diagnostics-scroll"><table class="diagnostics-table"><thead><tr><th>Request</th><th>Feature</th><th>Operation</th><th>Priority</th><th>State</th><th>Action</th></tr></thead><tbody id="diagnostics-inference-controls"></tbody></table></div>
 <h3>Queued commits — all repositories</h3>
 <div class="diagnostics-scroll"><table class="diagnostics-table"><thead><tr><th>Repository</th><th>Branch</th><th>Phase / issue</th><th>Job ID</th><th>Commit</th></tr></thead><tbody id="diagnostics-jobs"></tbody></table></div>
 <h3>Recent diagnostic events</h3>
@@ -305,6 +325,55 @@ if (diagnosticsRoot) {
     cell(row, message).colSpan = columns;
     parent.appendChild(row);
   };
+  const pendingCancellations = new Set();
+  function renderCancellationRows(requests) {
+    const rows = document.getElementById('diagnostics-inference-controls');
+    if (!rows) return;
+    rows.replaceChildren();
+    if (!requests.length) placeholder(rows, 6, 'No cancellable inference requests.');
+    for (const request of requests) {
+      const row = document.createElement('tr');
+      const id = cell(row, request.requestId.slice(0, 8));
+      id.title = request.requestId;
+      cell(row, request.source);
+      cell(row, request.operation);
+      cell(row, request.priority);
+      cell(row, request.cancelRequested ? 'Cancellation requested' : request.state);
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.textContent = 'Cancel request';
+      button.setAttribute('aria-label', 'Cancel inference request ' + request.requestId.slice(0, 8));
+      button.disabled = request.cancelRequested || pendingCancellations.has(request.requestId);
+      button.addEventListener('click', async () => {
+        if (pendingCancellations.has(request.requestId)) return;
+        pendingCancellations.add(request.requestId);
+        button.disabled = true;
+        const status = document.getElementById('diagnostics-cancel-status');
+        try {
+          const response = await fetch('/diagnostics/cancel-inference' + location.search, {
+            method: 'POST', headers: {'Content-Type': 'application/json'},
+            body: JSON.stringify({requestId: request.requestId})
+          });
+          if (response.status === 409) {
+            status.textContent = 'Request is no longer cancellable. Refreshing live activity.';
+          } else if (!response.ok) {
+            throw new Error('Cancellation request failed (' + response.status + ').');
+          } else {
+            request.cancelRequested = true;
+            status.textContent = 'Cancellation requested; waiting for the client to finish.';
+          }
+        } catch (error) {
+          status.textContent = error.message;
+        } finally {
+          pendingCancellations.delete(request.requestId);
+          button.disabled = request.cancelRequested;
+          void refreshDiagnostics();
+        }
+      });
+      cell(row, '').appendChild(button);
+      rows.appendChild(row);
+    }
+  }
   function renderEventRows() {
     eventRows.replaceChildren();
     if (!diagnosticsReport || !diagnosticsReport.events.length) {
@@ -357,6 +426,9 @@ if (diagnosticsRoot) {
           event.source, event.operation, event.priority,
           event.request_id && ('request ' + event.request_id.slice(0, 8)),
           Number.isFinite(event.queue_ms) && ('queue ' + event.queue_ms + 'ms'),
+          Number.isSafeInteger(event.first_token_estimate_ms) && ('estimated first token ' + event.first_token_estimate_ms + 'ms'),
+          Number.isSafeInteger(event.generation_millitokens_per_second) && ('generation ' + (event.generation_millitokens_per_second / 1000).toFixed(1) + ' tok/s'),
+
           Number.isSafeInteger(event.ollama_load_ns) && ('Ollama load ' + formatLoadNs(event.ollama_load_ns)),
           Number.isSafeInteger(event.coreml_load_ns) && (event.coreml_load_ns === 0
             ? 'Core ML warm cache hit' : 'Core ML cold start ' + formatLoadNs(event.coreml_load_ns)),
@@ -401,12 +473,15 @@ if (diagnosticsRoot) {
       diagnosticsReport = await response.json();
       const summary = diagnosticsReport.summary;
       renderConcurrencyLimits(diagnosticsReport.concurrencyLimits);
+      renderCancellationRows(diagnosticsReport.cancellableInference || []);
       for (const [id, value] of [
         ['diag-pending', summary.pending],
         ['diag-generating', summary.generating],
         ['diag-blocked', summary.blocked],
         ['diag-retries', summary.retries],
         ['diag-duration', summary.averageGenerationMs === null ? '—' : (summary.averageGenerationMs / 1000).toFixed(1) + 's'],
+        ['diag-first-token', Number.isFinite(summary.averageFirstTokenEstimateMs) ? (summary.averageFirstTokenEstimateMs / 1000).toFixed(2) + 's' : '—'],
+        ['diag-throughput', Number.isFinite(summary.averageGenerationMillitokensPerSecond) ? (summary.averageGenerationMillitokensPerSecond / 1000).toFixed(1) + ' tok/s' : '—'],
         ['diag-inference-completed', summary.inferenceCompleted ?? '—'],
         ['diag-inference-active', summary.inferenceActive ?? '—'],
         ['diag-inference-depth', summary.inferenceQueueDepth ?? '—'],
@@ -452,6 +527,7 @@ if (diagnosticsRoot) {
       document.getElementById('diag-inference-depth').textContent = '—';
       renderInferenceMemory(null);
       renderConcurrencyLimits(null);
+      renderCancellationRows([]);
       diagStatus.textContent = 'Diagnostics unavailable: ' + error.message;
     } finally {
       loadingDiagnostics = false;

@@ -148,6 +148,7 @@ async function ensureSettingsServer(context, openBrowserWhenReady = false, welco
       caseOnlyRenameDetection: scm.get('caseOnlyRenameDetection', true),
       stagingGroups: scm.get('stagingGroups', false),
       prewarmBranchWorktrees: scm.get('prewarmBranchWorktrees', true),
+      prewarmModels: scm.inspect?.('prewarmModels')?.globalValue ?? [],
       preparedWorktreesPerRepository: scm.get('preparedWorktreesPerRepository', 3),
       replenishPreparedWorktrees: scm.get('replenishPreparedWorktrees', true),
       preparedWorktreeIdleMinutes: scm.get('preparedWorktreeIdleMinutes', 30),
@@ -462,6 +463,7 @@ async function activate(context) {
   registerEditorWorkspaceHandoff(vscode, context);
   await migrateLegacySettings(vscode);
   require('./search/ollama-scheduler').startModelPrewarm(vscode);
+  require('./search/ollama-scheduler').registerIdleModelUnload(vscode, context);
   // Choose native persistent workspace browser storage before opening ChatGPT
   // tabs; never overwrite explicit user settings or erase existing drafts.
   try {
