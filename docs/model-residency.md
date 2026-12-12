@@ -126,6 +126,37 @@ weight estimate. The reconciliation is an accounting estimate rather than RSS,
 does not change admission reservations, and is refreshed with each residency
 snapshot; metadata failures do not invalidate the running inventory.
 
+## Peak unified-memory benchmark
+
+On Apple Silicon, sample peak system-wide unified-memory use while a blocking
+local workload runs:
+
+```sh
+python3 scripts/unified-memory-benchmark.py --interval-ms 100 -- \
+  ollama run <installed-local-model> "short benchmark prompt"
+```
+
+The benchmark samples `memory_pressure -Q` before launch, approximately at the
+requested interval while the workload runs, and once after it exits. Its JSON
+result reports physical memory, the baseline used-memory estimate, the peak
+sampled used-memory estimate, the increase over baseline, sample count, duration,
+and the workload's exit code. Sampling defaults to 100 ms and accepts 10–10000 ms.
+The workload inherits the environment with `OLLAMA_NO_CLOUD=1` and
+`OLLAMA_HOST=127.0.0.1:11434`; it is launched as an argument vector, not through a shell.
+
+Used memory is estimated from physical memory minus macOS's system-wide free-memory
+percentage. This is a system-wide pressure estimate, not process RSS, an exact
+allocator count, or attribution to Ollama; unrelated applications and OS activity
+are included. Percentage rounding limits precision, and brief peaks between
+samples can be missed. Compare runs on the same machine and OS with matching
+model, context, warm/cold state, and background workload. A sampling failure
+terminates the workload and returns an error rather than reporting a false zero.
+
+The measurement already covers the shared CPU/GPU physical memory pool. Do not
+add Ollama's reported VRAM to its model allocation or to this system-wide value:
+that would double-count unified memory. Existing Ollama allocation and weight
+estimates remain separate diagnostic values.
+
 ## Workspace search on VS Code startup
 
 Startup and periodic workspace index scans extract text without requesting
