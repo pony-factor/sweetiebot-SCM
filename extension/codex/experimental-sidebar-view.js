@@ -18,7 +18,7 @@ function sidebarHtml() {
     '<input id="filter" type="search" aria-label="Filter sessions" placeholder="Filter sessions"><div id="tabs" role="group" aria-label="Chat sessions"></div></section>' +
     '<main class="conversation"><div class="heading chat-heading"><h2 id="chat-title">Conversation</h2><div class="actions"><button type="button" id="diff" title="Open turn patch in a native editor">Patch</button><button type="button" id="rename" title="Rename session">Rename</button><button type="button" id="close" title="Close idle session">Close</button></div></div>' +
     '<div id="thread-id" class="muted"></div><div id="worktree" class="muted"></div><div id="status" role="status" class="muted"></div><div id="elapsed" class="muted"></div><div class="actions history-page"><button type="button" id="olderMessages">Older</button><span id="messagePage" class="muted"></span><button type="button" id="newerMessages">Newer</button></div><div id="messages" role="region" aria-label="Messages" tabindex="0"></div>' +
-    '<section id="queue-panel" hidden aria-label="Queued prompts"><div class="heading"><h2 id="queue-title">Queue</h2><div class="actions"><button type="button" id="queuePause">Pause</button><button type="button" id="queueResume">Resume</button></div></div><div id="queue-items"></div></section><form id="composer"><label class="sr-only" for="draft">Message</label><div class="actions"><button type="button" id="model">Model</button><button type="button" id="permissions">Read-only</button></div><div class="actions"><button type="button" id="attach">Attach…</button><button type="button" id="clearAttachments">Clear</button><span class="muted" id="attachments"></span></div><textarea id="draft" rows="3" placeholder="Ask Codex…"></textarea>' +
+    '<section id="queue-panel" hidden aria-label="Queued prompts"><div class="heading"><h2 id="queue-title">Queue</h2><div class="actions"><button type="button" id="queuePause">Pause</button><button type="button" id="queueResume">Resume</button></div></div><div id="queue-items"></div><div id="queue-editor" hidden><textarea id="queueEditText" aria-label="Edit queued prompt" rows="3"></textarea><div class="actions"><button type="button" id="queueEditCancel">Cancel</button><button type="button" id="queueEditSave">Save edit</button></div></div></section><form id="composer"><label class="sr-only" for="draft">Message</label><div class="actions"><button type="button" id="model">Model</button><button type="button" id="permissions">Read-only</button></div><div class="actions"><button type="button" id="attach">Attach…</button><button type="button" id="attachSelection">Attach selection</button><button type="button" id="clearAttachments">Clear</button><span class="muted" id="attachments"></span></div><div id="attachmentItems" class="actions"></div><textarea id="draft" rows="3" maxlength="100000" placeholder="Ask Codex…"></textarea><div class="actions"><button type="button" id="promptPrevious" title="Recall an earlier prompt">Previous prompt</button><button type="button" id="promptNext">Next prompt</button><button type="button" id="saveDraft" title="Save text locally in workspace state; do not save secrets">Save draft</button><span class="muted" id="draftStatus"></span></div>' +
     '<div class="composer-actions"><span class="muted" id="hint">Ctrl/⌘ + Enter to send</span><button type="button" id="reconnect">Reconnect</button><button type="button" id="stop">Stop</button><button type="button" id="queue" title="Save an unsent read-only prompt locally in this workspace">Queue</button><button id="send" type="submit">Send</button></div></form></main>' +
     '<script nonce="' + nonce + '">(' + webviewMain.toString() + ')(document,window,acquireVsCodeApi(),(' + renderConversationMarkdown.toString() + '));</script></body></html>';
 }
@@ -47,6 +47,8 @@ const styles = [
 function webviewMain(document = globalThis.document, window = globalThis.window, vscode = acquireVsCodeApi(), markdown = renderConversationMarkdown) {
   const byId = id => document.getElementById(id);
   const drafts = new Map();
+  const promptPositions = new Map();
+  let queueEdit = null;
   const scrollPositions = new Map();
   let tabs = [], selected, renderedKey;
   const PAGE_SIZE = 60;
@@ -68,7 +70,8 @@ function webviewMain(document = globalThis.document, window = globalThis.window,
     if (key === selected) return;
     if (selected) scrollPositions.set(selected, byId("messages").scrollTop);
     selected = key;
-    byId("draft").value = drafts.get(key) || "";
+    queueEdit = null;
+    byId("draft").value = drafts.get(key) ?? current()?.savedDraft ?? "";
     render();
   }
 
@@ -159,7 +162,8 @@ function webviewMain(document = globalThis.document, window = globalThis.window,
   function render() {
     if (!tabs.some(t => t.key === selected)) {
       selected = tabs.at(-1)?.key;
-      byId("draft").value = drafts.get(selected) || "";
+      queueEdit = null;
+      byId("draft").value = drafts.get(selected) ?? current()?.savedDraft ?? "";
     }
     const tab = current();
     renderSessions();
@@ -209,12 +213,23 @@ function webviewMain(document = globalThis.document, window = globalThis.window,
     byId("queuePause").disabled = !available || !queue.length || tab?.queuePaused;
     byId("queueResume").disabled = !available || !tab?.canResumeQueue;
     byId("queueResume").textContent = tab?.recovery ? "Review / resume" : "Resume";
-    byId("queue-items").replaceChildren(...queue.map(entry => {
+    byId("queue-items").replaceChildren(...queue.map((entry, index) => {
       const row = document.createElement("div"); row.className = "queued-item";
       const label = document.createElement("span"); label.textContent = entry.text; label.title = entry.text;
       const remove = document.createElement("button"); remove.type = "button"; remove.textContent = "Remove"; remove.disabled = !available || Boolean(tab?.queueSaving);
-      remove.onclick = () => send("queueRemove", { id: entry.id }); row.append(label, remove); return row;
+      remove.onclick = () => send("queueRemove", { id: entry.id });
+      row.append(label, remove);
+      for (const [name, direction] of [["↑", -1], ["↓", 1]]) {
+        const move = document.createElement("button"); move.type = "button"; move.textContent = name; move.title = direction < 0 ? "Move earlier" : "Move later"; move.disabled = !available || !tab?.queuePaused || Boolean(tab?.queueSaving) || index + direction < 0 || index + direction >= queue.length;
+        move.onclick = () => send("queueMove", { id: entry.id, direction }); row.append(move);
+      }
+      const edit = document.createElement("button"); edit.type = "button"; edit.textContent = "Edit"; edit.disabled = !available || !tab?.queuePaused || Boolean(tab?.queueSaving);
+      edit.onclick = () => { queueEdit = { key: selected, id: entry.id }; byId("queueEditText").value = entry.text; render(); byId("queueEditText").focus(); }; row.append(edit);
+      return row;
     }));
+    if (queueEdit && (queueEdit.key !== selected || !tab?.queuePaused || !queue.some(entry => entry.id === queueEdit.id))) queueEdit = null;
+    byId("queue-editor").hidden = !queueEdit;
+    byId("queueEditSave").disabled = !available || !queueEdit || Boolean(tab?.queueSaving);
     byId("stop").disabled = !available || !tab?.cancellable;
     byId("reconnect").hidden = !tab?.reconnectable;
     byId("reconnect").disabled = !available;
@@ -225,7 +240,16 @@ function webviewMain(document = globalThis.document, window = globalThis.window,
     byId("resumeId").disabled = !available;
     byId("model").textContent = (tab?.model || "Current model") + " · " + (tab?.effort || "Current effort");
     byId("permissions").textContent = tab?.writeMode ? "Workspace write" : "Read-only";
-    byId("attachments").textContent = (tab?.attachments || []).join(", ");
+    byId("attachments").textContent = (tab?.attachments || []).length ? (tab.attachments.length + " attached") : "";
+    byId("attachmentItems").replaceChildren(...(tab?.attachments || []).map((name, index) => {
+      const item = document.createElement("button"); item.type = "button"; item.textContent = name + " ×"; item.title = "Remove " + name; item.disabled = !available || !tab?.canSend; item.onclick = () => send("removeAttachment", { index, name }); return item;
+    }));
+    byId("attachSelection").disabled = !available || !tab?.canSend;
+    byId("saveDraft").disabled = !available || !tab?.threadId || Boolean(tab?.queueSaving || tab?.starting);
+    byId("draftStatus").textContent = tab?.savedDraft ? "Draft saved locally" : "";
+    const history = promptHistory(tab);
+    byId("promptPrevious").disabled = !tab || !history.length;
+    byId("promptNext").disabled = !promptPositions.has(selected);
     for (const id of ["model", "permissions", "attach", "clearAttachments"]) byId(id).disabled = !available || !tab?.canSend;
     byId("clearAttachments").hidden = !(tab?.attachments || []).length;
     byId("diff").disabled = !available || !tab?.hasDiff;
@@ -248,7 +272,22 @@ function webviewMain(document = globalThis.document, window = globalThis.window,
     render(); byId("messages").scrollTop = end === count ? byId("messages").scrollHeight : 0;
   };
   byId("filter").oninput = renderSessions;
-  byId("draft").oninput = () => drafts.set(selected, byId("draft").value);
+  function promptHistory(tab) { return (tab?.messages || []).filter(item => item.role === "You" && typeof item.text === "string" && !item.text.includes("[Attachment")).map(item => item.text).slice(-100); }
+  function recall(direction) {
+    const history = promptHistory(current());
+    if (!history.length) return;
+    const previous = promptPositions.get(selected) || { index: history.length, original: byId("draft").value };
+    const index = Math.max(0, Math.min(history.length, previous.index + direction));
+    const text = index === history.length ? previous.original : history[index];
+    if (index === history.length) promptPositions.delete(selected); else promptPositions.set(selected, { ...previous, index });
+    byId("draft").value = text; drafts.set(selected, text); render(); byId("draft").focus();
+  }
+  byId("promptPrevious").onclick = () => recall(-1);
+  byId("promptNext").onclick = () => recall(1);
+  byId("saveDraft").onclick = () => { if (!byId("saveDraft").disabled) send("saveDraft", { text: byId("draft").value }); };
+  byId("queueEditCancel").onclick = () => { queueEdit = null; render(); };
+  byId("queueEditSave").onclick = () => { if (!queueEdit || byId("queueEditSave").disabled) return; send("queueEdit", { id: queueEdit.id, text: byId("queueEditText").value }); queueEdit = null; render(); };
+  byId("draft").oninput = () => { drafts.set(selected, byId("draft").value); promptPositions.delete(selected); byId("promptNext").disabled = true; };
   byId("draft").onkeydown = event => {
     if (event.isComposing) return;
     if (event.key === "Enter" && (event.ctrlKey || event.metaKey) && !byId("send").disabled) {
@@ -263,7 +302,7 @@ function webviewMain(document = globalThis.document, window = globalThis.window,
   byId("history").onclick = () => vscode.postMessage({ type: "history" });
   byId("resumeId").onclick = () => vscode.postMessage({ type: "resumeId" });
   byId("fallback").onclick = () => vscode.postMessage({ type: "fallback" });
-  for (const id of ["model", "permissions", "attach", "clearAttachments", "diff"]) byId(id).onclick = () => send(id);
+  for (const id of ["model", "permissions", "attach", "attachSelection", "clearAttachments", "diff"]) byId(id).onclick = () => send(id);
   byId("queue").onclick = () => {
     const text = byId("draft").value;
     if (available && current()?.canQueue && text.trim()) send("queue", { text });
@@ -282,10 +321,13 @@ function webviewMain(document = globalThis.document, window = globalThis.window,
     send("send", { text });
   };
   window.addEventListener("message", event => {
+    if (event.data?.type === "resetDrafts") { drafts.clear(); promptPositions.clear(); queueEdit = null; byId("draft").value = ""; return; }
+    if (event.data?.type === "draftSaved") { const { key, text } = event.data; if (!drafts.has(key)) drafts.set(key, text); return; }
     if (event.data?.type === "accepted") {
       const { key, text } = event.data;
-      if (drafts.get(key) === text) {
-        drafts.delete(key);
+      promptPositions.delete(key);
+      if ((drafts.get(key) ?? tabs.find(t => t.key === key)?.savedDraft) === text) {
+        drafts.set(key, "");
         if (key === selected && byId("draft").value === text) byId("draft").value = "";
       }
       return;
@@ -308,6 +350,7 @@ function webviewMain(document = globalThis.document, window = globalThis.window,
     for (const key of drafts.keys()) if (!tabs.some(t => t.key === key)) drafts.delete(key);
     for (const key of scrollPositions.keys()) if (!tabs.some(t => t.key === key)) scrollPositions.delete(key);
     for (const key of pages.keys()) if (!tabs.some(t => t.key === key)) pages.delete(key);
+    for (const key of promptPositions.keys()) if (!tabs.some(t => t.key === key)) promptPositions.delete(key);
     render();
   });
   render();
