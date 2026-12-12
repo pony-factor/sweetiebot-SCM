@@ -358,8 +358,8 @@ class InferenceManagerTests(unittest.TestCase):
                 {("commit", "background"), ("privacy", "interactive")},
             )
             self.assertEqual(len(admissions), 2)
-            self.assertTrue(admissions[0][1])
-            self.assertEqual(admissions[0][1:], admissions[1][1:])
+            self.assertTrue(admissions[0][2])
+            self.assertEqual(admissions[0][2:], admissions[1][2:])
             self.assertEqual(scheduler.active_reservations(directory), [])
 
             # The reported inventory and diagnostic timing must agree with the
@@ -381,7 +381,7 @@ class InferenceManagerTests(unittest.TestCase):
             self.assertEqual(third["load_duration"], 1000000)
             self.assertEqual(loads, [(model, 8192), (model, 4096)])
             self.assertIsNot(executions[-1][2], executions[0][2])
-            self.assertNotEqual(admissions[-1][1], admissions[0][1])
+            self.assertNotEqual(admissions[-1][2], admissions[0][2])
             self.assertEqual(scheduler.active_reservations(directory), [])
 
     def test_generation_timing_is_numeric_and_preserves_unary_response(self):
