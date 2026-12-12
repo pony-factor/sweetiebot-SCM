@@ -484,6 +484,50 @@ class SharedSchedulerTests(unittest.TestCase):
                 self.assertEqual(scheduler.model_limits(directory),
                                  ({scheduler.COREML_MODEL_KEY: 1}, 1))
 
+    def test_read_concurrency_limits_matches_admission_and_live_preferences(self):
+        with tempfile.TemporaryDirectory() as folder:
+            directory = Path(folder) / "scheduler"
+            defaults = scheduler.read_concurrency_limits(directory)
+            self.assertEqual(defaults, {
+                "global": 4, "noninteractive": 3, "ollamaParallelism": None,
+                "ollamaDefault": 1, "coreml": 1, "models": {},
+            })
+            self.assertFalse(directory.exists())
+            directory.mkdir(mode=0o700)
+            global_file = directory / scheduler.GLOBAL_LIMIT_FILE
+            global_file.write_text("3")
+            global_file.chmod(0o600)
+            model_file = directory / scheduler.MODEL_LIMIT_FILE
+            model_file.write_text('{"Shared": 5, "other:test": 2}')
+            model_file.chmod(0o600)
+            with patch.object(scheduler, "backend_parallelism", return_value=4):
+                snapshot = scheduler.read_concurrency_limits(directory)
+                self.assertEqual(snapshot["global"], 3)
+                self.assertEqual(snapshot["noninteractive"], 2)
+                self.assertEqual(snapshot["ollamaParallelism"], 4)
+                self.assertEqual(snapshot["ollamaDefault"], 3)
+                limits, fallback = scheduler.model_limits(directory)
+                self.assertEqual(snapshot["ollamaDefault"], min(3, fallback))
+                for name, value in snapshot["models"].items():
+                    key = scheduler.model_identity("/api/generate", {"model": name})
+                    self.assertEqual(value, min(3, limits[key]))
+                self.assertEqual(snapshot["models"], {"shared:latest": 3, "other:test": 2})
+                global_file.write_text("1")
+                self.assertEqual(scheduler.read_concurrency_limits(directory)["models"],
+                                 {"shared:latest": 1, "other:test": 1})
+                model_file.write_text('{"Shared": 5, "shared:latest": 2}')
+                invalid = scheduler.read_concurrency_limits(directory)
+                self.assertEqual(invalid["models"], {})
+                self.assertEqual(invalid["ollamaDefault"], 1)
+            model_file.write_text('{"shared": 3}')
+            global_file.write_text("4")
+            self.assertEqual(scheduler.read_concurrency_limits(directory)["models"],
+                             {"shared:latest": 3})
+            global_file.write_text("invalid")
+            self.assertEqual(scheduler.read_concurrency_limits(directory)["global"], 1)
+            directory.chmod(0o755)
+            self.assertIsNone(scheduler.read_concurrency_limits(directory))
+
     def test_unidentified_requests_use_the_global_limit_not_a_model_cap(self):
         self.assertTrue(scheduler.model_available("", {"": 3}, {}, 1))
         self.assertFalse(scheduler.model_available("a" * 64, {"": 1}, {}, 1))

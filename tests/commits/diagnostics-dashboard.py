@@ -246,6 +246,39 @@ class DiagnosticsSnapshotTests(unittest.TestCase):
             self.assertEqual(result["events"], [])
             self.assertIsNone(result["summary"]["averageGenerationMs"])
 
+    def test_concurrency_limits_are_in_report_and_both_settings_panels(self):
+        limits = {"global": 3, "noninteractive": 2, "ollamaParallelism": 4,
+                  "ollamaDefault": 3, "coreml": 1, "models": {"fixture:latest": 2}}
+        with patch.object(dashboard, "read_concurrency_limits", return_value=limits), \
+             patch.object(dashboard, "_active_jobs", return_value=[]), \
+             patch.object(dashboard, "_events", return_value=[]):
+            self.assertEqual(dashboard.read_diagnostics()["concurrencyLimits"], limits)
+        page = configurator.render_form(
+            toolkit_settings.DEFAULT_SETTINGS, [], "Ollama offline", "token", "Save"
+        )
+        for section in ("Local Inference", "Diagnostics"):
+            panel = re.search(r'<section class="settings-panel"[^>]*><h2>' + section
+                              + r'</h2>(.*?)</section>', page, re.S)
+            self.assertIsNotNone(panel)
+            self.assertIn("data-inference-limits", panel.group(1))
+        self.assertIn("renderConcurrencyLimits(diagnosticsReport.concurrencyLimits)", page)
+        self.assertIn("element.textContent = display", page)
+        node = shutil.which("node")
+        if node:
+            match = re.search(r"  function formatConcurrencyLimits\(.*?^  \}",
+                              dashboard.DIAGNOSTICS_SCRIPT, re.M | re.S)
+            self.assertIsNotNone(match)
+            check = match.group(0) + "\n" + """
+const assert = require('node:assert/strict');
+assert.equal(formatConcurrencyLimits(null), 'Concurrency limits unavailable.');
+const limits = """ + json.dumps(limits) + """;
+assert.match(formatConcurrencyLimits(limits), /Global: 3 active requests/);
+assert.match(formatConcurrencyLimits(limits), /fixture:latest: 2/);
+assert.match(formatConcurrencyLimits({...limits, models: {}}), /No per-model overrides/);
+"""
+            result = subprocess.run([node, "-e", check], capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+
     def test_relative_time_formatter_behaves_and_embedded_script_parses(self):
         node = shutil.which("node")
         if not node:

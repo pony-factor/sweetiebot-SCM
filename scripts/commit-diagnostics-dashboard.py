@@ -21,7 +21,7 @@ from pathlib import Path
 import re
 
 from sweetiebot_diagnostics import log_path
-from ollama_scheduler import read_inference_diagnostics
+from ollama_scheduler import read_concurrency_limits, read_inference_diagnostics
 
 MARKER = "sweetiebot-background-commit.json"
 MAX_FILE_BYTES = 2 * 1024 * 1024
@@ -145,6 +145,7 @@ def read_diagnostics():
     return {
         "jobs": jobs,
         "events": recent[:60],
+        "concurrencyLimits": read_concurrency_limits(),
         "summary": {
             "pending": len(jobs),
             "generating": sum(j["phase"] == "generating" for j in jobs),
@@ -189,6 +190,12 @@ DIAGNOSTICS_STYLE = """
 .diagnostics-explanation{margin-top:6px;font-size:12px;max-width:440px}\n.diagnostics-explanation summary{cursor:pointer;color:var(--accent)}\n.diagnostics-explanation p{margin:5px 0 0;color:var(--muted);line-height:1.4}\n#diagnostics-status{color:var(--muted);font-size:12px;min-height:18px}
 """
 
+CONCURRENCY_LIMITS_PANEL = """
+<div class="settings-group"><h3>Current inference concurrency limits</h3>
+<p class="status">Account-wide admission ceilings for new requests. Memory, priority, and backend capacity may reduce actual parallelism.</p>
+<p data-inference-limits role="status" style="white-space:pre-line;overflow-wrap:anywhere">Loading concurrency limits…</p></div>
+"""
+
 DIAGNOSTICS_PANEL = """
 <div class="diagnostics" id="diagnostics-dashboard">
 <p class="status">Live background commit queues and retained inference queued, admitted, and finished events across features. This view is read-only.</p>
@@ -225,6 +232,7 @@ DIAGNOSTICS_PANEL = """
 <p class="status">Queue latency measures scheduler wait, not generation. The average includes finished requests that never reached admission; the 95th percentile includes only admitted requests. Ollama reports load duration for both warm and cold requests, so it is a cold-start proxy, not proof of a reload. Core ML measures actual model-cache misses (warm hits report zero). Older backends or requests without timing are unavailable, not zero.</p>
 <p class="status" id="diag-load-samples" aria-live="polite"></p>
 <p id="diagnostics-status" role="status" aria-live="polite">Loading diagnostics…</p>
+""" + CONCURRENCY_LIMITS_PANEL + """
 <h3>Queued commits — all repositories</h3>
 <div class="diagnostics-scroll"><table class="diagnostics-table"><thead><tr><th>Repository</th><th>Branch</th><th>Phase / issue</th><th>Job ID</th><th>Commit</th></tr></thead><tbody id="diagnostics-jobs"></tbody></table></div>
 <h3>Recent diagnostic events</h3>
@@ -356,6 +364,26 @@ if (diagnosticsRoot) {
     }
   }
   relativeTimes.addEventListener('change', renderEventRows);
+  function formatConcurrencyLimits(limits) {
+    if (!limits) return 'Concurrency limits unavailable.';
+    const lines = [
+      'Global: ' + limits.global + ' active requests',
+      'Noninteractive: ' + limits.noninteractive + ' active requests',
+      'Ollama per-model default: ' + limits.ollamaDefault,
+      'Managed Ollama parallelism: ' + (limits.ollamaParallelism ?? 'unknown'),
+      'Core ML (shared worker): ' + limits.coreml
+    ];
+    const models = Object.entries(limits.models);
+    if (!models.length) lines.push('No per-model overrides.');
+    for (const [name, limit] of models) lines.push(name + ': ' + limit);
+    return lines.join('\\n');
+  }
+  function renderConcurrencyLimits(limits) {
+    const display = formatConcurrencyLimits(limits);
+    for (const element of document.querySelectorAll('[data-inference-limits]')) {
+      element.textContent = display;
+    }
+  }
   async function refreshDiagnostics() {
     if (loadingDiagnostics) return;
     loadingDiagnostics = true;
@@ -364,6 +392,7 @@ if (diagnosticsRoot) {
       if (!response.ok) throw new Error('Local diagnostics request failed (' + response.status + ').');
       diagnosticsReport = await response.json();
       const summary = diagnosticsReport.summary;
+      renderConcurrencyLimits(diagnosticsReport.concurrencyLimits);
       for (const [id, value] of [
         ['diag-pending', summary.pending],
         ['diag-generating', summary.generating],
@@ -410,6 +439,7 @@ if (diagnosticsRoot) {
         + summary.generated + ' timed titles · ' + summary.fallbacks + ' fallbacks';
     } catch (error) {
       renderInferenceMemory(null);
+      renderConcurrencyLimits(null);
       diagStatus.textContent = 'Diagnostics unavailable: ' + error.message;
     } finally {
       loadingDiagnostics = false;
@@ -427,8 +457,14 @@ if (diagnosticsRoot) {
   });
   const panel = diagnosticsRoot.closest('.settings-panel');
   document.querySelector('[aria-controls="' + panel.id + '"]')?.addEventListener('click', refreshDiagnostics);
+  const limitsPanel = Array.from(document.querySelectorAll('[data-inference-limits]'))
+    .map(element => element.closest('.settings-panel')).find(element => element && element !== panel);
+  if (limitsPanel) {
+    document.querySelector('[aria-controls="' + limitsPanel.id + '"]')?.addEventListener('click', refreshDiagnostics);
+  }
   setInterval(() => {
-    if (!panel.hidden && document.getElementById('diagnostics-auto-refresh').checked) void refreshDiagnostics();
+    if ((!panel.hidden || (limitsPanel && !limitsPanel.hidden)) &&
+        document.getElementById('diagnostics-auto-refresh').checked) void refreshDiagnostics();
   }, 10000);
   void refreshDiagnostics();
 }
