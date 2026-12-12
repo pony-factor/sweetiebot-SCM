@@ -175,7 +175,8 @@ def validate_chat_payload(body):
         raise ValueError("Invalid inference chat request")
     for message in body["messages"]:
         if (not isinstance(message, dict) or set(message) - {"role", "content", "name"}
-                or message.get("role") not in {"system", "user", "assistant", "tool"}
+                or not isinstance(message.get("role"), str)
+                or message["role"] not in {"system", "user", "assistant", "tool"}
                 or not isinstance(message.get("content"), str)):
             raise ValueError("Invalid inference chat message")
         if ("name" in message and
@@ -224,6 +225,8 @@ def validate_request(value):
     priority = value["priority"]
     if not isinstance(endpoint, str) or endpoint not in ALLOWED_ENDPOINTS:
         raise ValueError("Unsupported inference manager endpoint")
+    if backend == "coreml" and endpoint == "/api/chat":
+        raise ValueError("Unsupported Core ML endpoint")
     if type(timeout) not in (int, float) or not 0 < timeout <= 900:
         raise ValueError("Invalid inference manager timeout")
     if not isinstance(priority, str) or priority not in ollama_scheduler.PRIORITY_ORDER:
