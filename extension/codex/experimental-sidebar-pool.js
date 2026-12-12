@@ -16,7 +16,8 @@ function createWorkspacePool(makeServer) {
 
   function acquire(cwd, onEvent, onExit) {
     let pool = pools.get(cwd);
-    if (!pool || pool.server.closed || pool.stopping) {
+    if (pool?.stopping || pool?.server.closed) throw Error("Previous shared App Server is still shutting down; reconnect after it exits.");
+    if (!pool) {
       pool = { cwd, leases: new Set(), owners: new Map(), approvals: new Map(), seenApprovals: new Set(), retired: new Map(), stopping: false };
       const current = pool;
       const finish = (lease, reason) => {
@@ -35,8 +36,8 @@ function createWorkspacePool(makeServer) {
         const { method, params = {}, id } = message;
         if (method === "account/updated") {
           // The host invalidates all tabs; deliver the global event only once.
-          const first = [...current.leases].find(lease => !lease.closed && lease.ready);
-          if (!first && params.reason === "workspaceRoutingReady") return;
+          if (params.reason === "workspaceRoutingReady") return;
+          const first = [...current.leases].find(lease => !lease.closed);
           if (first) first.onEvent(message);
           current.shutdown("Codex account changed; reconnect");
           return;
@@ -51,6 +52,7 @@ function createWorkspacePool(makeServer) {
         }
         if (id !== undefined) {
           // Request IDs belong to the physical connection, not a tab.
+          if (!(typeof id === "string" && id.length > 0 && id.length <= 256 || Number.isSafeInteger(id))) { current.shutdown("Invalid shared approval identity"); return; }
           if (current.seenApprovals.has(id)) return;
           if (current.seenApprovals.size >= 4096) { current.shutdown("Shared approval request limit reached"); return; }
           current.seenApprovals.add(id);
@@ -72,7 +74,9 @@ function createWorkspacePool(makeServer) {
         lease.onEvent(message);
       }, reason => {
         current.stopping = true;
-        if (pools.get(cwd) === current) pools.delete(cwd);
+        void Promise.resolve(current.server.terminated).then(() => {
+          if (pools.get(cwd) === current) pools.delete(cwd);
+        });
         for (const lease of current.leases) {
           finish(lease, reason);
           Promise.resolve(current.server.terminated).then(lease.resolve);
@@ -136,9 +140,20 @@ function createWorkspacePool(makeServer) {
         if (method === "turn/interrupt" && (!lease.turnId || params.turnId !== lease.turnId)) throw Error("Foreign shared turn target");
         lease.pending++;
         try {
-          const result = await current.server.request(method, params);
+          // The reviewed protocol supports per-thread idle unload configuration.
+          // It affects lifecycle only; never override the caller\u0027s sandbox or approval policy.
+          const wire = method === "thread/start" || method === "thread/resume"
+            ? { ...params, config: { ...params.config, thread_unload_delay_secs: 0 } } : params;
+          const result = await current.server.request(method, wire);
           assertOpen();
-          if (method === "thread/start" || method === "thread/resume") { bind(result?.thread?.id); lease.subscribed = true; }
+          if (method === "thread/start" || method === "thread/resume") {
+            bind(result?.thread?.id);
+            lease.subscribed = true;
+            if (result.thread.cwd !== cwd || result.thread.status?.type === "active" || result.thread.turns?.some(turn => turn.status === "inProgress")) {
+              current.shutdown("Unexpected shared thread workspace or activity");
+              throw Error("Unexpected shared thread workspace or activity");
+            }
+          }
           if (method === "turn/start") {
             if (!validThread(result?.turn?.id)) { current.shutdown("Invalid shared turn identity"); throw Error("Invalid shared turn identity"); }
             lease.turnId = result.turn.id;
