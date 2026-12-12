@@ -190,6 +190,19 @@ function testRenderer() {
   assert.equal(posted.at(-1).type, "authenticateMcp");
   el("skillsList").children[0].children.find(child => child.textContent === "Selected · clear").onclick();
   assert.deepEqual(posted.at(-1), { type: "clearSkill", key: "b" });
+  receiveState([a, {
+    ...b, canReloadMcp: true, selectedSkillKey: null, selectedSkillName: null,
+    integrations: {
+      mcp: [], skills: [
+        { key: "0", name: "skill-creator", displayName: "Skill Creator", enabled: true, hasPath: true },
+        { key: "1", name: "disabled-skill", displayName: "Disabled Skill", enabled: false, hasPath: true }
+      ], apps: [], instructionSources: []
+    }
+  }]);
+  el("skillsList").children[0].children.find(child => child.textContent === "Use next message").onclick();
+  assert.deepEqual(posted.at(-1), { type: "selectSkill", key: "b", skillKey: "0" });
+  el("skillsList").children[1].children.find(child => child.textContent === "Enable").onclick();
+  assert.deepEqual(posted.at(-1), { type: "enableSkill", key: "b", skillKey: "1" });
   const appText = el("appsList").children[0].children.map(child => child.textContent).join(" ");
   assert.match(appText, /Callable: No/);
   assert.match(appText, /GitHub Tools/);

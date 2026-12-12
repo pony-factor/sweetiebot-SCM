@@ -1206,8 +1206,8 @@ function registerExperimentalCodex(vscode, context, makeServer,
         if (message.type === "refreshIntegrations") return refreshIntegrations(tab, true);
         if (message.type === "reloadMcp") return reloadMcp(tab);
         if (message.type === "authenticateMcp") return authenticateMcp(tab, message.name);
-        if (message.type === "selectSkill") return selectSkill(tab, message.key);
-        if (message.type === "enableSkill") return enableSkill(tab, message.key);
+        if (message.type === "selectSkill") return selectSkill(tab, message.skillKey);
+        if (message.type === "enableSkill") return enableSkill(tab, message.skillKey);
         if (message.type === "clearSkill") { tab.selectedSkillKey = null; render(); return; }
         if (message.type === "saveDraft") return saveDraft(tab, message.text);
         if (message.type === "send") return submit(tab, message.text);
