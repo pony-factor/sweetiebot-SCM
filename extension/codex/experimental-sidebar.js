@@ -719,7 +719,7 @@ function registerExperimentalCodex(vscode, context, makeServer,
     } catch { if (live(tab)) void vscode.window.showWarningMessage("Could not open the workspace file or diff."); }
   }
 
-  let scmPending = false, autoClaim = null;
+  let scmPending = false, autoClaim = null, scmSequence = 0;
   async function scmAction(action, key) {
     const command = action === "commitAttributed" ? "sweetiebot.commitWithCodex" : SCM_COMMANDS.get(action);
     const cwd = workspaceCwd();
@@ -788,7 +788,10 @@ function registerExperimentalCodex(vscode, context, makeServer,
   });
   if (typeof vscode.commands.registerCommand === "function") {
     context.subscriptions.push(vscode.commands.registerCommand("sweetiebot.celestai.releaseAutoCommit", token => {
-      if (autoClaim && token === autoClaim) { autoClaim = null; scmPending = false; render(); }
+      if (autoClaim && token === autoClaim) {
+        autoClaim = null; scmPending = false; render();
+        for (const tab of tabs.values()) drainQueue(tab);
+      }
     }));
     context.subscriptions.push(vscode.commands.registerCommand("sweetiebot.celestai.claimAutoCommit", async (uri, expectedBranch, expectedHead) => {
       const cwd = workspaceCwd();
@@ -801,7 +804,7 @@ function registerExperimentalCodex(vscode, context, makeServer,
       if (!live(tab) || tab.scmReceipt !== receipt || !eligibleAutomatic(receipt, checkout) || checkout.branch !== expectedBranch || checkout.head !== expectedHead || scmPending || [...tabs.values()].some(t => t.busy || t.starting || t.configuring || t.recovery)) return { mode: "blocked" };
       receipt.consumed = true;
       scmPending = true;
-      autoClaim = Object.freeze({});
+      autoClaim = "standalone-commit-" + (++scmSequence);
       render();
       return { mode: "standalone", model: receipt.model, branch: checkout.branch, head: checkout.head, paths: checkout.paths, token: autoClaim };
     }));
