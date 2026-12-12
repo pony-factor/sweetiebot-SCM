@@ -695,6 +695,66 @@ class SharedSchedulerTests(unittest.TestCase):
             self.assertEqual(refresh(changed, second), [second, changed])
             self.assertEqual(refresh(), [])  # A successful empty response is authoritative.
 
+    def test_residency_diagnostics_record_only_observed_changes_and_counts(self):
+        first = {"name": "PRIVATE/model:one", "digest": "a" * 64, "context_length": 4096}
+        second = {"name": "PRIVATE/model:two", "digest": "b" * 64, "context_length": 8192}
+        with tempfile.TemporaryDirectory() as folder:
+            directory = Path(folder)
+
+            def refresh(*models):
+                return scheduler.refresh_ollama_residency(
+                    directory, probe=lambda: {"models": list(models)})
+
+            refresh(first)  # First observation is only a baseline.
+            self.assertEqual(scheduler.read_inference_diagnostics(directory), [])
+            refresh(first, second)
+            refresh(first, second)  # Unchanged observations are not reuse evidence.
+            refresh(second)
+            scheduler.refresh_ollama_residency(directory, probe=lambda: None)
+            refresh(first)  # Unknown observations cannot establish eviction or load.
+            records = scheduler.read_inference_diagnostics(directory)
+            self.assertEqual([(r["event"], r["model_count"]) for r in records],
+                             [("model_loaded", 1), ("model_evicted", 1)])
+            self.assertTrue(all(r["outcome"] == "observed" for r in records))
+            raw = (directory / "inference.jsonl").read_text()
+            for secret in ("PRIVATE", first["digest"], second["digest"]):
+                self.assertNotIn(secret, raw)
+            valid = records[0]
+            self.assertIsNone(scheduler.diagnostic_record({**valid, "model_count": True}))
+            self.assertIsNone(scheduler.diagnostic_record({**valid, "model_count": -1}))
+            sanitized = scheduler.diagnostic_record({
+                **valid, "model": "PRIVATE", "prompt": "PRIVATE", "path": "PRIVATE",
+            })
+            self.assertEqual(sanitized, valid)
+
+    def test_fresh_residency_hint_records_candidate_not_confirmed_reuse(self):
+        with tempfile.TemporaryDirectory() as folder:
+            directory = Path(folder)
+            actual_next = scheduler.next_ticket
+            calls = []
+
+            def delayed_ticket(*args, **kwargs):
+                calls.append(1)
+                return actual_next(*args, **kwargs) if len(calls) > 1 else None
+
+            key = ("private:latest", 4096)
+            with patch.object(scheduler, "backend_parallelism", return_value=2), patch.object(
+                scheduler, "next_ticket", side_effect=delayed_ticket
+            ), patch.object(scheduler, "probe_running_models", return_value={"models": []}):
+                with scheduler.request_slot(directory=directory, source="search", operation="/api/chat",
+                                            reserve_mib=8192, memory_probe=lambda: 32768,
+                                            group_key="a" * 64, model_key="b" * 64,
+                                            resident_key=key, residency_probe=lambda value: value == key):
+                    pass
+            records = scheduler.read_inference_diagnostics(directory)
+            self.assertEqual([r["event"] for r in records], [
+                "inference_queued", "inference_admitted", "model_reuse_candidate", "inference_finished",
+            ])
+            self.assertEqual(len({r["request_id"] for r in records}), 1)
+            self.assertEqual(records[2]["outcome"], "candidate")
+            self.assertEqual(records[2]["model_count"], 1)
+            self.assertNotIn("private:latest", json.dumps(records))
+
     def test_residency_unavailable_is_not_an_empty_running_inventory(self):
         with tempfile.TemporaryDirectory() as folder:
             directory = Path(folder)
@@ -998,6 +1058,13 @@ class SharedSchedulerTests(unittest.TestCase):
             records = scheduler.read_inference_diagnostics(directory)
             self.assertEqual([r["coreml_load_ns"] for r in records if "coreml_load_ns" in r],
                              [0, 123456789])
+            lifecycle = [r for r in records if r["event"].startswith("model_")]
+            self.assertEqual([(r["event"], r["model_count"]) for r in lifecycle],
+                             [("model_reused", 1), ("model_loaded", 1)])
+            for event in lifecycle:
+                finished = next(r for r in records if r["event"] == "inference_finished"
+                                and r["request_id"] == event["request_id"])
+                self.assertEqual(finished["outcome"], "completed")
             self.assertNotIn("PRIVATE", json.dumps(records))
         for value in (None, True, -1, 2**53, 0.5, "42"):
             self.assertIsNone(scheduler.response_load_ns({"load_duration": value}))
@@ -1219,6 +1286,71 @@ class SharedSchedulerTests(unittest.TestCase):
             # Interactive leases do not count against the lower-priority cap.
             with scheduler.request_slot("normal", **kwargs):
                 self.assertEqual(scheduler.active_reservation_state(directory), ([8192] * 4, 1))
+
+    def test_interactive_admission_during_sustained_background_work(self):
+        with tempfile.TemporaryDirectory() as folder, ExitStack() as stack:
+            directory = Path(folder)
+            kwargs = dict(directory=directory, reserve_mib=8192,
+                          memory_probe=lambda: 1000000, wait_timeout=5)
+            # Keep two background jobs alive for the entire test. Rotate a
+            # third job through the remaining lower-priority capacity.
+            for _ in range(2):
+                stack.enter_context(scheduler.request_slot("background", **kwargs))
+            entered = [threading.Event() for _ in range(5)]
+            release = [threading.Event() for _ in entered]
+
+            def background(index):
+                with scheduler.request_slot("background", **kwargs):
+                    entered[index].set()
+                    if not release[index].wait(30):
+                        raise TimeoutError("Test did not release the background lease.")
+
+            def await_background_ticket():
+                deadline = time.monotonic() + 5
+                while not list(directory.glob("ticket-1-*")):
+                    if time.monotonic() >= deadline:
+                        self.fail("Replacement background request did not queue.")
+                    time.sleep(.02)
+
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                try:
+                    current = pool.submit(background, 0)
+                    self.assertTrue(entered[0].wait(5))
+                    for index in range(1, len(entered)):
+                        with self.subTest(round=index):
+                            replacement = pool.submit(background, index)
+                            await_background_ticket()
+                            self.assertFalse(entered[index].is_set())
+                            self.assertEqual(scheduler.active_reservation_state(directory),
+                                             ([8192] * 3, 3))
+
+                            # A real queued background request must not block
+                            # interactive admission or cause preemption.
+                            with scheduler.request_slot("interactive", **kwargs):
+                                self.assertEqual(scheduler.active_reservation_state(directory),
+                                                 ([8192] * 4, 3))
+                                self.assertFalse(current.done())
+                                self.assertFalse(entered[index].is_set())
+
+                                # The next background request must make
+                                # progress while interactive work is active.
+                                release[index - 1].set()
+                                current.result(5)
+                                self.assertTrue(entered[index].wait(5))
+                                self.assertEqual(scheduler.active_reservation_state(directory),
+                                                 ([8192] * 4, 3))
+                            current = replacement
+                            self.assertEqual(scheduler.active_reservation_state(directory),
+                                             ([8192] * 3, 3))
+                    release[-1].set()
+                    current.result(5)
+                finally:
+                    for event in release:
+                        event.set()
+            self.assertEqual(scheduler.active_reservation_state(directory), ([8192] * 2, 2))
+            stack.close()
+            self.assertEqual(scheduler.active_reservation_state(directory), ([], 0))
+            self.assertFalse(list(directory.glob("ticket-*")))
 
     def test_configured_global_limit_and_live_changes(self):
         with tempfile.TemporaryDirectory() as folder, ExitStack() as stack:
