@@ -92,7 +92,7 @@ function registerExperimentalCodex(vscode, context) {
     if (!view) return;
     void view.webview.postMessage({ type: "state", tabs: [...tabs.values()].map(t => ({
       key: t.key, label: t.label, status: t.status, busy: t.busy,
-      cancellable: Boolean(t.turnId && t.busy), messages: t.messages
+      cancellable: Boolean(t.turnId && t.busy), canSend: Boolean(t.threadId && !t.busy && !t.server?.closed), messages: t.messages
     })) });
   };
 
@@ -164,6 +164,7 @@ function registerExperimentalCodex(vscode, context) {
     tab.busy = true;
     tab.status = "Working…";
     tab.messages.push({ role: "You", text });
+    if (view) void view.webview.postMessage({ type: "accepted", key: tab.key, text });
     render();
     try {
       // The turn/started notification supplies the ID before streamed items.
@@ -244,7 +245,7 @@ function webviewMain() {
       return p;
     }));
     byId("composer").hidden = !tab;
-    byId("send").disabled = !tab || tab.busy;
+    byId("send").disabled = !tab?.canSend;
     byId("stop").disabled = !tab?.cancellable;
     byId("new").disabled = tabs.length >= 8;
   }
@@ -257,10 +258,17 @@ function webviewMain() {
     const text = byId("draft").value;
     if (!text.trim()) return;
     vscode.postMessage({ type: "send", key: selected, text });
-    drafts.delete(selected);
-    byId("draft").value = "";
+    // Clear only after the host accepts this exact draft.
   };
   window.addEventListener("message", event => {
+    if (event.data?.type === "accepted") {
+      const { key, text } = event.data;
+      if (drafts.get(key) === text) {
+        drafts.delete(key);
+        if (key === selected && byId("draft").value === text) byId("draft").value = "";
+      }
+      return;
+    }
     if (event.data?.type !== "state") return;
     const old = selected;
     tabs = event.data.tabs;
