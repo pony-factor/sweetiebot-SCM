@@ -81,7 +81,7 @@ def render_package(settings: dict[str, object] | None = None) -> dict[str, objec
 
     for group, root in (("workspaceSearch", "sweetiebot.workspaceSearch"), ("vscodeSettings", "sweetiebot")):
         for key, name in VSCODE_SETTINGS[group].items():
-            if name not in settings or name in {"prewarmModels", "experimentalCodexSidebar"}:
+            if name not in settings or name in {"prewarmModels", "experimentalCodexSidebar", "experimentalStandaloneScm", "experimentalStandaloneHistory"}:
                 # These features require explicit application preferences;
                 # never turn a Git-backed settings mirror into an installed default.
                 continue
