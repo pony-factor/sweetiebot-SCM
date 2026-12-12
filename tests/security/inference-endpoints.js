@@ -75,10 +75,31 @@ async function checkModelAuthorization() {
   const calls = [];
   const result = await postLocalInference(url, input, 5000, undefined, async (url, payload) => {
     calls.push([url.pathname, payload]);
-    return url.pathname === '/api/show' ? local : { response: 'fixture' };
+    return url.pathname === '/api/show' ? local : url.pathname === '/api/status'
+      ? {cloud: {disabled: true}} : { response: 'fixture' };
   });
-  assert.deepEqual(calls, [['/api/show', { model: input.model }], ['/api/generate', input]]);
+  assert.deepEqual(calls, [['/api/show', { model: input.model }], ['/api/status', undefined], ['/api/generate', input]]);
   assert.deepEqual(result, { response: 'fixture' });
+  for (const status of [{cloud: {disabled: false}}, {}, {cloud: {disabled: 'true'}}]) {
+    const seen = [];
+    await assert.rejects(postLocalInference(url, input, 5000, undefined, async (target, body) => {
+      seen.push([target.pathname, body]);
+      if (target.pathname === '/api/show') return local;
+      if (target.pathname === '/api/status') return status;
+      return {};
+    }), /OLLAMA_NO_CLOUD=1/);
+    assert.equal(seen.some(([path]) => path === '/api/generate'), false);
+    assert.equal(seen.slice(1).every(([, body]) => body === undefined), true);
+  }
+  const legacy = [];
+  await postLocalInference(url, input, 5000, undefined, async (target, body) => {
+    legacy.push([target.pathname, body]);
+    if (target.pathname === '/api/show') return local;
+    if (target.pathname === '/api/status') throw new Error('Unsupported');
+    if (target.pathname === '/api/v1/cloud') return {disabled: true};
+    return {response: 'ok'};
+  });
+  assert.deepEqual(legacy.map(([path]) => path), ['/api/show', '/api/status', '/api/v1/cloud', '/api/generate']);
 }
 
 checkModelAuthorization().then(() => {

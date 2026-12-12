@@ -127,6 +127,24 @@ that models remain loaded: refresh before using residency as evidence. The
 historical snapshot does not drive admission or model selection; queued requests use fresh validated inventory probes instead. It does not probe installed
 tags, and excludes prompts, responses, and remote models.
 
+## Mandatory local Ollama configuration
+
+Sweetiebot always starts or recovers its own Ollama process with
+`OLLAMA_NO_CLOUD=1` and a loopback-only listener. It does not forcibly restart
+or reconfigure an already running, externally managed Ollama server.
+Set `OLLAMA_NO_CLOUD=1` in that server's service environment and restart it
+before using native AI features. For a manually launched server, use
+`OLLAMA_NO_CLOUD=1 OLLAMA_HOST=127.0.0.1:11434 ollama serve` after stopping the
+previous instance normally. On macOS, if using the Ollama application,
+set `launchctl setenv OLLAMA_NO_CLOUD 1` before relaunching the app; ensure the
+configuration remains in effect after logging out or restarting.
+
+Sweetiebot requires explicit cloud-disabled status from the running daemon
+before sending prompts, embeddings, or sensitive text/images. A daemon that
+does not expose a supported status endpoint is not trusted for inference.
+Update Ollama if necessary; there is no cloud fallback. Model downloads and
+explicit online GitHub operations are separate from local inference.
+
 ## Requirements and initial check
 
 Install Git and Python 3; optional Ollama supplies local AI commit titles, spellcheck and semantic search. Optional `gh`, Kefania, Lindsey and `gh-stack` are needed only for their workflows. Review App Management permissions before patching VS Code.

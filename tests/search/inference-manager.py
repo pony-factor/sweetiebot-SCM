@@ -59,7 +59,46 @@ class FakeOpener:
         return Response(response)
 
 
+REQUIRE_CLOUD_DISABLED = manager.require_cloud_disabled
+
+
 class InferenceManagerTests(unittest.TestCase):
+    def setUp(self):
+        # Transport/recovery tests use synthetic provider responses; the cloud
+        # policy tests below restore the real gate with explicit status fixtures.
+        cloud = patch.object(manager, "require_cloud_disabled")
+        cloud.start()
+        self.addCleanup(cloud.stop)
+
+    def test_cloud_state_must_be_verified_before_generation(self):
+        payload = {"model": "spell:test", "prompt": "fixture input", "stream": False}
+        cases = (
+            ([{"cloud": {"disabled": True}}], True),
+            ([{}, {"disabled": True}], True),
+            ([{"cloud": {"disabled": False}}], False),
+            ([{}, {"disabled": False}], False),
+            ([{}, {"disabled": "true"}], False),
+            ([{}, {}], False),
+        )
+        for statuses, allowed in cases:
+            with self.subTest(statuses=statuses):
+                opener = FakeOpener(LOCAL_METADATA, *statuses, {"response": "ok"})
+                with patch.object(manager, "OPENER", opener), patch.object(
+                    manager, "require_cloud_disabled", REQUIRE_CLOUD_DISABLED
+                ), patch.object(manager.ollama_scheduler, "request_slot",
+                                side_effect=self.fake_slot([])):
+                    if allowed:
+                        self.assertEqual(manager.handle_request(self.request("/api/generate", payload)),
+                                         {"response": "ok"})
+                    else:
+                        with self.assertRaisesRegex(ValueError, "OLLAMA_NO_CLOUD=1"):
+                            manager.handle_request(self.request("/api/generate", payload))
+                requests = [req for req, _ in opener.requests]
+                self.assertEqual(requests[0].full_url, manager.OLLAMA_BASE + "/api/show")
+                self.assertEqual(requests[1].full_url, manager.OLLAMA_BASE + "/api/status")
+                self.assertIsNone(requests[1].data)
+                self.assertEqual(any(req.full_url.endswith("/api/generate") for req in requests), allowed)
+
     def request(self, endpoint, payload, **overrides):
         value = {
             "backend": "ollama",
@@ -163,6 +202,36 @@ class InferenceManagerTests(unittest.TestCase):
                 for request, _ in opener.requests:
                     self.assertEqual(request.full_url, manager.OLLAMA_BASE + "/api/show")
                     self.assertEqual(json.loads(request.data), {"model": model})
+
+    def test_cancelled_client_cannot_dispatch_after_admission(self):
+        opener = FakeOpener({"response": "must not run"})
+        slots = []
+        payload = {"model": "spell:test", "prompt": "test", "stream": False}
+        with patch.object(manager, "OPENER", opener), patch.object(
+            manager.ollama_scheduler, "request_slot", side_effect=self.fake_slot(slots)
+        ), patch.object(manager.inference_ipc, "request_cancelled", return_value=True):
+            with self.assertRaises(InterruptedError):
+                manager.handle_request(self.request("/api/generate", payload))
+        self.assertEqual(opener.requests, [])
+        self.assertTrue(slots[0][1]["cancelled"]())
+
+    def test_cancelled_client_cannot_dispatch_after_wake_preparation(self):
+        opener = FakeOpener({"response": "must not run"})
+        cancelled = False
+
+        def prepare(timeout):
+            nonlocal cancelled
+            cancelled = True
+            return timeout
+
+        wake = SimpleNamespace(prepare=prepare)
+        payload = {"model": "spell:test", "prompt": "test", "stream": False}
+        with patch.object(manager, "OPENER", opener), patch.object(
+            manager.ollama_scheduler, "request_slot", side_effect=self.fake_slot([])
+        ), patch.object(manager.inference_ipc, "request_cancelled", side_effect=lambda: cancelled):
+            with self.assertRaises(InterruptedError):
+                manager.handle_request(self.request("/api/generate", payload), wake)
+        self.assertEqual(opener.requests, [])
 
     def test_inventory_and_metadata_are_registered_non_streaming_operations(self):
         for endpoint, payload, expected_method, expected in (
@@ -850,8 +919,33 @@ class InferenceManagerTests(unittest.TestCase):
                     thread.join(timeout=2)
                 self.assertFalse(thread.is_alive())
 
-    def test_handler_registry_exposes_only_the_validated_request_operation(self):
-        self.assertEqual(manager.handlers(), {"inference.request": manager.handle_request})
+    def test_handler_registry_exposes_only_validated_operations(self):
+        self.assertEqual(manager.handlers(), {"inference.request": manager.handle_request,
+                                             "inference.residency": manager.handle_residency})
+
+    def test_residency_reports_only_live_coreml_models(self):
+        from model_residency import ModelResidencyRegistry
+        registry = ModelResidencyRegistry()
+        registry.coreml_loaded("worker", "live:model", lambda: True)
+        registry.coreml_loaded("dead", "dead:model", lambda: False)
+        with patch.object(manager, "REGISTRY", registry), patch.object(manager, "coreml_backend", Mock()):
+            self.assertEqual(manager.handle_residency({}), {"models": ["live:model"]})
+            registry.coreml_exited("worker")
+            self.assertEqual(manager.handle_residency({}), {"models": []})
+            with self.assertRaises(ValueError):
+                manager.handle_residency({"model": "unrequested"})
+        with patch.object(manager, "coreml_backend", None):
+            self.assertEqual(manager.handle_residency({}), {"models": None})
+
+    def test_handler_registry_preserves_wake_recovery_and_read_only_residency(self):
+        wake = Mock()
+        value = {"example": "request"}
+        with patch.object(manager, "handle_request", return_value={"ok": True}) as request:
+            handlers = manager.handlers(wake)
+            self.assertEqual(set(handlers), {"inference.request", "inference.residency"})
+            self.assertIs(handlers["inference.residency"], manager.handle_residency)
+            self.assertEqual(handlers["inference.request"](value), {"ok": True})
+            request.assert_called_once_with(value, wake)
 
 
 if __name__ == "__main__":

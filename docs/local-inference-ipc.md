@@ -52,7 +52,14 @@ Streaming and non-streaming requests each use one connection and the existing
 retain their original one-frame response contract. Closing the Python generator or
 breaking from the JavaScript async iterator closes the client connection; handlers
 should use generator cleanup to release request resources. Requests are never
-replayed after partial output.
+replayed after partial output. Once a complete request frame has arrived, the
+connection also acts as a cancellation token: scheduler admission checks for
+disconnects, and the manager checks again before provider dispatch. Work that
+has already entered a blocking provider call retains its admission reservation
+until that call returns or reaches its provider timeout. An uncertain generation
+result is not automatically replayed by commit generation, including across
+preferred backends; a new explicit user action is separate from a retry.
+Completed responses that fail feature output validation may still be retried.
 
 ## Backpressure and consumer disconnects
 
@@ -133,7 +140,12 @@ registers the `inference.request` operation.
 
 The registered operation accepts only local `/api/tags`, `/api/show`, and
 `/api/generate` requests. Ollama requests use the shared payload preparation
-and scheduler. Core ML generation uses the same scheduler and a persistent
+and scheduler. Before sending generation inputs, the manager verifies local
+model metadata and requires the running daemon to affirm cloud-disabled status
+through `/api/status` or the legacy `/api/v1/cloud` endpoint. Enabled, unknown,
+and unreachable cloud status fail closed. These checks consume the existing
+request deadline; model discovery and Core ML do not require an Ollama cloud
+status probe. Core ML generation uses the same scheduler and a persistent
 worker in the manager process. The manager resolves the executable path as the
 worker identity and uses `ColdStartCoordinator` to share concurrent startup
 attempts; each request still executes independently, and the worker serializes

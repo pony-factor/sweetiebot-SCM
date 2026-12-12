@@ -25,15 +25,14 @@ admission policies, and legacy worker below are migration inputs.
 | Commit service provisioning/recovery; [worker](../scripts/ollama-concurrency.py) | macOS LaunchAgent and Ollama executable; legacy port 11435; can recover configured loopback service | Legacy commit URL, Ollama environment and shared weights below |
 | Core ML bridge; [Python adapter](../scripts/coreml-backend.py), [Swift runtime](../native/coreml-llm-bridge/Sources/SweetiebotANE/main.swift), [setup](../native/coreml-llm-bridge/README.md) | Long-lived local subprocess using newline-delimited JSON on stdin/stdout; CoreML-LLM, no HTTP port; Ollama-shaped generation adapter and model preparation | Core ML bridge command, normal and low-memory registered models; explicit preparation |
 
-Manual ChatGPT title suggestions, interactive reviews, Codex, and ChatGPT-backed PR
-drafting are external chat workflows rather than local Ollama calls. The
-[manual ChatGPT entry point](../extension/commits/chatgpt-title.js) must not be
-conflated with automatic local titles. Kefania is a separate integration with
-its own optional Ollama fallback, documented in [settings](settings-reference.md);
-its bootstrap is not an inference endpoint. Its internal backend, and Inkwell's
-internal backend, are out of repository scope and require an integration contract
-before a machine-wide scheduler can cover them. Attribution-only mentions of
-Ollama are not inference consumers.
+Manual commit-title suggestions and manual Spellcheck Only now use the shared local
+Ollama transport. Their former ChatGPT command identifiers are retained for
+keybinding compatibility, not as cloud fallback routes. Explicit Codex and
+ChatGPT-backed PR drafting remain external chat workflows. GitHub publication
+and synchronization remain online. The supported Inkwell CLI handoff uses a
+loopback-only fetch transport with cloud-disabled and local-model checks;
+its other internals and Kefania remain separate trusted components. This is
+not an OS-level network sandbox.
 
 ## Endpoints and model lifecycle
 

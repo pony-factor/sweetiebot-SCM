@@ -94,6 +94,10 @@ class GenerationDeadlineExceeded(TimeoutError):
     pass
 
 
+class UncertainInferenceOutcome(RuntimeError):
+    """Generation may have started; do not automatically submit it again."""
+
+
 class OllamaConnectionError(RuntimeError):
     def __init__(self, message, reason="ollama_unreachable"):
         super().__init__(message)
@@ -1684,9 +1688,14 @@ def ollama_json(path: str, payload: dict | None = None, timeout: int | None = No
         response = inference_ipc.request_manager(
             "inference.request", request, timeout=ipc_timeout,
         )
-    except TimeoutError:
-        raise
-    except Exception:
+    except Exception as error:
+        if path == "/api/generate":
+            # A lost reply cannot establish that the backend never ran.
+            raise UncertainInferenceOutcome(
+                "The shared inference manager lost the generation result; automatic replay is disabled."
+            ) from error
+        if isinstance(error, TimeoutError):
+            raise
         if path == "/api/tags":
             raise OllamaConnectionError(
                 "The shared inference manager could not read the local model inventory. Repair Sweetiebot."
@@ -1723,6 +1732,10 @@ def ollama_json(path: str, payload: dict | None = None, timeout: int | None = No
             ) from None
         raise urllib.error.HTTPError(
             OLLAMA_BASE + path, status, "Local inference request failed", {}, None)
+    if path == "/api/generate" and error in {"timeout", "transport", "backend"}:
+        raise UncertainInferenceOutcome(
+            "Local generation may have started; automatic replay is disabled."
+        )
     if error == "timeout":
         raise TimeoutError("The local inference request timed out.")
     if error == "transport":
@@ -2325,6 +2338,10 @@ def backend_preference(function):
                 log_event("commit_title", "backend_selected", backend=backend,
                           preference=index + 1, outcome="success")
                 return result
+            except UncertainInferenceOutcome as error:
+                last_error = error
+                # Trying another backend would also replay uncertain work.
+                break
             except RuntimeError as error:
                 last_error = error
                 log_event("commit_title", "backend_failed", backend=backend,
@@ -2335,6 +2352,8 @@ def backend_preference(function):
             finally:
                 COMMIT_BACKEND.reset(token)
         if strict:
+            if isinstance(last_error, UncertainInferenceOutcome):
+                raise last_error
             raise RuntimeError("No preferred commit backend generated a valid message. " + str(last_error)) from last_error
         log_event("commit_title", "fallback_used", reason="preferred_backends_failed", outcome="fallback")
         context = staged_file_context(files) if file_context_override is None else file_context_override

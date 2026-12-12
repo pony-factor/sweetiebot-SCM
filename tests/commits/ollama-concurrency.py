@@ -288,6 +288,7 @@ class WorkerTests(unittest.TestCase):
     def test_recovery_starts_the_cli_on_the_shared_port(self):
         with tempfile.TemporaryDirectory() as folder, \
                     patch.dict(worker.os.environ):
+            worker.os.environ["OLLAMA_NO_CLOUD"] = "0"
             worker.os.environ.pop("OLLAMA_MAX_LOADED_MODELS", None)
             worker.os.environ.pop("OLLAMA_NUM_PARALLEL", None)
             with patch.object(worker.sys, 'platform', 'linux'), \
@@ -301,6 +302,8 @@ class WorkerTests(unittest.TestCase):
                 "version": 1, "backend": "ollama", "parallelism": 4
             })
             self.assertEqual(spawn.call_args.kwargs['env']['OLLAMA_HOST'], '127.0.0.1:11434')
+            self.assertEqual(spawn.call_args.kwargs['env']['OLLAMA_NO_CLOUD'], '1')
+            self.assertEqual(worker.os.environ['OLLAMA_NO_CLOUD'], '0')
             self.assertEqual(spawn.call_args.kwargs['env']['OLLAMA_MAX_LOADED_MODELS'], '3')
             self.assertEqual(spawn.call_args.kwargs['env']['OLLAMA_NUM_PARALLEL'], '4')
             self.assertNotIn("OLLAMA_MAX_LOADED_MODELS", worker.os.environ)
