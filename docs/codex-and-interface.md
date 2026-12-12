@@ -8,6 +8,12 @@ The opt-in `sweetiebot.experimentalCodexSidebar` view is separate from the nativ
 
 The App Server owns authentication. The pane checks account availability with `account/read` and no requested token refresh, never reads credential files, and does not expose account payloads to the webview. An account-change notification invalidates experimental connections and clears their in-memory transcript, attachments, and write opt-ins. Use the **Official Codex** button for sign-in or permission-management instructions and the opt-out setting. The native Activity Bar pane and existing official Codex customizations remain unchanged; no automatic conversation transfer or sign-out is performed.
 
+### Direct conversation tabs
+
+Use **+ New chat** to create an independent Codex conversation, **History** to browse recent workspace conversations, or **Open ID…** to paste an existing persistent Codex thread ID. The selected tab displays its thread ID for copying. Opening an already-present ID selects that tab instead of creating a duplicate; closing and reopening the ID resumes the same conversation. These actions use only the Sweetiebot pane and local App Server, never the official sidebar.
+
+Before resuming, the host requests metadata without turns and requires a matching thread ID, exact local workspace, and idle or unloaded status. Failed imports are not saved or hydrated. A concurrent open of the same ID reuses the in-flight tab; callers receive a connecting status until the first open finishes. This guards against duplicate opens in one extension host, but does not establish an exclusive lock across separate Codex processes or windows. Do not resume a thread that is running elsewhere.
+
 ### Incremental backend integration
 
 The [conversation adapter](../extension/codex/experimental-sidebar-adapter.js) is an extension-host command boundary, not another dispatcher, Git implementation, or network service. It is available only when the standalone pane is enabled in a trusted local single-folder workspace. Every call requires the exact local workspace/worktree path as `cwd`. Calls target the extension host of that window; selecting or focusing a sidebar is not required.
@@ -15,7 +21,7 @@ The [conversation adapter](../extension/codex/experimental-sidebar-adapter.js) i
 | Command | Arguments in addition to `cwd` | Result |
 | --- | --- | --- |
 | `sweetiebot.celestai.sessions` | None | Session/thread IDs, activity, and active or most recent completed turn ID; no transcript. |
-| `sweetiebot.celestai.open` | Optional `threadId` | Create a new session, or reconnect a known workspace session. Use the History picker first for an arbitrary existing thread. |
+| `sweetiebot.celestai.open` | Optional `threadId` | Create a new session or resume an existing workspace thread directly by persistent ID. Returns connecting for an in-flight open or unavailable when verification fails. |
 | `sweetiebot.celestai.send` | `threadId`, `text` | Admitted with confirmed turn ID, not admitted, or uncertain. Read-only sessions with no pending attachments only. |
 | `sweetiebot.celestai.cancel` | `threadId`, `turnId` | Request interruption of that exact active turn, or return not admitted/uncertain. |
 
@@ -35,7 +41,7 @@ This is a source-level inventory, not a claim that all features are released or 
 | New/resumed chats, rich streaming, tools, approvals, attachments, models, native navigation/diffs | Implemented at prototype scope: recent workspace history, streamed safe Markdown (headings, lists, emphasis, quotes, and code), projected tool activity, bounded text/image attachments, live model/effort catalog selection, one-time command/file approval dialogs, cancellation/error notifications, native workspace file/line navigation, Git diffs, and a native unified patch preview. Full live verification and broader Markdown, tool requests, catalog/history pagination, and attachment formats remain. |
 | Authentication, permissions, and native fallback | Implemented at prototype scope: Codex-managed authentication checks, account-change invalidation, trusted local workspace, read-only default, effective/managed policy checks before write opt-in and submission, one-time native approval dialogs, and an explicit official-pane fallback. Live authentication and permission lifecycle not verified. |
 | Preserve and migrate dispatcher, worktree, branch, commit/push, Lindsey | Partial: existing workflows remain intact; manual SCM buttons delegate to existing commands. A small thread-targeted extension-host adapter is implemented and mock-tested. Dispatcher client migration, standalone worktree handoffs, and attribution integration remain. |
-| Direct new/resumed chat tabs | Implemented at prototype scope: new tabs, reconnection to workspace-saved IDs, and a recent workspace history picker excluding active and already-open threads. Full pagination and live cross-process coordination remain. |
+| Direct new/resumed chat tabs | Implemented at prototype scope: new tabs, persistent-ID opening and selection, reconnecting saved IDs, and a recent workspace history picker. Metadata checks reject unknown, foreign, or reported active threads before resumption; duplicate opens are fenced within the extension host. Full pagination and live cross-process coordination remain. |
 | Focus-independent targeted delivery | Partial: the local extension-host adapter can open, send, and cancel by workspace/thread without focusing a pane; mocked concurrent streaming passes. Cross-window routing and dispatcher client integration remain. |
 | Independent activity, queues, worktree association, recovery | Partial: activity, cancellation, workspace path checks, and saved IDs; durable queues, worktree-specific routing, and robust recovery remain. |
 | Conflicting turns, cross-thread delivery, approvals | Partial: turn-start fencing, duplicate interrupt protection, and thread/turn filtering; command/file approval requests are scoped to the originating thread and turn, with explicit one-time native confirmation in opted-in sessions. Unsupported requests, network grants, and additional permission grants remain unavailable. |
