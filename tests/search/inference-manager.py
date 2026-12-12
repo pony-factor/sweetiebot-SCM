@@ -242,14 +242,15 @@ class InferenceManagerTests(unittest.TestCase):
             commit_finished = threading.Event()
             privacy_admitted = threading.Event()
 
-            def slot(*args, **kwargs):
+            def slot(priority, **kwargs):
                 if kwargs["operation"] in scheduler.INFERENCE_ENDPOINTS:
-                    admissions.append((kwargs["source"], kwargs["priority"],
+                    # Both production clients pass priority positionally.
+                    admissions.append((kwargs["source"], priority,
                                        kwargs["group_key"], kwargs["model_key"]))
                 # Keep the caller's shorter admission deadline, while bounding
                 # this fixture's wait even for clients using the default.
                 kwargs["wait_timeout"] = min(kwargs.get("wait_timeout", 5), 5)
-                return real_slot(*args, **kwargs, directory=directory,
+                return real_slot(priority, **kwargs, directory=directory,
                                  memory_probe=lambda: 1000000)
 
             def at_overlap():
@@ -347,7 +348,10 @@ class InferenceManagerTests(unittest.TestCase):
                 # before its shared generation lease. Let that preflight finish
                 # before starting commit generation, otherwise the fixture barrier
                 # can deadlock behind the exclusive lease.
-                self.assertTrue(privacy_admitted.wait(5), "Privacy preflight did not finish")
+                if not privacy_admitted.wait(5):
+                    if scan.done():
+                        scan.result()  # Preserve the original client exception.
+                    self.fail("Privacy preflight did not finish")
                 commit = pool.submit(ai_commit.ollama_json, "/api/generate",
                                      commit_payload, timeout=15)
                 commit.add_done_callback(lambda _future: commit_finished.set())
