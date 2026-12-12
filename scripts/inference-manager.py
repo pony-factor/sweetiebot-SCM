@@ -21,6 +21,7 @@ import math
 from pathlib import Path
 import signal
 import threading
+import time
 import urllib.error
 import urllib.request
 
@@ -149,17 +150,29 @@ def ollama_request(endpoint, body, timeout, priority, include_queue_wait=False):
                 headers={"Content-Type": "application/json"} if data is not None else {},
                 method="POST" if data is not None else "GET",
             )
+            deadline = time.monotonic() + timeout
             try:
                 response = OPENER.open(request, timeout=timeout)
             except urllib.error.URLError as error:
-                # Only a refused, read-only inventory probe may start Ollama.
-                # Never replay a generation request or recover after a slow response.
-                if (endpoint != "/api/tags" or prepared is not None
-                        or not isinstance(error.reason, ConnectionRefusedError)
+                # A refused connection can indicate a terminated server. Reuse
+                # the account-wide startup lease; never restart on a timeout,
+                # reset, HTTP error, or failure while consuming a response.
+                if (not isinstance(error.reason, ConnectionRefusedError)
                         or ollama_concurrency is None):
                     raise
-                ollama_concurrency.recover(OLLAMA_BASE, 15)
-                response = OPENER.open(request, timeout=timeout)
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise
+                ollama_concurrency.recover(OLLAMA_BASE, min(15, remaining))
+                # Only inventory may be retried. Other callers receive their
+                # original failure and may submit a fresh request to the
+                # recovered service; never replay generation automatically.
+                if endpoint != "/api/tags" or prepared is not None:
+                    raise
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise TimeoutError("Ollama recovery exhausted the request deadline") from error
+                response = OPENER.open(request, timeout=remaining)
             with response:
                 result = json.loads(response.read().decode("utf-8"))
     except Exception as error:
