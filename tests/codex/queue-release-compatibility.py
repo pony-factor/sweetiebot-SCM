@@ -83,14 +83,6 @@ class QueueReleaseCompatibilityTests(unittest.TestCase):
             self.assertEqual({entry['adapter'] for entry in report['assets']}, {'store', 'rows', 'clipboard'})
             self.assertTrue(all(path.read_bytes() == data for path, data in before.items()))
 
-    def test_native_rows_without_default_message_still_pass(self):
-        with TemporaryDirectory() as directory:
-            extension = self.fixture(directory, rows=ROWS.replace(',defaultMessage:`Preview`', ''))
-            before = {path: path.read_bytes() for path in extension.rglob('*') if path.is_file()}
-            result, report = self.run_probe(directory)
-            self.assertEqual(result, 0, report)
-            self.assertTrue(all(path.read_bytes() == data for path, data in before.items()))
-
     def test_webpack_clipboard_imports_and_constructor_sequence(self):
         clipboard = CLIPBOARD.replace(
             'register(`composer.queue`,queue,options);',

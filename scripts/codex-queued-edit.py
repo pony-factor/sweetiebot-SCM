@@ -177,47 +177,24 @@ def transform(source, kind, enabled=True):
     return source + START + '/* edits:' + json.dumps(edits) + ' */\n' + helper + END
 
 
-# Discovery uses native row capabilities, not optional localization metadata.
-ROW_ANCHORS = ('composer.queuedMessage.preview.trigger.label', 'fullMessageText:',
-               'isEditing:', 'messageId:', 'hostId:')
-
-
-def row_candidate_diagnostics(source):
-    """Report only known anchor counts, never native source or identifiers."""
-    counts = tuple(source.count(anchor) for anchor in ROW_ANCHORS)
-    if counts[0] or (counts[1] and sum(bool(count) for count in counts[1:]) >= 2):
-        return counts
-    return None
-
-
 def patch_files(extension_path=None, enabled=True):
     candidates = ([Path(extension_path)] if extension_path is not None else
                   sorted((Path.home() / '.vscode/extensions').glob('openai.chatgpt-*'), reverse=True))
     if not candidates:
         return []
     found = {'store': [], 'rows': []}
-    row_diagnostics = []
     for path in sorted((candidates[0] / 'webview/assets').rglob('*.js')):
         source = path.read_text()
         if 'beginEdit:' in source and 'restoreEdit:' in source and 'visibleMessages:' in source and '.getTurnCoordinator()' in source:
             found['store'].append((path, source))
-        elif all(anchor in source for anchor in ROW_ANCHORS):
+        elif ('composer.queuedMessage.preview.trigger.label' in source and 'defaultMessage:' in source
+              and 'fullMessageText:' in source and 'isEditing:' in source):
             found['rows'].append((path, source))
         elif START in source:
             kind = 'store' if 'scmToolkitRegisterQueueStore(' in source.split(START, 1)[0] else 'rows'
             found[kind].append((path, source))
-        counts = row_candidate_diagnostics(source) if enabled else None
-        if counts is not None:
-            # Keep at most five distinct, best-matching signatures. Counts are
-            # bounded so diagnostics stay compact even for translation chunks.
-            signature = tuple(min(count, 999) for count in counts)
-            if signature not in row_diagnostics:
-                row_diagnostics.append(signature)
-                row_diagnostics.sort(key=lambda item: (sum(bool(n) for n in item), bool(item[0])), reverse=True)
-                del row_diagnostics[5:]
     if enabled and any(len(paths) != 1 for paths in found.values()):
         raise ValueError('Unsupported Codex queue editing: native capabilities were not identified uniquely '
-                         f"(store={len(found['store'])}, rows={len(found['rows'])}). "
-                         f"Row anchor counts {ROW_ANCHORS}: {row_diagnostics}.")
+                         f"(store={len(found['store'])}, rows={len(found['rows'])}).")
     return [(path, old, transform(old, kind, enabled))
             for kind, paths in found.items() for path, old in paths]
