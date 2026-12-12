@@ -163,7 +163,32 @@ the shared serial Core ML worker. The read-only snapshot uses the scheduler's
 validated configuration and caps model ceilings by the global limit. It is
 refreshed with Diagnostics and included in its JSON report; it does not change
 preferences, start Ollama, or guarantee that memory and priority permit that
-many simultaneous requests.
+many simultaneous requests. See [Shared inference concurrency](settings-reference.md#shared-inference-concurrency)
+for global and per-model configuration and fallback behavior.
+
+### Scheduling priorities and queue capacity
+
+Managed inference requests use three classes, ordered interactive, normal, then
+background. The caller determines the default class, not the model or endpoint;
+account-wide per-feature preferences can override it for new tickets (see
+[Inference priority preferences](settings-reference.md#inference-priority-preferences)).
+Existing queued and active requests keep the priority captured when their ticket
+was created.
+
+Within the queue, effective priority is considered before arrival order. Tickets
+waiting at least 30 seconds age into the highest effective queue rank and then
+retain FIFO order among aged work. Aging prevents starvation, but it does not
+change the ticket's original class or make a normal/background request eligible
+for the interactive-reserved slot. Bounded model affinity and context-size
+fairness are secondary selection rules described below; neither can bypass
+higher effective priority or unknown/legacy FIFO tickets.
+
+Pending queue capacity is separate from active leases: the account-wide queue
+holds at most 64 pending tickets, with eight slots reserved for interactive
+requests (so normal and background work share at most 56 pending slots). A full
+queue rejects admission with a retryable queue-full result before model work
+starts. Cancellation, timeout, and abandoned-ticket cleanup release pending
+capacity. See the [queue backpressure guidance](../README.md#troubleshooting).
 
 ### External inference authorization
 
@@ -224,19 +249,27 @@ restarted or reconfigured.
 
 ### Interactive admission reserve
 
-The account-wide scheduler allows at most four simultaneous adaptive leases.
-Normal and background work together may hold at most three of those leases,
-leaving one admission slot available exclusively to genuinely interactive
-requests. Aging still promotes older requests in queue order but does not
-change their original admission class. When the lower-priority quota is
-full, interactive tickets can use the reserved slot without being blocked
-by aged lower-priority tickets. Once capacity frees, ordinary priority,
-aging, and bounded model affinity apply again.
+The account-wide scheduler defaults to 4 simultaneous adaptive leases.
+Its global ceiling can be configured from 1 through 64, and all cooperating
+processes read the same account-wide limit for new admissions. When the ceiling
+exceeds one, one slot is reserved for interactive requests, and normal and
+background work share at most `max(1, ceiling - 1)` active leases. At the
+default ceiling of four, that leaves three lower-priority slots. At a ceiling
+of one, the lower-priority quota remains one so background work can still
+make progress; there is no additional reserved slot. A live limit change
+affects new admissions without preempting existing leases.
+
+Aging still promotes older tickets in queue order after 30 seconds but does
+not change their original admission class or grant noninteractive tickets
+access to the interactive-reserved slot. When the lower-priority quota is
+full, the scheduler considers only interactive tickets for the reserved
+capacity. Once capacity frees, ordinary priority, aging, and bounded model
+affinity apply again.
 
 The reservation is a concurrency limit, not a physical memory guarantee:
-memory pressure, unknown memory availability, and exclusive legacy leases
-can still delay interactive work. Active work is never preempted. Active
-lease filenames remain compatible with earlier helpers; their private
+memory pressure, unknown memory availability, per-model limits, and exclusive
+legacy leases can still delay interactive work. Active work is never preempted.
+Active lease filenames remain compatible with earlier helpers; their private
 metadata contains only a priority code. Missing or unknown codes count
 against the lower-priority quota. A running older helper does not enforce
 the new quota until it is updated.
