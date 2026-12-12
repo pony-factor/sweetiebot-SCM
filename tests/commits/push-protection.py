@@ -58,6 +58,26 @@ class PublicationTests(BackgroundCommitFixture):
         result = self.push('origin', 'clean-topic')
         self.assertEqual(result.returncode, 0, result.stderr)
 
+    def test_publish_new_branch_without_outgoing_objects(self):
+        self.git('commit', '-qm', 'Public baseline')
+        self.assertEqual(self.push('origin', 'main').returncode, 0)
+        baseline = self.git('rev-parse', 'HEAD')
+        self.git('switch', '-qc', 'empty-topic')
+        config = self.root / 'invalid-policy'
+        with patch.dict(os.environ, {'GIT_CONFIG_GLOBAL': str(config)}):
+            self.git('config', '--global', POLICY_KEY, '{')
+            result = self.push('origin', 'empty-topic')
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(self.git('ls-remote', 'origin', 'refs/heads/empty-topic').split()[0], baseline)
+            (self.repo / 'story.txt').write_text('Unpublished change\n')
+            self.git('add', 'story.txt')
+            self.git('commit', '-qm', 'New content')
+            self.assert_blocked(self.push('origin', 'empty-topic'))
+            self.assertEqual(self.git('ls-remote', 'origin', 'refs/heads/empty-topic').split()[0], baseline)
+            self.git('switch', '-qc', 'unpublished-topic')
+            self.assert_blocked(self.push('origin', 'unpublished-topic'))
+            self.assertFalse(self.git('ls-remote', 'origin', 'refs/heads/unpublished-topic'))
+
     def test_rejects_publication_when_a_required_detector_cannot_scan(self):
         (self.repo / 'unknown.bin').write_bytes(b'\0opaque synthetic content')
         self.git('add', 'unknown.bin')
