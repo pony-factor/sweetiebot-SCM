@@ -58,6 +58,10 @@ In Magic Settings → AI & Spellcheck → Local Inference → Inference priority
 
 The account-wide preferences use global Git keys `sweetiebot.inference-priority-commit`, `-search`, `-review`, `-privacy`, `-inkwell`, and `-settings` (each with the same `sweetiebot.inference-priority` prefix). Missing, invalid, or unreadable values preserve the caller's priority; repository-local values do not override them. Requests snapshot the effective priority before creating their ticket; changes affect new requests, not queued or running ones. Diagnostics records the effective priority. Unclassified callers retain their existing behavior.
 
+## Cancel inference requests
+
+Open Magic Settings → System & Diagnostics → Diagnostics → Cancellable inference requests. Each live cancellation-aware extension request has its own Cancel request button, including queued and admitted Ollama generation, chat, and embedding work. Requests from other windows share the same account-wide controls. A queued cancellation prevents admission; an admitted cancellation aborts only that client's transport and retains the reservation until cleanup settles. Cancellation requested is not a guarantee that the provider has stopped; a request may finish before the cancellation arrives. No service shutdown or model unload occurs. Blocking Python and Core ML clients are not yet cancellable through this panel. Historical log events cannot be used to cancel requests.
+
 ## Generation performance diagnostics
 
 Open Magic Settings → System & Diagnostics → Diagnostics to see retained successful managed Ollama generation throughput (output tokens per generation second) and estimated time to first token. The non-streaming manager estimates first-token latency using provider-reported model load, prompt evaluation, and mean output-token duration; it excludes scheduler queue wait and transport, and is not an observed streaming latency. Missing timing metadata, failed requests, and unsupported backends do not contribute to these averages. Only bounded numeric timing metadata is retained; prompts and generated responses are not logged.

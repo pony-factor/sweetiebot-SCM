@@ -63,7 +63,7 @@ from codex_composer_layout import CONFIG_SCRIPT as CODEX_LAYOUT_SCRIPT, CONFIG_S
 from window_title_configurator import WINDOW_TITLE_SCRIPT, WINDOW_TITLE_STYLE, render_heading
 from github_apps_ui import APP_PANEL, APP_SCRIPT
 from github_apps import app_status, save_app, save_mode, check_connection
-from ollama_scheduler import request_slot
+from ollama_scheduler import request_slot, cancel_inference_request
 from sensitive_context import ContextUnavailable, LocalOllama, local_model_tag
 from sensitive_policy import POLICY_KEY, parse_policies
 from sensitive_policy_settings import render_policy_settings
@@ -2408,7 +2408,7 @@ def run_configurator(
             if not self._authorized():
                 self._send("<h1>Not found</h1>", 404)
                 return
-            if (urllib.parse.urlsplit(self.path).path.startswith(("/github-apps/", "/ai-review/"))
+            if (urllib.parse.urlsplit(self.path).path.startswith(("/github-apps/", "/ai-review/", "/diagnostics/cancel-inference"))
                     or urllib.parse.urlsplit(self.path).path in ("/kefania-setup/open", "/inference-manager/restart")):
                 expected = f"http://127.0.0.1:{self.server.server_port}"
                 if self.headers.get("Origin") != expected or self.headers.get("Host") != expected[7:]:
@@ -2436,6 +2436,23 @@ def run_configurator(
                     self._send_json({"error": "Restart was not acknowledged. Open Settings from the manager’s VS Code launch tree and check the manager before retrying."}, 409)
                     return
                 self._send_json({"accepted": True}, 202)
+                return
+            if path == "/diagnostics/cancel-inference":
+                if length > 128 or self.headers.get("Content-Type") != "application/json":
+                    self._send_json({"error": "Invalid cancellation request."}, 400)
+                    return
+                try:
+                    payload = json.loads(data)
+                    if not isinstance(payload, dict) or set(payload) != {"requestId"}:
+                        raise ValueError("Invalid cancellation request.")
+                    accepted = cancel_inference_request(payload["requestId"])
+                except (ValueError, UnicodeError):
+                    self._send_json({"error": "Invalid cancellation request."}, 400)
+                    return
+                except OSError:
+                    self._send_json({"error": "Cancellation control unavailable."}, 503)
+                    return
+                self._send_json({"cancelRequested": accepted}, 200 if accepted else 409)
                 return
             if path == "/kefania-setup/open":
                 try:
