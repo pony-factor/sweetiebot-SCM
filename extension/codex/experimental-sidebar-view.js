@@ -17,7 +17,7 @@ function sidebarHtml() {
     '<section class="sessions" aria-label="Sessions"><div class="heading"><h2>Sessions</h2><div class="actions"><button type="button" id="history">History</button><button type="button" id="resumeId">Open ID…</button><button type="button" id="new">+ New chat</button></div></div>' +
     '<input id="filter" type="search" aria-label="Filter sessions" placeholder="Filter sessions"><div id="tabs" role="group" aria-label="Chat sessions"></div></section>' +
     '<main class="conversation"><div class="heading chat-heading"><h2 id="chat-title">Conversation</h2><div class="actions"><button type="button" id="diff" title="Open turn patch in a native editor">Patch</button><button type="button" id="rename" title="Rename session">Rename</button><button type="button" id="close" title="Close idle session">Close</button></div></div>' +
-    '<div id="thread-id" class="muted"></div><div id="worktree" class="muted"></div><div id="status" role="status" class="muted"></div><div id="elapsed" class="muted"></div><div class="actions history-page"><button type="button" id="olderMessages">Older</button><span id="messagePage" class="muted"></span><button type="button" id="newerMessages">Newer</button></div><div id="messages" role="region" aria-label="Messages" tabindex="0"></div>' +
+    '<div id="thread-id" class="muted"></div><div id="worktree" class="muted"></div><div id="status" role="status" class="muted"></div><div id="elapsed" class="muted"></div><details id="usagePanel"><summary>Account and usage</summary><div id="accountInfo" class="muted"></div><div id="quotaInfo" class="muted"></div><div id="tokenInfo" class="muted"></div><div class="actions"><button type="button" id="refreshUsage">Refresh usage</button><button type="button" id="manageAccount">Manage account…</button></div></details><div class="actions history-page"><button type="button" id="olderMessages">Older</button><span id="messagePage" class="muted"></span><button type="button" id="newerMessages">Newer</button></div><div id="messages" role="region" aria-label="Messages" tabindex="0"></div>' +
     '<section id="queue-panel" hidden aria-label="Queued prompts"><div class="heading"><h2 id="queue-title">Queue</h2><div class="actions"><button type="button" id="queuePause">Pause</button><button type="button" id="queueResume">Resume</button></div></div><div id="queue-items"></div><div id="queue-editor" hidden><textarea id="queueEditText" aria-label="Edit queued prompt" rows="3"></textarea><div class="actions"><button type="button" id="queueEditCancel">Cancel</button><button type="button" id="queueEditSave">Save edit</button></div></div></section><form id="composer"><label class="sr-only" for="draft">Message</label><div class="actions"><button type="button" id="model">Model</button><button type="button" id="permissions">Read-only</button></div><div class="actions"><button type="button" id="attach">Attach…</button><button type="button" id="attachSelection">Attach selection</button><button type="button" id="clearAttachments">Clear</button><span class="muted" id="attachments"></span></div><div id="attachmentItems" class="actions"></div><textarea id="draft" rows="3" maxlength="100000" placeholder="Ask Codex…"></textarea><div class="actions"><button type="button" id="promptPrevious" title="Recall an earlier prompt">Previous prompt</button><button type="button" id="promptNext">Next prompt</button><button type="button" id="saveDraft" title="Save text locally in workspace state; do not save secrets">Save draft</button><span class="muted" id="draftStatus"></span></div>' +
     '<div class="composer-actions"><span class="muted" id="hint">Ctrl/⌘ + Enter to send</span><button type="button" id="reconnect">Reconnect</button><button type="button" id="stop">Stop</button><button type="button" id="queue" title="Save an unsent read-only prompt locally in this workspace">Queue</button><button id="send" type="submit">Send</button></div></form></main>' +
     '<script nonce="' + nonce + '">(' + webviewMain.toString() + ')(document,window,acquireVsCodeApi(),(' + renderConversationMarkdown.toString() + '));</script></body></html>';
@@ -36,7 +36,7 @@ const styles = [
   '#filter{width:100%;margin-bottom:4px}#tabs{max-height:26vh;overflow-y:auto;display:flex;flex-direction:column;gap:2px;padding:2px}',
   '.session{width:100%;display:flex;align-items:center;justify-content:space-between;text-align:left;gap:6px;background:transparent;color:var(--vscode-sideBar-foreground,var(--vscode-foreground));border:1px solid transparent}',
   '.session[aria-pressed=true]{background:var(--vscode-list-activeSelectionBackground);color:var(--vscode-list-activeSelectionForeground);border-color:var(--vscode-focusBorder)}.session:not([aria-pressed=true]):hover{background:var(--vscode-list-hoverBackground)}.session-label{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.session-state{flex:none;font-size:.85em;opacity:.85}',
-  '.conversation{display:flex;flex:1;min-height:0;flex-direction:column;border-top:1px solid var(--vscode-panel-border);padding-top:8px}.chat-heading{flex:none}#thread-id,#worktree{overflow-wrap:anywhere;user-select:text}#queue-panel{flex:none;border-top:1px solid var(--vscode-panel-border);padding-top:6px}#queue-items{max-height:18vh;overflow-y:auto}.queued-item{display:flex;align-items:center;justify-content:space-between;gap:6px;padding:3px 0}.queued-item span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}#status{flex:none;margin-bottom:6px;overflow-wrap:anywhere}',
+  '.conversation{display:flex;flex:1;min-height:0;flex-direction:column;border-top:1px solid var(--vscode-panel-border);padding-top:8px}.chat-heading{flex:none}#thread-id,#worktree{overflow-wrap:anywhere;user-select:text}#queue-panel{flex:none;border-top:1px solid var(--vscode-panel-border);padding-top:6px}#queue-items{max-height:18vh;overflow-y:auto}.queued-item{display:flex;align-items:center;justify-content:space-between;gap:6px;padding:3px 0}.queued-item span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}#status{flex:none;margin-bottom:6px;overflow-wrap:anywhere}#usagePanel{flex:none;margin-bottom:5px;overflow-wrap:anywhere}#usagePanel summary{cursor:pointer}#quotaInfo{white-space:pre-line;max-height:24vh;overflow:auto}',
   '#messages{flex:1;min-height:0;overflow:auto;overflow-wrap:anywhere;overscroll-behavior:contain}.message{padding:8px 4px;border-bottom:1px solid var(--vscode-panel-border)}.message.you{background:var(--vscode-textBlockQuote-background)}.message-role{font-size:.85em;font-weight:600;margin-bottom:4px}.message-text{white-space:pre-wrap;margin:0;user-select:text}',
   '#composer{flex:none;padding-top:8px}textarea{width:100%;resize:vertical;min-height:48px;max-height:30vh}.composer-actions{justify-content:flex-end;margin-top:5px}#hint{margin-right:auto}',
   '.markdown pre{overflow:auto;white-space:pre-wrap;padding:8px;background:var(--vscode-textCodeBlock-background);border-radius:4px}.markdown code{font-family:var(--vscode-editor-font-family);color:var(--vscode-textPreformat-foreground)}.markdown p,.markdown ul,.markdown ol,.markdown pre,.markdown blockquote{margin:5px 0}.markdown blockquote{border-left:2px solid var(--vscode-textBlockQuote-border);padding-left:8px}.tool{border-left:2px solid var(--vscode-descriptionForeground);padding-left:7px}.tool pre{white-space:pre-wrap;overflow-wrap:anywhere}.file-actions{display:flex;flex-wrap:wrap;gap:3px;margin:4px 0}.file-link{display:inline;padding:0;border:0;background:transparent;color:var(--vscode-textLink-foreground);text-decoration:underline}',
@@ -58,7 +58,44 @@ function webviewMain(document = globalThis.document, window = globalThis.window,
   let available = false;
   const current = () => tabs.find(tab => tab.key === selected);
   const send = (type, extra = {}) => vscode.postMessage({ type, key: selected, ...extra });
+  function updateUsage() {
+    const tab = current(), account = tab?.account, limits = tab?.limits, tokens = tab?.tokenUsage;
+    const provider = { chatgpt: "ChatGPT", apiKey: "API key", amazonBedrock: "Amazon Bedrock", gcp: "Google Cloud" };
+    byId("accountInfo").textContent = account ? [provider[account.type] || (account.requiresAuth ? "Sign-in required" : "External / unspecified provider"), account.plan, account.workspace].filter(Boolean).join(" · ") : "Account information unavailable; reconnect or use official Codex.";
+    const lines = [];
+    if (tab?.usageLoading) lines.push("Refreshing usage…");
+    if (tab?.usageError) lines.push(tab.usageError);
+    const windowLabel = (value, fallback) => value.minutes === 300 ? "5-hour" : value.minutes === 10080 ? "Weekly" : value.minutes ? value.minutes + "-minute" : fallback;
+    const countdown = reset => {
+      if (!Number.isFinite(reset)) return "Reset time unavailable";
+      const left = Math.max(0, Math.ceil(reset - Date.now() / 1000));
+      if (!left) return "Reset time reached; refresh to verify";
+      const minutes = Math.ceil(left / 60);
+      const hours = Math.floor(minutes / 60);
+      return "Resets in " + (hours ? hours + "h " : "") + minutes % 60 + "m";
+    };
+    if (limits) {
+      for (const bucket of limits.buckets) {
+        for (const [window, fallback] of [[bucket.primary, "Primary"], [bucket.secondary, "Secondary"]]) {
+          if (window) lines.push(bucket.name + " · " + windowLabel(window, fallback) + ": " + (100 - window.usedPercent) + "% remaining · " + countdown(window.resetsAt));
+        }
+      }
+      if (limits.ordinaryAllowed === false) lines.push("Included usage blocked by provider; inspect before resuming.");
+      if (limits.ordinaryAllowed === true) lines.push("Included usage allowed at last refresh.");
+      if (!limits.buckets.length) lines.push("No quota windows reported.");
+      const age = Math.max(0, Math.floor((Date.now() - limits.observedAt) / 60000));
+      lines.push("Snapshot age: " + age + "m" + (age >= 5 ? " · refresh recommended" : ""));
+    } else if (!tab?.usageLoading && !tab?.usageError) lines.push("Refresh to retrieve provider quota windows.");
+    byId("quotaInfo").textContent = lines.join("\n");
+    byId("tokenInfo").textContent = tokens ? [
+      tokens.last === null ? "" : "Last reported tokens: " + tokens.last.toLocaleString(),
+      tokens.total === null ? "" : "Thread total: " + tokens.total.toLocaleString(),
+      tokens.contextWindow === null ? "" : "Model context window: " + tokens.contextWindow.toLocaleString()
+    ].filter(Boolean).join(" · ") : "Token usage unavailable until reported by Codex.";
+    byId("refreshUsage").disabled = !available || !tab?.canRefreshUsage;
+  }
   function updateElapsed() {
+    updateUsage();
     const tab = current();
     const ms = tab?.busy && Number.isFinite(tab.startedAt) ? Math.max(0, Date.now() - tab.startedAt) : tab?.durationMs;
     const seconds = Math.floor(ms / 1000);
@@ -287,6 +324,8 @@ function webviewMain(document = globalThis.document, window = globalThis.window,
   byId("saveDraft").onclick = () => { if (!byId("saveDraft").disabled) send("saveDraft", { text: byId("draft").value }); };
   byId("queueEditCancel").onclick = () => { queueEdit = null; render(); };
   byId("queueEditSave").onclick = () => { if (!queueEdit || byId("queueEditSave").disabled) return; send("queueEdit", { id: queueEdit.id, text: byId("queueEditText").value }); queueEdit = null; render(); };
+  byId("refreshUsage").onclick = () => { if (!byId("refreshUsage").disabled) send("refreshUsage"); };
+  byId("manageAccount").onclick = () => vscode.postMessage({ type: "fallback" });
   byId("draft").oninput = () => { drafts.set(selected, byId("draft").value); promptPositions.delete(selected); byId("promptNext").disabled = true; };
   byId("draft").onkeydown = event => {
     if (event.isComposing) return;
