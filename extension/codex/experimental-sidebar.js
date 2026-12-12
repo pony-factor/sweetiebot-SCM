@@ -3,6 +3,7 @@
 const { spawn } = require("node:child_process");
 const { createInterface } = require("node:readline");
 const { sidebarHtml } = require("./experimental-sidebar-view");
+const { claimThread } = require("./experimental-sidebar-ownership");
 const { restoreQueue, restoreRecovery, restoreCompletion, canEnqueue, snapshot } = require("./experimental-sidebar-queue");
 const { registerConversationAdapter, validThreadId } = require("./experimental-sidebar-adapter");
 const { MAX_DIFF, MAX_ATTACHMENTS, bounded, normalizeModels, projectItem, upsertItem, workspaceFile, attachmentFor, parseFileReference } = require("./experimental-sidebar-features");
@@ -55,6 +56,7 @@ class AppServer {
     this.proc = launch("codex", ["app-server"], {
       cwd, shell: false, stdio: ["pipe", "pipe", "ignore"]
     });
+    this.terminated = new Promise(resolve => this.proc.once("close", resolve));
     this.lines = createInterface({ input: this.proc.stdout });
     this.lines.on("line", line => {
       try {
@@ -123,7 +125,8 @@ class AppServer {
   }
 }
 
-function registerExperimentalCodex(vscode, context, makeServer = (...args) => new AppServer(...args)) {
+function registerExperimentalCodex(vscode, context, makeServer = (...args) => new AppServer(...args),
+  claim = id => claimThread(context.globalStorageUri?.scheme === "file" ? context.globalStorageUri.fsPath : null, id)) {
   const enabled = () => vscode.workspace.isTrusted &&
     vscode.workspace.getConfiguration("sweetiebot").get(SETTING, false);
   const tabs = new Map();
@@ -307,9 +310,23 @@ function registerExperimentalCodex(vscode, context, makeServer = (...args) => ne
       tab.approvalIds = new Set();
       tab.seenTurns = new Set([tab.completedTurnId, tab.lastCompletion?.turnId].filter(Boolean));
       tab.earlyEvents = null;
-      tab.server = makeServer(tab.cwd, event => {
+      let release, ownedServer;
+      const releaseAfterExit = () => {
+        const owned = release;
+        release = null;
+        if (owned) void Promise.resolve(ownedServer.terminated).then(owned).catch(() => {
+          void vscode.window.showWarningMessage("Could not release CelestAI thread ownership. Do not reopen it until the old App Server has exited.");
+        });
+      };
+      const acquire = async id => {
+        release = await claim(id);
+        if (!live(tab) || ownedServer.closed || tab.connection !== connection) { releaseAfterExit(); return false; }
+        return true;
+      };
+      tab.server = ownedServer = makeServer(tab.cwd, event => {
         if (live(tab) && tab.connection === connection && tab.server && !tab.server.closed) notify(tab, event);
       }, reason => {
+        releaseAfterExit();
         if (tab.connection !== connection) return;
         adapterLifecycle?.revoke(tab.threadId);
         tab.status = reason;
@@ -330,6 +347,7 @@ function registerExperimentalCodex(vscode, context, makeServer = (...args) => ne
       if (!live(tab) || tab.server.closed) return;
       const resuming = Boolean(tab.threadId);
       if (resuming) {
+        if (!await acquire(tab.threadId)) return;
         const metadata = (await tab.server.request("thread/read", { threadId: tab.threadId, includeTurns: false }))?.thread;
         if (!live(tab) || tab.server.closed) return;
         if (metadata?.id !== tab.threadId || metadata.cwd !== tab.cwd || !["idle", "notLoaded"].includes(metadata.status?.type)) throw Error("Thread is unavailable, active, or belongs to a different workspace.");
@@ -348,6 +366,7 @@ function registerExperimentalCodex(vscode, context, makeServer = (...args) => ne
         return;
       }
       if ([...tabs.values()].some(other => other !== tab && other.threadId === thread.id)) throw Error("Duplicate conversation identity");
+      if (!resuming && !await acquire(thread.id)) return;
       tab.threadId = thread.id;
       tab.verified = true;
       persist();
