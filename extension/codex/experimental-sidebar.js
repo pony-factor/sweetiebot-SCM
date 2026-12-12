@@ -3,6 +3,7 @@
 const { spawn } = require("node:child_process");
 const { createInterface } = require("node:readline");
 const { sidebarHtml } = require("./experimental-sidebar-view");
+const { createWorkspacePool } = require("./experimental-sidebar-pool");
 const { claimThread } = require("./experimental-sidebar-ownership");
 const { restoreQueue, restoreRecovery, restoreCompletion, canEnqueue, snapshot } = require("./experimental-sidebar-queue");
 const { registerConversationAdapter, validThreadId } = require("./experimental-sidebar-adapter");
@@ -10,6 +11,7 @@ const { MAX_DIFF, MAX_ATTACHMENTS, bounded, normalizeModels, projectItem, upsert
 
 const VIEW = "sweetiebot.experimentalCodex";
 const SETTING = "experimentalCodexSidebar";
+const SHARED_SETTING = "experimentalCodexSharedServer";
 const SAVED_TABS = "experimentalCodex.tabs";
 const MAX_EARLY_EVENTS = 256;
 const MAX_EARLY_CHARS = 1000000;
@@ -106,8 +108,9 @@ class AppServer {
   }
 
   async initialize() {
-    await this.request("initialize", { clientInfo: { name: "sweetiebot", title: "Sweetiebot", version: "0.1.0" } });
+    const result = await this.request("initialize", { clientInfo: { name: "sweetiebot", title: "Sweetiebot", version: "0.1.0" } });
     this.write({ method: "initialized", params: {} });
+    return result;
   }
 
   close(reason = "Disconnected") {
@@ -125,10 +128,13 @@ class AppServer {
   }
 }
 
-function registerExperimentalCodex(vscode, context, makeServer = (...args) => new AppServer(...args),
+function registerExperimentalCodex(vscode, context, makeServer,
   claim = id => claimThread(context.globalStorageUri?.scheme === "file" ? context.globalStorageUri.fsPath : null, id)) {
   const enabled = () => vscode.workspace.isTrusted &&
     vscode.workspace.getConfiguration("sweetiebot").get(SETTING, false);
+  const launch = makeServer || ((...args) => new AppServer(...args));
+  const pool = createWorkspacePool(launch);
+  const makeConnection = (...args) => !makeServer && vscode.workspace.getConfiguration("sweetiebot").get(SHARED_SETTING, false) ? pool.acquire(...args) : launch(...args);
   const tabs = new Map();
   let view, adapterLifecycle;
   let count = 0, queueSequence = 0;
@@ -181,6 +187,7 @@ function registerExperimentalCodex(vscode, context, makeServer = (...args) => ne
 
   const stopAll = () => {
     adapterLifecycle?.revokeAll();
+    pool.closeAll();
     for (const tab of tabs.values()) tab.server?.close();
     tabs.clear();
     render();
@@ -323,7 +330,7 @@ function registerExperimentalCodex(vscode, context, makeServer = (...args) => ne
         if (!live(tab) || ownedServer.closed || tab.connection !== connection) { releaseAfterExit(); return false; }
         return true;
       };
-      tab.server = ownedServer = makeServer(tab.cwd, event => {
+      tab.server = ownedServer = makeConnection(tab.cwd, event => {
         if (live(tab) && tab.connection === connection && tab.server && !tab.server.closed) notify(tab, event);
       }, reason => {
         releaseAfterExit();
@@ -578,7 +585,7 @@ function registerExperimentalCodex(vscode, context, makeServer = (...args) => ne
     browsing = true;
     let server;
     try {
-      server = makeServer(cwd, message => {
+      server = makeConnection(cwd, message => {
         if (message.method === "account/updated") server?.close("Codex account changed");
       }, () => {});
       await server.initialize();
@@ -824,6 +831,11 @@ function registerExperimentalCodex(vscode, context, makeServer = (...args) => ne
   context.subscriptions.push(
     vscode.window.registerWebviewViewProvider(VIEW, provider, { webviewOptions: { retainContextWhenHidden: true } }),
     vscode.workspace.onDidChangeConfiguration(event => {
+      if (event.affectsConfiguration("sweetiebot." + SHARED_SETTING)) {
+        stopAll();
+        void saving.then(() => { if (enabled()) { restore(); render(); } });
+        return;
+      }
       if (event.affectsConfiguration("sweetiebot." + SETTING)) {
         if (!enabled()) stopAll();
         else void saving.then(() => { if (enabled()) { restore(); render(); } });
