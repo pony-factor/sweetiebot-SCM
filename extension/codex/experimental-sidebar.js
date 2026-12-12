@@ -121,7 +121,7 @@ function registerExperimentalCodex(vscode, context, makeServer = (...args) => ne
   const render = () => {
     if (!view) return;
     void view.webview.postMessage({ type: "state", available: Boolean(workspaceCwd()), tabs: [...tabs.values()].map(t => ({
-      key: t.key, label: t.label, status: t.status, busy: t.busy,
+      key: t.key, label: t.label, status: t.status, busy: t.busy, starting: Boolean(t.starting),
       cancellable: Boolean(t.turnId && t.busy && !t.interrupting), canSend: Boolean(t.threadId && !t.busy && !t.starting && t.server && !t.server.closed), reconnectable: Boolean(t.threadId && !t.busy && (!t.server || t.server.closed)), messages: t.messages
     })) });
   };
