@@ -77,7 +77,8 @@ function webviewMain(document = globalThis.document, window = globalThis.window,
       label.title = tab.label;
       const status = document.createElement("span");
       status.className = "session-state";
-      status.textContent = tab.busy ? "Working" : tab.reconnectable ? "Offline" : tab.canSend ? "Ready" : "Idle";
+      const completion = { completed: "Finished", failed: "Failed", interrupted: "Stopped" }[tab.completion?.status];
+      status.textContent = tab.busy || tab.starting ? "Working" : tab.reconnectable ? "Offline" : completion || (tab.canSend ? "Ready" : "Idle");
       button.append(label, status);
       button.onclick = () => select(tab.key);
       return button;
@@ -240,7 +241,7 @@ function webviewMain(document = globalThis.document, window = globalThis.window,
     const previousKeys = new Set(tabs.map(tab => tab.key));
     tabs = event.data.tabs;
     available = Boolean(event.data.available);
-    const added = tabs.filter(tab => !previousKeys.has(tab.key));
+    const added = tabs.filter(tab => !previousKeys.has(tab.key) && !tab.background);
     if (added.length === 1 && previousKeys.size) {
       if (selected) scrollPositions.set(selected, byId("messages").scrollTop);
       selected = added[0].key;
