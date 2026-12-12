@@ -21,7 +21,7 @@ from pathlib import Path
 import re
 
 from sweetiebot_diagnostics import log_path
-from ollama_scheduler import read_inference_diagnostics
+from ollama_scheduler import read_inference_diagnostics, read_memory_budget
 
 MARKER = "sweetiebot-background-commit.json"
 MAX_FILE_BYTES = 2 * 1024 * 1024
@@ -126,6 +126,7 @@ def read_diagnostics():
     return {
         "jobs": jobs,
         "events": recent[:60],
+        "memoryBudget": read_memory_budget(),
         "summary": {
             "pending": len(jobs),
             "generating": sum(j["phase"] == "generating" for j in jobs),
@@ -183,6 +184,15 @@ DIAGNOSTICS_PANEL = """
 <div class="diagnostics-stat"><strong id="diag-inference-completed">—</strong><small>Inference requests completed</small></div>
 <div class="diagnostics-stat"><strong id="diag-inference-failed">—</strong><small>Inference requests failed or cancelled</small></div>
 <div class="diagnostics-stat"><strong id="diag-inference-queue">—</strong><small>Average inference queue wait</small></div>
+</div>
+<h3>Current inference memory budget</h3>
+<p class="status">Live scheduler estimates in MiB, not measured model RSS. Remaining headroom subtracts active weighted reservations and the configured system reserve from available memory. Pressure describes this admission budget, not an OS pressure severity or a guarantee that a new request fits. A first request may still run; exclusive operations and other admission limits are independent.</p>
+<div class="diagnostics-stats" aria-live="polite">
+<div class="diagnostics-stat"><strong id="diag-memory-available">—</strong><small>Available memory</small></div>
+<div class="diagnostics-stat"><strong id="diag-memory-reserve">—</strong><small>System reserve</small></div>
+<div class="diagnostics-stat"><strong id="diag-memory-active">—</strong><small>Active reservations</small></div>
+<div class="diagnostics-stat"><strong id="diag-memory-remaining">—</strong><small>Remaining headroom</small></div>
+<div class="diagnostics-stat"><strong id="diag-memory-pressure">Unknown</strong><small>Admission pressure</small></div>
 </div>
 <p id="diagnostics-status" role="status" aria-live="polite">Loading diagnostics…</p>
 <h3>Queued commits — all repositories</h3>
@@ -287,6 +297,21 @@ if (diagnosticsRoot) {
     }
   }
   relativeTimes.addEventListener('change', renderEventRows);
+  function renderMemoryBudget(budget) {
+    const mib = value => Number.isFinite(value) ? value.toLocaleString() + ' MiB' : 'Unknown';
+    const pressure = {
+      'within-budget': 'Within budget',
+      'reserve-pressure': 'Reserve pressure',
+      'capacity-shortfall': 'Capacity shortfall'
+    }[budget?.pressure] || 'Unknown';
+    for (const [id, value] of [
+      ['diag-memory-available', mib(budget?.availableMiB)],
+      ['diag-memory-reserve', mib(budget?.systemReserveMiB)],
+      ['diag-memory-active', mib(budget?.activeReservationsMiB)],
+      ['diag-memory-remaining', mib(budget?.remainingMiB)],
+      ['diag-memory-pressure', pressure]
+    ]) document.getElementById(id).textContent = value;
+  }
   async function refreshDiagnostics() {
     if (loadingDiagnostics) return;
     loadingDiagnostics = true;
@@ -295,6 +320,7 @@ if (diagnosticsRoot) {
       if (!response.ok) throw new Error('Local diagnostics request failed (' + response.status + ').');
       diagnosticsReport = await response.json();
       const summary = diagnosticsReport.summary;
+      renderMemoryBudget(diagnosticsReport.memoryBudget);
       for (const [id, value] of [
         ['diag-pending', summary.pending],
         ['diag-generating', summary.generating],
@@ -333,6 +359,7 @@ if (diagnosticsRoot) {
         + ' · ' + summary.eventsRetained + ' retained events · '
         + summary.generated + ' timed titles · ' + summary.fallbacks + ' fallbacks';
     } catch (error) {
+      renderMemoryBudget(null);
       diagStatus.textContent = 'Diagnostics unavailable: ' + error.message;
     } finally {
       loadingDiagnostics = false;

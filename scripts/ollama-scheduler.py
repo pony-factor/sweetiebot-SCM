@@ -729,6 +729,50 @@ def system_memory_reserve_mib():
     return HEADROOM_MIB
 
 
+def read_memory_budget(directory=None):
+    """Observe the shared admission budget without admitting inference or probing models."""
+    available = available_memory_mib()
+    headroom = system_memory_reserve_mib()
+    directory = Path(directory) if directory is not None else scheduler_directory()
+    reserved = None
+    try:
+        info = directory.lstat()
+    except FileNotFoundError:
+        reserved = 0
+    except OSError:
+        pass
+    else:
+        if stat.S_ISDIR(info.st_mode) and info.st_uid == os.getuid() and not info.st_mode & 0o077:
+            try:
+                fd = open_lock(directory / "queue.lock")
+                try:
+                    # Diagnostics must not wait behind an admission or hold the
+                    # guard during the OS memory probe.
+                    if try_lock(fd):
+                        reserved = sum(active_reservations(directory))
+                finally:
+                    os.close(fd)
+            except OSError:
+                pass
+    remaining = None
+    pressure = "unknown"
+    if available is not None and reserved is not None:
+        remaining = max(0, available - reserved - headroom)
+        if available < reserved:
+            pressure = "capacity-shortfall"
+        elif available < reserved + headroom:
+            pressure = "reserve-pressure"
+        else:
+            pressure = "within-budget"
+    return {
+        "availableMiB": available,
+        "systemReserveMiB": headroom,
+        "activeReservationsMiB": reserved,
+        "remainingMiB": remaining,
+        "pressure": pressure,
+    }
+
+
 def can_admit(weights, requested, available, priority="interactive", *,
               noninteractive=None, max_active=MAX_ACTIVE, headroom_mib=HEADROOM_MIB):
     if not weights:
