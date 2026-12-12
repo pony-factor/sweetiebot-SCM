@@ -351,7 +351,7 @@ async function main() {
     assert.deepEqual(folderCalls, [url], "Only an eligible PR is dispatched");
     folderResolvers[0].resolve({ state: "merged" });
     assert.deepEqual(await mergingFolder,
-      { state: "completed", total: 3, excluded: 1, merged: 1, queued: 0,
+      { state: "completed", total: 3, excluded: 1, merged: 1, published: 0, queued: 0,
         pending: 0, cancelled: 0, failed: 0, skipped: 1 });
     assert.deepEqual(folderCalls, [url], "Fresh conflicts prevent even attempting the second PR");
     assert.match(folderWarnings[0], /1 merged, 0 queued, 0 pending, 0 cancelled, 0 failed, 1 skipped/);
@@ -368,7 +368,7 @@ async function main() {
     confirmationResolvers.shift()("Merge 3 PRs");
     await new Promise(setImmediate);
     assert.deepEqual(folderCalls, [url, url]);
-    folderResolvers[1].resolve({ state: "merged" });
+    folderResolvers[1].resolve({ state: "published" });
     await new Promise(setImmediate);
     assert.deepEqual(readinessWaits, [1000, 2000], "Retry unknown readiness before dispatching the next PR");
     assert.deepEqual(folderCalls, [url, url, secondPr.url]);
@@ -377,9 +377,10 @@ async function main() {
     assert.deepEqual(folderCalls, [url, url, secondPr.url, thirdPr.url]);
     folderResolvers[3].resolve({ state: "pending" });
     assert.deepEqual(await allMerge,
-      { state: "completed", total: 3, excluded: 0, merged: 1, queued: 0,
+      { state: "completed", total: 3, excluded: 0, merged: 0, published: 1, queued: 0,
         pending: 1, cancelled: 0, failed: 1, skipped: 0 });
     assert.match(folderErrors[0], /PR #13: Merge checks failed/);
+    assert.match(folderWarnings[1], /1 published with the PR still open/);
 
     const cancellingFolder = folderMerge(folder);
     await new Promise(setImmediate);

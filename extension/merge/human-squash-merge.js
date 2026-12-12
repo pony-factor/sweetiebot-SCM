@@ -55,7 +55,7 @@ function verifyCommit(commit, expected, author, { authorLogin, allowBot = false,
 
 
 async function humanSquashMerge(repository, number, { api, nativeAPI, gitToken, allowHistoryRewrite = false, localGitMerge = false, expected: selected, localMerge, trailerSeparatorStyle,
-  directLocal = false, repositoryPath, requireSignedCommit = false, onProgress,
+  directLocal = false, repositoryPath, requireSignedCommit = false, onProgress, confirmLocalPublication,
   getAppActor = require('../github/app-commit-identity').configuredMergeActor } = {}) {
   if (!REPO.test(repository) || !Number.isSafeInteger(number) || number <= 0) {
     throw Error('Invalid repository or PR number.');
@@ -102,7 +102,7 @@ async function humanSquashMerge(repository, number, { api, nativeAPI, gitToken, 
     localMerge ||= require('./local-human-squash').humanSquashMerge;
     return localMerge(repository, number, {
       api, nativeAPI, gitToken, localGitMerge: true, allowHistoryRewrite: false, getAppActor: async () => appActor,
-      directLocal, repositoryPath, requireSignedCommit, onProgress,
+      directLocal, repositoryPath, requireSignedCommit, onProgress, confirmLocalPublication,
       expected: { headSha, baseSha, head, base, title: original.title }
     });
   }
