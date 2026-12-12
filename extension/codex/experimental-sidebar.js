@@ -200,6 +200,8 @@ function registerExperimentalCodex(vscode, context, makeServer = (...args) => ne
     const available = params.availableDecisions;
     if (Array.isArray(available) && !available.includes("accept")) return decline();
     const item = tab.messages.find(m => m.id === params.itemId && m.turnId === tab.turnId);
+    if (item && (method === "item/commandExecution/requestApproval" ? item.kind !== "commandExecution" : item.kind !== "fileChange")) return decline();
+    if (!["item/commandExecution/requestApproval", "item/fileChange/requestApproval"].includes(method)) return decline();
     const preview = method === "item/commandExecution/requestApproval" ? (typeof params.command === "string" ? params.command : item?.approvalCommand) : item?.files?.length && item.files.every(f => f.diff) ? item.files.map(f => f.path + "\n" + f.diff).join("\n\n") : null;
     if (typeof preview !== "string" || !preview || preview.length > 10000) return decline();
     const pending = tab.approvals ||= new Map();
@@ -255,7 +257,7 @@ function registerExperimentalCodex(vscode, context, makeServer = (...args) => ne
       if (token?.connection === tab.connection && token.turnId === tab.turnId && token.threadId === tab.threadId) tab.approvals.delete(params.requestId);
       render(); return;
     }
-    if (eventTurn(message) !== tab.turnId || !tab.turnId) return;
+    if (!tab.turnId || eventTurn(message) !== tab.turnId) return;
     if (method === "turn/started") return;
     else if (["item/started", "item/completed"].includes(method)) {
       if (!tab.turnId || params.turnId !== tab.turnId || params.item?.type === "userMessage") return;
@@ -263,6 +265,7 @@ function registerExperimentalCodex(vscode, context, makeServer = (...args) => ne
     } else if (["item/agentMessage/delta", "item/plan/delta", "item/commandExecution/outputDelta"].includes(method)) {
       if (!tab.turnId || params.turnId !== tab.turnId || typeof params.itemId !== "string" || typeof params.delta !== "string") return;
       let item = tab.messages.find(m => m.id === params.itemId && m.turnId === tab.turnId);
+      if (item && (method === "item/commandExecution/outputDelta" ? item.kind !== "commandExecution" : item.role !== "Codex")) return;
       if (!item) {
         if (method === "item/commandExecution/outputDelta") return;
         item = { role: "Codex", id: params.itemId, turnId: tab.turnId, text: "" };
@@ -305,7 +308,7 @@ function registerExperimentalCodex(vscode, context, makeServer = (...args) => ne
       tab.seenTurns = new Set([tab.completedTurnId, tab.lastCompletion?.turnId].filter(Boolean));
       tab.earlyEvents = null;
       tab.server = makeServer(tab.cwd, event => {
-        if (live(tab) && tab.connection === connection) notify(tab, event);
+        if (live(tab) && tab.connection === connection && tab.server && !tab.server.closed) notify(tab, event);
       }, reason => {
         if (tab.connection !== connection) return;
         adapterLifecycle?.revoke(tab.threadId);
