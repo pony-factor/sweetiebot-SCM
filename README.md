@@ -79,9 +79,10 @@ To connect your GitHub account to Kefania or access its advanced setup, open **S
 | **Source control** | Button style, sync counts and arrows, branch cleanup, auto-pull, working-file opening, whitespace normalization |
 | **Branch names** | Enable/disable built-in name packs, custom names, imported JSON packs |
 | **Commits** | Temporary commit title prefix and local commit workflow controls |
-| **AI** | Commit-instruction customization, AI commit titles, backend and model selection, generation budgets, descriptions and emoji priorities |
-| **Spellchecker** | Draft-title corrections, Markdown spellcheck, spelling model, protected vocabulary, line breaks |
-| **Search** | Workspace Search appearance, modes, Ollama models, limits, exclusions |
+| **Local Inference** | Shared service and memory settings, independent commit, spellcheck, search, PR review, and sensitive-scan models |
+| **AI** | Commit-instruction customization, AI commit titles, generation budgets, descriptions and emoji priorities |
+| **Spellchecker** | Draft-title corrections, Markdown spellcheck, protected vocabulary, line breaks |
+| **Search** | Workspace Search appearance, modes, limits, exclusions |
 | **Pull requests**, **Kefania**, **Lindsey**, **GitHub** | PR drafting, merge dashboard, review and refresh preferences |
 | **Codex**, **Browser**, **Window**, **Initialization** | Codex adjustments, Integrated Browser, title-bar controls, startup, updates |
 

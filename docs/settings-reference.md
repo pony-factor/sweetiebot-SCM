@@ -2,6 +2,8 @@
 
 Open **Source Control → gear at the right of the commit message** for **Sweetiebot Settings / Magic Settings**. Changes auto-save. `python3 scripts/configure.py` can open the configurator from a checkout. Git-backed preferences are under `sweetiebot.*` in `~/.gitconfig`; installation, repair, and saving settings migrate legacy `scm-toolkit.*` keys automatically (existing canonical values win). Sweetiebot's controls live in Magic Settings rather than the native VS Code Settings editor. The underlying `sweetiebot.*` settings remain registered for runtime defaults, existing saved values, and resource-level JSON overrides. Generated session flags remain internal. The [manifest](../extension/package.json), [configurator](../scripts/configurator.py), and [settings store](../scripts/toolkit-settings.py) define current options.
 
+Open **AI & Spellcheck → Local Inference** to find the shared service and memory controls alongside independent feature model pickers. Feature-specific behavior and account authorization remain on their original pages.
+
 Model selections remain feature-specific when the inference service changes. Migration retains the normal and low-memory commit models, Core ML backend preferences, spellcheck and review models, search embedding and chat models, and sensitive-content model selections. Explicit canonical settings take precedence over legacy settings. An explicitly blank optional model remains blank; sharing a service does not require sharing a model.
 
 ### Shared inference concurrency
@@ -26,10 +28,11 @@ Optional per-model ceilings use a private `model-limits.json` file in the same s
 | --- | --- |
 | Message bar, Source control | Commit buttons/hotkeys, Codex co-author icon upload/reset, push toggle, branch strip, sync counts/arrows, labels, whitespace |
 | Commits | Provisional commit prefix and opt-in [sensitive content scanning](commits-and-spellcheck.md#sensitive-content-scanning) |
-| Ollama | Commit-title models, budgets, low-memory options, system memory reserve, direct/background workflows |
+| Local Inference | Shared Ollama service, system memory reserve, commit-title backends and models, spellcheck, search, review, and fallback sensitive-scan models |
+| AI | Commit-title behavior, instructions, generation budgets, and fallback preferences |
 | Spellchecker | Draft-title suggestions, filename proposals, post-commit Markdown, manual Spellcheck Only and its saved date-format preference |
 | Branch names, Workspaces | Name packs, worktree windows, cleanup, stack selection, trust |
-| Search | EFS index scope, mode, model, limits, exclusions and Ask Ollama |
+| Search | EFS index scope, mode, limits, exclusions and Ask Ollama |
 | Pull requests, Kefania, Lindsey, GitHub | Drafts, publication, dashboard, auto-refresh, checks, rate-limit handling, App identities |
 | Codex, Browser, Window, Initialization | UI injection and labels, composer options, wake behavior, repair/reload |
 
@@ -37,7 +40,7 @@ Magic Settings → Message bar → **Codex co-author button icon** uses `assets/
 
 ## System memory reserve
 
-In Magic Settings → Ollama, set **System memory reserve (MiB)** to the system headroom required before admitting overlapping inference requests (default 4096 MiB, or 4 GiB). The same global preference applies to all shared scheduler clients, including Core ML; repository-local Git settings do not override it. Set it manually with `git config --global sweetiebot.ai-system-memory-reserve-mib 8192` to reserve 8 GiB. Values must be positive whole MiB (up to 2147483647); missing, invalid, or unreadable settings use the 4096 MiB default.
+In Magic Settings → AI & Spellcheck → Local Inference, set **System memory reserve (MiB)** to the system headroom required before admitting overlapping inference requests (default 4096 MiB, or 4 GiB). The same global preference applies to all shared scheduler clients, including Core ML; repository-local Git settings do not override it. Set it manually with `git config --global sweetiebot.ai-system-memory-reserve-mib 8192` to reserve 8 GiB. Values must be positive whole MiB (up to 2147483647); missing, invalid, or unreadable settings use the 4096 MiB default.
 
 Queued adaptive requests refresh the reserve together with the memory estimate. This is conservative admission accounting, not a physical memory allocation or a guarantee of free RAM. Existing requests are not interrupted when the reserve increases. The first request can still run so Ollama can evict idle models, and unknown memory readings still prevent overlapping requests.
 
@@ -75,7 +78,7 @@ Magic Settings organizes its existing pages under **Source Control & Commits**, 
 | `sweetiebot.kefaniaAutoShareCodexChat` | `false` | Opt in to making a public snapshot of the active Codex chat when clicking Kefania |
 | `sweetiebot.postCommitSpellcheck` | `true` | Permit a globally enabled post-commit spellcheck in this repo |
 | `sweetiebot.spellcheckDateFormat` | `preserve` | Date style used in manual ChatGPT Spellcheck Only reviews; configurable in Magic Settings → Spellchecker |
-| `sweetiebot.aiReviewModel` | `qwen2.5-coder:7b` | Dedicated Ollama model for inline PR review replies; choose in AI GitHub Account |
+| `sweetiebot.aiReviewModel` | `qwen2.5-coder:7b` | Dedicated Ollama model for inline PR review replies; choose in Local Inference |
 | `sweetiebot.workspaceSearch.mode` | `hybrid` | Blend text and semantic ranking |
 | `sweetiebot.workspaceSearch.embeddingModel` | `qwen3-embedding:0.6b` | Local embedding model name |
 | `sweetiebot.workspaceSearch.autoReindex` | `true` | Reindex approximately every 2 minutes |

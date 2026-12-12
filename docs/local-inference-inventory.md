@@ -123,6 +123,17 @@ from model-server requests. This documentation-only audit does not claim that
 runtime migration, live concurrency, or external model residency has been
 verified; those require a running supported installation and later tasks.
 
+### External inference authorization
+
+Managed Ollama generation and the shared extension inference transport verify
+local model metadata before transmitting prompts, chat messages, or embedding
+inputs. A configured model, a loopback URL, or an interactive scheduler priority
+does not grant permission to use an external provider. Unknown or remote model
+metadata fails closed; verification shares the inference deadline. Manual
+ChatGPT actions retain their separate interactive authorization flow. The
+metadata check relies on a trusted local Ollama daemon and is not a sandbox for
+an independently modified daemon.
+
 ### Bounded model-affinity grouping
 
 The shared Ollama queue can prefer a queued request matching the most recently
