@@ -9,7 +9,7 @@ The optional CelestAI sidebar can inspect the integrations exposed by the same C
 - Accepts only HTTP(S) authorization URLs and matches the completion notification to the originating thread and login ID.
 - Reloads MCP configuration only after an explicit confirmation.
 
-The panel does not expose endpoint URLs, access tokens, OAuth credentials, tool arguments, or tool results. MCP tool activity appears in the conversation stream. Unsupported server-initiated elicitation requests continue to fail closed rather than being accepted without a native confirmation UI.
+The panel does not expose endpoint URLs, access tokens, OAuth credentials, local plugin paths, tool arguments, or tool results. MCP tool activity appears in the conversation stream. Unsupported server-initiated elicitation requests continue to fail closed rather than being accepted without a native confirmation UI.
 
 ## Skills
 
@@ -17,9 +17,9 @@ Skills are discovered for the active workspace. Disabled skills can be enabled a
 
 ## Connected apps and plugins
 
-The panel shows connector accessibility, effective enabled/callable state, display-only tool summaries, read-only hints, disabled reasons, and plugin display names when Codex provides them. It does not install or enable connectors, and it does not invoke app tools directly. Side-effect approval and interactive connector elicitation remain on the official Codex client path.
+The panel shows connector accessibility, effective enabled/callable state, display-only tool summaries, read-only hints, disabled reasons, and plugin display names when Codex provides them. It does not install or enable connectors, and it does not invoke app tools directly. App details are read in the context of the active thread so the displayed permissions match that conversation.
 
-Plugin marketplace discovery/install RPCs are not called because the reviewed Codex protocol documentation marks the plugin management surface as under development. Plugin-provided connector names can still appear in app metadata.
+The panel also reads Codex plugin marketplaces and installed-plugin state. It displays marketplace, source type, installation/enabled state, availability, and public plugin metadata, but does not install, enable, or remove plugins. Side-effect approval and interactive connector elicitation remain on the official Codex client path.
 
 ## Instructions, plans, and agents
 

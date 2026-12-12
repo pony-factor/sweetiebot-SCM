@@ -811,21 +811,23 @@ function registerExperimentalCodex(vscode, context, makeServer,
         server.request("mcpServerStatus/list", { threadId, limit: 100, detail: "toolsAndAuthOnly" }),
         server.request("skills/list", { cwds: [cwd], forceReload: force }),
         server.request("app/list", { cursor: null, limit: 100, threadId, forceRefetch: force }),
-        server.request("app/installed", { threadId, forceRefresh: force })
+        server.request("app/installed", { threadId, forceRefresh: force }),
+        server.request("plugin/list", { cwds: [cwd], forceRefetch: force }),
+        server.request("plugin/installed", { cwds: [cwd] })
       ]);
       if (!current()) return;
       const value = result => result.status === "fulfilled" ? result.value : null;
-      const [mcpResult, skillsResult, appsResult, installedResult] = settled.map(value);
+      const [mcpResult, skillsResult, appsResult, installedResult, pluginsResult, installedPluginsResult] = settled.map(value);
       const appIds = (Array.isArray(appsResult?.data) ? appsResult.data : [])
         .map(app => app?.id).filter(id => typeof id === "string" && id.length <= 256).slice(0, 100);
       let appDetailsResult = null;
       if (appIds.length) {
-        try { appDetailsResult = await server.request("app/read", { appIds, includeTools: true }); }
+        try { appDetailsResult = await server.request("app/read", { appIds, includeTools: true, threadId }); }
         catch { /* Connector availability remains useful without optional tool summaries. */ }
       }
       if (!current()) return;
       tab.integrations = normalizeIntegrations({
-        mcpResult, skillsResult, appsResult, installedResult, appDetailsResult,
+        mcpResult, skillsResult, appsResult, installedResult, appDetailsResult, pluginsResult, installedPluginsResult,
         instructionSources: tab.instructionSources, cwd
       });
       tab.integrationsErrors = {
@@ -833,7 +835,9 @@ function registerExperimentalCodex(vscode, context, makeServer,
         skills: skillsResult ? "" : "Skills unavailable",
         apps: appsResult ? "" : "Connector list unavailable",
         installed: installedResult ? "" : "Connector permission state unavailable",
-        details: appIds.length && !appDetailsResult ? "Connector tool summaries unavailable" : ""
+        details: appIds.length && !appDetailsResult ? "Connector tool summaries unavailable" : "",
+        plugins: pluginsResult ? "" : "Plugin discovery unavailable",
+        installedPlugins: installedPluginsResult ? "" : "Installed plugin state unavailable"
       };
       tab.integrationsError = Object.values(tab.integrationsErrors).filter(Boolean).join(" · ");
       tab.integrationsUpdatedAt = Date.now();

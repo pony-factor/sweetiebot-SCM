@@ -2,7 +2,7 @@
 
 const assert = require("node:assert/strict");
 const {
-  normalizeMcpServers, normalizeSkills, normalizeApps, normalizeIntegrations,
+  normalizeMcpServers, normalizeSkills, normalizeApps, normalizePlugins, normalizeIntegrations,
   publicIntegrations, requiresMcpAuthentication, safeAuthorizationUrl, buildTurnInput
 } = require("../../extension/codex/experimental-sidebar-integrations");
 const { projectItem } = require("../../extension/codex/experimental-sidebar-features");
@@ -56,11 +56,21 @@ function testConnectorPermissions() {
   assert.equal(apps[0].callable, false);
   assert.equal(apps[0].tools[0].isReadOnly, true);
   assert.equal(apps[0].tools[1].disabledReason, "Blocked by policy");
+  const pluginSnapshot = normalizePlugins({ marketplaces: [{ name: "Local", plugins: [{
+    id: "local/review", name: "review", source: { type: "local", path: "/private/plugin" },
+    installed: false, enabled: false, availability: "AVAILABLE", installPolicy: "USER",
+    interface: { displayName: "Review Plugin", shortDescription: "Review pull requests", developerName: "Team", category: "Development" }, keywords: ["review"]
+  }] }] }, { marketplaces: [{ name: "Local", plugins: [{ id: "local/review", installed: true, enabled: true }] }] });
+  assert.equal(pluginSnapshot.plugins[0].installed, true);
+  assert.equal(pluginSnapshot.plugins[0].enabled, true);
+  assert.equal(pluginSnapshot.plugins[0].displayName, "Review Plugin");
+  assert.equal(JSON.stringify(pluginSnapshot).includes("/private/plugin"), false);
   const snapshot = normalizeIntegrations({
     mcpResult: { data: [] }, skillsResult: { data: [] },
     appsResult: { data: [{ id: "github", name: "GitHub", isAccessible: true, isEnabled: true }] },
     installedResult: { apps: [{ id: "github", enabled: true, callable: true }] },
     appDetailsResult: { apps: [{ id: "github", pluginDisplayNames: [], toolSummaries: [] }] },
+    pluginsResult: { marketplaces: [] }, installedPluginsResult: { marketplaces: [] },
     instructionSources: ["/workspace/AGENTS.md", "/workspace/AGENTS.md"], cwd: "/workspace"
   });
   const visible = publicIntegrations(snapshot);
@@ -121,14 +131,17 @@ async function testSharedIntegrationMethodScopes() {
   await lease.request("app/list", { threadId, cursor: null, limit: 100 });
   await lease.request("app/installed", { threadId });
   await lease.request("skills/list", { cwds: ["/workspace"], forceReload: true });
-  await lease.request("app/read", { appIds: ["github"], includeTools: true });
+  await lease.request("app/read", { appIds: ["github"], includeTools: true, threadId });
+  await lease.request("plugin/list", { cwds: ["/workspace"], forceRefetch: true });
+  await lease.request("plugin/installed", { cwds: ["/workspace"] });
   await lease.request("skills/config/write", { path: "/home/user/SKILL.md", enabled: true });
   await lease.request("config/mcpServer/reload", {});
   await assert.rejects(lease.request("skills/list", { cwds: ["/outside"] }));
+  await assert.rejects(lease.request("plugin/list", { cwds: ["/outside"] }));
   await assert.rejects(lease.request("mcpServerStatus/list", { threadId: "foreign-thread" }));
   assert.deepEqual(calls.map(call => call.method), [
     "thread/start", "mcpServerStatus/list", "mcpServer/oauth/login", "app/list",
-    "app/installed", "skills/list", "app/read", "skills/config/write", "config/mcpServer/reload"
+    "app/installed", "skills/list", "app/read", "plugin/list", "plugin/installed", "skills/config/write", "config/mcpServer/reload"
   ]);
   lease.close();
   await terminated;

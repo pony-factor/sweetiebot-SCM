@@ -81,16 +81,69 @@ function normalizeApps(appsResult, installedResult, detailsResult) {
   });
 }
 
+
+function normalizePlugins(listResult, installedResult) {
+  const marketplaces = Array.isArray(listResult?.marketplaces) ? listResult.marketplaces : [];
+  const installedMarketplaces = Array.isArray(installedResult?.marketplaces) ? installedResult.marketplaces : [];
+  const installedById = new Map();
+  for (const marketplace of installedMarketplaces.slice(0, 100)) {
+    for (const plugin of (Array.isArray(marketplace?.plugins) ? marketplace.plugins : []).slice(0, 500)) {
+      const id = bounded(plugin?.id, 256);
+      if (id) installedById.set(id, { plugin, marketplaceName: bounded(marketplace?.name, 128) });
+    }
+  }
+  const normalized = new Map();
+  const add = (plugin, marketplaceName) => {
+    const id = bounded(plugin?.id, 256);
+    if (!id) return;
+    const installedEntry = installedById.get(id);
+    const installedPlugin = installedEntry?.plugin;
+    const sourceType = bounded(plugin?.source?.type, 24);
+    const info = plugin?.interface || {};
+    normalized.set(id, {
+      id,
+      name: bounded(plugin?.name, 160) || id,
+      displayName: bounded(info.displayName, 160) || bounded(plugin?.name, 160) || id,
+      description: bounded(info.shortDescription || info.longDescription, 500),
+      developerName: bounded(info.developerName, 120),
+      category: bounded(info.category, 80),
+      marketplaceName: bounded(marketplaceName || installedEntry?.marketplaceName, 128),
+      sourceType,
+      installed: plugin?.installed === true || Boolean(installedPlugin),
+      enabled: typeof installedPlugin?.enabled === "boolean" ? installedPlugin.enabled : plugin?.enabled === true,
+      availability: bounded(plugin?.availability, 40),
+      disabledReason: bounded(plugin?.disabledReason, 80),
+      installPolicy: bounded(plugin?.installPolicy, 80),
+      keywords: (Array.isArray(plugin?.keywords) ? plugin.keywords : []).slice(0, 12).map(value => bounded(value, 60)).filter(Boolean)
+    });
+  };
+  for (const marketplace of marketplaces.slice(0, 100)) {
+    for (const plugin of (Array.isArray(marketplace?.plugins) ? marketplace.plugins : []).slice(0, 500)) add(plugin, marketplace?.name);
+  }
+  for (const marketplace of installedMarketplaces.slice(0, 100)) {
+    for (const plugin of (Array.isArray(marketplace?.plugins) ? marketplace.plugins : []).slice(0, 500)) {
+      const id = bounded(plugin?.id, 256);
+      if (id && !normalized.has(id)) add(plugin, marketplace?.name);
+    }
+  }
+  const errorCount = (Array.isArray(listResult?.marketplaceLoadErrors) ? listResult.marketplaceLoadErrors.length : 0) +
+    (Array.isArray(installedResult?.marketplaceLoadErrors) ? installedResult.marketplaceLoadErrors.length : 0);
+  return { plugins: [...normalized.values()].slice(0, 200), marketplaceErrorCount: errorCount };
+}
+
 function normalizeInstructionSources(sources) {
   const values = Array.isArray(sources) ? sources : [];
   return [...new Set(values.filter(value => typeof value === "string" && value.length > 0 && value.length <= 4096))].slice(0, 100);
 }
 
-function normalizeIntegrations({ mcpResult, skillsResult, appsResult, installedResult, appDetailsResult, instructionSources, cwd }) {
+function normalizeIntegrations({ mcpResult, skillsResult, appsResult, installedResult, appDetailsResult, pluginsResult, installedPluginsResult, instructionSources, cwd }) {
+  const pluginSnapshot = normalizePlugins(pluginsResult, installedPluginsResult);
   return {
     mcp: normalizeMcpServers(mcpResult),
     skills: normalizeSkills(skillsResult, cwd),
     apps: normalizeApps(appsResult, installedResult, appDetailsResult),
+    plugins: pluginSnapshot.plugins,
+    pluginMarketplaceErrorCount: pluginSnapshot.marketplaceErrorCount,
     instructionSources: normalizeInstructionSources(instructionSources)
   };
 }
@@ -112,6 +165,14 @@ function publicIntegrations(snapshot) {
       listedEnabled: app.listedEnabled, enabled: app.enabled, callable: app.callable,
       pluginDisplayNames: app.pluginDisplayNames, tools: app.tools
     })),
+    plugins: snapshot.plugins.map(plugin => ({
+      id: plugin.id, name: plugin.name, displayName: plugin.displayName, description: plugin.description,
+      developerName: plugin.developerName, category: plugin.category, marketplaceName: plugin.marketplaceName,
+      sourceType: plugin.sourceType, installed: plugin.installed, enabled: plugin.enabled,
+      availability: plugin.availability, disabledReason: plugin.disabledReason, installPolicy: plugin.installPolicy,
+      keywords: plugin.keywords
+    })),
+    pluginMarketplaceErrorCount: snapshot.pluginMarketplaceErrorCount,
     instructionSources: snapshot.instructionSources
   };
 }
@@ -153,6 +214,6 @@ function buildTurnInput(text, attachments = [], skill = null) {
 }
 
 module.exports = {
-  normalizeMcpServers, normalizeSkills, normalizeApps, normalizeInstructionSources,
+  normalizeMcpServers, normalizeSkills, normalizeApps, normalizePlugins, normalizeInstructionSources,
   normalizeIntegrations, publicIntegrations, requiresMcpAuthentication, safeAuthorizationUrl, buildTurnInput
 };

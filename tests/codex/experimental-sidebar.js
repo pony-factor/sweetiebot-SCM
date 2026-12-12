@@ -31,7 +31,7 @@ function testRenderer() {
     focus() { document.activeElement = this; }
     requestSubmit() { this.onsubmit({ preventDefault() {} }); }
   }
-  for (const id of ["tabs", "filter", "messages", "chat-title", "status", "composer", "draft", "send", "stop", "reconnect", "rename", "close", "new", "scm", "commit", "commitAttributed", "settings", "history", "model", "permissions", "attach", "attachSelection", "clearAttachments", "attachments", "attachmentItems", "saveDraft", "draftStatus", "promptPrevious", "promptNext", "diff", "fallback", "resumeId", "thread-id", "worktree", "elapsed", "usagePanel", "accountInfo", "quotaInfo", "tokenInfo", "refreshUsage", "manageAccount", "olderMessages", "newerMessages", "messagePage", "queue-panel", "queue-title", "queue-items", "queue", "queuePause", "queueResume", "queue-editor", "queueEditText", "queueEditCancel", "queueEditSave", "refreshIntegrations", "reloadMcp", "integrationStatus", "mcpServers", "skillsList", "appsList", "instructionSources", "integrationSelection", "clearSkill"]) {
+  for (const id of ["tabs", "filter", "messages", "chat-title", "status", "composer", "draft", "send", "stop", "reconnect", "rename", "close", "new", "scm", "commit", "commitAttributed", "settings", "history", "model", "permissions", "attach", "attachSelection", "clearAttachments", "attachments", "attachmentItems", "saveDraft", "draftStatus", "promptPrevious", "promptNext", "diff", "fallback", "resumeId", "thread-id", "worktree", "elapsed", "usagePanel", "accountInfo", "quotaInfo", "tokenInfo", "refreshUsage", "manageAccount", "olderMessages", "newerMessages", "messagePage", "queue-panel", "queue-title", "queue-items", "queue", "queuePause", "queueResume", "queue-editor", "queueEditText", "queueEditCancel", "queueEditSave", "refreshIntegrations", "reloadMcp", "integrationStatus", "mcpServers", "skillsList", "appsList", "pluginsList", "instructionSources", "integrationSelection", "clearSkill"]) {
     elements.set(id, new Element());
   }
   const el = id => elements.get(id);
@@ -179,6 +179,7 @@ function testRenderer() {
       mcp: [{ name: "github", authStatus: "notLoggedIn", requiresAuthentication: true, runtimeStatus: "failed", toolCount: 2, toolNames: ["search", "issues"] }],
       skills: [{ key: "0", name: "skill-creator", displayName: "Skill Creator", description: "Create Codex skills", enabled: true, hasPath: true }],
       apps: [{ id: "github", name: "GitHub", description: "Repository connector", accessible: true, enabled: true, callable: false, pluginDisplayNames: ["GitHub Tools"], tools: [{ name: "search", title: "Search", isEnabled: true, isReadOnly: true }] }],
+      plugins: [{ id: "local/review", name: "review", displayName: "Review Plugin", description: "Review pull requests", marketplaceName: "Local", sourceType: "local", installed: true, enabled: true, availability: "AVAILABLE", keywords: ["review"] }],
       instructionSources: ["/workspace/AGENTS.md"]
     },
     mcpStartup: { github: { status: "failed", failureReason: "reauthenticationRequired" } }
@@ -196,7 +197,7 @@ function testRenderer() {
       mcp: [], skills: [
         { key: "0", name: "skill-creator", displayName: "Skill Creator", enabled: true, hasPath: true },
         { key: "1", name: "disabled-skill", displayName: "Disabled Skill", enabled: false, hasPath: true }
-      ], apps: [{ id: "github", name: "GitHub", description: "Repository connector", accessible: true, enabled: true, callable: false, pluginDisplayNames: ["GitHub Tools"], tools: [{ name: "search", title: "Search", isEnabled: true, isReadOnly: true }] }], instructionSources: ["/workspace/AGENTS.md"]
+      ], apps: [{ id: "github", name: "GitHub", description: "Repository connector", accessible: true, enabled: true, callable: false, pluginDisplayNames: ["GitHub Tools"], tools: [{ name: "search", title: "Search", isEnabled: true, isReadOnly: true }] }], plugins: [{ id: "local/review", name: "review", displayName: "Review Plugin", description: "Review pull requests", marketplaceName: "Local", sourceType: "local", installed: true, enabled: true, availability: "AVAILABLE", keywords: ["review"] }], instructionSources: ["/workspace/AGENTS.md"]
     }
   }]);
   el("skillsList").children[0].children.find(child => child.textContent === "Use next message").onclick();
@@ -206,6 +207,7 @@ function testRenderer() {
   const appText = el("appsList").children[0].children.map(child => child.textContent).join(" ");
   assert.match(appText, /Callable: No/);
   assert.match(appText, /GitHub Tools/);
+  assert.match(el("pluginsList").children[0].children.map(child => child.textContent).join(" "), /Review Plugin/);
   assert.equal(el("instructionSources").children[0].textContent, "/workspace/AGENTS.md");
   el("refreshIntegrations").onclick();
   assert.deepEqual(posted.at(-1), { type: "refreshIntegrations", key: "b" });

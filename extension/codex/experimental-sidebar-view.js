@@ -17,7 +17,7 @@ function sidebarHtml() {
     '<section class="sessions" aria-label="Sessions"><div class="heading"><h2>Sessions</h2><div class="actions"><button type="button" id="history">History</button><button type="button" id="resumeId">Open ID…</button><button type="button" id="new">+ New chat</button></div></div>' +
     '<input id="filter" type="search" aria-label="Filter sessions" placeholder="Filter sessions"><div id="tabs" role="group" aria-label="Chat sessions"></div></section>' +
     '<main class="conversation"><div class="heading chat-heading"><h2 id="chat-title">Conversation</h2><div class="actions"><button type="button" id="diff" title="Open turn patch in a native editor">Patch</button><button type="button" id="rename" title="Rename session">Rename</button><button type="button" id="close" title="Close idle session">Close</button></div></div>' +
-    '<div id="thread-id" class="muted"></div><div id="worktree" class="muted"></div><div id="status" role="status" class="muted"></div><div id="elapsed" class="muted"></div><details id="usagePanel"><summary>Account and usage</summary><div id="accountInfo" class="muted"></div><div id="quotaInfo" class="muted"></div><div id="tokenInfo" class="muted"></div><div class="actions"><button type="button" id="refreshUsage">Refresh usage</button><button type="button" id="manageAccount">Manage account…</button></div></details><details id="integrationsPanel"><summary>Integrations and tools</summary><div class="actions"><button type="button" id="refreshIntegrations">Refresh</button><button type="button" id="reloadMcp">Reload MCP config</button><span id="integrationStatus" class="muted"></span></div><div class="integration-section"><h2>MCP servers</h2><div id="mcpServers"></div></div><div class="integration-section"><h2>Skills</h2><div id="skillsList"></div></div><div class="integration-section"><h2>Connected apps</h2><div id="appsList"></div></div><div class="integration-section"><h2>Loaded instructions</h2><div id="instructionSources"></div></div><div class="actions"><span id="integrationSelection" class="muted"></span><button type="button" id="clearSkill">Clear skill</button></div><p class="muted">Plugin marketplace operations remain disabled while Codex marks those APIs as under development. Connector calls that require interactive approval or MCP elicitation still use the official Codex pane. Plan and subagent activity appears in the conversation; collaboration-mode switching and cloud task delegation are not enabled here.</p></details><div class="actions history-page"><button type="button" id="olderMessages">Older</button><span id="messagePage" class="muted"></span><button type="button" id="newerMessages">Newer</button></div><div id="messages" role="region" aria-label="Messages" tabindex="0"></div>' +
+    '<div id="thread-id" class="muted"></div><div id="worktree" class="muted"></div><div id="status" role="status" class="muted"></div><div id="elapsed" class="muted"></div><details id="usagePanel"><summary>Account and usage</summary><div id="accountInfo" class="muted"></div><div id="quotaInfo" class="muted"></div><div id="tokenInfo" class="muted"></div><div class="actions"><button type="button" id="refreshUsage">Refresh usage</button><button type="button" id="manageAccount">Manage account…</button></div></details><details id="integrationsPanel"><summary>Integrations and tools</summary><div class="actions"><button type="button" id="refreshIntegrations">Refresh</button><button type="button" id="reloadMcp">Reload MCP config</button><span id="integrationStatus" class="muted"></span></div><div class="integration-section"><h2>MCP servers</h2><div id="mcpServers"></div></div><div class="integration-section"><h2>Skills</h2><div id="skillsList"></div></div><div class="integration-section"><h2>Connected apps</h2><div id="appsList"></div></div><div class="integration-section"><h2>Plugins</h2><div id="pluginsList"></div></div><div class="integration-section"><h2>Loaded instructions</h2><div id="instructionSources"></div></div><div class="actions"><span id="integrationSelection" class="muted"></span><button type="button" id="clearSkill">Clear skill</button></div><p class="muted">Plugin discovery is read-only; installation, enabling, and removal are not exposed. Connector calls that require interactive approval or MCP elicitation still use the official Codex pane. Plan and subagent activity appears in the conversation; collaboration-mode switching and cloud task delegation are not enabled here.</p></details><div class="actions history-page"><button type="button" id="olderMessages">Older</button><span id="messagePage" class="muted"></span><button type="button" id="newerMessages">Newer</button></div><div id="messages" role="region" aria-label="Messages" tabindex="0"></div>' +
     '<section id="queue-panel" hidden aria-label="Queued prompts"><div class="heading"><h2 id="queue-title">Queue</h2><div class="actions"><button type="button" id="queuePause">Pause</button><button type="button" id="queueResume">Resume</button></div></div><div id="queue-items"></div><div id="queue-editor" hidden><textarea id="queueEditText" aria-label="Edit queued prompt" rows="3"></textarea><div class="actions"><button type="button" id="queueEditCancel">Cancel</button><button type="button" id="queueEditSave">Save edit</button></div></div></section><form id="composer"><label class="sr-only" for="draft">Message</label><div class="actions"><button type="button" id="model">Model</button><button type="button" id="permissions">Read-only</button></div><div class="actions"><button type="button" id="attach">Attach…</button><button type="button" id="attachSelection">Attach selection</button><button type="button" id="clearAttachments">Clear</button><span class="muted" id="attachments"></span></div><div id="attachmentItems" class="actions"></div><textarea id="draft" rows="3" maxlength="100000" placeholder="Ask Codex…"></textarea><div class="actions"><button type="button" id="promptPrevious" title="Recall an earlier prompt">Previous prompt</button><button type="button" id="promptNext">Next prompt</button><button type="button" id="saveDraft" title="Save text locally in workspace state; do not save secrets">Save draft</button><span class="muted" id="draftStatus"></span></div>' +
     '<div class="composer-actions"><span class="muted" id="hint">Ctrl/⌘ + Enter to send</span><button type="button" id="reconnect">Reconnect</button><button type="button" id="stop">Stop</button><button type="button" id="queue" title="Save an unsent read-only prompt locally in this workspace">Queue</button><button id="send" type="submit">Send</button></div></form></main>' +
     '<script nonce="' + nonce + '">(' + webviewMain.toString() + ')(document,window,acquireVsCodeApi(),(' + renderConversationMarkdown.toString() + '));</script></body></html>';
@@ -205,6 +205,49 @@ function webviewMain(document = globalThis.document, window = globalThis.window,
       const empty = document.createElement("div"); empty.className = "muted";
       empty.textContent = snapshot ? "No connector apps were reported." : "Connector availability has not been loaded.";
       byId("appsList").replaceChildren(empty);
+    }
+
+
+    const pluginRows = (snapshot?.plugins || []).map(plugin => {
+      const row = document.createElement("div"); row.className = "integration-row";
+      const title = document.createElement("strong"); title.textContent = plugin.displayName || plugin.name;
+      const detail = document.createElement("span"); detail.className = "muted";
+      detail.textContent = [
+        plugin.marketplaceName || "Marketplace unknown",
+        plugin.sourceType || "Source unknown",
+        plugin.installed ? "Installed" : "Not installed",
+        plugin.enabled ? "Enabled" : "Disabled",
+        plugin.availability || "Availability unknown"
+      ].join(" · ");
+      row.append(title, detail);
+      if (plugin.description) {
+        const description = document.createElement("span"); description.className = "muted";
+        description.textContent = plugin.description; row.append(description);
+      }
+      if (plugin.developerName || plugin.category) {
+        const metadata = document.createElement("span"); metadata.className = "muted";
+        metadata.textContent = [plugin.developerName, plugin.category].filter(Boolean).join(" · "); row.append(metadata);
+      }
+      if (plugin.disabledReason) {
+        const reason = document.createElement("span"); reason.className = "muted";
+        reason.textContent = "Unavailable: " + plugin.disabledReason; row.append(reason);
+      }
+      if (plugin.keywords?.length) {
+        const keywords = document.createElement("span"); keywords.className = "muted";
+        keywords.textContent = "Keywords: " + plugin.keywords.join(", "); row.append(keywords);
+      }
+      return row;
+    });
+    byId("pluginsList").replaceChildren(...pluginRows);
+    if (!pluginRows.length) {
+      const empty = document.createElement("div"); empty.className = "muted";
+      empty.textContent = snapshot ? "No plugins were reported for this workspace." : "Plugin discovery has not been loaded.";
+      byId("pluginsList").replaceChildren(empty);
+    }
+    if (snapshot?.pluginMarketplaceErrorCount) {
+      const warning = document.createElement("div"); warning.className = "muted";
+      warning.textContent = snapshot.pluginMarketplaceErrorCount + " plugin marketplace source(s) could not be read.";
+      byId("pluginsList").append(warning);
     }
 
     const instructions = (snapshot?.instructionSources || []).map(path => {
