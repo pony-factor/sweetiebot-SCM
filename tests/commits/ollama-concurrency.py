@@ -855,7 +855,7 @@ class SharedSchedulerTests(unittest.TestCase):
             "import importlib.util, sys; from pathlib import Path; "
             "spec=importlib.util.spec_from_file_location('scheduler', sys.argv[1]); "
             "module=importlib.util.module_from_spec(spec); spec.loader.exec_module(module); "
-            "module.scheduler_directory=lambda: Path(sys.argv[2]); "
+            "directory=Path(sys.argv[2]); module.scheduler_directory=lambda: directory; "
             "sys.argv=['scheduler','--lease','normal','--source','search','--operation','/api/embed']; "
             "raise SystemExit(module.main())"
         )
