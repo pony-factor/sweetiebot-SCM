@@ -446,10 +446,11 @@ async function successiveMerges(checkState, appMode = false, keepBaseMode) {
         await git('--git-dir='+remote,'fetch','--quiet',lastPlan.root,lastPlan.localSha);
         const message = values.commit_title + '\n\n' + values.commit_message;
         assert.equal(message,lastPlan.message);
-        const committer = appMode ? author : {name:'GitHub',email:'noreply@github.com'};
-        const squash = await git('--git-dir=' + remote, '-c', 'user.name='+committer.name,
-          '-c', 'user.email='+committer.email, 'commit-tree', lastPlan.localSha+'^{tree}',
-          '-p', lastPlan.baseSha, '--author='+author.name+' <'+author.email+'>', '-m', message);
+        // commit-tree takes separate Git identity configuration, not commit's --author option.
+        const squash = await git('--git-dir=' + remote, '-c', 'committer.name=GitHub',
+          '-c', 'committer.email=noreply@github.com', '-c', 'author.name='+author.name,
+          '-c', 'author.email='+author.email, 'commit-tree', lastPlan.localSha+'^{tree}',
+          '-p', lastPlan.baseSha, '-m', message);
         await git('--git-dir=' + remote, 'update-ref', 'refs/heads/main', squash, base);
         merged.add(number);
         return { merged: true, sha: squash };
