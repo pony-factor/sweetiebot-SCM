@@ -8,11 +8,11 @@ double-clicked on macOS or run with `bash scripts/install.command`. It builds
 ## Installation, updates, and configuration
 
 - `install.command`: signed installer app launcher.
-- `build-installer-app.py`: build and sign the local macOS installer app.
+- `installation/build-app.py`: build and sign the local macOS installer app.
 - `install.py`: direct VS Code/Codex installer and patch validator.
 - `repair.py`, `update.py`: automatic repair and source updates.
-- `configure.py`, `configurator.py`, `toolkit-settings.py`: settings UI and persistence.
-- `local-setup.py`: local workspace/setup helpers.
+- `settings/configure.py`, `settings/ui.py`, `settings/store.py`: settings UI and persistence.
+- `installation/local-setup.py`: local workspace/setup helpers.
 
 ## Commits, branches, and Git
 
@@ -30,7 +30,7 @@ double-clicked on macOS or run with `bash scripts/install.command`. It builds
 - `codex/image-drop.py`, `codex/keep-awake.py`, `codex/label.py`: Codex attachments, wake behavior, and labels.
 - `codex/recent-chats.py`, `codex/startup.py`, `codex/usage.py`: recent conversations, startup, and usage indicators.
 - `models/picker.py`, `message-bar/runtime.py`, `message-bar/configurator.py`: picker and message-bar controls.
-- `workspace-search.py`, `ollama/concurrency.py`: local search and Ollama integration.
+- `search/workspace.py`, `ollama/concurrency.py`: local search and Ollama integration.
 
 ## Local inference and models
 
@@ -52,7 +52,7 @@ double-clicked on macOS or run with `bash scripts/install.command`. It builds
 - `ci/ci-test-runner.py`: CI inventory validation and suite execution.
 - `ci/ci-test-groups.json`: exclusive test-suite assignments and syntax checks.
 
-Codex, GitHub, and message-bar sources live under `codex/`, `github/`, and `message-bar/`, without repeating the directory name in each filename. The import alias resolver and packaging mappings preserve the existing flat Python module names and installed extension paths. The repair bundle retains the grouped source layout. Other Python modules remain at the root until their callers and packaged paths are migrated together. CI-specific files are grouped under `ci/`.
+All implementation families use responsibility-based subdirectories without redundant filename prefixes. The import alias resolver and packaging mappings preserve established flat Python module names and installed extension paths. The repair bundle retains the grouped source layout. The stable installer/update/repair entry points and Python import bootstrap remain at the root. The three small compatibility entry points for browser PR, extension assets, and workspace search keep older installed updaters able to verify and load the grouped release; implementations are in the subdirectories. CI-specific files are grouped under `ci/`.
 
 Run inventory verification with:
 

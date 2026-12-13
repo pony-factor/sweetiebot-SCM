@@ -139,7 +139,7 @@ class UpdateTests(unittest.TestCase):
                 'from pathlib import Path\n'
                 'def source_files():\n    return {Path("package.json"): Path("../package.json")}\n')
             self.assertTrue(self.real_import_check(root))
-            (scripts / 'sensitive-media.swift').unlink()
+            (scripts / 'sensitive' / 'media.swift').unlink()
             self.assertFalse(self.real_import_check(root))
 
     def test_new_script_resource_formats_survive_all_packaging_paths(self):
@@ -236,6 +236,19 @@ class UpdateTests(unittest.TestCase):
             self.assertTrue(update.release_retains_extension_html(candidate))
             workspace.write_text("# missing runtime inventory")
             self.assertFalse(update.release_retains_extension_html(candidate))
+
+    def test_grouped_sources_preserve_legacy_updater_contract(self):
+        root = Path(update.__file__).resolve().parent.parent
+        scripts = root / "scripts"
+        self.assertTrue((scripts / "extension-assets.py").is_file())
+        workspace = (scripts / "workspace-search.py").read_text()
+        self.assertIn("from extension_assets import", workspace)
+        self.assertIn("runtime_files", workspace)
+        browser = (scripts / "browser-pr.py").read_text()
+        grouped = (scripts / "github" / "browser-pr.py").read_text()
+        self.assertIn(update.SHARED_PROFILE_MARKER, browser)
+        self.assertIn(update.SHARED_PROFILE_MARKER, grouped)
+        self.assertTrue(update.release_retains_extension_html(root))
 
     def test_nested_images_survive_all_distribution_paths(self):
         import build_installer_app

@@ -76,6 +76,17 @@ GROUPED_SOURCES = {
     "sweetiebot-async-commit.py": "commits/async.py",
     "commit-diagnostics-dashboard.py": "diagnostics/commit-dashboard.py",
     "sweetiebot-diagnostics.py": "diagnostics/runtime.py",
+    "configurator.py": "settings/ui.py",
+    "configure.py": "settings/configure.py",
+    "toolkit-settings.py": "settings/store.py",
+    "build-installer-app.py": "installation/build-app.py",
+    "extension-assets.py": "installation/assets.py",
+    "wrapper-dependencies.py": "installation/wrapper-dependencies.py",
+    "local-setup.py": "installation/local-setup.py",
+    "workspace-search.py": "search/workspace.py",
+    "ui-customizations.py": "ui/customizations.py",
+    "welcome-tour.py": "ui/welcome-tour.py",
+    "window-title-configurator.py": "ui/window-title-configurator.py",
 }
 GROUP_DIRECTORIES = frozenset(Path(relative).parts[0] for relative in GROUPED_SOURCES.values())
 
@@ -99,9 +110,9 @@ def script_directory(file):
 class HyphenAliasFinder(importlib.abc.MetaPathFinder):
     def find_spec(self, fullname, path=None, target=None):
         module = fullname.rpartition(".")[2]
-        if "_" not in module or module == "__init__":
-            return None
         filename = module.replace("_", "-") + ".py"
+        if module == "__init__" or ("_" not in module and filename not in GROUPED_SOURCES):
+            return None
         for folder in path if path is not None else sys.path:
             candidate = source_path(folder, filename)
             if candidate.is_file():

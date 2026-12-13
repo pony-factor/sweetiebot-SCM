@@ -20,7 +20,7 @@ admission policies, and legacy worker below are migration inputs.
 | Sensitive image/document visual classification on those same scan paths; [media scanner](../scripts/sensitive/media.py) | Same local-only Ollama client and metadata verification, `/api/chat` with images, schema, non-streaming and two-minute keep-alive; separate vision deadline | Effective policy `visionModel` or inherited `sweetiebot.sensitive-scan-vision-model`; empty disables model classification, not OCR |
 | Native OCR, barcode and media inspection; [Swift helper](../scripts/sensitive/media.swift), [Python caller](../scripts/sensitive/media.py) | Native macOS Vision and media frameworks through a subprocess, not Ollama; OCR uses VNRecognizeTextRequest | No Ollama model setting for native OCR; policy determines scan scope |
 | Post-commit changed-Markdown spellchecking; [handoff](../scripts/commits/post-spellcheck.py) | External Inkwell Node subprocess; checks returned model and corrections; no direct Ollama endpoint in this handoff | `sweetiebot.inkwell-checkout`; model reported by Inkwell; external internals not audited here |
-| Settings model inventory, embedding capability validation, and model installation; [configurator](../scripts/configurator.py) | Fixed port 11434 `GET /api/tags`, `POST /api/show`, streaming `POST /api/pull`; sensitive-model picker uses local-only client at commit endpoint | Reads configured models; sensitive text/vision selectors require appropriate local capability |
+| Settings model inventory, embedding capability validation, and model installation; [configurator](../scripts/settings/ui.py) | Fixed port 11434 `GET /api/tags`, `POST /api/show`, streaming `POST /api/pull`; sensitive-model picker uses local-only client at commit endpoint | Reads configured models; sensitive text/vision selectors require appropriate local capability |
 | Standalone model picker; [model picker](../scripts/models/picker.py) | Fixed port 11434 `GET /api/tags`; missing models produce pull instructions | Writes global primary and low-memory commit model settings |
 | Commit service provisioning/recovery; [worker](../scripts/ollama/concurrency.py) | macOS LaunchAgent and Ollama executable; legacy port 11435; can recover configured loopback service | Legacy commit URL, Ollama environment and shared weights below |
 | Core ML bridge; [Python adapter](../scripts/inference/coreml-backend.py), [Swift runtime](../native/coreml-llm-bridge/Sources/SweetiebotANE/main.swift), [setup](../native/coreml-llm-bridge/README.md) | Long-lived local subprocess using newline-delimited JSON on stdin/stdout; CoreML-LLM, no HTTP port; Ollama-shaped generation adapter and model preparation | Core ML bridge command, normal and low-memory registered models; explicit preparation |
@@ -62,8 +62,8 @@ not an OS-level network sandbox.
 
 ## Configured model settings
 
-Defaults below come from [settings defaults and mappings](../scripts/toolkit-settings.py),
-[configuration UI](../scripts/configurator.py), and
+Defaults below come from [settings defaults and mappings](../scripts/settings/store.py),
+[configuration UI](../scripts/settings/ui.py), and
 [extension configuration](../extension/package.json). Git keys use the
 `sweetiebot.` prefix; VS Code setting names are shown where applicable.
 

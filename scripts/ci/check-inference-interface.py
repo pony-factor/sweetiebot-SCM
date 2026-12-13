@@ -54,7 +54,7 @@ DIRECT_TRANSPORT_OWNERS = {
     "scripts/commits/ai.py": "Commit and spellcheck wrappers send inference.request through the shared manager.",
     "scripts/inference/manager.py": "The sole Ollama and Core ML provider manager; both backends acquire request_slot().",
     "scripts/inference/coreml-backend.py": "Core ML runner adapter invoked by inference-manager.py while its scheduler lease is held.",
-    "scripts/configurator.py": "Settings model discovery, capability checks, and explicit pulls use request_slot().",
+    "scripts/settings/ui.py": "Settings model discovery, capability checks, and explicit pulls use request_slot().",
     "scripts/models/picker.py": "Standalone installed-model inventory reads use request_slot().",
     "scripts/models/residency.py": "Read-only /api/ps observations; no inference inputs or model execution.",
     "scripts/ollama/concurrency.py": "Readiness, recovery, and legacy-worker inventory only; no model execution.",
@@ -85,7 +85,7 @@ SCHEDULED_TRANSPORTS = {
     "scripts/commits/post-spellcheck.py": {
         "request_inkwell": ("ollama_scheduler.request_slot(", "subprocess.run("),
     },
-    "scripts/configurator.py": {
+    "scripts/settings/ui.py": {
         "fetch_ollama_models": ("with request_slot(", "opener.open("),
         "ollama_request": ("with request_slot(", "opener.open("),
     },
@@ -137,7 +137,7 @@ MANAGED_FEATURE_CLIENTS = {
         "from sensitive_context import classify",
         "classify(",
     ),
-    "scripts/configurator.py": (
+    "scripts/settings/ui.py": (
         "from sensitive_context import ContextUnavailable, LocalOllama, local_model_tag",
         "client.models(",
     ),

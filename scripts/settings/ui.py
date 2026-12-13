@@ -1171,7 +1171,7 @@ def _local_setup_controls() -> str:
 
 def _open_kefania_setup() -> dict[str, object]:
     """Start or reuse the local Kefania setup UI from authenticated Sweetiebot Settings."""
-    directory = Path(__file__).resolve().parent
+    directory = importaliases.script_directory(__file__)
     # The installed companion keeps codex beside configurator.py; the source
     # checkout keeps it under extension/ beside scripts/.
     launchers = [directory / "codex" / "kefania" / "setup.js",
@@ -1207,7 +1207,7 @@ def _open_kefania_setup() -> dict[str, object]:
     return {"url": payload["url"], "reused": payload.get("reused") is True}
 
 
-BUILD_REVISION_FILE = Path(__file__).with_name("build-revision.json")
+BUILD_REVISION_FILE = importaliases.script_directory(__file__) / "build-revision.json"
 
 
 def read_build_revision() -> str:
@@ -2249,7 +2249,7 @@ def _result_page(saved: bool) -> str:
 
 def _manual_rebuild() -> dict:
     """Run the explicit installer without changing the automatic-repair preference."""
-    root = Path(__file__).resolve().parent
+    root = importaliases.script_directory(__file__)
     candidates = (root / "codex-customizations" / "scripts" / "repair.py", root / "repair.py")
     script = next((candidate for candidate in candidates if candidate.is_file()), None)
     if script is None:

@@ -82,7 +82,7 @@ In VS Code, open Source Control and click the **gear at the right end of the com
 You can also open that local configurator from a checkout without installing the patch:
 
 ```sh
-python3 scripts/configure.py
+python3 scripts/settings/configure.py
 ```
 
 The settings server listens on a local authenticated loopback address; it does not transmit your settings to an external configuration service.
@@ -282,4 +282,4 @@ python3 scripts/install.py --check
 
 The installer compatibility check needs a suitable macOS VS Code installation; it is not a portable CI test on Linux. Refer to [the scripts guide](scripts/README.md) and current workflows for further test commands.
 
-The settings definitions live in `scripts/configurator.py` with persisted Git settings in `scripts/toolkit-settings.py`. Keep this README focused on installation, navigation, and everyday behavior. Git history retains the old, release-by-release implementation details without presenting them as current user instructions.
+The settings definitions live in `scripts/settings/ui.py` with persisted Git settings in `scripts/settings/store.py`. Keep this README focused on installation, navigation, and everyday behavior. Git history retains the old, release-by-release implementation details without presenting them as current user instructions.

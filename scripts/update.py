@@ -143,10 +143,10 @@ if Path("package.json") not in sources:
 
 def release_retains_extension_html(candidate):
     """Recognize both legacy HTML allowlists and the new complete asset inventory."""
-    shared = (candidate / "scripts/extension-assets.py").is_file()
+    shared = importaliases.source_path(candidate / "scripts", "extension-assets.py").is_file()
     for name, marker in (("update.py", "include_runtime_relative"),
                          ("workspace-search.py", "runtime_files")):
-        script = candidate / "scripts" / name
+        script = importaliases.source_path(candidate / "scripts", name)
         if not script.is_file():
             return False
         source = script.read_text()

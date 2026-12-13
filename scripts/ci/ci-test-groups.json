@@ -301,7 +301,7 @@
         "assets/codex/video-frames.js",
         "scripts/codex/queued-edit.py",
         "scripts/ci/check-codex-queue-compatibility.py",
-        "scripts/ui-customizations.py",
+        "scripts/ui/customizations.py",
         "assets/codex/rate-limit-continuation.js",
         "assets/codex/activity-cannon.js",
         "assets/codex/composer/layout.js",
@@ -434,7 +434,7 @@
         "scripts/message-bar/runtime.py",
         "scripts/message-bar/configurator.py",
         "scripts/models/picker.py",
-        "scripts/window-title-configurator.py",
+        "scripts/ui/window-title-configurator.py",
         "assets/workbench/live-runtime.js",
         "assets/workbench/graph-commit-actions.js",
         "extension/ui/git-graph-relative-dates.js"
@@ -458,7 +458,7 @@
         "extension/search/extract.js",
         "extension/search/index.js",
         "extension/search/view.js",
-        "scripts/workspace-search.py",
+        "scripts/search/workspace.py",
         "extension/commits/spellcheck/filename.js"
       ]
     },
@@ -498,7 +498,7 @@
       "syntax": [
         "extension/extension.js",
         "extension/ui/settings-migration.js",
-        "scripts/configurator.py",
+        "scripts/settings/ui.py",
         "scripts/codex/button-icon.py",
         "scripts/github/apps-ui.py",
         "scripts/github/apps.py",

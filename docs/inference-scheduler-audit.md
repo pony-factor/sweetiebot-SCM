@@ -28,7 +28,7 @@ request_slot() before calling either the local Ollama transport or a Core ML run
 | Manual local title suggestions and spellcheck | extension/commits/chatgpt-title.js, extension/commits/spellcheck/native-bridge.js | Both use the shared requestJson() adapter. |
 | Sensitive text classification, commit scans, push protection, audit, cache verification, and media classification | scripts/sensitive/context.py plus its callers | LocalOllama.request() obtains request_slot() for each provider request; media and scan workflows reuse that client. |
 | Post-commit Inkwell spellcheck | scripts/commits/post-spellcheck.py → request_inkwell() | Holds an exclusive background scheduler lease around the entire Inkwell subprocess. Because the handoff does not expose trustworthy model/context metadata, it uses the scheduler's unknown-model compatibility lane rather than inventing affinity or a memory reservation. |
-| Settings model discovery, capability checks, and model pulls | scripts/configurator.py | Inventory and metadata reads use request_slot(); model pulls use background priority. |
+| Settings model discovery, capability checks, and model pulls | scripts/settings/ui.py | Inventory and metadata reads use request_slot(); model pulls use background priority. |
 | Standalone installed-model picker | scripts/models/picker.py | The /api/tags inventory read is wrapped by request_slot(). |
 | Explicit startup prewarming and idle model unloading | scripts/ollama/scheduler.py | Scheduler-owned maintenance uses the same exclusive active lock and proceeds only when no request is active or queued. It does not bypass or compete with admitted inference. |
 

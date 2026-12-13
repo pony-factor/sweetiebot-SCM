@@ -27,7 +27,7 @@ from pathlib import Path
 from extension_assets import runtime_files, script_runtime_files
 from workspace_search import build_revision_bytes
 
-ROOT = Path(__file__).resolve().parent.parent
+ROOT = importaliases.script_directory(__file__).parent
 APP_NAME = "Sweetiebot Installer.app"
 SIGNING_IDENTITY = "Sweetiebot Installer Local Signing"
 FORMATS = (
@@ -67,7 +67,7 @@ def source_digest(files):
 
 def installer_revision_bytes():
     marker = ROOT / "scripts/build-revision.json"
-    return build_revision_bytes(marker if marker.is_file() else ROOT / "scripts/configurator.py")
+    return build_revision_bytes(marker if marker.is_file() else importaliases.source_path(ROOT / "scripts", "configurator.py"))
 
 
 def up_to_date(destination, files, digest, fingerprint):

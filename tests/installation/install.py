@@ -172,7 +172,7 @@ class InstallerScriptsLayoutTests(unittest.TestCase):
         self.assertFalse((root / "Install Sweetiebot.command").exists())
         source = launcher.read_text(encoding="utf-8")
         self.assertIn('cd -- "$(dirname -- "$0")/.."', source)
-        self.assertIn("python3 scripts/build-installer-app.py", source)
+        self.assertIn("python3 scripts/installation/build-app.py", source)
         self.assertIn('open "$PWD/Sweetiebot Installer.app"', source)
 
     def test_ci_runner_and_inventory_share_directory(self):
