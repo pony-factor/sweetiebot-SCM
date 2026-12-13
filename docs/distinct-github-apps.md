@@ -187,9 +187,10 @@ Git author on human-authored merges. Existing commits are not rewritten.
   before advertising mention-triggered tasks.
 - A PR opened by Kefania shows **Kefania as PR opener**, not necessarily as its
   Git commit author. Existing human-author and squash guards remain active.
-- The `codex-pony[bot]` noreply co-author identity remains the **default for
-  post-commit spellchecking**. Historic, independently evidenced contributions
-  should remain credited; opening a PR as Kefania or reviewing it as Lindsey
+- Post-commit spellchecking defaults to `Inkwell Pony <368646427+spellcheck@users.noreply.github.com>`,
+  without a model suffix. The existing `sweetiebot.spellcheck-coauthor-email`
+  override remains supported. Historical, independently evidenced contributions
+  retain their original credit; opening a PR as Kefania or reviewing it as Lindsey
   alone must not add codex-pony credit.
 - Existing Keychain credentials and old `codex-pony` setups remain unchanged
   in `legacy` mode, which is the default. Use

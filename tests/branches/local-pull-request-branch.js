@@ -72,6 +72,7 @@ async function run() {
     }
   };
   const vscode = {
+    workspace: { workspaceFile: undefined, workspaceFolders: [] },
     Uri: {
       from: value => value,
       parse: value => ({ value })

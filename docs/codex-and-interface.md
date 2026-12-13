@@ -107,6 +107,18 @@ Pause an existing read-only queue before editing or moving an entry. Multiline e
 
 Ordinary text pasting and the existing multiline composer and keyboard shortcuts remain available. Clipboard image ingestion, explorer/editor drag-and-drop, automatic context collection, symbol and directory pickers, slash commands, steering, dictation, and durable attachment drafts remain follow-up work. The editor selection and attachment controls require live VS Code validation in addition to the mocked regression suite.
 
+### Account, usage, and activity
+
+The selected standalone tab has an **Account and usage** section showing the connected provider, reported subscription plan, and workspace display name when available. The existing App Server account read is non-refreshing. Account management, sign-in, sign-out, and workspace switching remain in the official Codex pane or CLI. **Manage account…** opens the existing fallback guidance. No credentials, email addresses, account IDs, balances, or raw billing payloads are exposed to the standalone renderer or persisted by these controls.
+
+**Refresh usage** explicitly requests provider-reported quota windows for the selected subscribed thread. The display shows remaining percentages, five-hour and weekly windows when those durations are reported, model/quota aliases, reset countdowns, and snapshot age. Unavailable data is labeled as such; there is no periodic backend polling. Server-pushed account usage notifications update connected leases sharing that server. A notification contains a single quota snapshot rather than the multi-bucket read response, and is not evidence that included usage is permitted. The renderer shows the latest reported snapshot. A reset time reaching zero is not permission to resume a task. Only a successful explicit read can report the provider's ordinary-usage permission; the display never automatically retries a turn or resumes a queue.
+
+Confirmed-turn token notifications show the last reported token count, thread total, and model context window separately. The last reported token count is not asserted to be the exact occupied context size. Foreign or stale turn events do not update the selected tab. Account changes and disconnection clear displayed account and usage metadata, and late reads cannot replace a newer notification or a different connection's state.
+
+On macOS, standalone activity also honors the existing `sweetiebot.codexKeepAwake` setting. A single bounded `caffeinate` assertion per owning host is renewed while at least one submitted turn remains active and is not interrupting or awaiting an observed native approval. The assertion is released on completion, disconnection, shutdown, or preference changes. No wake assertion is started on other platforms. Actual power-management behavior and live provider compatibility require testing on macOS and the supported Codex CLI.
+
+Automatic rate-limit recovery, direct account mutation, usage-balance management, and historical billing reports remain outside the standalone prototype.
+
 ### Issue #915 implementation audit
 
 This is a source-level inventory, not a claim that all features are released or that live integration has passed.

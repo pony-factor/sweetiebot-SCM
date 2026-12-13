@@ -150,6 +150,9 @@ async function ensureSettingsServer(context, openBrowserWhenReady = false, welco
       prewarmBranchWorktrees: scm.get('prewarmBranchWorktrees', true),
       prewarmModels: scm.inspect?.('prewarmModels')?.globalValue ?? [],
       experimentalCodexSidebar: scm.inspect?.('experimentalCodexSidebar')?.globalValue === true,
+      experimentalCodexSharedServer: scm.inspect?.('experimentalCodexSharedServer')?.globalValue === true,
+      experimentalStandaloneScm: scm.inspect?.('experimentalStandaloneScm')?.globalValue === true,
+      experimentalStandaloneHistory: scm.inspect?.('experimentalStandaloneHistory')?.globalValue === true,
       preparedWorktreesPerRepository: scm.get('preparedWorktreesPerRepository', 3),
       replenishPreparedWorktrees: scm.get('replenishPreparedWorktrees', true),
       preparedWorktreeIdleMinutes: scm.get('preparedWorktreeIdleMinutes', 30),
@@ -462,6 +465,19 @@ async function activate(context) {
   }
   require('./privacy-audit').registerPrivacyAudit(vscode, context);
   require('./codex/experimental-sidebar').registerExperimentalCodex(vscode, context);
+  // The canonical runtime is bundled in the companion's extension subtree.
+  const standaloneScm = path.join(__dirname, 'standalone-scm');
+  const enabled = key => () => vscode.workspace.isTrusted && !vscode.env.remoteName &&
+    vscode.workspace.getConfiguration('sweetiebot').inspect?.(key)?.globalValue === true;
+  require('./standalone-scm/extension').activate(context, {
+    assetUri: vscode.Uri.file(standaloneScm),
+    companionRoot: __dirname,
+    viewId: 'sweetiebot.standaloneScm',
+    historyCommand: 'sweetiebot.openStandaloneHistory',
+    historyScheme: 'sweetiebot-standalone-history',
+    scmEnabled: enabled('experimentalStandaloneScm'),
+    historyEnabled: enabled('experimentalStandaloneHistory'),
+  });
   registerEditorWorkspaceHandoff(vscode, context);
   await migrateLegacySettings(vscode);
   require('./search/ollama-scheduler').startModelPrewarm(vscode);
@@ -531,8 +547,8 @@ async function activate(context) {
   void registerAutoPublish(vscode, context).catch(error => console.warn('Automatic branch publishing:', error.message));
   registerCodexCommitCommand(vscode, context);
   registerCommitShortcut(vscode, context);
-  registerNativePushProtection(vscode, context, promisify(execFile));
-  registerBackgroundCommit(vscode, context);
+  const showSensitiveReview = registerNativePushProtection(vscode, context, promisify(execFile));
+  registerBackgroundCommit(vscode, context, showSensitiveReview);
   registerAiReviewReply(vscode, context);
   registerPullRequestCommand(vscode, context);
   // Schedule after activation completes so command execution never waits on

@@ -8,6 +8,7 @@ const run=require('node:util').promisify(execFile);
 const {humanSquashMerge,localSquashReceiptDirectory}=require('../../extension/merge/local-human-squash');
 const {squashMessage}=require('../../extension/merge/squash-attribution');
 const {collectChangeInventory}=require('../../extension/merge/sync-audit');
+const {inspectGitPublicationPlan,guardRemotePublication}=require('../../extension/commits/push-protection');
 const testHome=path.join(os.tmpdir(),'sweetiebot-receipt-home');
 assert.equal(localSquashReceiptDirectory('darwin',testHome),
   path.join(testHome,'Library','Application Support','Sweetiebot','local-squash-receipts'));
@@ -16,7 +17,7 @@ for(const platform of ['linux','win32']) {
     path.join(testHome,'.config','sweetiebot','local-squash-receipts'));
 }
 assert.equal(localSquashReceiptDirectory(),localSquashReceiptDirectory(process.platform,os.homedir()));
-async function fixture({protectedBase=false,rules=[],failed=false,pending=false,race=false,advanceBase=false,humanOpener=false,kefaniaOpener=false,starlightOpener=false,otherOpenerType,failedOriginalOnly=false,lostAck=false,privateRepository=false,rulesUnavailable=false,rulesForbidden=false,requireSignedCommit=false,conflict=false,remainingIncoming=false,missingSigningKey=false,githubCannotVerifySignature=false,appMode=false,syncOnly=false,protectedHead=false,dependentPR=false,closeRetry=false,localSigningEnabled=false,userGraphQL=false,squashSetting=true,directLocal=false}={}) {
+async function fixture({protectedBase=false,rules=[],failed=false,pending=false,race=false,advanceBase=false,humanOpener=false,kefaniaOpener=false,starlightOpener=false,otherOpenerType,prepared=false,failedOriginalOnly=false,lostAck=false,privateRepository=false,rulesUnavailable=false,rulesForbidden=false,requireSignedCommit=false,conflict=false,remainingIncoming=false,missingSigningKey=false,githubCannotVerifySignature=false,appMode=false,syncOnly=false,protectedHead=false,dependentPR=false,closeRetry=false,localSigningEnabled=false,userGraphQL=false,squashSetting=true,directLocal=false}={}) {
   const root=await fs.mkdtemp(path.join(os.tmpdir(),'lindsey-local-author-'));
   const remote=path.join(root,'remote.git'),work=path.join(root,'work');
   const author={name:'Original Human',email:'human@example.test'};
@@ -24,16 +25,21 @@ async function fixture({protectedBase=false,rules=[],failed=false,pending=false,
   const bot={name:'lindsey-fixture[bot]',email:'123+lindsey-fixture[bot]@users.noreply.github.com'};
   const kefania={name:'kefania-pony[bot]',email:'456+kefania-pony[bot]@users.noreply.github.com'};
   const starlight={name:'starlight-pony',email:'789+starlight-pony@users.noreply.github.com'};
-  const otherOpener={name:otherOpenerType==='Bot'?'another-opener[bot]':'another-opener',email:'other@example.test'};
+  const otherLogin=otherOpenerType==='Bot'?'another-opener[bot]':'another-opener';
+  const otherOpener={name:otherLogin,email:'234+'+otherLogin+'@users.noreply.github.com'};
   const creditedOpener=kefaniaOpener?kefania:starlightOpener?starlight:otherOpenerType?otherOpener:null;
-  const opener=humanOpener?{type:'User',login:'human'}:creditedOpener?
-    {type:otherOpenerType||(starlightOpener?'User':'Bot'),login:creditedOpener.name}:null;
+  const opener=humanOpener?{type:'User',login:'human',id:123}:creditedOpener?
+    {type:otherOpenerType||(starlightOpener?'User':'Bot'),login:creditedOpener.name,
+      id:kefaniaOpener?456:starlightOpener?789:234}:null;
   const expectedSigner=signer;
   const git=async(...args)=>(await run('git',['-c','core.hooksPath=/dev/null','-c','commit.gpgsign=false',
     '-c','user.name='+author.name,'-c','user.email='+author.email,...args])).stdout.trim();
   const inWork=(...args)=>git('-C',work,...args);
   const inRemote=(...args)=>git('--git-dir='+remote,...args);
   const pushes=[];
+  const inspectCalls=[];
+  let lastPlan;
+  let raceInjected=false;
   const oldGlobalConfig=process.env.GIT_CONFIG_GLOBAL;
   try {
     if(!missingSigningKey) {
@@ -57,9 +63,13 @@ async function fixture({protectedBase=false,rules=[],failed=false,pending=false,
     let baseSha=await inWork('rev-parse','HEAD');
     await inWork('checkout','--quiet','-b','feature');
     const commits=[];
-    for(const [index,text] of ['first feature\n','finished feature\n'].entries()) {
+    const featureTexts=prepared?['prepared feature\n']:['first feature\n','finished feature\n'];
+    for(const [index,text] of featureTexts.entries()) {
       await fs.writeFile(path.join(work,'file.txt'),text);
-      await inWork('commit','--quiet','-am','✨ Feature step '+index+'\n\nCo-authored-by: Codex <noreply@openai.com>');
+      const commitMessage=prepared
+        ? '✨ Complete feature (#1)\n\n__________\n\nCo-authored-by: Codex <noreply@openai.com>'
+        : '✨ Feature step '+index+'\n\nCo-authored-by: Codex <noreply@openai.com>';
+      await inWork('commit','--quiet','-am',commitMessage);
       const sha=await inWork('rev-parse','HEAD');
       commits.push({sha,author:{type:'User',login:'human'},commit:{author,message:await inWork('show','-s','--format=%B',sha)}});
     }
@@ -80,35 +90,53 @@ async function fixture({protectedBase=false,rules=[],failed=false,pending=false,
       const merged=nativeMerged || !directLocal && tip!==baseSha && !race &&
         (humanOpener&&!appMode&&!requireSignedCommit&&!conflict || tip===await branch('feature'));
       return {node_id:'PR_fixture',state:merged||manuallyClosed?'closed':'open',merged,merged_at:merged?'2026-10-28':null,
-        merge_commit_sha:merged?tip:null,title:'✨ Complete feature',mergeable:!conflict,mergeable_state:conflict?'dirty':pending?'blocked':'clean',
+        merge_commit_sha:merged?tip:null,title:prepared?'✨ Complete feature (#1)':'✨ Complete feature',mergeable:!conflict,mergeable_state:conflict?'dirty':pending?'blocked':'clean',
         user:opener,head:{ref:'feature',sha:await branch('feature'),repo:{full_name:'owner/repo'}},
         base:{ref:'main',sha:tip,repo:{full_name:'owner/repo'}}};
+    };
+    const mergeOutcome=async values=>{
+      if(protectedBase)throw Error('Base branch is protected.');
+      if(rules.length)throw Error('Base branch has active branch rules.');
+      if(rulesForbidden||rulesUnavailable&&!privateRepository)throw Object.assign(Error('HTTP 403'),{status:403});
+      assert(opener,'Native merge requires a known PR opener');
+      assert(lastPlan,'GitHub merge must follow local publication inspection');
+      assert.equal(values.sha,lastPlan.headSha);
+      assert(['squash','rebase'].includes(values.merge_method));
+      await inRemote('fetch','--quiet',lastPlan.root,lastPlan.localSha);
+      const commitMessage=values.merge_method==='rebase'
+        ? lastPlan.message
+        : values.commit_title+'\n\n'+values.commit_message;
+      const commitAuthor=values.merge_method==='rebase' ? author : (creditedOpener||author);
+      const committer=appMode ? author : {name:'GitHub',email:'noreply@github.com'};
+      const {stdout}=await run('git',['--git-dir='+remote,'-c','user.name='+committer.name,'-c','user.email='+committer.email,
+        'commit-tree',lastPlan.localSha+'^{tree}','-p',baseSha,'-m',commitMessage],
+        {env:{...process.env,GIT_AUTHOR_NAME:commitAuthor.name,GIT_AUTHOR_EMAIL:commitAuthor.email}});
+      const mergedSha=stdout.trim();
+      await inRemote('update-ref','refs/heads/main',mergedSha,baseSha);
+      nativeMerged=true;
+      if(lostAck)throw Error('Merge response was lost');
+      return {merged:true,sha:mergedSha};
     };
     const api=async (endpoint,method,fields=[])=>{
       if(endpoint==='graphql'){
         assert(!creditedOpener, 'A different opener uses the co-author trailer without an author email override');
         assert.equal(method,'POST');
-        const query=fields[1];
+        const query=fields[1].slice('query='.length);
+        guardRemotePublication(endpoint,method,{query});
         const value=key=>JSON.parse(query.match(new RegExp(key+':("(?:[^"\\\\]|\\\\.)*")'))[1]);
         assert.equal(value('pullRequestId'),'PR_fixture');
         assert.equal(value('authorEmail'),author.email);
         assert.equal(value('expectedHeadOid'),await branch('feature'));
         assert(query.includes('mergeMethod:SQUASH'));
-        const outcome=await api('repos/owner/repo/pulls/1/merge','PUT',[
-          '-f','sha='+value('expectedHeadOid'),'-f','merge_method=squash',
-          '-f','commit_title='+value('commitHeadline'),'-f','commit_message='+value('commitBody')]);
+        const outcome=await mergeOutcome({sha:value('expectedHeadOid'),merge_method:'squash',
+          commit_title:value('commitHeadline'),commit_message:value('commitBody')});
         return {data:{mergePullRequest:{pullRequest:{merged:outcome.merged,mergeCommit:{oid:outcome.sha}}}}};
       }
-      if(endpoint==='repos/owner/repo')return {default_branch:'main',...(squashSetting===null?{}:{allow_squash_merge:squashSetting}),allow_rebase_merge:true,private:privateRepository};
+      if(endpoint==='repos/owner/repo')return {default_branch:'main',...(squashSetting===null?{}:{allow_squash_merge:squashSetting,allow_rebase_merge:true}),allow_rebase_merge:true,private:privateRepository};
       if(endpoint.endsWith('/pulls/1/merge')&&method==='PUT'){
-        assert(opener,'Native squash requires a known PR opener');
         const values=Object.fromEntries(fields.filter((_,i)=>i%2).map(value=>{const i=value.indexOf('=');return [value.slice(0,i),value.slice(i+1)];}));
-        assert.equal(values.merge_method,'squash');
-        const {stdout}=await run('git',['--git-dir='+remote,'-c','user.name='+author.name,'-c','user.email='+author.email,
-          'commit-tree',values.sha+'^{tree}','-p',baseSha,'-m',values.commit_title+'\n\n'+values.commit_message],
-          {env:{...process.env,GIT_AUTHOR_NAME:(creditedOpener||author).name,GIT_AUTHOR_EMAIL:(creditedOpener||author).email}});
-        const mergedSha=stdout.trim();
-        await inRemote('update-ref','refs/heads/main',mergedSha,baseSha);nativeMerged=true;if(lostAck)throw Error('Merge response was lost');return {merged:true,sha:mergedSha};
+        guardRemotePublication(endpoint,method,values);
+        return mergeOutcome(values);
       }
       if(endpoint.endsWith('/pulls/1')&&method==='PATCH') {
         assert.deepEqual(fields,['-f','state=closed']);
@@ -120,7 +148,8 @@ async function fixture({protectedBase=false,rules=[],failed=false,pending=false,
       if(endpoint.endsWith('/pulls/1'))return pr();
       if(endpoint.includes('/pulls/1/commits?'))return commits;
       if(endpoint.includes('/pulls?state=open&per_page=100&page='))return dependentPR?[{number:2,head:{ref:'child'},base:{ref:'feature'}}]:[];
-      if(endpoint.includes('/rules/branches/')){
+      if(endpoint.includes('/compare/'))return {status:'ahead'};
+       if(endpoint.includes('/rules/branches/')){
         if(rulesUnavailable||rulesForbidden)throw Object.assign(Error('HTTP 403'),{status:403,githubMessage:rulesUnavailable?'Upgrade to GitHub Pro or make this repository public to enable this feature.':'Resource not accessible by integration'});
         return rules;
       }
@@ -161,20 +190,38 @@ async function fixture({protectedBase=false,rules=[],failed=false,pending=false,
       }
       return git(...args);
     };
-    const action=(options={})=>humanSquashMerge('owner/repo',1,{api:appMode&&!directLocal?()=>assert.fail('App mode must not borrow the user API'):api,
+    const inspectPublicationPlan=async (runner,options)=>{
+      inspectCalls.push(options);
+      lastPlan=options;
+      if(race&&!directLocal&&!raceInjected) {
+        const {stdout}=await run('git',['--git-dir='+remote,'-c','user.name=Competing Writer',
+          '-c','user.email=competing@example.test','commit-tree',baseSha+'^{tree}','-p',baseSha,'-m','competing base update']);
+        competing=stdout.trim();
+        await inRemote('update-ref','refs/heads/main',competing,baseSha);
+        raceInjected=true;
+      }
+      return inspectGitPublicationPlan(async()=>({stdout:'',stderr:''}),options);
+    };
+    const action=(options={})=>humanSquashMerge('owner/repo',1,{inspectPublicationPlan,api:appMode&&!directLocal?()=>assert.fail('App mode must not borrow the user API'):api,
       git:localGit,localGitMerge:true,requireSignedCommit,directLocal,
       nativeAPI:appMode?()=>assert.fail('App merges never borrow the human native API'):userGraphQL?api:undefined,
       getAppActor:async()=>{if(directLocal)assert.fail('Ordinary local squash must not resolve Lindsey credentials');return appMode?{api,gitToken:async()=> 'fixture-app-token',author:bot}:null;},
-      expected:{headSha,baseSha,head:'feature',base:'main',title:'✨ Complete feature'},
+      expected:{headSha,baseSha,head:'feature',base:'main',title:prepared?'✨ Complete feature (#1)':'✨ Complete feature'},
       publicationDirectory:path.join(root,'receipts'),
       temporaryDirectory:()=>fs.mkdtemp(path.join(root,'executor-')),...options});
     if(directLocal) {
+      if(humanOpener && localSigningEnabled) {
+        const cancelled=await action({confirmLocalPublication:async()=>false,temporaryDirectory:assert.fail});
+        assert.equal(cancelled.cancelled,true);
+        assert.equal(pushes.length,0);
+        assert.equal(await branch('main'),baseSha);
+      }
       if(protectedBase||rules.length||missingSigningKey) {
         await assert.rejects(action());
         assert.equal(pushes.length,0);
         assert.equal(await branch('main'),baseSha);
       } else {
-        const result=await action();
+        const result=await action({confirmLocalPublication:async()=>true});
         if(failed||pending) {
           assert.equal(result.status,pending?'waiting':'checks_failed');
           assert.match(result.reason,pending?/running or queued.*regression/:/CI checks failed.*regression/);
@@ -203,7 +250,7 @@ async function fixture({protectedBase=false,rules=[],failed=false,pending=false,
       assert.equal(await branch('feature'),headSha);assert.equal(manuallyClosed,false);
       return;
     }
-    if(!syncOnly && (!opener || requireSignedCommit || squashSetting===false)) {
+    if(!syncOnly && (!opener || requireSignedCommit || (squashSetting===false && !prepared))) {
       const blocked = await action();
       assert.equal(blocked.merged,false,'Unsupported attribution/signing must not be reported as merged');
       assert.equal(blocked.status,conflict?'needs_resolution':'blocked');
@@ -214,7 +261,7 @@ async function fixture({protectedBase=false,rules=[],failed=false,pending=false,
       return;
     }
     if(rulesForbidden||rulesUnavailable&&!privateRepository){await assert.rejects(action(),/HTTP 403/);assert.equal(pushes.length,0);}
-    else if(race){await assert.rejects(action(),/rejected|fetch first|non-fast-forward|Base changed/);assert.equal(await branch('main'),competing);}
+    else if(race){await assert.rejects(action(),/rejected|fetch first|non-fast-forward|base changed/i);assert.equal(await branch('main'),competing);}
     else if(protectedBase||rules.length){await assert.rejects(action(),/protected|active branch rules/);assert.equal(pushes.length,0);}
     else {
       if(conflict){
@@ -234,6 +281,15 @@ async function fixture({protectedBase=false,rules=[],failed=false,pending=false,
       const result=await action({...(syncOnly?{operation:'sync'}:{}),...(conflict?{resolutionPatch,decisions:[{path:'file.txt',
         title:'🛠️ Preserve both behaviors',description:'Combine main behavior and the PR feature.'}],
         changeAudit,assistantModelNumber:'6'}:{})});
+      if(result.merged) {
+        assert(inspectCalls.length>0,'Every GitHub merge must have a locally inspected publication plan');
+        const plan=inspectCalls.at(-1);
+        assert.equal(plan.url,'https://github.com/owner/repo.git');
+        assert.equal(plan.remoteRef,'refs/heads/main');
+        assert.equal(plan.remoteSha,baseSha);
+        assert.equal(await inRemote('rev-parse',result.sha+'^{tree}'),plan.treeSha,
+          'The landed commit tree must match the locally inspected plan');
+      }
       if(syncOnly) {
         assert.equal(result.status,'synced');
         assert.equal(await branch('main'),baseSha);
@@ -276,7 +332,7 @@ async function fixture({protectedBase=false,rules=[],failed=false,pending=false,
           'GitHub squash creates one commit with the selected base as its only parent');
         assert.equal((await pr()).merged,true,'A successful result requires GitHub merged state');
         if(advanceBase&&!conflict)assert.equal(await inRemote('show',result.sha+':base-only.txt'),'Retain the new base behavior');
-        assert.equal(await inRemote('show',result.sha+':file.txt'),conflict?'combined feature and main':'finished feature');
+        assert.equal(await inRemote('show',result.sha+':file.txt'),prepared?'prepared feature':conflict?'combined feature and main':'finished feature');
         assert.equal(await inRemote('show','-s','--format=%an',result.sha),(creditedOpener||author).name);
         if(creditedOpener) {
           const message=await inRemote('show','-s','--format=%B',result.sha);
@@ -306,6 +362,7 @@ async function fixture({protectedBase=false,rules=[],failed=false,pending=false,
 }
 (async()=>{for(const options of [{kefaniaOpener:true,requireSignedCommit:true,appMode:true},{humanOpener:true,localSigningEnabled:true},{kefaniaOpener:true},{protectedBase:true},{rules:[{type:'pull_request'}]},{failed:true},{pending:true,requireSignedCommit:true},{requireSignedCommit:true,missingSigningKey:true},{requireSignedCommit:true,githubCannotVerifySignature:true}])await fixture({...options,directLocal:true});
  for(const options of [{},{protectedBase:true},{rules:[{type:'pull_request'}]},{failed:true},{race:true},{advanceBase:true},{advanceBase:true,conflict:true},{advanceBase:true,humanOpener:true,failedOriginalOnly:true},{privateRepository:true,rulesUnavailable:true},{rulesUnavailable:true},{privateRepository:true,rulesForbidden:true},{advanceBase:true,humanOpener:true,requireSignedCommit:true},{missingSigningKey:true},{githubCannotVerifySignature:true}])await fixture(options);
+ await fixture({humanOpener:true,prepared:true,squashSetting:false});
  // Keep response-loss recovery separate from the branch-rules safety matrix.
  await fixture({humanOpener:true,lostAck:true});
  await fixture({humanOpener:true,userGraphQL:true,lostAck:true});
