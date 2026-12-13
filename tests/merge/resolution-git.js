@@ -9,11 +9,8 @@ const { execFile } = require('node:child_process');
 const { promisify } = require('node:util');
 const { humanSquashMerge } = require('../../extension/merge/local-human-squash');
 const { collectChangeInventory } = require('../../extension/merge/sync-audit');
-const { inspectGitPublicationPlan } = require('../../extension/commits/push-protection');
+const { inspectGitPublicationPlan, guardRemotePublication } = require('../../extension/commits/push-protection');
 const run = promisify(execFile);
-// This suite tests real Git resolution; the scanner has dedicated integration coverage.
-const inspectPublicationPlan = (runner, options) =>
-  inspectGitPublicationPlan(async () => ({ stdout: '', stderr: '' }), options);
 
 (async () => {
  for (const resolving of [true, false]) {
@@ -59,6 +56,11 @@ const inspectPublicationPlan = (runner, options) =>
     let merged = false, closed = false, pushed = false;
     let stalePushReads = 0;
     const pushes = [];
+    let lastPlan;
+    const inspectPublicationPlan = (runner, options) => {
+      lastPlan = options;
+      return inspectGitPublicationPlan(async () => ({ stdout: '', stderr: '' }), options);
+    };
     const branch = name => git('--git-dir=' + remote, 'rev-parse', 'refs/heads/' + name);
     const author = { name: 'John Wooten', email: 'human@example.test' };
     const botLogin = 'codex-pony[bot]';
@@ -86,13 +88,17 @@ const inspectPublicationPlan = (runner, options) =>
           author: { name: 'codex-pony[bot]', email: '326443430+codex-pony[bot]@users.noreply.github.com' }, message: originalMessage } }
       ];
       if (endpoint.endsWith('/pulls/12/merge') && method === 'PUT') {
-        const head = await branch('feature');
-        assert(fields.includes('sha=' + head));
-        assert(fields.includes('merge_method=squash'));
-        const field = key => fields.find(value => value.startsWith(key + '=')).slice(key.length + 1);
+        const values = Object.fromEntries(fields.filter((_,i)=>i%2).map(value=>{
+          const index=value.indexOf('='); return [value.slice(0,index),value.slice(index+1)];
+        }));
+        guardRemotePublication(endpoint,method,values);
+        assert(lastPlan,'The REST merge must consume a locally inspected plan');
+        assert.equal(values.sha,lastPlan.headSha);
+        assert.equal(values.merge_method,'squash');
+        await git('--git-dir='+remote,'fetch','--quiet',lastPlan.root,lastPlan.localSha);
         const sha = await git('--git-dir=' + remote, '-c', 'user.name=' + botLogin,
-          '-c', 'user.email=bot@example.test', 'commit-tree', head + '^{tree}', '-p', baseSha,
-          '-m', field('commit_title') + '\n\n' + field('commit_message'));
+          '-c', 'user.email=bot@example.test', 'commit-tree', lastPlan.localSha + '^{tree}', '-p', baseSha,
+          '-m', values.commit_title + '\n\n' + values.commit_message);
         await git('--git-dir=' + remote, 'update-ref', 'refs/heads/main', sha, baseSha);
         merged = true;
         return { merged: true, sha };
@@ -285,7 +291,7 @@ const inspectPublicationPlan = (runner, options) =>
     }
     assert.equal(await branch('main'), baseSha);
     const progress = [];
-    const result = await humanSquashMerge('owner/repo', 12, { api: dependentApi, git: localGit, getAppActor: async () => null, inspectPublicationPlan,
+    const result = await humanSquashMerge('owner/repo', 12, { api: dependentApi, git: localGit, getAppActor: async () => null, inspectPublicationPlan, inspectPublicationPlan,
       onProgress: event => progress.push(event), localGitMerge:true,
       expected: { ...expected, headSha: incremental.sha },
       publicationDirectory:path.join(root,'receipts'),
