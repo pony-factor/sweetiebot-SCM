@@ -7,6 +7,27 @@ const MAX_REQUEST_BYTES = 100000;
 const DRAFT_IDLE_MS = 60 * 60 * 1000;
 const DRAFT_MAX_AGE_MS = 12 * DRAFT_IDLE_MS;
 const CI_REFRESH_MS = 15000;
+const PONY_IMAGE_LINK = /^\[!\[[^\]\n]+\]\(https:\/\/[^\s)]+\)\]\(https:\/\/[^\s)]+\)$/;
+
+function validPonyProfile(value) {
+  if (typeof value !== 'string' || !value.trim() || Buffer.byteLength(value) > 60000) return false;
+  let codeFence = false;
+  for (const rawLine of value.replace(/\r\n?/g, '\n').split('\n')) {
+    const line = rawLine.trim();
+    if (line.startsWith(String.fromCharCode(96).repeat(3))) { codeFence = !codeFence; continue; }
+    if (codeFence || (!line.startsWith('[!') && !line.startsWith('![') && !line.includes('!['))) continue;
+    if (!PONY_IMAGE_LINK.test(line)) return false;
+    const destinations = [...line.matchAll(/\((https:\/\/[^\s)]+)\)/g)].map(match => match[1]);
+    if (destinations.length !== 2) return false;
+    try {
+      for (const destination of destinations) {
+        const parsed = new URL(destination);
+        if (parsed.protocol !== 'https:' || parsed.username || parsed.password) return false;
+      }
+    } catch { return false; }
+  }
+  return true;
+}
 
 function gitHubReadDenied(error) {
   return !error?.rateLimited && [401, 403, 404].includes(error?.status);
@@ -198,7 +219,7 @@ async function createDraftHandoff(publish) {
       }
       let newPonyProfile = false;
       if (kind === 'pony') {
-        if (typeof input.profile !== 'string' || !input.profile.trim() || Buffer.byteLength(input.profile) > 60000) return fail(400, 'Invalid pony profile.');
+        if (!validPonyProfile(input.profile)) return fail(400, 'Invalid pony profile. Use standard Markdown and complete linked HTTPS image syntax.');
         if (state.profile && state.artworkRefreshRequested) {
           if (state.ponyArt !== undefined) return json(200, { collected: kind });
           // Treat the result exclusively as new gallery entries, never as a biography.
