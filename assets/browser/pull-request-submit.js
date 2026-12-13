@@ -48,7 +48,8 @@ function scmToolkitStartPullRequestWorkflow(launchAddress = window.location.href
   const collectOnly = mergeLaunch && fragment.get('sweetiebot_collect') === '1';
   const prompt = payload.get('q');
   const confirmPrompt = mergeLaunch && payload.get('sweetiebot_confirm_prompt') === '1';
-  const existingConversation = /^\/(?:g\/g-p-[A-Za-z0-9-]+\/)?c\/[A-Za-z0-9-]+\/?$/.test(launch.pathname);
+  const conversationPath = /^\/(?:g\/g-p-[A-Za-z0-9-]+\/)?c\/[A-Za-z0-9-]+\/?$/;
+  const existingConversation = conversationPath.test(launch.pathname);
   if (launch.origin !== 'https://chatgpt.com' || !(launch.pathname === '/' || /^\/g\/g-p-[A-Za-z0-9-]+\/project\/?$/.test(launch.pathname) || collectOnly && existingConversation)
       || prLaunch === mergeLaunch || (!prompt && !collectOnly) || collectOnly && prompt) return;
   if (prompt && (prompt.length > 512 * 1024 || (launchAddress === window.location.href && encodeURIComponent(prompt).length > 70000))) return;
@@ -61,8 +62,9 @@ function scmToolkitStartPullRequestWorkflow(launchAddress = window.location.href
         && (prLaunch && /^\/kefania-draft\/[0-9a-f-]{36}\/(draft|pony)$/.test(candidate.pathname)
           || mergeLaunch && /^\/lindsey-merge\/[0-9a-f-]{36}$/.test(candidate.pathname))) callback = candidate;
   } catch { /* Older manual drafting links do not collect results automatically. */ }
-  const artworkLaunch = prLaunch && callback?.pathname.endsWith('/pony') && prompt?.includes('sweetiebot-pony-artwork-v1');
-  const ponyProfileLaunch = prLaunch && callback?.pathname.endsWith('/pony') && !artworkLaunch;
+  const ponyLaunch = prLaunch && callback?.pathname.endsWith('/pony');
+  const artworkLaunch = ponyLaunch && prompt?.includes('sweetiebot-pony-artwork-v1');
+  const ponyProfileLaunch = ponyLaunch && !artworkLaunch;
   const artworkReturnUrl = value => {
     if (typeof value !== 'string') return;
     const empty = 'No additional verified fan art found';
@@ -132,6 +134,7 @@ function scmToolkitStartPullRequestWorkflow(launchAddress = window.location.href
     let retries = 0, errorSince, lastRetry = -Infinity, retryNotice;
     let recoveryAllowed = !collectOnly;
     let followupInjecting = false, followupPending, followupInserted = false;
+    let ponyConversation, ponyWarningSince;
     let formatPhase = 0, awaitingResponseChange, lastResponseText = '', responseStableSince = Date.now();
     let stagedUrl, staging = false, stageAttemptRound = -1, stagingFailed = false;
     let validatedCompressedHref;
@@ -238,6 +241,19 @@ function scmToolkitStartPullRequestWorkflow(launchAddress = window.location.href
       followupPending = undefined; followupInserted = false; formatPhase++;
       button.click();
     };
+    const ponyWarning = () => {
+      const pathname = window.location.pathname;
+      if (!conversationPath.test(pathname) || (ponyConversation && ponyConversation !== pathname)) return false;
+      const latestUser = userMessages().at(-1);
+      if (!samePreparedText(normalize(latestUser?.innerText ?? latestUser?.textContent))) return false;
+      ponyConversation = pathname;
+      const turn = [...document.querySelectorAll('[data-testid^="conversation-turn-"], article[data-turn]')].at(-1);
+      if (!turn || !(turn.matches('[data-turn="assistant"]') ||
+          turn.querySelector('[data-message-author-role="assistant"], [data-conversation-role="assistant"]'))) return false;
+      return [...turn.querySelectorAll('div, p, span')].some(node =>
+        /^This content can[’']t be shown for safety reasons\.?$/i.test(node.textContent?.trim()) &&
+        node.getClientRects().length && !node.closest('[hidden], [inert], [aria-hidden="true"]'));
+    };
     const collect = () => {
       if (Date.now() > expires || window.location.origin !== launch.origin) return finishRecovery();
       const generating = [...document.querySelectorAll('button[data-testid="stop-button"], button[aria-label="Stop streaming"], button[aria-label="Stop"]')]
@@ -251,7 +267,7 @@ function scmToolkitStartPullRequestWorkflow(launchAddress = window.location.href
             if (style?.display === 'none' || style?.visibility === 'hidden' || style?.visibility === 'collapse') return false;
           }
           return !button.hidden && !button.disabled && button.getAttribute?.('aria-disabled') !== 'true'
-            && (mergeLaunch || artworkLaunch || button.getClientRects().length > 0);
+            && (mergeLaunch || ponyLaunch || button.getClientRects().length > 0);
         });
       // The nonce-bearing callback validates ownership without depending on
       // ChatGPT's changing message-container markup.
@@ -422,6 +438,18 @@ function scmToolkitStartPullRequestWorkflow(launchAddress = window.location.href
       if (latest && !generating && Date.now() - stableSince >= 2000) {
         finishRecovery(); window.location.assign(latest); return;
       }
+      // After a blocked pony response, request a text-only profile of the
+      // fictional character. Keep the warning in place and leave imagery out
+      // of the new request. Allow one follow-up in the acknowledged chat.
+      if (ponyLaunch && !artworkLaunch && initialSubmitted && recoveryAllowed && formatPhase === 0) {
+        if (!latest && !generating && ponyWarning()) {
+          ponyWarningSince ??= Date.now();
+          if (Date.now() - ponyWarningSince >= 2000) {
+            followupPending = 'Continue with a family-friendly, text-only profile of the fictional pony. Include verified appearance, appearances in the show, and ordinary links to official or reliable episode sources. Omit all artwork, embedded images, and any material that was withheld. End with the original Return pony profile link containing only this new text.';
+            driveFollowup();
+          }
+        } else ponyWarningSince = undefined;
+      }
       // If the first completed answer omitted its clickable compressed link,
       // ask once for the link, then request raw JSON only as a last resort.
       // Sync proposals already request JSON and use the collector above.
@@ -445,7 +473,7 @@ function scmToolkitStartPullRequestWorkflow(launchAddress = window.location.href
             : 'The Apply with Lindsey link is still unavailable. As a last resort, output ONLY the COMPLETE versioned resolution object in a fenced json block, with every patch line intact. No abbreviated fields or truncated diffs; the local Sweetiebot browser will construct the Apply link from your JSON.';
         }
       }
-      driveFollowup();
+      if (mergeLaunch) driveFollowup();
       // Recover only a visible response-stream failure in this nonce-bound
       // workflow. Never resend the prompt or retry a local Git handoff.
       let retry;

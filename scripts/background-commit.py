@@ -1816,6 +1816,8 @@ def work(directory, commit_only=False):
                 env = commit_hook_environment()
                 env.setdefault('GIT_SSH_COMMAND', 'ssh -oBatchMode=yes')
                 publish_sha = job.get('publish_sha', job['sha'])
+                if job.get('expected_push_review'):
+                    env['SWEETIEBOT_EXPECTED_PUSH_REVIEW'] = job['expected_push_review']
                 result = git('-c', 'credential.interactive=false', 'push', '--porcelain', job['remote'],
                              publish_sha + ':' + job['destination'], check=False, timeout=540, env=env)
                 if result.returncode:
@@ -1928,10 +1930,20 @@ def dismiss_merged_push(job_id):
     return True
 
 
-def control(action, expected_id=None):
+def review_matches_blocked_push(job, review):
+    return bool(job and review and job.get('phase') == 'blocked'
+                and job.get('sha') and not job.get('provisional') and requested_push(job)
+                and job.get('error', '').startswith(BLOCK_PREFIX)
+                and review.get('enforcement') == 'review' and review.get('findings') and not review.get('issues')
+                and review.get('roots') == [job.get('publish_sha', job['sha'])])
+
+
+def control(action, expected_id=None, expected_review=None):
     marker = Path(git('rev-parse', '--absolute-git-dir')) / MARKER
     entries = queue_entries(marker)
     if not entries:
+        if expected_review is not None:
+            raise RuntimeError('The reviewed push is no longer queued.')
         return
     directory = Path(entries[0]['directory'])
     with (directory / 'worker.lock').open('a+b') as lock:
@@ -1940,9 +1952,15 @@ def control(action, expected_id=None):
         except BlockingIOError:
             raise RuntimeError('The background worker is active; try again after it finishes.')
         job = read_journal(directory / 'job.json')
-        if expected_id is not None and job['id'] != expected_id:
+        if expected_id is not None and (not job or job['id'] != expected_id):
             raise RuntimeError('The queued job changed. Review the current warning.')
-        if action == 'approve-diff':
+        if action == 'retry-reviewed-push':
+            review = read_review(marker.with_name(REVIEW_NAME))
+            if (not review_matches_blocked_push(job, review) or review.get('id') != expected_review
+                    or review.get('authorizedUntil', 0) <= time.time()):
+                raise RuntimeError('The authorization no longer matches the queued push.')
+            job['expected_push_review'] = expected_review
+        elif action == 'approve-diff':
             if job['phase'] != 'blocked' or not job.get('diffWarnings') or not job.get('sha'):
                 raise RuntimeError('There is no pending diff warning for this commit.')
             job['diff_inspection_approved'] = True
@@ -1975,11 +1993,15 @@ def control(action, expected_id=None):
                 save_queue(marker, queue_entries(marker))
             git('update-ref', '-d', 'refs/sweetiebot/jobs/' + job['id'], job['tree'], check=False)
         elif job['phase'] == 'blocked':
+            if action != 'retry-reviewed-push':
+                job.pop('expected_push_review', None)
             job['phase'] = ('finalizing' if job.get('replacement_sha') else
                             'committed' if job.get('sha') else 'committing' if job['message'] else 'queued')
             job.pop('error', None)
             job.pop('network_retries_exhausted', None)
             write_journal(directory / 'job.json', job)
+
+    return directory
 
 
 def launch_job(directory, script=None):
@@ -2368,6 +2390,9 @@ if __name__ == '__main__':
         elif len(sys.argv) == 3 and sys.argv[1] == '--approve-diff':
             control('approve-diff', sys.argv[2])
             resume()
+        elif len(sys.argv) == 4 and sys.argv[1] == '--retry-reviewed-push':
+            directory = control('retry-reviewed-push', sys.argv[2], sys.argv[3])
+            launch_job(directory)
         elif sys.argv[1:] in (['--retry'], ['--cancel']):
             control(sys.argv[1][2:])
             if sys.argv[1] == '--retry':
@@ -2385,6 +2410,8 @@ if __name__ == '__main__':
             if push_review and (push_review.get('issues') or
                                 (push_review.get('findings') and push_review.get('enforcement') != 'audit')):
                 status['sensitivePushReview'] = push_review.get('id')
+                if review_matches_blocked_push(job, push_review):
+                    status['sensitivePushReviewJob'] = job['id']
             warning = read_journal(marker.with_name(OLLAMA_WARNING))
             if warning and time.time() - warning.get('time', 0) < 60:
                 status['ollamaWarning'] = warning.get('message')

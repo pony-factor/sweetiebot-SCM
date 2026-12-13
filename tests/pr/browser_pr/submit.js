@@ -9,6 +9,7 @@ const source = fs.readFileSync(require('node:path').join(__dirname, '../../../as
 function fixture({ url = 'https://chatgpt.com/?q=Draft%20PR&sweetiebot_pr=1', text = 'Draft PR', disabled = false, label = 'Send prompt', sidebar = false, projectComposer = false, resultLinks = [], assistantCodes = [], conversationCodes = [], modernAssistantCodes = [], assistantText = '', streaming = false, backgroundStreaming = false, hiddenStop = false, hiddenStopAncestor = false, recoveredCallback, streamError = false, hiddenRetry = false, retryStartsStreaming = true, thinkingReady = true, formatInserted = text => text } = {}) {
   let clicks = 0, sidebarClicks = 0, now = 0, timerId = 0;
   let currentAssistantText = assistantText;
+  let ponyWarning, ponyWarningVisible = true, latestTurnIsAssistant = true;
   const timers = new Map();
   const userMessages = [];
   const listeners = new Map();
@@ -63,6 +64,11 @@ function fixture({ url = 'https://chatgpt.com/?q=Draft%20PR&sweetiebot_pr=1', te
       selector.includes('Stop streaming') ? (streaming ? button : null) : button,
       querySelectorAll: selector => {
         if (selector === '[data-message-author-role="user"]') return userMessages;
+        if (selector === '[data-testid^="conversation-turn-"], article[data-turn]') return [{
+          matches: () => latestTurnIsAssistant, querySelector: () => null,
+          querySelectorAll: () => ponyWarning ? [{ textContent: 'This content can’t be shown for safety reasons',
+            getClientRects: () => ponyWarningVisible ? [1] : [], closest: () => null }] : []
+        }];
         if (selector.includes('Stop streaming')) return streaming ? [{ ...button, getClientRects: () => backgroundStreaming ? [] : [1] }] : hiddenStopAncestor ? [{closest:()=>({hidden:true}),getClientRects:()=>[]}] : hiddenStop ? [{getClientRects:()=>[]}] : [];
         const message = values => ({ textContent: currentAssistantText || values.join(' '), querySelectorAll(selector) {
           assert.equal(selector, 'pre code, pre, [data-testid="code-block"]');
@@ -82,6 +88,8 @@ function fixture({ url = 'https://chatgpt.com/?q=Draft%20PR&sweetiebot_pr=1', te
       removeEventListener: (name, callback) => listeners.get(name)?.delete(callback) } });
   return { composer, button, window, listeners, navigations, stagedRequests, persisted, setStreaming(value){streaming=value;}, setStreamError(value){streamError=value;}, retryButton, retries:()=>retries, retryNotices, setThinkingReady(value){thinkingReady=value;}, clicks: () => clicks,
     acknowledgeSend() { userMessages.push({ textContent: composer.innerText }); composer.innerText = ''; },
+    navigate(url) { window.location = location(url); },
+    setPonyWarning(visible = true, assistant = true) { ponyWarning = true; ponyWarningVisible = visible; latestTurnIsAssistant = assistant; },
     sidebarClicks: () => sidebarClicks, setAssistantText(value){currentAssistantText = value;}, revealSidebar: () => { sidebar = true; },
     tick(ms = 250) { now += ms; const pending = [...timers.values()]; timers.clear(); pending.forEach(callback => callback()); } };
 }
@@ -322,6 +330,39 @@ assert.equal(f.clicks(),1,'User intervention cancels automatic follow-up');
 const callback = 'http://127.0.0.1:1234/kefania-draft/11111111-2222-4333-8444-555555555555/pony';
 const returnUrl = callback+'#profile=Verified%20Bushel%20profile';
 const collectLaunch = fragmentUrl+'&return_to='+encodeURIComponent(callback);
+const ponyProfileLaunch = 'https://chatgpt.com/#'+new URLSearchParams({sweetiebot_pr:'1',q:'Research this pony',return_to:callback});
+const ponyChat = 'https://chatgpt.com/g/g-p-example/c/pony-chat';
+const recoverPony = (f, options = {}) => {
+  f.tick(750); f.tick(750); f.tick(750);
+  assert.equal(f.clicks(), 1, 'The original profile prompt is sent once');
+  if (options.acknowledged !== false) f.acknowledgeSend();
+  f.navigate(ponyChat);
+  f.setPonyWarning(options.visible, options.assistant);
+  f.tick(500);
+};
+const ponyResults = [];
+f = fixture({url:ponyProfileLaunch,text:'Research this pony',resultLinks:ponyResults});
+recoverPony(f);
+f.setStreaming(true); f.tick(2500);
+assert.equal(f.clicks(), 1, 'Wait for the blocked response to finish');
+f.setStreaming(false); f.tick(500); f.tick(2500);
+assert.match(f.composer.innerText, /^Continue with a family-friendly, text-only profile.*Omit all artwork/);
+f.tick(500);
+assert.equal(f.clicks(), 2, 'A visible warning sends one text-only follow-up');
+f.acknowledgeSend(); f.tick(10000);
+assert.equal(f.clicks(), 2, 'Repeated warnings do not start a retry loop');
+ponyResults.push(returnUrl); f.tick(500); f.tick(2500);
+assert.deepEqual(f.navigations, [returnUrl], 'The resumed profile returns through its original callback');
+for (const options of [{acknowledged:false}, {visible:false}, {assistant:false}, {userEdit:true}, {draft:true}, {otherChat:true}]) {
+  f = fixture({url:ponyProfileLaunch,text:'Research this pony'});
+  recoverPony(f, options);
+  if (options.userEdit) f.listeners.get('input').forEach(fn=>fn({type:'input',isTrusted:true}));
+  if (options.draft) f.composer.innerText = 'My unsent message';
+  if (options.otherChat) f.navigate('https://chatgpt.com/c/unrelated');
+  f.tick(2500); f.tick(500);
+  assert.equal(f.clicks(), 1, 'Leave unacknowledged, hidden, older, edited, or unrelated chats alone');
+  if (options.draft) assert.equal(f.composer.innerText, 'My unsent message');
+}
 f = fixture({url:collectLaunch,text:'Restored unrelated draft'});
 f.tick(750); f.tick(); f.tick(); f.tick(750);
 assert.equal(f.clicks(),1,'Fresh isolated workflow replaces a draft restored before isolation');

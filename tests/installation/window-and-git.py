@@ -543,6 +543,70 @@ const notifications = [];
         self.assertEqual(install.transform_git_background(installed), installed)
         self.assertEqual(install.transform_git_background(installed, remove=True), original)
 
+    def test_native_push_retries_only_the_confirmed_review(self):
+        original = (
+            'class Repository{async commit(e,t=Object.create(null)){'
+            'let r=[...this.indexChanges.map(o=>o.resourceUri.fsPath)];'
+            'let x=api.workspace.getConfiguration("git",api.Uri.file(this.root));}'
+            'async push(ref){let a=["push"];a.push("origin",ref);'
+            'try{await this.exec(a,{env:{GIT_HTTP_USER_AGENT:this.git.userAgent}})}catch(e){throw e}}}'
+        )
+        installed = install.transform_git_background(original)
+        self.assertEqual(install.transform_git_background(installed), installed)
+        self.assertEqual(install.transform_git_background(installed, remove=True), original)
+        script = r"""
+const assert = require('node:assert/strict');
+const reviewId = 'a'.repeat(64);
+const events = [];
+let approve, failures, includeReview;
+const api = {Uri: {file: path => path}, commands: {async executeCommand(command, ...args) {
+    events.push([command, ...args]);
+    switch (command) {
+      case 'sweetiebot.prepareProtectedPush':
+        return {directory: 'lease-' + events.length, args: ['--protected', ...args[1]]};
+      case 'sweetiebot.confirmProtectedPushRetry':
+        assert.equal(args[2], reviewId);
+        return approve ? reviewId : undefined;
+    }
+}}};
+SOURCE
+const repository = new Repository();
+repository.root = '/fixture';
+repository.git = {path: '/git', userAgent: 'fixture-vscode'};
+repository.exec = async (args, {env}) => {
+    events.push(['exec', args, env]);
+    if (failures-- > 0) throw {stderr: 'Sweetiebot sensitive content protection blocked publication'
+        + (includeReview ? '\nSweetiebot push review: ' + reviewId + '\n' : '')};
+};
+
+(async () => {
+    approve = true;
+    failures = 1;
+    includeReview = true;
+    await repository.push('HEAD:refs/heads/topic');
+    assert.deepEqual(events.map(e => e[0]), [
+        'sweetiebot.prepareProtectedPush', 'exec', 'sweetiebot.releaseProtectedPush',
+        'sweetiebot.confirmProtectedPushRetry', 'sweetiebot.prepareProtectedPush',
+        'exec', 'sweetiebot.releaseProtectedPush',
+    ]);
+    assert.deepEqual(events[1][1], events[5][1], 'Both attempts use the original push arguments');
+    assert.equal(events[5][2].GIT_HTTP_USER_AGENT, 'fixture-vscode');
+    assert.equal(events[5][2].SWEETIEBOT_EXPECTED_PUSH_REVIEW, reviewId);
+    for (const [confirmed, blocked, recorded, attempts] of [
+        [false, 1, true, 1], [true, 2, true, 2], [true, 1, false, 1],
+    ]) {
+        events.length = 0;
+        approve = confirmed;
+        failures = blocked;
+        includeReview = recorded;
+        await assert.rejects(repository.push('HEAD:refs/heads/topic'), /blocked publication/);
+        assert.equal(events.filter(e => e[0] === 'exec').length, attempts);
+        assert.equal(events.filter(e => e[0] === 'sweetiebot.confirmProtectedPushRetry').length, recorded ? 1 : 0);
+    }
+})().catch(error => { console.error(error); process.exitCode = 1; });
+""".replace('SOURCE', installed)
+        subprocess.run(['node', '-e', script], check=True)
+
     def test_native_undo_handoff_is_reversible(self):
         original = (
             'class Repository{async commit(e,t=Object.create(null)){let r=[...this.indexGroup.resourceStates.map(o=>o.resourceUri.fsPath)];'

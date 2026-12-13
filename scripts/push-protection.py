@@ -50,6 +50,10 @@ GIT_TRAILER = re.compile(rb'^[a-zA-Z][a-zA-Z0-9-]*: .+$')
 class ProtectionIncomplete(RuntimeError):
     """An error message from this module can be safely displayed."""
 
+    def __init__(self, message, review_id=None):
+        super().__init__(message)
+        self.review_id = review_id
+
 
 def git_read(real_git, args, env, *, input=None, timeout=15):
     result = subprocess.run([real_git, *args], env=env, input=input, stdout=subprocess.PIPE,
@@ -410,11 +414,13 @@ def publication_policy(scopes):
 def assess(real_git, roots, excluded, env, scopes=(), *, refresh=False):
     from ai_commit import commit_jobs_directory, configured_ollama_endpoint, git_config_string
 
-    policy = publication_policy(scopes)
-    details = {'enforcement': policy.enforcement, 'policy': policy.fingerprint}
     inventory_rows = list(outgoing_inventory(real_git, roots, excluded, env))
     if not inventory_rows:
-        return {'inventory': hashlib.sha256(b'').hexdigest(), 'findings': [], 'issues': [], **details}
+        # A verified empty inventory introduces no content to this destination.
+        # Detector and policy configuration is only needed for outgoing objects.
+        return {'inventory': hashlib.sha256(b'').hexdigest(), 'findings': [], 'issues': []}
+    policy = publication_policy(scopes)
+    details = {'enforcement': policy.enforcement, 'policy': policy.fingerprint}
     inventory = hashlib.sha256(b'\n'.join(sorted(oid for oid, _, _ in inventory_rows))).hexdigest()
     forbidden = file_policy_findings(real_git, roots, inventory_rows, env, policy)
     if forbidden:
@@ -541,7 +547,7 @@ def public_review(record):
             'enforcement': record.get('enforcement', 'review')}
 
 
-def verify_outgoing(real_git, url, payload):
+def verify_outgoing(real_git, url, payload, *, expected_review=None):
     updates = parse_updates(payload)
     if not updates:
         return
@@ -564,13 +570,16 @@ def verify_outgoing(real_git, url, payload):
     record = review_record(plan, roots, excluded, result, scopes)
     with review_lock(path):
         previous = read_review(path)
+        authorized = (result.get('enforcement') == 'review' and result['findings'] and not result['issues']
+                      and previous and previous.get('id') == record['id']
+                      and previous.get('authorizedUntil', 0) > time.time())
+        if expected_review and (expected_review != record['id'] or not authorized):
+            raise ProtectionIncomplete('the authorized review no longer matches this push')
         if not result['findings'] and not result['issues']:
             if previous and previous.get('plan') == plan:
                 path.unlink(missing_ok=True)
             return
-        if (result.get('enforcement') == 'review' and result['findings'] and not result['issues'] and previous
-                and previous.get('id') == record['id']
-                and previous.get('authorizedUntil', 0) > time.time()):
+        if authorized:
             path.unlink(missing_ok=True)  # Consume before Git can send objects.
             return
         write_review(path, record)
@@ -578,9 +587,12 @@ def verify_outgoing(real_git, url, payload):
         raise ProtectionIncomplete('required scanning could not complete (' + ', '.join(result['issues']) + ')')
     if result['enforcement'] == 'audit':
         return
+    review_id = record['id'] if result['enforcement'] == 'review' else None
     if any(finding['origin'] == 'file-policy' for finding in result['findings']):
-        raise ProtectionIncomplete(f"{len(result['findings'])} file policy violation(s) in outgoing Git history")
-    raise ProtectionIncomplete(f"{len(result['findings'])} sensitive-content finding(s) in outgoing Git objects")
+        raise ProtectionIncomplete(f"{len(result['findings'])} file policy violation(s) in outgoing Git history",
+                                   review_id)
+    raise ProtectionIncomplete(f"{len(result['findings'])} sensitive-content finding(s) in outgoing Git objects",
+                               review_id)
 
 
 def review_action(real_git, action, identifier):
@@ -724,7 +736,7 @@ def hook(real_git, directory, original_policy, remote, url):
     payload = sys.stdin.buffer.read(128 * 1024 + 1)
     if len(payload) > 128 * 1024:
         raise ProtectionIncomplete('the publication plan exceeds the scan limit')
-    verify_outgoing(real_git, url, payload)
+    verify_outgoing(real_git, url, payload, expected_review=os.environ.get('SWEETIEBOT_EXPECTED_PUSH_REVIEW'))
     if original_policy == 'run':
         # Git exports command-scope config to the hook and appends our
         # temporary hooksPath last. Preserve the preceding effective value.
@@ -754,11 +766,32 @@ def hook(real_git, directory, original_policy, remote, url):
     return 0
 
 
+
+def inspect_plan(real_git, url, local, remote, local_ref, remote_ref):
+    github_url = re.fullmatch(r'https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+\.git', url, re.IGNORECASE)
+    if not (github_url or os.path.isabs(url) or url.startswith('file://')):
+        raise ProtectionIncomplete('the inspection destination is not a GitHub repository')
+    if (not OID.fullmatch(os.fsencode(local)) or not OID.fullmatch(os.fsencode(remote)) or
+            len(local) != len(remote) or local == remote):
+        raise ProtectionIncomplete('the local publication plan has invalid commit IDs')
+    if not local_ref.startswith('refs/sweetiebot/merge-plan/') or not remote_ref.startswith('refs/heads/'):
+        raise ProtectionIncomplete('the local publication plan has invalid refs')
+    _, local_env = publication_environment()
+    git_read(real_git, ['check-ref-format', local_ref], local_env)
+    git_read(real_git, ['check-ref-format', remote_ref], local_env)
+    payload = f'{local_ref} {local} {remote_ref} {remote}\n'.encode('utf-8')
+    verify_outgoing(real_git, url, payload,
+                    expected_review=os.environ.get('SWEETIEBOT_EXPECTED_PUSH_REVIEW'))
+
+
 def main():
     if sys.argv[1:2] == ['--hook'] and len(sys.argv) == 7:
         return hook(*sys.argv[2:])
     if sys.argv[1:2] == ['--prepare'] and len(sys.argv) >= 5:
         print(json.dumps(protected_arguments(sys.argv[2], sys.argv[4:], sys.argv[3], os.environ)))
+        return 0
+    if sys.argv[1:2] == ['--inspect-plan'] and len(sys.argv) == 8:
+        inspect_plan(*sys.argv[2:])
         return 0
     if sys.argv[1:2] == ['--push'] and len(sys.argv) >= 4:
         return run_git_push(sys.argv[2], sys.argv[3:]).returncode
@@ -788,6 +821,8 @@ if __name__ == '__main__':
         sys.exit(main())
     except ProtectionIncomplete as error:
         print(f'{BLOCK_PREFIX}: {error}.', file=sys.stderr)
+        if error.review_id:
+            print(f'Sweetiebot push review: {error.review_id}', file=sys.stderr)
         sys.exit(1)
     except Exception:
         print(f'{BLOCK_PREFIX}: required scanning could not complete.', file=sys.stderr)
