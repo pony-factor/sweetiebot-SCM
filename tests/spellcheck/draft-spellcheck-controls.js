@@ -100,6 +100,59 @@ async function main() {
   assert.equal(listeners.size, 0);
   assert.equal(timers.size, 0);
   assert.equal(calls.length, previous + 1);
-  console.log('Draft spellchecking: adjustable delay, independent emoji, staleness and cleanup passed.');
+  // Only an observed Copilot toolbar generation gets the Ludicrous exemption.
+  const willRun = new Set(), didRun = new Set();
+  const subscribe = set => fn => {
+    set.add(fn);
+    return {dispose() { set.delete(fn); }};
+  };
+  const runner = {onWillRun: subscribe(willRun), onDidRun: subscribe(didRun)};
+  const copilot = {id: 'github.copilot.git.generateCommitMessage'};
+  let ludicrous = true;
+  const observed = [];
+  const preview = {async executeCommand(_name, _uri, message, options) {
+    observed.push({message, options});
+    return options.professionalEmoji && !message.startsWith('🐛 ') ? '🐛 ' + message : message;
+  }};
+  input.value = '';
+  const generated = watch(input, {}, preview, () => false, {
+    spellcheck: true, professionalEmoji: true, review: true,
+    actionRunner: runner, ludicrousMode: () => ludicrous
+  });
+  const generate = async (message, action = copilot) => {
+    for (const fn of willRun) fn({action});
+    input.setValue(message);
+    if (action === copilot) assert.equal(timers.size, 0, 'Wait for Copilot to finish');
+    for (const fn of didRun) fn({action});
+    await runTimers();
+  };
+  await generate('Fix teh button');
+  assert.equal(input.value, '🐛 Fix teh button');
+  assert.equal(observed[0].options.spellcheck, false);
+  assert.equal(observed[0].options.review, false);
+  assert.equal(observed[0].options.professionalEmoji, true);
+  input.setValue('🐛 Fix teh other button');
+  await runTimers();
+  assert.equal(observed[1].options.spellcheck, true, 'Manual title edits restore spellcheck');
+  assert.equal(observed[1].options.review, true);
+  await generate('Update teh panel', {id: 'other.generator'});
+  assert.equal(observed[2].options.spellcheck, true, 'Other actions are not exempt');
+  ludicrous = false;
+  await generate('Repair teh panel');
+  assert.equal(observed[3].options.spellcheck, true, 'Normal mode is unchanged');
+  generated.dispose();
+  assert.equal(willRun.size, 0);
+  assert.equal(didRun.size, 0);
+  input.value = '';
+  ludicrous = true;
+  const noEmoji = watch(input, {}, preview, () => false, {
+    spellcheck: true, professionalEmoji: false, actionRunner: runner,
+    ludicrousMode: () => ludicrous
+  });
+  await generate('Keep teh original title');
+  assert.equal(observed.length, 4, 'No inference is needed when emoji generation is disabled');
+  assert.equal(input.value, 'Keep teh original title');
+  noEmoji.dispose();
+  console.log('Draft spellchecking: adjustable delay, independent emoji, Copilot exemption, staleness and cleanup passed.');
 }
 main().catch(error => { console.error(error); process.exitCode = 1; });
