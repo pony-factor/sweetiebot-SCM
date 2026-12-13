@@ -414,11 +414,13 @@ def publication_policy(scopes):
 def assess(real_git, roots, excluded, env, scopes=(), *, refresh=False):
     from ai_commit import commit_jobs_directory, configured_ollama_endpoint, git_config_string
 
-    policy = publication_policy(scopes)
-    details = {'enforcement': policy.enforcement, 'policy': policy.fingerprint}
     inventory_rows = list(outgoing_inventory(real_git, roots, excluded, env))
     if not inventory_rows:
-        return {'inventory': hashlib.sha256(b'').hexdigest(), 'findings': [], 'issues': [], **details}
+        # A verified empty inventory introduces no content to this destination.
+        # Detector and policy configuration is only needed for outgoing objects.
+        return {'inventory': hashlib.sha256(b'').hexdigest(), 'findings': [], 'issues': []}
+    policy = publication_policy(scopes)
+    details = {'enforcement': policy.enforcement, 'policy': policy.fingerprint}
     inventory = hashlib.sha256(b'\n'.join(sorted(oid for oid, _, _ in inventory_rows))).hexdigest()
     forbidden = file_policy_findings(real_git, roots, inventory_rows, env, policy)
     if forbidden:

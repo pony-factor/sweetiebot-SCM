@@ -18,7 +18,8 @@ const path = require('node:path');
 const { execFileSync } = require('node:child_process');
 const { launchPRSession, launchMergeSession, resumePRSession, sessionDirectory, closePRSession,
   publishOptionalMergeSummaries, launchBlockerCodexSession, hasActivePRDraft, trackPRDraft,
-  launchSyncPullRequestRepair } = require('../../extension/github/pr-session');
+  launchSyncPullRequestRepair, pullRequestRepository } = require('../../extension/github/pr-session');
+const { createWindowOwner } = require('../../extension/branches/workspace/ownership');
 const { openCodexBranch, launchBlockerAction, blockerOptions, manualBlockerActions } = require('../../extension/merge/blocker-actions');
 
 (async () => {
@@ -61,6 +62,7 @@ const { openCodexBranch, launchBlockerAction, blockerOptions, manualBlockerActio
     const root = file(path.join(storage, 'repository'));
     await fs.mkdir(root.fsPath);
     execFileSync('git', ['init', '--quiet', '-b', 'main', root.fsPath]);
+    execFileSync('git', ['-C', root.fsPath, 'remote', 'add', 'origin', 'https://github.com/owner/repo.git']);
     const draftRepository = 'https://github.com/owner/repo';
     const marker = await trackPRDraft(root.fsPath, draftRepository, { branch: 'draft' });
     assert.equal(await hasActivePRDraft(root.fsPath, draftRepository, 'draft'), true);
@@ -71,7 +73,7 @@ const { openCodexBranch, launchBlockerAction, blockerOptions, manualBlockerActio
     await resumedMarker.dispose();
     assert.equal(await hasActivePRDraft(root.fsPath, draftRepository, 'draft'), false);
     const sessions = path.join(root.fsPath, '.git', 'sweetiebot-pr-sessions');
-    const context = { globalStorageUri: file(storage) };
+    const context = { globalStorageUri: file(storage), subscriptions: [] };
     const source = {
       Uri: { file },
       workspace: { getConfiguration: () => ({ get: (key, fallback) =>
@@ -80,14 +82,23 @@ const { openCodexBranch, launchBlockerAction, blockerOptions, manualBlockerActio
     };
     const options = { branch: 'draft', base: 'main', remote: 'origin',
       source: { kind: 'codex', id: 'original-conversation' }, conversationContext: 'Original intent' };
-    assert.equal(await launchPRSession(source, context, root, options), true);
+    const topic = { ...source, workspace: { ...source.workspace, workspaceFolders: [{ uri: root }] } };
+    execFileSync('git', ['-C', root.fsPath, 'symbolic-ref', 'HEAD', 'refs/heads/draft']);
+    const owner = createWindowOwner();
+    await owner.activate([root.fsPath]);
+    try {
+      assert.equal(await launchPRSession(topic, context, root, options), true, 'An owned topic still opens a dedicated PR window');
+    } finally {
+      execFileSync('git', ['-C', root.fsPath, 'symbolic-ref', 'HEAD', 'refs/heads/main']);
+      await owner.release();
+    }
     const [command, workspaceUri, openOptions] = calls[0];
     assert.equal(command, 'vscode.openFolder');
     assert.deepEqual(openOptions, { forceNewWindow: true });
     const saved = JSON.parse(await fs.readFile(workspaceUri.fsPath, 'utf8'));
     assert.equal(path.basename(workspaceUri.fsPath), 'Draft PR [repository].code-workspace');
     assert.equal(saved.settings['window.title'], 'Draft PR [repository]');
-    assert.deepEqual(saved.folders, [{ path: root.fsPath }]);
+    assert.deepEqual(saved.folders, [], 'The draft window does not claim the editable topic');
     assert.equal(saved.settings['sweetiebot.autoPublishPullRequests'], false);
     assert.equal(saved.settings['sweetiebot.automaticBranchCleanup'], false);
     assert.equal(saved.settings['sweetiebot.startCompactPRSession'], true, 'PR drafting starts compact');
@@ -102,8 +113,12 @@ const { openCodexBranch, launchBlockerAction, blockerOptions, manualBlockerActio
     // The originating window and command object no longer exist. A fresh
     // extension host resumes entirely from its own workspace and saved request.
     const resumed = [];
-    const target = { Uri: { file }, workspace: { workspaceFile: workspaceUri, workspaceFolders: [{ uri: root }] },
+    const target = { Uri: { file, from: uri => uri }, workspace: { workspaceFile: workspaceUri, workspaceFolders: [] },
       commands: { async executeCommand(...args) { resumed.push(args); } } };
+    assert.deepEqual(await pullRequestRepository(target, context, root, 'origin'), {
+      root, remoteUrl: 'https://github.com/owner/repo.git'
+    }, 'Resolve the bound repository without opening it through native SCM');
+    await assert.rejects(pullRequestRepository(target, context, file(storage), 'origin'), /different checkout/);
     await resumePRSession(target, context);
     const layoutCommands = ['workbench.action.closeSidebar', 'workbench.action.closeAuxiliaryBar', 'workbench.action.closePanel'];
     assert.deepEqual(resumed, [...layoutCommands.map(command => [command]), ['sweetiebot.openPullRequestChat', root, options]]);
