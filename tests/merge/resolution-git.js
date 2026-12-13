@@ -361,6 +361,7 @@ async function successiveMerges(checkState, appMode = false, keepBaseMode) {
    const author = { name: 'John Wooten', email: 'human@example.test' };
    const bot = { name: 'lindsey-fixture[bot]', email: '123+lindsey-fixture[bot]@users.noreply.github.com' };
    const merged = new Set(), closed = new Set();
+   let mergeGuardedByGraphQL = false;
    const thirdCheckHead = heads[3];
    const title = number => number === 1 ? '🐛 Correct the multiplier' : number === 2 ? '✨ Add optional tax' : '✨ Add independent feature';
    const snapshot = async number => {
@@ -391,7 +392,9 @@ async function successiveMerges(checkState, appMode = false, keepBaseMode) {
    const api = async (endpoint, method, fields) => {
      if(endpoint==='graphql') {
        assert.equal(method,'POST');
-       const query=fields[1];
+       const query=fields[1].slice('query='.length);
+       guardRemotePublication(endpoint,method,{query});
+       mergeGuardedByGraphQL = true;
        const value=key=>JSON.parse(query.match(new RegExp(key+':("(?:[^"\\\\]|\\\\.)*")'))[1]);
        const number=Number(value('pullRequestId').replace('PR_fixture_',''));
        assert.equal(value('authorEmail'),author.email);
@@ -427,7 +430,8 @@ async function successiveMerges(checkState, appMode = false, keepBaseMode) {
         const values = Object.fromEntries(fields.filter((_,i)=>i%2).map(value=>{
           const index=value.indexOf('='); return [value.slice(0,index),value.slice(index+1)];
         }));
-        guardRemotePublication(endpoint,method,values);
+        if (!mergeGuardedByGraphQL) guardRemotePublication(endpoint,method,values);
+         mergeGuardedByGraphQL = false;
         assert(lastPlan,'The batch merge must consume a locally inspected plan');
         const head = await branch('feature-' + number), base = await branch('main');
         assert.equal(values.sha,head);
