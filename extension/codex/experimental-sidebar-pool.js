@@ -163,7 +163,7 @@ function createWorkspacePool(makeServer) {
         if (!lease.ready) throw Error("Shared App Server not initialized");
         if (method === "thread/start") {
           if (lease.threadId || params.cwd !== cwd) throw Error("Invalid shared thread start");
-        } else if (method === "thread/read" && params.threadId !== lease.threadId) {
+        } else if (method === "thread/read" && lease.threadId && params.threadId !== lease.threadId) {
           if (!validThread(params.threadId) || !lease.agentThreads.has(params.threadId)) throw Error("Unverified shared subagent target");
         } else if (method === "thread/read" || method === "thread/resume") {
           if (!validThread(params.threadId) || (method === "thread/resume" && params.cwd !== cwd)) throw Error("Invalid shared thread target");
