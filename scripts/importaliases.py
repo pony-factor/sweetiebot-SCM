@@ -42,6 +42,18 @@ GROUPED_SOURCES = {
     "prune-merged-branches.py": "branches/prune-merged.py",
     "cloud-repo-sync.py": "branches/cloud-repo-sync.py",
     "browser-pr.py": "github/browser-pr.py",
+    "sensitive-audit.py": "sensitive/audit.py",
+    "sensitive-cache.py": "sensitive/cache.py",
+    "sensitive-commit-scan.py": "sensitive/commit-scan.py",
+    "sensitive-context.py": "sensitive/context.py",
+    "sensitive-local.py": "sensitive/local.py",
+    "sensitive-media.py": "sensitive/media.py",
+    "sensitive-media.swift": "sensitive/media.swift",
+    "sensitive-policy-settings.py": "sensitive/policy-settings.py",
+    "sensitive-policy.py": "sensitive/policy.py",
+    "sensitive-scan.py": "sensitive/scan.py",
+    "bip39-english.json": "sensitive/bip39-english.json",
+    "push-protection.py": "sensitive/push-protection.py",
 }
 GROUP_DIRECTORIES = frozenset(Path(relative).parts[0] for relative in GROUPED_SOURCES.values())
 

@@ -12,6 +12,7 @@ import sqlite3
 import stat
 import time
 
+from importaliases import script_directory, source_path
 from sensitive_scan import Finding, Location, Report
 
 MAX_ENTRY_BYTES = 512 * 1024
@@ -39,8 +40,8 @@ def path_fingerprint(path):
 
 @lru_cache(maxsize=1)
 def engine_revision():
-    root = Path(__file__).resolve().parent
-    files = tuple(hashlib.sha256((root / name).read_bytes()).hexdigest() for name in ENGINE_FILES)
+    root = script_directory(__file__)
+    files = tuple(hashlib.sha256(source_path(root, name).read_bytes()).hexdigest() for name in ENGINE_FILES)
     return key_for(os.uname().sysname, os.uname().release, *files)
 
 

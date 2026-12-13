@@ -16,7 +16,7 @@ const fingerprint = value => createHash("sha256").update(value).digest("hex").sl
 const testCategories = new Set(["test-data-marker", "test-fixture-path"]);
 
 function createSharedScanner(root, { signal, model = "", visionModel = "" } = {}) {
-  const script = [path.join(__dirname, "sensitive-audit.py"), path.join(__dirname, "../scripts/sensitive-audit.py")].find(existsSync);
+  const script = [path.join(__dirname, "sensitive-audit.py"), path.join(__dirname, "../scripts/sensitive/audit.py")].find(existsSync);
   if (!script) throw new Error("Shared privacy scanner unavailable.");
   const child = spawn(resolvePythonExecutable(), [script], { cwd: root, stdio: ["pipe", "pipe", "ignore"], signal, windowsHide: true });
   const lines = readline.createInterface({ input: child.stdout, crlfDelay: Infinity });

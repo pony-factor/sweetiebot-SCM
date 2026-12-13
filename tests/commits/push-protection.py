@@ -260,7 +260,7 @@ class PublicationTests(BackgroundCommitFixture):
         local = self.git('rev-parse', 'HEAD')
         remote_url = self.git('remote', 'get-url', 'origin')
         local_ref = f'refs/sweetiebot/merge-plan/pr-12/{local}'
-        command = [sys.executable, str(ROOT / 'scripts' / 'push-protection.py'),
+        command = [sys.executable, str(ROOT / 'scripts' / 'sensitive' / 'push-protection.py'),
                    '--inspect-plan', '/usr/bin/git', remote_url, local, base,
                    local_ref, 'refs/heads/main']
 

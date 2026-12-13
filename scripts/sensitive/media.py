@@ -18,6 +18,7 @@ import time
 from xml.etree import ElementTree
 from zipfile import BadZipFile, ZipFile
 
+from importaliases import script_directory, source_path
 from sensitive_context import ContextUnavailable, LocalOllama, reuse_inference
 from sensitive_cache import evidence_report, evidence_rows
 from sensitive_local import detector_command
@@ -133,7 +134,7 @@ class NativeMedia:
             return self.binary
         if sys.platform != 'darwin':
             raise OSError('Native media scanner is unavailable.')
-        source = Path(__file__).with_name('sensitive-media.swift')
+        source = source_path(script_directory(__file__), 'sensitive-media.swift')
         version = hashlib.sha256(source.read_bytes()).hexdigest()[:20]
         self.cache.mkdir(mode=0o700, parents=True, exist_ok=True)
         binary = self.cache / f'sensitive-media-{os.uname().machine}-{version}'

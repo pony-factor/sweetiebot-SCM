@@ -32,6 +32,12 @@ double-clicked on macOS or run with `bash scripts/install.command`. It builds
 - `model-picker.py`, `message-bar/runtime.py`, `message-bar/configurator.py`: picker and message-bar controls.
 - `workspace-search.py`, `ollama-concurrency.py`: local search and Ollama integration.
 
+## Sensitive content protection
+
+- `sensitive/audit.py`, `sensitive/scan.py`, `sensitive/commit-scan.py`, `sensitive/push-protection.py`: audit, scanning, and publication checks.
+- `sensitive/cache.py`, `sensitive/context.py`, `sensitive/media.py`, `sensitive/media.swift`, `sensitive/local.py`: detection support.
+- `sensitive/policy.py`, `sensitive/policy-settings.py`, `sensitive/bip39-english.json`: policies and resources.
+
 ## Pull requests and CI
 
 - `github/apps.py`, `github/apps-ui.py`, `github/bot-avatars.py`: GitHub App integration and avatar rendering.

@@ -19,7 +19,10 @@ import sys
 import time
 import tempfile
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
+_script_dir = Path(__file__).resolve().parent
+if _script_dir.name == 'sensitive' and (_script_dir.parent / 'importaliases.py').is_file():
+    _script_dir = _script_dir.parent
+sys.path.insert(0, str(_script_dir))
 import importaliases
 importaliases.install()
 

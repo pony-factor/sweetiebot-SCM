@@ -59,7 +59,7 @@ DIRECT_TRANSPORT_OWNERS = {
     "scripts/model-residency.py": "Read-only /api/ps observations; no inference inputs or model execution.",
     "scripts/ollama-concurrency.py": "Readiness, recovery, and legacy-worker inventory only; no model execution.",
     "scripts/ollama-scheduler.py": "Shared scheduler implementation, residency probes, and idle-only maintenance.",
-    "scripts/sensitive-context.py": "Local-only classifier transport; each provider request holds request_slot().",
+    "scripts/sensitive/context.py": "Local-only classifier transport; each provider request holds request_slot().",
     "scripts/post-commit-spellcheck.py": "The embedded Inkwell loopback transport runs inside an exclusive background scheduler lease.",
 }
 
@@ -79,7 +79,7 @@ SCHEDULED_TRANSPORTS = {
         "ollama_request": ("with ollama_scheduler.request_slot(", "open_ollama_request("),
         "coreml_request": ("with ollama_scheduler.request_slot(", "_COREML_HANDLER("),
     },
-    "scripts/sensitive-context.py": {
+    "scripts/sensitive/context.py": {
         "request": ("with request_slot(", "connection.request("),
     },
     "scripts/post-commit-spellcheck.py": {
@@ -117,23 +117,23 @@ MANAGED_FEATURE_CLIENTS = {
         "require('./ollama')",
         "ask(",
     ),
-    "scripts/sensitive-audit.py": (
+    "scripts/sensitive/audit.py": (
         "from sensitive_context import ContextUnavailable, LocalOllama, classify",
         "classify(documents",
     ),
-    "scripts/sensitive-cache.py": (
+    "scripts/sensitive/cache.py": (
         "from sensitive_context import ContextUnavailable, LocalOllama",
         "client.verified_model(",
     ),
-    "scripts/sensitive-commit-scan.py": (
+    "scripts/sensitive/commit-scan.py": (
         "from sensitive_context import TOTAL_SECONDS, classify",
         "classify(",
     ),
-    "scripts/sensitive-media.py": (
+    "scripts/sensitive/media.py": (
         "from sensitive_context import ContextUnavailable, LocalOllama, reuse_inference",
         "client.request('/api/chat'",
     ),
-    "scripts/push-protection.py": (
+    "scripts/sensitive/push-protection.py": (
         "from sensitive_context import classify",
         "classify(",
     ),
