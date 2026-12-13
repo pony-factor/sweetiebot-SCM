@@ -547,8 +547,8 @@ async function activate(context) {
   void registerAutoPublish(vscode, context).catch(error => console.warn('Automatic branch publishing:', error.message));
   registerCodexCommitCommand(vscode, context);
   registerCommitShortcut(vscode, context);
-  registerNativePushProtection(vscode, context, promisify(execFile));
-  registerBackgroundCommit(vscode, context);
+  const showSensitiveReview = registerNativePushProtection(vscode, context, promisify(execFile));
+  registerBackgroundCommit(vscode, context, showSensitiveReview);
   registerAiReviewReply(vscode, context);
   registerPullRequestCommand(vscode, context);
   // Schedule after activation completes so command execution never waits on

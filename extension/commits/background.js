@@ -117,7 +117,7 @@ function blockedNotification(root, status) {
   };
 }
 
-function registerBackgroundCommit(vscode, context) {
+function registerBackgroundCommit(vscode, context, showSensitiveReview) {
   const script = vscode.Uri.joinPath(context.extensionUri, 'background-commit.py').fsPath;
   const resume = () => {
     const child = spawn(resolvePythonExecutable(), [script, '--resume'], {
@@ -183,6 +183,17 @@ function registerBackgroundCommit(vscode, context) {
       if (code) void vscode.window.showErrorMessage(stderr.trim() || 'Could not update background job.');
     });
     child.unref();
+  };
+  const reviewPush = (uri, status) => {
+    if (!showSensitiveReview || !status.sensitivePushReviewJob) {
+      return vscode.commands.executeCommand('sweetiebot.reviewSensitivePush', uri);
+    }
+    return showSensitiveReview(uri, undefined, async (approved, reviewId) => {
+      if (!approved) return;
+      await promisify(execFile)(resolvePythonExecutable(),
+        [script, '--retry-reviewed-push', status.sensitivePushReviewJob, reviewId],
+        { cwd: uri.fsPath, timeout: 10000 });
+    }, status.sensitivePushReview);
   };
   let scanning = false;
   const seen = new Map();
@@ -250,9 +261,10 @@ function registerBackgroundCommit(vscode, context) {
         const revision = generationRevision.get(root);
         const status = await readStatus(script, root);
         if (!status) continue;
-        if (status.sensitivePushReview && pushReviews.get(root) !== status.sensitivePushReview) {
-          pushReviews.set(root, status.sensitivePushReview);
-          void vscode.commands.executeCommand('sweetiebot.reviewSensitivePush', repository.rootUri).catch(() => {});
+        const reviewKey = JSON.stringify([status.sensitivePushReview, status.sensitivePushReviewJob]);
+        if (status.sensitivePushReview && pushReviews.get(root) !== reviewKey) {
+          pushReviews.set(root, reviewKey);
+          void reviewPush(repository.rootUri, status).catch(() => {});
         } else if (!status.sensitivePushReview) {
           pushReviews.delete(root);
         }
@@ -317,7 +329,7 @@ function registerBackgroundCommit(vscode, context) {
             notice.action, notice.retryAction, notice.stopAction).then(choice => {
               if (choice === notice.action) {
                 if (status.sensitivePushReview) {
-                  void vscode.commands.executeCommand('sweetiebot.reviewSensitivePush', repository.rootUri);
+                  void reviewPush(repository.rootUri, status).catch(() => {});
                   return;
                 }
                 if (!output) {
@@ -328,7 +340,8 @@ function registerBackgroundCommit(vscode, context) {
                 output.show(true);
               }
               if (choice === notice.retryAction) {
-                if (status.diffWarnings?.length) control(root, 'approve-diff', status.id);
+                if (status.sensitivePushReviewJob) void reviewPush(repository.rootUri, status).catch(() => {});
+                else if (status.diffWarnings?.length) control(root, 'approve-diff', status.id);
                 else control(root, 'retry');
               }
               if (choice === notice.stopAction) control(root, 'cancel');

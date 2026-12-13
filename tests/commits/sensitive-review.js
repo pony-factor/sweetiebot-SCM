@@ -87,11 +87,11 @@ assert.throws(() => guardRemotePublication('repos/owner/repo/contents/fixture.tx
   dispose();
   await assert.rejects(provider.readFile(uri), /missing/);
   let resume;
-  await show({ fsPath: '/disposable/lindsey' }, record, decision => { resume = decision; });
+  await show({ fsPath: '/disposable/lindsey' }, record, (decision, id) => { resume = [decision, id]; });
   await receive({ action: 'authorize' });
-  assert.equal(resume, true);
+  assert.deepEqual(resume, [true, record.id]);
   assert.match(panel.webview.html, /recheck the original operation/);
   dispose();
-  assert.equal(resume, true);
+  assert.deepEqual(resume, [true, record.id]);
   console.log('Sensitive review actions, redaction, and publication safety checks passed.');
 })().catch(error => { console.error(error); process.exitCode = 1; });
