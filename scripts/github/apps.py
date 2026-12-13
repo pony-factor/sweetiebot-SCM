@@ -12,6 +12,8 @@ for _sb_parent in _sb_path(__file__).resolve().parents:
         importaliases.install()
         break
 
+from importaliases import script_directory
+
 
 import ctypes
 import json
@@ -139,7 +141,7 @@ def save_mode(mode):
 def check_connection(role, repository):
     if role not in ROLES or not re.fullmatch(r"[A-Za-z0-9-]+/[A-Za-z0-9_.-]+", repository):
         raise ValueError("Enter the repository as owner/name.")
-    here = Path(__file__).resolve().parent
+    here = script_directory(__file__)
     # Current directory layout, older installed payloads, and source checkout.
     module = next((path for path in (
         here / "github" / "app-identity.js",

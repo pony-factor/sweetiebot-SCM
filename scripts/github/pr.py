@@ -12,6 +12,8 @@ for _sb_parent in _sb_path(__file__).resolve().parents:
         importaliases.install()
         break
 
+from importaliases import script_directory
+
 import json
 import re
 from pathlib import Path
@@ -104,7 +106,7 @@ def transform(source, kind, remove=False):
 
 
 def bundled_refresh_helper():
-    root = Path(__file__).resolve().parent.parent / 'extension'
+    root = script_directory(__file__).parent / 'extension'
 
     def bundle(path):
         source = path.read_text()

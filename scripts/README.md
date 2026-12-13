@@ -29,16 +29,17 @@ double-clicked on macOS or run with `bash scripts/install.command`. It builds
 - `codex/colors.py`, `codex/composer.py`, `codex/context.py`, `codex/drafts.py`: Codex appearance, composer, context, and drafts.
 - `codex/image-drop.py`, `codex/keep-awake.py`, `codex/label.py`: Codex attachments, wake behavior, and labels.
 - `codex/recent-chats.py`, `codex/startup.py`, `codex/usage.py`: recent conversations, startup, and usage indicators.
-- `model-picker.py`, `message-bar.py`, `message-bar-configurator.py`: picker and message-bar controls.
+- `model-picker.py`, `message-bar/runtime.py`, `message-bar/configurator.py`: picker and message-bar controls.
 - `workspace-search.py`, `ollama-concurrency.py`: local search and Ollama integration.
 
 ## Pull requests and CI
 
-- `github-pr.py`, `github-pr-reactions.py`, `browser-pr.py`: GitHub PR integration.
+- `github/apps.py`, `github/apps-ui.py`, `github/bot-avatars.py`: GitHub App integration and avatar rendering.
+- `github/pr.py`, `github/pr-reactions.py`, `browser-pr.py`: GitHub PR integration.
 - `ci/ci-test-runner.py`: CI inventory validation and suite execution.
 - `ci/ci-test-groups.json`: exclusive test-suite assignments and syntax checks.
 
-Codex sources live under `codex/`, without repeating the directory name in each filename. The import alias resolver and packaging mappings preserve the existing flat Python module names and installed extension paths. The repair bundle retains the grouped source layout. Other Python modules remain at the root until their callers and packaged paths are migrated together. CI-specific files are grouped under `ci/`.
+Codex, GitHub, and message-bar sources live under `codex/`, `github/`, and `message-bar/`, without repeating the directory name in each filename. The import alias resolver and packaging mappings preserve the existing flat Python module names and installed extension paths. The repair bundle retains the grouped source layout. Other Python modules remain at the root until their callers and packaged paths are migrated together. CI-specific files are grouped under `ci/`.
 
 Run inventory verification with:
 

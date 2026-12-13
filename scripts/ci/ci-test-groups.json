@@ -431,8 +431,8 @@
       "syntax": [
         "assets/workbench/message-bar.js",
         "assets/workbench/picker.js",
-        "scripts/message-bar.py",
-        "scripts/message-bar-configurator.py",
+        "scripts/message-bar/runtime.py",
+        "scripts/message-bar/configurator.py",
         "scripts/model-picker.py",
         "scripts/window-title-configurator.py",
         "assets/workbench/live-runtime.js",
@@ -500,8 +500,8 @@
         "extension/ui/settings-migration.js",
         "scripts/configurator.py",
         "scripts/codex/button-icon.py",
-        "scripts/github-apps-ui.py",
-        "scripts/github-apps.py",
+        "scripts/github/apps-ui.py",
+        "scripts/github/apps.py",
         "scripts/install.py"
       ]
     },

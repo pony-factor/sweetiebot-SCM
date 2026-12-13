@@ -12,6 +12,8 @@ for _sb_parent in _sb_path(__file__).resolve().parents:
         importaliases.install()
         break
 
+from importaliases import script_directory
+
 
 import json
 from pathlib import Path
@@ -23,7 +25,7 @@ CSP_END = '\n/* sweetiebot-pr-reactions-csp:end */\n'
 CSP_ANCHOR = 'img-src vscode-resource: https:; media-src https:; script-src'
 CSP_REPLACEMENT = ('img-src vscode-resource: https:; '
                    'connect-src https://api.github.com; media-src https:; script-src')
-ASSET = Path(__file__).resolve().parent.parent / 'assets/github/pr-reaction-hover.js'
+ASSET = script_directory(__file__).parent / 'assets/github/pr-reaction-hover.js'
 
 
 def transform_webview(source, remove=False):

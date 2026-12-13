@@ -27,10 +27,23 @@ CODEX_SOURCES = frozenset({
 })
 
 
+GROUPED_SOURCES = {
+    **{filename: "codex/" + filename.removeprefix("codex-") for filename in CODEX_SOURCES},
+    "github-apps.py": "github/apps.py",
+    "github-apps-ui.py": "github/apps-ui.py",
+    "github-bot-avatars.py": "github/bot-avatars.py",
+    "github-pr-reactions.py": "github/pr-reactions.py",
+    "github-pr.py": "github/pr.py",
+    "message-bar.py": "message-bar/runtime.py",
+    "message-bar-configurator.py": "message-bar/configurator.py",
+}
+GROUP_DIRECTORIES = frozenset(Path(relative).parts[0] for relative in GROUPED_SOURCES.values())
+
+
 def source_path(folder, filename):
     folder = Path(folder)
-    if filename in CODEX_SOURCES:
-        grouped = folder / "codex" / filename.removeprefix("codex-")
+    if filename in GROUPED_SOURCES:
+        grouped = folder / GROUPED_SOURCES[filename]
         if grouped.is_file():
             return grouped
     return folder / filename
@@ -38,7 +51,7 @@ def source_path(folder, filename):
 
 def script_directory(file):
     parent = Path(file).resolve().parent
-    if parent.name == "codex" and (parent.parent / "importaliases.py").is_file():
+    if parent.name in GROUP_DIRECTORIES and (parent.parent / "importaliases.py").is_file():
         return parent.parent
     return parent
 

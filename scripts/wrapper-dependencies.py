@@ -15,7 +15,7 @@ for _sb_parent in _sb_path(__file__).resolve().parents:
 
 
 import ast
-from importaliases import CODEX_SOURCES, source_path
+from importaliases import GROUPED_SOURCES, source_path
 import os
 from pathlib import Path
 import subprocess
@@ -39,7 +39,7 @@ def runtime_sources(directory):
     """Discover the complete sibling-import closure and its required resources."""
     directory = Path(directory)
     candidates = {path.stem.replace("-", "_"): path for path in directory.glob("*.py") if path.is_file()}
-    for filename in CODEX_SOURCES:
+    for filename in GROUPED_SOURCES:
         source = source_path(directory, filename)
         if source.is_file():
             candidates[filename[:-3].replace("-", "_")] = source
