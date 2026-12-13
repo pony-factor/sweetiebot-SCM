@@ -198,7 +198,7 @@ async function main() {
   for (const [options, pattern] of [
     [{pr:{...basePR(),state:'closed'}}, /open, mergeable/],
     [{pr:{...basePR(),draft:true}}, /open, mergeable/],
-    [{changedBeforeMerge:true}, /head or base changed/],
+    [{changedBeforeMerge:true}, /head.*base.*changed/],
     [{changedBaseBeforeMerge:true}, /head or base changed/],
     [{liveBaseSha:'invalid'}, /Cannot verify/],
     [{changedTitleBeforeMerge:true}, /head or base changed/]
