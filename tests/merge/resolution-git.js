@@ -361,6 +361,11 @@ async function successiveMerges(checkState, appMode = false, keepBaseMode) {
    const author = { name: 'John Wooten', email: 'human@example.test' };
    const bot = { name: 'lindsey-fixture[bot]', email: '123+lindsey-fixture[bot]@users.noreply.github.com' };
    const merged = new Set(), closed = new Set();
+    let lastPlan;
+    const inspectPublicationPlan = (runner, options) => {
+      lastPlan = options;
+      return inspectGitPublicationPlan(async () => ({ stdout: '', stderr: '' }), options);
+    };
    let mergeGuardedByGraphQL = false;
    const thirdCheckHead = heads[3];
    const title = number => number === 1 ? '🐛 Correct the multiplier' : number === 2 ? '✨ Add optional tax' : '✨ Add independent feature';
