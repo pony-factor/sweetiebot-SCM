@@ -1,6 +1,6 @@
 # Local inference IPC
 
-The shared manager can use the transport in [inference-ipc.py](../scripts/inference-ipc.py).
+The shared manager can use the transport in [inference-ipc.py](../scripts/inference/ipc.py).
 The Python request function and [JavaScript client](../extension/search/inference-ipc.js)
 implement the same version 1 protocol. Each connection carries one newline-delimited
 UTF-8 JSON request with version, operation, and object payload. A normal request
@@ -129,7 +129,7 @@ commit spellchecking retain their current transports until they migrate.
 
 ## Installed shared manager
 
-Sweetiebot installs `scripts/inference-manager.py` alongside the Python IPC
+Sweetiebot installs `scripts/inference/manager.py` alongside the Python IPC
 client. Draft commit spellchecking calls `request_manager(operation, payload)`,
 which verifies the private socket, serializes on-demand startup with a separate
 account-private startup lease, launches one detached supervisor when needed,
@@ -393,7 +393,7 @@ On a supported local installation with Ollama running in cloud-disabled mode,
 run from the repository root:
 
 ```sh
-python3 scripts/benchmark-cold-start.py --model qwen2.5-coder:7b --timeout 300
+python3 scripts/diagnostics/cold-start.py --model qwen2.5-coder:7b --timeout 300
 ```
 
 Choose an already installed generation model. Close other inference workloads

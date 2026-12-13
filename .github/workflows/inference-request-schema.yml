@@ -3,7 +3,7 @@ name: Inference request schema
 on:
   pull_request:
     paths:
-      - 'scripts/inference-request-schema.json'
+      - 'scripts/inference/request-schema.json'
       - 'scripts/ci/check-inference-request-schema.py'
       - '.github/workflows/inference-request-schema.yml'
   workflow_dispatch:

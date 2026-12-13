@@ -10,7 +10,7 @@ import unittest
 from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[2]
-SPEC = importlib.util.spec_from_file_location('inference_ipc', ROOT / 'scripts/inference-ipc.py')
+SPEC = importlib.util.spec_from_file_location('inference_ipc', ROOT / 'scripts/inference/ipc.py')
 ipc = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(ipc)
 
@@ -88,7 +88,7 @@ class ColdStartTests(unittest.TestCase):
     def test_concurrent_sampling_options_share_runner_without_sharing_settings(self):
         # Resolve real runner keys, then overlap both executions on one runner.
         spec = importlib.util.spec_from_file_location(
-            'inference_runner_identity', ROOT / 'scripts/inference-runner-identity.py')
+            'inference_runner_identity', ROOT / 'scripts/inference/request-runner-identity.py')
         identity = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(identity)
         runner = object()
@@ -135,7 +135,7 @@ class ColdStartTests(unittest.TestCase):
 
     def test_incompatible_runner_configurations_isolate_concurrent_acquisition(self):
         spec = importlib.util.spec_from_file_location(
-            'inference_runner_identity', ROOT / 'scripts/inference-runner-identity.py')
+            'inference_runner_identity', ROOT / 'scripts/inference/request-runner-identity.py')
         identity = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(identity)
         defaults = {'num_ctx': 4096, 'num_batch': 128, 'num_gpu': 1}

@@ -8,7 +8,7 @@ const { resolvePythonExecutable } = require('../ui/python-runtime');
 
 async function mergedBranchAction(repository, ...args) {
   const script = existsSync(path.join(__dirname, '../merged-branch.py'))
-    ? path.join(__dirname, '../merged-branch.py') : path.join(__dirname, '../../scripts/merged-branch.py');
+    ? path.join(__dirname, '../merged-branch.py') : path.join(__dirname, '../../scripts/branches/merged.py');
   const { stdout } = await promisify(execFile)(resolvePythonExecutable(), [script, ...args], {
     cwd: repository.rootUri.fsPath, timeout: 120000
   });

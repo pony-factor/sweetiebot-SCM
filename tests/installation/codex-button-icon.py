@@ -24,6 +24,33 @@ JPEG = b"\xff\xd8\xff" + b"test"
 
 
 class CoauthorIconTests(unittest.TestCase):
+    def test_grouped_source_precedes_flat_installation_fallback(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            legacy = root / "codex-button-icon.py"
+            legacy.touch()
+            self.assertEqual(importaliases.source_path(root, legacy.name), legacy)
+            grouped = root / "codex" / "button-icon.py"
+            grouped.parent.mkdir()
+            grouped.touch()
+            self.assertEqual(importaliases.source_path(root, legacy.name), grouped)
+            spec = importaliases.HyphenAliasFinder().find_spec("codex_button_icon", [str(root)])
+            self.assertEqual(Path(spec.origin), grouped)
+
+    def test_github_and_message_bar_group_paths(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            (root / "importaliases.py").touch()
+            for legacy, relative in (("github-apps.py", "github/apps.py"),
+                                     ("message-bar.py", "message-bar/runtime.py")):
+                grouped = root / relative
+                grouped.parent.mkdir()
+                grouped.touch()
+                self.assertEqual(importaliases.source_path(root, legacy), grouped)
+                self.assertEqual(importaliases.script_directory(grouped), root)
+                spec = importaliases.HyphenAliasFinder().find_spec(legacy[:-3].replace("-", "_"), [str(root)])
+                self.assertEqual(Path(spec.origin), grouped)
+
     def test_bundle_is_default_and_embedded_in_scm_settings(self):
         with tempfile.TemporaryDirectory() as temp:
             missing = Path(temp) / "missing"

@@ -11,7 +11,7 @@ const { launchKefaniaSetup, probeSetup } = require('../../extension/codex/kefani
 const url = 'http://127.0.0.1:8766/';
 
 test('setup button navigates without popups and displays launch failures', async () => {
-  const source = fs.readFileSync(path.join(__dirname, '../../scripts/github-apps-ui.py'), 'utf8');
+  const source = fs.readFileSync(path.join(__dirname, '../../scripts/github/apps-ui.py'), 'utf8');
   const handler = source.slice(source.indexOf("document.getElementById('kefania-open-setup').addEventListener"),
     source.indexOf('async function loadApps()'));
   for (const [ok, address] of [[true, url], [false, url], [true, 'https://example.com/']]) {

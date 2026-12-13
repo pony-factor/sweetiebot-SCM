@@ -5,7 +5,7 @@ from pathlib import Path
 import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
-SPEC = importlib.util.spec_from_file_location("runner_identity", ROOT / "scripts/runner-identity.py")
+SPEC = importlib.util.spec_from_file_location("runner_identity", ROOT / "scripts/inference/runner-identity.py")
 identity = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(identity)
 

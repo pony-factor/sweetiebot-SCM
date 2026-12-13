@@ -4,7 +4,7 @@ from pathlib import Path
 import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
-SPEC = importlib.util.spec_from_file_location("inference_model_aliases", ROOT / "scripts/inference-model-aliases.py")
+SPEC = importlib.util.spec_from_file_location("inference_model_aliases", ROOT / "scripts/models/aliases.py")
 aliases = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(aliases)
 

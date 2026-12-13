@@ -193,7 +193,7 @@ def sync_model_picker(enabled=True, remove=False, check=False, destination=None)
     destination = (
         Path(destination) if destination is not None else ai_model_picker_path()
     )
-    source = HERE / "model-picker.py"
+    source = importaliases.source_path(HERE, "model-picker.py")
     should_remove = remove or not enabled
 
     if should_remove:

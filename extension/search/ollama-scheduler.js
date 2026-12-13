@@ -7,7 +7,8 @@ const os = require('node:os');
 const { spawn, execFile } = require('node:child_process');
 const { resolvePythonExecutable, pythonLaunchError } = require('../ui/python-runtime');
 
-const MODEL_KEEP_ALIVE = JSON.parse(fs.readFileSync(path.join(path.dirname(helperPath()), 'model-keep-alive.json'), 'utf8')).default;
+const keepAlivePath = path.join(path.dirname(helperPath()), 'model-keep-alive.json');
+const MODEL_KEEP_ALIVE = JSON.parse(fs.readFileSync(fs.existsSync(keepAlivePath) ? keepAlivePath : path.join(__dirname, '../../scripts/models/keep-alive.json'), 'utf8')).default;
 const INFERENCE_ENDPOINTS = new Set(['/api/generate', '/api/chat', '/api/embed', '/api/embeddings']);
 
 // Same residency policy as the Python transport, without altering explicit
@@ -145,7 +146,7 @@ function contextTokens(endpoint, payload) {
 
 function helperPath() {
   const installed = path.join(__dirname, '..', 'ollama-scheduler.py');
-  return fs.existsSync(installed) ? installed : path.join(__dirname, '..', '..', 'scripts', 'ollama-scheduler.py');
+  return fs.existsSync(installed) ? installed : path.join(__dirname, '..', '..', 'scripts', 'ollama', 'scheduler.py');
 }
 
 // Send only selection metadata to the lease helper, not inference inputs or

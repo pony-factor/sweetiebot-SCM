@@ -44,8 +44,8 @@ class InferenceConsumerGuideTests(unittest.TestCase):
                 self.assertIn(phrase, content)
 
     def test_documented_limits_and_client_paths_match_source(self):
-        manager = (ROOT / "scripts/inference-manager.py").read_text(encoding="utf-8")
-        python_ipc = (ROOT / "scripts/inference-ipc.py").read_text(encoding="utf-8")
+        manager = (ROOT / "scripts/inference/manager.py").read_text(encoding="utf-8")
+        python_ipc = (ROOT / "scripts/inference/ipc.py").read_text(encoding="utf-8")
         javascript_ipc = (ROOT / "extension/search/inference-ipc.js").read_text(encoding="utf-8")
         self.assertIn(
             'ALLOWED_ENDPOINTS = frozenset({"/api/tags", "/api/show", "/api/generate", "/api/chat"})',
@@ -65,7 +65,7 @@ class InferenceConsumerGuideTests(unittest.TestCase):
 
     def test_test_is_registered_in_required_commit_group(self):
         groups = json.loads(
-            (ROOT / "scripts/ci/ci-test-groups.json").read_text(encoding="utf-8")
+            (ROOT / "scripts/ci/test-groups.json").read_text(encoding="utf-8")
         )
         self.assertIn("search/inference-consumer-docs.py", groups["groups"]["commit"]["tests"])
 

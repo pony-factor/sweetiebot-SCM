@@ -216,7 +216,7 @@ class InferenceManagerTests(unittest.TestCase):
                 "verb and describe the behavior change. The description must be "
                 "empty.\n\nStaged diff stat: 2 files changed, 14 insertions(+), "
                 "3 deletions(-).\n\nStaged diff:\n"
-                "diff --git a/scripts/inference-manager.py b/scripts/inference-manager.py\n"
+                "diff --git a/scripts/inference/manager.py b/scripts/inference/manager.py\n"
                 "+  retain the scheduler lease until the local provider completes\n"
             ),
             "stream": False,

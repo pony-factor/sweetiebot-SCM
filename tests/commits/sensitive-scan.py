@@ -252,7 +252,7 @@ class CommitScanTests(BackgroundCommitFixture):
         self.assertEqual(self.git('ls-remote', 'origin', 'refs/heads/main'), '')
         self.assertEqual(self.git('diff', '--cached', '--name-only'), fixture.name)
         self.assertTrue(any(item['rule'] == 'github-token' for item in after['sensitiveScan']['findings']))
-        status = subprocess.check_output([sys.executable, str(ROOT / 'scripts/background-commit.py'), '--status'])
+        status = subprocess.check_output([sys.executable, str(ROOT / 'scripts/commits/background.py'), '--status'])
         self.assertIn(b'github-token', status)
         self.assertIn(b'sensitivePushReview', status)
         self.assertNotIn(GITHUB.encode(), status)

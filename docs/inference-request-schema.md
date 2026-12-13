@@ -1,6 +1,6 @@
 # Common inference request schema
 
-The version 1 [JSON Schema](../scripts/inference-request-schema.json) defines a
+The version 1 [JSON Schema](../scripts/inference/request-schema.json) defines a
 single wire contract for Python and JavaScript inference clients. An example:
 
 ```json
@@ -57,7 +57,7 @@ New feature code must not create a private provider transport or invoke a
 backend-specific runner directly. Use the shared manager-backed clients:
 
 - Python: `request()` and `request_stream()` from
-  `scripts/inference-ipc.py`.
+  `scripts/inference/ipc.py`.
 - JavaScript: `request()` and `requestStream()` from
   `extension/search/inference-ipc.js`.
 
@@ -111,7 +111,7 @@ python scripts/ci/check-inference-request-schema.py
 
 ## Model artifact aliases
 
-The manager-side [alias resolver](../scripts/inference-model-aliases.py)
+The manager-side [alias resolver](../scripts/models/aliases.py)
 resolves a requested Ollama model against a current `/api/tags` inventory
 from the selected local backend. Equal complete manifest SHA-256 digests
 produce the same artifact identity, including when distinct installed tags

@@ -476,7 +476,7 @@ function registerGitHubPullRequestActions(vscode, context, merge = squashMergePu
         // Default-branch cleanup must not infer that a non-main merge reached main.
         if (!result.preserveBranch && repository && base === 'main' && !result.pr.isCrossRepository && result.pr.headRefName !== 'main') {
           const installed = path.join(__dirname, '../prune-merged-branches.py');
-          const script = existsSync(installed) ? installed : path.join(__dirname, '../../scripts/prune-merged-branches.py');
+          const script = existsSync(installed) ? installed : path.join(__dirname, '../../scripts/branches/prune-merged.py');
           await run(process.platform === 'win32' ? 'python' : 'python3', [script, '--force', '--repo',
             repository.rootUri.fsPath, `--branch=${result.pr.headRefName}`], { timeout: 120000 });
           await repository.status();

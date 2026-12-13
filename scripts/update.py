@@ -30,7 +30,7 @@ from wrapper_dependencies import wrapper_files
 
 REMOTE = "https://github.com/pony-factor/sweetiebot-SCM.git"
 THINKING_ASSET = Path('assets/browser/maximize-thinking.js')
-SHARED_PROFILE_SOURCE = Path('scripts/browser-pr.py')
+SHARED_PROFILE_SOURCE = Path('scripts/github/browser-pr.py')
 SHARED_PROFILE_MARKER = 'SHARED_BROWSER_PROFILE = 7'
 FORMATS = {
     "scripts": None,  # Tracked resources may have any format.
@@ -106,7 +106,7 @@ def installed_sources_match(candidate, extensions_dir):
     if pony_source.is_file() and (pony_target.is_symlink() or not pony_target.is_file()
             or pony_target.read_bytes() != pony_source.read_bytes()):
         return False
-    if (candidate / "scripts/ai-commit.py").is_file() and legacy != wrapper and (legacy.exists() or legacy.is_symlink()):
+    if importaliases.source_path(candidate / "scripts", "ai-commit.py").is_file() and legacy != wrapper and (legacy.exists() or legacy.is_symlink()):
         for alias, target in ((legacy, wrapper), (legacy.with_name(legacy.name + "-spellcheck.py"), wrapper.with_name(wrapper.name + "-spellcheck.py"))):
             if not alias.is_symlink() or alias.resolve() != target.resolve():
                 return False
@@ -143,10 +143,10 @@ if Path("package.json") not in sources:
 
 def release_retains_extension_html(candidate):
     """Recognize both legacy HTML allowlists and the new complete asset inventory."""
-    shared = (candidate / "scripts/extension-assets.py").is_file()
+    shared = importaliases.source_path(candidate / "scripts", "extension-assets.py").is_file()
     for name, marker in (("update.py", "include_runtime_relative"),
                          ("workspace-search.py", "runtime_files")):
-        script = candidate / "scripts" / name
+        script = importaliases.source_path(candidate / "scripts", name)
         if not script.is_file():
             return False
         source = script.read_text()
@@ -213,8 +213,8 @@ def prepare_update(cache, extensions_dir=None, *, force=False):
             and not (candidate / THINKING_ASSET).is_file()):
         print('Published release predates maximum thinking; keeping the installed preview.', flush=True)
         return None
-    local_profile = Path(__file__).resolve().parent.parent / SHARED_PROFILE_SOURCE
-    published_profile = candidate / SHARED_PROFILE_SOURCE
+    local_profile = importaliases.source_path(Path(__file__).resolve().parent, 'browser-pr.py')
+    published_profile = importaliases.source_path(candidate / 'scripts', 'browser-pr.py')
     if (not force and local_profile.is_file()
             and SHARED_PROFILE_MARKER in local_profile.read_text()
             and (not published_profile.is_file()

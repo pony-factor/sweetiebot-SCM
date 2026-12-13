@@ -112,7 +112,7 @@ async function run() {
   );
 
   const ponyCatalog = JSON.parse(
-    fs.readFileSync(path.join(__dirname, '../../scripts/branch-name-packs.json'), 'utf8')
+    fs.readFileSync(path.join(__dirname, '../../scripts/branches/name-packs.json'), 'utf8')
   );
   const berryPunch = matchSweetiebotPonyCatalog('berry-punch', ponyCatalog);
   assert.equal(berryPunch.packId, 'g4-mares');

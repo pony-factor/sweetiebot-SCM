@@ -6,7 +6,7 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
-SCRIPT = Path(__file__).resolve().parents[2] / "scripts" / "unified-memory-benchmark.py"
+SCRIPT = Path(__file__).resolve().parents[2] / "scripts" / "diagnostics" / "unified-memory.py"
 SPEC = importlib.util.spec_from_file_location("unified_memory_benchmark", SCRIPT)
 benchmark = importlib.util.module_from_spec(SPEC)
 sys.modules[SPEC.name] = benchmark

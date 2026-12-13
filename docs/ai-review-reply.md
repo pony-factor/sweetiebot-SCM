@@ -31,8 +31,8 @@ For cross-repository upstream PRs, Kefania's App remains the first choice. If th
 For Codex-generated standalone reviews or conversation comments, run from the Sweetiebot checkout:
 
 ```sh
-node scripts/codex-review-gh.js review 123 --repo OWNER/REPO --body-file review.md
-node scripts/codex-review-gh.js comment 123 --repo OWNER/REPO --body-file reply.md
+node scripts/codex/review-gh.js review 123 --repo OWNER/REPO --body-file review.md
+node scripts/codex/review-gh.js comment 123 --repo OWNER/REPO --body-file reply.md
 ```
 
 Tell Codex to use this command for AI-authored PR reviews and comments, not the ordinary `gh pr review` or `gh pr comment`. The command permits only new comments and comment-only reviews, not approvals, changes-requested reviews, edits, merges, or Git pushes. Ordinary human GitHub commands remain unchanged. This is an explicit tool, not a global interception of all Codex terminal or connector requests.

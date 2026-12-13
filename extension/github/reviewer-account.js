@@ -92,7 +92,7 @@ async function reviewerIdentity(expected, run = runFile, source = process.env) {
 function reviewArguments(args) {
   const [operation, target, ...rest] = args;
   if (!['review', 'comment'].includes(operation) || !/^[1-9]\d*$/.test(target || '')) {
-    throw new Error('Usage: codex-review-gh.js review|comment PR_NUMBER --repo OWNER/REPO --body TEXT (or --body-file FILE)');
+    throw new Error('Usage: scripts/codex/review-gh.js review|comment PR_NUMBER --repo OWNER/REPO --body TEXT (or --body-file FILE)');
   }
   const values = new Map();
   for (let index = 0; index < rest.length; index += 2) {

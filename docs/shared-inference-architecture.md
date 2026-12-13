@@ -37,14 +37,14 @@ Workspace Search
 | Backend adapters | Talk to the fixed local Ollama service or to the manager-owned Core ML process. |
 | Residency registry and diagnostics | Distinguish observed running models from installed tags and record privacy-limited lifecycle metadata. |
 
-The main implementation entry points are the [Python IPC client](../scripts/inference-ipc.py),
+The main implementation entry points are the [Python IPC client](../scripts/inference/ipc.py),
 [JavaScript IPC client](../extension/search/inference-ipc.js),
-[inference manager](../scripts/inference-manager.py),
-[Python scheduler](../scripts/ollama-scheduler.py),
+[inference manager](../scripts/inference/manager.py),
+[Python scheduler](../scripts/ollama/scheduler.py),
 [Workspace Search scheduler adapter](../extension/search/ollama-scheduler.js),
 [Workspace Search Ollama adapter](../extension/search/ollama.js),
-[Core ML adapter](../scripts/coreml-backend.py), and
-[model residency registry](../scripts/model-residency.py).
+[Core ML adapter](../scripts/inference/coreml-backend.py), and
+[model residency registry](../scripts/models/residency.py).
 
 ### Manager IPC is not the scheduler
 
@@ -67,7 +67,7 @@ The scheduler state lives below the current OS account's
 **Library/Application Support/Sweetiebot/ollama-scheduler** directory, not in a
 repository, job, or individual VS Code window. Python manager requests and the
 Workspace Search Node adapter both acquire leases through
-[ollama-scheduler.py](../scripts/ollama-scheduler.py). The Node adapter's
+[ollama-scheduler.py](../scripts/ollama/scheduler.py). The Node adapter's
 [withOllamaLease implementation](../extension/search/ollama-scheduler.js)
 starts the helper and holds its lease for the corresponding local HTTP request.
 This is why the transports can remain distinct while still participating in shared
@@ -261,8 +261,8 @@ python3 tests/search/inference-ipc.py
 python3 tests/search/inference-manager.py
 python3 tests/search/model-residency.py
 python3 scripts/ci/check-inference-interface.py
-python3 scripts/ci/ci-test-runner.py verify
-python3 scripts/ci/ci-test-runner.py run commit
+python3 scripts/ci/test-runner.py verify
+python3 scripts/ci/test-runner.py run commit
 ~~~
 
 The required Checks workflow runs the shared manager, IPC, scheduler, residency,

@@ -29,7 +29,7 @@ import urllib.error
 from unittest.mock import patch
 
 SCRIPTS = Path(__file__).resolve().parents[2] / "scripts"
-spec = importlib.util.spec_from_file_location("sweetiebot_async_commit", SCRIPTS / "sweetiebot-async-commit.py")
+spec = importlib.util.spec_from_file_location("sweetiebot_async_commit", SCRIPTS / "commits" / "async.py")
 asynchronous = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(asynchronous)
 
@@ -67,7 +67,7 @@ class AsyncCommitTests(unittest.TestCase):
         return asynchronous.begin(
             self.git_exe, [], [], "1 file changed", "+Initial story",
             ["story.md"], False, "Story text",
-            str(SCRIPTS / "ai-commit.py"),
+            str(SCRIPTS / "commits" / "ai.py"),
             spawn=lambda *_a, **_k: SimpleNamespace(pid=os.getpid()),
         )
 
@@ -210,7 +210,7 @@ class AsyncCommitTests(unittest.TestCase):
 
         self.assertEqual(asynchronous.begin(
             self.git_exe, [], [], "1 file", "+Story", ["story.md"], False,
-            "Captured change", str(SCRIPTS / "ai-commit.py"), spawn=fail_spawn
+            "Captured change", str(SCRIPTS / "commits" / "ai.py"), spawn=fail_spawn
         ), 0)
         self.assertFalse(self.pending().exists())
         rows = self.log_rows()
@@ -264,7 +264,7 @@ class AsyncCommitTests(unittest.TestCase):
     def test_failed_provisional_commit_leaves_no_journal(self):
         code = asynchronous.begin(
             self.git_exe, [], [], "not empty", "not empty", ["missing.md"],
-            False, "", str(SCRIPTS / "ai-commit.py"),
+            False, "", str(SCRIPTS / "commits" / "ai.py"),
             spawn=lambda *_a, **_k: SimpleNamespace(pid=os.getpid()),
         )
         self.assertNotEqual(code, 0)

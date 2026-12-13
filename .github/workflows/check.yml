@@ -105,7 +105,7 @@ jobs:
         with:
           python-version: "3.x"
       - name: Verify exhaustive, exclusive test assignments
-        run: python3 scripts/ci/ci-test-runner.py verify
+        run: python3 scripts/ci/test-runner.py verify
 
   coreml-bridge:
     name: Compile optional Neural Engine bridge
@@ -171,7 +171,7 @@ jobs:
           node-version: "22"
       - name: Detect browser-test dependencies
         id: browser
-        run: python3 scripts/ci/ci-test-runner.py browser-needed "${{ matrix.group }}" >> "$GITHUB_OUTPUT"
+        run: python3 scripts/ci/test-runner.py browser-needed "${{ matrix.group }}" >> "$GITHUB_OUTPUT"
       - name: Ignore unavailable optional Microsoft feed during Chromium setup
         if: steps.browser.outputs.required == 'true'
         run: |
@@ -188,7 +188,7 @@ jobs:
           npm install --ignore-scripts --no-save --no-package-lock playwright@1.64.1
           ./node_modules/.bin/playwright install --with-deps chromium
       - name: Run ${{ matrix.label }} checks
-        run: python3 scripts/ci/ci-test-runner.py run "${{ matrix.group }}"
+        run: python3 scripts/ci/test-runner.py run "${{ matrix.group }}"
 
   worktree-window-handoff:
     name: Worktree window handoff (${{ matrix.os }})

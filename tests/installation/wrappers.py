@@ -50,14 +50,14 @@ class AiWrapperTests(unittest.TestCase):
             self.assertFalse(destination.exists())
 
             self.assertTrue(install.sync_ai_wrapper(destination=destination))
-            self.assertEqual(destination.read_bytes(), (install.HERE / "ai-commit.py").read_bytes())
+            self.assertEqual(destination.read_bytes(), (install.HERE / "commits" / "ai.py").read_bytes())
             sources = wrapper_dependencies.wrapper_files(install.HERE, destination)
             for target, source in sources.items():
                 self.assertEqual(target.read_bytes(), source.read_bytes())
                 self.assertTrue(target.stat().st_mode & 0o111)
             wrapper_dependencies.validate_imports(destination.parent)
             backend = destination.with_name("coreml-backend.py")
-            self.assertEqual(backend.read_bytes(), (install.HERE / "coreml-backend.py").read_bytes())
+            self.assertEqual(backend.read_bytes(), (install.HERE / "inference" / "coreml-backend.py").read_bytes())
             # Exercise the installed wrapper without source-tree imports.
             result = subprocess.run(
                 [sys.executable, str(destination), "--version"],
@@ -67,9 +67,9 @@ class AiWrapperTests(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertIn("git version", result.stdout)
             diagnostics = destination.with_name("sweetiebot-diagnostics.py")
-            self.assertEqual(diagnostics.read_bytes(), (install.HERE / "sweetiebot-diagnostics.py").read_bytes())
+            self.assertEqual(diagnostics.read_bytes(), (install.HERE / "diagnostics" / "runtime.py").read_bytes())
             async_worker = destination.with_name("sweetiebot-async-commit.py")
-            self.assertEqual(async_worker.read_bytes(), (install.HERE / "sweetiebot-async-commit.py").read_bytes())
+            self.assertEqual(async_worker.read_bytes(), (install.HERE / "commits" / "async.py").read_bytes())
             self.assertTrue(destination.stat().st_mode & 0o111)
             self.assertFalse(install.sync_ai_wrapper(check=True, destination=destination))
 
@@ -243,7 +243,7 @@ class AiWrapperTests(unittest.TestCase):
                     install.sync_ai_wrapper(check=True, destination=primary)
                 )
 
-            expected = (install.HERE / "ai-commit.py").read_bytes()
+            expected = (install.HERE / "commits" / "ai.py").read_bytes()
             helper = legacy.with_name(legacy.name + "-spellcheck.py")
             primary_helper = primary.with_name(primary.name + "-spellcheck.py")
             self.assertEqual(primary.read_bytes(), expected)
@@ -282,7 +282,7 @@ class AiWrapperTests(unittest.TestCase):
             spec.loader.exec_module(core)
             worker = core.load_post_commit_spellcheck()
             helper = destination.with_name(destination.name + "-spellcheck.py")
-            self.assertEqual(helper.read_bytes(), (install.HERE / "post-commit-spellcheck.py").read_bytes())
+            self.assertEqual(helper.read_bytes(), (install.HERE / "commits" / "post-spellcheck.py").read_bytes())
             with patch.object(worker, "CORE_PATH", str(destination)):
                 self.assertTrue(callable(worker.load_core().generate_message))
             install.sync_ai_wrapper(remove=True, destination=destination)
@@ -317,7 +317,7 @@ class AiWrapperTests(unittest.TestCase):
             )
             self.assertEqual(
                 destination.read_bytes(),
-                (install.HERE / "model-picker.py").read_bytes(),
+                (install.HERE / "models" / "picker.py").read_bytes(),
             )
             self.assertTrue(destination.stat().st_mode & 0o111)
 

@@ -139,7 +139,7 @@ class UpdateTests(unittest.TestCase):
                 'from pathlib import Path\n'
                 'def source_files():\n    return {Path("package.json"): Path("../package.json")}\n')
             self.assertTrue(self.real_import_check(root))
-            (scripts / 'sensitive-media.swift').unlink()
+            (scripts / 'sensitive' / 'media.swift').unlink()
             self.assertFalse(self.real_import_check(root))
 
     def test_new_script_resource_formats_survive_all_packaging_paths(self):
@@ -236,6 +236,19 @@ class UpdateTests(unittest.TestCase):
             self.assertTrue(update.release_retains_extension_html(candidate))
             workspace.write_text("# missing runtime inventory")
             self.assertFalse(update.release_retains_extension_html(candidate))
+
+    def test_grouped_sources_preserve_legacy_updater_contract(self):
+        root = Path(update.__file__).resolve().parent.parent
+        scripts = root / "scripts"
+        self.assertTrue((scripts / "extension-assets.py").is_file())
+        workspace = (scripts / "workspace-search.py").read_text()
+        self.assertIn("from extension_assets import", workspace)
+        self.assertIn("runtime_files", workspace)
+        browser = (scripts / "browser-pr.py").read_text()
+        grouped = (scripts / "github" / "browser-pr.py").read_text()
+        self.assertIn(update.SHARED_PROFILE_MARKER, browser)
+        self.assertIn(update.SHARED_PROFILE_MARKER, grouped)
+        self.assertTrue(update.release_retains_extension_html(root))
 
     def test_nested_images_survive_all_distribution_paths(self):
         import build_installer_app
@@ -399,12 +412,12 @@ class UpdateTests(unittest.TestCase):
             (cache / 'installed-revision').write_text('abc\n')
             payload = {
                 'scripts/install.py': 'installer', 'scripts/update.py': 'updater',
-                'scripts/repair.py': 'repair --core-only', 'scripts/codex-composer.py': 'new placeholders',
+                'scripts/repair.py': 'repair --core-only', 'scripts/codex/composer.py': 'new placeholders',
                 update.SHARED_PROFILE_SOURCE.as_posix(): update.SHARED_PROFILE_MARKER,
                     update.THINKING_ASSET.as_posix(): 'thinking guard',
-                'scripts/ai-commit.py': 'current Git wrapper',
-                'scripts/sweetiebot-async-commit.py': 'current async helper',
-                'scripts/post-commit-spellcheck.py': 'current spellcheck helper',
+                'scripts/commits/ai.py': 'current Git wrapper',
+                'scripts/commits/async.py': 'current async helper',
+                'scripts/commits/post-spellcheck.py': 'current spellcheck helper',
                 'extension/commits/spellcheck/post-commit-notice.js': 'current notice handler',
                 'extension/package.json': '{"publisher":"pony-factor","name":"sweetiebot-scm","version":"0.3.2"}',
             }
@@ -436,13 +449,13 @@ class UpdateTests(unittest.TestCase):
                     target.parent.mkdir(parents=True, exist_ok=True)
                     target.write_bytes(source.read_bytes())
             wrapper.parent.mkdir()
-            wrapper.write_text(payload['scripts/ai-commit.py'])
-            helper.write_text(payload['scripts/post-commit-spellcheck.py'])
+            wrapper.write_text(payload['scripts/commits/ai.py'])
+            helper.write_text(payload['scripts/commits/post-spellcheck.py'])
             wrapper.chmod(0o755)
             helper.chmod(0o755)
             async_helper = wrapper.with_name('sweetiebot-async-commit.py')
             self.assertIsNotNone(prepare())
-            async_helper.write_text(payload['scripts/sweetiebot-async-commit.py'])
+            async_helper.write_text(payload['scripts/commits/async.py'])
             async_helper.chmod(0o755)
             self.assertIsNotNone(prepare())
             for target, source in wrapper_dependencies.wrapper_files(cache / 'candidate/scripts', wrapper).items():
@@ -470,7 +483,7 @@ class UpdateTests(unittest.TestCase):
             helper.chmod(0o755)
             self.assertIsNone(prepare())
             self.assertIsNotNone(prepare(force=True))
-            (installed / 'scripts/codex-composer.py').write_text('old composer')
+            (installed / 'scripts/codex/composer.py').write_text('old composer')
             self.assertIsNotNone(prepare())
-            (installed / 'scripts/codex-composer.py').unlink()
+            (installed / 'scripts/codex/composer.py').unlink()
             self.assertIsNotNone(prepare())

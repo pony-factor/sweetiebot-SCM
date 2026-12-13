@@ -40,7 +40,7 @@ async function asyncCommitPending(repository, { background = true, refs = ['HEAD
   // If a real checkout's metadata cannot be inspected, fail closed.
   try {
     const installedScript = path.join(__dirname, '../background-commit.py');
-    const script = existsSync(installedScript) ? installedScript : path.join(__dirname, '../../scripts/background-commit.py');
+    const script = existsSync(installedScript) ? installedScript : path.join(__dirname, '../../scripts/commits/background.py');
     const { stdout } = await promisify(execFile)(resolvePythonExecutable(), [
       script, background ? '--pending' : '--pending-legacy', ...refs
     ], { cwd: root, timeout: 10000 });
@@ -435,7 +435,7 @@ async function autoPullDefaultWorktree(repository, openRoots = new Set(), attemp
 
 async function cleanupMergedBranch(repository, branch) {
   const installedScript = path.join(__dirname, '../prune-merged-branches.py');
-  const script = existsSync(installedScript) ? installedScript : path.join(__dirname, '../../scripts/prune-merged-branches.py');
+  const script = existsSync(installedScript) ? installedScript : path.join(__dirname, '../../scripts/branches/prune-merged.py');
   await promisify(execFile)(process.platform === 'win32' ? 'python' : 'python3', [
     script, '--force', '--repo', repository.rootUri.fsPath, `--branch=${branch}`
   ], { timeout: 120000 });
@@ -810,7 +810,7 @@ async function createBranch(repository, { defaultBranch, remote, names, isolateB
         // pending-job checkout gate. The original tip is pinned under that lock.
         const localScript = path.join(__dirname, '../background-commit.py');
         const script = existsSync(localScript) ? localScript
-          : path.join(__dirname, '../../scripts/background-commit.py');
+          : path.join(__dirname, '../../scripts/commits/background.py');
         await promisify(execFile)(resolvePythonExecutable(), [
           script, '--fork-verified', `refs/heads/${continueFromBranch}`,
           branch, `refs/heads/${continueFromBranch}`, originalTip
@@ -861,7 +861,7 @@ async function createBranch(repository, { defaultBranch, remote, names, isolateB
   }
   if (unfinishedBase || await asyncCommitPending(repository, { refs: [`refs/heads/${defaultBranch}`] })) {
     const installedScript = path.join(__dirname, '../background-commit.py');
-    const script = existsSync(installedScript) ? installedScript : path.join(__dirname, '../../scripts/background-commit.py');
+    const script = existsSync(installedScript) ? installedScript : path.join(__dirname, '../../scripts/commits/background.py');
     forkScript = script;
   } else if (repository.state.indexChanges?.length || repository.state.workingTreeChanges?.length) {
     // Preserve pending edits and their staging by avoiding a remote merge.

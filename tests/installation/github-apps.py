@@ -62,7 +62,9 @@ class AppSettingsTests(unittest.TestCase):
                 module = root / layout
                 module.parent.mkdir(parents=True)
                 module.touch()
-                with patch.object(github_apps, '__file__', str(root / 'scripts/github-apps.py')), \
+                (root / 'scripts').mkdir(exist_ok=True)
+                (root / 'scripts/importaliases.py').touch()
+                with patch.object(github_apps, '__file__', str(root / 'scripts/github/apps.py')), \
                         patch.object(github_apps, 'run_node', return_value=Mock(
                             returncode=0, stdout='{"login":"kefania-pony[bot]"}')) as run:
                     result = github_apps.check_connection('kefania', 'owner/repo')
@@ -91,7 +93,9 @@ exports.getRoleInstallationToken = async (role, repository, options = {}) => {
   return {login: role + '-pony[bot]'};
 };
 """)
-            with patch.object(github_apps, '__file__', str(root / 'scripts/github-apps.py')):
+            (root / 'scripts').mkdir(exist_ok=True)
+            (root / 'scripts/importaliases.py').touch()
+            with patch.object(github_apps, '__file__', str(root / 'scripts/github/apps.py')):
                 self.assertIn('Connected as kefania-pony[bot]',
                               github_apps.check_connection('kefania', 'owner/repo')['message'])
                 with self.assertRaisesRegex(RuntimeError, 'Missing Checks: Read'):

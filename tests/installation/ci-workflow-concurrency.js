@@ -86,8 +86,8 @@ try {
   for (const name of [
     'scripts/ci/check-codex-queue-compatibility.py',
     'scripts/importaliases.py',
-    'scripts/codex-queued-edit.py',
-    'scripts/codex-composer.py',
+    'scripts/codex/queued-edit.py',
+    'scripts/codex/composer.py',
     'assets/codex/queued-edit.js',
     'assets/codex/queued-edit-bridge.js',
     'assets/codex/clipboard-submit.js',

@@ -7,7 +7,7 @@ import unittest
 
 spec = importlib.util.spec_from_file_location(
     "inference_runner_identity", Path(__file__).resolve().parents[2] /
-    "scripts" / "inference-runner-identity.py")
+    "scripts" / "inference" / "request-runner-identity.py")
 identity = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(identity)
 

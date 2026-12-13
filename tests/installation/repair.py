@@ -125,14 +125,14 @@ class RepairTests(unittest.TestCase):
             with patch.object(install, 'write_pair') as write:
                 install.main()
                 write.assert_not_called()
-            self.assertEqual(helper.read_bytes(), (install.HERE / 'post-commit-spellcheck.py').read_bytes())
+            self.assertEqual(helper.read_bytes(), (install.HERE / 'commits' / 'post-spellcheck.py').read_bytes())
             self.assertEqual(notice.read_bytes(), (workspace_search.SOURCE / 'commits' / 'spellcheck' / notice.name).read_bytes())
             self.assertFalse(install.sync_ai_wrapper(check=True, destination=wrapper_path))
             self.assertFalse(workspace_search.sync_extension(check=True, settings=dict(toolkit_settings.DEFAULT_SETTINGS)))
             picker.assert_not_called()
             picker_path.write_text('stale installed picker')
             install.main()
-            self.assertEqual(picker_path.read_bytes(), (install.HERE / 'model-picker.py').read_bytes())
+            self.assertEqual(picker_path.read_bytes(), (install.HERE / 'models' / 'picker.py').read_bytes())
             self.assertTrue(picker_path.stat().st_mode & 0o111)
 
     def test_bundled_repair_has_workbench_assets(self):

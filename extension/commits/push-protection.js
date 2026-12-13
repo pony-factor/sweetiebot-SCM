@@ -10,7 +10,7 @@ const path = require('node:path');
 const candidates = [
   path.join(__dirname, 'push-protection.py'),
   path.join(__dirname, '../push-protection.py'),
-  path.join(__dirname, '../../scripts/push-protection.py')
+  path.join(__dirname, '../../scripts/sensitive/push-protection.py')
 ];
 const scanner = () => {
   const script = candidates.find(existsSync);
