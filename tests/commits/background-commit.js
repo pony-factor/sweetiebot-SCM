@@ -209,6 +209,13 @@ async function run() {
   poll();
   await new Promise(setImmediate);
   assert.deepEqual(warnings, [status.ollamaWarning], 'the same Ollama failure is shown once');
+  const previousWarnings = warnings.slice();
+  status = { ollamaWarning: 'The shared inference manager could not read the local model inventory. Repair Sweetiebot.' };
+  poll();
+  await new Promise(setImmediate);
+  poll();
+  await new Promise(setImmediate);
+  assert.deepEqual(warnings, previousWarnings, 'model inventory failures do not display a popup');
   nextWarningChoice = 'View scan report';
   status = { sensitiveScans: [{
     id: 'scan-job', commit: '1'.repeat(40), filesScanned: 2,
