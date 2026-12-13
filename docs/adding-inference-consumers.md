@@ -190,7 +190,7 @@ cancellation, and uncertain generation outcomes. Use fake clients, local fixture
 and synthetic responses; the required CI suite must not download model weights or
 depend on a live Ollama or Core ML installation.
 
-Register the test in scripts/ci/ci-test-groups.json, normally in the commit group
+Register the test in scripts/ci/test-groups.json, normally in the commit group
 for inference consumer regressions. Keep the source-policy check in that group,
 and do not weaken its allowlist. Update the
 [consumer inventory](local-inference-inventory.md) when the feature or its transport
@@ -203,8 +203,8 @@ python3 scripts/ci/check-inference-interface.py
 python3 scripts/ci/check-inference-request-schema.py
 python3 tests/search/inference-ipc.py
 python3 tests/search/inference-manager.py
-python3 scripts/ci/ci-test-runner.py verify
-python3 scripts/ci/ci-test-runner.py run commit
+python3 scripts/ci/test-runner.py verify
+python3 scripts/ci/test-runner.py run commit
 ~~~
 
 The CI test-group inventory is authoritative. A test file that is not registered

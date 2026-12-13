@@ -28,7 +28,7 @@ from unittest.mock import patch
 
 
 ROOT = Path(__file__).resolve().parent.parent.parent
-SCRIPT = ROOT / "scripts/ci/ci-test-runner.py"
+SCRIPT = ROOT / "scripts/ci/test-runner.py"
 SPEC = importlib.util.spec_from_file_location("sweetiebot_ci_test_runner", SCRIPT)
 ci = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(ci)

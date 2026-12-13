@@ -27,7 +27,7 @@ import sys
 import time
 
 ROOT = Path(__file__).resolve().parents[2]
-CONFIG = Path(__file__).resolve().with_name("ci-test-groups.json")
+CONFIG = Path(__file__).resolve().with_name("test-groups.json")
 EXECUTION_UNAVAILABLE = 125  # Distinguish a failed spawn from a failed test.
 
 # Explicit regression contract for the consumers in docs/local-inference-inventory.md.

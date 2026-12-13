@@ -111,7 +111,7 @@ Existing coverage includes [commit generation](../tests/commits/title-generation
 [sensitive text](../tests/commits/sensitive-context.py),
 [sensitive media](../tests/commits/sensitive-media.py), and
 [settings model setup](../tests/installation/model-setup.py).
-See the [CI test inventory](../scripts/ci/ci-test-groups.json).
+See the [CI test inventory](../scripts/ci/test-groups.json).
 
 For subsequent migration changes, reconcile each row with the scheduler's
 entry points and test that all managed clients enter the shared admission
@@ -126,7 +126,7 @@ verified; those require a running supported installation and later tasks.
 
 The existing required Checks workflow runs the migration regression files in
 its ordinary test groups, without a second overlapping suite. The inventory
-validator in `scripts/ci/ci-test-runner.py` requires every file in the explicit
+validator in `scripts/ci/test-runner.py` requires every file in the explicit
 `INFERENCE_REGRESSIONS` feature map to remain assigned to an ordinary group.
 The installation CI routing regression also checks that each owner is in the
 workflow matrix and that removing any mapped file is detected.
@@ -146,8 +146,8 @@ workflow matrix and that removing any mapped file is detected.
 | Settings and standalone model selection | Installation and configuration; Browser and UI |
 | Shared manager, IPC, scheduling, lifecycle, and local transport | Commit system; Security and workspace trust; Installation and configuration |
 
-Run `python3 scripts/ci/ci-test-runner.py verify` to check the inventory, then
-run each owning group with `python3 scripts/ci/ci-test-runner.py run GROUP`
+Run `python3 scripts/ci/test-runner.py verify` to check the inventory, then
+run each owning group with `python3 scripts/ci/test-runner.py run GROUP`
 using the Python, Node, and browser dependencies configured by Checks. The
 feature map is an assignment guarantee, not a claim that tests passed; inspect
 the required CI result for the exact PR head. The fixtures cover Sweetiebot's

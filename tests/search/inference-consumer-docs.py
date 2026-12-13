@@ -65,7 +65,7 @@ class InferenceConsumerGuideTests(unittest.TestCase):
 
     def test_test_is_registered_in_required_commit_group(self):
         groups = json.loads(
-            (ROOT / "scripts/ci/ci-test-groups.json").read_text(encoding="utf-8")
+            (ROOT / "scripts/ci/test-groups.json").read_text(encoding="utf-8")
         )
         self.assertIn("search/inference-consumer-docs.py", groups["groups"]["commit"]["tests"])
 

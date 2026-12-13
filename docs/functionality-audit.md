@@ -1,6 +1,6 @@
 # Comprehensive functionality audit
 
-**Audited baseline:** [`main` at 4515636](https://github.com/pony-factor/sweetiebot-SCM/commit/45156363d259a007a6d20258c4f08f53a109004a) (2026-10-26). Examined the [README](../README.md), [extension manifest](../extension/package.json), [activation code](../extension/extension.js), major source modules, the [CI test inventory](../scripts/ci/ci-test-groups.json), and the [workflow](../.github/workflows/check.yml). This is a **source-and-documentation audit**, not an executed macOS end-to-end certification.
+**Audited baseline:** [`main` at 4515636](https://github.com/pony-factor/sweetiebot-SCM/commit/45156363d259a007a6d20258c4f08f53a109004a) (2026-10-26). Examined the [README](../README.md), [extension manifest](../extension/package.json), [activation code](../extension/extension.js), major source modules, the [CI test inventory](../scripts/ci/test-groups.json), and the [workflow](../.github/workflows/check.yml). This is a **source-and-documentation audit**, not an executed macOS end-to-end certification.
 
 ## Feature and regression inventory
 

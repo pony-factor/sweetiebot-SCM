@@ -275,7 +275,7 @@ Most model inference stays on local Ollama. Operational diagnostics are designed
 Useful repository checks:
 
 ```sh
-python3 scripts/ci/ci-test-runner.py verify
+python3 scripts/ci/test-runner.py verify
 PYTHONPATH=scripts python3 -m unittest discover -s tests -t . -p '*.py'
 python3 scripts/install.py --check
 ```

@@ -261,8 +261,8 @@ python3 tests/search/inference-ipc.py
 python3 tests/search/inference-manager.py
 python3 tests/search/model-residency.py
 python3 scripts/ci/check-inference-interface.py
-python3 scripts/ci/ci-test-runner.py verify
-python3 scripts/ci/ci-test-runner.py run commit
+python3 scripts/ci/test-runner.py verify
+python3 scripts/ci/test-runner.py run commit
 ~~~
 
 The required Checks workflow runs the shared manager, IPC, scheduler, residency,

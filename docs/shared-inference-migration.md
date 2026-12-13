@@ -196,8 +196,8 @@ python3 tests/search/inference-manager.py
 python3 tests/search/model-residency.py
 python3 tests/search/inference-runner-identity.py
 python3 scripts/ci/check-inference-interface.py
-python3 scripts/ci/ci-test-runner.py verify
-python3 scripts/ci/ci-test-runner.py run commit
+python3 scripts/ci/test-runner.py verify
+python3 scripts/ci/test-runner.py run commit
 python3 scripts/install.py --check
 ~~~
 
@@ -216,4 +216,4 @@ best-effort operational evidence, not an audit log or proof of answer quality.
 - [Installation and repair](installation-and-repair.md)
 - [Troubleshooting](troubleshooting.md)
 - [Inference interface policy check](../scripts/ci/check-inference-interface.py)
-- [CI test inventory](../scripts/ci/ci-test-groups.json)
+- [CI test inventory](../scripts/ci/test-groups.json)

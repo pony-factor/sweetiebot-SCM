@@ -49,13 +49,13 @@ double-clicked on macOS or run with `bash scripts/install.command`. It builds
 
 - `github/apps.py`, `github/apps-ui.py`, `github/bot-avatars.py`: GitHub App integration and avatar rendering.
 - `github/pr.py`, `github/pr-reactions.py`, `github/browser-pr.py`: GitHub PR integration.
-- `ci/ci-test-runner.py`: CI inventory validation and suite execution.
-- `ci/ci-test-groups.json`: exclusive test-suite assignments and syntax checks.
+- `ci/test-runner.py`: CI inventory validation and suite execution.
+- `ci/test-groups.json`: exclusive test-suite assignments and syntax checks.
 
 All implementation families use responsibility-based subdirectories without redundant filename prefixes. The import alias resolver and packaging mappings preserve established flat Python module names and installed extension paths. The repair bundle retains the grouped source layout. The stable installer/update/repair entry points and Python import bootstrap remain at the root. The three small compatibility entry points for browser PR, extension assets, and workspace search keep older installed updaters able to verify and load the grouped release; implementations are in the subdirectories. CI-specific files are grouped under `ci/`.
 
 Run inventory verification with:
 
 ```sh
-python3 scripts/ci/ci-test-runner.py verify
+python3 scripts/ci/test-runner.py verify
 ```
