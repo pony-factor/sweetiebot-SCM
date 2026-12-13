@@ -9,7 +9,11 @@ const { execFile } = require('node:child_process');
 const { promisify } = require('node:util');
 const { humanSquashMerge } = require('../../extension/merge/local-human-squash');
 const { collectChangeInventory } = require('../../extension/merge/sync-audit');
+const { inspectGitPublicationPlan } = require('../../extension/commits/push-protection');
 const run = promisify(execFile);
+// This suite tests real Git resolution; the scanner has dedicated integration coverage.
+const inspectPublicationPlan = (runner, options) =>
+  inspectGitPublicationPlan(async () => ({ stdout: '', stderr: '' }), options);
 
 (async () => {
  for (const resolving of [true, false]) {
@@ -132,7 +136,7 @@ const run = promisify(execFile);
     })));
     const webModelNumber = '7.2';
     const attempt = (overrides = {}) => humanSquashMerge('owner/repo', 12, {
-      api, git: localGit, getAppActor: async () => null, expected, operation: 'sync', resolutionPatch, decisions, changeAudit, assistantModelNumber: webModelNumber,
+      api, git: localGit, getAppActor: async () => null, inspectPublicationPlan, expected, operation: 'sync', resolutionPatch, decisions, changeAudit, assistantModelNumber: webModelNumber,
       publicationDirectory:path.join(root,'receipts'),
       temporaryDirectory: () => fs.mkdtemp(path.join(root, 'executor-')), ...overrides
     });
@@ -281,7 +285,7 @@ const run = promisify(execFile);
     }
     assert.equal(await branch('main'), baseSha);
     const progress = [];
-    const result = await humanSquashMerge('owner/repo', 12, { api: dependentApi, git: localGit, getAppActor: async () => null,
+    const result = await humanSquashMerge('owner/repo', 12, { api: dependentApi, git: localGit, getAppActor: async () => null, inspectPublicationPlan,
       onProgress: event => progress.push(event), localGitMerge:true,
       expected: { ...expected, headSha: incremental.sha },
       publicationDirectory:path.join(root,'receipts'),
@@ -437,7 +441,7 @@ async function successiveMerges(checkState, appMode = false, keepBaseMode) {
      head: 'feature-' + number, headSha: heads[number], base: 'main' })) };
    batch = await createMergeBatch(selection, { api, destination: 'https://chatgpt.com/',
      execute: (input, selected) => executeResolution(input, selected, { merge: (repository, number, options) =>
-       humanSquashMerge(repository, number, { ...options, nativeAPI:appMode?()=>assert.fail('No human-token finalization in App mode'):undefined, api: appMode ? ()=>assert.fail('No user API in App bulk handoff') : api,
+       humanSquashMerge(repository, number, { ...options, inspectPublicationPlan, nativeAPI:appMode?()=>assert.fail('No human-token finalization in App mode'):undefined, api: appMode ? ()=>assert.fail('No user API in App bulk handoff') : api,
          getAppActor: async()=>appMode ? { api, gitToken:async()=> 'fixture-app-token', author:bot } : null,
          git: localGit, publicationDirectory:path.join(root,'receipts'), checkOptions: { timeoutMs: 0 },
          temporaryDirectory: () => fs.mkdtemp(path.join(root, 'executor-')) }) }) });
