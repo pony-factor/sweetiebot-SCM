@@ -9,6 +9,7 @@ const { execFile } = require('node:child_process');
 const { promisify } = require('node:util');
 const { humanSquashMerge } = require('../../extension/merge/local-human-squash');
 const { collectChangeInventory } = require('../../extension/merge/sync-audit');
+const { inspectGitPublicationPlan, guardRemotePublication } = require('../../extension/commits/push-protection');
 const run = promisify(execFile);
 
 (async () => {
@@ -55,6 +56,11 @@ const run = promisify(execFile);
     let merged = false, closed = false, pushed = false;
     let stalePushReads = 0;
     const pushes = [];
+    let lastPlan;
+    const inspectPublicationPlan = (runner, options) => {
+      lastPlan = options;
+      return inspectGitPublicationPlan(async () => ({ stdout: '', stderr: '' }), options);
+    };
     const branch = name => git('--git-dir=' + remote, 'rev-parse', 'refs/heads/' + name);
     const author = { name: 'John Wooten', email: 'human@example.test' };
     const botLogin = 'codex-pony[bot]';
@@ -82,13 +88,17 @@ const run = promisify(execFile);
           author: { name: 'codex-pony[bot]', email: '326443430+codex-pony[bot]@users.noreply.github.com' }, message: originalMessage } }
       ];
       if (endpoint.endsWith('/pulls/12/merge') && method === 'PUT') {
-        const head = await branch('feature');
-        assert(fields.includes('sha=' + head));
-        assert(fields.includes('merge_method=squash'));
-        const field = key => fields.find(value => value.startsWith(key + '=')).slice(key.length + 1);
+        const values = Object.fromEntries(fields.filter((_,i)=>i%2).map(value=>{
+          const index=value.indexOf('='); return [value.slice(0,index),value.slice(index+1)];
+        }));
+        guardRemotePublication(endpoint,method,values);
+        assert(lastPlan,'The REST merge must consume a locally inspected plan');
+        assert.equal(values.sha,lastPlan.headSha);
+        assert.equal(values.merge_method,'squash');
+        await git('--git-dir='+remote,'fetch','--quiet',lastPlan.root,lastPlan.localSha);
         const sha = await git('--git-dir=' + remote, '-c', 'user.name=' + botLogin,
-          '-c', 'user.email=bot@example.test', 'commit-tree', head + '^{tree}', '-p', baseSha,
-          '-m', field('commit_title') + '\n\n' + field('commit_message'));
+          '-c', 'user.email=bot@example.test', 'commit-tree', lastPlan.localSha + '^{tree}', '-p', baseSha,
+          '-m', values.commit_title + '\n\n' + values.commit_message);
         await git('--git-dir=' + remote, 'update-ref', 'refs/heads/main', sha, baseSha);
         merged = true;
         return { merged: true, sha };
@@ -96,7 +106,8 @@ const run = promisify(execFile);
       if (endpoint.includes('/commits/')) {
         const sha = endpoint.split('/').at(-1);
         const [name,email,cn,ce,...body] = (await git('--git-dir='+remote,'show','-s','--format=%an%x00%ae%x00%cn%x00%ce%x00%B',sha)).split('\0');
-        return {author:{login:name===botLogin?botLogin:'human'},commit:{author:{name,email},committer:{name:cn,email:ce},message:body.join('\0')},
+        return {author:{login:name===botLogin?botLogin:'human'},commit:{author:{name,email},committer:{name:cn,email},message:body.join('\0'),
+          tree:{sha:await git('--git-dir='+remote,'rev-parse',sha+'^{tree}')}},
           parents:(await git('--git-dir='+remote,'show','-s','--format=%P',sha)).split(' ').map(sha=>({sha}))};
       }
       if (endpoint.endsWith('/pulls/12') && method === 'PATCH') { closed=true; return {}; }
@@ -132,7 +143,7 @@ const run = promisify(execFile);
     })));
     const webModelNumber = '7.2';
     const attempt = (overrides = {}) => humanSquashMerge('owner/repo', 12, {
-      api, git: localGit, getAppActor: async () => null, expected, operation: 'sync', resolutionPatch, decisions, changeAudit, assistantModelNumber: webModelNumber,
+      api, git: localGit, getAppActor: async () => null, inspectPublicationPlan, expected, operation: 'sync', resolutionPatch, decisions, changeAudit, assistantModelNumber: webModelNumber,
       publicationDirectory:path.join(root,'receipts'),
       temporaryDirectory: () => fs.mkdtemp(path.join(root, 'executor-')), ...overrides
     });
@@ -281,7 +292,7 @@ const run = promisify(execFile);
     }
     assert.equal(await branch('main'), baseSha);
     const progress = [];
-    const result = await humanSquashMerge('owner/repo', 12, { api: dependentApi, git: localGit, getAppActor: async () => null,
+    const result = await humanSquashMerge('owner/repo', 12, { api: dependentApi, git: localGit, getAppActor: async () => null, inspectPublicationPlan, inspectPublicationPlan,
       onProgress: event => progress.push(event), localGitMerge:true,
       expected: { ...expected, headSha: incremental.sha },
       publicationDirectory:path.join(root,'receipts'),
@@ -350,6 +361,12 @@ async function successiveMerges(checkState, appMode = false, keepBaseMode) {
    const author = { name: 'John Wooten', email: 'human@example.test' };
    const bot = { name: 'lindsey-fixture[bot]', email: '123+lindsey-fixture[bot]@users.noreply.github.com' };
    const merged = new Set(), closed = new Set();
+    let lastPlan;
+    const inspectPublicationPlan = (runner, options) => {
+      lastPlan = options;
+      return inspectGitPublicationPlan(async () => ({ stdout: '', stderr: '' }), options);
+    };
+   let mergeGuardedByGraphQL = false;
    const thirdCheckHead = heads[3];
    const title = number => number === 1 ? '🐛 Correct the multiplier' : number === 2 ? '✨ Add optional tax' : '✨ Add independent feature';
    const snapshot = async number => {
@@ -373,13 +390,16 @@ async function successiveMerges(checkState, appMode = false, keepBaseMode) {
       const [name,email,committerName,committerEmail,...body] = (await git('--git-dir=' + remote,
         'show','-s','--format=%an%x00%ae%x00%cn%x00%ce%x00%B',sha)).split('\0');
       return { sha, author: name === bot.name ? {type:'Bot',login:bot.name} : {type:'User',login:'human'},
-        commit: { author:{name,email}, committer:{name:committerName,email:committerEmail}, message:body.join('\0') },
+        commit: { author:{name,email}, committer:{name:committerName,email:committerEmail}, message:body.join('\0'),
+          tree:{sha:await git('--git-dir=' + remote,'rev-parse',sha+'^{tree}')} },
         parents:(await git('--git-dir=' + remote, 'show', '-s', '--format=%P', sha)).split(' ').filter(Boolean).map(sha=>({sha})) };
     };
    const api = async (endpoint, method, fields) => {
      if(endpoint==='graphql') {
        assert.equal(method,'POST');
-       const query=fields[1];
+       const query=fields[1].slice('query='.length);
+       guardRemotePublication(endpoint,method,{query});
+       mergeGuardedByGraphQL = true;
        const value=key=>JSON.parse(query.match(new RegExp(key+':("(?:[^"\\\\]|\\\\.)*")'))[1]);
        const number=Number(value('pullRequestId').replace('PR_fixture_',''));
        assert.equal(value('authorEmail'),author.email);
@@ -412,22 +432,30 @@ async function successiveMerges(checkState, appMode = false, keepBaseMode) {
      if (endpoint.includes('/commits/')) return commit(endpoint.split('/').at(-1));
      const number = Number(endpoint.split('/')[4]);
      if (endpoint.endsWith('/merge') && method === 'PUT') {
-       const head = await branch('feature-' + number), base = await branch('main');
-       assert(fields.includes('sha=' + head));
-       assert(fields.includes('merge_method=squash'), 'Human-opened PRs prefer a native squash without rewriting');
-       const message = fields.find(value => value.startsWith('commit_title=')).slice('commit_title='.length) + '\n\n' +
-         fields.find(value => value.startsWith('commit_message=')).slice('commit_message='.length);
-       const messageFile = path.join(root, 'native-squash-message');
-       await fs.writeFile(messageFile, message);
-       const mergedTree = await git('--git-dir=' + remote, 'merge-tree', '--write-tree', base, head);
-        const squash = await git('--git-dir=' + remote,
-          ...(appMode ? require('../../extension/github/app-commit-identity').commitIdentityArgs(author,{name:'GitHub',email:'noreply@github.com'}) : []),
-          'commit-tree', mergedTree, '-p', base, '-F', messageFile);
-       await git('--git-dir=' + remote, 'update-ref', 'refs/heads/main', squash, base);
-       merged.add(number);
-       return { merged: true, sha: squash };
-     }
-     if (number && method === 'PATCH') { closed.add(number); return snapshot(number); }
+        const values = Object.fromEntries(fields.filter((_,i)=>i%2).map(value=>{
+          const index=value.indexOf('='); return [value.slice(0,index),value.slice(index+1)];
+        }));
+        if (!mergeGuardedByGraphQL) guardRemotePublication(endpoint,method,values);
+         mergeGuardedByGraphQL = false;
+        assert(lastPlan,'The batch merge must consume a locally inspected plan');
+        const head = await branch('feature-' + number), base = await branch('main');
+        assert.equal(values.sha,head);
+        assert.equal(values.sha,lastPlan.headSha);
+        assert.equal(values.merge_method,'squash');
+        assert.equal(lastPlan.baseSha,base);
+        await git('--git-dir='+remote,'fetch','--quiet',lastPlan.root,lastPlan.localSha);
+        const message = values.commit_title + '\n\n' + values.commit_message;
+        assert.equal(message,lastPlan.message);
+        // commit-tree takes separate Git identity configuration, not commit's --author option.
+        const squash = await git('--git-dir=' + remote, '-c', 'committer.name=GitHub',
+          '-c', 'committer.email=noreply@github.com', '-c', 'author.name='+author.name,
+          '-c', 'author.email='+author.email, 'commit-tree', lastPlan.localSha+'^{tree}',
+          '-p', lastPlan.baseSha, '-m', message);
+        await git('--git-dir=' + remote, 'update-ref', 'refs/heads/main', squash, base);
+        merged.add(number);
+        return { merged: true, sha: squash };
+      }
+      if (number && method === 'PATCH') { closed.add(number); return snapshot(number); }
      if (number) return snapshot(number);
      throw Error('Unexpected endpoint ' + endpoint);
    };
@@ -437,7 +465,7 @@ async function successiveMerges(checkState, appMode = false, keepBaseMode) {
      head: 'feature-' + number, headSha: heads[number], base: 'main' })) };
    batch = await createMergeBatch(selection, { api, destination: 'https://chatgpt.com/',
      execute: (input, selected) => executeResolution(input, selected, { merge: (repository, number, options) =>
-       humanSquashMerge(repository, number, { ...options, nativeAPI:appMode?()=>assert.fail('No human-token finalization in App mode'):undefined, api: appMode ? ()=>assert.fail('No user API in App bulk handoff') : api,
+       humanSquashMerge(repository, number, { ...options, inspectPublicationPlan, nativeAPI:appMode?()=>assert.fail('No human-token finalization in App mode'):undefined, api: appMode ? ()=>assert.fail('No user API in App bulk handoff') : api,
          getAppActor: async()=>appMode ? { api, gitToken:async()=> 'fixture-app-token', author:bot } : null,
          git: localGit, publicationDirectory:path.join(root,'receipts'), checkOptions: { timeoutMs: 0 },
          temporaryDirectory: () => fs.mkdtemp(path.join(root, 'executor-')) }) }) });
@@ -467,7 +495,7 @@ async function successiveMerges(checkState, appMode = false, keepBaseMode) {
      return response.json();
    };
    const first = await submit(batch.url, 1);
-   assert.equal(first.results[0].status, 'merged');
+   assert.equal(first.results[0].status, 'merged', JSON.stringify(first));
    assert.equal(await branch('feature-1'), heads[1],
      'Squash publication leaves the original PR branch intact');
    const conflict = await submit(first.continueUrl, 2);

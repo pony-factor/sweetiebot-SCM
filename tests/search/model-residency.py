@@ -1,9 +1,10 @@
 """Test the shared manager's model residency observations without model weights."""
 import importlib.util
-from pathlib import Path
+import re
 import sys
 import threading
 import unittest
+from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 SPEC = importlib.util.spec_from_file_location("model_residency", ROOT / "scripts/model-residency.py")
@@ -185,6 +186,11 @@ class StartupPrewarmTests(unittest.TestCase):
         ])
         self.assertEqual(self.warm("model:latest"), [])
         self.assertEqual(len(self.requests), 2)
+        events = self.scheduler.read_inference_diagnostics(self.directory)
+        self.assertEqual([(e["event"], e["model_count"]) for e in events],
+                         [("model_prewarmed", 1)])
+        self.assertNotIn("model:latest", (self.directory / "inference.jsonl").read_text())
+        self.assertNotIn(self.digest, (self.directory / "inference.jsonl").read_text())
 
     def test_memory_unknown_or_low_never_loads(self):
         from unittest.mock import patch
@@ -218,6 +224,108 @@ class StartupPrewarmTests(unittest.TestCase):
         with patch.object(self.scheduler, "prewarm_request", side_effect=OSError):
             self.assertEqual(self.warm("model:latest"), [])
         self.assertEqual(self.warm("model:latest"), ["model:latest"])
+
+
+    def test_unload_idle_exact_tag_and_confirm_inventory(self):
+        from unittest.mock import patch
+        self.running.append({"name": "model:latest", "digest": self.digest})
+
+        def unload(endpoint, payload=None):
+            self.requests.append((endpoint, payload))
+            if endpoint == "/api/tags":
+                return {"models": self.installed}
+            self.running.clear()
+            return {"done": True}
+
+        with patch.object(self.scheduler, "prewarm_request", side_effect=unload):
+            self.assertEqual(self.scheduler.unload_idle_model("model:latest", self.directory), "unloaded")
+            self.assertEqual(self.scheduler.unload_idle_model("model:latest", self.directory), "not-resident")
+        self.assertEqual(self.requests, [
+            ("/api/tags", None),
+            ("/api/generate", {"model": "model:latest", "stream": False, "keep_alive": 0}),
+        ])
+        events = self.scheduler.read_inference_diagnostics(self.directory)
+        self.assertEqual([(e["event"], e["model_count"]) for e in events],
+                         [("model_unloaded", 1)])
+        self.assertNotIn("model:latest", (self.directory / "inference.jsonl").read_text())
+
+    def test_unload_refuses_busy_invalid_unknown_and_alias(self):
+        import os
+        from unittest.mock import patch
+        unload = lambda name: self.scheduler.unload_idle_model(name, self.directory)
+        self.assertEqual(unload("model"), "invalid")
+        self.assertEqual(unload("model:cloud"), "invalid")
+        self.running.append({"name": "model:latest", "digest": self.digest})
+        fd = self.scheduler.open_lock(self.directory / "active.lock")
+        try:
+            self.assertTrue(self.scheduler.try_lock(fd, shared=True))
+            self.assertEqual(unload("model:latest"), "busy")
+        finally:
+            os.close(fd)
+        ticket = self.directory / ("ticket-0-1-" + "a" * 32)
+        ticket.touch()
+        self.assertEqual(unload("model:latest"), "busy")
+        ticket.unlink()
+        with patch.object(self.scheduler, "probe_running_models", side_effect=OSError):
+            self.assertEqual(unload("model:latest"), "unknown")
+        self.running.append({"name": "alias:latest", "digest": self.digest})
+        self.assertEqual(unload("model:latest"), "ambiguous")
+        self.assertEqual(self.requests, [])
+
+    def test_unload_does_not_claim_success_when_still_resident(self):
+        self.running.append({"name": "model:latest", "digest": self.digest})
+        self.assertEqual(self.scheduler.unload_idle_model("model:latest", self.directory), "unverified")
+        self.assertTrue(self.running)
+        self.assertFalse(any(e["event"] == "model_unloaded" for e in
+                             self.scheduler.read_inference_diagnostics(self.directory)))
+
+
+class ResidencyDocumentationTests(unittest.TestCase):
+    def test_admission_budget_matches_scheduler_defaults_and_contract(self):
+        documentation = (ROOT / "docs/model-residency.md").read_text(encoding="utf-8")
+        normalized = " ".join(documentation.split())
+        scheduler = (ROOT / "scripts/ollama-scheduler.py").read_text(encoding="utf-8")
+
+        for name in ("BASE_RESERVATION_MIB", "HEADROOM_MIB"):
+            match = re.search(rf"^{name} = ([0-9]+)$", scheduler, re.MULTILINE)
+            self.assertIsNotNone(match, f"Missing scheduler constant: {name}")
+            self.assertIn(f"{int(match.group(1)):,} MiB", documentation)
+
+        for name in ("MAX_ACTIVE", "INTERACTIVE_RESERVED_SLOTS"):
+            match = re.search(rf"^{name} = ([0-9]+)$", scheduler, re.MULTILINE)
+            self.assertIsNotNone(match, f"Missing scheduler constant: {name}")
+            self.assertIn(f"`{name} = {match.group(1)}`", documentation)
+
+        self.assertIn("BASE_RESERVATION_MIB + max(context, input_bytes(payload))", scheduler)
+        self.assertIn("BASE_RESERVATION_MIB + max(num_ctx, input_bytes)", documentation)
+        for phrase in (
+            "memory_pressure -Q",
+            "sweetiebot.ai-system-memory-reserve-mib",
+            "exclusive compatibility lane",
+            "Ollama's ability to evict idle models",
+            "capacity-shortfall",
+            "reserve-pressure",
+            "within-budget",
+            "unknown",
+        ):
+            with self.subTest(phrase=phrase):
+                self.assertIn(phrase, normalized)
+
+    def test_residency_policy_is_discoverable_and_documented(self):
+        documentation = (ROOT / "docs/model-residency.md").read_text(encoding="utf-8").lower()
+        index = (ROOT / "docs/index.md").read_text(encoding="utf-8").lower()
+        self.assertIn("[model residency and memory budgeting](model-residency.md)", index)
+        for phrase in (
+            "ten seconds",
+            "30-minute default",
+            "model-residency-preferences.json",
+            "indefinite retention",
+            "optional startup prewarming",
+            "manual idle-model unloading",
+            "core ml",
+        ):
+            with self.subTest(phrase=phrase):
+                self.assertIn(phrase, documentation)
 
 
 if __name__ == "__main__":

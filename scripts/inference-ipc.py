@@ -1,14 +1,20 @@
 """Private, versioned local inference IPC for a single OS account."""
+from collections import namedtuple
 from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import contextmanager
+from contextvars import ContextVar
+import ctypes
 import errno
+import hashlib
 import fcntl
 import json
 import math
 import os
 from pathlib import Path
+import select
 import socket
 import stat
+import struct
 import subprocess
 import sys
 import threading
@@ -20,8 +26,9 @@ DEFAULT_TIMEOUT = 300
 DEFAULT_CONNECTION_WORKERS = 16
 MAX_CONNECTION_WORKERS = 64
 MEMORY_RETRY_COOLDOWN = 30
-MANAGER_START_TIMEOUT = 10
-MANAGER_PROBE_TIMEOUT = 0.25
+INFERENCE_OPERATIONS = frozenset(('inference.request', 'inference.residency'))
+
+PeerCredentials = namedtuple('PeerCredentials', 'pid uid gid')
 
 
 class IPCError(Exception):
@@ -318,8 +325,138 @@ class ColdStartCoordinator:
                         self._request_contexts.remove(key)
         return self.model_handler(resolve_identity, load_runner, run)
 
-def endpoint():
-    return Path('/tmp') / f'sweetiebot-inference-{os.getuid()}' / 'manager.sock'
+def process_info(pid):
+    """Return a live process's parent PID and start identity, or None."""
+    if type(pid) is not int or pid <= 0:
+        return None
+    try:
+        if sys.platform.startswith('linux'):
+            raw = (Path('/proc') / str(pid) / 'stat').read_text(encoding='utf-8')
+            end = raw.rfind(')')
+            if end < 0:
+                return None
+            fields = raw[end + 2:].split()
+            if len(fields) <= 19:
+                return None
+            return int(fields[1]), fields[19]
+        if sys.platform == 'darwin':
+            result = subprocess.run(
+                ['ps', '-o', 'ppid=', '-o', 'lstart=', '-p', str(pid)],
+                capture_output=True, text=True, timeout=1, check=False,
+            )
+            if result.returncode:
+                return None
+            fields = result.stdout.strip().split(None, 1)
+            if len(fields) != 2:
+                return None
+            return int(fields[0]), fields[1]
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return None
+    return None
+
+
+def process_matches(pid, start_identity):
+    info = process_info(pid)
+    return info is not None and info[1] == str(start_identity)
+
+
+def is_trusted_descendant(pid, root_pid, root_start):
+    """Authorize only a live process in the trusted launcher's process tree."""
+    if (type(pid) is not int or type(root_pid) is not int
+            or pid <= 0 or root_pid <= 0 or not root_start):
+        return False
+    root = process_info(root_pid)
+    if root is None or root[1] != str(root_start):
+        return False
+    current = pid
+    seen = set()
+    for _ in range(64):
+        if current in seen:
+            return False
+        seen.add(current)
+        info = process_info(current)
+        if info is None:
+            return False
+        if current == root_pid:
+            return info[1] == str(root_start)
+        parent = info[0]
+        if parent == root_pid:
+            return True
+        if parent <= 1 or parent == current:
+            return False
+        current = parent
+    return False
+
+
+def trusted_launch_root():
+    """Resolve the trusted application root inherited from the launcher."""
+    raw = (os.environ.get('SWEETIEBOT_INFERENCE_ROOT_PID')
+           or os.environ.get('VSCODE_PID'))
+    if raw:
+        try:
+            root_pid = int(raw)
+        except ValueError:
+            raise IPCError('Invalid trusted inference launch PID') from None
+    else:
+        root_pid = os.getppid()
+    info = process_info(root_pid)
+    if info is None:
+        raise IPCError('Unable to identify the trusted inference launch process')
+    return root_pid, info[1]
+
+
+def endpoint(trusted_root=None):
+    suffix = ''
+    if trusted_root is not None:
+        root_pid, root_start = trusted_root
+        token = hashlib.sha256(str(root_start).encode('utf-8')).hexdigest()[:10]
+        suffix = f'-{root_pid}-{token}'
+    return Path('/tmp') / f'sweetiebot-inference-{os.getuid()}' / f'manager{suffix}.sock'
+
+
+def peer_credentials(connection):
+    """Return kernel-authenticated credentials for a connected local peer."""
+    if connection.family != socket.AF_UNIX:
+        raise IPCError('Inference IPC requires a Unix-domain socket')
+
+    if sys.platform.startswith('linux') and hasattr(socket, 'SO_PEERCRED'):
+        try:
+            raw = connection.getsockopt(
+                socket.SOL_SOCKET, socket.SO_PEERCRED, struct.calcsize('=iII')
+            )
+            pid, uid, gid = struct.unpack('=iII', raw)
+        except (OSError, struct.error):
+            raise IPCError('Unable to verify inference IPC peer') from None
+    elif sys.platform == 'darwin':
+        try:
+            # Darwin exposes the peer PID through LOCAL_PEERPID and the
+            # effective account credentials through getpeereid(3).
+            raw_pid = connection.getsockopt(
+                getattr(socket, 'SOL_LOCAL', 0),
+                getattr(socket, 'LOCAL_PEERPID', 2),
+                struct.calcsize('i'),
+            )
+            pid = struct.unpack('i', raw_pid)[0]
+            getpeereid = ctypes.CDLL(None, use_errno=True).getpeereid
+            getpeereid.argtypes = [
+                ctypes.c_int, ctypes.POINTER(ctypes.c_uint), ctypes.POINTER(ctypes.c_uint)
+            ]
+            getpeereid.restype = ctypes.c_int
+            uid_value, gid_value = ctypes.c_uint(), ctypes.c_uint()
+            if getpeereid(
+                connection.fileno(), ctypes.byref(uid_value), ctypes.byref(gid_value)
+            ) != 0:
+                error = ctypes.get_errno()
+                raise OSError(error, os.strerror(error))
+            uid, gid = uid_value.value, gid_value.value
+        except (AttributeError, OSError, struct.error):
+            raise IPCError('Unable to verify inference IPC peer') from None
+    else:
+        raise IPCError('Kernel inference IPC peer credentials are unavailable')
+
+    if pid <= 0 or uid < 0 or gid < 0:
+        raise IPCError('Invalid inference IPC peer credentials')
+    return PeerCredentials(pid, uid, gid)
 
 
 def check_directory(path, create=False):
@@ -395,68 +532,6 @@ def listener(socket_path=None):
             except FileNotFoundError:
                 pass
 
-
-
-def manager_command():
-    """Return the trusted sibling manager executable shipped with this runtime."""
-    script = Path(__file__).with_name("inference-manager.py")
-    if not script.is_file() or script.is_symlink():
-        raise IPCError("The installed inference manager is missing")
-    return [sys.executable, str(script)]
-
-
-def ensure_manager(socket_path=None, *, command=None, startup_timeout=MANAGER_START_TIMEOUT):
-    """Start the account manager on demand and wait for its private socket.
-
-    Explicit test or embedding sockets require an explicit trusted command.
-    A refused socket is recoverable; unsafe filesystem entries and other
-    connection failures are never replaced or bypassed.
-    """
-    path = Path(socket_path) if socket_path is not None else endpoint()
-    if command is None:
-        if path != endpoint():
-            raise IPCError("An explicit socket path requires an explicit manager command")
-        command = manager_command()
-    if (not isinstance(command, (list, tuple)) or not command
-            or any(not isinstance(part, str) or not part for part in command)):
-        raise IPCError("Invalid inference manager command")
-    if (type(startup_timeout) not in (int, float)
-            or not math.isfinite(startup_timeout) or startup_timeout <= 0):
-        raise IPCError("Invalid inference manager startup timeout")
-    check_directory(path, create=True)
-    deadline = time.monotonic() + startup_timeout
-    child = None
-    while True:
-        try:
-            check_socket(path)
-            with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as probe:
-                probe.settimeout(MANAGER_PROBE_TIMEOUT)
-                probe.connect(str(path))
-            return child
-        except FileNotFoundError:
-            pass
-        except ConnectionRefusedError:
-            pass
-        except OSError as error:
-            if error.errno not in (errno.ENOENT, errno.ECONNREFUSED):
-                raise
-        if child is None:
-            try:
-                child = subprocess.Popen(
-                    list(command),
-                    cwd=Path(__file__).resolve().parent,
-                    stdin=subprocess.DEVNULL,
-                    stdout=subprocess.DEVNULL,
-                    stderr=subprocess.DEVNULL,
-                    close_fds=True,
-                    start_new_session=True,
-                )
-            except OSError:
-                raise IPCError("The inference manager could not be started") from None
-        remaining_time = deadline - time.monotonic()
-        if remaining_time <= 0:
-            raise IPCError("The inference manager did not become ready")
-        time.sleep(min(0.05, remaining_time))
 
 def supervise_manager(command, stop, *, initial_delay=0.25, maximum_delay=5, stable_after=30):
     """Restart a trusted manager command after exit; stop only on supervisor shutdown.
@@ -556,8 +631,33 @@ def valid_request(value):
     return (keys in ({'version', 'operation', 'payload'},
                      {'version', 'operation', 'payload', 'stream'})
             and type(value['version']) is int and value['version'] == VERSION
-            and isinstance(value['operation'], str) and isinstance(value['payload'], dict)
+            and type(value['operation']) is str and value['operation'] in INFERENCE_OPERATIONS
+            and isinstance(value['payload'], dict)
             and ('stream' not in value or type(value['stream']) is bool))
+
+
+_REQUEST_CONNECTION = ContextVar("inference_request_connection", default=None)
+
+
+def request_cancelled():
+    """Detect a disconnected client without consuming another protocol frame."""
+    context = _REQUEST_CONNECTION.get()
+    if context is None:
+        return False
+    connection, deadline = context
+    if time.monotonic() >= deadline:
+        return True
+    try:
+        # The protocol permits exactly one request per connection. Readability
+        # after its frame means EOF, reset, or unexpected additional input.
+        return bool(select.select([connection], [], [], 0)[0])
+    except (OSError, ValueError):
+        return True
+
+
+def ensure_request_active():
+    if request_cancelled():
+        raise InterruptedError("Inference client disconnected or deadline expired")
 
 
 def serve_stream(connection, handler, payload, deadline):
@@ -570,7 +670,13 @@ def serve_stream(connection, handler, payload, deadline):
         iterator = iter(result)
         # Do not prefetch or queue results: finish each socket write before
         # requesting the next item, so a slow consumer cannot grow a response queue.
-        for item in iterator:
+        while True:
+            ensure_request_active()
+            try:
+                item = next(iterator)
+            except StopIteration:
+                break
+            ensure_request_active()
             write_frame(connection, {
                 'version': VERSION, 'ok': True, 'stream': True, 'result': item
             }, deadline)
@@ -593,23 +699,39 @@ def serve_stream(connection, handler, payload, deadline):
                 pass
 
 
-def serve_connection(connection, handlers, timeout=DEFAULT_TIMEOUT):
-    """Handle one connection using only the manager's explicitly registered operations."""
+def serve_connection(connection, handlers, timeout=DEFAULT_TIMEOUT, *, authorize):
+    """Handle one connection after kernel and manager authorization."""
+    if not callable(authorize):
+        connection.close()
+        raise ValueError('Invalid inference IPC authorization callback')
     deadline = time.monotonic() + timeout
     streaming = False
     with connection:
         try:
+            peer = peer_credentials(connection)
+            if peer.uid != os.getuid():
+                raise IPCError('Unauthorized inference IPC client')
             message = read_frame(connection, deadline)
             streaming = isinstance(message, dict) and message.get('stream') is True
-            if not valid_request(message) or message['operation'] not in handlers:
+            if not valid_request(message):
+                raise IPCError('Unsupported inference IPC request')
+            if authorize(peer, message['operation']) is not True:
+                raise IPCError('Unauthorized inference IPC client')
+            if message['operation'] not in handlers:
                 raise IPCError('Unsupported inference IPC request')
             handler = handlers[message['operation']]
-            if streaming:
-                serve_stream(connection, handler, message['payload'], deadline)
-            else:
-                result = handler(message['payload'])
-                # Preserve provider output unchanged; operation consumers own parsing and validation.
-                write_frame(connection, {'version': VERSION, 'ok': True, 'result': result}, deadline)
+            token = _REQUEST_CONNECTION.set((connection, deadline))
+            try:
+                ensure_request_active()
+                if streaming:
+                    serve_stream(connection, handler, message['payload'], deadline)
+                else:
+                    result = handler(message['payload'])
+                    ensure_request_active()
+                    # Preserve provider output unchanged; operation consumers own parsing and validation.
+                    write_frame(connection, {'version': VERSION, 'ok': True, 'result': result}, deadline)
+            finally:
+                _REQUEST_CONNECTION.reset(token)
         except Exception:
             # Do not expose exception details, model data, or arbitrary paths.
             response = {'version': VERSION, 'ok': False}
@@ -621,8 +743,9 @@ def serve_connection(connection, handlers, timeout=DEFAULT_TIMEOUT):
                 pass
 
 
-def serve_forever(server, handlers, stop, timeout=DEFAULT_TIMEOUT, *, max_workers=DEFAULT_CONNECTION_WORKERS):
-    """Serve independent connections with bounded concurrency until stop is set.
+def serve_forever(server, handlers, stop, timeout=DEFAULT_TIMEOUT, *, authorize,
+                  max_workers=DEFAULT_CONNECTION_WORKERS):
+    """Serve bounded connections using a mandatory client authorization policy.
 
     Each connection owns one worker through its complete response stream. When
     every worker is occupied, leave new connections in the listener backlog
@@ -632,6 +755,8 @@ def serve_forever(server, handlers, stop, timeout=DEFAULT_TIMEOUT, *, max_worker
         raise ValueError('Invalid inference IPC worker count')
     if not callable(getattr(stop, 'is_set', None)):
         raise ValueError('Invalid inference IPC stop event')
+    if not callable(authorize):
+        raise ValueError('Invalid inference IPC authorization callback')
 
     previous_timeout = server.gettimeout()
     server.settimeout(0.25)
@@ -651,8 +776,14 @@ def serve_forever(server, handlers, stop, timeout=DEFAULT_TIMEOUT, *, max_worker
                 if stop.is_set():
                     break
                 raise
+            if stop.is_set():
+                connection.close()
+                capacity.release()
+                break
             try:
-                future = executor.submit(serve_connection, connection, handlers, timeout)
+                future = executor.submit(
+                    serve_connection, connection, handlers, timeout, authorize=authorize
+                )
             except BaseException:
                 connection.close()
                 capacity.release()
@@ -670,16 +801,18 @@ def request(operation, payload, timeout=DEFAULT_TIMEOUT, *, socket_path=None):
     message = {'version': VERSION, 'operation': operation, 'payload': payload}
     if not valid_request(message):
         raise IPCError('Invalid inference IPC request')
-    path = Path(socket_path) if socket_path is not None else endpoint()
-    if socket_path is None:
-        ensure_manager(path)
     deadline = time.monotonic() + timeout
+    path = Path(socket_path) if socket_path is not None else endpoint()
     check_socket(path)
-    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as connection:
-        connection.settimeout(remaining(deadline))
-        connection.connect(str(path))
-        write_frame(connection, message, deadline)
-        response = read_frame(connection, deadline)
+    try:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as connection:
+            connection.settimeout(remaining(deadline))
+            connection.connect(str(path))
+            write_frame(connection, message, deadline)
+            response = read_frame(connection, deadline)
+    except BrokenPipeError:
+        # A peer may reject and close before the client finishes its first write.
+        raise IPCError('Inference IPC request failed') from None
     if (not isinstance(response, dict) or set(response) != {'version', 'ok', 'result'}
             or type(response['version']) is not int or response['version'] != VERSION or response['ok'] is not True):
         raise IPCError('Inference IPC request failed')
@@ -716,3 +849,147 @@ def request_stream(operation, payload, timeout=DEFAULT_TIMEOUT, *, socket_path=N
                 raise IPCError('Inference IPC request failed')
             else:
                 raise IPCError('Invalid inference IPC stream response')
+
+
+def manager_available(path):
+    """Probe a validated endpoint without dispatching an inference request."""
+    try:
+        check_socket(path)
+    except FileNotFoundError:
+        return False
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as probe:
+        probe.settimeout(0.25)
+        try:
+            probe.connect(str(path))
+        except (ConnectionRefusedError, FileNotFoundError):
+            return False
+        return True
+
+
+def restart_control_path(path):
+    """Use a separate, narrowly scoped control socket, not the inference RPC."""
+    return path.with_name(path.name + ".ctl")
+
+
+def serve_restart_control(server, stop, trusted_root):
+    """Accept only a fixed graceful restart request from the trusted launch tree."""
+    server.settimeout(0.25)
+    while not stop.is_set():
+        try:
+            connection, _address = server.accept()
+        except socket.timeout:
+            continue
+        with connection:
+            try:
+                peer = peer_credentials(connection)
+                if (peer.uid != os.getuid()
+                        or not is_trusted_descendant(peer.pid, *trusted_root)):
+                    continue
+                deadline = time.monotonic() + 1
+                message = read_frame(connection, deadline)
+                if (not isinstance(message, dict) or set(message) != {"restart"}
+                        or message["restart"] is not True or stop.is_set()):
+                    continue
+                # Stop accepting new inference work; serve_forever drains its
+                # admitted handlers before the supervised process exits.
+                stop.set()
+                write_frame(connection, {"accepted": True}, deadline)
+            except (OSError, IPCError, ValueError):
+                # No request replay or process signalling on a failed handshake.
+                continue
+
+
+def restart_manager(*, socket_path=None, trusted_root=None):
+    """Request a graceful restart of an existing manager in this launch tree."""
+    root = trusted_root if trusted_root is not None else trusted_launch_root()
+    if not is_trusted_descendant(os.getpid(), *root):
+        raise IPCError("The inference manager belongs to another launch tree")
+    path = Path(socket_path) if socket_path is not None else endpoint(root)
+    control = restart_control_path(path)
+    try:
+        check_socket(control)
+        deadline = time.monotonic() + 2
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as connection:
+            connection.settimeout(remaining(deadline))
+            connection.connect(str(control))
+            write_frame(connection, {"restart": True}, deadline)
+            result = read_frame(connection, deadline)
+        if (not isinstance(result, dict) or set(result) != {"accepted"}
+                or result["accepted"] is not True):
+            raise IPCError("Invalid restart acknowledgement")
+    except (OSError, IPCError, ValueError):
+        raise IPCError("Restart was not acknowledged. Check the manager before retrying.") from None
+
+
+def ensure_manager(*, socket_path=None, command=None, startup_timeout=5,
+                   trusted_root=None):
+    """Start one manager for a live trusted launch tree.
+
+    A separate startup lease prevents simultaneous clients from launching
+    duplicate supervisors. The manager authorizes only descendants of the
+    recorded launch root and stops when that root exits.
+    """
+    if (type(startup_timeout) not in (int, float) or not math.isfinite(startup_timeout)
+            or startup_timeout <= 0):
+        raise ValueError("Invalid inference manager startup timeout")
+    if command is None and trusted_root is None:
+        trusted_root = trusted_launch_root()
+    path = Path(socket_path) if socket_path is not None else endpoint(trusted_root)
+    check_directory(path, create=True)
+    if manager_available(path):
+        return path
+
+    if command is None:
+        root_pid, root_start = trusted_root
+        script = Path(__file__).with_name("inference-manager.py")
+        command = [
+            sys.executable, str(script), "--supervise", "--socket-path", str(path),
+            "--trusted-root-pid", str(root_pid), "--trusted-root-start", str(root_start),
+        ]
+    else:
+        command = [str(part) for part in command]
+    if not command or not command[0]:
+        raise ValueError("Invalid inference manager command")
+
+    deadline = time.monotonic() + startup_timeout
+    startup_lease = path.with_name(path.name + ".startup")
+    try:
+        with manager_lease(startup_lease):
+            if manager_available(path):
+                return path
+            try:
+                file_actions = [
+                    (os.POSIX_SPAWN_OPEN, 0, os.devnull, os.O_RDONLY, 0),
+                    (os.POSIX_SPAWN_OPEN, 1, os.devnull, os.O_WRONLY, 0),
+                    (os.POSIX_SPAWN_OPEN, 2, os.devnull, os.O_WRONLY, 0),
+                ]
+                os.posix_spawn(
+                    command[0], command, os.environ.copy(),
+                    file_actions=file_actions, setpgroup=0,
+                )
+            except OSError:
+                raise IPCError("Unable to start the inference manager") from None
+            while time.monotonic() < deadline:
+                if manager_available(path):
+                    return path
+                time.sleep(min(0.05, max(0, deadline - time.monotonic())))
+    except BlockingIOError:
+        # Another client owns startup; wait for its listener instead of spawning
+        # another supervisor or taking over a possibly live manager.
+        while time.monotonic() < deadline:
+            if manager_available(path):
+                return path
+            time.sleep(min(0.05, max(0, deadline - time.monotonic())))
+
+    raise IPCError("The inference manager did not become available")
+
+def request_manager(operation, payload, timeout=DEFAULT_TIMEOUT, *, socket_path=None,
+                    startup_timeout=5, command=None):
+    """Ensure the trusted launch tree's manager is listening, then dispatch once."""
+    trusted_root = trusted_launch_root() if command is None else None
+    path = Path(socket_path) if socket_path is not None else endpoint(trusted_root)
+    path = ensure_manager(
+        socket_path=path, command=command, startup_timeout=startup_timeout,
+        trusted_root=trusted_root,
+    )
+    return request(operation, payload, timeout, socket_path=path)

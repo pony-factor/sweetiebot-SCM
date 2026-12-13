@@ -329,6 +329,56 @@ values['sweetiebot.windowName']='new title';title.doUpdateTitle();assert.equal(c
 assert.equal(win.document.title,'new title');
 '''], check=True, capture_output=True, text=True)
 
+    def test_window_naming_preserves_session_workspace_updates(self):
+        native = '''class Title {
+initialize(){this.checkTitleVariables(),this.registerListeners()}
+registerListeners(){this._register(this.configurationService.onDidChangeConfiguration(()=>{}))}
+onConfigurationChanged(e){let t=e.affectsConfiguration("window.title");t&&this.checkTitleVariables()}
+onActiveEditorChange(){this.titleIncludesEditorState&&this.activeEditorListeners.add(this.decorationsService.onDidChangeDecorations(()=>this.titleUpdater.schedule()))}
+checkTitleVariables(){let e=this.configurationService.getValue("window.title");this.titleIncludesFocusedView=e.includes("${focusedView}")}
+doUpdateTitle(){let e=this.getFullWindowTitle(),t=this.folderLocationInfo,i=t?`${t.uri.toString()}|${t.label}|${t.description??""}|${t.icon?.id??""}`:"",n=this.sessionWorkspaceTitle,r=`${i}|${n?`${n.label}|${n.icon?.id??""}|${n.color??""}|${n.branch??""}`:""}`,a=r!==this.commandCenterKey;if(this.commandCenterKey=r,e===this.title)a&&this.onDidChangeEmitter.fire();else{let c=e;let l=getWindow(this.windowId,!0).window;l.document.title=c,this.title=e,this.onDidChangeEmitter.fire()}}
+getFullWindowTitle(){let{prefix:e,suffix:t}=this.getTitleDecorations(),i=this.getWindowTitle()||this.productService.nameLong;return i}
+getWindowTitle(){let z=this.configurationService.getValue("window.title");return z}isCustomTitleFormat(){return!1}
+}'''
+        original = workbench_fixture() + native
+        patched = install.transform(original, 'base-css', settings=SETTINGS)
+        self.assertEqual(install.transform(*patched, settings=SETTINGS), patched)
+        self.assertEqual(install.transform(*patched, remove=True), (original, 'base-css'))
+        transformed = native
+        for before, after in (install.window_title_push_edits(native)
+                              + install.window_title_naming_edits(native)
+                              + install.window_title_refresh_edits(native)):
+            self.assertEqual(transformed.count(before), 1)
+            transformed = transformed.replace(before, after)
+        subprocess.run(['node', '-e', '''
+const assert=require('node:assert/strict');
+const win={document:{title:''},addEventListener(){},removeEventListener(){},setTimeout(){},clearTimeout(){}};
+function getWindow(){return {window:win}}
+''' + transformed + '''
+const values={'window.title':'native','sweetiebot.windowName':'fixed','sweetiebot.windowHeading':'heading'};
+let changes=0;
+const title=new Title();
+Object.assign(title,{configurationService:{getValue:key=>values[key],onDidChangeConfiguration:()=>({})},
+contextKeyService:{getContextKeyValue:()=>false},productService:{nameLong:'Code'},
+getTitleDecorations:()=>({}),onDidChangeEmitter:{fire:()=>changes++},
+_register(){},registerVariables(){},titleUpdater:{schedule(){}}});
+title.initialize();title.doUpdateTitle();assert.equal(changes,1);assert.equal(win.document.title,'fixed');
+title.doUpdateTitle();assert.equal(changes,1);
+values['sweetiebot.windowHeading']='new heading';title.doUpdateTitle();
+assert.equal(changes,2);assert.equal(title.scmToolkitHeading,'new heading');assert.equal(win.document.title,'fixed');
+title.folderLocationInfo={uri:{toString:()=>'/repo'},label:'repo'};title.doUpdateTitle();
+assert.equal(changes,3);assert.equal(title.commandCenterKey,'/repo|repo|||');
+title.doUpdateTitle();assert.equal(changes,3);
+title.sessionWorkspaceTitle={label:'Session',icon:{id:'folder'},color:'blue',branch:'topic'};
+title.doUpdateTitle();assert.equal(changes,4);
+assert.equal(title.commandCenterKey,'/repo|repo|||Session|folder|blue|topic');
+title.doUpdateTitle();assert.equal(changes,4);
+title.sessionWorkspaceTitle.branch='other';title.doUpdateTitle();assert.equal(changes,5);
+assert.equal(title.commandCenterKey,'/repo|repo|||Session|folder|blue|other');
+values['sweetiebot.windowName']='new title';title.doUpdateTitle();assert.equal(changes,6);
+assert.equal(win.document.title,'new title');
+'''], check=True, capture_output=True, text=True)
+
     def test_window_push_title_is_reversible_and_tracks_context(self):
         title = (
             'this.checkTitleVariables(),this.registerListeners();'
@@ -492,6 +542,70 @@ const notifications = [];
         self.assertIn('throw new Error("Sensitive content protection is unavailable for this native Git push.")', installed)
         self.assertEqual(install.transform_git_background(installed), installed)
         self.assertEqual(install.transform_git_background(installed, remove=True), original)
+
+    def test_native_push_retries_only_the_confirmed_review(self):
+        original = (
+            'class Repository{async commit(e,t=Object.create(null)){'
+            'let r=[...this.indexChanges.map(o=>o.resourceUri.fsPath)];'
+            'let x=api.workspace.getConfiguration("git",api.Uri.file(this.root));}'
+            'async push(ref){let a=["push"];a.push("origin",ref);'
+            'try{await this.exec(a,{env:{GIT_HTTP_USER_AGENT:this.git.userAgent}})}catch(e){throw e}}}'
+        )
+        installed = install.transform_git_background(original)
+        self.assertEqual(install.transform_git_background(installed), installed)
+        self.assertEqual(install.transform_git_background(installed, remove=True), original)
+        script = r"""
+const assert = require('node:assert/strict');
+const reviewId = 'a'.repeat(64);
+const events = [];
+let approve, failures, includeReview;
+const api = {Uri: {file: path => path}, commands: {async executeCommand(command, ...args) {
+    events.push([command, ...args]);
+    switch (command) {
+      case 'sweetiebot.prepareProtectedPush':
+        return {directory: 'lease-' + events.length, args: ['--protected', ...args[1]]};
+      case 'sweetiebot.confirmProtectedPushRetry':
+        assert.equal(args[2], reviewId);
+        return approve ? reviewId : undefined;
+    }
+}}};
+SOURCE
+const repository = new Repository();
+repository.root = '/fixture';
+repository.git = {path: '/git', userAgent: 'fixture-vscode'};
+repository.exec = async (args, {env}) => {
+    events.push(['exec', args, env]);
+    if (failures-- > 0) throw {stderr: 'Sweetiebot sensitive content protection blocked publication'
+        + (includeReview ? '\nSweetiebot push review: ' + reviewId + '\n' : '')};
+};
+
+(async () => {
+    approve = true;
+    failures = 1;
+    includeReview = true;
+    await repository.push('HEAD:refs/heads/topic');
+    assert.deepEqual(events.map(e => e[0]), [
+        'sweetiebot.prepareProtectedPush', 'exec', 'sweetiebot.releaseProtectedPush',
+        'sweetiebot.confirmProtectedPushRetry', 'sweetiebot.prepareProtectedPush',
+        'exec', 'sweetiebot.releaseProtectedPush',
+    ]);
+    assert.deepEqual(events[1][1], events[5][1], 'Both attempts use the original push arguments');
+    assert.equal(events[5][2].GIT_HTTP_USER_AGENT, 'fixture-vscode');
+    assert.equal(events[5][2].SWEETIEBOT_EXPECTED_PUSH_REVIEW, reviewId);
+    for (const [confirmed, blocked, recorded, attempts] of [
+        [false, 1, true, 1], [true, 2, true, 2], [true, 1, false, 1],
+    ]) {
+        events.length = 0;
+        approve = confirmed;
+        failures = blocked;
+        includeReview = recorded;
+        await assert.rejects(repository.push('HEAD:refs/heads/topic'), /blocked publication/);
+        assert.equal(events.filter(e => e[0] === 'exec').length, attempts);
+        assert.equal(events.filter(e => e[0] === 'sweetiebot.confirmProtectedPushRetry').length, recorded ? 1 : 0);
+    }
+})().catch(error => { console.error(error); process.exitCode = 1; });
+""".replace('SOURCE', installed)
+        subprocess.run(['node', '-e', script], check=True)
 
     def test_native_undo_handoff_is_reversible(self):
         original = (

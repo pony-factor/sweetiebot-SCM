@@ -21,8 +21,9 @@ import subprocess
 import sys
 
 ENTRYPOINTS = (
-    "ai_commit", "background_commit", "cloud_repo_sync", "coreml_backend", "inference_manager",
-    "merged_branch", "ollama_concurrency", "post_commit_spellcheck", "sweetiebot_async_commit",
+    "ai_commit", "background_commit", "cloud_repo_sync", "coreml_backend",
+    "inference_manager", "merged_branch", "ollama_concurrency", "post_commit_spellcheck",
+    "sweetiebot_async_commit",
     "sweetiebot_diagnostics",
 )
 RESOURCE_FILES = {

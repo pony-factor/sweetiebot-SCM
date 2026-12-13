@@ -1,5 +1,6 @@
 import CoreMLLLM
 import Darwin
+import Dispatch
 import Foundation
 import Tokenizers
 
@@ -126,16 +127,21 @@ struct SweetiebotANE {
                     throw BridgeError.invalidRequest
                 }
                 let model: LoadedModel
+                let loadDuration: UInt64
                 if let loaded = models[modelName] {
                     model = loaded
+                    loadDuration = 0
                 } else {
+                    let started = DispatchTime.now().uptimeNanoseconds
                     let loaded = try await LoadedModel.load(modelName)
+                    loadDuration = DispatchTime.now().uptimeNanoseconds - started
                     models[modelName] = loaded
                     model = loaded
                 }
                 let tokens = max(16, min(1024, value["max_tokens"] as? Int ?? 256))
                 let answer = try await model.generate(prompt, maxTokens: tokens)
-                emit(["response": answer, "done_reason": "stop"], to: output)
+                emit(["response": answer, "done_reason": "stop",
+                      "model_load_duration_ns": loadDuration], to: output)
             } catch {
                 emit(["response": "", "error": error.localizedDescription], to: output)
             }

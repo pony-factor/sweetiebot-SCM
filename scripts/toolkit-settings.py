@@ -113,6 +113,10 @@ DEFAULT_SETTINGS = {
     "codexCommitContext": False,
     "codexKeepAwake": True,
     "codexWindowLabel": "Codex",
+    "experimentalCodexSidebar": False,
+    "experimentalCodexSharedServer": False,
+    "experimentalStandaloneScm": False,
+    "experimentalStandaloneHistory": False,
     "hideIncomingSyncCount": False,
     "hideOutgoingSyncCount": True,
     "hideIncomingSyncArrow": False,
@@ -174,6 +178,13 @@ DEFAULT_SETTINGS = {
     "aiCommitLowMemoryModel": "qwen2.5-coder:3b",
     "aiLowMemoryGiB": "4",
     "aiSystemMemoryReserveMiB": "4096",
+    "inferencePriorityCommit": "default",
+    "inferencePrioritySearch": "default",
+    "inferencePriorityReview": "default",
+    "inferencePriorityPrivacy": "default",
+    "inferencePriorityInkwell": "default",
+    "inferencePrioritySettings": "default",
+    "prewarmModels": "",
     "aiModelPicker": True,
     "mcpPullRequest": True,
     "prWarningHighlights": False,
@@ -334,6 +345,11 @@ def load_settings():
                     "sensitiveScanVisionModel",
                 },
             )
+    for name in settings:
+        if name.startswith("inferencePriority") and settings[name] not in {
+            "default", "interactive", "normal", "background",
+        }:
+            settings[name] = "default"
     # Honor an existing right-hand preference until the user saves a dropdown choice.
     new_position = read_git_string(SETTING_KEYS["kefaniaCloseButtonPosition"], None)
     if new_position is None:
@@ -467,6 +483,10 @@ SETTING_KEYS = {
     "codexCommitContext": "sweetiebot.codex-commit-context",
     "codexKeepAwake": "sweetiebot.codex-keep-awake",
     "codexWindowLabel": "sweetiebot.codex-window-label",
+    "experimentalCodexSidebar": "sweetiebot.experimental-codex-sidebar",
+    "experimentalCodexSharedServer": "sweetiebot.experimental-codex-shared-server",
+    "experimentalStandaloneScm": "sweetiebot.experimental-standalone-scm",
+    "experimentalStandaloneHistory": "sweetiebot.experimental-standalone-history",
     "hideIncomingSyncCount": "sweetiebot.hide-incoming-sync-count",
     "hideOutgoingSyncCount": "sweetiebot.hide-outgoing-sync-count",
     "hideIncomingSyncArrow": "sweetiebot.hide-incoming-sync-arrow",
@@ -528,6 +548,13 @@ SETTING_KEYS = {
     "aiCommitLowMemoryModel": "sweetiebot.ai-commit-low-memory-model",
     "aiLowMemoryGiB": "sweetiebot.ai-low-memory-gib",
     "aiSystemMemoryReserveMiB": "sweetiebot.ai-system-memory-reserve-mib",
+    "inferencePriorityCommit": "sweetiebot.inference-priority-commit",
+    "inferencePrioritySearch": "sweetiebot.inference-priority-search",
+    "inferencePriorityReview": "sweetiebot.inference-priority-review",
+    "inferencePriorityPrivacy": "sweetiebot.inference-priority-privacy",
+    "inferencePriorityInkwell": "sweetiebot.inference-priority-inkwell",
+    "inferencePrioritySettings": "sweetiebot.inference-priority-settings",
+    "prewarmModels": "sweetiebot.prewarm-models",
     "aiModelPicker": "sweetiebot.ai-model-picker",
     "mcpPullRequest": "sweetiebot.mcp-pull-request",
     "prWarningHighlights": "sweetiebot.pr-warning-highlights",
@@ -585,6 +612,10 @@ VSCODE_SETTINGS = {
         "autoReindex": "workspaceSearchAutoReindex",
     },
     "vscodeSettings": {
+        "experimentalCodexSidebar": "experimentalCodexSidebar",
+        "experimentalCodexSharedServer": "experimentalCodexSharedServer",
+        "experimentalStandaloneScm": "experimentalStandaloneScm",
+        "experimentalStandaloneHistory": "experimentalStandaloneHistory",
         "compactWindowButton": "compactWindowButton",
         "hideBottomPanelControls": "hideBottomPanelControls",
         "newWorkspaceWindowButton": "newWorkspaceWindowButton",
@@ -611,6 +642,7 @@ VSCODE_SETTINGS = {
         "stagingGroups": "stagingGroups",
         "caseOnlyRenameDetection": "caseOnlyRenameDetection",
         "prewarmBranchWorktrees": "prewarmBranchWorktrees",
+        "prewarmModels": "prewarmModels",
         "preparedWorktreesPerRepository": "preparedWorktreesPerRepository",
         "replenishPreparedWorktrees": "replenishPreparedWorktrees",
         "preparedWorktreeIdleMinutes": "preparedWorktreeIdleMinutes",

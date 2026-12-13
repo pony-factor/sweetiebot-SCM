@@ -753,6 +753,20 @@ def window_title_naming_edits(js):
         r'([\w$]+)=\3!==this.folderLocationKey;'
         r'if\(this.folderLocationKey=\3,\1===this.title\)'
         r'\4&&this.onDidChangeEmitter.fire\(\);else\{', js)
+    # VS Code 1.150 includes session workspace metadata in the command-center
+    # key. Preserve both native metadata sources and the unchanged-title event.
+    session_update = re.search(
+        r'doUpdateTitle\(\)\{let ([\w$]+)=this.getFullWindowTitle\(\),'
+        r'([\w$]+)=this.folderLocationInfo,([\w$]+)=\2\?'
+        r'`\$\{\2.uri.toString\(\)\}\|\$\{\2.label\}\|'
+        r'\$\{\2.description\?\?""\}\|\$\{\2.icon\?\.id\?\?""\}`:"",'
+        r'([\w$]+)=this.sessionWorkspaceTitle,([\w$]+)=`\$\{\3\}\|'
+        r'\$\{\4\?`\$\{\4.label\}\|\$\{\4.icon\?\.id\?\?""\}\|'
+        r'\$\{\4.color\?\?""\}\|\$\{\4.branch\?\?""\}`:""\}`,'
+        r'([\w$]+)=\5!==this.commandCenterKey;'
+        r'if\(this.commandCenterKey=\5,\1===this.title\)'
+        r'\6&&this.onDidChangeEmitter.fire\(\);else\{', js)
+    folder_update = folder_update or session_update
     if update:
         update_edit = (update.group(0), f'doUpdateTitle(){{let {update.group(1)}=this.getFullWindowTitle(),scmToolkitHeading=this.getWindowTitle();if({update.group(1)}!==this.title||scmToolkitHeading!==this.scmToolkitHeading){{this.scmToolkitHeading=scmToolkitHeading;')
     elif folder_update:
@@ -830,10 +844,11 @@ def pr_workspace_explorer_edits(js):
         return []  # Synthetic fixtures and older builds without this feature.
     ident = r"[A-Za-z_$][\w$]*"
     # VS Code 1.142 inlines WorkbenchState.FOLDER as 2. VS Code 1.149
-    # delegates the native decision to showsSingleFolder.
+    # delegates the native decision to showsSingleFolder. VS Code 1.150
+    # no longer passes the roots to that method.
     pattern = re.compile(
         rf"(?P<state>this\.contextService\.getWorkbenchState\(\)!==(?:{ident}\.FOLDER|2)"
-        rf"|!this\.showsSingleFolder\((?P<native_roots>{ident})\))"
+        rf"|!this\.showsSingleFolder\((?P<native_roots>{ident})?\))"
         rf"\|\|(?P<roots>{ident})\[0\]\.error"
     )
     matches = [
@@ -1525,6 +1540,7 @@ def transform_git_background(source, remove=False):
                        ('/* sweetiebot-background-push:start */', '/* sweetiebot-background-push:end */'),
                        ('/* sweetiebot-protected-push:start */', '/* sweetiebot-protected-push:end */'),
                        ('/* sweetiebot-protected-push-finally:start */', '/* sweetiebot-protected-push-finally:end */'),
+                       ('/* sweetiebot-protected-push-env:start */', '/* sweetiebot-protected-push-env:end */'),
                        ('/* sweetiebot-protected-push-fallback:start */', '/* sweetiebot-protected-push-fallback:end */'),
                        ('/* sweetiebot-background-undo:start */', '/* sweetiebot-background-undo:end */')):
         if source.count(start) != source.count(end) or source.count(start) > 1:
@@ -1588,22 +1604,36 @@ def transform_git_background(source, remove=False):
         argv = native_push[1]
         execution = f'await this.exec({argv},{{env:{{GIT_HTTP_USER_AGENT:this.git.userAgent}}}})'
         begin = ('/* sweetiebot-protected-push:start */'
+                 'let sweetiebotExpectedReview;'
+                 'for(;;){'
                  f'const sweetiebotLease=await {vscode}.commands.executeCommand("sweetiebot.prepareProtectedPush",'
                  f'{vscode}.Uri.file(this.root),{argv},this.git.path);'
                  'if(!sweetiebotLease?.args)throw new Error("Sensitive content protection is unavailable.");'
-                 f'{argv}.splice(0,{argv}.length,...sweetiebotLease.args);try{{'
+                 'let sweetiebotReviewId,sweetiebotBlocked;try{'
+                 f'const {{args:{argv}}}=sweetiebotLease;'
                  '/* sweetiebot-protected-push:end */')
         end = ('/* sweetiebot-protected-push-finally:start */'
+               ';break'
                '}catch(sweetiebotPushError){'
-               'if(String(sweetiebotPushError.stderr||"").includes("Sweetiebot sensitive content protection blocked publication")){'
-               f'await {vscode}.commands.executeCommand("sweetiebot.reviewSensitivePush",{vscode}.Uri.file(this.root)).then(()=>{{}},()=>{{}});'
-               'throw new Error("Sweetiebot sensitive content protection blocked publication.");}'
-               'throw sweetiebotPushError}'
+               'const sweetiebotStderr=String(sweetiebotPushError.stderr||"");'
+               'if(!sweetiebotStderr.includes("Sweetiebot sensitive content protection blocked publication"))throw sweetiebotPushError;'
+               r'sweetiebotReviewId=/^Sweetiebot push review: ([a-f0-9]{64})\r?$/m.exec(sweetiebotStderr)?.[1];'
+               'sweetiebotBlocked=new Error("Sweetiebot sensitive content protection blocked publication.");}'
                f'finally{{await {vscode}.commands.executeCommand("sweetiebot.releaseProtectedPush",'
                'sweetiebotLease.directory).then(()=>{},()=>{})}'
+               'if(sweetiebotExpectedReview||!sweetiebotReviewId){'
+               f'await {vscode}.commands.executeCommand("sweetiebot.reviewSensitivePush",{vscode}.Uri.file(this.root)).then(()=>{{}},()=>{{}});'
+               'throw sweetiebotBlocked;}'
+               f'sweetiebotExpectedReview=await {vscode}.commands.executeCommand("sweetiebot.confirmProtectedPushRetry",'
+               f'{vscode}.Uri.file(this.root),this.git.path,sweetiebotReviewId);'
+               'if(!sweetiebotExpectedReview)throw sweetiebotBlocked;}'
                '/* sweetiebot-protected-push-finally:end */')
         offset = native_push.end()
-        source = source[:offset] + begin + execution + end + source[offset + len(execution):]
+        guarded_execution = execution.replace('this.git.userAgent',
+            'this.git.userAgent/* sweetiebot-protected-push-env:start */'
+            ',SWEETIEBOT_EXPECTED_PUSH_REVIEW:sweetiebotExpectedReview??""'
+            '/* sweetiebot-protected-push-env:end */', 1)
+        source = source[:offset] + begin + guarded_execution + end + source[offset + len(execution):]
     elif push:
         offset = source.index('/* sweetiebot-background-push:end */', push.end()) + len('/* sweetiebot-background-push:end */')
         fallback = ('/* sweetiebot-protected-push-fallback:start */'

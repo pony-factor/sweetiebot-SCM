@@ -3,10 +3,16 @@
 const http = require('http');
 const { execFile } = require('child_process');
 const { promisify } = require('util');
+const { performance } = require('node:perf_hooks');
 const { normalizeVector } = require('./core');
 const { withOllamaLease, inferencePayload, reservationMiB, modelGroupKey } = require('./ollama-scheduler');
 
 const execFileAsync = promisify(execFile);
+
+const POST_ENDPOINTS = new Set([
+  '/api/generate', '/api/chat', '/api/embed', '/api/embeddings', '/api/show'
+]);
+const GET_ENDPOINTS = new Set(['/api/ps', '/api/tags', '/api/version']);
 
 function normalizeBaseUrl(raw) {
   const url = new URL(String(raw || 'http://127.0.0.1:11434'));
@@ -23,18 +29,65 @@ function normalizeBaseUrl(raw) {
 
 function requestJson(baseUrl, endpoint, payload, timeoutMs = 120000, priority = 'interactive', signal = undefined, source = 'search') {
   const base = normalizeBaseUrl(baseUrl);
+  if (!POST_ENDPOINTS.has(endpoint)) throw new Error('Unsupported Ollama POST endpoint.');
   const url = new URL(endpoint, base);
   if (url.origin !== base.origin) throw new Error('Ollama requests must use the shared local origin.');
+  const inference = endpoint !== '/api/show';
+  if (inference && !localModelName(payload?.model)) {
+    throw new Error('Managed inference requires a local Ollama model.');
+  }
   const prepared = inferencePayload(url.pathname, payload);
-  const body = Buffer.from(JSON.stringify(prepared));
-  return withOllamaLease(priority, signal => new Promise((resolve, reject) => {
+  return withOllamaLease(priority, signal => inference
+    ? postLocalInference(url, prepared, timeoutMs, signal)
+    : postJson(url, prepared, timeoutMs, signal),
+  reservationMiB(url.pathname, prepared), source, url.pathname, modelGroupKey(url.pathname, prepared), prepared, signal);
+}
+
+async function postLocalInference(url, payload, timeoutMs, signal, post = postJson) {
+  if (!localModelName(payload?.model)) {
+    throw new Error('Managed inference requires a local Ollama model.');
+  }
+  const deadline = performance.now() + timeoutMs;
+  const metadata = await post(new URL('/api/show', url), { model: payload.model }, timeoutMs, signal);
+  if (!metadata || metadata.remote_host || metadata.remote_model ||
+      !metadata.model_info || typeof metadata.model_info !== 'object' ||
+      Array.isArray(metadata.model_info) || !Object.keys(metadata.model_info).length) {
+    throw new Error('Managed inference requires verified local Ollama metadata.');
+  }
+  await requireCloudDisabled(url, deadline, signal, post);
+  const remaining = deadline - performance.now();
+  if (remaining <= 0) throw new Error('Local model verification exhausted the inference deadline.');
+  return post(url, payload, remaining, signal);
+}
+
+async function requireCloudDisabled(url, deadline, signal, request = postJson) {
+  for (const path of ['/api/status', '/api/v1/cloud']) {
+    const remaining = deadline - performance.now();
+    if (remaining <= 0 || signal?.aborted) break;
+    let result;
+    try {
+      result = await request(new URL(path, url), undefined, remaining, signal);
+    } catch { continue; }
+    const status = path === '/api/status' ? result?.cloud : result;
+    if (typeof status?.disabled === 'boolean') {
+      if (status.disabled) return;
+      break;
+    }
+  }
+  throw new Error('Ollama cloud features must be disabled (OLLAMA_NO_CLOUD=1); restart Ollama.');
+}
+
+function postJson(url, payload, timeoutMs, signal) {
+  const body = payload === undefined ? undefined : Buffer.from(JSON.stringify(payload));
+  return new Promise((resolve, reject) => {
     const request = http.request({
       protocol: url.protocol,
       hostname: url.hostname,
       port: url.port,
       path: `${url.pathname}${url.search}`,
-      method: 'POST',
-      headers: { 'content-type': 'application/json', 'content-length': body.length },
+      method: body === undefined ? 'GET' : 'POST',
+      agent: false,
+      headers: body === undefined ? {} : { 'content-type': 'application/json', 'content-length': body.length },
       timeout: timeoutMs, signal
     }, response => {
       const chunks = [];
@@ -53,11 +106,12 @@ function requestJson(baseUrl, endpoint, payload, timeoutMs = 120000, priority = 
     request.on('timeout', () => request.destroy(new Error('Ollama request timed out.')));
     request.on('error', reject);
     request.end(body);
-  }), reservationMiB(url.pathname, prepared), source, url.pathname, modelGroupKey(url.pathname, prepared), prepared, signal);
+  });
 }
 
 function getJson(baseUrl, endpoint, timeoutMs = 5000, signal = undefined) {
   const base = normalizeBaseUrl(baseUrl);
+  if (!GET_ENDPOINTS.has(endpoint)) throw new Error('Unsupported Ollama GET endpoint.');
   const url = new URL(endpoint, base);
   if (url.origin !== base.origin) throw new Error('Ollama requests must use the shared local origin.');
   return withOllamaLease('interactive', signal => new Promise((resolve, reject) => {
@@ -159,4 +213,4 @@ async function ask(settings, model, query, results, signal = undefined) {
   return String(response.message?.content || '').trim();
 }
 
-module.exports = { normalizeBaseUrl, requestJson, getJson, embedTexts, resolveChatModel, ask, readGitConfig };
+module.exports = { normalizeBaseUrl, requestJson, getJson, embedTexts, resolveChatModel, ask, readGitConfig, postLocalInference, requireCloudDisabled };

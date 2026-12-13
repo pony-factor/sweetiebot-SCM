@@ -42,6 +42,30 @@ from tests.fixtures.configurator_support import form_values
 class GitConfigTests(unittest.TestCase):
     @patch("toolkit_settings.read_git_bool")
     @patch("toolkit_settings.read_git_string")
+    def test_inference_priority_preferences_load_and_render(self, read_string, read_bool):
+        read_bool.side_effect = lambda key, default: default
+        read_string.side_effect = lambda key, default, preserve_empty=False: {
+            "sweetiebot.inference-priority-search": "background",
+            "sweetiebot.inference-priority-review": "invalid",
+        }.get(key, default)
+        settings = toolkit_settings.load_settings()
+        self.assertEqual(settings["inferencePrioritySearch"], "background")
+        self.assertEqual(settings["inferencePriorityReview"], "default")
+        self.assertEqual(settings["inferencePriorityCommit"], "default")
+        values = form_values()
+        values["inferencePrioritySearch"] = ["normal"]
+        self.assertEqual(configurator.parse_submission(values)["inferencePrioritySearch"], "normal")
+        values["inferencePrioritySearch"] = ["invalid"]
+        with self.assertRaises(ValueError):
+            configurator.parse_submission(values)
+        page = configurator.render_form(settings, [], "Ollama offline", "token", "Save")
+        self.assertIn("Inference priority preferences", page)
+        self.assertIn('name="inferencePrioritySearch"', page)
+        self.assertIn('<option value="background" selected>', page)
+        self.assertIn("Default (caller priority)", page)
+
+    @patch("toolkit_settings.read_git_bool")
+    @patch("toolkit_settings.read_git_string")
     def test_access_visibility_uses_composer_layout(self, read_string, read_bool):
         legacy_key = "sweetiebot.codex-hide-permissions-icon"
         read_bool.side_effect = lambda key, default: key == legacy_key or default

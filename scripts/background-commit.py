@@ -837,6 +837,12 @@ def enqueue(request, start=True):
         expected_branch = request.get('expectedBranch')
         if expected_branch is not None and branch != 'refs/heads/' + expected_branch:
             raise RuntimeError('The branch changed before background commit enqueue.')
+        expected_head = request.get('expectedHead')
+        if expected_head is not None:
+            if not isinstance(expected_head, str) or not re.fullmatch(r'[0-9a-f]{40}|[0-9a-f]{64}', expected_head):
+                raise ValueError('Invalid standalone attribution parent.')
+            if parent != expected_head:
+                raise RuntimeError('The standalone checkout changed before commit capture.')
         retire_failed_uncommitted_job(meta, branch, parent)
         dependencies = related_pending_jobs(core.REAL_GIT, [])
         # A branch explicitly forked under the background finalizer may queue
@@ -965,6 +971,19 @@ def enqueue(request, start=True):
             baseline = git('rev-parse', 'HEAD^{tree}', check=False).stdout.strip()
             if tree == baseline or not git('diff', '--cached', '--name-only'):
                 raise RuntimeError('Stage the intended changes before queuing a commit.')
+        if expected_head is not None and state() != (branch, parent):
+            raise RuntimeError('The standalone checkout changed before commit capture.')
+        expected_paths = request.get('expectedPaths')
+        if expected_paths is not None:
+            if (expected_head is None or not isinstance(expected_paths, list) or not expected_paths
+                    or any(not isinstance(name, str) or not name or Path(name).is_absolute()
+                           or '..' in Path(name).parts or '\x00' in name or '\n' in name
+                           for name in expected_paths)):
+                raise ValueError('Invalid standalone attributed file list.')
+            actual_paths = {name for name in core.git_output('diff-tree', '--no-commit-id', '--no-renames',
+                            '-r', '--name-only', '-z', parent, tree).split('\x00') if name}
+            if actual_paths != set(expected_paths):
+                raise RuntimeError('The captured tree differs from the attributed file list.')
         upstream = git('for-each-ref', '--format=%(upstream:remotename)|%(upstream:remoteref)', branch)
         remote, _, destination = upstream.partition('|')
         tracking = bool(remote and destination)
@@ -1711,6 +1730,13 @@ def work(directory, commit_only=False):
                                 conversation_context=job['context'])
                         finally:
                             core.OLLAMA_WARNING.reset(token)
+                    # Do not checkpoint unusable inference output as a ready title.
+                    # The existing generating-phase retry retains the saved commit.
+                    if (not isinstance(title, str) or not title.strip()
+                            or any(char in title for char in '\r\n\x00')
+                            or re.fullmatch(PLACEHOLDER_SUBJECT_PATTERN, title.strip())
+                            or not isinstance(description, str) or '\x00' in description):
+                        raise ValueError('Invalid generated commit message.')
                     with repository_lock(job['gitdir']):
                         recover_finalization(job['gitdir'])
                         # Earlier titles can reparent this commit while Ollama
@@ -1790,6 +1816,8 @@ def work(directory, commit_only=False):
                 env = commit_hook_environment()
                 env.setdefault('GIT_SSH_COMMAND', 'ssh -oBatchMode=yes')
                 publish_sha = job.get('publish_sha', job['sha'])
+                if job.get('expected_push_review'):
+                    env['SWEETIEBOT_EXPECTED_PUSH_REVIEW'] = job['expected_push_review']
                 result = git('-c', 'credential.interactive=false', 'push', '--porcelain', job['remote'],
                              publish_sha + ':' + job['destination'], check=False, timeout=540, env=env)
                 if result.returncode:
@@ -1902,10 +1930,20 @@ def dismiss_merged_push(job_id):
     return True
 
 
-def control(action, expected_id=None):
+def review_matches_blocked_push(job, review):
+    return bool(job and review and job.get('phase') == 'blocked'
+                and job.get('sha') and not job.get('provisional') and requested_push(job)
+                and job.get('error', '').startswith(BLOCK_PREFIX)
+                and review.get('enforcement') == 'review' and review.get('findings') and not review.get('issues')
+                and review.get('roots') == [job.get('publish_sha', job['sha'])])
+
+
+def control(action, expected_id=None, expected_review=None):
     marker = Path(git('rev-parse', '--absolute-git-dir')) / MARKER
     entries = queue_entries(marker)
     if not entries:
+        if expected_review is not None:
+            raise RuntimeError('The reviewed push is no longer queued.')
         return
     directory = Path(entries[0]['directory'])
     with (directory / 'worker.lock').open('a+b') as lock:
@@ -1914,9 +1952,15 @@ def control(action, expected_id=None):
         except BlockingIOError:
             raise RuntimeError('The background worker is active; try again after it finishes.')
         job = read_journal(directory / 'job.json')
-        if expected_id is not None and job['id'] != expected_id:
+        if expected_id is not None and (not job or job['id'] != expected_id):
             raise RuntimeError('The queued job changed. Review the current warning.')
-        if action == 'approve-diff':
+        if action == 'retry-reviewed-push':
+            review = read_review(marker.with_name(REVIEW_NAME))
+            if (not review_matches_blocked_push(job, review) or review.get('id') != expected_review
+                    or review.get('authorizedUntil', 0) <= time.time()):
+                raise RuntimeError('The authorization no longer matches the queued push.')
+            job['expected_push_review'] = expected_review
+        elif action == 'approve-diff':
             if job['phase'] != 'blocked' or not job.get('diffWarnings') or not job.get('sha'):
                 raise RuntimeError('There is no pending diff warning for this commit.')
             job['diff_inspection_approved'] = True
@@ -1949,11 +1993,15 @@ def control(action, expected_id=None):
                 save_queue(marker, queue_entries(marker))
             git('update-ref', '-d', 'refs/sweetiebot/jobs/' + job['id'], job['tree'], check=False)
         elif job['phase'] == 'blocked':
+            if action != 'retry-reviewed-push':
+                job.pop('expected_push_review', None)
             job['phase'] = ('finalizing' if job.get('replacement_sha') else
                             'committed' if job.get('sha') else 'committing' if job['message'] else 'queued')
             job.pop('error', None)
             job.pop('network_retries_exhausted', None)
             write_journal(directory / 'job.json', job)
+
+    return directory
 
 
 def launch_job(directory, script=None):
@@ -2286,6 +2334,10 @@ def pr_commit_status(branch):
 
 
 if __name__ == '__main__':
+    os.environ.setdefault(
+        'SWEETIEBOT_INFERENCE_ROOT_PID',
+        os.environ.get('VSCODE_PID') or str(os.getpid()),
+    )
     try:
         if len(sys.argv) in (6, 8) and sys.argv[1] == '--scan-sensitive-snapshot':
             # Scanner configuration comes from the user's Git configuration.
@@ -2338,6 +2390,9 @@ if __name__ == '__main__':
         elif len(sys.argv) == 3 and sys.argv[1] == '--approve-diff':
             control('approve-diff', sys.argv[2])
             resume()
+        elif len(sys.argv) == 4 and sys.argv[1] == '--retry-reviewed-push':
+            directory = control('retry-reviewed-push', sys.argv[2], sys.argv[3])
+            launch_job(directory)
         elif sys.argv[1:] in (['--retry'], ['--cancel']):
             control(sys.argv[1][2:])
             if sys.argv[1] == '--retry':
@@ -2355,6 +2410,8 @@ if __name__ == '__main__':
             if push_review and (push_review.get('issues') or
                                 (push_review.get('findings') and push_review.get('enforcement') != 'audit')):
                 status['sensitivePushReview'] = push_review.get('id')
+                if review_matches_blocked_push(job, push_review):
+                    status['sensitivePushReviewJob'] = job['id']
             warning = read_journal(marker.with_name(OLLAMA_WARNING))
             if warning and time.time() - warning.get('time', 0) < 60:
                 status['ollamaWarning'] = warning.get('message')

@@ -136,6 +136,8 @@ class SettingsControlsTests(unittest.TestCase):
         page = configurator.render_form(settings, [], "Ready", "test-token", "Save")
         self.assertIn('name="aiTitleExplanations" value="true" checked', page)
         self.assertIn("Explain AI commit title choices", page)
+        self.assertIn("validated generated title", page)
+        self.assertIn("raw model responses are never logged", page)
         self.assertFalse("aiTitleExplanations" in configurator.extension_settings_payload(settings)["vscodeSettings"])
 
     def test_spellcheck_menu_documents_repository_override(self):
@@ -158,7 +160,7 @@ class SettingsControlsTests(unittest.TestCase):
         self.assertEqual(configurator.extension_settings_payload(parsed)["vscodeSettings"]["spellcheckDateFormat"],
                          "day-first")
         page = configurator.render_form(parsed, [], "Ready", "test-token", "Save")
-        self.assertIn("<h3>ChatGPT Spellcheck Only</h3>", page)
+        self.assertIn("<h3>Local Spellcheck Only</h3>", page)
         self.assertIn('name="spellcheckDateFormat"', page)
         self.assertIn('<option value="day-first" selected>6 May 2026</option>', page)
         for format_name in ("preserve", "month-first", "day-first", "iso", "us-numeric", "day-numeric"):

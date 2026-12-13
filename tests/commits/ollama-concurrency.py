@@ -13,8 +13,10 @@ for _sb_parent in _sb_path(__file__).resolve().parents:
 
 import unittest
 import json
+from concurrent.futures import ThreadPoolExecutor
 import subprocess
 import sys
+import threading
 import time
 from contextlib import ExitStack
 import tempfile
@@ -286,6 +288,7 @@ class WorkerTests(unittest.TestCase):
     def test_recovery_starts_the_cli_on_the_shared_port(self):
         with tempfile.TemporaryDirectory() as folder, \
                     patch.dict(worker.os.environ):
+            worker.os.environ["OLLAMA_NO_CLOUD"] = "0"
             worker.os.environ.pop("OLLAMA_MAX_LOADED_MODELS", None)
             worker.os.environ.pop("OLLAMA_NUM_PARALLEL", None)
             with patch.object(worker.sys, 'platform', 'linux'), \
@@ -299,6 +302,8 @@ class WorkerTests(unittest.TestCase):
                 "version": 1, "backend": "ollama", "parallelism": 4
             })
             self.assertEqual(spawn.call_args.kwargs['env']['OLLAMA_HOST'], '127.0.0.1:11434')
+            self.assertEqual(spawn.call_args.kwargs['env']['OLLAMA_NO_CLOUD'], '1')
+            self.assertEqual(worker.os.environ['OLLAMA_NO_CLOUD'], '0')
             self.assertEqual(spawn.call_args.kwargs['env']['OLLAMA_MAX_LOADED_MODELS'], '3')
             self.assertEqual(spawn.call_args.kwargs['env']['OLLAMA_NUM_PARALLEL'], '4')
             self.assertNotIn("OLLAMA_MAX_LOADED_MODELS", worker.os.environ)
@@ -410,6 +415,52 @@ class SystemMemoryReserveTests(unittest.TestCase):
                 self.assertEqual(scheduler.system_memory_reserve_mib(), 4096)
 
 
+class InferencePriorityPreferenceTests(unittest.TestCase):
+    def test_global_preferences_preserve_default_and_validate_choices(self):
+        for source, feature in (
+            ("commit", "commit"), ("coreml", "commit"), ("search", "search"),
+            ("review", "review"), ("privacy", "privacy"), ("inkwell", "inkwell"),
+            ("settings", "settings"), ("picker", "settings"),
+        ):
+            for value, expected in (("normal", "normal"), ("interactive", "interactive"),
+                                    ("background", "background"), ("default", "interactive"),
+                                    ("invalid", "interactive"), ("", "interactive")):
+                with self.subTest(source=source, value=value), patch.object(
+                    scheduler.subprocess, "run",
+                    return_value=SimpleNamespace(returncode=0, stdout=value),
+                ) as run:
+                    self.assertEqual(scheduler.preferred_priority("interactive", source), expected)
+                    self.assertEqual(run.call_args.args[0], [
+                        "git", "config", "--global", "--get",
+                        f"sweetiebot.inference-priority-{feature}",
+                    ])
+                    self.assertEqual(run.call_args.kwargs["cwd"], Path.home())
+        with patch.object(scheduler.subprocess, "run") as run:
+            self.assertEqual(scheduler.preferred_priority("background", "unknown"), "background")
+            run.assert_not_called()
+        with patch.object(scheduler.subprocess, "run",
+                          return_value=SimpleNamespace(returncode=1, stdout="interactive")):
+            self.assertEqual(scheduler.preferred_priority("background", "commit"), "background")
+        for error in (OSError(), subprocess.TimeoutExpired("git", 2)):
+            with patch.object(scheduler.subprocess, "run", side_effect=error):
+                self.assertEqual(scheduler.preferred_priority("background", "commit"), "background")
+
+    def test_effective_priority_reaches_admission_and_diagnostics(self):
+        with tempfile.TemporaryDirectory() as folder:
+            directory = Path(folder)
+            with patch.object(scheduler, "preferred_priority", return_value="background") as preference:
+                with scheduler.request_slot("interactive", directory=directory,
+                                            source="review", operation="/api/show"):
+                    pass
+            preference.assert_called_once_with("interactive", "review")
+            records = scheduler.read_inference_diagnostics(directory)
+            self.assertEqual(len(records), 3)
+            self.assertEqual({record["priority"] for record in records}, {"background"})
+            self.assertEqual({record["event"] for record in records}, {
+                "inference_queued", "inference_admitted", "inference_finished",
+            })
+
+
 class SharedSchedulerTests(unittest.TestCase):
     def test_managed_backend_capabilities_require_the_live_startup_lease(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -481,6 +532,50 @@ class SharedSchedulerTests(unittest.TestCase):
                 setting.write_text(invalid)
                 self.assertEqual(scheduler.model_limits(directory),
                                  ({scheduler.COREML_MODEL_KEY: 1}, 1))
+
+    def test_read_concurrency_limits_matches_admission_and_live_preferences(self):
+        with tempfile.TemporaryDirectory() as folder:
+            directory = Path(folder) / "scheduler"
+            defaults = scheduler.read_concurrency_limits(directory)
+            self.assertEqual(defaults, {
+                "global": 4, "noninteractive": 3, "ollamaParallelism": None,
+                "ollamaDefault": 1, "coreml": 1, "models": {},
+            })
+            self.assertFalse(directory.exists())
+            directory.mkdir(mode=0o700)
+            global_file = directory / scheduler.GLOBAL_LIMIT_FILE
+            global_file.write_text("3")
+            global_file.chmod(0o600)
+            model_file = directory / scheduler.MODEL_LIMIT_FILE
+            model_file.write_text('{"Shared": 5, "other:test": 2}')
+            model_file.chmod(0o600)
+            with patch.object(scheduler, "backend_parallelism", return_value=4):
+                snapshot = scheduler.read_concurrency_limits(directory)
+                self.assertEqual(snapshot["global"], 3)
+                self.assertEqual(snapshot["noninteractive"], 2)
+                self.assertEqual(snapshot["ollamaParallelism"], 4)
+                self.assertEqual(snapshot["ollamaDefault"], 3)
+                limits, fallback = scheduler.model_limits(directory)
+                self.assertEqual(snapshot["ollamaDefault"], min(3, fallback))
+                for name, value in snapshot["models"].items():
+                    key = scheduler.model_identity("/api/generate", {"model": name})
+                    self.assertEqual(value, min(3, limits[key]))
+                self.assertEqual(snapshot["models"], {"shared:latest": 3, "other:test": 2})
+                global_file.write_text("1")
+                self.assertEqual(scheduler.read_concurrency_limits(directory)["models"],
+                                 {"shared:latest": 1, "other:test": 1})
+                model_file.write_text('{"Shared": 5, "shared:latest": 2}')
+                invalid = scheduler.read_concurrency_limits(directory)
+                self.assertEqual(invalid["models"], {})
+                self.assertEqual(invalid["ollamaDefault"], 1)
+            model_file.write_text('{"shared": 3}')
+            global_file.write_text("4")
+            self.assertEqual(scheduler.read_concurrency_limits(directory)["models"],
+                             {"shared:latest": 3})
+            global_file.write_text("invalid")
+            self.assertEqual(scheduler.read_concurrency_limits(directory)["global"], 1)
+            directory.chmod(0o755)
+            self.assertIsNone(scheduler.read_concurrency_limits(directory))
 
     def test_unidentified_requests_use_the_global_limit_not_a_model_cap(self):
         self.assertTrue(scheduler.model_available("", {"": 3}, {}, 1))
@@ -600,6 +695,66 @@ class SharedSchedulerTests(unittest.TestCase):
             self.assertEqual(refresh(changed, second), [second, changed])
             self.assertEqual(refresh(), [])  # A successful empty response is authoritative.
 
+    def test_residency_diagnostics_record_only_observed_changes_and_counts(self):
+        first = {"name": "PRIVATE/model:one", "digest": "a" * 64, "context_length": 4096}
+        second = {"name": "PRIVATE/model:two", "digest": "b" * 64, "context_length": 8192}
+        with tempfile.TemporaryDirectory() as folder:
+            directory = Path(folder)
+
+            def refresh(*models):
+                return scheduler.refresh_ollama_residency(
+                    directory, probe=lambda: {"models": list(models)})
+
+            refresh(first)  # First observation is only a baseline.
+            self.assertEqual(scheduler.read_inference_diagnostics(directory), [])
+            refresh(first, second)
+            refresh(first, second)  # Unchanged observations are not reuse evidence.
+            refresh(second)
+            scheduler.refresh_ollama_residency(directory, probe=lambda: None)
+            refresh(first)  # Unknown observations cannot establish eviction or load.
+            records = scheduler.read_inference_diagnostics(directory)
+            self.assertEqual([(r["event"], r["model_count"]) for r in records],
+                             [("model_loaded", 1), ("model_evicted", 1)])
+            self.assertTrue(all(r["outcome"] == "observed" for r in records))
+            raw = (directory / "inference.jsonl").read_text()
+            for secret in ("PRIVATE", first["digest"], second["digest"]):
+                self.assertNotIn(secret, raw)
+            valid = records[0]
+            self.assertIsNone(scheduler.diagnostic_record({**valid, "model_count": True}))
+            self.assertIsNone(scheduler.diagnostic_record({**valid, "model_count": -1}))
+            sanitized = scheduler.diagnostic_record({
+                **valid, "model": "PRIVATE", "prompt": "PRIVATE", "path": "PRIVATE",
+            })
+            self.assertEqual(sanitized, valid)
+
+    def test_fresh_residency_hint_records_candidate_not_confirmed_reuse(self):
+        with tempfile.TemporaryDirectory() as folder:
+            directory = Path(folder)
+            actual_next = scheduler.next_ticket
+            calls = []
+
+            def delayed_ticket(*args, **kwargs):
+                calls.append(1)
+                return actual_next(*args, **kwargs) if len(calls) > 1 else None
+
+            key = ("private:latest", 4096)
+            with patch.object(scheduler, "backend_parallelism", return_value=2), patch.object(
+                scheduler, "next_ticket", side_effect=delayed_ticket
+            ), patch.object(scheduler, "probe_running_models", return_value={"models": []}):
+                with scheduler.request_slot(directory=directory, source="search", operation="/api/chat",
+                                            reserve_mib=8192, memory_probe=lambda: 32768,
+                                            group_key="a" * 64, model_key="b" * 64,
+                                            resident_key=key, residency_probe=lambda value: value == key):
+                    pass
+            records = scheduler.read_inference_diagnostics(directory)
+            self.assertEqual([r["event"] for r in records], [
+                "inference_queued", "inference_admitted", "model_reuse_candidate", "inference_finished",
+            ])
+            self.assertEqual(len({r["request_id"] for r in records}), 1)
+            self.assertEqual(records[2]["outcome"], "candidate")
+            self.assertEqual(records[2]["model_count"], 1)
+            self.assertNotIn("private:latest", json.dumps(records))
+
     def test_residency_unavailable_is_not_an_empty_running_inventory(self):
         with tempfile.TemporaryDirectory() as folder:
             directory = Path(folder)
@@ -669,10 +824,22 @@ class SharedSchedulerTests(unittest.TestCase):
             with self.assertRaises(InterruptedError):
                 with scheduler.request_slot(directory=directory, cancelled=lambda: True):
                     self.fail("Cancelled request was admitted")
+            with patch.object(scheduler, "probe_running_models", return_value={"models": []}):
+                with scheduler.request_slot(
+                    "background", directory=directory, reserve_mib=0,
+                    source="inkwell", operation="/api/chat",
+                ):
+                    pass
             records = scheduler.read_inference_diagnostics(directory)
             finished = [r for r in records if r["event"] == "inference_finished"]
             self.assertEqual({r["outcome"] for r in finished}, {"completed", "failed", "queue_timeout", "cancelled"})
             completed = next(r for r in finished if r["outcome"] == "completed")
+            inkwell = next(r for r in finished if r["source"] == "inkwell")
+            self.assertEqual(inkwell["priority"], "background")
+            self.assertEqual(inkwell["operation"], "/api/chat")
+            self.assertEqual(inkwell["reserve_mib"], 0)
+            self.assertNotIn("prompt", inkwell)
+            self.assertNotIn("model", inkwell)
             queued = next(r for r in records if r["event"] == "inference_queued" and r["request_id"] == completed["request_id"])
             admitted = next(r for r in records if r["event"] == "inference_admitted" and r["request_id"] == completed["request_id"])
             self.assertEqual(queued["outcome"], "queued")
@@ -691,6 +858,34 @@ class SharedSchedulerTests(unittest.TestCase):
             cancelled = next(r for r in finished if r["outcome"] == "cancelled")
             self.assertFalse(any(r["event"] == "inference_queued" and r["request_id"] == cancelled["request_id"] for r in records))
             self.assertNotIn("private failure text", (directory / "inference.jsonl").read_text())
+
+    def test_generation_metrics_retained_only_on_successful_generation(self):
+        with tempfile.TemporaryDirectory() as folder:
+            directory = Path(folder)
+            metrics = {"first_token_estimate_ms": 350,
+                       "generation_millitokens_per_second": 20000,
+                       "response": "private fixture"}
+            with scheduler.request_slot(directory=directory, source="commit",
+                                        operation="/api/generate", generation_metrics=metrics):
+                pass
+            with self.assertRaises(ValueError):
+                with scheduler.request_slot(directory=directory, source="commit",
+                                            operation="/api/generate", generation_metrics=metrics):
+                    raise ValueError("fixture failure")
+            with scheduler.request_slot(directory=directory, source="commit",
+                                        operation="/api/tags", generation_metrics=metrics):
+                pass
+            records = scheduler.read_inference_diagnostics(directory)
+            measured = [r for r in records if "first_token_estimate_ms" in r]
+            self.assertEqual(len(measured), 1)
+            self.assertEqual(measured[0]["outcome"], "completed")
+            self.assertEqual(measured[0]["event"], "inference_finished")
+            self.assertEqual(measured[0]["first_token_estimate_ms"], 350)
+            self.assertEqual(measured[0]["generation_millitokens_per_second"], 20000)
+            self.assertNotIn("private fixture", json.dumps(records))
+            self.assertNotIn("first_token_estimate_ms", scheduler.diagnostic_record({
+                **measured[0], "first_token_estimate_ms": True,
+            }))
 
     def test_diagnostics_rotation_and_malformed_record_rejection(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -718,6 +913,110 @@ class SharedSchedulerTests(unittest.TestCase):
                 pass
             self.assertFalse((directory / "protected").exists())
 
+    def test_settings_cancels_only_live_cooperating_requests(self):
+        code = (
+            "import importlib.util, sys; from pathlib import Path; "
+            "spec=importlib.util.spec_from_file_location('scheduler', sys.argv[1]); "
+            "module=importlib.util.module_from_spec(spec); spec.loader.exec_module(module); "
+            "directory=Path(sys.argv[2]); module.scheduler_directory=lambda: directory; "
+            "sys.argv=['scheduler','--lease','normal','--source','search','--operation','/api/embed']; "
+            "raise SystemExit(module.main())"
+        )
+        import select
+        with tempfile.TemporaryDirectory() as folder, ExitStack() as stack:
+            directory = Path(folder)
+
+            def child():
+                proc = subprocess.Popen([sys.executable, "-c", code, scheduler.__file__, folder],
+                                        stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+
+                def cleanup():
+                    if proc.poll() is None:
+                        proc.kill()
+                    proc.communicate()
+
+                stack.callback(cleanup)
+                return proc
+
+            def live(state):
+                deadline = time.monotonic() + 5
+                while time.monotonic() < deadline:
+                    for record in scheduler.read_cancellable_requests(directory):
+                        if record["state"] == state:
+                            return record
+                    time.sleep(.02)
+                self.fail("Expected live cancellation record did not materialize.")
+
+            stale = directory / ("control-" + "b" * 32)
+            stale.touch(mode=0o600)
+            protected = directory / "protected"
+            protected.write_text("unchanged")
+            (directory / ("control-" + "c" * 32)).symlink_to(protected)
+            self.assertFalse(scheduler.read_cancellable_requests(directory))
+            self.assertFalse(stale.exists())
+            self.assertEqual(protected.read_text(), "unchanged")
+            active = child()
+            self.assertTrue(select.select([active.stdout], [], [], 5)[0])
+            self.assertEqual(active.stdout.readline(), b"ready\n")
+            admitted = live("admitted")
+            queued = child()
+            pending = live("queued")
+            self.assertNotEqual(pending["requestId"], admitted["requestId"])
+            with self.assertRaises(ValueError):
+                scheduler.cancel_inference_request("../active.lock", directory)
+            self.assertFalse(scheduler.cancel_inference_request("0" * 32, directory))
+            self.assertTrue(scheduler.cancel_inference_request(pending["requestId"], directory))
+            self.assertEqual(queued.wait(timeout=5), scheduler.CONTROL_CANCELLED_EXIT)
+            self.assertFalse(scheduler.cancel_inference_request(pending["requestId"], directory))
+            self.assertIsNone(active.poll())
+            self.assertTrue(scheduler.cancel_inference_request(admitted["requestId"], directory))
+            self.assertTrue(select.select([active.stdout], [], [], 5)[0])
+            self.assertEqual(active.stdout.readline(), b"cancel\n")
+            self.assertTrue(live("admitted")["cancelRequested"])
+            # A cancellation notification is not a completion acknowledgement.
+            with self.assertRaises(TimeoutError):
+                with scheduler.request_slot(directory=directory, wait_timeout=.05):
+                    self.fail("Cancellation released the active lease too early.")
+            active.communicate(input=b"2", timeout=5)
+            self.assertEqual(active.returncode, 0)
+            self.assertFalse(scheduler.read_cancellable_requests(directory))
+            self.assertFalse(scheduler.cancel_inference_request(admitted["requestId"], directory))
+            with scheduler.request_slot(directory=directory):
+                self.assertFalse(scheduler.read_cancellable_requests(directory))
+            finished = [r for r in scheduler.read_inference_diagnostics(directory)
+                        if r["event"] == "inference_finished"]
+            self.assertEqual({r["request_id"] for r in finished if r["outcome"] == "cancelled"},
+                             {pending["requestId"], admitted["requestId"]})
+
+    def test_javascript_accepts_settings_cancellation_protocol(self):
+        with tempfile.TemporaryDirectory() as folder:
+            helper = Path(folder) / "control-helper"
+            helper.write_text("#!/bin/sh\nprintf 'ready\\n'\nsleep 0.2\nprintf 'cancel\\n'\ncat >/dev/null\n")
+            helper.chmod(0o700)
+            js = Path(scheduler.__file__).resolve().parents[1] / "extension/search/ollama-scheduler.js"
+            code = (
+                "const assert = require('node:assert/strict'); "
+                "const { withOllamaLease } = require(process.argv[1]); "
+                "let cleaned = false; "
+                "const task = signal => new Promise(resolve => { "
+                "const finish = () => setTimeout(() => { cleaned = true; resolve({}); }, 20); "
+                "if (signal.aborted) finish(); else signal.addEventListener('abort', finish, {once: true}); }); "
+                "assert.rejects(withOllamaLease('interactive', task), {name: 'AbortError'}) "
+                ".then(() => assert.equal(cleaned, true)).catch(error => { "
+                "console.error(error); process.exitCode = 1; });"
+            )
+            subprocess.run(["node", "-e", code, str(js)], check=True, timeout=10,
+                           env={**scheduler.os.environ, "SWEETIEBOT_PYTHON": str(helper)})
+            helper.write_text("#!/bin/sh\nexit 76\n")
+            code = (
+                "const assert = require('node:assert/strict'); "
+                "const { withOllamaLease } = require(process.argv[1]); "
+                "assert.rejects(withOllamaLease('interactive', () => assert.fail('admitted')), "
+                "{name: 'AbortError'}).catch(error => { console.error(error); process.exitCode = 1; });"
+            )
+            subprocess.run(["node", "-e", code, str(js)], check=True, timeout=10,
+                           env={**scheduler.os.environ, "SWEETIEBOT_PYTHON": str(helper)})
+
     def test_helper_reports_completion_failure_and_abandonment(self):
         code = (
             "import importlib.util, sys; from pathlib import Path; "
@@ -730,7 +1029,7 @@ class SharedSchedulerTests(unittest.TestCase):
         )
         import select
         with tempfile.TemporaryDirectory() as folder:
-            for status in (b"1", b"0", b""):
+            for status in (b"1", b"1:250000000", b"1:invalid", b"0", b""):
                 with subprocess.Popen([sys.executable, "-c", code, scheduler.__file__, folder],
                                       stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as proc:
                     self.assertTrue(select.select([proc.stdout], [], [], 5)[0])
@@ -741,6 +1040,35 @@ class SharedSchedulerTests(unittest.TestCase):
             self.assertEqual({r["outcome"] for r in records if r["event"] == "inference_finished"},
                              {"completed", "failed", "abandoned"})
             self.assertEqual({r["priority"] for r in records}, {"normal"})
+            self.assertEqual([r["ollama_load_ns"] for r in records if "ollama_load_ns" in r],
+                             [250000000])
+
+    def test_load_timing_is_bounded_and_only_recorded_on_successful_inference(self):
+        with tempfile.TemporaryDirectory() as folder:
+            directory = Path(folder)
+            for value in (0, 123456789, -1, True, 2**53, "123"):
+                metrics = {"coreml_load_ns": value, "prompt": "PRIVATE"}
+                with scheduler.request_slot(directory=directory, source="coreml",
+                                            operation="/api/generate", load_metrics=metrics):
+                    pass
+            with self.assertRaises(RuntimeError):
+                with scheduler.request_slot(directory=directory, source="coreml",
+                                            operation="/api/generate", load_metrics={"coreml_load_ns": 5}):
+                    raise RuntimeError("failed")
+            records = scheduler.read_inference_diagnostics(directory)
+            self.assertEqual([r["coreml_load_ns"] for r in records if "coreml_load_ns" in r],
+                             [0, 123456789])
+            lifecycle = [r for r in records if r["event"].startswith("model_")]
+            self.assertEqual([(r["event"], r["model_count"]) for r in lifecycle],
+                             [("model_reused", 1), ("model_loaded", 1)])
+            for event in lifecycle:
+                finished = next(r for r in records if r["event"] == "inference_finished"
+                                and r["request_id"] == event["request_id"])
+                self.assertEqual(finished["outcome"], "completed")
+            self.assertNotIn("PRIVATE", json.dumps(records))
+        for value in (None, True, -1, 2**53, 0.5, "42"):
+            self.assertIsNone(scheduler.response_load_ns({"load_duration": value}))
+        self.assertEqual(scheduler.response_load_ns({"load_duration": 0}), 0)
 
     def test_cross_feature_model_residency_preserves_model_and_options(self):
         for endpoint in ("/api/generate", "/api/chat", "/api/embed"):
@@ -783,6 +1111,50 @@ class SharedSchedulerTests(unittest.TestCase):
             for lifetime in (0, -1, "2m"):
                 explicit = {**payload, "keep_alive": lifetime}
                 self.assertEqual(scheduler.inference_payload(endpoint, explicit)["keep_alive"], lifetime)
+
+    def test_residency_preferences_are_live_private_and_shared(self):
+        js = Path(scheduler.__file__).resolve().parents[1] / "extension/search/ollama-scheduler.js"
+        script = ("const s = require(process.argv[1]); "
+                  "console.log(JSON.stringify(JSON.parse(process.argv[3]).map(([e,p]) => "
+                  "s.inferencePayload(e,p,process.argv[2]))));")
+        cases = [(endpoint, {"model": name, "input": "text"})
+                 for endpoint in ("/api/generate", "/api/chat", "/api/embed", "/api/embeddings")
+                 for name in ("warm", "WARM:latest", "cold:latest", "other")]
+        cases += [("/api/embed", {"model": "warm", "input": "text", "keep_alive": 0}),
+                  ("/api/show", {"model": "warm"})]
+        with tempfile.TemporaryDirectory() as folder:
+            directory = Path(folder)
+            config = directory / "model-residency-preferences.json"
+
+            def check(expected):
+                python = [scheduler.inference_payload(e, p, directory) for e, p in cases]
+                self.assertEqual([p.get("keep_alive") for p in python], expected * 4 + [0, None])
+                node = subprocess.run(["node", "-e", script, str(js), folder, json.dumps(cases)],
+                                      capture_output=True, text=True, check=True, timeout=10)
+                self.assertEqual(json.loads(node.stdout), python)
+
+            check(["30m"] * 4)
+            config.write_text(json.dumps({"default": 120, "models": {"warm": -1, "cold": 0}}))
+            config.chmod(0o600)
+            check([-1, -1, 0, 120])
+            config.write_text(json.dumps({"default": 1800, "models": {"warm": 15}}))
+            check([15, 15, "30m", "30m"])
+            config.chmod(0o644)
+            check(["30m"] * 4)
+            config.chmod(0o600)
+            for bad in ({"default": True}, {"default": 86401}, {"default": -2},
+                        {"default": 1.5}, {"models": {"warm": 0, "WARM:latest": -1}},
+                        {"models": []}, {"unknown": 1}):
+                config.write_text(json.dumps(bad))
+                check(["30m"] * 4)
+            config.write_bytes(b"x" * 65537)
+            check(["30m"] * 4)
+            config.unlink()
+            target = directory / "target"
+            target.write_text('{"default": 0}')
+            target.chmod(0o600)
+            config.symlink_to(target)
+            check(["30m"] * 4)
 
     def test_keep_alive_policy_matches_javascript_and_grouping(self):
         policy = json.loads(Path(scheduler.__file__).with_name("model-keep-alive.json").read_text())
@@ -914,6 +1286,124 @@ class SharedSchedulerTests(unittest.TestCase):
             # Interactive leases do not count against the lower-priority cap.
             with scheduler.request_slot("normal", **kwargs):
                 self.assertEqual(scheduler.active_reservation_state(directory), ([8192] * 4, 1))
+
+    def test_interactive_admission_during_sustained_background_work(self):
+        with tempfile.TemporaryDirectory() as folder, ExitStack() as stack:
+            directory = Path(folder)
+            kwargs = dict(directory=directory, reserve_mib=8192,
+                          memory_probe=lambda: 1000000, wait_timeout=5)
+            # Keep two background jobs alive for the entire test. Rotate a
+            # third job through the remaining lower-priority capacity.
+            for _ in range(2):
+                stack.enter_context(scheduler.request_slot("background", **kwargs))
+            entered = [threading.Event() for _ in range(5)]
+            release = [threading.Event() for _ in entered]
+
+            def background(index):
+                with scheduler.request_slot("background", **kwargs):
+                    entered[index].set()
+                    if not release[index].wait(30):
+                        raise TimeoutError("Test did not release the background lease.")
+
+            def await_background_ticket():
+                deadline = time.monotonic() + 5
+                while not list(directory.glob("ticket-1-*")):
+                    if time.monotonic() >= deadline:
+                        self.fail("Replacement background request did not queue.")
+                    time.sleep(.02)
+
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                try:
+                    current = pool.submit(background, 0)
+                    self.assertTrue(entered[0].wait(5))
+                    for index in range(1, len(entered)):
+                        with self.subTest(round=index):
+                            replacement = pool.submit(background, index)
+                            await_background_ticket()
+                            self.assertFalse(entered[index].is_set())
+                            self.assertEqual(scheduler.active_reservation_state(directory),
+                                             ([8192] * 3, 3))
+
+                            # A real queued background request must not block
+                            # interactive admission or cause preemption.
+                            with scheduler.request_slot("interactive", **kwargs):
+                                self.assertEqual(scheduler.active_reservation_state(directory),
+                                                 ([8192] * 4, 3))
+                                self.assertFalse(current.done())
+                                self.assertFalse(entered[index].is_set())
+
+                                # The next background request must make
+                                # progress while interactive work is active.
+                                release[index - 1].set()
+                                current.result(5)
+                                self.assertTrue(entered[index].wait(5))
+                                self.assertEqual(scheduler.active_reservation_state(directory),
+                                                 ([8192] * 4, 3))
+                            current = replacement
+                            self.assertEqual(scheduler.active_reservation_state(directory),
+                                             ([8192] * 3, 3))
+                    release[-1].set()
+                    current.result(5)
+                finally:
+                    for event in release:
+                        event.set()
+            self.assertEqual(scheduler.active_reservation_state(directory), ([8192] * 2, 2))
+            stack.close()
+            self.assertEqual(scheduler.active_reservation_state(directory), ([], 0))
+            self.assertFalse(list(directory.glob("ticket-*")))
+
+    def test_benchmark_individual_interactive_latency_under_background_load(self):
+        # Measure real scheduler admission and completion latency with a fixed
+        # synthetic service time. No installed model or live Ollama is needed.
+        with tempfile.TemporaryDirectory() as folder, ThreadPoolExecutor(max_workers=1) as pool:
+            directory = Path(folder)
+            kwargs = dict(directory=directory, reserve_mib=8192,
+                          memory_probe=lambda: 1000000, wait_timeout=5)
+            samples = []
+
+            def measure(condition, expected_background):
+                started = time.monotonic_ns()
+                with scheduler.request_slot("interactive", **kwargs):
+                    admitted = time.monotonic_ns()
+                    self.assertEqual(
+                        scheduler.active_reservation_state(directory),
+                        ([8192] * (expected_background + 1), expected_background))
+                    time.sleep(.01)  # Identical synthetic execution in both conditions.
+                finished = time.monotonic_ns()
+                samples.append({
+                    "condition": condition,
+                    "request": sum(sample["condition"] == condition for sample in samples) + 1,
+                    "queue_ms": (admitted - started) / 1e6,
+                    "completion_ms": (finished - started) / 1e6,
+                })
+
+            for _ in range(5):
+                measure("idle", 0)
+
+            def queued_background():
+                with scheduler.request_slot("background", **kwargs):
+                    return True
+
+            with ExitStack() as stack:
+                for _ in range(3):
+                    stack.enter_context(scheduler.request_slot("background", **kwargs))
+                pending = pool.submit(queued_background)
+                deadline = time.monotonic() + 3
+                while not list(directory.glob("ticket-*")):
+                    self.assertFalse(pending.done(), "Background request did not queue")
+                    self.assertLess(time.monotonic(), deadline, "No queued background ticket")
+                    time.sleep(.01)
+                for _ in range(5):
+                    measure("background_saturated", 3)
+                    self.assertFalse(pending.done(), "Background consumed the reserved slot")
+            self.assertTrue(pending.result(5))
+            self.assertEqual(scheduler.active_reservations(directory), [])
+            self.assertEqual(len(samples), 10)
+            for sample in samples:
+                self.assertGreaterEqual(sample["queue_ms"], 0)
+                self.assertGreaterEqual(sample["completion_ms"], sample["queue_ms"])
+                print("interactive-latency-benchmark " + json.dumps(sample, sort_keys=True),
+                      flush=True)
 
     def test_configured_global_limit_and_live_changes(self):
         with tempfile.TemporaryDirectory() as folder, ExitStack() as stack:
@@ -1100,6 +1590,158 @@ class SharedSchedulerTests(unittest.TestCase):
                     self.assertEqual(scheduler.active_reservations(directory), [8192])
             self.assertEqual(scheduler.active_reservations(directory), [])
 
+    def test_shared_model_across_repositories_worktrees_and_window_processes(self):
+        """Exercise real extension helper leases with a synthetic account and runner."""
+        import os
+        import select
+        import shlex
+
+        js = Path(scheduler.__file__).resolve().parents[1] / "extension/search/ollama-scheduler.js"
+        with tempfile.TemporaryDirectory() as folder, ExitStack() as stack:
+            root = Path(folder)
+            account = root / "account"
+            account.mkdir()
+            directory = account / "Library/Application Support/Sweetiebot/ollama-scheduler"
+            directory.mkdir(parents=True, mode=0o700)
+            for name, value in ((scheduler.GLOBAL_LIMIT_FILE, "4"),
+                                (scheduler.MODEL_LIMIT_FILE, '{"shared:latest":2}')):
+                setting = directory / name
+                setting.write_text(value)
+                setting.chmod(0o600)
+
+            # Real independent repositories and a linked worktree; no user Git
+            # configuration, hooks, installed models, or live Ollama are used.
+            env = {"PATH": os.environ["PATH"], "HOME": str(account),
+                   "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"}
+            def git(cwd, *args):
+                subprocess.run(["git", "-c", "core.hooksPath=" + os.devnull,
+                                "-c", "commit.gpgsign=false", "-c", "user.name=Fixture",
+                                "-c", "user.email=fixture@example.invalid", *args],
+                               cwd=cwd, env=env, check=True, capture_output=True, timeout=15)
+
+            first, second, worktree = (root / name for name in ("repo-a", "repo-b", "linked"))
+            for repo in (first, second):
+                repo.mkdir()
+                git(repo, "init", "-b", "main")
+                git(repo, "commit", "--allow-empty", "-m", "fixture")
+            git(first, "worktree", "add", "-b", "topic", str(worktree))
+            self.assertTrue((worktree / ".git").is_file())
+
+            # Keep production scheduler_directory() and the actual CLI pipe
+            # protocol. Substitute only OS account lookup, host capacity, and
+            # provider inventory so no machine-specific state can affect CI.
+            helper = root / "fixture-helper.py"
+            helper.write_text(
+                "import functools, importlib.util, pathlib, pwd, sys, types\n"
+                "script = pathlib.Path(sys.argv[1])\n"
+                "sys.path.insert(0, str(script.parent))\n"
+                "spec = importlib.util.spec_from_file_location('scheduler', script)\n"
+                "module = importlib.util.module_from_spec(spec)\n"
+                "spec.loader.exec_module(module)\n"
+                "pwd.getpwuid = lambda uid: types.SimpleNamespace(pw_dir=" + repr(str(account)) + ")\n"
+                "module.backend_parallelism = lambda directory: 4\n"
+                "module.preferred_priority = lambda priority, source: priority\n"
+                "module.system_memory_reserve_mib = lambda: 4096\n"
+                "module.request_slot = functools.partial(module.request_slot, "
+                "memory_probe=lambda: 1000000, wait_timeout=20)\n"
+                "model = dict(name='shared:latest', digest='a'*64, context_length=4096, "
+                "size=1024, size_vram=512)\n"
+                "module.probe_running_models = lambda: {'models': [model]}\n"
+                "module.probe_installed_models = lambda: {'models': [model]}\n"
+                "sys.argv = sys.argv[1:]\n"
+                "raise SystemExit(module.main())\n"
+            )
+            launcher = root / "fixture-python"
+            launcher.write_text("#!/bin/sh\nexec " + shlex.quote(sys.executable)
+                                + " " + shlex.quote(str(helper)) + ' "$@"\n')
+            launcher.chmod(0o700)
+
+            code = """
+const { withOllamaLease, modelGroupKey, modelIdentity } = require(process.argv[1]);
+const prompt = process.argv[2];
+const payload = { model: 'shared:latest', prompt, options: { num_ctx: 4096,
+  temperature: Number(process.argv[3]) } };
+const operation = '/api/generate';
+const group = modelGroupKey(operation, payload);
+withOllamaLease('interactive', () => new Promise(resolve => {
+  console.log(JSON.stringify({ prompt, group, model: modelIdentity(operation, payload) }));
+  process.stdin.once('data', () => { process.stdin.pause(); resolve({load_duration: 0}); });
+  process.stdin.resume();
+}), 8192, 'search', operation, group, payload).catch(error => {
+  console.error(error); process.exitCode = 1;
+});
+"""
+            def window(cwd, marker, temperature):
+                # Distinct window HOME values must not split the OS-account queue.
+                home = root / ("home-" + marker)
+                home.mkdir()
+                proc = subprocess.Popen(
+                    ["node", "-e", code, str(js), marker, str(temperature)],
+                    cwd=cwd, env={**env, "HOME": str(home), "SWEETIEBOT_PYTHON": str(launcher)},
+                    stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                )
+                def cleanup():
+                    if proc.poll() is None:
+                        proc.kill()
+                    proc.communicate(timeout=15)
+                stack.callback(cleanup)
+                return proc
+
+            def admitted(proc, marker):
+                self.assertTrue(select.select([proc.stdout], [], [], 15)[0],
+                                "Window never acquired its shared lease")
+                line = proc.stdout.readline()
+                self.assertTrue(line, "Window exited before admission")
+                record = json.loads(line)
+                self.assertEqual(record["prompt"], marker)
+                return record
+
+            def finish(proc):
+                _, stderr = proc.communicate(input="\n", timeout=15)
+                self.assertEqual(proc.returncode, 0, stderr)
+
+            def active_models():
+                with scheduler.guard(directory):
+                    return scheduler.active_model_state(directory)[2]
+
+            a = window(first, "first", 0.1)
+            a_record = admitted(a, "first")
+            b = window(worktree, "worktree", 0.8)
+            b_record = admitted(b, "worktree")
+            payload = {"model": "shared:latest", "prompt": "fixture",
+                       "options": {"num_ctx": 4096}}
+            key = scheduler.model_identity("/api/generate", payload)
+            group = scheduler.model_group_key("/api/generate", payload)
+            self.assertEqual(a_record["model"], key)
+            self.assertEqual(b_record["model"], key)
+            self.assertEqual(a_record["group"], group)
+            self.assertEqual(b_record["group"], group)
+            self.assertEqual(active_models(), {key: 2})
+
+            c = window(second, "second-repo", 0.4)
+            deadline = time.monotonic() + 10
+            while not list(directory.glob("ticket-*")):
+                self.assertLess(time.monotonic(), deadline, "Third window did not queue")
+                time.sleep(0.02)
+            self.assertFalse(select.select([c.stdout], [], [], 0.1)[0])
+            self.assertEqual(active_models(), {key: 2})
+            finish(a)
+            c_record = admitted(c, "second-repo")
+            self.assertEqual(c_record["model"], key)
+            self.assertEqual(c_record["group"], group)
+            self.assertEqual(active_models(), {key: 2})
+            finish(b)
+            self.assertEqual(active_models(), {key: 1})
+            finish(c)
+            self.assertEqual(active_models(), {})
+            self.assertFalse(list(directory.glob("ticket-*")))
+            snapshot = json.loads((directory / "residency.json").read_text())
+            self.assertEqual(len(snapshot["models"]), 1)
+            self.assertEqual(snapshot["models"][0]["name"], "shared:latest")
+            self.assertEqual(snapshot["models"][0]["digest"], "a" * 64)
+            for marker in ("first", "worktree", "second-repo"):
+                self.assertFalse((root / ("home-" + marker) / "Library").exists())
+
     def test_grouping_is_bounded_by_priority_aging_and_admission_count(self):
         with tempfile.TemporaryDirectory() as folder, ExitStack() as stack:
             directory = Path(folder)
@@ -1200,6 +1842,141 @@ class SharedSchedulerTests(unittest.TestCase):
             self.assertFalse(scheduler.probe_residency(key))
             probe.side_effect = OSError("unavailable")
             self.assertFalse(scheduler.probe_residency(key))
+
+    def test_context_size_metadata_matches_javascript(self):
+        self.assertEqual(scheduler.context_class(8192), "short")
+        self.assertEqual(scheduler.context_class(8193), "long")
+        self.assertEqual(scheduler.context_class(0), "")
+        js = Path(scheduler.__file__).resolve().parents[1] / "extension/search/ollama-scheduler.js"
+        code = (
+            "const { contextTokens } = require(process.argv[1]); "
+            "console.log([contextTokens('/api/generate', {model:'shared'}), "
+            "contextTokens('/api/chat', {model:'shared', options:{num_ctx:16384}}), "
+            "contextTokens('/api/tags', {model:'shared'})].join(','));"
+        )
+        result = subprocess.run(["node", "-e", code, str(js)], capture_output=True,
+                                text=True, check=True, timeout=10)
+        self.assertEqual(result.stdout.strip(), "4096,16384,0")
+
+    def test_context_queue_fairness_bypasses_blocked_long_work_and_prevents_starvation(self):
+        now = 100 * 10**9
+        with tempfile.TemporaryDirectory() as folder, ExitStack() as stack:
+            directory = Path(folder)
+
+            def ticket(rank, arrival, suffix, context, reservation):
+                path = directory / f"ticket-{rank}-{arrival}-{suffix:032x}"
+                fd = scheduler.open_lock(path, exclusive=True)
+                stack.callback(scheduler.os.close, fd)
+                self.assertTrue(scheduler.try_lock(fd))
+                scheduler.os.pwrite(fd, str(context).encode("ascii"), scheduler.TICKET_CONTEXT_OFFSET)
+                scheduler.os.pwrite(fd, str(reservation).encode("ascii"), scheduler.TICKET_RESERVATION_OFFSET)
+                return path, fd
+
+            long, long_fd = ticket(0, now - 3 * 10**9, 1, 16384, 20000)
+            short_a, short_a_fd = ticket(0, now - 2 * 10**9, 2, 4096, 8000)
+            short_b, _ = ticket(0, now - 10**9, 3, 4096, 8000)
+            model_key = "a" * 64
+            scheduler.os.pwrite(long_fd, model_key.encode("ascii"), scheduler.TICKET_MODEL_OFFSET)
+            self.assertEqual(scheduler.ticket_model(long_fd), model_key)
+            self.assertEqual(scheduler.ticket_context_class(long_fd), "long")
+            self.assertEqual(scheduler.ticket_reservation(long_fd), 20000)
+            self.assertEqual(scheduler.ticket_context_class(short_a_fd), "short")
+            self.assertEqual(scheduler.ticket_reservation(short_a_fd), 8000)
+            fits = lambda priority, reservation: reservation is not None and reservation <= 8000
+            with patch.object(scheduler.time, "monotonic_ns", return_value=now):
+                self.assertEqual(scheduler.next_ticket(directory, long, admissible=fits), short_a)
+                scheduler.record_context_admission(directory, short_a, "short")
+                self.assertEqual(scheduler.ticket_context_bypasses(long_fd), 1)
+                short_a.unlink()
+                self.assertEqual(scheduler.next_ticket(directory, long, admissible=fits), short_b)
+                scheduler.record_context_admission(directory, short_b, "short")
+                self.assertEqual(scheduler.ticket_context_bypasses(long_fd), 2)
+                short_b.unlink()
+                self.assertEqual(scheduler.next_ticket(directory, long, admissible=fits), long)
+
+        with tempfile.TemporaryDirectory() as folder, ExitStack() as stack:
+            directory = Path(folder)
+
+            def ticket(rank, arrival, suffix, context, reservation):
+                path = directory / f"ticket-{rank}-{arrival}-{suffix:032x}"
+                fd = scheduler.open_lock(path, exclusive=True)
+                stack.callback(scheduler.os.close, fd)
+                self.assertTrue(scheduler.try_lock(fd))
+                scheduler.os.pwrite(fd, str(context).encode("ascii"), scheduler.TICKET_CONTEXT_OFFSET)
+                scheduler.os.pwrite(fd, str(reservation).encode("ascii"), scheduler.TICKET_RESERVATION_OFFSET)
+                return path, fd
+
+            short_a, _ = ticket(0, now - 3 * 10**9, 4, 4096, 8000)
+            short_b, _ = ticket(0, now - 2 * 10**9, 5, 4096, 8000)
+            long, long_fd = ticket(0, now - 10**9, 6, 16384, 20000)
+            with patch.object(scheduler.time, "monotonic_ns", return_value=now):
+                self.assertEqual(scheduler.next_ticket(directory, long), short_a)
+                scheduler.record_context_admission(directory, short_a, "short")
+                self.assertEqual(scheduler.ticket_context_bypasses(long_fd), 1)
+                short_a.unlink()
+                self.assertEqual(scheduler.next_ticket(directory, long), short_b)
+                scheduler.record_context_admission(directory, short_b, "short")
+                self.assertEqual(scheduler.ticket_context_bypasses(long_fd), 2)
+                short_b.unlink()
+                self.assertEqual(scheduler.next_ticket(directory, long), long)
+
+    def test_long_context_admission_waits_for_memory_after_bounded_short_bypasses(self):
+        with tempfile.TemporaryDirectory() as folder, ThreadPoolExecutor(max_workers=5) as pool:
+            directory = Path(folder)
+            names = ("active", "long", "short_a", "short_b", "short_c")
+            entered = {name: threading.Event() for name in names}
+            release = {name: threading.Event() for name in names}
+
+            def hold(name, context, reservation):
+                with scheduler.request_slot(directory=directory, reserve_mib=reservation,
+                                            context_tokens=context, memory_probe=lambda: 30000,
+                                            wait_timeout=5):
+                    entered[name].set()
+                    if not release[name].wait(5):
+                        raise TimeoutError(f"{name} lease was not released")
+
+            def wait_for_tickets(count):
+                deadline = time.monotonic() + 5
+                while len(list(directory.glob("ticket-0-*"))) < count:
+                    if time.monotonic() >= deadline:
+                        self.fail("The expected context-class tickets did not queue.")
+                    time.sleep(.01)
+
+            try:
+                with patch.object(scheduler, "system_memory_reserve_mib", return_value=4096):
+                    active = pool.submit(hold, "active", 4096, 8000)
+                    self.assertTrue(entered["active"].wait(5))
+                    long = pool.submit(hold, "long", 16384, 20000)
+                    wait_for_tickets(1)
+                    short_a = pool.submit(hold, "short_a", 4096, 8000)
+                    self.assertTrue(entered["short_a"].wait(5))
+                    short_b = pool.submit(hold, "short_b", 4096, 8000)
+                    self.assertTrue(entered["short_b"].wait(5))
+                    short_c = pool.submit(hold, "short_c", 4096, 8000)
+                    wait_for_tickets(2)
+                    self.assertFalse(entered["short_c"].wait(.2))
+
+                    release["short_a"].set()
+                    release["short_b"].set()
+                    short_a.result(5)
+                    short_b.result(5)
+                    # Short work would fit now, but the long request has had
+                    # its two bypasses and must get the next admission turn.
+                    self.assertFalse(entered["short_c"].wait(.2))
+                    self.assertFalse(entered["long"].is_set())
+
+                    release["active"].set()
+                    active.result(5)
+                    self.assertTrue(entered["long"].wait(5))
+                    self.assertFalse(entered["short_c"].wait(.2))
+                    release["long"].set()
+                    long.result(5)
+                    self.assertTrue(entered["short_c"].wait(5))
+                    release["short_c"].set()
+                    short_c.result(5)
+            finally:
+                for event in release.values():
+                    event.set()
 
     def test_resident_tickets_prefer_same_priority_without_starvation(self):
         with tempfile.TemporaryDirectory() as folder, ExitStack() as stack:
@@ -1513,6 +2290,54 @@ class SharedSchedulerTests(unittest.TestCase):
             self.assertEqual(finished["ollama_weight_estimate_bytes"], 90)
             self.assertEqual(finished["ollama_reconciled_bytes"], 100)
 
+
+class SchedulingPolicyDocumentationTests(unittest.TestCase):
+    def test_priority_and_pending_queue_policy_is_documented(self):
+        root = Path(__file__).resolve().parents[2]
+        document = (root / "docs/local-inference-inventory.md").read_text(encoding="utf-8")
+        heading = "### Scheduling priorities and queue capacity"
+        self.assertIn(heading, document)
+        section = document.split(heading, 1)[1].split("\n### ", 1)[0]
+        normalized = " ".join(section.split()).lower()
+        required = (
+            "interactive, normal, then background",
+            "caller determines the default class",
+            "account-wide per-feature preferences",
+            "at least 30 seconds",
+            "highest effective queue rank",
+            "original class",
+            "64 pending tickets",
+            "eight slots reserved for interactive",
+            "56 pending slots",
+            "retryable queue-full result",
+            "cancellation, timeout, and abandoned-ticket cleanup",
+            "settings-reference.md#inference-priority-preferences",
+            "../readme.md#troubleshooting",
+        )
+        for phrase in required:
+            with self.subTest(phrase=phrase):
+                self.assertIn(phrase, normalized)
+        self.assertTrue((root / "docs/settings-reference.md").is_file())
+        self.assertTrue((root / "README.md").is_file())
+
+    def test_interactive_reservation_documentation_matches_scheduler(self):
+        root = Path(__file__).resolve().parents[2]
+        document = (root / "docs/local-inference-inventory.md").read_text(encoding="utf-8")
+        heading = "### Interactive admission reserve"
+        self.assertIn(heading, document)
+        section = document.split(heading, 1)[1].split("\n### ", 1)[0]
+        normalized = " ".join(section.split()).lower()
+        self.assertIn(f"defaults to {scheduler.MAX_ACTIVE}", normalized)
+        self.assertIn(f"from 1 through {scheduler.MAX_CONFIGURED_ACTIVE}", normalized)
+        self.assertIn("when the ceiling exceeds one", normalized)
+        self.assertIn("max(1, ceiling - 1)", normalized)
+        self.assertIn("at a ceiling of one", normalized)
+        self.assertEqual(scheduler.INTERACTIVE_RESERVED_SLOTS, 1)
+        self.assertEqual(scheduler.noninteractive_limit(1), 1)
+        self.assertEqual(scheduler.noninteractive_limit(scheduler.MAX_ACTIVE),
+                         scheduler.MAX_ACTIVE - 1)
+        self.assertEqual(scheduler.noninteractive_limit(scheduler.MAX_CONFIGURED_ACTIVE),
+                         scheduler.MAX_CONFIGURED_ACTIVE - 1)
 
 if __name__ == "__main__":
     unittest.main()

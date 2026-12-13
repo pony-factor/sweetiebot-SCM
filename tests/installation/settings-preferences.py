@@ -42,8 +42,14 @@ from tests.fixtures.configurator_support import form_values
 class SettingsPreferencesTests(unittest.TestCase):
     def test_gear_page_covers_every_toolkit_and_extension_setting(self):
         controls = {setting.name: setting.git_key for setting in configurator.SETTINGS}
-        self.assertEqual(controls, toolkit_settings.SETTING_KEYS)
-        self.assertEqual(set(controls), set(toolkit_settings.DEFAULT_SETTINGS))
+        # Retired controls retain their compatibility keys for existing installations.
+        retired = {
+            "workspaceSearchOllamaUrl": "sweetiebot.workspace-search-ollama-url",
+            "aiModelPicker": "sweetiebot.ai-model-picker",
+        }
+        self.assertFalse(set(controls) & set(retired))
+        self.assertEqual({**controls, **retired}, toolkit_settings.SETTING_KEYS)
+        self.assertEqual(set(controls) | set(retired), set(toolkit_settings.DEFAULT_SETTINGS))
         package = json.loads((Path(__file__).parent.parent.parent / "extension/package.json").read_text())
         properties = set(package["contributes"]["configuration"]["properties"])
         exposed = {
@@ -53,20 +59,130 @@ class SettingsPreferencesTests(unittest.TestCase):
         }
         # Session flags are generated internally; repository push preferences
         # are managed by the SCM checkbox, the repository spellcheck allowance
-        # is independent of the global spellcheck checkbox, and model prewarming
-        # remains an application-scoped VS Code setting.
+        # is independent of the global spellcheck checkbox.
         self.assertEqual(properties - exposed, {
             "sweetiebot.repositoryPushPreferences",
             "sweetiebot.postCommitSpellcheck",
             "sweetiebot.startCompactPRSession",
             "sweetiebot.startExpandedMergeSession",
-            "sweetiebot.prewarmModels",
         })
         self.assertFalse(exposed - properties)
         page = configurator.render_form(install.DEFAULT_SETTINGS, [], "Ready", "test-token", "Save")
         for name in controls:
             if name not in {"branchNameDisabledPacks", "kefaniaShowCloseButton"}:
                 self.assertIn(f'name="{name}"', page)
+
+    def test_experimental_codex_sidebar_preferences_round_trip(self):
+        import workspace_search
+
+        self.assertFalse(toolkit_settings.DEFAULT_SETTINGS["experimentalCodexSidebar"])
+        values = form_values()
+        self.assertFalse(configurator.extension_settings_payload(
+            configurator.parse_submission(values))["vscodeSettings"]["experimentalCodexSidebar"])
+        values["experimentalCodexSidebar"] = ["true"]
+        parsed = configurator.parse_submission(values)
+        payload = configurator.extension_settings_payload(parsed)
+        self.assertTrue(payload["vscodeSettings"]["experimentalCodexSidebar"])
+        current = dict(install.DEFAULT_SETTINGS)
+        configurator.apply_vscode_settings(current, payload)
+        self.assertTrue(current["experimentalCodexSidebar"])
+        manifest = workspace_search.render_package(current)["contributes"]["configuration"]["properties"]
+        self.assertFalse(manifest["sweetiebot.experimentalCodexSidebar"]["default"])
+        self.assertEqual(manifest["sweetiebot.experimentalCodexSidebar"]["scope"], "application")
+        configurator.apply_vscode_settings(current, {"vscodeSettings": {"experimentalCodexSidebar": False}})
+        self.assertFalse(current["experimentalCodexSidebar"])
+
+    def test_standalone_scm_and_history_are_independent_opt_ins(self):
+        import workspace_search
+
+        for key, other in (("experimentalStandaloneScm", "experimentalStandaloneHistory"),
+                           ("experimentalStandaloneHistory", "experimentalStandaloneScm")):
+            self.assertFalse(toolkit_settings.DEFAULT_SETTINGS[key])
+            values = form_values()
+            values[key] = ["true"]
+            payload = configurator.extension_settings_payload(configurator.parse_submission(values))
+            self.assertTrue(payload["vscodeSettings"][key])
+            self.assertFalse(payload["vscodeSettings"][other])
+            current = dict(install.DEFAULT_SETTINGS)
+            configurator.apply_vscode_settings(current, payload)
+            self.assertTrue(current[key])
+            self.assertFalse(current[other])
+            manifest = workspace_search.render_package(current)["contributes"]
+            prop = manifest["configuration"]["properties"]["sweetiebot." + key]
+            self.assertFalse(prop["default"])
+            self.assertEqual(prop["scope"], "application")
+            self.assertIn("config.sweetiebot.experimentalStandaloneScm",
+                          manifest["views"]["sweetiebotStandaloneScm"][0]["when"])
+            command = next(c for c in manifest["commands"] if c["command"] == "sweetiebot.openStandaloneHistory")
+            self.assertIn("config.sweetiebot.experimentalStandaloneHistory", command["enablement"])
+            self.assertNotIn("experimentalStandaloneScm", command["enablement"])
+            configurator.apply_vscode_settings(current, {"vscodeSettings": {key: False}})
+            self.assertFalse(current[key])
+
+    def test_experimental_codex_shared_server_preferences_round_trip(self):
+        import workspace_search
+
+        key = "experimentalCodexSharedServer"
+        self.assertFalse(toolkit_settings.DEFAULT_SETTINGS[key])
+        values = form_values()
+        self.assertFalse(configurator.extension_settings_payload(
+            configurator.parse_submission(values))["vscodeSettings"][key])
+        values[key] = ["true"]
+        parsed = configurator.parse_submission(values)
+        payload = configurator.extension_settings_payload(parsed)
+        self.assertTrue(payload["vscodeSettings"][key])
+        self.assertFalse(payload["vscodeSettings"]["experimentalCodexSidebar"])
+        current = dict(install.DEFAULT_SETTINGS)
+        configurator.apply_vscode_settings(current, payload)
+        self.assertTrue(current[key])
+        page = configurator.render_form(current, [], "Ready", "test-token", "Save")
+        self.assertIn(f'name="{key}" value="true" checked', page)
+        manifest = workspace_search.render_package(current)["contributes"]["configuration"]["properties"]
+        self.assertFalse(manifest[f"sweetiebot.{key}"]["default"])
+        self.assertEqual(manifest[f"sweetiebot.{key}"]["scope"], "application")
+        values.pop(key)
+        payload = configurator.extension_settings_payload(configurator.parse_submission(values))
+        configurator.apply_vscode_settings(current, payload)
+        self.assertFalse(current[key])
+
+    def test_startup_prewarming_preferences_round_trip(self):
+        import workspace_search
+
+        self.assertEqual(toolkit_settings.DEFAULT_SETTINGS["prewarmModels"], "")
+        values = form_values()
+        self.assertEqual(configurator.extension_settings_payload(
+            configurator.parse_submission(values))["vscodeSettings"]["prewarmModels"], [])
+        values["prewarmModels"] = ["qwen:7b\nlibrary/model:latest\nqwen:7b"]
+        parsed = configurator.parse_submission(values)
+        self.assertEqual(parsed["prewarmModels"], "qwen:7b\nlibrary/model:latest")
+        payload = configurator.extension_settings_payload(parsed)
+        self.assertEqual(payload["vscodeSettings"]["prewarmModels"], ["qwen:7b", "library/model:latest"])
+        current = dict(install.DEFAULT_SETTINGS)
+        configurator.apply_vscode_settings(current, payload)
+        self.assertEqual(current["prewarmModels"], parsed["prewarmModels"])
+        page = configurator.render_form(current, [], "Offline", "token", "Save")
+        self.assertIn('name="prewarmModels"', page)
+        self.assertIn("qwen:7b\nlibrary/model:latest", page)
+        manifest = workspace_search.render_package(current)["contributes"]["configuration"]["properties"]
+        self.assertEqual(manifest["sweetiebot.prewarmModels"]["default"], [])
+        self.assertEqual(manifest["sweetiebot.prewarmModels"]["scope"], "application")
+        # Unset or explicitly empty global settings must not resurrect the Git mirror.
+        configurator.apply_vscode_settings(current, {"vscodeSettings": {"prewarmModels": []}})
+        self.assertEqual(current["prewarmModels"], "")
+
+    def test_startup_prewarming_rejects_invalid_or_excessive_models(self):
+        for value in ("missing-tag", "https://example.org/model:tag", "model:tag extra",
+                      "model:tag\x00", "model:" + "a" * 251, "a:1\nb:2\nc:3\nd:4"):
+            with self.subTest(value=value):
+                values = form_values()
+                values["prewarmModels"] = [value]
+                with self.assertRaises(ValueError):
+                    configurator.parse_submission(values)
+        current = dict(install.DEFAULT_SETTINGS)
+        configurator.apply_vscode_settings(current, {"vscodeSettings": {
+            "prewarmModels": [None, "invalid", "a:1", "a:1", "b:2", "c:3", "d:4"],
+        }})
+        self.assertEqual(current["prewarmModels"], "a:1\nb:2\nc:3")
 
     def test_magic_settings_filter_preserves_native_configuration(self):
         native = "parseSetting(e,t){if(!this.matchesScope(t))return;return {key:e}}"
@@ -313,13 +429,26 @@ class SettingsPreferencesTests(unittest.TestCase):
 
     def test_search_preferences_reject_values_outside_runtime_contract(self):
         for key, value in (("workspaceSearchResultLimit", "101"), ("workspaceSearchMaxFiles", "1.5"),
-                           ("workspaceSearchMaxFileSizeMB", "nan"), ("workspaceSearchMode", "invalid"),
-                           ("workspaceSearchOllamaUrl", "https://example.com")):
+                           ("workspaceSearchMaxFileSizeMB", "nan"), ("workspaceSearchMode", "invalid")):
             with self.subTest(key=key):
                 values = form_values()
                 values[key] = [value]
                 with self.assertRaises(ValueError):
                     configurator.parse_submission(values)
+
+    def test_retired_inference_controls_do_not_write_legacy_preferences(self):
+        values = form_values()
+        # A stale browser form must not overwrite stored compatibility keys.
+        values["workspaceSearchOllamaUrl"] = ["http://localhost:11435"]
+        values["aiModelPicker"] = ["true"]
+        parsed = configurator.parse_submission(values)
+        for name in ("workspaceSearchOllamaUrl", "aiModelPicker"):
+            self.assertNotIn(name, parsed)
+            self.assertNotIn(name, {setting.name for setting in configurator.SETTINGS})
+        payload = configurator.extension_settings_payload(parsed)
+        self.assertNotIn("ollamaUrl", payload["workspaceSearch"])
+        self.assertEqual(parsed["aiCommitModel"], install.DEFAULT_SETTINGS["aiCommitModel"])
+        self.assertIn("embeddingModel", payload["workspaceSearch"])
 
     def test_manual_spellcheck_preview_defaults_off_and_has_own_model(self):
         values = form_values()

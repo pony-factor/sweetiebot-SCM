@@ -10,7 +10,11 @@ function runSpellcheck(script, cwd, subject, { spellcheck = true, professionalEm
     if (professionalEmoji) args.push('--professional-emoji');
     const child = spawn(resolvePythonExecutable(), args, {
       cwd,
-      stdio: ['pipe', 'pipe', 'pipe']
+      stdio: ['pipe', 'pipe', 'pipe'],
+      env: {
+        ...process.env,
+        SWEETIEBOT_INFERENCE_ROOT_PID: process.env.VSCODE_PID || String(process.pid)
+      }
     });
     let stdout = '';
     let stderr = '';

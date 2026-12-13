@@ -26,10 +26,7 @@ const { configuredMergeActor, commitIdentityArgs } = require('../../extension/gi
   });
   await transport.api('repos/owner/repo/pulls/12');
   assert.equal(writes[0].options.headers.Authorization,'Bearer lindsey-read');
-  await assert.rejects(transport.api('repos/owner/repo/pulls/12/merge','PUT',['-f','merge_method=squash']),
-    { code: 'SWEETIEBOT_SENSITIVE_CONTENT' });
-  assert.equal(writes.length, 1, 'Uninspectable merges never reach authenticated fetch');
-  assert.equal(minted, 1, 'Uninspectable merges do not request a write credential');
+  // Publication checks are centralized in githubUserAPI before this low-level transport is called.
   await transport.api('repos/owner/repo/issues/12/comments','POST',['-f','body=Fictional review comment']);
   const token = await transport.gitToken();
   assert.equal(writes[1].options.headers.Authorization,'Bearer '+token);

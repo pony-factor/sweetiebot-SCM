@@ -60,7 +60,7 @@ test('commit-title transport rejects changes to the staged diff and invalid subj
 });
 
 function harness({
-  warn = 'Send to ChatGPT', approve = 'Use title', changedInput = false,
+  warn = 'Generate locally', approve = 'Use title', changedInput = false,
   reviewUrl = '', sharedUrl = 'https://chatgpt.com/g/g-p-test123/project'
 } = {}) {
   const calls = [], handlers = {};
@@ -75,8 +75,8 @@ function harness({
     workspace: {getConfiguration: () => ({get: key =>
       key === 'chatgptReviewProjectUrl' ? reviewUrl : sharedUrl})},
     window: {
-      async showWarningMessage() {return warn;},
-      async showInformationMessage() {
+      async showInformationMessage(message) {
+        if (message.startsWith('Generate a commit-title')) return warn;
         if (changedInput) repository.inputBox.value = 'A newer message';
         return approve;
       }
@@ -86,24 +86,20 @@ function harness({
   let starts = 0;
   registerChatgptCommitTitle(vscode, {subscriptions}, {
     diff: async () => 'diff --git a/a b/a',
-    start: async (input, options) => {
+    generate: async input => {
       starts++;
-      assert.equal(input.body, 'diff --git a/a b/a');
-      assert.equal(options.mode, 'commit-title');
-      assert.match(options.projectUrl, /g-p-test123/);
-      return {url: 'https://chatgpt.com/g/g-p-test123/project#launch',
-        completed: Promise.resolve({title: '🧾 Generate title', body: ''}),
-        cancel() {}};
+      assert.equal(input, 'diff --git a/a b/a');
+      return '🧾 Generate title';
     }
   });
   return {handlers, calls, repository, get starts() {return starts;}};
 }
 
-test('manual ChatGPT title generation requires consent and approval, never creates a commit', async () => {
+test('manual local title generation requires approval, never creates a commit', async () => {
   const app = harness();
   assert.equal(await app.handlers['sweetiebot.suggestCommitTitleWithChatGPT'](), '🧾 Generate title');
   assert.equal(app.repository.inputBox.value, '🧾 Generate title');
-  assert.deepEqual(app.calls.map(x => x[0]), ['workbench.action.browser.open']);
+  assert.deepEqual(app.calls, []);
   assert.equal(acceptableTitle('x\nsecond line'), false);
   assert.equal(acceptableTitle('🧾 Generate title'), true);
   assert.equal((await stagedDiff('/sample', async () => ({stdout: 'diff --git a/a b/a'}))),
@@ -126,28 +122,23 @@ test('cancelled or stale title suggestions do not modify the Source Control fiel
   assert.equal(changed.repository.inputBox.value, 'A newer message');
 });
 
-test('native manual spellcheck receives the configured project destination', async () => {
+test('manual spellcheck ignores external project settings', async () => {
   const handlers = {};
   const vscode = {
     commands: {
       registerCommand(name, fn) {handlers[name] = fn; return {dispose() {}};},
-      async getCommands() {return ['workbench.action.browser.open'];},
-      async executeCommand() {}
+      async executeCommand() {throw new Error('Unexpected browser command');}
     },
     workspace: {
-      getConfiguration: () => ({get: key =>
-        key === 'chatgptReviewProjectUrl'
-          ? 'https://chatgpt.com/g/g-p-test123/project'
-          : 'https://chatgpt.com/g/g-p-other777/project'}),
+      getConfiguration: () => ({get: key => key === 'spellcheckDateFormat' ? 'preserve' : 'https://chatgpt.com/g/g-p-test123/project'}),
       async openTextDocument(arg) {return arg;}
     },
     window: {async showTextDocument() {}}
   };
   registerNativeSpellcheckBridge(vscode, {subscriptions: []}, async (draft, options) => {
     assert.equal(draft.body, 'Tset');
-    assert.equal(options.projectUrl, 'https://chatgpt.com/g/g-p-test123/project');
-    return {url: 'https://chatgpt.com/g/g-p-test123/project#launch',
-      completed: Promise.resolve({title: '', body: 'Test'}), cancel() {}};
+    assert.deepEqual(options, {dateFormat: 'preserve'});
+    return {title: '', body: 'Test'};
   });
   assert.equal((await handlers['sweetiebot.spellcheckWithChatGPT']('Tset')).body, 'Test');
 });

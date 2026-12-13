@@ -38,6 +38,68 @@ from tests.fixtures.background_commit_support import BackgroundCommitFixture
 
 
 class BackgroundCommitSchedulerTests(BackgroundCommitFixture):
+    def test_inference_failure_preserves_staging_commits_and_publication(self):
+        self.git('commit', '-qm', 'Base')
+        self.git('push', '-qu', 'origin', 'main')
+        remote = '--git-dir=' + str(self.root / 'remote')
+        published = self.git(remote, 'rev-parse', 'refs/heads/main')
+        story = self.repo / 'story.txt'
+        story.write_text('Captured first change\n')
+        self.git('add', 'story.txt')
+        first = self.queue(message='', push=True)
+        captured = self.job(first)
+        story.write_text('Captured second change\n')
+        self.git('add', 'story.txt')
+        second = self.queue(message='🧪 Record second change', push=True)
+        descendant = self.job(second)
+        story.write_text('Later staged change\n')
+        self.git('add', 'story.txt')
+        story.write_text('Later unstaged change\n')
+        index = self.git('write-tree')
+        head = self.git('rev-parse', 'HEAD')
+        failures = [
+            RuntimeError('Inference service unavailable'),
+            TimeoutError('Inference timed out'),
+            ('', ''),
+            ('🧪 Invalid\nsubject', ''),
+            (captured['message'].splitlines()[0], ''),
+            ('🧪 Record captured change', None),
+            ('🧪 Record captured change', 'Invalid\x00description'),
+        ]
+        for failure in failures:
+            with self.subTest(failure=failure):
+                options = ({'side_effect': failure} if isinstance(failure, Exception)
+                           else {'return_value': failure})
+                with patch.object(worker.core, 'generate_message', **options):
+                    worker.work(first)
+                worker.work(second)
+                pending = self.job(first)
+                self.assertEqual(pending['phase'], 'generating')
+                self.assertTrue(pending['provisional'])
+                for key in ('sha', 'tree', 'parent', 'message'):
+                    self.assertEqual(pending[key], captured[key])
+                self.assertEqual(self.job(second)['phase'], 'committed')
+                self.assertEqual(self.job(second)['sha'], descendant['sha'])
+                self.assertEqual(self.git('rev-parse', 'HEAD'), head)
+                self.assertEqual(self.git('write-tree'), index)
+                self.assertEqual(story.read_text(), 'Later unstaged change\n')
+                self.assertEqual(self.git(remote, 'rev-parse', 'refs/heads/main'), published)
+
+        with patch.object(worker.core, 'generate_message',
+                          return_value=('🧪 Record first change', '')):
+            worker.work(first)
+        worker.work(second)
+        self.assertEqual(self.job(first)['phase'], 'done')
+        self.assertEqual(self.job(second)['phase'], 'done')
+        self.assertEqual(self.git('rev-list', '--count', 'HEAD'), '3')
+        self.assertEqual(self.git('show', '-s', '--format=%T', 'HEAD^'), captured['tree'])
+        self.assertEqual(self.git('show', '-s', '--format=%T', 'HEAD'), descendant['tree'])
+        self.assertEqual(self.git('write-tree'), index)
+        self.assertEqual(story.read_text(), 'Later unstaged change\n')
+        self.assertEqual(self.git(remote, 'rev-parse', 'refs/heads/main'),
+                         self.git('rev-parse', 'HEAD'))
+        self.assert_no_placeholder_titles()
+
     def test_manual_coauthor_commit_queues_behind_generated_title(self):
         first = self.queue(message='', push=True)
         (self.repo / 'story.txt').write_text('Manual attributed change\n')

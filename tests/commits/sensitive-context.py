@@ -158,13 +158,28 @@ class ContextTests(unittest.TestCase):
             connection.getresponse.side_effect = [
                 response(200, {'models': [{'name': MODEL}]}),
                 response(200, {'model_info': {'fixture': True}, 'capabilities': ['completion']}),
+                response(200, {'cloud': {'disabled': True}}),
                 response(307),
             ]
             findings, issues = classify([(1, EXCERPT)], MODEL, ENDPOINT)
         self.assertEqual((findings, issues), ([], {'contextual-redirect-rejected'}))
         self.assertEqual([call.args[:2] for call in connection.request.call_args_list],
-                         [('GET', '/api/tags'), ('POST', '/api/show'), ('POST', '/api/chat')])
+                         [('GET', '/api/tags'), ('POST', '/api/show'), ('GET', '/api/status'), ('POST', '/api/chat')])
         self.assertTrue(all(call.args[:2] == ('127.0.0.1', 11434) for call in connect.call_args_list))
+
+    def test_sensitive_prompt_refuses_cloud_enabled_daemon(self):
+        client = LocalOllama(ENDPOINT)
+        with patch.object(client, "request", wraps=client.request) as request, patch(
+            'sensitive_context.http.client.HTTPConnection'
+        ) as connect:
+            response = MagicMock(status=200)
+            response.__enter__.return_value = response
+            response.read.return_value = json.dumps({'cloud': {'disabled': False}}).encode()
+            connect.return_value.getresponse.return_value = response
+            with self.assertRaisesRegex(ContextUnavailable, 'contextual-cloud-not-disabled'):
+                client.request('/api/chat', {'model': MODEL, 'messages': []})
+            self.assertEqual([call.args[0] for call in request.call_args_list], ['/api/chat', '/api/status'])
+            connect.return_value.request.assert_called_once_with('GET', '/api/status')
 
     def test_timeout_preserves_checkpointed_deterministic_evidence(self):
         report = {'commit': 'a' * 40, 'findings': [{'rule': 'fixture-secret'}], 'issues': [],

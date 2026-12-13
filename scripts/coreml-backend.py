@@ -101,7 +101,7 @@ class ModelWorker:
         self.runner = uuid.uuid4().hex
 
     def start(self):
-        """Start the manager-owned bridge process without issuing an inference request."""
+        """Start the manager-owned bridge before executing a request."""
         with self.lock:
             self._start()
         return self

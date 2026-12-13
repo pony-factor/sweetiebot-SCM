@@ -40,6 +40,7 @@ class InferenceRequestSchemaTests(unittest.TestCase):
             request(payload={"model": "model", "keep_alive": 0}),
             request("/api/chat", {"model": "vision", "messages": [{"role": "user", "content": "describe", "images": ["aW1hZ2U="]}], "format": STRUCTURED_FORMAT}, source="privacy"),
             request("/api/chat", {"model": "model", "messages": []}),
+            request("/api/chat", {"model": "inkwell:0.1.0", "messages": [{"role": "user", "content": "Review changed Markdown"}]}, source="inkwell", priority="background"),
             request("/api/embed", {"model": "embedding", "input": ["one", "two"], "truncate": True}, source="search", priority="background"),
             request("/api/embed", {"model": "embedding", "input": "one"}),
             request("/api/embeddings", {"model": "embedding", "prompt": "one"}),
@@ -52,6 +53,14 @@ class InferenceRequestSchemaTests(unittest.TestCase):
         for example in examples:
             with self.subTest(operation=example["operation"], source=example["source"]):
                 VALIDATOR.validate(json.loads(json.dumps(example, allow_nan=False)))
+
+    def test_model_identifier_contract(self):
+        for model in ("model", "qwen2.5-coder:7b", "namespace/model:tag", "a" * 256):
+            with self.subTest(model=model):
+                VALIDATOR.validate(request(payload={"model": model}))
+        for model in ("", " ", "model name", "model\n", "a" * 257, "模型", None, 42):
+            with self.subTest(model=model):
+                self.assertFalse(VALIDATOR.is_valid(request(payload={"model": model})))
 
     def test_all_priority_classes(self):
         for priority in ("interactive", "normal", "background"):

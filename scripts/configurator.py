@@ -39,10 +39,11 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from toolkit_settings import (PLACEHOLDER_PREFIX_PATTERN, load_settings, VSCODE_SETTINGS,
                               migrate_legacy_git_settings, read_git_string, resolve_workbench_css_path)
 from commit_diagnostics_dashboard import (
-    DIAGNOSTICS_PANEL, DIAGNOSTICS_SCRIPT, DIAGNOSTICS_STYLE, read_diagnostics,
+    CONCURRENCY_LIMITS_PANEL, DIAGNOSTICS_PANEL, DIAGNOSTICS_SCRIPT, DIAGNOSTICS_STYLE, read_diagnostics,
 )
 from commit_hotkey import read_commit_hotkey, update_commit_hotkey
 from codex_colors import validate_color
+import inference_ipc
 import codex_sticker
 import codex_button_icon
 from branch_names import load_catalog, merge_catalog, parse_imported_packs, parse_name_list, parse_pack_id_list
@@ -62,7 +63,7 @@ from codex_composer_layout import CONFIG_SCRIPT as CODEX_LAYOUT_SCRIPT, CONFIG_S
 from window_title_configurator import WINDOW_TITLE_SCRIPT, WINDOW_TITLE_STYLE, render_heading
 from github_apps_ui import APP_PANEL, APP_SCRIPT
 from github_apps import app_status, save_app, save_mode, check_connection
-from ollama_scheduler import request_slot
+from ollama_scheduler import request_slot, cancel_inference_request
 from sensitive_context import ContextUnavailable, LocalOllama, local_model_tag
 from sensitive_policy import POLICY_KEY, parse_policies
 from sensitive_policy_settings import render_policy_settings
@@ -326,8 +327,8 @@ SETTINGS = (
     Setting("pullRequestAutoRefresh", "sweetiebot.pull-request-auto-refresh", "Refresh active Pull Requests tab", "Refresh only while visible and focused; pause after GitHub rate limits.", "GitHub"),
     Setting("pullRequestRefreshIntervalSeconds", "sweetiebot.pull-request-refresh-interval-seconds", "Pull-request refresh interval (seconds)", "Default 120 seconds; choose 30–3600. Manual refresh is unaffected.", "GitHub", "integer", minimum=30, maximum=3600),
     Setting("pullRequestQuickMerge", "sweetiebot.pull-request-quick-merge", "Quick squash-merge button", "Show a merge button beside GitHub pull requests to squash and merge into main without opening them. Requires the GitHub CLI.", "GitHub"),
-        Setting("chatgptProjectUrl", "sweetiebot.chatgpt-project-url", "Shared ChatGPT project", "Project for PR/merge chats and pony research, also inherited by native Spellcheck Only and manual commit-title suggestions when no dedicated review Project is set. Blank uses regular chats.", "GitHub", "chatgpt_project_url"),
-        Setting("chatgptReviewProjectUrl", "sweetiebot.chatgpt-review-project-url", "ChatGPT Project for commit titles and Spellcheck Only", "Optional dedicated Project for manual ChatGPT commit-title suggestions and native Spellcheck Only. Blank inherits the shared Project or regular chats. Automatic background jobs still use Ollama.", "AI", "chatgpt_project_url"),
+        Setting("chatgptProjectUrl", "sweetiebot.chatgpt-project-url", "Shared ChatGPT project", "Project for online PR/merge chats and pony research. Blank uses regular chats. Local inference does not use this setting.", "GitHub", "chatgpt_project_url"),
+        Setting("chatgptReviewProjectUrl", "sweetiebot.chatgpt-review-project-url", "Legacy ChatGPT review Project", "Legacy external review preference. Local spellchecking and commit-title suggestions do not use this setting.", "AI", "chatgpt_project_url"),
     Setting("branchPicker", "sweetiebot.branch-picker", "Branch picker", "Show the current branch in the commit-message row.", "Message bar"),
     Setting("horizontalBranchSelector", "sweetiebot.horizontal-branch-selector", "Horizontal branch selector", "Click the branch box beside the message field to open horizontal branch options in the bottom panel. Turn off to open the native branch picker instead.", "Source control"),
     Setting("messageBarLayout", "sweetiebot.message-bar-layout", "Message bar layout", "Arrange the message-bar buttons and add as many separators as you need.", "Message bar", "message_bar"),
@@ -349,6 +350,8 @@ SETTINGS = (
     Setting("autoPublishToggle", "sweetiebot.auto-publish-toggle", "Auto-publish toggle", "Show the cloud control that publishes newly selected local branches to the configured remote.", "Message bar"),
     Setting("autoPublishNewBranches", "sweetiebot.auto-publish-new-branches", "Automatically publish new branches", "Publish newly selected local branches to the configured remote. Saved as your VS Code user preference; the cloud control reflects this setting.", "Source control"),
     Setting("automaticBranchCleanup", "sweetiebot.automatic-branch-cleanup", "Automatically clean merged branches", "Check for merged branches on startup and every ten minutes, and remove eligible local branches.", "Source control"),
+    Setting("experimentalStandaloneScm", "sweetiebot.experimental-standalone-scm", "Standalone Source Control (experimental)", "Show the independent experimental Source Control sidebar in trusted local workspaces. Native Source Control stays available. Off by default.", "Source control"),
+    Setting("experimentalStandaloneHistory", "sweetiebot.experimental-standalone-history", "Standalone History Graph (experimental)", "Enable the independent read-only History Graph editor in trusted local workspaces. The native graph stays available. Off by default.", "Source control"),
     Setting("stagingGroups", "sweetiebot.staging-groups", "Three staging groups (experimental)", "Group staged files into three local commits. Use the group commit buttons; ordinary Git commits still include all staged files. Automatic all-file Codex commits pause while enabled.", "Source control"),
     Setting("caseOnlyRenameDetection", "sweetiebot.case-only-rename-detection", "Case-only filename renames", "Detect capitalization-only renames by default. Repository overrides remain supported.", "Source control"),
     Setting("prewarmBranchWorktrees", "sweetiebot.prewarm-branch-worktrees", "Prepare branch worktrees", "Prepare clean detached worktrees for faster new-branch handoffs.", "Source control"),
@@ -367,6 +370,8 @@ SETTINGS = (
     Setting("codexCoauthorEmail", "sweetiebot.codex-coauthor-email", "Commit co-author email", "Email in the Co-authored-by trailer. To link a GitHub account, enter an address associated with that account.", "Message bar", "coauthor_email"),
     Setting("codexCommitContext", "sweetiebot.codex-commit-context", "Local commit messages from Codex text", "When the co-author commit message is blank, use this window's current conversation and staged changes with local Ollama. Codex keeps running.", "AI"),
     Setting("codexKeepAwake", "sweetiebot.codex-keep-awake", "Keep awake while Codex works", "Keep macOS and its display awake and postpone the automatic screensaver while Codex tasks are running. Enabled by default; VS Code's Codex Keep Awake setting can override it.", "Codex"),
+    Setting("experimentalCodexSidebar", "sweetiebot.experimental-codex-sidebar", "Experimental Codex App Server sidebar", "Enable the separate read-only Codex Chats sidebar in trusted local workspaces. The official Codex sidebar remains unchanged. Off by default.", "Codex"),
+    Setting("experimentalCodexSharedServer", "sweetiebot.experimental-codex-shared-server", "Experimental shared Codex App Server", "Share one local App Server across experimental CelestAI tabs in a trusted workspace. Requires reviewed Codex 0.177.3 protocol metadata. Off by default; disable to use isolated per-tab processes.", "Codex"),
     Setting("codexWindowLabel", "sweetiebot.codex-window-label", "Codex window label", "Rename the Codex sidebar and its Activity Bar / secondary sidebar title, e.g. CelestAI. Use Codex to restore its original label; apply with app repair and reload VS Code.", "Codex", "text"),
     Setting("hideIncomingSyncCount", "sweetiebot.hide-incoming-sync-count", "Hide incoming count", "Remove the incoming commit count from Sync.", "Source control"),
     Setting("hideOutgoingSyncCount", "sweetiebot.hide-outgoing-sync-count", "Hide outgoing count", "Remove the outgoing commit count from Sync.", "Source control"),
@@ -398,10 +403,9 @@ SETTINGS = (
     Setting("workspaceSearchActivityBar", "sweetiebot.workspace-search-activity-bar", "Standalone Activity Bar", "Move Workspace Search into its own Activity Bar container instead of the Source Control view.", "Search"),
     Setting("workspaceSearchLabel", "sweetiebot.workspace-search-label", "Search label", "Label for the Workspace Search panel and its standalone Activity Bar container.", "Search", "text"),
     Setting("workspaceSearchPlaceholder", "sweetiebot.workspace-search-placeholder", "Search box placeholder", "Text shown inside the empty EFS search field, e.g. SATS. Leave blank for the original hint.", "Search", "optional_text"),
-    Setting("workspaceSearchEmbeddingModel", "sweetiebot.workspace-search-embedding-model", "Search embedding model", "Turns workspace passages into searchable meaning. Choose an embedding model, separate from chat models.", "Search", "model"),
+    Setting("workspaceSearchEmbeddingModel", "sweetiebot.workspace-search-embedding-model", "Search embedding model", "Turns workspace passages into searchable meaning. Choose an embedding model, separate from chat models.", "Local Inference", "model"),
     Setting("workspaceSearchAskOllama", "sweetiebot.workspace-search-ask-ollama", "Ask Ollama", "Show the Ask Ollama action in EFS search results.", "Search"),
-    Setting("workspaceSearchChatModel", "sweetiebot.workspace-search-chat-model", "Ask Ollama chat model", "Ollama chat model used by Ask Ollama. Leave blank to reuse a compatible loaded local model automatically.", "Search", "optional_model"),
-    Setting("workspaceSearchOllamaUrl", "sweetiebot.workspace-search-ollama-url", "Shared Ollama server", "All Sweetiebot Ollama requests use http://127.0.0.1:11434. Legacy loopback URLs are normalized when saved.", "Search", "url"),
+    Setting("workspaceSearchChatModel", "sweetiebot.workspace-search-chat-model", "Ask Ollama chat model", "Ollama chat model used by Ask Ollama. Leave blank to reuse a compatible loaded local model automatically.", "Local Inference", "optional_model"),
     Setting("workspaceSearchMode", "sweetiebot.workspace-search-mode", "Search ranking", "Default ranking mode for search results.", "Search", "select", ("hybrid", "semantic", "exact")),
     Setting("workspaceSearchAutoReindex", "sweetiebot.workspace-search-auto-reindex", "Automatically refresh search index", "Refresh the workspace search index every two minutes.", "Search"),
     Setting("workspaceSearchResultLimit", "sweetiebot.workspace-search-result-limit", "Search result limit", "Maximum number of result passages shown.", "Search", "integer", minimum=1, maximum=100),
@@ -421,34 +425,40 @@ SETTINGS = (
     Setting("draftSpellcheckStyle", "sweetiebot.draft-spellcheck-style", "Correction scope", "Spelling only preserves word and punctuation structure; spelling and grammar also permits small grammatical fixes subject to safety checks.", "Spellchecker", "select", ("spelling", "grammar")),
     Setting("draftSpellcheckVocabulary", "sweetiebot.draft-spellcheck-vocabulary", "Protected vocabulary", "One term or phrase per line. When present, these exact words, brands or technical expressions must remain unchanged.", "Spellchecker", "textarea"),
     Setting("draftSpellcheckGuidance", "sweetiebot.draft-spellcheck-guidance", "Additional correction guidance", "Optional preferences or specialist terminology for the local model. Safety checks, protected tokens and user-selected emoji always take precedence.", "Spellchecker", "textarea"),
-    Setting("spellcheckModel", "sweetiebot.spellcheck-model", "Spellcheck model", "Local Ollama model for automatic draft spelling corrections and manual commit previews.", "Spellchecker", "model"),
-    Setting("spellcheckThinkingEffort", "sweetiebot.spellcheck-thinking-effort", "Spellcheck reasoning effort", "Default uses the model's normal behavior. Low, medium, or high requests supported Ollama thinking levels; models offering only an on/off control use thinking on. Unsupported levels fall back to the model default. Applies to commit-subject spellchecking; does not change normal commit-title generation.", "Spellchecker", "select", ("default", "low", "medium", "high")),
+    Setting("spellcheckModel", "sweetiebot.spellcheck-model", "Spellcheck model", "Local Ollama model for draft-title, filename, and manual text spelling corrections.", "Local Inference", "model"),
+    Setting("spellcheckThinkingEffort", "sweetiebot.spellcheck-thinking-effort", "Spellcheck reasoning effort", "Default uses the model's normal behavior. Low, medium, or high requests supported Ollama thinking levels; models offering only an on/off control use thinking on. Unsupported levels fall back to the model default. Applies to commit-subject spellchecking; does not change normal commit-title generation.", "Local Inference", "select", ("default", "low", "medium", "high")),
     Setting("postCommitSpellcheck", "sweetiebot.post-commit-spellcheck", "Post-commit Markdown spellcheck", "After an automatic commit, ask your local Inkwell SO checkout for Markdown corrections and review them as unstaged edits. Off by default.", "Spellchecker"),
     Setting("inkwellCheckout", "sweetiebot.inkwell-checkout", "Inkwell SO checkout", "Local checkout used for post-commit spellchecking. Set the spelling model and preferences in Inkwell.", "Spellchecker", "text"),
     Setting("spellcheckChangesEmoji", "sweetiebot.spellcheck-changes-emoji", "Add professional emoji to spellcheck commits", "Include the professional leading emoji from normal AI commit-title generation when accepting reviewed Spellcheck Changes. Turn off to omit it without changing title quality, model effort, or attribution. On by default.", "Spellchecker"),
-    Setting("spellcheckDateFormat", "sweetiebot.spellcheck-date-format", "Spellcheck Only date format", "Choose one consistent date style for manual ChatGPT Spellcheck Only reviews. Keep original is the default. Only unambiguous complete dates in editable prose are reformatted; quoted text, code, links, citations, and incomplete or ambiguous dates remain unchanged.", "Spellchecker", "select", ("preserve", "month-first", "day-first", "iso", "us-numeric", "day-numeric")),
+    Setting("spellcheckDateFormat", "sweetiebot.spellcheck-date-format", "Spellcheck Only date format", "Choose one consistent date style for manual local Spellcheck Only reviews. Keep original is the default. Only unambiguous complete dates in editable prose are reformatted; quoted text, code, links, citations, and incomplete or ambiguous dates remain unchanged.", "Spellchecker", "select", ("preserve", "month-first", "day-first", "iso", "us-numeric", "day-numeric")),
     Setting("aiCommit", "sweetiebot.ai-commit", "AI commit titles", "Generate commit messages with the selected local AI backend.", "AI"),
-    Setting("aiBackend", "sweetiebot.ai-backend", "Backend preference order", "Choose one backend or the order to try them. If a backend fails or produces no valid message, try the next before using a simple fallback. Core ML requires its bridge and prepared models; Workspace Search still uses Ollama.", "AI", "select", ("ollama", "coreml", "coreml,ollama", "ollama,coreml")),
-    Setting("aiCoremlModel", "sweetiebot.ai-coreml-model", "Core ML model", "Registered CoreML-LLM model ID. Default qwen3.5-2b; run sweetiebot-ane --prepare MODEL to download and compile it before use.", "AI", "text"),
-    Setting("aiCoremlLowMemoryModel", "sweetiebot.ai-coreml-low-memory-model", "Core ML low-memory model", "Registered smaller CoreML-LLM model ID, used when available RAM falls below your threshold.", "AI", "text"),
-    Setting("aiCoremlCommand", "sweetiebot.ai-coreml-command", "Core ML bridge executable", "Absolute path to your locally built sweetiebot-ane bridge. Install instructions in native/coreml-llm-bridge/README.md.", "AI", "text"),
+    Setting("aiBackend", "sweetiebot.ai-backend", "Backend preference order", "Choose one backend or the order to try them. If a backend fails or produces no valid message, try the next before using a simple fallback. Core ML requires its bridge and prepared models; Workspace Search still uses Ollama.", "Local Inference", "select", ("ollama", "coreml", "coreml,ollama", "ollama,coreml")),
+    Setting("aiCoremlModel", "sweetiebot.ai-coreml-model", "Core ML model", "Registered CoreML-LLM model ID. Default qwen3.5-2b; run sweetiebot-ane --prepare MODEL to download and compile it before use.", "Local Inference", "text"),
+    Setting("aiCoremlLowMemoryModel", "sweetiebot.ai-coreml-low-memory-model", "Core ML low-memory model", "Registered smaller CoreML-LLM model ID, used when available RAM falls below your threshold.", "Local Inference", "text"),
+    Setting("aiCoremlCommand", "sweetiebot.ai-coreml-command", "Core ML bridge executable", "Absolute path to your locally built sweetiebot-ane bridge. Install instructions in native/coreml-llm-bridge/README.md.", "Local Inference", "text"),
     Setting("placeholderPrefix", "sweetiebot.placeholder-prefix", "Provisional commit prefix", "Customize the temporary title prefix used while background commit titles are generated. Include the trailing underscore; use 2–16 ASCII letters, digits, hyphens, or underscores, starting with a letter. Default: hoof_. Existing jobs retain the prefix they started with.", "Commits", "placeholder_prefix"),
     Setting("sensitiveContentPolicies", POLICY_KEY, "Sensitive content policies", "", "Sensitive Content Protection", "sensitive_policies"),
     Setting("sensitiveScan", "sweetiebot.sensitive-scan", "Scan background commits for sensitive content", "Fallback when a policy inherits this option. Scan changed files locally after creating a local commit or placeholder. These reports are advisory.", "Sensitive Content Protection"),
-    Setting("sensitiveScanModel", "sweetiebot.sensitive-scan-model", "Sensitive content scan model", "Fallback text model when a policy inherits its model selection. Contextual scans use a generic automatic commit title and skip post-commit spellcheck.", "Sensitive Content Protection", "sensitive_model"),
-    Setting("sensitiveScanVisionModel", "sweetiebot.sensitive-scan-vision-model", "Sensitive content vision model", "Fallback vision model when a policy inherits its model selection. Local OCR and metadata inspection also work without a vision model.", "Sensitive Content Protection", "sensitive_model"),
+    Setting("sensitiveScanModel", "sweetiebot.sensitive-scan-model", "Sensitive content scan model", "Fallback text model when a policy inherits its model selection. Contextual scans use a generic automatic commit title and skip post-commit spellcheck.", "Local Inference", "sensitive_model"),
+    Setting("sensitiveScanVisionModel", "sweetiebot.sensitive-scan-vision-model", "Sensitive content vision model", "Fallback vision model when a policy inherits its model selection. Local OCR and metadata inspection also work without a vision model.", "Local Inference", "sensitive_model"),
     Setting("aiDetailedCommitStyle", "sweetiebot.ai-detailed-commit-style", "Detailed AI commit descriptions on all branches", "Opt in to generated explanatory commit bodies on topic branches as well as main. Your configured instructions, emoji priorities, and co-author settings apply in both fast and durable modes.", "AI"),
-    Setting("aiTitleExplanations", "sweetiebot.ai-title-explanations", "Explain AI commit title choices", "Optional: ask the same Ollama generation request for a short explanation of the title wording. Diagnostics shows a collapsible Why this title? note. Explanations are stored locally in diagnostics logs and JSON exports, never in the Git commit. Off by default for speed and privacy.", "AI"),
+    Setting("aiTitleExplanations", "sweetiebot.ai-title-explanations", "Explain AI commit title choices", "Optional: ask the same Ollama generation request for a short explanation of the title wording. When enabled, diagnostics stores the validated generated title and any valid explanation in local logs and JSON exports, and shows a collapsible Why this title? note. Off by default. Prompts, staged source code/diffs, chat context, commit bodies, credentials, and raw model responses are never logged.", "AI"),
     Setting("aiCommitFallback", "sweetiebot.ai-commit-fallback", "Fall back to simple commit messages", "After failed attempts or when the generation time budget expires, use a simple staged-file message instead of blocking the commit. Missing models fall back immediately. Disable for strict AI-only debugging.", "AI"),
     Setting("aiCommitRequestTimeoutSeconds", "sweetiebot.ai-commit-request-timeout-seconds", "Commit request timeout (seconds)", "Maximum wait for one model request. Choose 1–900 seconds. The overall generation budget is this timeout multiplied by the attempt count.", "AI", "integer", minimum=1, maximum=900),
     Setting("aiCommitAttempts", "sweetiebot.ai-commit-attempts", "Attempts per model step", "Maximum attempts for each emoji check or title-generation step. Choose 1–10. All steps and retries share the calculated overall budget; changes apply to new jobs immediately.", "AI", "integer", minimum=1, maximum=10),
     Setting("aiDefaultBranchDescription", "sweetiebot.ai-default-branch-description", "Default-branch descriptions", "Add a short description when generating commits on the default branch.", "AI"),
     Setting("aiEmojiPriorityRules", "sweetiebot.ai-emoji-priority-rules", "Enforce custom emoji priorities", "Check your custom emoji priority list in order and enforce the first matching rule. Requires a priority list in your commit instructions and can increase generation time. On by default.", "AI"),
-    Setting("aiModelPicker", "sweetiebot.ai-model-picker", "Model picker command", "Install the separate model-selection helper.", "AI"),
-    Setting("aiCommitModel", "sweetiebot.ai-commit-model", "Normal model", "Ollama model used when memory is available.", "AI", "model"),
-    Setting("aiCommitLowMemoryModel", "sweetiebot.ai-commit-low-memory-model", "Low-memory model", "Smaller Ollama model used below the memory threshold.", "AI", "model"),
-    Setting("aiLowMemoryGiB", "sweetiebot.ai-low-memory-gib", "Low-memory threshold (GiB)", "Available-memory threshold for selecting the smaller model.", "AI", "number"),
-    Setting("aiSystemMemoryReserveMiB", "sweetiebot.ai-system-memory-reserve-mib", "System memory reserve (MiB)", "Account-wide memory headroom required before overlapping inference requests. Default 4096 MiB. A single request may still run so Ollama can evict idle models.", "AI", "integer", minimum=1, maximum=2147483647),
+    Setting("aiCommitModel", "sweetiebot.ai-commit-model", "Normal model", "Ollama model used when memory is available.", "Local Inference", "model"),
+    Setting("aiCommitLowMemoryModel", "sweetiebot.ai-commit-low-memory-model", "Low-memory model", "Smaller Ollama model used below the memory threshold.", "Local Inference", "model"),
+    Setting("aiLowMemoryGiB", "sweetiebot.ai-low-memory-gib", "Low-memory threshold (GiB)", "Available-memory threshold for selecting the smaller model.", "Local Inference", "number"),
+    Setting("aiSystemMemoryReserveMiB", "sweetiebot.ai-system-memory-reserve-mib", "System memory reserve (MiB)", "Account-wide memory headroom required before overlapping inference requests. Default 4096 MiB. A single request may still run so Ollama can evict idle models.", "Local Inference", "integer", minimum=1, maximum=2147483647),
+    Setting("inferencePriorityCommit", "sweetiebot.inference-priority-commit", "Commit generation (Ollama and Core ML) priority", "Default preserves the caller's priority. Explicit choices apply to new requests account-wide; active and queued requests are unchanged.", "Local Inference", "select", ("default", "interactive", "normal", "background")),
+    Setting("inferencePrioritySearch", "sweetiebot.inference-priority-search", "Workspace Search priority", "Default preserves the caller's priority. Explicit choices apply to new requests account-wide; active and queued requests are unchanged.", "Local Inference", "select", ("default", "interactive", "normal", "background")),
+    Setting("inferencePriorityReview", "sweetiebot.inference-priority-review", "PR review replies priority", "Default preserves the caller's priority. Explicit choices apply to new requests account-wide; active and queued requests are unchanged.", "Local Inference", "select", ("default", "interactive", "normal", "background")),
+    Setting("inferencePriorityPrivacy", "sweetiebot.inference-priority-privacy", "Sensitive content scanning priority", "Default preserves the caller's priority. Explicit choices apply to new requests account-wide; active and queued requests are unchanged.", "Local Inference", "select", ("default", "interactive", "normal", "background")),
+    Setting("inferencePriorityInkwell", "sweetiebot.inference-priority-inkwell", "Inkwell spellchecking priority", "Default preserves the caller's priority. Explicit choices apply to new requests account-wide; active and queued requests are unchanged.", "Local Inference", "select", ("default", "interactive", "normal", "background")),
+    Setting("inferencePrioritySettings", "sweetiebot.inference-priority-settings", "Settings and model picker priority", "Default preserves the caller's priority. Explicit choices apply to new requests account-wide; active and queued requests are unchanged.", "Local Inference", "select", ("default", "interactive", "normal", "background")),
+    Setting("prewarmModels", "sweetiebot.prewarm-models", "Startup model prewarming", "Optional ordered list of up to three exact installed local Ollama generation model tags, one per line. Leave blank to disable. Applies on trusted window startup; busy or memory-constrained systems skip prewarming. Does not download models or start Ollama.", "Local Inference", "prewarm_models"),
     Setting("squashOmitBulletsForEmojiTitles", "sweetiebot.squash-omit-bullets-for-emoji-titles", "Omit hyphens when every commit title starts with an emoji", "Remove the leading hyphens only when every included commit title begins with an emoji. Mixed titles keep their bullets. Off by default.", "Pull requests"),
     Setting("squashTrailerSeparatorStyle", "sweetiebot.squash-trailer-separator-style", "Squash co-author separator", "Divider between squash summaries and Co-authored-by trailers: Hyphens (---------), Underscores (__________), or None. Underscores remain the default.", "Pull requests", "select", ("underscores", "hyphens", "none")),
     Setting("filterSyncCommitSummaries", "sweetiebot.filter-sync-commit-summaries", "Exclude sync commits from squash summaries", "Hide routine Sync brach/branch to main commits and their descriptions in generated PR squash summaries, while preserving all author and co-author credits. On by default.", "Pull requests"),
@@ -466,7 +476,7 @@ SETTINGS = (
     Setting("mergeTimelineTimestampMode", "sweetiebot.merge-timeline-timestamp-mode", "Activity timeline timestamps", "Choose hidden, relative elapsed time, or local clock time in Lindsey’s activity timeline.", "Lindsey", "select", ("hidden", "relative", "clock")),
     Setting("mergeSidebarWidthPercent", "sweetiebot.merge-sidebar-width-percent", "PR list width (%)", "Starting share of the dashboard for the PR list. Drag the vertical divider to adjust it while reviewing.", "Lindsey", "integer", minimum=15, maximum=75),
     Setting("mergeTimelineHeightPercent", "sweetiebot.merge-timeline-height-percent", "Activity timeline height (%)", "Starting share of the left pane below its heading. Drag the timeline’s top divider to adjust it while reviewing.", "Lindsey", "integer", minimum=15, maximum=80),
-    Setting("aiReviewModel", "sweetiebot.ai-review-model", "AI review reply model", "Local Ollama model that evaluates the published commit and writes replies to inline PR reviews. Independent of workspace search and commit generation. Download this model before using review replies.", "AI GitHub Account", "model"),
+    Setting("aiReviewModel", "sweetiebot.ai-review-model", "AI review reply model", "Local Ollama model that evaluates the published commit and writes replies to inline PR reviews. Independent of workspace search and commit generation. Download this model before using review replies.", "Local Inference", "model"),
     Setting("aiReviewAccount", "sweetiebot.ai-review-account", "Dedicated GitHub account", "GitHub username for AI review replies and upstream PRs when Kefania lacks App access. Leave blank to disable this identity.", "AI GitHub Account", "optional_text"),
     Setting("kefaniaAutoShareCodexChat", "sweetiebot.kefania-auto-share-codex-chat", "Publicly share Codex chat when launching Kefania", "OFF by default. Clicking Kefania publishes a public snapshot of the currently open Codex chat, including your prompts and AI replies. Anyone with the link may read it, and the link goes into the PR Source details. Sweetiebot cannot unpublish or revoke a shared chat; treat sharing as permanent. Even when sharing is off, captured chat text is still sent to Kefania in your ChatGPT account as context for drafting the PR.", "Kefania"),
     Setting("kefaniaUseThemeColors", "sweetiebot.kefania-use-theme-colors", "Use VS Code theme colors", "Use the current theme for Kefania buttons, close icons, image controls, and page colors.", "Kefania"),
@@ -575,6 +585,23 @@ def validate_models(settings: dict) -> None:
         raise ValueError(f"{name} does not support embeddings. Choose an embedding model such as qwen3-embedding:0.6b.")
 
 
+def valid_prewarm_model(name):
+    return (isinstance(name, str) and len(name) <= 256
+            and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._/-]*:[A-Za-z0-9][A-Za-z0-9._-]*", name)
+            is not None)
+
+
+def parse_prewarm_models(value):
+    """Validate the ordered, explicit startup allowlist without contacting Ollama."""
+    names = [line.strip() for line in value.split("\n") if line.strip()]
+    if any(not valid_prewarm_model(name) for name in names):
+        raise ValueError("Startup prewarming requires exact model tags (name:tag), one per line.")
+    names = list(dict.fromkeys(names))
+    if len(names) > 3:
+        raise ValueError("Startup prewarming supports at most three distinct model tags.")
+    return names
+
+
 def parse_submission(values: dict[str, list[str]]) -> dict[str, bool | str]:
     parsed: dict[str, bool | str] = {}
 
@@ -623,6 +650,9 @@ def parse_submission(values: dict[str, list[str]]) -> dict[str, bool | str]:
             continue
         if setting.kind in {"color", "color_picker"}:
             parsed[setting.name] = validate_color(raw_value)
+            continue
+        if setting.kind == "prewarm_models":
+            parsed[setting.name] = "\n".join(parse_prewarm_models(raw_value))
             continue
         if setting.kind == "textarea":
             if "\x00" in raw_value:
@@ -718,15 +748,6 @@ def parse_submission(values: dict[str, list[str]]) -> dict[str, bool | str]:
                 raise ValueError(f"{setting.label} must be between {setting.minimum} and {setting.maximum}.")
             if setting.name == "aiSystemMemoryReserveMiB":
                 value = str(int(number))
-        if setting.kind == "url":
-            url = urllib.parse.urlparse(value)
-            if (url.scheme != "http" or url.hostname not in {"localhost", "127.0.0.1", "::1"}
-                    or url.username is not None or url.password is not None
-                    or url.path not in ("", "/") or url.query or url.fragment):
-                raise ValueError(f"{setting.label} must be a loopback HTTP URL.")
-            if setting.name == "workspaceSearchOllamaUrl":
-                url.port  # Reject malformed ports before normalizing.
-                value = OLLAMA_URL
         parsed[setting.name] = value
     layout = parse_message_bar_layout(parsed["messageBarLayout"])
     active = set(layout["before"] + layout["after"])
@@ -967,6 +988,14 @@ def _setting_control(setting: Setting, current: object) -> str:
             f'placeholder="rainy-day&#10;my-oc">{html.escape(value)}</textarea></label>'
         )
 
+    if setting.kind == "prewarm_models":
+        return (
+            '<label class="setting textarea-row">'
+            f'<span><strong>{label}</strong><small>{description}</small></span>'
+            f'<textarea name="{name}" rows="3" spellcheck="false" '
+            f'placeholder="qwen2.5-coder:7b">{html.escape(str(current or ""))}</textarea></label>'
+        )
+
     if setting.kind == "textarea":
         return (
             '<label class="setting textarea-row">'
@@ -997,7 +1026,8 @@ def _setting_control(setting: Setting, current: object) -> str:
                        "us-numeric": "05/06/2026 (MM/DD/YYYY)",
                        "day-numeric": "06/05/2026 (DD/MM/YYYY)"}
         display_labels = (backend_labels if setting.name == "aiBackend"
-                          else date_labels if setting.name == "spellcheckDateFormat" else {})
+                          else date_labels if setting.name == "spellcheckDateFormat"
+                          else {"default": "Default (caller priority)"} if setting.name.startswith("inferencePriority") else {})
         options = "".join(
             f'<option value="{html.escape(choice, quote=True)}"'
             + (' selected' if choice == str(current) else '')
@@ -1202,7 +1232,7 @@ def read_build_committed_at() -> int | None:
 SIDEBAR_CATEGORIES = (
     ("Source Control & Commits", ("Message bar", "Source control", "Commits", "Sensitive Content Protection")),
     ("Branches & Workspaces", ("Branch names",)),
-    ("AI & Spellcheck", ("AI", "Spellchecker", "Search")),
+    ("AI & Spellcheck", ("Local Inference", "AI", "Spellchecker", "Search")),
     ("GitHub & Pull Requests", ("Pull requests", "Kefania", "AI GitHub Account", "Lindsey", "GitHub", "GitHub Apps")),
     ("Interface & Customization", ("Codex", "Window", "Browser")),
     ("System & Diagnostics", ("Initialization", "Diagnostics")),
@@ -1257,14 +1287,45 @@ def render_form(
         )
         if section == "Sensitive Content Protection":
             controls = render_policy_settings(current.get("sensitiveContentPolicies", "{}")) + (
-                '<details class="settings-group"><summary>Inherited scan settings</summary>' + controls + '</details>'
+                '<details class="settings-group"><summary>Inherited scan settings</summary><p>Choose fallback scan models in Local Inference.</p>' + controls + '</details>'
+            )
+        if section == "Local Inference":
+            groups = (
+                ("Shared service and memory", ("aiSystemMemoryReserveMiB",)),
+                ("Inference priority preferences", ("inferencePriorityCommit", "inferencePrioritySearch", "inferencePriorityReview", "inferencePriorityPrivacy", "inferencePriorityInkwell", "inferencePrioritySettings")),
+                ("Startup prewarming", ("prewarmModels",)),
+                ("Commit title models", ("aiBackend", "aiCommitModel", "aiCommitLowMemoryModel", "aiLowMemoryGiB", "aiCoremlModel", "aiCoremlLowMemoryModel", "aiCoremlCommand",)),
+                ("Spellcheck", ("spellcheckModel", "spellcheckThinkingEffort",)),
+                ("Workspace Search", ("workspaceSearchEmbeddingModel", "workspaceSearchChatModel",)),
+                ("PR review replies", ("aiReviewModel",)),
+                ("Sensitive content scan defaults", ("sensitiveScanModel", "sensitiveScanVisionModel",)),
+            )
+            by_name = {setting.name: setting for setting in SETTINGS}
+            controls = (
+                '<p>Manage shared local inference and independent feature models here. '
+                'Changing a model does not change other features or their saved preferences.</p>'
+                '<p>Shared Ollama endpoint: <code>http://127.0.0.1:11434</code> (fixed).</p>'
+                + '<div class="setting"><span><strong>Restart inference manager</strong>'
+                  '<small>Stop accepting new requests and finish accepted work before restarting this launch tree’s manager. '
+                  'Ollama and other launch trees are not restarted.</small></span>'
+                  '<button type="button" id="restart-inference-manager">Restart manager</button>'
+                  '<output id="restart-inference-status" role="status" aria-live="polite"></output></div>'
+                + CONCURRENCY_LIMITS_PANEL
+                + "".join(
+                    f'<div class="settings-group"><h3>{heading}</h3>'
+                    + "".join(_setting_control(by_name[name], current.get(name, "")) for name in names)
+                    + '</div>'
+                    for heading, names in groups
+                )
             )
         if section == "AI":
             controls = (
                 '<div class="settings-group"><h3>AI commit generation</h3>'
+                + '<p>Choose backend and models in Local Inference.</p>'
                 + _commit_instructions_control() + controls + '</div>'
             )
         if section == "AI GitHub Account":
+            controls += '<p>Choose the AI review reply model in Local Inference.</p>'
             controls += ('<div class="setting"><span><strong>Account connection</strong>'
                          '<small>Enter the GitHub username above, then authorize that account in your browser.</small></span>'
                          '<button type="button" id="ai-review-setup">Set up account</button>'
@@ -1387,20 +1448,22 @@ def render_form(
                 'Manage app access</a>. After setup, click New PR and choose Retry to refresh the access check.</small></span></div>'
             ) + controls
         status = ""
-        if section in {"AI", "Search", "Spellchecker"}:
+        if section == "Local Inference":
             status = f'<p class="status">{html.escape(ollama_status)}</p>'
+        if section == "Search":
+            controls = '<p>Choose search embedding and chat models in Local Inference.</p>' + controls
         if section == "Spellchecker":
             draft_controls = {"spellcheckManualCommit", "draftSpellcheckAction",
                               "draftSpellcheckDelaySeconds", "draftSpellcheckStyle",
                               "draftSpellcheckVocabulary", "draftSpellcheckGuidance",
-                              "draftCommitEmoji", "spellcheckModel",
-                              "spellcheckThinkingEffort"}
+                              "draftCommitEmoji"}
             controls = (
                 '<div class="settings-group"><h3>While drafting a commit</h3>'
+                + '<p>Choose the spellcheck model and reasoning effort in Local Inference.</p>'
                 + "".join(_setting_control(setting, current.get(setting.name, ""))
                           for setting in SETTINGS if setting.section == section
                           and setting.name in draft_controls)
-                + '</div><div class="settings-group"><h3>ChatGPT Spellcheck Only</h3>'
+                + '</div><div class="settings-group"><h3>Local Spellcheck Only</h3>'
                 + "".join(_setting_control(setting, current.get(setting.name, ""))
                           for setting in SETTINGS if setting.name == "spellcheckDateFormat")
                 + '</div><div class="settings-group"><h3>After committing</h3>'
@@ -1524,6 +1587,24 @@ main{{width:min(1120px,calc(100% - 32px));margin:40px auto 96px}}header{{margin-
 {COAUTHOR_ICON_SCRIPT}
 {PERMISSIONS_SCRIPT}
 {DIAGNOSTICS_SCRIPT}
+const restartInference = document.getElementById('restart-inference-manager');
+if (restartInference) {{
+  restartInference.addEventListener('click', async () => {{
+    if (!window.confirm('Restart the inference manager after accepted requests finish? New requests may temporarily fail. Ollama will not be restarted.')) return;
+    const status = document.getElementById('restart-inference-status');
+    restartInference.disabled = true;
+    status.textContent = 'Requesting restart…';
+    try {{
+      const response = await fetch('/inference-manager/restart' + location.search, {{method: 'POST'}});
+      const result = await response.json();
+      if (!response.ok) throw new Error(result.error || 'Restart was not acknowledged.');
+      status.textContent = 'Restart accepted. The manager will restart after accepted requests finish.';
+    }} catch (error) {{
+      status.textContent = error.message || 'Restart was not acknowledged.';
+      restartInference.disabled = false;
+    }}
+  }});
+}}
 const settingsForm = document.querySelector('form');
 const saveStatus = document.getElementById('save-status');
 const fileIconHex = document.getElementById('fileIconColor');
@@ -2129,12 +2210,16 @@ if (settingsServerInstance) {{
 
 def extension_settings_payload(settings: dict[str, bool | str]) -> dict[str, object]:
     payload = {
-        group: {key: settings[name] for key, name in names.items()}
+        # Keep legacy URL settings readable for migration, but never write them
+        # from Magic Settings: the shared service has a fixed endpoint.
+        group: {key: settings[name] for key, name in names.items()
+                if name != "workspaceSearchOllamaUrl"}
         for group, names in VSCODE_SETTINGS.items()
     }
     for key in ("resultLimit", "maxFiles"):
         payload["workspaceSearch"][key] = int(settings[VSCODE_SETTINGS["workspaceSearch"][key]])
     payload["workspaceSearch"]["maxFileSizeMB"] = float(settings["workspaceSearchMaxFileSizeMB"])
+    payload["vscodeSettings"]["prewarmModels"] = parse_prewarm_models(str(settings["prewarmModels"]))
     payload["vscodeSettings"]["pullRequestRefreshIntervalSeconds"] = int(settings["pullRequestRefreshIntervalSeconds"])
     for key in ("mergeSidebarWidthPercent", "mergeTimelineHeightPercent", "mergeRefreshIntervalSeconds", "githubRateLimitCooldownSeconds", "preparedWorktreesPerRepository", "preparedWorktreeIdleMinutes"):
         payload["vscodeSettings"][key] = int(settings[key])
@@ -2145,7 +2230,13 @@ def apply_vscode_settings(current, payload):
     for group, names in VSCODE_SETTINGS.items():
         for key, name in names.items():
             if key in payload.get(group, {}):
-                current[name] = payload[group][key]
+                value = payload[group][key]
+                if name == "prewarmModels":
+                    # Mirror the runtime's accepted startup list, never a workspace override.
+                    value = "\n".join(list(dict.fromkeys(
+                        model for model in value if valid_prewarm_model(model)
+                    ))[:3]) if isinstance(value, list) else ""
+                current[name] = value
     if current.get("postCommitAction") not in {"none", "push"}:
         current["postCommitAction"] = "none"
 
@@ -2314,8 +2405,8 @@ def run_configurator(
             if not self._authorized():
                 self._send("<h1>Not found</h1>", 404)
                 return
-            if (urllib.parse.urlsplit(self.path).path.startswith(("/github-apps/", "/ai-review/"))
-                    or urllib.parse.urlsplit(self.path).path == "/kefania-setup/open"):
+            if (urllib.parse.urlsplit(self.path).path.startswith(("/github-apps/", "/ai-review/", "/diagnostics/cancel-inference"))
+                    or urllib.parse.urlsplit(self.path).path in ("/kefania-setup/open", "/inference-manager/restart")):
                 expected = f"http://127.0.0.1:{self.server.server_port}"
                 if self.headers.get("Origin") != expected or self.headers.get("Host") != expected[7:]:
                     self._send_json({"error": "Invalid settings origin."}, 403)
@@ -2332,6 +2423,34 @@ def run_configurator(
                 self._send_json({"error": "Request too large."}, 413)
                 return
             data = self.rfile.read(length)
+            if path == "/inference-manager/restart":
+                if data:
+                    self._send_json({"error": "Unexpected restart request body."}, 400)
+                    return
+                try:
+                    inference_ipc.restart_manager()
+                except (inference_ipc.IPCError, OSError):
+                    self._send_json({"error": "Restart was not acknowledged. Open Settings from the manager’s VS Code launch tree and check the manager before retrying."}, 409)
+                    return
+                self._send_json({"accepted": True}, 202)
+                return
+            if path == "/diagnostics/cancel-inference":
+                if length > 128 or self.headers.get("Content-Type") != "application/json":
+                    self._send_json({"error": "Invalid cancellation request."}, 400)
+                    return
+                try:
+                    payload = json.loads(data)
+                    if not isinstance(payload, dict) or set(payload) != {"requestId"}:
+                        raise ValueError("Invalid cancellation request.")
+                    accepted = cancel_inference_request(payload["requestId"])
+                except (ValueError, UnicodeError):
+                    self._send_json({"error": "Invalid cancellation request."}, 400)
+                    return
+                except OSError:
+                    self._send_json({"error": "Cancellation control unavailable."}, 503)
+                    return
+                self._send_json({"cancelRequested": accepted}, 200 if accepted else 409)
+                return
             if path == "/kefania-setup/open":
                 try:
                     self._send_json(_open_kefania_setup())

@@ -117,7 +117,7 @@ function blockedNotification(root, status) {
   };
 }
 
-function registerBackgroundCommit(vscode, context) {
+function registerBackgroundCommit(vscode, context, showSensitiveReview) {
   const script = vscode.Uri.joinPath(context.extensionUri, 'background-commit.py').fsPath;
   const resume = () => {
     const child = spawn(resolvePythonExecutable(), [script, '--resume'], {
@@ -183,6 +183,17 @@ function registerBackgroundCommit(vscode, context) {
       if (code) void vscode.window.showErrorMessage(stderr.trim() || 'Could not update background job.');
     });
     child.unref();
+  };
+  const reviewPush = (uri, status) => {
+    if (!showSensitiveReview || !status.sensitivePushReviewJob) {
+      return vscode.commands.executeCommand('sweetiebot.reviewSensitivePush', uri);
+    }
+    return showSensitiveReview(uri, undefined, async (approved, reviewId) => {
+      if (!approved) return;
+      await promisify(execFile)(resolvePythonExecutable(),
+        [script, '--retry-reviewed-push', status.sensitivePushReviewJob, reviewId],
+        { cwd: uri.fsPath, timeout: 10000 });
+    }, status.sensitivePushReview);
   };
   let scanning = false;
   const seen = new Map();
@@ -250,9 +261,10 @@ function registerBackgroundCommit(vscode, context) {
         const revision = generationRevision.get(root);
         const status = await readStatus(script, root);
         if (!status) continue;
-        if (status.sensitivePushReview && pushReviews.get(root) !== status.sensitivePushReview) {
-          pushReviews.set(root, status.sensitivePushReview);
-          void vscode.commands.executeCommand('sweetiebot.reviewSensitivePush', repository.rootUri).catch(() => {});
+        const reviewKey = JSON.stringify([status.sensitivePushReview, status.sensitivePushReviewJob]);
+        if (status.sensitivePushReview && pushReviews.get(root) !== reviewKey) {
+          pushReviews.set(root, reviewKey);
+          void reviewPush(repository.rootUri, status).catch(() => {});
         } else if (!status.sensitivePushReview) {
           pushReviews.delete(root);
         }
@@ -317,7 +329,7 @@ function registerBackgroundCommit(vscode, context) {
             notice.action, notice.retryAction, notice.stopAction).then(choice => {
               if (choice === notice.action) {
                 if (status.sensitivePushReview) {
-                  void vscode.commands.executeCommand('sweetiebot.reviewSensitivePush', repository.rootUri);
+                  void reviewPush(repository.rootUri, status).catch(() => {});
                   return;
                 }
                 if (!output) {
@@ -328,7 +340,8 @@ function registerBackgroundCommit(vscode, context) {
                 output.show(true);
               }
               if (choice === notice.retryAction) {
-                if (status.diffWarnings?.length) control(root, 'approve-diff', status.id);
+                if (status.sensitivePushReviewJob) void reviewPush(repository.rootUri, status).catch(() => {});
+                else if (status.diffWarnings?.length) control(root, 'approve-diff', status.id);
                 else control(root, 'retry');
               }
               if (choice === notice.stopAction) control(root, 'cancel');
@@ -400,11 +413,23 @@ function registerBackgroundCommit(vscode, context) {
       if (!status.id) return { queued: false };
       expectedBranch ??= branch;
     }
+    const assertStandaloneCheckout = () => {
+      if (!options.expectedHead && options.expectedPaths === undefined) return;
+      const snapshot = require('../codex/experimental-sidebar-scm').repositorySnapshot(repository, root.fsPath);
+      if (!snapshot || snapshot.head !== options.expectedHead || snapshot.branch !== expectedBranch) {
+        throw new Error('The standalone checkout changed; review before committing.');
+      }
+      if (options.expectedPaths !== undefined && (!Array.isArray(options.expectedPaths) ||
+          JSON.stringify(snapshot.paths) !== JSON.stringify(options.expectedPaths))) {
+        throw new Error('Standalone worktree changes differ from the attributed turn; review before committing.');
+      }
+    };
     // Commit preflight uses local state; the worker guards remote publication.
     await repository.status();
     if (expectedBranch && repository.state.HEAD?.name !== expectedBranch) {
       throw new Error('The branch changed before automatic commit preparation.');
     }
+    assertStandaloneCheckout();
     if (repository.state.mergeChanges.length) throw new Error('Resolve conflicts before queuing a commit.');
     const fastPlaceholder = !group && !String(options.message ?? '').trim() && !options.paths;
     const captureBranch = expectedBranch ?? repository.state.HEAD?.name;
@@ -439,12 +464,15 @@ function registerBackgroundCommit(vscode, context) {
         signoff: options.signoff ?? configuration.get('alwaysSignOff') === true,
         noVerify: options.noVerify === true,
         ...(expectedBranch ? {expectedBranch} : {}),
+        ...(options.expectedHead ? {expectedHead: options.expectedHead} : {}),
+        ...(options.expectedPaths !== undefined ? {expectedPaths: options.expectedPaths} : {}),
         ...(options.paths ? {paths: options.paths} : {}), description: options.description ?? '',
         skipSpellcheck: options.skipSpellcheck === true,
         remote: vscode.workspace.getConfiguration('sweetiebot', root).get('remote', 'origin')
       };
     };
     if (fastPlaceholder) {
+      if (options.expectedHead) { await repository.status(); assertStandaloneCheckout(); }
       result = await enqueue(script, root.fsPath, {
         ...makeRequest(), deferDiffInspection: true, expectedBranch: captureBranch
       });
@@ -482,6 +510,7 @@ function registerBackgroundCommit(vscode, context) {
         if (repository.state.HEAD?.name !== expectedBranch) {
           throw new Error('The branch changed before automatic commit enqueue.');
         }
+        assertStandaloneCheckout();
       }
       try {
         const request = makeRequest();

@@ -46,6 +46,8 @@
         "commits/local-codex-commit.py",
         "commits/native-spellcheck-bridge.js",
         "commits/ollama-concurrency.py",
+        "commits/inference-throughput.py",
+        "commits/unified-memory-benchmark.py",
         "commits/pony-git-publish.js",
         "commits/pony-publish-retry.js",
         "commits/post_commit_spellcheck/core.py",
@@ -56,12 +58,17 @@
         "commits/spellcheck-preview.js",
         "commits/coreml-backend.py",
         "search/inference-ipc.py",
+        "search/inference-consumer-docs.py",
         "search/inference-manager.py",
+        "search/inference-migration-docs.py",
         "search/model-aliases.py",
         "search/model-residency.py",
         "search/runner-identity.py",
         "search/inference-runner-identity.py",
-        "search/inference-cold-start.py"
+        "search/inference-cold-start.py",
+        "search/inference-interface-policy.py",
+        "search/inference-architecture-docs.py",
+        "commits/inference-architecture-comparison.py"
       ],
       "syntax": [
         "extension/codex/attribution.js",
@@ -71,7 +78,10 @@
         "extension/search/ollama.js",
         "extension/search/ollama-scheduler.js",
         "scripts/ollama-scheduler.py",
+        "scripts/unified-memory-benchmark.py",
         "scripts/inference-ipc.py",
+        "scripts/inference-manager.py",
+        "scripts/ci/benchmark-warm-start.py",
         "scripts/inference-model-aliases.py",
         "scripts/model-residency.py",
         "scripts/runner-identity.py",
@@ -91,7 +101,9 @@
         "scripts/sensitive-context.py",
         "scripts/sensitive-media.py",
         "scripts/push-protection.py",
-        "scripts/coreml-backend.py"
+        "scripts/coreml-backend.py",
+        "scripts/ci/check-inference-interface.py",
+        "scripts/ci/benchmark-inference-architectures.py"
       ]
     },
     "branches": {
@@ -198,6 +210,37 @@
         "extension/merge/human-squash-merge.js",
         "extension/merge/pull-request.js",
         "extension/codex/ai-review-reply.js"
+      ]
+    },
+    "codex-app-server": {
+      "label": "Standalone Codex App Server",
+      "tests": [
+        "codex/experimental-sidebar.js",
+        "codex/experimental-sidebar-routing.js",
+        "codex/experimental-sidebar-ownership.js",
+        "codex/experimental-sidebar-pool.js",
+        "codex/experimental-sidebar-dispatch.js",
+        "codex/experimental-sidebar-scm.js",
+        "codex/experimental-sidebar-markdown.js",
+        "codex/experimental-sidebar-usage.js",
+        "codex/experimental-sidebar-integrations.js",
+        "codex/experimental-sidebar-interactions.js"
+      ],
+      "syntax": [
+        "extension/codex/experimental-sidebar.js",
+        "extension/codex/experimental-sidebar-view.js",
+        "extension/codex/experimental-sidebar-features.js",
+        "extension/codex/experimental-sidebar-adapter.js",
+        "extension/codex/experimental-sidebar-routing.js",
+        "extension/codex/experimental-sidebar-queue.js",
+        "extension/codex/experimental-sidebar-ownership.js",
+        "extension/codex/experimental-sidebar-pool.js",
+        "extension/codex/experimental-sidebar-dispatch.js",
+        "extension/codex/experimental-sidebar-scm.js",
+        "extension/codex/experimental-sidebar-markdown.js",
+        "extension/codex/experimental-sidebar-usage.js",
+        "extension/codex/experimental-sidebar-integrations.js",
+        "extension/codex/experimental-sidebar-interactions.js"
       ]
     },
     "codex": {
@@ -467,6 +510,7 @@
       "tests": [
         "security/git-errors.js",
         "security/privacy-audit.js",
+        "security/inference-endpoints.js",
         "security/trailing-newlines.py",
         "security/trailing-whitespace.py",
         "security/trust-activation.js",

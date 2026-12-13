@@ -12,7 +12,7 @@ admission policies, and legacy worker below are migration inputs.
 | --- | --- | --- |
 | Automatic foreground, background, async, and Codex-context commit messages; title/description generation, priority/custom emoji selection, title validation and retries; [AI wrapper](../scripts/ai-commit.py), [background worker](../scripts/background-commit.py), [async wrapper](../scripts/sweetiebot-async-commit.py), [local Codex wrapper](../scripts/local-codex-commit.py) | Ollama `GET /api/tags`, `POST /api/generate` or optional Core ML adapter; shared commit request budget and title slots; fallback can be non-AI | Commit primary and low-memory models, backend order, memory threshold, context and retry settings below |
 | Manual commit-subject spelling and automatic draft preview; [AI wrapper](../scripts/ai-commit.py), [extension preview](../extension/commits/spellcheck/preview.js) | Commit wrapper transport; `/api/show` capability probe and `/api/generate`; preserve body and attribution; deterministic emoji path is not an extra inference call | `sweetiebot.spellcheck-model`, `sweetiebot.spellcheck-thinking-effort`, `sweetiebot.spellcheck-preview` |
-| Filename spelling; [filename action](../extension/commits/spellcheck/filename.js) | Direct extension HTTP client, hard-coded `http://127.0.0.1:11434/api/generate` (non-streaming JSON) | Global `sweetiebot.spellcheck-model`, fallback `qwen2.5:3b` |
+| Filename spelling; [filename action](../extension/commits/spellcheck/filename.js) | Shared [`ai-commit.py`](../scripts/ai-commit.py) inference manager and account-wide scheduler; strict JSON output and filename-shape validation; only the basename is sent | Global `sweetiebot.spellcheck-model`, fallback `qwen2.5:3b` |
 | Workspace semantic/hybrid indexing and query embeddings; [index](../extension/search/index.js), [transport](../extension/search/ollama.js) | Loopback HTTP(S), `POST /api/embed`, batched input, 30-minute keep-alive | Search embedding model and independent search URL |
 | Workspace Ask Ollama; [view](../extension/search/view.js), [transport](../extension/search/ollama.js) | `POST /api/chat`, non-streaming, 30-minute keep-alive; helper can discover loaded models with `GET /api/ps` | Ask toggle and explicit chat model required by view; helper fallback to running non-embedding model then global commit model/default |
 | Inline PR review assessment and replies; [review reply](../extension/codex/ai-review-reply.js) | Direct extension fetch, loopback search URL, `POST /api/generate`, independent deadline | `sweetiebot.aiReviewModel`, independent of search and commit models |
@@ -25,15 +25,14 @@ admission policies, and legacy worker below are migration inputs.
 | Commit service provisioning/recovery; [worker](../scripts/ollama-concurrency.py) | macOS LaunchAgent and Ollama executable; legacy port 11435; can recover configured loopback service | Legacy commit URL, Ollama environment and shared weights below |
 | Core ML bridge; [Python adapter](../scripts/coreml-backend.py), [Swift runtime](../native/coreml-llm-bridge/Sources/SweetiebotANE/main.swift), [setup](../native/coreml-llm-bridge/README.md) | Long-lived local subprocess using newline-delimited JSON on stdin/stdout; CoreML-LLM, no HTTP port; Ollama-shaped generation adapter and model preparation | Core ML bridge command, normal and low-memory registered models; explicit preparation |
 
-Manual ChatGPT title suggestions, interactive reviews, Codex, and ChatGPT-backed PR
-drafting are external chat workflows rather than local Ollama calls. The
-[manual ChatGPT entry point](../extension/commits/chatgpt-title.js) must not be
-conflated with automatic local titles. Kefania is a separate integration with
-its own optional Ollama fallback, documented in [settings](settings-reference.md);
-its bootstrap is not an inference endpoint. Its internal backend, and Inkwell's
-internal backend, are out of repository scope and require an integration contract
-before a machine-wide scheduler can cover them. Attribution-only mentions of
-Ollama are not inference consumers.
+Manual commit-title suggestions and manual Spellcheck Only now use the shared local
+Ollama transport. Their former ChatGPT command identifiers are retained for
+keybinding compatibility, not as cloud fallback routes. Explicit Codex and
+ChatGPT-backed PR drafting remain external chat workflows. GitHub publication
+and synchronization remain online. The supported Inkwell CLI handoff uses a
+loopback-only fetch transport with cloud-disabled and local-model checks;
+its other internals and Kefania remain separate trusted components. This is
+not an OS-level network sandbox.
 
 ## Endpoints and model lifecycle
 
@@ -57,10 +56,9 @@ Ollama are not inference consumers.
   retirement or assume port 11434 is already managed by Sweetiebot.
 - Existing admission is not universal: the commit title slot locks cover
   cooperating commit processes and background scans, but not extension search,
-  direct filename spelling, review reply, settings pulls, or native/external
-  subprocesses. Cache hits may skip inference; model metadata requests and
-  model installation are distinct from generation. Do not infer actual model
-  residency from installed model tags.
+  review reply, settings pulls, or native/external subprocesses. Cache hits may
+  skip inference; model metadata requests and model installation are distinct
+  from generation. Do not infer actual model residency from installed model tags.
 
 ## Configured model settings
 
@@ -124,6 +122,85 @@ from model-server requests. This documentation-only audit does not claim that
 runtime migration, live concurrency, or external model residency has been
 verified; those require a running supported installation and later tasks.
 
+### Required migration regressions
+
+The existing required Checks workflow runs the migration regression files in
+its ordinary test groups, without a second overlapping suite. The inventory
+validator in `scripts/ci/ci-test-runner.py` requires every file in the explicit
+`INFERENCE_REGRESSIONS` feature map to remain assigned to an ordinary group.
+The installation CI routing regression also checks that each owner is in the
+workflow matrix and that removing any mapped file is detected.
+
+| Feature | Required CI group(s) |
+| --- | --- |
+| Commit generation (foreground, background, async, and Codex context) | Commit system |
+| Core ML backend | Commit system |
+| Draft and manual commit-subject spelling | Commit system |
+| Manual local text spelling and title suggestions | Commit system |
+| Filename spelling | EFS and workspace search |
+| Workspace embeddings and Ask Ollama | EFS and workspace search |
+| Inline PR review replies | GitHub pull requests |
+| Sensitive text classification and push protection | Commit system |
+| Sensitive media classification and native OCR | Commit system |
+| Post-commit Inkwell handoff | Commit system |
+| Settings and standalone model selection | Installation and configuration; Browser and UI |
+| Shared manager, IPC, scheduling, lifecycle, and local transport | Commit system; Security and workspace trust; Installation and configuration |
+
+Run `python3 scripts/ci/ci-test-runner.py verify` to check the inventory, then
+run each owning group with `python3 scripts/ci/ci-test-runner.py run GROUP`
+using the Python, Node, and browser dependencies configured by Checks. The
+feature map is an assignment guarantee, not a claim that tests passed; inspect
+the required CI result for the exact PR head. The fixtures cover Sweetiebot's
+managed request paths and the Inkwell handoff, not live model quality or the
+external Inkwell implementation.
+
+### Current concurrency limits
+
+Local Inference settings and Diagnostics display the current account-wide global
+and noninteractive admission ceilings, the default Ollama per-model ceiling,
+effective named overrides, verified managed-server parallelism (or unknown), and
+the shared serial Core ML worker. The read-only snapshot uses the scheduler's
+validated configuration and caps model ceilings by the global limit. It is
+refreshed with Diagnostics and included in its JSON report; it does not change
+preferences, start Ollama, or guarantee that memory and priority permit that
+many simultaneous requests. See [Shared inference concurrency](settings-reference.md#shared-inference-concurrency)
+for global and per-model configuration and fallback behavior.
+
+### Scheduling priorities and queue capacity
+
+Managed inference requests use three classes, ordered interactive, normal, then
+background. The caller determines the default class, not the model or endpoint;
+account-wide per-feature preferences can override it for new tickets (see
+[Inference priority preferences](settings-reference.md#inference-priority-preferences)).
+Existing queued and active requests keep the priority captured when their ticket
+was created.
+
+Within the queue, effective priority is considered before arrival order. Tickets
+waiting at least 30 seconds age into the highest effective queue rank and then
+retain FIFO order among aged work. Aging prevents starvation, but it does not
+change the ticket's original class or make a normal/background request eligible
+for the interactive-reserved slot. Bounded model affinity and context-size
+fairness are secondary selection rules described below; neither can bypass
+higher effective priority or unknown/legacy FIFO tickets.
+
+Pending queue capacity is separate from active leases: the account-wide queue
+holds at most 64 pending tickets, with eight slots reserved for interactive
+requests (so normal and background work share at most 56 pending slots). A full
+queue rejects admission with a retryable queue-full result before model work
+starts. Cancellation, timeout, and abandoned-ticket cleanup release pending
+capacity. See the [queue backpressure guidance](../README.md#troubleshooting).
+
+### External inference authorization
+
+Managed Ollama generation and the shared extension inference transport verify
+local model metadata before transmitting prompts, chat messages, or embedding
+inputs. A configured model, a loopback URL, or an interactive scheduler priority
+does not grant permission to use an external provider. Unknown or remote model
+metadata fails closed; verification shares the inference deadline. Manual
+ChatGPT actions retain their separate interactive authorization flow. The
+metadata check relies on a trusted local Ollama daemon and is not a sandbox for
+an independently modified daemon.
+
 ### Bounded model-affinity grouping
 
 The shared Ollama queue can prefer a queued request matching the most recently
@@ -172,19 +249,44 @@ restarted or reconfigured.
 
 ### Interactive admission reserve
 
-The account-wide scheduler allows at most four simultaneous adaptive leases.
-Normal and background work together may hold at most three of those leases,
-leaving one admission slot available exclusively to genuinely interactive
-requests. Aging still promotes older requests in queue order but does not
-change their original admission class. When the lower-priority quota is
-full, interactive tickets can use the reserved slot without being blocked
-by aged lower-priority tickets. Once capacity frees, ordinary priority,
-aging, and bounded model affinity apply again.
+The account-wide scheduler defaults to 4 simultaneous adaptive leases.
+Its global ceiling can be configured from 1 through 64, and all cooperating
+processes read the same account-wide limit for new admissions. When the ceiling
+exceeds one, one slot is reserved for interactive requests, and normal and
+background work share at most `max(1, ceiling - 1)` active leases. At the
+default ceiling of four, that leaves three lower-priority slots. At a ceiling
+of one, the lower-priority quota remains one so background work can still
+make progress; there is no additional reserved slot. A live limit change
+affects new admissions without preempting existing leases.
+
+Aging still promotes older tickets in queue order after 30 seconds but does
+not change their original admission class or grant noninteractive tickets
+access to the interactive-reserved slot. When the lower-priority quota is
+full, the scheduler considers only interactive tickets for the reserved
+capacity. Once capacity frees, ordinary priority, aging, and bounded model
+affinity apply again.
 
 The reservation is a concurrency limit, not a physical memory guarantee:
-memory pressure, unknown memory availability, and exclusive legacy leases
-can still delay interactive work. Active work is never preempted. Active
-lease filenames remain compatible with earlier helpers; their private
+memory pressure, unknown memory availability, per-model limits, and exclusive
+legacy leases can still delay interactive work. Active work is never preempted.
+Active lease filenames remain compatible with earlier helpers; their private
 metadata contains only a priority code. Missing or unknown codes count
 against the lower-priority quota. A running older helper does not enforce
 the new quota until it is updated.
+
+### Context-size admission fairness
+
+The shared queue classifies requests with a context of at most 8,192 tokens as
+short-context and larger contexts as long-context. Context length and the
+numeric memory reservation are stored in each private ticket; prompts, model
+inputs, and outputs are never persisted.
+
+When a long-context ticket cannot fit alongside active reservations, the
+oldest smaller short-context ticket may pass it if that request fits the
+current memory budget. The waiting long-context ticket can be bypassed by at
+most two successful admissions before it receives the next turn and waits for
+active leases to release if necessary. The same two-admission limit applies
+in the other direction, so a continuous stream of long-context requests
+cannot starve short-context work. This policy is subordinate to priority,
+aging, model limits, and unknown or legacy FIFO tickets. It never preempts
+active inference or relaxes the memory budget.

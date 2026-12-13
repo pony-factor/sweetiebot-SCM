@@ -14,7 +14,9 @@ for _sb_parent in _sb_path(__file__).resolve().parents:
 import json
 from pathlib import Path
 import subprocess
+import shutil
 import tempfile
+from contextlib import nullcontext
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
@@ -23,6 +25,31 @@ import post_commit_spellcheck as worker
 
 
 class InkwellHandoffTests(unittest.TestCase):
+    @unittest.skipUnless(shutil.which("node"), "Node.js is required")
+    def test_inkwell_bootstrap_rejects_nonlocal_endpoints_and_cloud_tags(self):
+        with tempfile.TemporaryDirectory() as directory:
+            entry = Path(directory) / "fixture.mjs"
+            entry.write_text("""
+import assert from 'node:assert/strict';
+const payload = {model: 'fixture:latest', messages: [{role: 'user', content: 'fixture'}]};
+const request = (url, value = payload) => fetch(url, {
+  method: 'POST', body: JSON.stringify(value)
+});
+await assert.rejects(request('https://example.invalid/api/chat'), /local Ollama service/);
+await assert.rejects(request('http://127.0.0.1:11435/api/chat'), /local Ollama service/);
+await assert.rejects(request('http://127.0.0.1:11434/api/pull'), /local Ollama service/);
+await assert.rejects(request('http://127.0.0.1:11434/api/chat',
+  {...payload, model: 'fixture:cloud'}), /installed local model/);
+process.stdout.write('ok');
+""")
+            result = subprocess.run(
+                [shutil.which("node"), "--input-type=module", "-e",
+                 worker.INKWELL_LOCAL_BOOTSTRAP, str(entry)],
+                capture_output=True, text=True, timeout=15,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(result.stdout, "ok")
+
     def test_transfers_document_ranges_and_applies_only_returned_lines(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory).resolve()
@@ -34,15 +61,30 @@ class InkwellHandoffTests(unittest.TestCase):
             result = subprocess.CompletedProcess([], 0, stdout=json.dumps(response).encode())
             command = ["/node", "/inkwell/src/post-commit-cli.mjs"]
             with patch.object(worker, "changed_line_ranges", return_value=[(2, 2)]), patch.object(
-                worker.subprocess, "run", return_value=result
-            ) as run:
+                worker.ollama_scheduler, "request_slot", return_value=nullcontext()
+            ) as lease, patch.object(worker.subprocess, "run", return_value=result) as run:
                 proposal = worker.spellcheck_file(command, root, [], "note.md")
+            lease.assert_called_once_with("background", reserve_mib=0, source="inkwell", operation="/api/chat")
             self.assertEqual(proposal, ("inkwell:0.1.0", original, original.replace(b"teh", b"the")))
             self.assertEqual(run.call_args.args[0], command)
             self.assertEqual(json.loads(run.call_args.kwargs["input"]), {
                 "version": 2, "file": "note.md", "content": original.decode(), "ranges": [[2, 2]],
             })
             self.assertEqual((root / "note.md").read_bytes(), original)
+
+    def test_missing_scheduler_fails_closed_before_launching_inkwell(self):
+        with patch.object(worker, "ollama_scheduler", None), patch.object(worker.subprocess, "run") as run:
+            with self.assertRaisesRegex(RuntimeError, "shared inference scheduler"):
+                worker.request_inkwell(["node"], "note.md", "text", [(1, 1)])
+            run.assert_not_called()
+
+    def test_queue_rejection_does_not_bypass_shared_scheduler(self):
+        with patch.object(worker.ollama_scheduler, "request_slot", side_effect=RuntimeError("queue full")), patch.object(
+            worker.subprocess, "run"
+        ) as run:
+            with self.assertRaisesRegex(RuntimeError, "queue full"):
+                worker.request_inkwell(["node"], "note.md", "text", [(1, 1)])
+            run.assert_not_called()
 
     def test_soft_wrap_join_preserves_other_lines_and_endings(self):
         with tempfile.TemporaryDirectory() as directory:

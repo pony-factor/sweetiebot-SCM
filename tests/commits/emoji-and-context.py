@@ -108,14 +108,18 @@ Describe the staged change.
         for strict in (False, True):
             with self.subTest(strict=strict), ExitStack() as stack:
                 clock, timeouts = [0.0], []
-                @contextmanager
-                def response(_request, timeout):
-                    timeouts.append(timeout)
-                    clock[0] += timeout
-                    if timeout < 45:
+
+                def manager_request(_operation, request, timeout):
+                    model_timeout = request['timeout']
+                    timeouts.append(model_timeout)
+                    clock[0] += model_timeout
+                    if model_timeout < 45:
                         raise TimeoutError()
-                    data = json.dumps({'response': '{"result":"NO_MATCH"}'}).encode()
-                    yield SimpleNamespace(read=lambda: data)
+                    return {
+                        'manager_result': {'response': '{"result":"NO_MATCH"}'},
+                        'queue_wait_ms': 0,
+                    }
+
                 for name, value in [('commit_custom_instructions', self.instructions),
                                     ('installed_local_model_names', {'local'}),
                                     ('selected_model', ('local', False)),
@@ -124,13 +128,15 @@ Describe the staged change.
                                     ('git_config_string', 'http://127.0.0.1:11434')]:
                     stack.enter_context(patch.object(ai_commit, name, return_value=value))
                 stack.enter_context(patch.object(ai_commit.time, 'monotonic', side_effect=lambda: clock[0]))
-                stack.enter_context(patch.object(ai_commit.OLLAMA_OPENER, 'open', side_effect=response))
+                stack.enter_context(patch.object(
+                    ai_commit.inference_ipc, 'request_manager', side_effect=manager_request
+                ))
                 if strict:
                     with self.assertRaisesRegex(RuntimeError, 'configured time budget'):
                         ai_commit.generate_message('', '+Fix handler', ['app.py'], require_model=True)
                 else:
                     self.assertEqual(ai_commit.generate_message('', '+Fix handler', ['app.py']),
-                                     ('🔧 Update `app.py`', ''))
+                                     ('🔧 Update ' + chr(96) + 'app.py' + chr(96), ''))
                 self.assertEqual(timeouts, [45, 45, 45])
                 self.assertIsNone(ai_commit.GENERATION_DEADLINE.get())
 

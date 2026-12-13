@@ -7,6 +7,35 @@ UTF-8 JSON request with version, operation, and object payload. A normal request
 receives a single response containing version, ok, and (on success) result; the same
 interface also supports opt-in streaming responses.
 
+The operation field is restricted to the single manager operation
+`inference.request`. The manager validates the nested backend, endpoint,
+timeout, priority, and provider payload before dispatching to a backend. Both
+clients reject every other operation before connecting, and the server applies
+the same allowlist before handler lookup. Command-like operations such as
+`exec`, `run`, `spawn`, `shell`, and `supervise_manager` are rejected even
+if a matching handler is registered. This is not a general-purpose RPC or
+process-control interface; manager launch commands remain trusted local
+configuration, never request data.
+
+## Request budgets
+
+Before backend dispatch or scheduler admission, the installed manager limits
+the compact, ASCII-escaped JSON request object to 4 MiB, independently of the
+16 MiB transport frame cap. Each container may contain at most 1,024 items,
+parameter names at most 256 characters, nesting depth at most 24, and the
+request at most 16,384 value nodes. Numbers must be finite; integers must fit
+in a signed 64-bit value.
+
+Generation input is limited to 128 KiB of UTF-8 text, explicit context to
+262,144 tokens, and explicit output to 32,768 tokens. The manager also
+bounds batch size (4,096), thread count (256), GPU layer count (-1 through
+256), and GPU index (0 through 255). Context, output, batch, and thread
+counts must be positive integers. Ollama requests without an explicit output
+count default to 1,024 tokens; the Core ML adapter retains its existing
+lower output bound. Invalid or oversized requests are rejected before model
+work begins rather than silently truncated. These are admission ceilings,
+not promises that a particular model or machine can accommodate the request.
+
 ## Streaming responses
 
 Use Python request_stream(operation, payload) or JavaScript
@@ -23,7 +52,14 @@ Streaming and non-streaming requests each use one connection and the existing
 retain their original one-frame response contract. Closing the Python generator or
 breaking from the JavaScript async iterator closes the client connection; handlers
 should use generator cleanup to release request resources. Requests are never
-replayed after partial output.
+replayed after partial output. Once a complete request frame has arrived, the
+connection also acts as a cancellation token: scheduler admission checks for
+disconnects, and the manager checks again before provider dispatch. Work that
+has already entered a blocking provider call retains its admission reservation
+until that call returns or reaches its provider timeout. An uncertain generation
+result is not automatically replayed by commit generation, including across
+preferred backends; a new explicit user action is separate from a retry.
+Completed responses that fail feature output validation may still be retried.
 
 ## Backpressure and consumer disconnects
 
@@ -41,20 +77,40 @@ the disconnect. Do not add an unbounded producer queue or detached stream task; 
 future asynchronous adapter must use bounded buffering and stop producing when its
 consumer disconnects.
 
-The default Unix socket is `/tmp/sweetiebot-inference-<uid>/manager.sock`.
+The default Unix socket is `/tmp/sweetiebot-inference-<uid>/manager-<root-pid>-<root-start-hash>.sock`.
 Both clients require an account-owned 0700 directory and 0600 socket below
-the system-owned sticky temporary directory. This is an OS-account boundary:
-processes running as the same user are trusted, and it does not isolate
-processes running under that account from one another. No TCP listener,
-shared token, or repository-controlled discovery is required. Explicit socket
-paths are intended for trusted embedding and isolated tests only.
+the system-owned sticky temporary directory. The server obtains kernel-
+authenticated peer credentials for each accepted connection (`SO_PEERCRED`
+on Linux; `LOCAL_PEERPID` and `getpeereid` on macOS) and rejects a peer with
+a different UID before reading its request. The peer PID is never taken from
+request data.
+
+Both `serve_connection` and `serve_forever` require an explicit
+`authorize(peer, operation)` callback; there is no permissive default. The
+callback receives the kernel-reported PID, UID, and GID, and must approve
+both the client process and requested operation before dispatch. Never trust
+a PID or client name supplied in a request, and do not authorize every
+same-UID PID when same-account isolation is required. A peer PID is a connection-time snapshot, not a durable identity. The manager
+uses a live launch-root PID and process-start identity, authorizing only peers
+whose current process ancestry reaches that exact root. The root is inherited
+from `SWEETIEBOT_INFERENCE_ROOT_PID`, then `VSCODE_PID`, with the launching
+process's parent as the fallback. The root identity is part of the socket path,
+and the supervisor stops the manager when that root exits. Windows launched
+by the same VS Code process therefore share a manager, while unrelated launch
+trees receive separate endpoints.
+Unsupported platforms fail closed. This adds process and operation
+authorization to the filesystem's OS-account boundary, but it does not
+sandbox code running inside an authorized client. No TCP listener, shared
+token, or repository-controlled discovery is required. Explicit socket paths
+are intended for trusted embedding and isolated tests only.
 
 The listener holds a process-lifetime, account-private file lease. After a
 manager exits, a replacement may remove a validated stale socket only when a
 connection is explicitly refused. Active listeners, unsafe filesystem entries,
 and other connection failures are not treated as stale. The manager supplies
-an explicit operation-to-handler mapping. Use `serve_forever(server, handlers,
-stop, max_workers=16)` for the bounded accept loop; each connection, including
+an explicit operation-to-handler mapping and authorization callback. Use
+`serve_forever(server, handlers, stop, authorize=authorize_client,
+max_workers=16)` for the bounded accept loop; each connection, including
 its full response stream, occupies one worker. A slow stream therefore does
 not hold the accept loop or prevent unrelated requests from using available
 workers. When all workers are busy, new connections remain in the listener's
@@ -65,26 +121,83 @@ for active handlers to finish. Managers with their own concurrency layer can
 submit each accepted connection to `serve_connection` directly. Unknown
 operations and malformed frames fail without dispatch. Requests and responses
 are limited to 16 MiB each, and socket I/O uses a deadline (300 seconds by
-default). Cancellation, authorization of operation semantics, and model
-lifecycle remain the manager's responsibilities. Errors do not echo request
-bodies or handler exceptions. This transport does not change existing Ollama
-consumers or their scheduling policy.
+default). Cancellation and model lifecycle remain the manager's responsibilities; the
+required authorization callback enforces the client and operation policy.
+Errors do not echo request
+bodies or handler exceptions. Existing direct inference consumers outside draft
+commit spellchecking retain their current transports until they migrate.
 
-The manager launcher can run `supervise_manager(command, stop)` in a long-lived
-owner process, where `command` is the trusted local manager executable and
-`stop` is a threading event. The supervisor restarts a terminated manager
-with bounded exponential backoff, resets the delay after a stable run, and
-terminates and reaps its child on shutdown. The manager must use the listener
-above to recover its endpoint. A failed in-flight request is never replayed:
-callers receive the transport failure and subsequent requests can use the
-replacement. The supervisor is a lifecycle primitive for the manager launcher,
-not an installed daemon or a change to the existing Ollama consumers.
+## Installed shared manager
+
+Sweetiebot installs `scripts/inference-manager.py` alongside the Python IPC
+client. Draft commit spellchecking calls `request_manager(operation, payload)`,
+which verifies the private socket, serializes on-demand startup with a separate
+account-private startup lease, launches one detached supervisor when needed,
+and waits for its listener. The supervisor owns a separate process-lifetime
+lease and uses `supervise_manager(command, stop)` to restart a terminated
+manager with bounded exponential backoff. The manager owns the listener and
+registers the `inference.request` operation.
+
+The registered operation accepts only local `/api/tags`, `/api/show`, and
+`/api/generate` requests. Ollama requests use the shared payload preparation
+and scheduler. Before sending generation inputs, the manager verifies local
+model metadata and requires the running daemon to affirm cloud-disabled status
+through `/api/status` or the legacy `/api/v1/cloud` endpoint. Enabled, unknown,
+and unreachable cloud status fail closed. These checks consume the existing
+request deadline; model discovery and Core ML do not require an Ollama cloud
+status probe. Core ML generation uses the same scheduler and a persistent
+worker in the manager process. The manager resolves the executable path as the
+worker identity and uses `ColdStartCoordinator` to share concurrent startup
+attempts; each request still executes independently, and the worker serializes
+its single-request bridge protocol. Failed startup attempts enter the
+coordinator's bounded cooldown rather than repeatedly launching a failing
+process. The manager is shared across extension windows
+and Git wrapper invocations descended from the same trusted launch root.
+Windows launched by the same VS Code process share that root; unrelated launch
+trees use separate sockets and manager instances. A failed in-flight
+request is never replayed, and a stale or unsafe socket is never replaced
+unless the listener can prove that the previous endpoint explicitly refuses
+connections.
+
+If Ollama terminates while the manager remains live, an explicitly refused
+connection triggers shared Ollama startup recovery under the existing
+account-wide lease. Recovery is limited to the remaining request timeout
+and at most 15 seconds. Only the read-only model inventory request is retried
+within its remaining budget. A refused generation or metadata request
+still fails, but a subsequent independent request can use the recovered
+server. Timeouts, connection resets, HTTP errors, and interrupted responses
+do not trigger startup or replay. Running externally managed servers and
+their configuration remain untouched.
+
+Feature requests retain their requested timeout, including scheduler admission
+and Core ML cold-start acquisition. Expired requests do not begin generation;
+late or malformed provider responses are rejected. Commit generation alone opts
+into separate, bounded queue-wait accounting to preserve its existing retry
+budget. Ollama startup and wake recovery also consume the remaining request budget.
+The manager forwards feature-specific structured output and token options;
+commit titles, subject spellcheck, and filename spellcheck still use their own
+output validators. Filename spellcheck uses the same deadline policy as subject
+spellcheck rather than the commit-generation queue-wait exception.
 
 Run the cross-language regression tests with
-`python3 tests/search/inference-ipc.py` (Node.js must be available).
+`python3 tests/search/inference-ipc.py` and the manager routing regressions with
+`python3 tests/search/inference-manager.py` (Node.js is required for the
+cross-language tests).
 
-Run the manager adapter regression tests with
-`python3 tests/search/inference-manager.py`.
+### Restart the manager safely
+
+Magic Settings → AI & Spellcheck → Local Inference includes **Restart manager**.
+After confirmation, the authenticated local settings server requests a graceful
+restart of the manager for its current trusted launch tree. A separate private
+Unix control socket accepts only the fixed restart request from kernel-verified
+peers in that tree; the inference operation allowlist is unchanged. The manager
+stops accepting new work, drains already accepted requests, exits, and its
+existing supervisor starts a replacement. The acknowledgement means the restart
+was accepted, not that the replacement is already ready. New requests may
+temporarily fail and are never replayed. The action does not start a missing
+manager, kill processes by PID, restart Ollama, or change saved settings. If
+the control is unavailable, check the manager and open Settings from its VS Code
+launch tree before retrying.
 
 ## Cold-start coordination
 
@@ -110,8 +223,9 @@ Execution failures and process interruptions never trigger loading retries.
 The manager remains responsible for runner lifetime, execution admission,
 and cancellation.
 
-This is the manager-side coordination boundary; existing direct Ollama and Core ML
-clients are unchanged until they are routed through the shared manager. Run the
+This is the manager-side coordination boundary. Core ML generation routed through
+the installed manager uses this coordinator; direct Ollama clients remain
+unchanged until they are routed through the shared manager. Run the
 concurrency regression tests with `python3 tests/search/inference-cold-start.py`.
 
 ## Insufficient-memory retry cooldown
@@ -238,3 +352,70 @@ The cold-start regression suite overlaps generation and chat executions with
 distinct sampling options on a single synthetic runner and checks that neither
 request receives the other's settings. This checks the manager boundary, not
 live backend token generation or concurrent Core ML execution.
+
+
+## Background commit generation
+
+Background commit title generation routes model discovery, thinking metadata, and
+generation through the same `inference.request` operation as other migrated
+features. The request carries the selected backend, configured Core ML bridge
+when applicable, request priority, and execution timeout; the manager owns
+scheduler admission and backend transport. Commit requests opt into queue-wait
+metadata so admission time is added back to the generation deadline without
+holding a second scheduler lease in the background worker. The manager returns
+provider errors as bounded categories and HTTP status codes, preserving the
+existing retry and fallback decisions without exposing prompts or exception text.
+
+## Interactive latency benchmark
+
+The Commit system CI suite records five individual interactive requests with
+an idle scheduler and five with all three background slots occupied and a
+fourth background request queued. Run just this benchmark from the repository
+root:
+
+```sh
+python3 tests/commits/ollama-concurrency.py SharedSchedulerTests.test_benchmark_individual_interactive_latency_under_background_load
+```
+
+Each `interactive-latency-benchmark` JSON line includes its condition, request
+number, queue/admission latency in milliseconds, and total completion latency
+(including an identical 10 ms synthetic execution and lease cleanup). The
+scheduler uses isolated temporary storage and a fixed available-memory probe.
+The benchmark asserts that interactive requests complete while background
+leases remain held and queued work does not take the reserved slot; it does
+not impose a machine-specific performance threshold. Compare samples within
+the same run. This measures scheduler overhead, not live model token latency
+or GPU contention.
+
+### Measure cold model startup
+
+On a supported local installation with Ollama running in cloud-disabled mode,
+run from the repository root:
+
+```sh
+python3 scripts/benchmark-cold-start.py --model qwen2.5-coder:7b --timeout 300
+```
+
+Choose an already installed generation model. Close other inference workloads
+and wait for all models to expire naturally before running. The benchmark
+refuses a nonempty or unavailable running inventory and a busy or unknown
+shared scheduler. It never pulls, restarts, or explicitly unloads a model.
+It submits one synthetic, one-token request through the shared manager, with
+a fixed 4096-token context and background admission, and corroborates the
+sample against the subsequent running inventory. Normal residency preferences
+remain in effect; immediate-unload policies can prevent corroboration.
+
+The JSON result reports provider load duration and total duration in
+nanoseconds, plus client elapsed time (including admission, IPC, metadata
+checks, and any manager startup). Provider load time is not first-token
+latency. Repeat manually after natural expiry for independent samples; do
+not compare different model/context/hardware configurations as like-for-like.
+An empty runner inventory establishes observed nonresidency, not a cold
+filesystem cache or exclusive access to Ollama: another client may race the
+observations. Run on a quiet dedicated machine for reliable comparisons.
+No model output or local paths are retained by the benchmark.
+
+The Commit system CI group exercises the measurement contract with synthetic
+timings and inventory, including rejection of busy and ambiguous samples.
+It does not download weights or impose a hardware-dependent timing threshold;
+actual measurements require a running local model.

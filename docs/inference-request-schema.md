@@ -21,7 +21,8 @@ single wire contract for Python and JavaScript inference clients. An example:
 ```
 
 - `requestId` is a caller-generated, 32-character lowercase hexadecimal identifier.
-- `source` uses the shared scheduler's diagnostic vocabulary. `priority` is
+- `source` uses the shared scheduler's diagnostic vocabulary, including
+  `inkwell` for external post-commit Markdown reviews. `priority` is
   `interactive`, `normal`, or `background`, in descending admission priority.
   Existing explicit priorities remain valid; FIFO and aging apply in the scheduler.
 - `operation` is one of the supported operations, not an arbitrary URL or HTTP path.
@@ -31,6 +32,14 @@ single wire contract for Python and JavaScript inference clients. An example:
 - `payload` preserves the existing model, options, streaming, and provider-specific fields.
   Inventory operations use an empty object. Model-bearing operations require a model;
   generate and chat also allow model-only requests for existing residency behavior.
+  Model identifiers use the scheduler’s bounded ASCII tag syntax (1–256 characters),
+  including namespaced and tagged models, but not URL schemes.
+
+The installed commit inference manager validates its narrower live request shape
+before scheduler admission or backend dispatch. Generation requires a string
+prompt and explicit non-streaming mode; optional options, structured format,
+thinking mode, and residency duration are checked without modifying their values.
+The common envelope still supports other operations and provider extensions.
 
 The envelope rejects unknown fields and versions. Provider-specific payload fields
 remain extensible, so explicit options, images, structured formats, and keep-alive
@@ -38,6 +47,39 @@ values are not silently dropped. Transport authorization, backend capabilities,
 queue admission, model selection, and payload size limits remain manager concerns.
 The envelope is not itself an authorization decision or a diagnostic record: do not
 log payloads or prompts. This contract does not change live client routing yet.
+
+For the step-by-step integration workflow and current manager limitations, see
+[Adding inference consumers](adding-inference-consumers.md).
+
+## Required interface for new local AI features
+
+New feature code must not create a private provider transport or invoke a
+backend-specific runner directly. Use the shared manager-backed clients:
+
+- Python: `request()` and `request_stream()` from
+  `scripts/inference-ipc.py`.
+- JavaScript: `request()` and `requestStream()` from
+  `extension/search/inference-ipc.js`.
+
+These clients preserve the versioned request envelope and leave backend
+selection, request framing, and shared admission to the manager. Keep prompt
+construction, provider-result parsing, and feature-specific validation at the
+feature boundary.
+
+Existing Ollama-only extension consumers that have not moved to the manager
+may reuse `requestJson()` and `getJson()` from
+`extension/search/ollama.js`; they must not open their own HTTP connections.
+The Core ML process adapter remains backend-specific infrastructure, not a
+feature API. New feature modules must not import or launch it directly.
+
+CI enforces this boundary with
+`scripts/ci/check-inference-interface.py`, run in the required commit test
+group. It checks that both shared IPC clients retain their unary and streaming
+entry points, and rejects new direct local inference transports, Ollama SDK
+calls, and direct Core ML runner imports. Existing migration and infrastructure
+exceptions are listed with rationale in `LEGACY_DIRECT_TRANSPORTS` in that
+check. Do not add an exception for a new feature; remove legacy exceptions as
+their callers migrate.
 
 ## Provider results and feature-specific validation
 

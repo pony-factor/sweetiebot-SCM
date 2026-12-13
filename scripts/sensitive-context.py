@@ -9,7 +9,7 @@ import re
 import time
 from urllib.parse import urlsplit
 
-from ollama_scheduler import inference_payload, model_group_key, model_identity, request_slot, reservation_mib, residency_key, workload_priority
+from ollama_scheduler import inference_payload, model_group_key, model_identity, request_slot, reservation_mib, residency_key, response_load_ns, workload_priority
 from sensitive_cache import key_for
 from sensitive_scan import Finding, Location
 
@@ -90,13 +90,38 @@ class LocalOllama:
         self.endpoint = f'http://{self.host}:{self.port}'
         self.digests = {}
 
+    def require_cloud_disabled(self, timeout):
+        deadline = time.monotonic() + timeout
+        for path in ("/api/status", "/api/v1/cloud"):
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                break
+            try:
+                result = self.request(path, timeout=remaining)
+                status = result.get("cloud") if path == "/api/status" else result
+            except (ContextUnavailable, OSError, ValueError, TypeError):
+                continue
+            if isinstance(status, dict) and type(status.get("disabled")) is bool:
+                if status["disabled"]:
+                    return
+                break
+        raise ContextUnavailable("contextual-cloud-not-disabled")
+
     def request(self, path, payload=None, timeout=3):
+        if path in ("/api/chat", "/api/generate", "/api/embed", "/api/embeddings"):
+            deadline = time.monotonic() + timeout
+            self.require_cloud_disabled(timeout)
+            timeout = deadline - time.monotonic()
+            if timeout <= 0:
+                raise ContextUnavailable("contextual-time-limit")
         # A direct TCP connection to a numeric loopback address bypasses DNS,
         # proxy environment variables, and HTTP redirect handling.
         payload = inference_payload(path, payload)
+        load_metrics = {}
         with request_slot(workload_priority(), reserve_mib=reservation_mib(path, payload),
                           source="privacy", operation=path, group_key=model_group_key(path, payload),
-                          resident_key=residency_key(path, payload), model_key=model_identity(path, payload)):
+                          resident_key=residency_key(path, payload), model_key=model_identity(path, payload),
+                          load_metrics=load_metrics):
             connection = http.client.HTTPConnection(self.host, self.port, timeout=timeout)
             try:
                 if payload is None:
@@ -114,6 +139,7 @@ class LocalOllama:
                 result = json.loads(body)
                 if not isinstance(result, dict):
                     raise ContextUnavailable('contextual-response-invalid')
+                load_metrics["ollama_load_ns"] = response_load_ns(result)
                 return result
             except (http.client.HTTPException, ValueError, RecursionError):
                 raise ContextUnavailable('contextual-response-invalid') from None

@@ -243,7 +243,9 @@ def local_fixture():
             raw = self.rfile.read(int(self.headers.get('Content-Length', '0')))
             body = json.loads(raw) if raw else None
             self.server.requests.append((self.path, body))
-            if self.path == '/api/tags':
+            if self.path == '/api/status':
+                result = {'cloud': {'disabled': True}}
+            elif self.path == '/api/tags':
                 result = {'models': [{'name': MODEL, 'digest': self.server.digest}]}
             elif self.path == '/api/show':
                 result = {'capabilities': ['completion', 'vision'], 'model_info': {'fixture': 1}}

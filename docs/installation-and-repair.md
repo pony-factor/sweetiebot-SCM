@@ -90,7 +90,8 @@ migration; other backends, including Core ML, require no agent rollback.
 
 ### Shared Ollama request admission
 
-All Sweetiebot VS Code windows, worktrees, Git wrappers, and background processes use one account-wide scheduler in `~/Library/Application Support/Sweetiebot/ollama-scheduler`. The queue is independent of the configured commit-job directory and stores priority, arrival, numeric memory reservation metadata, hashed compatibility affinity, and short-lived numeric residency hints; model names, prompts, and responses remain out of queue tickets. Interactive requests (direct commit generation, manual spellcheck, PR review, live search-query embeddings, and Ask Ollama) go ahead of normal requests, which in turn go ahead of queued background commits, index-maintenance embedding batches, and model downloads. Normal priority is available for ordinary work that is neither latency-sensitive nor unattended maintenance; existing caller classifications are unchanged. Work is classified by its caller, not its model or endpoint. Within a priority class, fresh compatible resident-runner hints take precedence over bounded grouping affinity and FIFO, while unknown legacy tickets retain their FIFO protection. Hints expire after two seconds; failed probes or unknown runner options cannot establish residency preference. Normal and background tickets age into foreground FIFO eligibility after 30 seconds to avoid starvation, without gaining access to the reserved interactive slot. Index maintenance releases its lease between batches. Admission adapts to measured memory headroom; active requests are never preempted, and process exit releases their kernel leases. Network timeouts begin after admission. Service readiness and legacy retirement probes remain outside the inference queue; server startup uses a separate lock in the same shared directory. Core ML commit inference also uses the shared memory admission budget, while retaining its worker-protocol lock and backend-specific model settings. There are no separate title or privacy-scan inference slots. Git mutation locks, job-dispatch limits, indexing deduplication, and worker protocol locks remain independent because they protect different resources. Reload all existing VS Code windows after upgrading to replace old extension hosts.
+All Sweetiebot VS Code windows, worktrees, Git wrappers, and background processes use one account-wide scheduler in `~/Library/Application Support/Sweetiebot/ollama-scheduler`. The queue is independent of the configured commit-job directory and stores priority, arrival, numeric memory reservation metadata, hashed compatibility affinity, and short-lived numeric residency hints; model names, prompts, and responses remain out of queue tickets. Interactive requests (direct commit generation, manual spellcheck, PR review, live search-query embeddings, and Ask Ollama) go ahead of normal requests, which in turn go ahead of queued background commits, index-maintenance embedding batches, model downloads,
+and post-commit Markdown spellchecking. Normal priority is available for ordinary work that is neither latency-sensitive nor unattended maintenance; existing caller classifications are unchanged. Work is classified by its caller, not its model or endpoint. Within a priority class, fresh compatible resident-runner hints take precedence over bounded grouping affinity and FIFO, while unknown legacy tickets retain their FIFO protection. Hints expire after two seconds; failed probes or unknown runner options cannot establish residency preference. Normal and background tickets age into foreground FIFO eligibility after 30 seconds to avoid starvation, without gaining access to the reserved interactive slot. Index maintenance releases its lease between batches. Admission adapts to measured memory headroom; active requests are never preempted, and process exit releases their kernel leases. Network timeouts begin after admission. Service readiness and legacy retirement probes remain outside the inference queue; server startup uses a separate lock in the same shared directory. Core ML commit inference also uses the shared memory admission budget, while retaining its worker-protocol lock and backend-specific model settings. There are no separate title or privacy-scan inference slots. Git mutation locks, job-dispatch limits, indexing deduplication, and worker protocol locks remain independent because they protect different resources. Reload all existing VS Code windows after upgrading to replace old extension hosts.
 
 All inference transports use the same default thirty-minute Ollama idle retention period, irrespective of the originating feature. Ollama reuses compatible resident runners; Sweetiebot does not change pinned model tags, embedding identities, security-scanner model requirements, or per-request output options to force a match. When Ask Ollama is enabled and its chat model is blank, it prefers a verified local completion model already resident on the shared server, falling back to the configured commit model if compatible. Each real inference request renews its model's idle lifetime; there are no synthetic keep-warm requests or eager preloads. Explicit per-request lifetimes (including an intentional unload) are honored, and Ollama may still evict or reload incompatible runners under memory pressure or when their runtime options change.
 
@@ -104,7 +105,9 @@ For chat and generation requests without an explicit context size, Sweetiebot es
 
 Open the read-only Diagnostics view in Sweetiebot settings to inspect shared inference queued, admission, and finish events, feature source, endpoint, priority, request ID, queue wait, execution duration, estimated memory reservation, available memory, and concurrency at admission. A queued event means the request has a scheduler ticket; admission means the scheduler granted its lease; the finish event records the terminal transport outcome. The dashboard also shows retained completion, failure, and queue-wait summaries. The logs distinguish scheduler timeouts, cancellations, client failures, and abandoned helper pipes from completed requests. A hard-killed process may leave only a queued or admission record; a completion is a transport lifecycle outcome, not an assessment of model response quality.
 
-The scheduler records only allowlisted operational metadata in private `inference.jsonl` and `inference.jsonl.1` files in its shared directory, at most 1 MiB each. No model names, prompts, responses, repository paths, credentials, or exception text are recorded in these files. Logging is best effort; a busy log writer or filesystem error never prevents admission. Existing commit diagnostics remain separate and retain their established content rules.
+The scheduler records only allowlisted operational metadata in private `inference.jsonl` and `inference.jsonl.1` files in its shared directory, at most 1 MiB each. No model names, prompts, responses, repository paths, credentials, or exception text are recorded in these files. Logging is best effort; a busy log writer or filesystem error never prevents admission.
+
+Commit diagnostics also default to operational metadata only. Validated generated titles and optional explanations are recorded only when Explain AI commit title choices is enabled (off by default). Prompts, staged source code and diffs, chat context, commit descriptions/bodies, credentials, and raw model responses are never recorded. Existing log entries are retained; disabling the setting does not rewrite or delete prior records.
 
 ### Multiple resident models
 
@@ -123,6 +126,24 @@ from the source checkout. Stored observations are historical, not a guarantee
 that models remain loaded: refresh before using residency as evidence. The
 historical snapshot does not drive admission or model selection; queued requests use fresh validated inventory probes instead. It does not probe installed
 tags, and excludes prompts, responses, and remote models.
+
+## Mandatory local Ollama configuration
+
+Sweetiebot always starts or recovers its own Ollama process with
+`OLLAMA_NO_CLOUD=1` and a loopback-only listener. It does not forcibly restart
+or reconfigure an already running, externally managed Ollama server.
+Set `OLLAMA_NO_CLOUD=1` in that server's service environment and restart it
+before using native AI features. For a manually launched server, use
+`OLLAMA_NO_CLOUD=1 OLLAMA_HOST=127.0.0.1:11434 ollama serve` after stopping the
+previous instance normally. On macOS, if using the Ollama application,
+set `launchctl setenv OLLAMA_NO_CLOUD 1` before relaunching the app; ensure the
+configuration remains in effect after logging out or restarting.
+
+Sweetiebot requires explicit cloud-disabled status from the running daemon
+before sending prompts, embeddings, or sensitive text/images. A daemon that
+does not expose a supported status endpoint is not trusted for inference.
+Update Ollama if necessary; there is no cloud fallback. Model downloads and
+explicit online GitHub operations are separate from local inference.
 
 ## Requirements and initial check
 

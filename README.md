@@ -16,9 +16,25 @@ The bulk-merge completion page displays the full cannon illustration by [Cerberu
 
 Browse the [documentation index](docs/index.md) for installation, settings, commits, worktrees, PR workflows, Workspace Search, Codex/UI, troubleshooting, and development. The [functionality audit](docs/functionality-audit.md) links implemented behavior to source and tests and distinguishes code inspection from live macOS verification.
 
+## Experimental Codex Chats
+
+Enable `sweetiebot.experimentalCodexSidebar` in VS Code's user settings to show the separate CelestAI activity-bar pane. It remains off by default and does not replace the official Codex extension. Use a trusted local window with one workspace folder and an authenticated Codex CLI on the extension host's PATH.
+
+Start or resume workspace conversations, stream a safe Markdown subset, inspect tool activity, choose a model and effort from the server catalog, attach bounded text/image files from the workspace, and cancel turns. Recorded workspace file references open in native editors; file-change controls request native Git diffs, and the aggregated turn patch opens in a native diff-language document. New sessions remain read-only. To enable workspace writes and one-time command/file approvals, the effective Codex configuration and managed requirements must permit workspace-write/on-request, and you must explicitly confirm the per-chat permission control. The policy is rechecked before each write-enabled turn; network and additional permission grants are not accepted by this prototype. Approval may run a command outside the sandbox, so review the native prompt. Changes, Commit…, and Settings use existing Sweetiebot workflows.
+
+Authentication stays with the installed Codex CLI: the pane checks account availability without requesting tokens or altering sign-in. Account-change notifications disconnect experimental sessions, clear their in-memory transcripts and attachments, and revoke write opt-ins. Use the **Official Codex** button for fallback instructions and access to the experimental setting; the native Activity Bar pane remains available, and no conversations are transferred automatically.
+
+The prototype does not provide full parity. Recent history and catalog loading are bounded; approvals, attachment transport, CLI protocol behavior, and native VS Code integration need live verification. No external SDK dependency is introduced. See [Codex and interface](docs/codex-and-interface.md) for the checklist and limitations.
+
 ## Installation
 
-### Requirements
+### Local inference and privacy
+
+Sweetiebot's native AI features are local-only: automatic and manual commit-title generation, draft-title and filename spellchecking, manual text spellchecking, post-commit Markdown spellchecking, workspace embeddings and chat, and sensitive-content classification. Prompts, source text, diffs, embeddings, and inference responses are not sent to external model providers by these workflows. The local inference transports reject unverified or remote Ollama models; there is no automatic cloud inference fallback. Sweetiebot-managed Ollama startup always sets `OLLAMA_NO_CLOUD=1`, overriding inherited settings. Before transmitting model inputs, native Ollama inference and post-commit Markdown spellchecking require affirmative evidence that cloud features are disabled in the running daemon. If the daemon reports cloud enabled, its status is unavailable, or the model is unverified, inference fails closed. For an externally managed Ollama service, set `OLLAMA_NO_CLOUD=1` in its service environment and restart it yourself; Sweetiebot does not stop an existing server.
+
+GitHub fetches, pushes, PR creation, comments, and merges are deliberately online. Explicit ChatGPT/Codex workflows are separate external services and are not covered by the native inference guarantee. Locally generated text can be published by an authorized GitHub action. The local-only guarantee assumes trusted installed Ollama, Core ML, and Inkwell components; it is not an operating-system network sandbox.
+
+## Requirements
 
 - macOS with a supported Visual Studio Code application bundle.
 - Python 3 and Git.
@@ -79,9 +95,10 @@ To connect your GitHub account to Kefania or access its advanced setup, open **S
 | **Source control** | Button style, sync counts and arrows, branch cleanup, auto-pull, working-file opening, whitespace normalization |
 | **Branch names** | Enable/disable built-in name packs, custom names, imported JSON packs |
 | **Commits** | Temporary commit title prefix and local commit workflow controls |
-| **AI** | Commit-instruction customization, AI commit titles, backend and model selection, generation budgets, descriptions and emoji priorities |
-| **Spellchecker** | Draft-title corrections, Markdown spellcheck, spelling model, protected vocabulary, line breaks |
-| **Search** | Workspace Search appearance, modes, Ollama models, limits, exclusions |
+| **Local Inference** | Shared service and memory settings, independent commit, spellcheck, search, PR review, and sensitive-scan models |
+| **AI** | Commit-instruction customization, AI commit titles, generation budgets, descriptions and emoji priorities |
+| **Spellchecker** | Draft-title corrections, Markdown spellcheck, protected vocabulary, line breaks |
+| **Search** | Workspace Search appearance, modes, limits, exclusions |
 | **Pull requests**, **Kefania**, **Lindsey**, **GitHub** | PR drafting, merge dashboard, review and refresh preferences |
 | **Codex**, **Browser**, **Window**, **Initialization** | Codex adjustments, Integrated Browser, title-bar controls, startup, updates |
 
@@ -133,9 +150,9 @@ Spellcheck features have independent controls:
 - **Sweetiebot: Spellcheck Filenames** previews name corrections from the Command Palette or a file context menu; it does not stage or commit a rename automatically.
 - **Case-only filename renames** appear in a separate Source Control group even when Git ignores capitalization changes. Select the entry and confirm **Stage rename** to record the exact new spelling in Git; scanning never changes the index, and ambiguous names are skipped. The `sweetiebot.caseOnlyRenameDetection` setting defaults to `true`; turn it off in Magic Settings globally or set `"sweetiebot.caseOnlyRenameDetection": false` in a repository's `.vscode/settings.json` to opt out there. The group disappears when disabled and returns when enabled.
 - **Post-commit Markdown spellcheck** is **off by default**. When enabled, it proposes changed Markdown prose as unstaged edits for review in **Spellchecks Performed**. Keep or discard reviewed changes before a follow-up commit.
-- **Spellcheck Only** is a separate manual action. The native ChatGPT browser session follows `sweetiebot.chatgptReviewProjectUrl` if configured, otherwise it inherits `sweetiebot.chatgptProjectUrl` (or uses regular chats when neither is set). An inaccessible Project fails rather than silently submitting outside it.
+- **Spellcheck Only** reviews text using the configured local spellcheck model and previews the result in an editor. It never opens ChatGPT or uses a ChatGPT Project.
 
-**Sweetiebot: Suggest Commit Title with ChatGPT Project** is an optional, explicitly initiated command. After your confirmation, it sends a bounded staged diff to the signed-in ChatGPT browser and previews a suggested title. It only fills the Source Control message box after your approval, without committing. It uses the dedicated optional `sweetiebot.chatgptReviewProjectUrl` if present, or the shared `sweetiebot.chatgptProjectUrl` otherwise. **Automatic** commit-title generation and the post-commit Markdown spellchecker continue using local Ollama, including unattended jobs; configuring a ChatGPT Project does not change their model provider.
+**Sweetiebot: Suggest Commit Title Locally** previews a suggested title from a bounded staged diff using the configured local commit model. It fills the Source Control message box only after approval, without committing. ChatGPT Project settings do not affect native inference.
 
 To keep post-commit Markdown spellcheck enabled globally while disabling it in one repository, add to that repository's `.vscode/settings.json`:
 

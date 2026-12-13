@@ -16,6 +16,19 @@ async function repositorySessions(root) {
   return path.join(stdout.trim(), 'sweetiebot-pr-sessions');
 }
 
+const draftRepositoryFile = 'draft-repository.json';
+
+async function draftRepository(directory) {
+  const root = await fs.readFile(path.join(directory, draftRepositoryFile), 'utf8')
+    .then(JSON.parse, error => {
+      if (error.code === 'ENOENT') return undefined;
+      throw error;
+    });
+  if (typeof root !== 'string' || !path.isAbsolute(root)) return;
+  const sessions = await repositorySessions(root);
+  if (await fs.realpath(sessions) === path.dirname(await fs.realpath(directory))) return root;
+}
+
 // Only empty status files are shared between hosts. Draft content stays in its
 // owning session. An expired marker cannot block retries after a host crashes.
 const DRAFT_MARKER_LIFETIME = 120000;
@@ -74,12 +87,35 @@ async function sessionDirectory(vscode, context) {
       !workspace.fsPath.endsWith('.code-workspace')) return undefined;
   // Retain recognition of older sessions if the user explicitly trusted one.
   if (path.dirname(directory) === path.join(context.globalStorageUri.fsPath, 'pr-sessions')) return directory;
+  if (await draftRepository(directory)) return directory;
   for (const folder of vscode.workspace.workspaceFolders || []) {
     if (folder.uri.scheme !== 'file') continue;
     try {
       if (path.dirname(directory) === await repositorySessions(folder.uri.fsPath)) return directory;
     } catch { /* A non-Git folder cannot own a PR session. */ }
   }
+}
+
+async function pullRequestRepository(vscode, context, uri, remote, { openRepository = false } = {}) {
+  const root = vscode.Uri.from(uri?.rootUri ?? uri);
+  if (root.scheme !== 'file') throw new Error('Select a local Git repository.');
+  const directory = await sessionDirectory(vscode, context);
+  const draftRoot = directory && await draftRepository(directory);
+  if (draftRoot) {
+    if (root.fsPath !== draftRoot) throw new Error('The PR workspace belongs to a different checkout.');
+    if (typeof remote !== 'string' || !remote) throw new Error('Select a Git remote.');
+    const { stdout } = await run('git', ['remote', 'get-url', '--push', '--', remote],
+      { cwd: draftRoot, timeout: 10000 });
+    return { root, remoteUrl: stdout.trim() };
+  }
+  const extension = vscode.extensions.getExtension('vscode.git');
+  if (!extension) throw new Error('The VS Code Git extension is unavailable.');
+  const api = (await extension.activate()).getAPI(1);
+  const repository = api.getRepository(root) || (openRepository && await api.openRepository?.(root));
+  if (!repository || repository.rootUri.scheme !== 'file') throw new Error('Select a local Git repository.');
+  await repository.status();
+  const selected = repository.state.remotes.find(item => item.name === remote);
+  return { root: repository.rootUri, remoteUrl: selected?.pushUrl || selected?.fetchUrl };
 }
 
 async function launchPRSession(vscode, context, root, options) {
@@ -156,9 +192,10 @@ async function launchSession(vscode, context, root, options, mergeUrl, mergeSele
   // is outside the trusted repository and leaves the new host in Restricted
   // Mode, where this extension cannot start. Git metadata stays under a normal
   // trusted checkout and never adds a workspace/request to the working tree.
-  // Merge dashboards can run against the requested repository while their
-  // workspace displays shared main. Codex implementation tasks have their
-  // own clone, and drafts on an owned topic fall back to the calling window.
+  // Drafts use the source repository without opening its editable checkout in
+  // a second window. Merge dashboards display shared main and Codex tasks
+  // open their own clone.
+  const draft = !mergeUrl && !options.blockerTask;
   const folder = mergeUrl ? await mainRoot(root.fsPath, { allowLinkedMain: true }) : root.fsPath;
   const sessions = await repositorySessions(folder);
   // Electron owns the encrypted browser data; never read or copy credentials.
@@ -177,7 +214,7 @@ async function launchSession(vscode, context, root, options, mergeUrl, mergeSele
     const workspace = path.join(directory, filename + '.code-workspace');
     const config = vscode.workspace.getConfiguration('sweetiebot');
     await fs.writeFile(workspace, JSON.stringify({
-      folders: [{ path: folder }],
+      folders: draft ? [] : [{ path: folder }],
       settings: {
         'sweetiebot.openPanelOnStartup': false,
         'sweetiebot.automaticBranchCleanup': false,
@@ -192,6 +229,9 @@ async function launchSession(vscode, context, root, options, mergeUrl, mergeSele
         'window.title': options.windowTitle || title,
       },
     }), { mode: 0o600 });
+    if (draft) {
+      await fs.writeFile(path.join(directory, draftRepositoryFile), JSON.stringify(root.fsPath), { mode: 0o600 });
+    }
     if (mergeUrl && mergeSelection) {
       await fs.writeFile(path.join(directory, 'merge-selection.json'),
         JSON.stringify(mergeSelection), { mode: 0o600 });
@@ -199,13 +239,12 @@ async function launchSession(vscode, context, root, options, mergeUrl, mergeSele
     await fs.writeFile(path.join(directory, 'request.json'), JSON.stringify({
       root: root.fsPath, options, ...(mergeUrl ? { mergeUrl } : {}),
     }), { mode: 0o600 });
-    await withWindowOpening(vscode, [folder], workspace, dispatch =>
+    await withWindowOpening(vscode, draft ? [] : [folder], workspace, dispatch =>
       dispatch(() => vscode.commands.executeCommand('vscode.openFolder', vscode.Uri.file(workspace), { forceNewWindow: true })),
     { newWindow: true });
     return true;
   } catch (error) {
     await fs.rm(directory, { recursive: true, force: true }).catch(() => {});
-    if (!mergeUrl && !options.blockerTask && error.code === 'SWEETIEBOT_WORKTREE_OWNED') return false;
     throw error;
   }
 }
@@ -503,6 +542,10 @@ async function resumePRSession(vscode, context) {
   // Consume once: reloading or restoring this workspace must not publish a
   // second request. Keep the saved workspace so VS Code can restore its chats.
   await fs.unlink(request);
+  const draftRoot = await draftRepository(directory);
+  if (draftRoot && (draftRoot !== input.root || input.mergeUrl || input.options?.blockerTask)) {
+    throw new Error('Invalid pull-request workspace request.');
+  }
   const root = vscode.Uri.file(input.root);
   if (input.options?.blockerTask) {
     const task = input.options.blockerTask;
@@ -706,5 +749,5 @@ async function closePRSession(vscode, context) {
   return true;
 }
 
-module.exports = { sessionDirectory, launchPRSession, hasActivePRDraft, trackPRDraft, launchMergeSession, launchBulkSyncSession, launchBlockerWebSession,
+module.exports = { sessionDirectory, pullRequestRepository, launchPRSession, hasActivePRDraft, trackPRDraft, launchMergeSession, launchBulkSyncSession, launchBlockerWebSession,
   launchBlockerCodexSession, launchSyncPullRequestRepair, resumePRSession, closePRSession, publishOptionalMergeSummaries };

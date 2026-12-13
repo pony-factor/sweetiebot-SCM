@@ -4,10 +4,14 @@ function scmToolkitRegisterCodexPermissions(provider, vscode) {
     const pending = new Map();
     const originalInitialize = provider.initializeWebview;
     const originalHandle = provider.handleMessage;
-    provider.initializeWebview = function(webview, role, onDispose, ...args) {
+    provider.initializeWebview = function(...args) {
+        // Newer Codex builds pass a view or panel instead of a separate webview and disposal event.
+        const target = args[0];
+        const webview = target.webview ?? target;
+        const onDispose = target.webview ? target.onDidDispose : args[2];
         views.add(webview);
         onDispose(() => views.delete(webview));
-        return originalInitialize.call(this, webview, role, onDispose, ...args);
+        return originalInitialize.apply(this, args);
     };
     provider.handleMessage = function(webview, message) {
         if (message?.type === 'sweetiebot-permissions-opened') {
