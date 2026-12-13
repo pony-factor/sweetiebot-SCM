@@ -47,6 +47,8 @@ OLLAMA_REQUEST_SOURCES = frozenset(ollama_scheduler.PRIORITY_PREFERENCE_SOURCES)
 MANAGER_TIMEOUT = 1200
 # The transport also has a separate 16 MiB cap on the entire IPC frame.
 MAX_REQUEST_BYTES = 4 * 1024 * 1024
+# Bound the HTTP body before JSON decoding, independently of IPC framing.
+MAX_RESPONSE_BYTES = inference_ipc.MAX_FRAME
 MAX_REQUEST_DEPTH = 24
 MAX_CONTAINER_ITEMS = 1024
 MAX_REQUEST_NODES = 16384
@@ -363,7 +365,7 @@ class WakeRecovery:
                     inference_ipc.ensure_request_active()
                     response = OPENER.open(request, timeout=min(2, remaining()))
                 with response:
-                    inventory = json.loads(response.read().decode("utf-8"))
+                    inventory = read_provider_response(response)
                 if not isinstance(inventory, dict) or not isinstance(inventory.get("models"), list):
                     raise ValueError("Invalid Ollama inventory after wake")
                 self.checked_epoch = epoch
@@ -371,6 +373,14 @@ class WakeRecovery:
             return remaining()
         finally:
             self.recovery_lock.release()
+
+
+def read_provider_response(response):
+    """Read at most one byte beyond the provider response budget."""
+    body = response.read(MAX_RESPONSE_BYTES + 1)
+    if len(body) > MAX_RESPONSE_BYTES:
+        raise ValueError("Oversized local inference response")
+    return json.loads(body.decode("utf-8"))
 
 
 def open_ollama_request(request, timeout, retry_inventory=False):
@@ -411,7 +421,7 @@ def require_cloud_disabled(timeout):
         try:
             request = urllib.request.Request(OLLAMA_BASE + path, method="GET")
             with open_ollama_request(request, remaining_budget(deadline)) as response:
-                result = json.loads(response.read().decode("utf-8"))
+                result = read_provider_response(response)
             status = result.get("cloud") if path == "/api/status" and isinstance(result, dict) else result
             if isinstance(status, dict) and type(status.get("disabled")) is bool:
                 if status["disabled"]:
@@ -433,7 +443,7 @@ def verify_local_ollama_model(model, timeout):
         method="POST",
     )
     with open_ollama_request(request, timeout) as response:
-        metadata = json.loads(response.read().decode("utf-8"))
+        metadata = read_provider_response(response)
     if (not isinstance(metadata, dict) or metadata.get("remote_host")
             or metadata.get("remote_model")
             or not isinstance(metadata.get("model_info"), dict)
@@ -486,7 +496,7 @@ def ollama_request(endpoint, body, timeout, priority, include_queue_wait=False,
             )
             with response:
                 result = checked_result(
-                    endpoint, json.loads(response.read().decode("utf-8")), deadline,
+                    endpoint, read_provider_response(response), deadline,
                 )
             load_metrics["ollama_load_ns"] = ollama_scheduler.response_load_ns(result)
             if endpoint in {"/api/generate", "/api/chat"}:

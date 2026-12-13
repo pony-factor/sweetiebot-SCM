@@ -42,8 +42,9 @@ class Response:
     def __exit__(self, *_args):
         return False
 
-    def read(self):
-        return json.dumps(self.payload).encode("utf-8")
+    def read(self, limit=-1):
+        body = json.dumps(self.payload).encode("utf-8")
+        return body if limit < 0 else body[:limit]
 
 
 class FakeOpener:
@@ -116,6 +117,38 @@ class InferenceManagerTests(unittest.TestCase):
             calls.append((args, kwargs))
             yield 0.0
         return slot
+
+    def test_provider_response_read_is_bounded_before_json_decode(self):
+        self.assertEqual(manager.MAX_RESPONSE_BYTES, manager.inference_ipc.MAX_FRAME)
+        body = b'{"response":"ok"}'
+        with patch.object(manager, "MAX_RESPONSE_BYTES", len(body)):
+            response = Mock()
+            response.read.return_value = body
+            self.assertEqual(manager.read_provider_response(response), {"response": "ok"})
+            response.read.assert_called_once_with(len(body) + 1)
+
+            response.reset_mock()
+            response.read.return_value = body + b" "
+            with patch.object(manager.json, "loads") as decode:
+                with self.assertRaisesRegex(ValueError, "Oversized local inference response"):
+                    manager.read_provider_response(response)
+                decode.assert_not_called()
+            response.read.assert_called_once_with(len(body) + 1)
+
+    def test_oversized_provider_response_fails_closed(self):
+        for endpoint, payload in (
+            ("/api/tags", None),
+            ("/api/generate", {"model": "spell:test", "prompt": "test", "stream": False}),
+        ):
+            with self.subTest(endpoint=endpoint):
+                oversized = {"response": "x" * 256}
+                opener = FakeOpener(LOCAL_METADATA, oversized) if endpoint == "/api/generate" else FakeOpener(oversized)
+                with patch.object(manager, "MAX_RESPONSE_BYTES", 128), patch.object(
+                    manager, "OPENER", opener
+                ), patch.object(manager.ollama_scheduler, "request_slot",
+                                side_effect=self.fake_slot([])):
+                    with self.assertRaisesRegex(ValueError, "Oversized local inference response"):
+                        manager.handle_request(self.request(endpoint, payload))
 
     def test_ollama_generation_uses_prepared_payload_and_shared_scheduler(self):
         response = {"response": '{"subject":"Fix spelling"}'}
@@ -1047,9 +1080,10 @@ class InferenceManagerTests(unittest.TestCase):
                 now = [100.0]
                 response = Response(payload)
 
-                def read():
+                def read(limit=-1):
                     now[0] += elapsed
-                    return json.dumps(payload).encode("utf-8")
+                    body = json.dumps(payload).encode("utf-8")
+                    return body if limit < 0 else body[:limit]
 
                 response.read = read
                 opener = Mock()
