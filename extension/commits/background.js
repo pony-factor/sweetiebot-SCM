@@ -300,7 +300,10 @@ function registerBackgroundCommit(vscode, context, showSensitiveReview) {
         if (status.ollamaWarning) {
           if (ollamaWarnings.get(root) !== status.ollamaWarning) {
             ollamaWarnings.set(root, status.ollamaWarning);
-            void vscode.window.showWarningMessage(status.ollamaWarning);
+            // Inventory failures already have diagnostics and a commit-title fallback.
+            if (status.ollamaWarning !== 'The shared inference manager could not read the local model inventory. Repair Sweetiebot.') {
+              void vscode.window.showWarningMessage(status.ollamaWarning);
+            }
           }
         } else {
           ollamaWarnings.delete(root);
