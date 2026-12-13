@@ -1,18 +1,20 @@
 'use strict';
 
-// Preserve PR history by default: append integration commits and use GitHub's
-// native squash when the opener is the verified original human author.
-// A bot-opened PR requiring a rewritten squash needs explicit local approval.
+// Preserve PR history: ordinary local squashes publish one destination commit;
+// Lindsey's assisted merges retain GitHub-confirmed merge finalization.
 const { execFile } = require('node:child_process');
+const { protectedGitPush, inspectGitPublicationPlan, withInspectablePublicationPlan } = require('../commits/push-protection');
 const { promisify } = require('node:util');
 const fs = require('node:fs/promises');
 const os = require('node:os');
 const path = require('node:path');
 const { existsSync } = require('node:fs');
 const { splitSquashTrailers, squashMessage, readCommits } = require('./squash-attribution');
-const { patchPaths, safePatchPath } = require('./patch');
+const { inspectResolutionPatch, safePatchPath } = require('./patch');
+const { discoverReferenceMigrations, migrationPaths, migrationSummary, verifyReferenceMigrations } = require('./semantic-sync');
 const { validateResolutionHunks, applyResolutionHunks } = require('./conflict-hunks');
-const { readMergeChecks, waitForMergeChecks } = require('./checks');
+const { collectChangeInventory, verifyChangeInventory, validateChangeAudit } = require('./sync-audit');
+const { readMergeChecks, waitForMergeChecks, describeMergeChecks } = require('./checks');
 const { readPushedPR } = require('../github/pushed-pr');
 
 const exec = promisify(execFile);
@@ -21,24 +23,36 @@ const REPO = /^[\w.-]+\/[\w.-]+$/;
 const gh = ['/opt/homebrew/bin/gh', '/usr/local/bin/gh'].find(existsSync) || 'gh';
 
 const { verifiedHumanAuthor, verifyCommit } = require('./human-squash-merge');
-const { configuredMergeActor, commitIdentityArgs } = require('../github/app-commit-identity');
+const { configuredMergeActor } = require('../github/app-commit-identity');
+const { signingEnabled, commitIdentity, attributedCommitTree, verifyLocalCommitIdentity } = require('./commit-signing');
+
+function localSquashReceiptDirectory(platform = process.platform, home = os.homedir()) {
+  const support = platform === 'darwin'
+    ? path.join(home, 'Library', 'Application Support', 'Sweetiebot')
+    : path.join(home, '.config', 'sweetiebot');
+  return path.join(support, 'local-squash-receipts');
+}
 
 async function humanSquashMerge(repository, number, {
-  api, git, gitToken, expected, resolutionPatch = null, resolutionHunks = [], repairChecks = false, checkOptions = {}, decisions = [], operation = 'merge', onProgress = () => {},
-  localGitMerge = false, allowHistoryRewrite = false, rewriteReason = '', offerAuthorChoice = false, requireSignedCommit = false, commitProposal, assistantModelNumber,
+  api, nativeAPI, git, gitToken, expected, resolutionPatch = null, resolutionHunks = [], repairChecks = false, checkOptions = {}, decisions = [], changeAudit = [], operation = 'merge', explicitSync = false, onProgress = () => {},
+  localGitMerge = false, allowHistoryRewrite = false, rewriteReason = '', offerAuthorChoice = false, requireSignedCommit = false, commitProposal,
+  directLocal = false, repositoryPath, confirmLocalPublication,
+  publicationDirectory = localSquashReceiptDirectory(),
   temporaryDirectory = () => fs.mkdtemp(path.join(os.tmpdir(), 'sweetiebot-human-squash-')),
-  getAppActor = configuredMergeActor
+  getAppActor = configuredMergeActor, inspectPublicationPlan = inspectGitPublicationPlan
 } = {}) {
   if (!REPO.test(repository) || !Number.isSafeInteger(number) || number <= 0 ||
       !expected || !SHA.test(expected.headSha || '') || !SHA.test(expected.baseSha || '')) {
     throw Error('Invalid repository or PR number.');
   }
-  const appActor = await getAppActor(repository);
+  if (explicitSync && operation !== 'sync') throw Error('Explicit synchronization cannot merge or close a PR.');
+  const appActor = directLocal ? null : await getAppActor(repository);
   if (appActor) {
     api = appActor.api;
     gitToken = appActor.gitToken;
   }
   const automationAuthor = appActor?.author;
+  let beforeReviewRetry;
   api ||= require('../github/user-api').legacyAPI(require('./pull-request').githubApi);
   git ||= async (...args) => {
     const credential = typeof gitToken === 'function' ? await gitToken() : gitToken;
@@ -49,11 +63,13 @@ async function humanSquashMerge(repository, number, {
     for (const key of Object.keys(env)) {
       if (/^GIT_(?:AUTHOR|COMMITTER)_/.test(key)) delete env[key];
     }
-    try { return (await exec('git', ['-c', 'core.hooksPath=/dev/null',
-    '-c', 'core.fsmonitor=false', '-c', 'credential.helper=',
-    '-c', 'credential.helper=!' + gh + ' auth git-credential', ...args],
-  { timeout: 120000, maxBuffer: 4 * 1024 * 1024,
-    env })).stdout.trim();
+    const gitArgs = ['-c', 'core.hooksPath=/dev/null', '-c', 'core.fsmonitor=false',
+      '-c', 'credential.helper=', '-c', 'credential.helper=!' + gh + ' auth git-credential', ...args];
+    const options = { timeout: 120000, maxBuffer: 4 * 1024 * 1024, env };
+    try {
+      const pushing = args[0] === 'push' || (args[0] === '-C' && args[2] === 'push');
+      return (await (pushing ? protectedGitPush(exec, gitArgs, { ...options, beforeReviewRetry })
+        : exec('git', gitArgs, options))).stdout.trim();
     } catch (error) { throw require('../commits/git-failure').gitFailure(error, args); }
   };
   const endpoint = 'repos/' + repository;
@@ -74,26 +90,39 @@ async function humanSquashMerge(repository, number, {
     return branch.commit.sha;
   };
   const baseSha = await readBaseTip();
+  const receiptPath = path.join(publicationDirectory, repository.replace('/', '--') + '-' + number + '.json');
+  const hasPriorReceipt = operation === 'merge' && await fs.access(receiptPath).then(() => true).catch(error => {
+    if (error.code === 'ENOENT') return false;
+    throw error;
+  });
   const refreshBase = () => Object.assign(Error('Base changed; refresh the remaining PR and regenerate its current-base resolution.'), { code: 'MERGE_BASE_CHANGED' });
-  if (expected && (originalSha !== expected.headSha || base !== expected.base ||
-      head !== expected.head || original.title !== expected.title)) {
+  if (expected && (originalSha !== expected.headSha || (baseSha !== expected.baseSha && !hasPriorReceipt) ||
+      base !== expected.base || head !== expected.head || original.title !== expected.title)) {
     throw Error('Selected PR head, base or title changed; prepare a fresh handoff.');
   }
   resolutionHunks = validateResolutionHunks(resolutionHunks);
+  changeAudit = validateChangeAudit(changeAudit);
+  decisions = require('./resolution-commits').validateDecisions(decisions);
   const compactResolution = resolutionHunks.length > 0;
+  const keepsBase = decisions.some(item => item.keepBase);
+  const baseOnlyResolution = resolutionPatch === null && !compactResolution && keepsBase &&
+    decisions.every(item => item.keepBase);
+  if (keepsBase && (compactResolution || (resolutionPatch === null && !baseOnlyResolution))) {
+    throw Error('Use a complete base-relative patch with keepBase decisions, or patch:null when every decision keeps the incoming file.');
+  }
   if (compactResolution && resolutionPatch !== null) throw Error('Compact hunks and a full patch are mutually exclusive.');
-  const needsResolution = resolutionPatch !== null || compactResolution;
+  const needsResolution = resolutionPatch !== null || compactResolution || baseOnlyResolution;
   if (needsResolution && baseSha !== expected.baseSha) throw refreshBase();
   if (resolutionPatch !== null && (!expected || typeof resolutionPatch !== 'string' ||
       !resolutionPatch.trim() || Buffer.byteLength(resolutionPatch) > 32 * 1024 * 1024)) {
     throw Error('A complete bounded resolution patch requires an exact selected snapshot.');
   }
-  if (original?.state !== 'open' || original.draft || original.merged_at ||
-      original?.stack ||
+  if (original?.stack ||
       original?.head?.repo?.full_name?.toLowerCase() !== repository.toLowerCase() ||
       original?.base?.repo?.full_name?.toLowerCase() !== repository.toLowerCase() ||
       !SHA.test(originalSha || '') || !SHA.test(baseSha || '') || !head || !base || head === base ||
-      head === 'main' || head === 'master') {
+      head === 'main' || head === 'master' ||
+      ((!hasPriorReceipt || operation !== 'merge') && (original?.state !== 'open' || original.draft || original.merged_at))) {
     throw Error('PR must be open, mergeable, unstacked and use a separate writable head in this repository.');
   }
   for (const ref of [base, head]) {
@@ -107,58 +136,31 @@ async function humanSquashMerge(repository, number, {
     const headBranch = await api(endpoint + '/branches/' + encodeURIComponent(head));
     if (headBranch.protected !== false) throw Error('PR head is protected; cannot safely update its commits.');
   };
-  // Dependent PRs must block destructive rewrites, NOT append-only integration
-  // commits or GitHub merges that leave the selected parent branch unchanged.
-  const checkHeadRewriteSafety = async () => {
-    await checkHeadWritable();
-    for (let page = 1; page <= 100; page++) {
-      const pulls = await api(endpoint + '/pulls?state=open&per_page=100&page=' + page);
-      if (!Array.isArray(pulls)) throw Error('Cannot inspect all dependent pull requests.');
-      const dependent = pulls.filter(p => p.number !== number &&
-        (p.base?.ref === head || (p.head?.ref === head &&
-          p.head?.repo?.full_name?.toLowerCase() === repository.toLowerCase())));
-      if (dependent.length) {
-        const names = dependent.map(p => '#' + p.number + ' (' + (p.head?.ref || '?') + ' → ' + (p.base?.ref || '?') + ')').join(', ');
-        throw Error('Open PR ' + names + ' depends on or shares this head branch "' + head + '"; refusing to rewrite it.');
-      }
-      if (pulls.length < 100) break;
-      if (page === 100) throw Error('Open PR dependency list is incomplete.');
-    }
-  };
-  const checkBaseWritable = async () => {
-    const branch = await api(endpoint + '/branches/' + encodeURIComponent(base));
-    if (branch.protected !== false) {
-      throw Error('The base branch is protected; a locally signed squash cannot bypass its merge policy.');
-    }
-    let rules;
-    try { rules = await api(endpoint + '/rules/branches/' + encodeURIComponent(base)); }
-    catch (error) {
-      const unavailable = repositoryInfo.private === true && error.status === 403 &&
-        /^Upgrade to GitHub Pro or make this repository public to enable this feature\.?$/i.test(error.githubMessage || '');
-      if (!unavailable) throw error;
-      rules = [];
-    }
-    if (!Array.isArray(rules) || rules.length) {
-      throw Error('The base has active branch rules; a locally signed squash cannot bypass them.');
-    }
-  };
   const commits = await readCommits(async ([url]) => api(url), repository, number);
   if (commits.at(-1)?.sha && commits.at(-1).sha !== originalSha) {
     throw Error('Original commit history does not match the selected PR head.');
   }
   const verifiedAuthor = verifiedHumanAuthor(commits);
   const author = { name: verifiedAuthor.name, email: verifiedAuthor.email };
-  const nativeSquash = !requireSignedCommit && repositoryInfo.allow_squash_merge === true && original.user?.type === 'User' &&
-    original.user.login?.toLowerCase() === verifiedAuthor.login.toLowerCase();
-  const rewriteApproved = allowHistoryRewrite === true && rewriteReason === 'preserve-human-author' && !nativeSquash;
-  if (offerAuthorChoice && operation === 'merge' && !needsResolution && original.mergeable === true && !nativeSquash &&
-      !allowHistoryRewrite && !localGitMerge && commits.length > 1) {
-    return { merged: false, status: 'blocked', needsAuthorChoice: true, number, base, baseSha,
-      reason: 'This PR has no merge conflict. It was opened by a bot or a different account, so GitHub’s native squash would assign the wrong Git author. Choose Merge preserving commits to retain the original commits without rebasing or rewriting history. A single human-authored squash would require a separately approved history rewrite.' };
-  }
-  decisions = require('./resolution-commits').validateDecisions(decisions);
+  // commit.gpgsign configures locally created commits. It does not require a
+  // server-generated GitHub squash to use the local key. An explicitly chosen
+  // local-signer operation still cannot be replaced with a native merge.
+  const signLocally = requireSignedCommit;
+  // GitHub credits the PR opener on a native squash. Preserve the original
+  // human's credit in a trailer whenever a different account opened the PR.
+  const openerLogin = typeof original.user?.login === 'string' ? original.user.login.toLowerCase() : '';
+  const knownOpener = Boolean(openerLogin) && ['User', 'Bot'].includes(original.user?.type);
+  const originalAuthorIsOpener = original.user?.type === 'User' && openerLogin === verifiedAuthor.login.toLowerCase();
+  const creditOriginalAuthor = knownOpener && !originalAuthorIsOpener;
+  // Installation-scoped repository reads can omit administrative merge settings.
+  // Only an explicit false disables this route; GitHub's merge endpoint still
+  // enforces the repository setting, checks and branch protection.
+  const nativeSquash = !directLocal && !signLocally && repositoryInfo.allow_squash_merge !== false &&
+    knownOpener;
   if (!['merge', 'sync'].includes(operation)) throw Error('Unknown local merge operation.');
-  const prepared = require('./commit-proposal').validateCommitProposal(commitProposal, squashMessage(original.title, number, commits, { primaryAuthor: author }));
+  const primaryAuthor = creditOriginalAuthor && nativeSquash && operation === 'merge' ? undefined : author;
+  const prepared = require('./commit-proposal').validateCommitProposal(commitProposal,
+    squashMessage(original.title, number, commits, { primaryAuthor }));
   progress('message-prepared', { title: prepared.title, description: prepared.message, proposed: prepared.proposed, adjusted: prepared.adjusted });
   const preparedMessage = prepared.title + '\n\n' + prepared.message;
   // Retrying after GitHub rejects pending checks or reviews must NOT rewrite
@@ -174,20 +176,21 @@ async function humanSquashMerge(repository, number, {
   const message = alreadyPrepared ? existing : preparedMessage;
   let operationCommitTitle = commits.at(-1)?.commit?.message?.split('\n')[0] || prepared.title;
   progress('reading-checks', { sha: originalSha });
-  const initialChecks = await readMergeChecks(api, repository, originalSha);
+  const initialChecks = await readMergeChecks(api, repository, originalSha, { collectEvidence: directLocal });
   if (repairChecks && (resolutionPatch === null || initialChecks.state !== 'failed')) {
     throw Error('A check repair requires a complete patch and confirmed failing checks on the selected head.');
   }
-  const finish = async (sha, expected, method = 'rebase') => {
+  let additionalFiles = [];
+  const finish = async (sha, expected, method = 'rebase', publicationPlan = null) => {
+    const creditAsCoauthor = method === 'squash' && creditOriginalAuthor;
     progress('waiting-checks', { sha, title: operationCommitTitle });
     const checks = await waitForMergeChecks(api, repository, sha, {
       ...checkOptions, expectChecks: initialChecks.hasChecks, collectEvidence: true,
       onPoll: checks => progress('checks-polled', { sha, ...checks })
     });
-    if (checks.state !== 'passed') return { merged: false, status: checks.state === 'pending' ? 'waiting' : 'checks_failed',
-      sha, previousHeadSha: originalSha, base, baseSha, number, author,
-      reason: checks.state === 'pending' ? 'Waiting for checks on the integrated PR head'
-        : 'Checks failed on the integrated PR head: ' + checks.names.join(', ') };
+    if (checks.state !== 'passed') return { merged: false, additionalFiles, status: checks.state === 'pending' ? 'waiting' : 'checks_failed',
+      sha, previousHeadSha: originalSha, base, baseSha, number, author, githubChecks: true,
+      reason: describeMergeChecks(checks) };
     progress('checks-passed', { sha, title: operationCommitTitle });
     const fresh = await api(prPath);
     if (fresh?.state !== 'open' || fresh.draft || fresh.merged_at || fresh.title !== original.title || fresh.head?.sha !== sha ||
@@ -196,13 +199,57 @@ async function humanSquashMerge(repository, number, {
       throw Error('PR changed before GitHub merge; inspect the updated head and base.');
     }
     if (await readBaseTip() !== baseSha) throw Object.assign(refreshBase(), { sha, previousHeadSha: originalSha });
+    const verifyPlanSnapshot = async () => {
+      const current = await api(prPath);
+      if (current?.state !== 'open' || current.draft || current.merged_at || current.title !== original.title ||
+          current.head?.sha !== sha || current.base?.ref !== base || current.head?.ref !== head || current.stack) {
+        throw Error('The PR changed during sensitive content review; inspect the updated head and base.');
+      }
+      if (await readBaseTip() !== publicationPlan.baseSha) {
+        throw Object.assign(refreshBase(), { sha, previousHeadSha: originalSha });
+      }
+    };
+    const runInspectedMerge = async (route, verb, body, request) => {
+      if (!publicationPlan) throw Error('An inspectable local Git publication plan is required.');
+      const inspected = await inspectPublicationPlan(exec, {
+        root: publicationPlan.root, url: publicationPlan.url,
+        localSha: publicationPlan.localSha, remoteSha: publicationPlan.baseSha,
+        localRef: 'refs/sweetiebot/merge-plan/pr-' + number + '/' + publicationPlan.headSha,
+        remoteRef: 'refs/heads/' + base, endpoint: route, method: verb, body,
+        treeSha: publicationPlan.treeSha, baseSha: publicationPlan.baseSha,
+        headSha: publicationPlan.headSha, message: publicationPlan.message,
+        beforeReviewRetry: verifyPlanSnapshot
+      });
+      await verifyPlanSnapshot();
+      return withInspectablePublicationPlan(inspected, request);
+    };
     progress('merging', { sha, title: operationCommitTitle });
     let outcome;
     try {
-      outcome = await api(prPath + '/merge', 'PUT',
-        ['-f', 'sha=' + sha, '-f', 'merge_method=' + method,
-          ...(method === 'squash' ? ['-f', 'commit_title=' + prepared.title, '-f', 'commit_message=' + prepared.message] : [])]);
+      if (method === 'squash' && nativeAPI && !appActor && !creditAsCoauthor) {
+        if (typeof original.node_id !== 'string' || !original.node_id) throw Error('Missing GitHub PR node ID; refusing an unbound merge.');
+        const input = { pullRequestId: original.node_id, expectedHeadOid: sha,
+          authorEmail: author.email, commitHeadline: prepared.title, commitBody: prepared.message };
+        const fields = Object.entries(input).map(([key,value]) => key + ':' + JSON.stringify(value)).join(',');
+        const query = 'mutation { mergePullRequest(input:{' + fields + ',mergeMethod:SQUASH}) { pullRequest { merged mergeCommit { oid } } } }';
+        const response = await runInspectedMerge('graphql', 'POST', { query },
+          () => nativeAPI('graphql', 'POST', ['-f', 'query=' + query]));
+        if (response?.errors?.length) throw Error('GitHub GraphQL: ' + response.errors.map(error => error.message).join('; '));
+        const merged = response?.data?.mergePullRequest?.pullRequest;
+        outcome = { merged: merged?.merged === true, sha: merged?.mergeCommit?.oid };
+      } else {
+        const fields = ['-f', 'sha=' + sha, '-f', 'merge_method=' + method,
+          ...(method === 'squash' ? ['-f', 'commit_title=' + prepared.title, '-f', 'commit_message=' + prepared.message] : [])];
+        const body = { sha, merge_method: method };
+        if (method === 'squash') {
+          body.commit_title = prepared.title;
+          body.commit_message = prepared.message;
+        }
+        outcome = await runInspectedMerge(prPath + '/merge', 'PUT', body,
+          () => api(prPath + '/merge', 'PUT', fields));
+      }
     } catch (error) {
+      if (error.code === 'SWEETIEBOT_SENSITIVE_CONTENT') throw error;
       // A failed response does not prove the server rejected the write. Read
       // the exact PR before reporting failure; never resubmit the merge here.
       for (let attempt = 0; attempt < 3; attempt++) {
@@ -222,26 +269,125 @@ async function humanSquashMerge(repository, number, {
       throw Error('GitHub did not confirm the merge; the PR branch remains available.');
     }
     const destination = await api(endpoint + '/commits/' + outcome.sha);
-    verifyCommit(destination, expected, author);
+    if (publicationPlan && (destination.parents?.length !== 1 ||
+        destination.parents[0].sha !== publicationPlan.baseSha ||
+        destination.commit?.tree?.sha !== publicationPlan.treeSha)) {
+      throw Object.assign(Error('GitHub merged a different local Git publication plan; inspect the landed commit before retrying.'),
+        { publishedSha: outcome.sha });
+    }
+    if (creditAsCoauthor) {
+      if (destination.parents?.length !== 1) throw Error('GitHub merged the PR, but the squash ancestry could not be verified.');
+      verifyCommit(destination, expected, undefined, { authorLogin: original.user.login, allowBot: true });
+    } else {
+      verifyCommit(destination, expected, author);
+    }
+    if (publicationPlan) {
+      await fs.mkdir(publicationDirectory, { recursive: true });
+      await fs.writeFile(receiptPath, JSON.stringify({
+        sha: outcome.sha, base, baseSha: publicationPlan.baseSha, headSha: originalSha,
+        tree: publicationPlan.treeSha, message: expected, signed: false, native: true, committer: publicationPlan.committer
+      }));
+    }
     const merged = await api(prPath);
     if (!merged.merged || merged.base?.ref !== base || merged.merge_commit_sha !== outcome.sha) {
       throw Error('PR merge bookkeeping or target was not verified; inspect GitHub.');
     }
-    return { merged: true, status: 'merged', sha: outcome.sha, headSha: sha, previousHeadSha: originalSha,
+    return { merged: true, additionalFiles, status: 'merged', githubMerged: true, method, sha: outcome.sha, headSha: sha, previousHeadSha: originalSha,
       author, base, baseSha, number,
       url: 'https://github.com/' + repository + '/commit/' + outcome.sha };
   };
-  // GitHub can squash a clean human-opened PR without a preliminary sync.
-  if (operation === 'merge' && !needsResolution && original.mergeable === true && nativeSquash && initialChecks.state !== 'failed') {
-    return finish(originalSha, preparedMessage, 'squash');
+  if (operation === 'merge') {
+    // A durable pre-push receipt prevents duplicate publication on retry.
+    const receipt = await fs.readFile(receiptPath, 'utf8').then(JSON.parse).catch(error => {
+      if (error.code === 'ENOENT') return null;
+      throw error;
+    });
+    if (receipt) {
+      const localProposal = primaryAuthor ? prepared : require('./commit-proposal').validateCommitProposal(
+        commitProposal, squashMessage(original.title, number, commits, { primaryAuthor: author }));
+      const localMessage = receipt.native ? message : localProposal.title + '\n\n' + localProposal.message;
+      if (!SHA.test(receipt.sha || '') || !SHA.test(receipt.baseSha || '') ||
+          !SHA.test(receipt.tree || '') || receipt.headSha !== originalSha || receipt.base !== base ||
+          receipt.message !== localMessage) throw Error('A previous local squash receipt needs manual reconciliation; no new squash was attempted.');
+      const sha = receipt.sha;
+      try {
+        if (sha !== baseSha) {
+          const compare = await api(endpoint + '/compare/' + sha + '...' + baseSha);
+          if (!['ahead', 'identical'].includes(compare?.status)) throw Error('Previous squash is not an ancestor of the destination.');
+        }
+        const destination = await api(endpoint + '/commits/' + sha);
+        verifyCommit(destination, receipt.message, author, { committer: receipt.committer });
+        if (destination.parents?.length !== 1 || destination.parents[0].sha !== receipt.baseSha ||
+            destination.commit?.tree?.sha !== receipt.tree) throw Error('Previous squash ancestry or tree differs.');
+        const verified = destination.commit?.verification?.verified === true;
+        const current = await api(prPath);
+        const githubMerged = (!receipt.signed || verified) && current?.merged === true &&
+          current.merge_commit_sha === sha && current.head?.sha === originalSha && current.base?.ref === base;
+        return { merged: githubMerged, githubMerged, published: true, publicationVerified: !receipt.signed || verified,
+          status: githubMerged ? 'merged' : 'published',
+          sha, number, base, baseSha: receipt.baseSha, headSha: originalSha, previousHeadSha: originalSha, author,
+          method: receipt.signed ? 'local-signed-squash' : 'local-squash', signed: receipt.signed, verified,
+          reason: receipt.signed && !verified ? 'Previous squash is published, but GitHub has not verified its signature.'
+            : (!githubMerged ? 'Previous squash is already published; GitHub has not marked the PR merged.' : undefined),
+          url: 'https://github.com/' + repository + '/commit/' + sha };
+      } catch (error) {
+        throw Object.assign(Error('Previous squash ' + sha + ' needs manual reconciliation before retrying: ' + error.message), { publishedSha: sha });
+      }
+    }
   }
-  if (operation === 'merge' && alreadyPrepared && !needsResolution && !requireSignedCommit) {
-    const parent = await api(endpoint + '/commits/' + originalSha);
-    if (parent.parents?.length === 1 && parent.parents[0].sha === baseSha && repositoryInfo.allow_rebase_merge === true) return finish(originalSha, existing);
-    // A different base requires a new integrated tree and checks, not a blind retry.
+  // Avoid cloning a repository when the selected head already has failed or
+  // pending checks. A clean native merge still needs a local squash plan below.
+  if (operation === 'merge' && !needsResolution && original.mergeable === true && nativeSquash &&
+      initialChecks.state !== 'passed') {
+    const checks = await waitForMergeChecks(api, repository, originalSha, {
+      ...checkOptions, expectChecks: initialChecks.hasChecks, collectEvidence: true,
+      onPoll: checks => progress('checks-polled', { sha: originalSha, ...checks })
+    });
+    if (checks.state !== 'passed') return { merged: false, additionalFiles,
+      status: checks.state === 'pending' ? 'waiting' : 'checks_failed', sha: originalSha,
+      previousHeadSha: originalSha, base, baseSha, number, author, githubChecks: true,
+      reason: describeMergeChecks(checks) };
   }
-  if (!localGitMerge || operation === 'sync') await checkHeadWritable();
-  let temp, pushedSha, conflicts = [];
+  // Discover real conflicts even if final merge attribution is unavailable.
+  // Otherwise the automatic branch-only repair queue never receives them.
+  if (!directLocal && operation === 'merge' && !nativeSquash && !alreadyPrepared && original.mergeable === true && !needsResolution) return {
+    merged: false, status: 'blocked', number, headSha: originalSha, base, baseSha,
+    reason: 'A genuine GitHub squash merge cannot satisfy the required human attribution and signing with the current PR opener or authentication. No commit was published, no branch was rewritten, and no PR was closed.'
+  };
+  const checkBaseWritable = async () => {
+    const branch = await api(endpoint + '/branches/' + encodeURIComponent(base));
+    if (branch.protected !== false) throw Error('The base branch is protected; local Git cannot bypass its merge policy.');
+    if (branch.commit?.sha !== baseSha) throw refreshBase();
+    let rules;
+    try { rules = await api(endpoint + '/rules/branches/' + encodeURIComponent(base)); }
+    catch (error) {
+      if (!(repositoryInfo.private === true && error.status === 403 &&
+          /^Upgrade to GitHub Pro or make this repository public to enable this feature\.?$/i.test(error.githubMessage || ''))) throw error;
+      rules = [];
+    }
+    if (!Array.isArray(rules) || rules.length) throw Error('The base has active branch rules; local Git will not bypass them.');
+  };
+  const localCheckBlocker = checks => ({ merged: false, number, additionalFiles,
+    status: checks.state === 'pending' ? 'waiting' : 'checks_failed', sha: originalSha, base, baseSha,
+    githubChecks: true, reason: describeMergeChecks(checks) });
+  if (directLocal && operation === 'merge') {
+    const policyBlocked = original.mergeable !== true ||
+      (original.mergeable_state && !['clean', 'unstable'].includes(original.mergeable_state));
+    if (initialChecks.state === 'failed' || (policyBlocked && initialChecks.state === 'pending')) {
+      return localCheckBlocker(initialChecks);
+    }
+    if (policyBlocked) {
+      throw Error('The PR must be confirmed mergeable with no outstanding merge policy blocker.');
+    }
+    await checkBaseWritable();
+    if (confirmLocalPublication) {
+      if (repositoryInfo.allow_squash_merge === false) throw Error('Squash merging is disabled for this repository.');
+      if (!await confirmLocalPublication()) return { merged: false, cancelled: true, number, base };
+      await checkBaseWritable();
+    }
+  }
+  if (operation === 'sync') await checkHeadWritable();
+  let temp, pushedSha, retainReview = false, conflicts = [];
   try { await git('check-ref-format', '--branch', base); await git('check-ref-format', '--branch', head); }
   catch { throw Error('Invalid Git branch name.'); }
   try {
@@ -251,6 +397,41 @@ async function humanSquashMerge(repository, number, {
     progress('cloning');
     await git('clone', '--quiet', '--no-checkout', remote, temp);
     const inRepo = (...args) => git('-C', temp, ...args);
+    const createNativePublicationPlan = async (treeSha, headSha, commitMessage,
+      { requireHeadBasedOnBase = false, preserveAuthor = false } = {}) => {
+      if (!SHA.test(treeSha || '') || !SHA.test(headSha || '')) throw Error('Invalid local merge-plan tree or PR head.');
+      const baseTree = await inRepo('rev-parse', baseSha + '^{tree}');
+      if (treeSha === baseTree) throw Error('Refusing to publish an empty local merge plan.');
+      if (requireHeadBasedOnBase) {
+        const parent = await inRepo('show', '-s', '--format=%P', headSha);
+        const existingTree = await inRepo('rev-parse', headSha + '^{tree}');
+        const existingMessage = await inRepo('show', '-s', '--format=%B', headSha);
+        if (parent !== baseSha || existingTree !== treeSha ||
+            existingMessage.trimEnd() !== commitMessage.trimEnd()) {
+          throw Error('The prepared PR commit no longer matches the inspected rebase plan.');
+        }
+      }
+      const opener = original.user || {};
+      const login = typeof opener.login === 'string' ? opener.login : '';
+      if (creditOriginalAuthor && !preserveAuthor && !login) {
+        throw Error('The GitHub PR opener identity is unavailable for the squash publication plan.');
+      }
+      const planAuthor = preserveAuthor || !creditOriginalAuthor
+        ? author
+        : { name: login, email: (Number.isSafeInteger(opener.id) ? opener.id + '+' : '') +
+            login + '@users.noreply.github.com' };
+      const committer = appActor ? author : { name: 'GitHub', email: 'noreply@github.com' };
+      const identity = { author: planAuthor, committer, signed: false };
+      const messageFile = path.join(temp, '.git', 'sweetiebot-native-squash-message');
+      await fs.writeFile(messageFile, commitMessage + '\n', { mode: 0o600 });
+      const localSha = await attributedCommitTree({ directory: temp, tree: treeSha,
+        parents: [baseSha], messageFile, identity });
+      if (!SHA.test(localSha) || await inRepo('show', '-s', '--format=%P', localSha) !== baseSha ||
+          await inRepo('rev-parse', localSha + '^{tree}') !== treeSha) {
+        throw Error('Local Git did not create the intended one-parent merge plan.');
+      }
+      return { root: temp, url: remote, localSha, treeSha, baseSha, headSha, message: commitMessage, committer };
+    };
     const verifyPushedPR = preparedSha => readPushedPR({
       original, preparedSha, readPR: () => api(prPath),
       readHead: async () => {
@@ -268,185 +449,119 @@ async function humanSquashMerge(repository, number, {
       throw Error('Selected base or head changed during fetch; restart from a fresh PR snapshot.');
     }
     if (liveBase !== baseSha) throw refreshBase();
-    const finishSignedSquash = async finalTree => {
-      if (operation !== 'merge' || resolutionPatch !== null || conflicts.length) {
-        throw Error('A signed squash requires a clean, conflict-free PR merge.');
+    const finishLocalSquash = async finalTree => {
+      if (!directLocal) return { merged: false, additionalFiles, status: 'blocked', number,
+        headSha: originalSha, base, baseSha,
+        reason: 'Cannot complete a genuine GitHub squash merge with the required human attribution and signing under the current authentication. No squash was pushed and no PR was closed. PR branch history must not be rewritten.' };
+      if (finalTree === await inRepo('rev-parse', liveBase + '^{tree}')) {
+        throw Error('Squash would make no changes; refusing empty commit.');
       }
-      const baseTree = await inRepo('rev-parse', liveBase + '^{tree}');
-      if (finalTree === baseTree) throw Error('Signed squash would make no changes; refusing an empty commit.');
-      progress('waiting-checks', { sha: originalSha, title: prepared.title });
-      const sourceChecks = await waitForMergeChecks(api, repository, originalSha, {
+      const checks = await waitForMergeChecks(api, repository, originalSha, {
         ...checkOptions, expectChecks: initialChecks.hasChecks, collectEvidence: true,
         onPoll: checks => progress('checks-polled', { sha: originalSha, ...checks })
       });
-      if (sourceChecks.state !== 'passed') {
-        return { merged: false, status: sourceChecks.state === 'pending' ? 'waiting' : 'checks_failed',
-          sha: originalSha, previousHeadSha: originalSha, base, baseSha, number, author,
-          reason: sourceChecks.state === 'pending' ? 'Waiting for checks before preparing the signed squash'
-            : 'Checks failed on the selected PR head: ' + sourceChecks.names.join(', ') };
-      }
+      if (checks.state !== 'passed') return localCheckBlocker(checks);
+      const samePR = current => current?.state === 'open' && !current.draft && !current.merged_at &&
+        !current.stack && current.mergeable === true &&
+        (!current.mergeable_state || ['clean', 'unstable'].includes(current.mergeable_state)) &&
+        current.title === original.title && current.head?.sha === originalSha &&
+        current.head?.ref === head && current.base?.ref === base;
+      if (!samePR(await api(prPath))) throw Error('Selected PR changed before local squash; nothing was pushed.');
       await checkBaseWritable();
-      await checkHeadRewriteSafety();
-      const selected = await api(prPath);
-      if (selected?.state !== 'open' || selected.draft || selected.merged_at || selected.title !== original.title ||
-          selected.head?.sha !== originalSha || selected.head?.ref !== head || selected.base?.ref !== base || selected.stack) {
-        throw Error('PR changed before signed squash preparation; no branch was modified.');
-      }
-      if (await readBaseTip() !== baseSha) throw refreshBase();
-
-      const originalTree = await inRepo('rev-parse', originalSha + '^{tree}');
-      const originalParents = (await inRepo('show', '-s', '--format=%P', originalSha)).trim().split(/\s+/).filter(Boolean);
-      const originalMessage = (await inRepo('show', '-s', '--format=%B', originalSha))
-        .replace(/\r\n/g, '\n').trimEnd();
-      let signedSha;
-      if (originalTree === finalTree && originalParents.length === 1 && originalParents[0] === baseSha &&
-          originalMessage === preparedMessage.trimEnd() &&
-          /(?:^|\n)gpgsig /.test(await inRepo('cat-file', '-p', originalSha))) {
-        signedSha = originalSha;
-      }
-      if (!signedSha) {
-        const messageFile = path.join(temp, '.git', 'sweetiebot-signed-squash-message');
-        await fs.writeFile(messageFile, preparedMessage + '\n', { mode: 0o600 });
-        signedSha = await inRepo(...commitIdentityArgs(author, automationAuthor || author),
-          'commit-tree', '-S', finalTree, '-p', baseSha, '-F', messageFile);
-        const raw = await inRepo('cat-file', '-p', signedSha);
-        const parents = (await inRepo('show', '-s', '--format=%P', signedSha)).trim().split(/\s+/).filter(Boolean);
-        if (!SHA.test(signedSha) || !/(?:^|\n)gpgsig /.test(raw) || parents.length !== 1 ||
-            parents[0] !== baseSha || await inRepo('rev-parse', signedSha + '^{tree}') !== finalTree) {
-          throw Error('Local Git did not produce the required signed one-parent squash; no branch was pushed.');
+      // The isolated checkout must use the selected workspace's effective signing
+      // configuration, not a different checkout's or an App's signing identity.
+      if (repositoryPath) {
+        for (const key of ['user.name', 'user.email', 'user.signingkey', 'commit.gpgsign',
+          'gpg.format', 'gpg.program', 'gpg.openpgp.program', 'gpg.x509.program',
+          'gpg.ssh.program', 'gpg.ssh.allowedSignersFile', 'gpg.ssh.revocationFile', 'gpg.ssh.defaultKeyCommand']) {
+          const value = await git('-C', repositoryPath, 'config', '--get', key).catch(error => {
+            if (error.code === 1 || error.exitCode === 1 || /(?:exit(?: code)?|exited with code) 1\b/i.test(error.message)) return '';
+            throw error;
+          });
+          if (value) {
+            const isRelativePath = (key === 'user.signingkey' && /^(?:\.\.?\/|~\/)/.test(value)) ||
+              /allowedSignersFile|revocationFile/.test(key);
+            const configured = isRelativePath && !path.isAbsolute(value)
+              ? (value.startsWith('~/') ? path.join(os.homedir(), value.slice(2)) : path.resolve(repositoryPath, value)) : value;
+            await inRepo('config', '--local', key, configured);
+          }
         }
-        const [name, email, ...body] = (await inRepo('show', '-s', '--format=%an%x00%ae%x00%B', signedSha)).split('\0');
-        verifyCommit({ commit: { author: { name, email }, message: body.join('\0') } }, preparedMessage, author);
       }
-
-      const newHeadPushed = signedSha !== originalSha;
-      const rollbackHead = async () => {
-        if (!newHeadPushed) return true;
-        try {
-          if (await readBaseTip() !== baseSha) return false;
-          const current = await api(prPath);
-          if (current?.state !== 'open' || current.head?.sha !== signedSha ||
-              current.head?.ref !== head || current.base?.ref !== base) return false;
-          await inRepo('push', '--force-with-lease=refs/heads/' + head + ':' + signedSha,
-            'origin', originalSha + ':refs/heads/' + head);
-          pushedSha = undefined;
-          return true;
-        } catch { return false; }
+      const signed = requireSignedCommit || await signingEnabled(inRepo);
+      let identity;
+      if (signed) identity = await commitIdentity(inRepo, author, true);
+      else {
+        const name = await inRepo('config', '--get', 'user.name');
+        const email = await inRepo('config', '--get', 'user.email');
+        identity = { author, committer: { name, email }, signed: false };
+      }
+      const messageFile = path.join(temp, '.git', 'sweetiebot-squash-message');
+      await fs.writeFile(messageFile, preparedMessage + '\n', { mode: 0o600 });
+      const sha = await attributedCommitTree({ directory: temp, tree: finalTree,
+        parents: [baseSha], messageFile, identity });
+      if (!SHA.test(sha) || await inRepo('show', '-s', '--format=%P', sha) !== baseSha ||
+          await inRepo('rev-parse', sha + '^{tree}') !== finalTree) {
+        throw Error('Local Git did not create the intended one-parent squash; nothing was pushed.');
+      }
+      await verifyLocalCommitIdentity(inRepo, sha, identity);
+      const [name, email, ...body] = (await inRepo('show', '-s', '--format=%an%x00%ae%x00%B', sha)).split('\0');
+      verifyCommit({ commit: { author: { name, email }, message: body.join('\0') } }, preparedMessage, author);
+      if (!samePR(await api(prPath))) throw Error('Selected PR changed before publication; nothing was pushed.');
+      await checkBaseWritable();
+      await fs.mkdir(publicationDirectory, { recursive: true, mode: 0o700 });
+      await fs.writeFile(receiptPath, JSON.stringify({ sha, base, baseSha, headSha: originalSha, tree: finalTree,
+        message: preparedMessage, committer: identity.committer, signed }), { mode: 0o600, flag: 'wx' });
+      progress('pushing-squash-base', { sha, title: prepared.title });
+      beforeReviewRetry = async () => {
+        if (!samePR(await api(prPath)) || await readBaseTip() !== baseSha) {
+          throw Error('The PR or destination changed during sensitive content review.');
+        }
+        await checkBaseWritable();
       };
-      if (newHeadPushed) {
-        const fresh = await api(prPath);
-        if (fresh?.state !== 'open' || fresh.draft || fresh.merged_at || fresh.title !== original.title ||
-            fresh.head?.sha !== originalSha || fresh.head?.ref !== head || fresh.base?.ref !== base || fresh.stack) {
-          throw Error('PR changed before signed squash push; no branch was modified.');
-        }
-        if (await readBaseTip() !== baseSha) throw refreshBase();
-        await checkBaseWritable();
-        await checkHeadRewriteSafety();
-        progress('pushing-signed-squash-head', { sha: signedSha, title: prepared.title });
-        try {
-          await inRepo('push', '--force-with-lease=refs/heads/' + head + ':' + originalSha,
-            'origin', signedSha + ':refs/heads/' + head);
-          pushedSha = signedSha;
-        } catch (error) {
-          let remoteHead;
-          try {
-            const lines = (await inRepo('ls-remote', '--refs', 'origin', 'refs/heads/' + head)).split('\n');
-            remoteHead = lines.find(line => line.split(/\s+/)[1] === 'refs/heads/' + head)?.split(/\s+/)[0];
-          } catch {}
-          if (remoteHead !== signedSha) throw error;
-          pushedSha = signedSha;
-        }
-      }
-
-      try {
-        progress('verifying-push', { sha: signedSha, title: prepared.title });
-        await verifyPushedPR(signedSha);
-        const destination = await api(endpoint + '/commits/' + signedSha);
-        verifyCommit(destination, preparedMessage, author);
-        const verification = destination?.commit?.verification;
-        if (verification?.verified !== true) {
-          throw Error('GitHub did not verify the signed squash commit (' +
-            (verification?.reason || 'unknown reason') + '); the base was not updated.');
-        }
-      } catch (error) {
-        const restored = await rollbackHead();
-        if (!restored && newHeadPushed) Object.assign(error, { preparedHead: signedSha, originalHead: originalSha });
-        throw error;
-      }
-      pushedSha = signedSha;
-
-      if (finalTree !== originalTree) {
-        progress('waiting-checks', { sha: signedSha, title: prepared.title });
-        const integratedChecks = await waitForMergeChecks(api, repository, signedSha, {
-          ...checkOptions, expectChecks: initialChecks.hasChecks, collectEvidence: true,
-          onPoll: checks => progress('checks-polled', { sha: signedSha, ...checks })
-        });
-        if (integratedChecks.state !== 'passed') {
-          return { merged: false, status: integratedChecks.state === 'pending' ? 'waiting' : 'checks_failed',
-            sha: signedSha, previousHeadSha: originalSha, base, baseSha, number, author,
-            reason: integratedChecks.state === 'pending' ? 'Waiting for checks on the signed squash commit'
-              : 'Checks failed on the signed squash commit: ' + integratedChecks.names.join(', ') };
-        }
-      }
-
-      try {
-        const fresh = await api(prPath);
-        if (fresh?.state !== 'open' || fresh.draft || fresh.merged_at || fresh.title !== original.title ||
-            fresh.head?.sha !== signedSha || fresh.head?.ref !== head || fresh.base?.ref !== base || fresh.stack) {
-          throw Error('PR changed before signed squash publication; the base was not updated.');
-        }
-        if (await readBaseTip() !== baseSha) throw refreshBase();
-        await checkBaseWritable();
-      } catch (error) {
-        const restored = await rollbackHead();
-        if (!restored && newHeadPushed) Object.assign(error, { preparedHead: signedSha, originalHead: originalSha });
-        throw error;
-      }
-
-      progress('pushing-signed-squash-base', { sha: signedSha, title: prepared.title });
-      try {
-        await inRepo('push', 'origin', signedSha + ':refs/heads/' + base);
-      } catch (error) {
-        // A lost push acknowledgement is resolved by checking whether the exact
-        // signed commit reached the base. Otherwise preserve the PR for recovery.
-        try {
-          await inRepo('fetch', '--quiet', 'origin', 'refs/heads/' + base);
-          const remoteBase = await inRepo('rev-parse', 'refs/remotes/origin/' + base);
-          await inRepo('merge-base', '--is-ancestor', signedSha, remoteBase);
-        } catch {
-          const restored = await rollbackHead();
-          if (!restored && newHeadPushed) Object.assign(error, { preparedHead: signedSha, originalHead: originalSha });
+      // A failed acknowledgement may still mean a successful push. Never retry
+      // a possibly published commit; reconcile against the remote ancestry.
+      let pushError;
+      try { await inRepo('push', 'origin', sha + ':refs/heads/' + base); }
+      catch (error) {
+        if (error.code === 'SWEETIEBOT_SENSITIVE_CONTENT') {
+          await fs.rm(receiptPath, { force: true });
           throw error;
         }
+        pushError = error;
       }
-      await inRepo('fetch', '--quiet', 'origin', 'refs/heads/' + base);
-      const remoteBase = await inRepo('rev-parse', 'refs/remotes/origin/' + base);
-      try { await inRepo('merge-base', '--is-ancestor', signedSha, remoteBase); }
-      catch { throw Error('The signed squash did not reach the base branch; inspect the remote before retrying.'); }
-
-      progress('verifying-signed-squash', { sha: signedSha, title: prepared.title });
-      for (let attempt = 0; attempt < 12; attempt++) {
-        const merged = await api(prPath);
-        if (merged?.merged === true && merged.merge_commit_sha === signedSha &&
-            merged.base?.ref === base && merged.head?.sha === signedSha) {
-          const destination = await api(endpoint + '/commits/' + signedSha);
-          verifyCommit(destination, preparedMessage, author);
-          if (destination?.commit?.verification?.verified !== true) {
-            throw Error('GitHub no longer reports the signed squash as verified; inspect the merged commit.');
-          }
-          return { merged: true, status: 'merged', sha: signedSha, headSha: signedSha,
-            previousHeadSha: originalSha, author, base, baseSha, number,
-            method: 'local-signed-squash', signed: true,
-            url: 'https://github.com/' + repository + '/commit/' + signedSha };
+      try {
+        await inRepo('fetch', '--quiet', 'origin', 'refs/heads/' + base);
+        await inRepo('merge-base', '--is-ancestor', sha, await inRepo('rev-parse', 'refs/remotes/origin/' + base));
+      } catch (error) {
+        throw Object.assign(Error('Local squash ' + sha + ' has an uncertain push result. Inspect the destination before retrying: ' + (pushError || error).message), { publishedSha: sha });
+      }
+      pushedSha = sha;
+      let verified = false, publicationVerified = false, githubMerged = false, reason;
+      try {
+        const destination = await api(endpoint + '/commits/' + sha);
+        verifyCommit(destination, preparedMessage, author, { committer: identity.committer });
+        if (destination.parents?.length !== 1 || destination.parents[0].sha !== baseSha ||
+            destination.commit?.tree?.sha !== finalTree) {
+          throw Error('GitHub returned different squash ancestry or tree.');
         }
-        if (attempt < 11) await (checkOptions.sleep || (ms => new Promise(resolve => setTimeout(resolve, ms))))(1000);
-      }
-      throw Error('The signed squash reached the base, but GitHub has not confirmed the PR as merged; do not repeat the merge.');
+        verified = destination.commit?.verification?.verified === true;
+        if (signed && !verified) throw Error('GitHub has not verified the local signature.');
+        publicationVerified = true;
+        const current = await api(prPath);
+        githubMerged = current?.merged === true && current.merge_commit_sha === sha &&
+          current.head?.sha === originalSha && current.head?.ref === head && current.base?.ref === base;
+      } catch (error) { reason = error.message; }
+      return { merged: githubMerged, githubMerged, published: true, publicationVerified,
+        status: githubMerged ? 'merged' : 'published',
+        sha, number, base, baseSha, headSha: originalSha, previousHeadSha: originalSha, author, additionalFiles,
+        method: signed ? 'local-signed-squash' : 'local-squash', signed, verified,
+        reason: reason || (!githubMerged ? 'The squash is published; GitHub has not confirmed the PR as merged. Do not publish again.' : undefined),
+        url: 'https://github.com/' + repository + '/commit/' + sha };
     };
     progress('inspecting-files');
     const mergeBase = await inRepo('merge-base', liveBase, liveHead);
     if (!SHA.test(mergeBase)) throw Error('No verified common ancestor.');
-    const originalFiles = (await inRepo('diff', '--name-only', '-z', mergeBase, liveHead)).split('\0').filter(Boolean).sort();
+    const originalFiles = (await inRepo('diff', '--no-renames', '--name-only', '-z', mergeBase, liveHead)).split('\0').filter(Boolean).sort();
     // Check names before checking out or reading changed file contents.
     if (!originalFiles.length || originalFiles.some(name => !safePatchPath(name))) {
       throw Error('PR contains unsafe or secret-bearing paths; local execution is blocked.');
@@ -455,10 +570,29 @@ async function humanSquashMerge(repository, number, {
       if (operation === 'sync') return { merged: false, status: 'synced', number,
         sha: originalSha, previousHeadSha: originalSha, base, baseSha, unchanged: true,
         reason: 'PR branch already contains the current base; no incremental commit or push was needed.' };
-      if (nativeSquash) return finish(originalSha, preparedMessage, 'squash');
-      if (!rewriteApproved && !localGitMerge) return { merged: false, status: 'blocked', number,
-        needsAuthorChoice: true, reason: 'Squash is blocked by Git-author attribution, not merge conflicts. GitHub would credit the bot or different PR opener. Choose Merge preserving commits for a merge commit without rebasing or rewriting the PR branch; a human-authored single squash requires explicit local approval.' };
+      if (!directLocal && operation === 'merge' && !nativeSquash && alreadyPrepared &&
+          !signLocally && !appActor && repositoryInfo.allow_rebase_merge === true) {
+        const parent = await api(endpoint + '/commits/' + originalSha);
+        if (parent.parents?.length === 1 && parent.parents[0].sha === baseSha) {
+          const treeSha = await inRepo('rev-parse', originalSha + '^{tree}');
+          const plan = await createNativePublicationPlan(treeSha, originalSha, existing,
+            { requireHeadBasedOnBase: true, preserveAuthor: true });
+          return await finish(originalSha, existing, 'rebase', plan);
+        }
+      }
+      if (!directLocal && operation === 'merge' && !nativeSquash && original.mergeable === true && !needsResolution) {
+        return { merged: false, status: 'blocked', number, headSha: originalSha, base, baseSha,
+          reason: 'A genuine GitHub squash merge cannot satisfy the required human attribution and signing with the current PR opener or authentication. No commit was published, no branch was rewritten, and no PR was closed.' };
+      }
+      if (nativeSquash) {
+        const treeSha = await inRepo('rev-parse', liveHead + '^{tree}');
+        const plan = await createNativePublicationPlan(treeSha, originalSha, preparedMessage);
+        return await finish(originalSha, preparedMessage, 'squash', plan);
+      }
     }
+    const migrations = operation === 'sync' ? await discoverReferenceMigrations(inRepo, liveHead, liveBase) : [];
+    const semanticPaths = migrationPaths(migrations);
+    const semanticReason = migrations.length ? ' Configuration migration requires a full base-relative repair and decisions for the superseded and replacement files: ' + migrationSummary(migrations) : '';
     const treeEntries = new Map();
     for (const tree of [liveBase, liveHead]) {
       const entries = await inRepo('ls-tree', '-z', tree, '--', ...originalFiles);
@@ -473,6 +607,7 @@ async function humanSquashMerge(repository, number, {
     const requiredFiles = originalFiles.filter(name => treeEntries.get(liveBase).get(name) !== treeEntries.get(liveHead).get(name));
     await inRepo('checkout', '--quiet', '--detach', liveBase);
     let resolvedFiles;
+    let supportingDecisionFiles = [];
     if (needsResolution) {
       // Determine actual conflicts independently of model-supplied metadata.
       try { await inRepo(...(compactResolution ? ['-c', 'merge.conflictStyle=merge'] : []),
@@ -482,7 +617,12 @@ async function humanSquashMerge(repository, number, {
         if (!conflicts.length) throw error;
         if (conflicts.some(name => !safePatchPath(name))) throw Error('Conflict involves an unsafe or secret-bearing path.');
       }
-      if (conflicts.length && (conflicts.length !== decisions.length ||
+      if (migrations.length && (compactResolution || migrations.some(({ source, destination }) =>
+          !decisions.some(item => item.path === source) || !decisions.some(item => item.path === destination)))) {
+        return { merged: false, status: 'needs_resolution', number, headSha: originalSha, baseSha,
+          conflictPaths: conflicts, reason: semanticReason.trim() };
+      }
+      if (conflicts.length && (compactResolution && conflicts.length !== decisions.length ||
           conflicts.some(file => !decisions.some(item => item.path === file)))) {
         return { merged: false, status: 'needs_resolution', number, headSha: originalSha, baseSha,
           conflictPaths: conflicts, reason: 'Provide a specific decision title and explanation for each conflicted file before preparing the merge.' };
@@ -514,7 +654,7 @@ async function humanSquashMerge(repository, number, {
         }
         const unresolved = await inRepo('diff', '--name-only', '--diff-filter=U', '-z');
         if (unresolved) throw Error('Unresolved Git conflicts remain after compact application.');
-        resolvedFiles = (await inRepo('diff', '--cached', '--name-only', '-z'))
+        resolvedFiles = (await inRepo('diff', '--cached', '--no-renames', '--name-only', '-z'))
           .split('\0').filter(Boolean).sort();
         if (resolvedFiles.some(file => !originalFiles.includes(file))) {
           throw Error('Compact resolution modified a path outside the selected pull request.');
@@ -522,19 +662,30 @@ async function humanSquashMerge(repository, number, {
         await inRepo('diff', '--cached', '--check');
       } else {
       const patchFile = path.join(temp, '.git', 'sweetiebot-resolution.patch');
-      await fs.writeFile(patchFile, resolutionPatch, { mode: 0o600 });
-      const numstat = await inRepo('apply', '--numstat', '-z', '--', patchFile);
-      resolvedFiles = patchPaths(resolutionPatch, numstat, originalFiles, { allowCheckRepairTests: repairChecks });
-      const missing = requiredFiles.filter(name => !resolvedFiles.includes(name));
-      if (missing.some(name => conflicts.includes(name))) {
-        throw Error('Resolution patch must cover every conflicted PR file.');
+      resolvedFiles = [];
+      if (!baseOnlyResolution) {
+        await fs.writeFile(patchFile, resolutionPatch, { mode: 0o600 });
+        resolvedFiles = await inspectResolutionPatch(resolutionPatch, patchFile, inRepo);
       }
+      const keptBase = new Set(decisions.filter(item => item.keepBase).map(item => item.path));
+      if ([...keptBase].some(name => (!conflicts.includes(name) && !semanticPaths.includes(name)) || resolvedFiles.includes(name)) ||
+          conflicts.some(name => !keptBase.has(name) && !resolvedFiles.includes(name))) {
+        const reason = 'Resolve every conflicted file in the patch or explicitly keep the incoming file unchanged.';
+        return { merged: false, status: 'needs_resolution', number, headSha: originalSha, baseSha,
+          conflictPaths: conflicts, reason };
+      }
+      supportingDecisionFiles = [...new Set([...resolvedFiles, ...[...keptBase].filter(name => semanticPaths.includes(name))])]
+        .filter(name => !conflicts.includes(name));
+      if (decisions.some(item => !conflicts.includes(item.path) && !supportingDecisionFiles.includes(item.path))) {
+        throw Error('A supporting-file decision must match a file edited by the approved patch.');
+      }
+      const missing = requiredFiles.filter(name => !resolvedFiles.includes(name) && !keptBase.has(name));
       // Keep Git's clean integration for PR files outside the supplied patch.
       // This diff is generated from the isolated three-way index, never from
       // the old PR tree, which could discard newer base changes.
       const cleanEntries = [];
       if (missing.length) {
-        const changed = (await inRepo('diff', '--cached', '--name-only', '-z', liveBase, '--', ...missing))
+        const changed = (await inRepo('diff', '--cached', '--no-renames', '--name-only', '-z', liveBase, '--', ...missing))
           .split('\0').filter(Boolean);
         for (const name of changed) {
           if (!missing.includes(name) || !safePatchPath(name)) throw Error('Unexpected clean integration path.');
@@ -551,8 +702,10 @@ async function humanSquashMerge(repository, number, {
         throw Error('Resolution patches cannot modify existing symlinks or submodules.');
       }
       progress('applying-resolution');
-      await inRepo('apply', '--check', '--index', '--', patchFile);
-      await inRepo('apply', '--index', '--', patchFile);
+      if (!baseOnlyResolution) {
+        await inRepo('apply', '--check', '--index', '--', patchFile);
+        await inRepo('apply', '--index', '--', patchFile);
+      }
       // Preserve Git's own clean index entries, including image blobs. Model
       // supplied patches remain text-only and never choose these blob IDs.
       for (const entry of cleanEntries) {
@@ -569,49 +722,55 @@ async function humanSquashMerge(repository, number, {
         if (!conflicts.length) throw error;
         if (conflicts.some(name => !safePatchPath(name))) throw Error('Conflict involves an unsafe or secret-bearing path.');
         return { merged: false, status: 'needs_resolution', number, headSha: originalSha, baseSha,
-          conflictPaths: conflicts, reason: 'Resolve overlapping edits in the temporary merge tree, preserving both intentions without synchronizing the PR branch.' };
+          conflictPaths: conflicts, changeInventory: await collectChangeInventory(temp, { head: liveHead, incoming: liveBase, paths: conflicts }),
+          reason: 'Resolve overlapping edits in the temporary merge tree, preserving both intentions without synchronizing the PR branch.' + semanticReason };
       }
     }
-    // A clean integration is not a conflict resolution. Do not append main-only
-    // changes or restart CI merely because the base branch advanced.
-    if (operation === 'sync' && !needsResolution && !conflicts.length) {
+    // Ordinary conflict repair must not append base-only changes or restart CI.
+    // An explicit bulk sync is different: the maintainer requested incorporation
+    // of the current base, including clean integrations.
+    if (migrations.length && !needsResolution) return { merged: false, status: 'needs_resolution', number,
+      headSha: originalSha, baseSha, conflictPaths: [], reason: semanticReason.trim() };
+    if (migrations.length) await verifyReferenceMigrations(inRepo, migrations, liveHead, liveBase, await inRepo('write-tree'));
+    if (conflicts.length || migrations.length) {
+      // The actual staged tree, not the model's patch summary, must account
+      // for every original edit in every file that the model can overwrite.
+      const paths = [...new Set([...conflicts, ...supportingDecisionFiles])];
+      const inventory = await collectChangeInventory(temp, { head: liveHead, incoming: liveBase, paths });
+      try {
+        await verifyChangeInventory(temp, inventory, await inRepo('write-tree'), changeAudit);
+      } catch (error) {
+        if (!error.auditFindings) throw error;
+        return { merged: false, status: 'needs_resolution', number, headSha: originalSha, baseSha,
+          conflictPaths: conflicts, auditFindings: error.auditFindings, reason: error.message };
+      }
+    }
+    if (operation === 'sync' && !explicitSync && !needsResolution && !conflicts.length) {
       return { merged: false, status: 'synced', unchanged: true, number,
         sha: originalSha, previousHeadSha: originalSha, base, baseSha,
         reason: 'No merge conflicts or explicit resolution changes; left the PR branch unchanged.' };
     }
-    const staged = await inRepo('diff', '--cached', '--name-only', '-z');
-    if (!staged.trim()) throw Error('Squash would make no changes; refusing empty commit.');
-    // No unexpected base-only or unrelated file changes may enter this commit.
-    const proposedFiles = staged.split('\0').filter(Boolean).sort();
-    if (proposedFiles.some(name => !originalFiles.includes(name) &&
-          !(repairChecks && /^tests\/test_[\w.-]+\.(?:js|py)$/.test(name))) ||
-        (resolvedFiles && JSON.stringify(proposedFiles) !== JSON.stringify(resolvedFiles))) {
-      throw Error('The squash changes a different file set than the PR; inspect conflicts manually.');
+    const staged = await inRepo('diff', '--cached', '--no-renames', '--name-only', '-z');
+    if (!staged.trim() && !(operation === 'sync' && (baseOnlyResolution || explicitSync))) {
+      throw Error('Squash would make no changes; refusing empty commit.');
     }
-    const finishLocal = async (sha, finalTree, integratedTree = false) => {
-      const trailer = conflicts.length
-        ? require('./resolution-commits').assistantCoauthorTrailer(assistantModelNumber) : '';
-      if (conflicts.length && !trailer) {
-        throw Error('Model-authored conflict decisions require the active coding model number.');
-      }
-      let mergeMessage = trailer && !preparedMessage.includes('\n' + trailer)
-        ? preparedMessage.trimEnd() + '\n\n' + trailer : preparedMessage;
-      const humanCredit = `Co-authored-by: ${author.name} <${author.email}>`;
-      if (automationAuthor && !mergeMessage.split('\n').includes(humanCredit)) mergeMessage += '\n\n' + humanCredit;
-      return require('./local-author-merge').localAuthorMerge({
-      repository, number, original, headSha: sha, baseSha, tree: finalTree, author,
-      automationAuthor,
-      message: mergeMessage, git: inRepo, api, directory: temp, checkOptions, integratedTree,
-      expectChecks: initialChecks.hasChecks, onProgress: progress, requireSignedCommit,
-      privateRepository: repositoryInfo.private === true
-    });
-    };
-    // Lindsey merge operations integrate in a disposable index and never update
-    // the source PR head. Sync is a separate, explicit maintainer action.
-    if (localGitMerge && operation === 'merge' && !requireSignedCommit) {
+    // Additional supporting files are allowed when explicitly supplied by the
+    // resolution patch. Keep the staged tree bound to that validated patch.
+    const proposedFiles = staged.split('\0').filter(Boolean).sort();
+    if (proposedFiles.some(name => !safePatchPath(name) ||
+          (!originalFiles.includes(name) && !resolvedFiles?.includes(name))) ||
+        (resolvedFiles && JSON.stringify(proposedFiles) !== JSON.stringify(resolvedFiles))) {
+      throw Error('The integration changes a different file set than the validated resolution; inspect conflicts manually.');
+    }
+    additionalFiles = proposedFiles.filter(name => !originalFiles.includes(name));
+    if (additionalFiles.length) progress('additional-files', { additionalFiles });
+    const finishLocal = async finalTree => finishLocalSquash(finalTree);
+    // Publish a one-parent squash without altering the original PR branch.
+    if (operation === 'merge' && (!nativeSquash || (!conflicts.length && !needsResolution))) {
       const finalTree = await inRepo('write-tree');
       if (nativeSquash && !conflicts.length && !needsResolution) {
-        return await finish(originalSha, preparedMessage, 'squash');
+        const plan = await createNativePublicationPlan(finalTree, originalSha, preparedMessage);
+        return await finish(originalSha, preparedMessage, 'squash', plan);
       }
       const headTree = await inRepo('rev-parse', originalSha + '^{tree}');
       if (finalTree !== headTree && await fs.stat(path.join(temp,
@@ -624,28 +783,30 @@ async function humanSquashMerge(repository, number, {
             await exec('python3', ['scripts/ci/ci-test-runner.py', 'run', group],
               { cwd: temp, timeout: 5 * 60 * 1000, maxBuffer: 4 * 1024 * 1024 });
           } catch (error) {
-            return { merged: false, status: 'checks_failed', number,
+            return { merged: false, additionalFiles, status: 'checks_failed', number,
               sha: originalSha, previousHeadSha: originalSha, base, baseSha,
               reason: 'Integrated-tree ' + group + ' checks failed: ' +
                 String(error.stderr || error.message).slice(-1800) };
           }
         }
       }
-      return await finishLocal(originalSha, finalTree, finalTree !== headTree);
+      return await finishLocal(finalTree);
     }
-    if (requireSignedCommit) return await finishSignedSquash(await inRepo('write-tree'));
-    if (localGitMerge && operation === 'merge' && !nativeSquash) {
-      const finalTree = await inRepo('write-tree');
-      if (finalTree === await inRepo('rev-parse', originalSha + '^{tree}')) return await finishLocal(originalSha, finalTree);
-    }
-    if (operation === 'sync' || conflicts.length || nativeSquash || localGitMerge || !rewriteApproved) {
+    {
       const finalTree = await inRepo('write-tree');
       const prepared = await require('./resolution-commits').createResolutionCommits({
         git: inRepo, directory: temp, headSha: originalSha, baseSha, finalTree,
-        conflicts, decisions, author: automationAuthor || author, base, assistantModelNumber,
+        conflicts, decisions, supportingFiles: supportingDecisionFiles,
+        author: automationAuthor || author, automationCommitter: automationAuthor, base,
         onCommit: decision => progress('decision-commit', decision)
       });
-      operationCommitTitle = '🔄 Sync branch to ' + base;
+      if (prepared.unchanged) {
+        return { merged: false, status: 'synced', unchanged: true, number,
+          sha: originalSha, previousHeadSha: originalSha, base, baseSha,
+          reason: 'The integrated tree already matches the PR head. No empty sync commit or push was created.' };
+      }
+      const lastCategory = prepared.commits.at(-1);
+      operationCommitTitle = lastCategory?.sha === prepared.sha ? lastCategory.title : '🔄 Sync branch to ' + base;
       progress('sync-prepared', { sha: prepared.sha, title: operationCommitTitle });
       // The PR history is append-only. No reference on main is updated here.
       await inRepo('merge-base', '--is-ancestor', originalSha, prepared.sha);
@@ -654,69 +815,37 @@ async function humanSquashMerge(repository, number, {
           fresh.head?.ref !== head || fresh.base?.ref !== base) throw Error('PR changed before branch synchronization.');
       if (await readBaseTip() !== baseSha) throw refreshBase();
       await checkHeadWritable();
-      // An exact-head lease plus the ancestry check above guarantees this is
-      // an append-only update, including if someone rewinds the remote ref.
+      beforeReviewRetry = async () => {
+        const current = await api(prPath);
+        if (current.state !== 'open' || current.draft || current.head?.sha !== originalSha ||
+            current.title !== original.title || current.head?.ref !== head || current.base?.ref !== base ||
+            await readBaseTip() !== baseSha) throw Error('The PR or destination changed during sensitive content review.');
+        await checkHeadWritable();
+      };
+      // The ancestry check and ordinary push preserve the PR branch history.
       progress('pushing', { sha: prepared.sha, title: operationCommitTitle });
       await inRepo('push', 'origin', prepared.sha + ':refs/heads/' + head);
       pushedSha = prepared.sha;
       progress('pushed', { sha: prepared.sha, title: operationCommitTitle });
       progress('verifying-push', { sha: prepared.sha, title: operationCommitTitle });
       await verifyPushedPR(prepared.sha);
-      // A conflict-free merge request already authorizes this integration.
-      // Keep the check, identity and live-base gates in finish(), without an
-      // extra AI round and clone just to merge the head we have verified.
-      if (operation === 'merge' && nativeSquash && !conflicts.length) {
-        pushedSha = prepared.sha;
-        return await finish(prepared.sha, preparedMessage, 'squash');
+      if (operation === 'merge' && nativeSquash) {
+        const treeSha = await inRepo('rev-parse', prepared.sha + '^{tree}');
+        const plan = await createNativePublicationPlan(treeSha, prepared.sha, preparedMessage);
+        return await finish(prepared.sha, preparedMessage, 'squash', plan);
       }
-      if (operation === 'merge' && localGitMerge && !nativeSquash) return await finishLocal(prepared.sha, finalTree);
-      return { merged: false, status: 'synced', number, sha: prepared.sha, previousHeadSha: originalSha,
+      return { merged: false, additionalFiles, status: 'synced', number, sha: prepared.sha, previousHeadSha: originalSha,
         base, baseSha, resolutionCommits: prepared.commits,
         reason: prepared.commits.length
-          ? 'Appended per-file conflict decisions followed by the remaining base synchronization; existing PR history was retained.'
+          ? 'Appended related conflict-repair categories and recorded incoming ancestry without empty commits; existing PR history was retained.'
           : 'Appended a base synchronization commit with a normal fast-forward push; existing PR history was retained.' };
     }
-    if (!rewriteApproved || repositoryInfo.allow_rebase_merge !== true) {
-      throw Error('A history rewrite requires explicit local approval and a verified human-author necessity.');
-    }
-    // Rewriting any parent head would orphan or invalidate dependent PRs.
-    // Even explicit rewrite approval cannot override an open PR dependency.
-    await checkHeadRewriteSafety();
-    progress('rewrite-approved', { description: 'Explicit local approval to preserve the original human author; incremental integration cannot produce the required squash.' });
-    const messageFile = path.join(temp, '.git', 'sweetiebot-squash-message');
-    await fs.writeFile(messageFile, message + '\n');
-    await inRepo(...commitIdentityArgs(author, automationAuthor || author),
-      'commit', ...(requireSignedCommit ? ['-S'] : []), '--author=' + author.name + ' <' + author.email + '>', '-F', messageFile);
-    if (requireSignedCommit && !/(?:^|\n)gpgsig /.test(await inRepo('cat-file', '-p', 'HEAD'))) {
-      throw Error('The local Git signer did not attach a commit signature; no branch was pushed.');
-    }
-    const preparedSha = await inRepo('rev-parse', 'HEAD');
-    const baseTree = await inRepo('rev-parse', liveBase + '^{tree}');
-    const newTree = await inRepo('rev-parse', 'HEAD^{tree}');
-    if (!SHA.test(preparedSha) || newTree === baseTree) throw Error('No new verified squash tree.');
-    operationCommitTitle = prepared.title;
-    progress('prepared', { sha: preparedSha, title: operationCommitTitle });
-    // Re-read GitHub before the ONLY force-with-lease, scoped strictly to the selected head.
-    const fresh = await api(prPath);
-    if (fresh?.state !== 'open' || fresh.draft || fresh.merged_at || fresh.title !== original.title || fresh.head?.sha !== originalSha ||
-        fresh.base?.ref !== base ||
-        fresh.head?.ref !== head || fresh.stack) {
-      throw Error('PR changed before guarded push; no branch was modified.');
-    }
-    if (await readBaseTip() !== baseSha) throw refreshBase();
-    // Close the PR-dependency race immediately before the only destructive push.
-    await checkHeadRewriteSafety();
-    progress('pushing', { sha: preparedSha, title: operationCommitTitle });
-    await inRepo('push', '--force-with-lease=refs/heads/' + head + ':' + originalSha,
-      'origin', preparedSha + ':refs/heads/' + head);
-    pushedSha = preparedSha;
-    progress('pushed', { sha: preparedSha, title: operationCommitTitle });
-    progress('verifying-push', { sha: preparedSha, title: operationCommitTitle });
-    await verifyPushedPR(preparedSha);
-    if (await readBaseTip() !== baseSha) throw refreshBase();
-    // Native GitHub rebase merge records the same bot-opened PR as merged.
-    return await finish(preparedSha, message);
   } catch (error) {
+    if (error.code === 'SWEETIEBOT_SENSITIVE_CONTENT' && temp && error.reviewRoot === temp) {
+      retainReview = true;
+      setTimeout(() => void fs.rm(temp, { recursive: true, force: true }).catch(() => {}),
+        20 * 60 * 1000).unref();
+    }
     if (error.code === 'INVALID_RESOLUTION_PATCH' && !pushedSha) {
       return { merged: false, status: 'needs_resolution', number, headSha: originalSha, baseSha,
         conflictPaths: conflicts, reason: error.message +
@@ -726,11 +855,11 @@ async function humanSquashMerge(repository, number, {
       if (pushedSha) Object.assign(error, { sha: pushedSha, previousHeadSha: originalSha });
       throw error;
     }
-    if (pushedSha) throw Object.assign(error, { preparedHead: pushedSha, originalHead: originalSha });
+    if (pushedSha) throw Object.assign(error, directLocal ? { publishedSha: pushedSha, originalHead: originalSha } : { preparedHead: pushedSha, originalHead: originalSha });
     throw error;
   } finally {
-    if (temp) await fs.rm(temp, { recursive: true, force: true });
+    if (temp && !retainReview) await fs.rm(temp, { recursive: true, force: true });
   }
 }
 
-module.exports = { humanSquashMerge };
+module.exports = { humanSquashMerge, localSquashReceiptDirectory };

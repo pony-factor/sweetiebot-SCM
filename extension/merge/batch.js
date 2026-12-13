@@ -1,6 +1,7 @@
 'use strict';
 
 const { validateSelection } = require('./dashboard');
+const { createHash } = require('node:crypto');
 const { createMergeHandoff } = require('./handoff');
 const { validateResolution, validateSyncResolution, resolutionInstructions } = require('./resolution');
 const SHA = /^[a-f0-9]{40}$/i;
@@ -17,12 +18,16 @@ function recordBatchActivity(activities, number, phase, message, round, now = ne
 }
 
 async function createMergeBatch(rawSelection, { api, execute, makePrompt, destination,
-  onResult = async () => {}, onState = async () => {}, onProgress = () => {}, reviewOrder = 'Oldest first', branchOnly = false, maxRounds = rawSelection.pullRequests.length * 4 + 4 } = {}) {
+  onResult = async () => {}, onState = async () => {}, onProgress = () => {}, reviewOrder = 'Oldest first', branchOnly = false, explicitSync = false, fullSyncRepair = false,
+  collectSyncEvidence, parallelConflicts = false, persistentHandoffs = false, confirmPrompt = false,
+  maxRounds = rawSelection.pullRequests.length * 4 + 4 } = {}) {
+  if (explicitSync && !branchOnly) throw Error('Explicit bulk sync requires branch-only execution.');
   const original = validateSelection(rawSelection);
   const entries = new Map(original.pullRequests.map(pr => [pr.number, { ...pr, attempts: 0 }]));
   const merged = [], prepared = [], deferred = [], history = [], bridges = [];
   let round = 0, emptyRounds = 0, disposed = false, rateLimit, executing = false, reconciling = false;
-  let generation = 0;
+  let generation = 0, pendingReview;
+  let executionIdle = Promise.resolve(), finishExecution = () => {}, reconcileTail = Promise.resolve();
   const activities = {};
   const activity = (number, phase, message) => recordBatchActivity(activities, number, phase, message, round);
 
@@ -86,7 +91,8 @@ async function createMergeBatch(rawSelection, { api, execute, makePrompt, destin
         pr.changeSize = fresh.additions + fresh.deletions;
       }
       pr.waitingFor = [...entries.values()].filter(parent => parent.number !== pr.number && parent.head === pr.base
-        && !merged.some(item => item.number === parent.number)).map(parent => parent.number);
+        && !merged.some(item => item.number === parent.number)
+        && !(branchOnly && prepared.some(item => item.number === parent.number))).map(parent => parent.number);
       pr.baseAdvanced = pr.baseSha !== pr.initialBaseSha;
     }
   }
@@ -99,7 +105,9 @@ async function createMergeBatch(rawSelection, { api, execute, makePrompt, destin
     if (input.results.length > 1) throw Error('Return one PR per round so the next resolution uses the actual merged base.');
     for (const item of input.results) {
       const pr = entries.get(item.number);
-      if (pr.waitingFor?.length) throw Error('Merge the selected ancestor before its dependent PR.');
+      if (pr.waitingFor?.length) throw Error(branchOnly
+        ? 'Synchronize the selected ancestor before its dependent PR.' : 'Merge the selected ancestor before its dependent PR.');
+      if (explicitSync && item.repairChecks) throw Error('Bulk synchronization does not authorize unrelated CI repair.');
     }
     if (input.deferred !== undefined && (!Array.isArray(input.deferred) || input.deferred.length > selection.pullRequests.length)) {
       throw Error('Invalid deferred PR decisions.');
@@ -137,22 +145,58 @@ async function createMergeBatch(rawSelection, { api, execute, makePrompt, destin
     const currentGeneration = ++generation;
     const snapshots = orderMergeCandidates(remaining()).map(({ attempts, ...pr }) => ({ ...pr }));
     const selection = validateSelection({ repository: original.repository, pullRequests: snapshots });
+    if (pendingReview && !snapshots.some(pr => pr.number === pendingReview.number &&
+        pr.headSha === pendingReview.headSha && pr.baseSha === pendingReview.baseSha)) pendingReview = undefined;
+    let syncEvidence;
     for (const pr of snapshots) activity(pr.number, 'reviewing', 'Review round ' + round + ' · waiting for GPT to return a current-base handoff');
     let submitted;
     const bridge = await createMergeHandoff(selection, {
+      persistent:persistentHandoffs,
+      confirmPrompt,
       validate: (input, selected) => {
         if (disposed || reconciling || currentGeneration !== generation) throw Error('This handoff is stale; use the refreshed merge review.');
         validateRound(input, selected);
+        if (fullSyncRepair && input.results.length) {
+          const item = input.results[0];
+          const pr = snapshots.find(pr => pr.number === item.number);
+          if (item.baseSha !== pr.baseSha) throw Error('The proposal must match the current incoming base.');
+          if (pendingReview) {
+            const ids = item.reviewedChangeIds;
+            if (item.number !== pendingReview.number || item.reviewOf !== pendingReview.reviewOf ||
+                !Array.isArray(ids) || ids.length !== pendingReview.reviewedChangeIds.length ||
+                [...ids].sort().some((id, index) => id !== pendingReview.reviewedChangeIds[index])) {
+              throw Error('Independent review must identify the exact first proposal and account for every source edit ID.');
+            }
+          } else if (item.reviewOf !== undefined || item.reviewedChangeIds !== undefined) {
+            throw Error('A second review cannot precede the first proposal.');
+          }
+        }
       },
       execute: async (input, selected) => {
         executing = true;
+        executionIdle = new Promise(resolve => { finishExecution = resolve; });
         submitted = input;
         try {
+          const item = input.results[0];
+          if (fullSyncRepair && item && !pendingReview && (item.patch !== null ||
+              item.resolutionHunks?.length || item.decisions?.length)) {
+            const reviewOf = createHash('sha256').update(JSON.stringify({
+              repository: original.repository, proposal: item
+            })).digest('hex');
+            const reviewedChangeIds = (syncEvidence?.changeInventory?.files || [])
+              .flatMap(file => file.changes.map(change => change.id)).sort();
+            pendingReview = { number: item.number, headSha: item.headSha, baseSha: item.baseSha,
+              reviewOf, reviewedChangeIds, firstProposal: structuredClone(item) };
+            activity(item.number, 'reviewing', 'First proposal received · independent second review required');
+            return { repository: original.repository, results: [], syncSecondReview: true };
+          }
+          if (fullSyncRepair) pendingReview = undefined;
           for (const item of input.results) activity(item.number, 'applying', 'Handoff received · waiting for local execution');
           await onState(state());
           return await execute(input, selected);
         } catch (error) {
           executing = false;
+          finishExecution();
           for (const item of input.results) activity(item.number, 'blocked', 'Local execution failed; inspect the handoff error');
           try { await onState(state()); } catch { /* Preserve the execution error. */ }
           throw error;
@@ -160,6 +204,19 @@ async function createMergeBatch(rawSelection, { api, execute, makePrompt, destin
       },
       onResult: async result => {
         try {
+        if (result.syncSecondReview === true) {
+          // The first handoff does not execute Git, consume a repair attempt,
+          // or trigger a success callback. Only the fresh second round can.
+          await onState(state());
+          const next = await startRound();
+          return { batch: state(), ...(next ? { continueUrl: next.url } : {}) };
+        }
+        // Old workers could report a direct squash plus PR closure as merged.
+        // Reject that legacy result before publishing it or advancing the queue.
+        result.results = result.results.map(item => item.merged === true && item.githubMerged !== true
+          ? { ...item, merged: false, status: 'blocked',
+              reason: 'GitHub merge confirmation is missing. A closed PR or published commit is not a completed merge; the worker must use the current native merge executor.' }
+          : item);
         // Dashboard rendering must not prevent a verified Git result from
         // advancing the coordinator (for example, after its panel is closed).
         try { await onResult(result); } catch { /* State below remains authoritative. */ }
@@ -173,7 +230,7 @@ async function createMergeBatch(rawSelection, { api, execute, makePrompt, destin
           const pr = entries.get(item.number);
           const input = submitted.results.find(entry => entry.number === item.number);
           if (!pr || !input) throw Error('Local result does not match the submitted round.');
-          activity(item.number, item.status, item.merged ? 'GitHub merge confirmed' : ({
+          activity(item.number, item.status, item.merged ? (item.githubMerged === false ? 'Local squash published · original PR closed' : 'GitHub merge confirmed') : ({
             needs_resolution: 'Conflict found · preparing a fresh resolution review',
             needs_refresh: 'Base advanced · regenerating the integration handoff',
             checks_failed: 'Integrated-head checks failed · assessing repair',
@@ -186,12 +243,14 @@ async function createMergeBatch(rawSelection, { api, execute, makePrompt, destin
           // than consuming the PR's budget for actual integration failures.
           if (!(item.status === 'needs_refresh' && item.retryableBaseAdvance === true)) pr.attempts++;
           const detail = { number: item.number, title: pr.title, base: pr.base,
-            status: item.status, explanation: input.explanation, decisions: require('./resolution-commits').validateDecisions(input.decisions), reason: item.reason || '',
+            status: item.status, githubMerged: item.githubMerged, prClosed: item.prClosed, method: item.method, explanation: input.explanation, decisions: require('./resolution-commits').validateDecisions(input.decisions), reason: item.reason || '',
             sourceHeadSha: input.headSha, destinationSha: item.merged ? item.sha : undefined,
             sha: item.sha, previousHeadSha: item.previousHeadSha, repairChecks: input.repairChecks === true,
-            conflictPaths: item.conflictPaths || [], baseSha: item.baseSha || pr.baseSha };
+            conflictPaths: item.conflictPaths || [], additionalFiles: item.additionalFiles || [], baseSha: item.baseSha || pr.baseSha,
+            ...(fullSyncRepair && item.auditFindings ? { auditFindings: item.auditFindings } : {}),
+            ...(fullSyncRepair && item.changeInventory ? { changeInventory: item.changeInventory } : {}) };
           history.push(detail);
-          if (item.merged === true && item.status === 'merged') merged.push(detail);
+          if (item.merged === true && item.githubMerged === true && item.status === 'merged') merged.push(detail);
           else if (['synced', 'waiting', 'checks_failed', 'needs_refresh'].includes(item.status) && item.previousHeadSha === pr.headSha && SHA.test(item.sha || '')) {
             // Only our verified executor can refresh an authorized head.
             pr.headSha = item.sha;
@@ -199,6 +258,8 @@ async function createMergeBatch(rawSelection, { api, execute, makePrompt, destin
           if (branchOnly && item.status === 'synced') prepared.push(detail);
           if (!branchOnly && item.status === 'synced' && item.unchanged === true) deferred.push({ number: pr.number,
             reason: item.reason || 'Nothing needed synchronization; do not retry the unchanged branch.' });
+          // Keep textual conflicts in this authorized integration loop. A
+          // separate repair launch is not proof that another worker owns them.
           if (item.status === 'checks_failed') {
             pr.checkFailures = (pr.checkFailures || 0) + 1;
             // A deterministic CI failure is not a reason to synchronize main again.
@@ -215,7 +276,7 @@ async function createMergeBatch(rawSelection, { api, execute, makePrompt, destin
         await onState(state());
         const next = await startRound();
         return { batch: state(), ...(next ? { continueUrl: next.url } : {}) };
-        } finally { executing = false; }
+        } finally { executing = false; finishExecution(); }
       }
     });
     bridges.push(bridge);
@@ -236,20 +297,42 @@ async function createMergeBatch(rawSelection, { api, execute, makePrompt, destin
       'Reassess remaining PRs after every merge. Do not treat checks from the old PR head as checks on the integrated tree. Local preparation is allowed to incorporate the new base; merging still requires the resulting head’s checks to pass. After resolving conflicts in the disposable integration tree, check CI. Defer confirmed failures immediately with kind:failed_checks for a dedicated current-head repair; inspect the failing job logs and correct the actual failure before retrying a merge. Never synchronize the PR head because main advanced or CI failed. Sweetiebot Sync is a separate maintainer action. Do not repeat deterministic failures or bypass checks, reviews and branch policy. Ambiguous behavior choices remain blockers. Update existing tagged reports rather than duplicating them.',
       'For a genuine non-routine blocker, include deferred:[{"number":123,"headSha":"exact selected head","kind":"human_review|capability|failed_checks","reason":"specific ambiguity or actual failure"}] in the versioned result JSON. Do not defer routine integration merely because it needs a new Git resolution. Continue unrelated remaining PRs. An unrelated external head/title/base-branch change is outside this batch’s snapshot and must not be overwritten.',
       require('./blocker-actions').reportOptionsInstructions(),
-      resolutionInstructions(selection, bridge.url)
+      resolutionInstructions(selection, bridge.url),
+      ...(explicitSync ? ['EXPLICIT BULK SYNC overrides the generic no-op/conflict-only guidance: sync each selected PR with its own current base even when the merge is clean. Return operation:"sync" and patch:null to attempt ordinary local integration. Already-current or identical trees must remain unchanged; never make an empty commit. Synchronize selected ancestors before children, do not merge or close any PR, and do not request unrelated CI repair. Resolve conflicts against the refreshed base only.'] : [])
     ].join('\n\n');
-    const prompt = (makePrompt ? makePrompt(selection) + '\n\n' : '') + instructions;
+    syncEvidence = fullSyncRepair && collectSyncEvidence
+      ? await collectSyncEvidence(snapshots[0]) : undefined;
+    const prompt = fullSyncRepair
+      ? require('./resolution').syncRepairInstructions(snapshots[0], original.repository, previous, bridge.url, syncEvidence)
+      : (makePrompt ? makePrompt(selection) + '\n\n' : '') + instructions;
     const url = new URL(destination);
-    bridge.setPrompt(prompt);
+    bridge.setPrompt(pendingReview && fullSyncRepair ? [
+      'INDEPENDENT SECOND PASS — challenge the first proposal against the complete original ancestor, topic, and incoming snapshots. Check every edit individually and every decision to discard or adapt an edit. Correct omissions and new regressions, compare the complete corrected candidate again, and return a complete replacement resolution, not an approval-only response. Do not publish anything yourself.',
+      prompt,
+      'Add reviewOf and reviewedChangeIds to the result using the exact digest and all source edit IDs below. Only after reviewing every ID may you submit the complete corrected handoff.',
+      JSON.stringify(pendingReview)
+    ].join('\n\n') : prompt);
     url.searchParams.set('sweetiebot_launch', new URL(bridge.url).pathname.split('/').pop());
-    url.hash = new URLSearchParams({ sweetiebot_merge: '1', return_to: bridge.url }).toString();
+    url.hash = new URLSearchParams({ sweetiebot_merge: '1', return_to: bridge.url,
+      ...(confirmPrompt ? { sweetiebot_confirm_prompt: '1' } : {}) }).toString();
     await onState(state());
-    return { url: url.href, callback: bridge.url, instructions };
+    return { url: url.href, callback: bridge.url, instructions, promptResult: bridge.promptResult };
   }
 
   const first = await startRound();
-  async function reconcile(repairedNumbers = []) {
-    if (disposed || rateLimit || executing || reconciling) return null;
+  function reconcile(repairedNumbers = [], { waitForIdle = false, recoveredCi = new Map() } = {}) {
+    // Dashboard refreshes can run inside onResult. Waiting there would await
+    // the very callback that called us. Completed repair tasks may opt in.
+    if (!waitForIdle && (executing || reconciling)) return Promise.resolve(null);
+    const next = reconcileTail.then(() => reconcileWhenIdle(repairedNumbers, recoveredCi));
+    reconcileTail = next.catch(() => {});
+    return next;
+  }
+  async function reconcileWhenIdle(repairedNumbers, recoveredCi) {
+    // Parallel repairs can finish during another result's application. Keep
+    // their verified-head refresh rather than dropping a busy-lane request.
+    await executionIdle;
+    if (disposed || rateLimit) return null;
     reconciling = true;
     let changed = false;
     const updates = [];
@@ -257,8 +340,11 @@ async function createMergeBatch(rawSelection, { api, execute, makePrompt, destin
       for (const pr of entries.values()) {
         if (merged.some(item => item.number === pr.number) || prepared.some(item => item.number === pr.number)) continue;
         const blocked = deferred.find(item => item.number === pr.number);
-        // Only stale-snapshot deferrals can be cleared by a repaired head.
-        if (blocked && !(blocked.kind === 'snapshot_changed' ||
+        const sameHeadCi = blocked?.kind === 'failed_checks' && recoveredCi.get(pr.number) === pr.headSha;
+        // A completed parallel repair may also resume a CI/conflict deferral.
+        // Human-review decisions remain deferred until explicitly resolved.
+        if (blocked && !(sameHeadCi || blocked.kind === 'snapshot_changed' ||
+            (repairedNumbers.includes(pr.number) && ['conflict','failed_checks'].includes(blocked.kind)) ||
             (!blocked.kind && /selected PR (?:head, base or title changed|changed outside this batch)/i.test(blocked.reason)))) continue;
         const fresh = await api('repos/' + original.repository + '/pulls/' + pr.number);
         if (fresh.title !== pr.title || fresh.head?.ref !== pr.head || fresh.base?.ref !== pr.base ||
@@ -267,12 +353,19 @@ async function createMergeBatch(rawSelection, { api, execute, makePrompt, destin
           updates.push({ pr, blocked, mergedSha: fresh.merge_commit_sha });
           continue;
         }
+        if (sameHeadCi && fresh.state === 'open' && !fresh.draft && fresh.head?.sha === pr.headSha) {
+          updates.push({ pr, blocked, recoveredChecks: true });
+          continue;
+        }
         if (!repairedNumbers.includes(pr.number) || fresh.state !== 'open' || fresh.draft ||
             !(await verifiedHeadAdvance(pr, fresh.head?.sha))) continue;
         updates.push({ pr, blocked, headSha: fresh.head.sha });
       }
-      for (const { pr, blocked, mergedSha, headSha } of updates) {
+      for (const { pr, blocked, mergedSha, headSha, recoveredChecks } of updates) {
         if (mergedSha) merged.push({ number: pr.number, title: pr.title, base: pr.base, status: 'merged', destinationSha: mergedSha });
+        else if (recoveredChecks) {
+          activity(pr.number, 'refreshing', 'CI passed on the same PR head · requesting a fresh merge review');
+        }
         else {
           adoptHead(pr, headSha);
           activity(pr.number, 'refreshing', 'New PR commit verified · retiring stale patches and requesting a fresh review');

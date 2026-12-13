@@ -17,7 +17,9 @@ const os = require('node:os');
 const path = require('node:path');
 const { execFileSync } = require('node:child_process');
 const { launchPRSession, launchMergeSession, resumePRSession, sessionDirectory, closePRSession,
-  publishOptionalMergeSummaries, launchBlockerCodexSession } = require('../../extension/github/pr-session');
+  publishOptionalMergeSummaries, launchBlockerCodexSession, hasActivePRDraft, trackPRDraft,
+  launchSyncPullRequestRepair, pullRequestRepository } = require('../../extension/github/pr-session');
+const { createWindowOwner } = require('../../extension/branches/workspace/ownership');
 const { openCodexBranch, launchBlockerAction, blockerOptions, manualBlockerActions } = require('../../extension/merge/blocker-actions');
 
 (async () => {
@@ -59,9 +61,19 @@ const { openCodexBranch, launchBlockerAction, blockerOptions, manualBlockerActio
     const file = fsPath => ({ scheme: 'file', fsPath });
     const root = file(path.join(storage, 'repository'));
     await fs.mkdir(root.fsPath);
-    execFileSync('git', ['init', '--quiet', root.fsPath]);
+    execFileSync('git', ['init', '--quiet', '-b', 'main', root.fsPath]);
+    execFileSync('git', ['-C', root.fsPath, 'remote', 'add', 'origin', 'https://github.com/owner/repo.git']);
+    const draftRepository = 'https://github.com/owner/repo';
+    const marker = await trackPRDraft(root.fsPath, draftRepository, { branch: 'draft' });
+    assert.equal(await hasActivePRDraft(root.fsPath, draftRepository, 'draft'), true);
+    assert.equal(await hasActivePRDraft(root.fsPath, draftRepository, 'draft', marker.id), false);
+    assert.equal(await hasActivePRDraft(root.fsPath, draftRepository, 'other'), false);
+    marker.handoff();
+    const resumedMarker = await trackPRDraft(root.fsPath, draftRepository, { branch: 'draft', draftMarker: marker.id });
+    await resumedMarker.dispose();
+    assert.equal(await hasActivePRDraft(root.fsPath, draftRepository, 'draft'), false);
     const sessions = path.join(root.fsPath, '.git', 'sweetiebot-pr-sessions');
-    const context = { globalStorageUri: file(storage) };
+    const context = { globalStorageUri: file(storage), subscriptions: [] };
     const source = {
       Uri: { file },
       workspace: { getConfiguration: () => ({ get: (key, fallback) =>
@@ -70,14 +82,23 @@ const { openCodexBranch, launchBlockerAction, blockerOptions, manualBlockerActio
     };
     const options = { branch: 'draft', base: 'main', remote: 'origin',
       source: { kind: 'codex', id: 'original-conversation' }, conversationContext: 'Original intent' };
-    assert.equal(await launchPRSession(source, context, root, options), true);
+    const topic = { ...source, workspace: { ...source.workspace, workspaceFolders: [{ uri: root }] } };
+    execFileSync('git', ['-C', root.fsPath, 'symbolic-ref', 'HEAD', 'refs/heads/draft']);
+    const owner = createWindowOwner();
+    await owner.activate([root.fsPath]);
+    try {
+      assert.equal(await launchPRSession(topic, context, root, options), true, 'An owned topic still opens a dedicated PR window');
+    } finally {
+      execFileSync('git', ['-C', root.fsPath, 'symbolic-ref', 'HEAD', 'refs/heads/main']);
+      await owner.release();
+    }
     const [command, workspaceUri, openOptions] = calls[0];
     assert.equal(command, 'vscode.openFolder');
     assert.deepEqual(openOptions, { forceNewWindow: true });
     const saved = JSON.parse(await fs.readFile(workspaceUri.fsPath, 'utf8'));
     assert.equal(path.basename(workspaceUri.fsPath), 'Draft PR [repository].code-workspace');
     assert.equal(saved.settings['window.title'], 'Draft PR [repository]');
-    assert.deepEqual(saved.folders, [{ path: root.fsPath }]);
+    assert.deepEqual(saved.folders, [], 'The draft window does not claim the editable topic');
     assert.equal(saved.settings['sweetiebot.autoPublishPullRequests'], false);
     assert.equal(saved.settings['sweetiebot.automaticBranchCleanup'], false);
     assert.equal(saved.settings['sweetiebot.startCompactPRSession'], true, 'PR drafting starts compact');
@@ -92,8 +113,12 @@ const { openCodexBranch, launchBlockerAction, blockerOptions, manualBlockerActio
     // The originating window and command object no longer exist. A fresh
     // extension host resumes entirely from its own workspace and saved request.
     const resumed = [];
-    const target = { Uri: { file }, workspace: { workspaceFile: workspaceUri, workspaceFolders: [{ uri: root }] },
+    const target = { Uri: { file, from: uri => uri }, workspace: { workspaceFile: workspaceUri, workspaceFolders: [] },
       commands: { async executeCommand(...args) { resumed.push(args); } } };
+    assert.deepEqual(await pullRequestRepository(target, context, root, 'origin'), {
+      root, remoteUrl: 'https://github.com/owner/repo.git'
+    }, 'Resolve the bound repository without opening it through native SCM');
+    await assert.rejects(pullRequestRepository(target, context, file(storage), 'origin'), /different checkout/);
     await resumePRSession(target, context);
     const layoutCommands = ['workbench.action.closeSidebar', 'workbench.action.closeAuxiliaryBar', 'workbench.action.closePanel'];
     assert.deepEqual(resumed, [...layoutCommands.map(command => [command]), ['sweetiebot.openPullRequestChat', root, options]]);
@@ -151,6 +176,91 @@ const { openCodexBranch, launchBlockerAction, blockerOptions, manualBlockerActio
     assert.equal(mergeCalls.length, 4, 'Reloading never resubmits a bulk merge');
     await launchMergeSession(source, context, root, mergeUrl);
     assert.notEqual(calls.at(-1)[1].fsPath, mergeWorkspace.fsPath, 'Each merge request owns an independent workspace');
+    const syncPR = { number: 290, title: 'Branch repair fixture', head: 'topic', base: 'main',
+      headSha: 'b'.repeat(40), url: 'https://github.com/pony-factor/example/pull/290' };
+    const syncRepository = 'pony-factor/example';
+    const syncCalls = [];
+    const syncContext = { ...context, subscriptions: [] };
+    const project = 'https://chatgpt.com/g/g-p-fixture/project';
+    const syncHost = { ...source, ViewColumn: { One: 1, Two: 2 }, ProgressLocation: { Notification: 15 },
+      window: {
+        tabGroups: { all: [] },
+        withProgress: (_options, task) => task({ report() {} }),
+        async showTextDocument() { assert.fail('Sync must not open a second review'); },
+        async showInformationMessage() { assert.fail('Sync must not ask for another approval'); }
+      },
+      workspace: { getConfiguration: () => ({ get: (key, fallback) =>
+        key === 'chatgptProjectUrl' ? project : fallback }) },
+      authentication: { async getSession() { return { accessToken: 'fixture', scopes: ['repo'] }; } },
+      commands: { async executeCommand(...args) { syncCalls.push(args); } }
+    };
+    const fetchBeforeSync = globalThis.fetch;
+    const resolution = require('../../extension/merge/resolution');
+    const invokeBeforeSync = resolution.invokeResolutionCLI;
+    let executionCount = 0;
+    resolution.invokeResolutionCLI = async (input, snapshot) => {
+      executionCount++;
+      assert.equal(snapshot.repository, syncRepository);
+      assert.equal(input.results[0].decisions[0].path, 'fixture.js');
+      return { repository: syncRepository, results: [{ number: syncPR.number, status: 'synced',
+        unchanged: true, sha: syncPR.headSha, previousHeadSha: syncPR.headSha }] };
+    };
+    globalThis.fetch = async address => {
+      const endpoint = new URL(address).pathname;
+      const base = { ref: syncPR.base, commit: { sha: 'a'.repeat(40) } };
+      const head = { ref: syncPR.head, sha: syncPR.headSha, repo: { full_name: syncRepository } };
+      if (endpoint.endsWith('/branches/main')) return { ok: true, json: async () => base };
+      assert.equal(endpoint, '/repos/' + syncRepository + '/pulls/290');
+      return { ok: true, json: async () => ({ ...syncPR, state: 'open', mergeable: false, head, base }) };
+    };
+    try {
+      const beforeSync = await fs.readdir(sessions);
+      assert.equal(await launchSyncPullRequestRepair(syncHost, syncContext, root,
+        { repository: syncRepository, pullRequests: [syncPR] }, { publishingRemote: 'origin' }), true);
+      assert.deepEqual(await fs.readdir(sessions), beforeSync, 'Sync repair creates no workspace');
+      assert.deepEqual(syncCalls.slice(0, 2), [
+        ['vscode.setEditorLayout', { orientation: 0, groups: [{ size: 800 }, { size: 200 }] }],
+        ['workbench.action.focusLastEditorGroup']
+      ]);
+      const [open, { url: syncUrl, openToSide }] = syncCalls[2];
+      assert.equal(open, 'workbench.action.browser.open');
+      assert.equal(openToSide, false);
+      const destination = new URL(syncUrl);
+      assert.equal(destination.origin + destination.pathname, project);
+      const syncPrompt = await localPrompt(syncUrl);
+      assert(syncPrompt.includes(syncPR.url));
+      assert.match(syncPrompt, /supporting source or test files/);
+      assert.match(syncPrompt, /one commit per related repair category/);
+      const callback = new URLSearchParams(destination.hash.slice(1)).get('return_to');
+      const submit = (item, targetCallback = callback) => fetchBeforeSync(targetCallback, { method: 'POST', headers: {
+        Origin: new URL(targetCallback).origin, 'Content-Type': 'application/json'
+      }, body: JSON.stringify({ version: 1, repository: syncRepository, results: [{ number: syncPR.number,
+        headSha: syncPR.headSha, baseSha: 'a'.repeat(40), patch: null,
+        explanation: 'Retain the incoming change.', ...item }] }) });
+      const rejected = await submit({ operation: 'merge' });
+      assert.equal(rejected.status, 400);
+      assert.match((await rejected.json()).error, /merging is not authorized/);
+      const proposal = { operation: 'sync', decisions: [{ path: 'fixture.js', keepBase: true,
+        title: '🛠️ Retain the incoming implementation', description: 'The incoming change handles this case.' }] };
+      const first = await submit(proposal);
+      assert.equal(first.status, 200);
+      const firstResult = await first.json();
+      assert.equal(executionCount, 0, 'First proposal must not execute Git');
+      assert(firstResult.continueUrl);
+      const secondPrompt = await localPrompt(firstResult.continueUrl);
+      assert.match(secondPrompt, /INDEPENDENT SECOND PASS/);
+      const review = JSON.parse(secondPrompt.slice(secondPrompt.lastIndexOf('\n\n') + 2));
+      const secondCallback = new URLSearchParams(new URL(firstResult.continueUrl).hash.slice(1)).get('return_to');
+      const applied = await submit({ ...proposal, reviewOf: review.reviewOf,
+        reviewedChangeIds: review.reviewedChangeIds }, secondCallback);
+      assert.equal(applied.status, 200);
+      assert.equal((await applied.json()).results[0].status, 'synced');
+      assert.equal(executionCount, 1);
+    } finally {
+      resolution.invokeResolutionCLI = invokeBeforeSync;
+      globalThis.fetch = fetchBeforeSync;
+      for (const disposable of syncContext.subscriptions) disposable.dispose();
+    }
 
     // A selected batch persists only its public PR snapshot in the dedicated
     // workspace and restores a live dashboard without resubmitting ChatGPT.
@@ -259,7 +369,10 @@ const { openCodexBranch, launchBlockerAction, blockerOptions, manualBlockerActio
     assert(directPrompt.includes('DIRECT WEB REPAIR'));
     assert(directPrompt.includes('Implement the selected repair directly'));
     assert(directPrompt.includes('Do not bury conflict decisions'));
-    assert(directPrompt.includes('separate sync commit containing only the remaining nonconflicting incoming changes'));
+    assert(directPrompt.includes('one explanatory commit per cohesive repair category'));
+    assert(directPrompt.includes('When synchronization has remaining nonconflicting incoming changes, append a separate sync commit containing only those changes'));
+    assert(directPrompt.includes('record incoming ancestry in the final substantive category instead'));
+    assert(directPrompt.includes('Never create an unchanged commit'));
     assert(!new URLSearchParams(new URL(embeddedUrl).hash.slice(1)).has('return_to'),'Direct web repairs have no local apply callback');
     // App-enabled web repairs launch the same branch-only executor route.
     const localOption = manualBlockerActions({ ...pr, state: 'conflict' }).find(item => item.id === 'resolve-conflicts-local');
@@ -280,7 +393,10 @@ const { openCodexBranch, launchBlockerAction, blockerOptions, manualBlockerActio
     const actionRequest = JSON.parse(await fs.readFile(path.join(actionDirectory, 'request.json'), 'utf8'));
     const actionPrompt = new URLSearchParams(new URL(actionRequest.mergeUrl).hash.slice(1)).get('q');
     assert(actionPrompt.includes('LOCAL KEFANIA REPAIR'));
-    assert(actionPrompt.includes('one explanatory commit per actual conflicted file'));
+    assert(actionPrompt.includes('one explanatory decision per actual conflicted file'));
+    assert(actionPrompt.includes('shared emoji-led groupTitle'));
+    assert(actionPrompt.includes('one commit per related repair category, skipping unchanged groups'));
+    assert(actionPrompt.includes('record incoming ancestry in the final substantive category instead'));
     assert(!actionPrompt.includes('DIRECT WEB REPAIR'));
     assert(actionPrompt.includes('does not authorize merging or closing'));
     assert.equal(actionRequest.options.syncOnly, true, 'Implementation follow-ups receive only branch synchronization authority');
@@ -345,6 +461,7 @@ const { openCodexBranch, launchBlockerAction, blockerOptions, manualBlockerActio
     assert(!renamedCodexWorkspace.settings['window.title'].includes('deleted-branch'));
     console.log('Independent PR workspaces, selected web prompts and isolated Codex branch tasks passed.');
   } finally {
+    require('../../extension/merge/handoff-proxy').shutdownHandoffProxy();
     os.homedir = originalHome;
     await fs.rm(storage, { recursive: true, force: true });
   }

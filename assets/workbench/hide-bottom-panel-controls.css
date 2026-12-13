@@ -1,0 +1,9 @@
+/* Keep the bottom panel available while removing only its global title-bar controls. */
+.monaco-workbench .part.panel.bottom > .title > .title-actions
+    .action-item:has(> .action-label.codicon-panel-close),
+.monaco-workbench .part.panel.bottom > .title > .title-actions
+    .action-item:has(> .action-label.codicon-panel-maximize),
+.monaco-workbench .part.panel.bottom > .title > .title-actions
+    .action-item:has(> .action-label.codicon-panel-restore) {
+    display: none;
+}

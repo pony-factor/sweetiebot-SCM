@@ -2,20 +2,30 @@
 
 const { separateAppsEnabled, workflowBotLogin } = require('./app-identity');
 
-// Verify the configured App's public bot account instead of guessing its ID.
-async function appCommitIdentity({ login = workflowBotLogin('lindsey'), fetchImpl = globalThis.fetch } = {}) {
-  let account;
+// Keep the verified GitHub App login separate from the requested Git commit
+// identity. A commit identity change cannot rename the authenticated App actor.
+const LINDSEY_COMMIT_IDENTITY = Object.freeze({
+  name: 'Lindsey Pony', email: '346700433+sync@users.noreply.github.com'
+});
+async function appCommitIdentity({ login = workflowBotLogin('lindsey'), token,
+  fetchImpl = globalThis.fetch } = {}) {
+  let account, failure = 'GitHub returned an invalid bot account';
   try {
+    const headers = { Accept: 'application/vnd.github+json' };
+    if (token) headers.Authorization = 'Bearer ' + token;
     const response = await fetchImpl('https://api.github.com/users/' + encodeURIComponent(login), {
-      headers: { Accept: 'application/vnd.github+json' }, signal: AbortSignal.timeout(15000)
+      headers, signal: AbortSignal.timeout(15000)
     });
     if (response.ok) account = await response.json();
-  } catch { /* Never expose authentication or response bodies. */ }
+    else failure = response.status === 429 || response.headers?.get('x-ratelimit-remaining') === '0'
+      ? 'GitHub rate limit reached; retry after the limit resets'
+      : 'GitHub account lookup failed' + (Number.isInteger(response.status) ? ' (HTTP ' + response.status + ')' : '');
+  } catch { failure = 'GitHub account lookup could not complete; check the connection and retry'; }
   if (!account || account.login?.toLowerCase() !== login.toLowerCase()
       || account.type !== 'Bot' || !Number.isSafeInteger(account.id) || account.id <= 0) {
-    throw Error('Could not verify the configured Lindsey bot identity. No automation commit was created.');
+    throw Error('Could not verify the configured Lindsey bot identity. ' + failure + '. No automation commit was created.');
   }
-  return { name: 'Lindsey', email: `${account.id}+${account.login}@users.noreply.github.com`, login: account.login };
+  return { ...LINDSEY_COMMIT_IDENTITY, login: account.login };
 }
 
 async function configuredMergeActor(repository, { enabled = separateAppsEnabled,
@@ -23,9 +33,10 @@ async function configuredMergeActor(repository, { enabled = separateAppsEnabled,
   identity = appCommitIdentity } = {}) {
   if (!enabled()) return null;
   const actor = transport(repository);
-  await actor.gitToken(); // Verify App access before any commit or publication.
-  const { login, ...author } = await identity();
-  return { ...actor, author, login };
+  const token = await actor.gitToken(); // Verify App access before any commit or publication.
+  const { login, name, email } = await identity({ token });
+  if (!login || !/\[bot\]$/i.test(login)) throw Error('Could not verify the Lindsey App login.');
+  return { ...actor, login, author: { name, email } };
 }
 
 // Both roles are explicit: inherited author configuration must not attribute
@@ -43,4 +54,4 @@ function commitIdentityArgs(author, committer = author) {
     '-c', 'committer.name=' + committer.name, '-c', 'committer.email=' + committer.email];
 }
 
-module.exports = { appCommitIdentity, configuredMergeActor, commitIdentityArgs };
+module.exports = { LINDSEY_COMMIT_IDENTITY, appCommitIdentity, configuredMergeActor, commitIdentityArgs };

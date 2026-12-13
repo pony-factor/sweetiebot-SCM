@@ -4,7 +4,11 @@
 // authors just because their names happen to include "Codex".
 const EMAIL = 'noreply@openai.com';
 const COAUTHOR = /^Co-authored-by:\s*(.+?)\s*<([^<>\s]+@[^<>\s]+)>\s*$/i;
-const VERSION = /^\d+(?:\.\d+){1,2}(?: (?:Low|Med|High|XHigh))?$/;
+const VERSION = /^\d+(?:\.\d+){0,2}(?: (?:Low|Med|High|XHigh))?$/;
+// Model ids come from Codex's code setting rather than user-authored commit
+// text. Keep the value safe for a parenthesized Git trailer while allowing
+// provider ids such as ollama/qwen2.5:7b.
+const MODEL_ID = /^[A-Za-z0-9][A-Za-z0-9 ._:@/+\-]{0,89}$/;
 function isCodex(name, email) {
   return typeof name === 'string' && typeof email === 'string' &&
     email.toLowerCase() === EMAIL &&
@@ -14,7 +18,7 @@ function parts(name) {
   if (!isCodex(name, EMAIL)) return [];
   if (/^Codex\s+Web$/i.test(name.trim())) return ['Web'];
   const inner = /^Codex\s*\(([^()]*)\)$/i.exec(name.trim())?.[1];
-  return inner ? inner.split(',').map(s => s.trim()).filter(s => /^Web$/i.test(s) || VERSION.test(s))
+  return inner ? inner.split(',').map(s => s.trim()).filter(s => /^Web$/i.test(s) || MODEL_ID.test(s))
     .map(s => /^Web$/i.test(s) ? 'Web' : s) : [];
 }
 function mergeNames(...names) {
@@ -31,12 +35,16 @@ function mergeNames(...names) {
 function modelQualifier(model) {
   if (!model || typeof model !== 'object') return '';
   const name = typeof model.name === 'string' ? model.name.trim() : '';
-  const version = /^(?:GPT[- ]?)?(\d+(?:\.\d+){1,2})(?:[- ]Codex)?$/i.exec(name)?.[1];
-  if (!version) return ''; // Never fabricate a model from a default/config value.
+  const version = /^(?:GPT[- ]?)?(\d+(?:\.\d+){0,2})(?:[- ]Codex)?$/i.exec(name)?.[1];
   const effort = typeof model.effort === 'string' ? model.effort.trim().toLowerCase() : '';
-  const level = ({ low:'Low', medium:'Med', med:'Med', high:'High',
-    'extra high':'XHigh', 'extra-high':'XHigh', uber:'XHigh' })[effort] || '';
-  return version + (level ? ' ' + level : '');
+  const level = ({ low:'Low', light:'Low', medium:'Med', med:'Med', high:'High',
+    'extra high':'XHigh', 'extra-high':'XHigh', uber:'XHigh', xhigh:'XHigh', 'x-high':'XHigh', max:'Max' })[effort] || '';
+  if (version) return version + (level ? ' ' + level : '');
+  if (/^GPT[- ]?\d+(?:\.\d+){3,}(?:$|[- ])/i.test(name)) return '';
+  if (!MODEL_ID.test(name) || !/[A-Za-z0-9]$/.test(name) || !/[0-9_.:@/+\-]/.test(name))
+    return ''; // Reject control characters, trailer syntax, and non-model defaults.
+  return name + (level && !name.toLowerCase().endsWith(' ' + level.toLowerCase())
+    ? ' ' + level : '');
 }
 function withModel(name, model) {
   const qualifier = modelQualifier(model);
@@ -59,4 +67,3 @@ function collapse(message, trailer) {
   return base + (base ? '\n\n' : '') + 'Co-authored-by: ' + mergeNames(...names) + ' <' + EMAIL + '>';
 }
 module.exports = { EMAIL, isCodex, mergeNames, modelQualifier, withModel, collapse };
-

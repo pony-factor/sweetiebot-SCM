@@ -16,9 +16,25 @@ The bulk-merge completion page displays the full cannon illustration by [Cerberu
 
 Browse the [documentation index](docs/index.md) for installation, settings, commits, worktrees, PR workflows, Workspace Search, Codex/UI, troubleshooting, and development. The [functionality audit](docs/functionality-audit.md) links implemented behavior to source and tests and distinguishes code inspection from live macOS verification.
 
+## Experimental Codex Chats
+
+Enable `sweetiebot.experimentalCodexSidebar` in VS Code's user settings to show the separate CelestAI activity-bar pane. It remains off by default and does not replace the official Codex extension. Use a trusted local window with one workspace folder and an authenticated Codex CLI on the extension host's PATH.
+
+Start or resume workspace conversations, stream a safe Markdown subset, inspect tool activity, choose a model and effort from the server catalog, attach bounded text/image files from the workspace, and cancel turns. Recorded workspace file references open in native editors; file-change controls request native Git diffs, and the aggregated turn patch opens in a native diff-language document. New sessions remain read-only. To enable workspace writes and one-time command/file approvals, the effective Codex configuration and managed requirements must permit workspace-write/on-request, and you must explicitly confirm the per-chat permission control. The policy is rechecked before each write-enabled turn; network and additional permission grants are not accepted by this prototype. Approval may run a command outside the sandbox, so review the native prompt. Changes, Commit…, and Settings use existing Sweetiebot workflows.
+
+Authentication stays with the installed Codex CLI: the pane checks account availability without requesting tokens or altering sign-in. Account-change notifications disconnect experimental sessions, clear their in-memory transcripts and attachments, and revoke write opt-ins. Use the **Official Codex** button for fallback instructions and access to the experimental setting; the native Activity Bar pane remains available, and no conversations are transferred automatically.
+
+The prototype does not provide full parity. Recent history and catalog loading are bounded; approvals, attachment transport, CLI protocol behavior, and native VS Code integration need live verification. No external SDK dependency is introduced. See [Codex and interface](docs/codex-and-interface.md) for the checklist and limitations.
+
 ## Installation
 
-### Requirements
+### Local inference and privacy
+
+Sweetiebot's native AI features are local-only: automatic and manual commit-title generation, draft-title and filename spellchecking, manual text spellchecking, post-commit Markdown spellchecking, workspace embeddings and chat, and sensitive-content classification. Prompts, source text, diffs, embeddings, and inference responses are not sent to external model providers by these workflows. The local inference transports reject unverified or remote Ollama models; there is no automatic cloud inference fallback. Sweetiebot-managed Ollama startup always sets `OLLAMA_NO_CLOUD=1`, overriding inherited settings. Before transmitting model inputs, native Ollama inference and post-commit Markdown spellchecking require affirmative evidence that cloud features are disabled in the running daemon. If the daemon reports cloud enabled, its status is unavailable, or the model is unverified, inference fails closed. For an externally managed Ollama service, set `OLLAMA_NO_CLOUD=1` in its service environment and restart it yourself; Sweetiebot does not stop an existing server.
+
+GitHub fetches, pushes, PR creation, comments, and merges are deliberately online. Explicit ChatGPT/Codex workflows are separate external services and are not covered by the native inference guarantee. Locally generated text can be published by an authorized GitHub action. The local-only guarantee assumes trusted installed Ollama, Core ML, and Inkwell components; it is not an operating-system network sandbox.
+
+## Requirements
 
 - macOS with a supported Visual Studio Code application bundle.
 - Python 3 and Git.
@@ -55,9 +71,9 @@ The locally built installer expects the **Sweetiebot Installer Local Signing** K
 
 ### Updates and repair
 
-After the initial bootstrap is installed, the companion extension can restore compatible patches after VS Code or extension updates without rebuilding the installer app. **Initialization → Automatically update and restore app customizations** controls automatic repair and update checks. Some live workbench components update without a window reload; other patches and first-time installation still require a reload.
+After the initial bootstrap is installed, the companion extension can restore compatible patches after VS Code or extension updates without rebuilding the installer app. **Initialization → Automatically update Sweetiebot and restore patches** controls automatic repair and update checks. Some live workbench components update without a window reload; other patches and first-time installation still require a reload.
 
-Look in **Output → Sweetie Bot app repair** for skipped patches, update failures, and reload details. Unsupported upstream versions are guarded rather than patched indiscriminately. A currently installed version that predates automatic repair may need the installer once.
+Look in **Output → Sweetiebot app repair** for skipped patches, update failures, and reload details. Unsupported upstream versions are guarded rather than patched indiscriminately. A currently installed version that predates automatic repair may need the installer once.
 
 ## Settings
 
@@ -71,28 +87,35 @@ python3 scripts/configure.py
 
 The settings server listens on a local authenticated loopback address; it does not transmit your settings to an external configuration service.
 
+To connect your GitHub account to Kefania or access its advanced setup, open **Settings → GitHub & Pull Requests → Apps → Open Kefania setup**. Sweetiebot starts or reuses Kefania's local service and opens the page directly, so you do not need to run `npm run setup:web` or type a localhost address. Saved macOS Keychain credentials are reused; no new authorization is performed unless you select Connect or Reconnect.
+
 | Settings section | What you can configure |
 | --- | --- |
 | **Message bar** | Branch selector, message-bar layout, commit and co-author hotkeys, labels, publish and push controls |
 | **Source control** | Button style, sync counts and arrows, branch cleanup, auto-pull, working-file opening, whitespace normalization |
 | **Branch names** | Enable/disable built-in name packs, custom names, imported JSON packs |
-| **Commits** | Durable background Commit and Push, provisional commit prefix and local commit workflow controls |
-| **AI** | Commit-instruction customization, AI commit titles, backend and model selection, generation budgets, descriptions and emoji priorities |
-| **Spellchecker** | Draft-title corrections, Markdown spellcheck, spelling model, protected vocabulary, line breaks |
-| **Search** | Workspace Search appearance, modes, Ollama models, limits, exclusions |
+| **Commits** | Temporary commit title prefix and local commit workflow controls |
+| **Local Inference** | Shared service and memory settings, independent commit, spellcheck, search, PR review, and sensitive-scan models |
+| **AI** | Commit-instruction customization, AI commit titles, generation budgets, descriptions and emoji priorities |
+| **Spellchecker** | Draft-title corrections, Markdown spellcheck, protected vocabulary, line breaks |
+| **Search** | Workspace Search appearance, modes, limits, exclusions |
 | **Pull requests**, **Kefania**, **Lindsey**, **GitHub** | PR drafting, merge dashboard, review and refresh preferences |
 | **Codex**, **Browser**, **Window**, **Initialization** | Codex adjustments, Integrated Browser, title-bar controls, startup, updates |
 
-Git-backed preferences are stored under `[scm-toolkit]` in the user's `~/.gitconfig`; VS Code-specific preferences are saved to VS Code User Settings. The configuration page handles both.
+Git-backed preferences are stored under `[sweetiebot]` in the user's `~/.gitconfig`; VS Code-specific preferences are saved to VS Code User Settings. The configuration page handles both.
 
 Individual command-line overrides remain supported for scripting:
 
 ```sh
-git config --global scm-toolkit.horizontal-branch-selector true
-git config --global scm-toolkit.ai-commit-model qwen2.5-coder:7b
+git config --global sweetiebot.horizontal-branch-selector true
+git config --global sweetiebot.ai-commit-model qwen2.5-coder:7b
 ```
 
 Use the live Settings page for the complete option list, defaults, and descriptions rather than relying on hardcoded examples in this README. Manual changes affecting the installed workbench may require another `python3 scripts/install.py` and a VS Code reload.
+
+### Folder and Markdown icon color
+
+Folder and Markdown icons inherit the active VS Code file icon theme by default. To apply a tint, open **Magic Settings → Window → Folder and Markdown icon color**, use the picker or enter a hex color, then select **Rebuild app** and reload VS Code. Choose **Use theme** to restore the theme colors on the next rebuild. The selected theme supplies the icon shapes.
 
 ## Source Control and committing
 
@@ -113,7 +136,7 @@ The Git wrapper is installed as `~/.local/bin/scm-toolkit-git`. If setting `git.
 
 Commit instructions are read from `~/.config/sweetiebot/commit-instructions.md`; the shared starter lives at `assets/commit-instructions.md`. They guide the title style without changing what was actually staged. The model can generate descriptions on the default branch; detailed descriptions on other branches are a separate opt-in setting.
 
-**Durable background Commit and Push is opt-in and off by default.** Direct mode commits normally. In durable mode, Sweetiebot saves the staged tree as a local temporary-title commit, finalizes the title in order, and pushes only after finalization. A macOS login agent can recover unfinished work while VS Code is closed if the Mac is awake and the user remains logged in. Do not amend, reset, or push a branch with unresolved placeholder jobs; use the recorded recovery information. The former legacy provisional mode is retired; its saved `scm-toolkit.ai-commit-async` setting no longer affects new commits. Recovery safeguards remain for unfinished legacy jobs.
+**Commit and Commit & Push save locally before title generation.** Sweetiebot uses a temporary title for blank messages, finalizes titles in order, and pushes only after finalization when requested. A macOS login agent can recover unfinished work while VS Code is closed if the Mac is awake and the user remains logged in. Use the recorded recovery information before modifying a branch with unresolved placeholder jobs. Recovery safeguards also cover unfinished legacy jobs.
 
 Git hooks, GPG signing, staged/unstaged selection, and remote branch rules still apply. A preflight checks GitHub size limits for automatically generated commits. An oversized individual file requires explicit action; GitHub's diff-view limits are warnings rather than evidence that a commit is safe to split. **Normalize staged whitespace** controls eligible added-line trailing whitespace and final newlines independently of title generation.
 
@@ -125,11 +148,11 @@ Spellcheck features have independent controls:
 
 - **Draft commit-title correction** can suggest conservative spelling/grammar changes after an idle delay, with a preview or automatic handling.
 - **Sweetiebot: Spellcheck Filenames** previews name corrections from the Command Palette or a file context menu; it does not stage or commit a rename automatically.
-- **Case-only filename renames** appear in a separate Source Control group even when Git ignores capitalization changes. Select the entry and confirm **Stage rename** to record the exact new spelling in Git; scanning never changes the index, and ambiguous names are skipped. The `sweetiebot.caseOnlyRenameDetection` setting defaults to `true`; turn it off in VS Code Settings globally or set `"sweetiebot.caseOnlyRenameDetection": false` in a repository's `.vscode/settings.json` to opt out there. The group disappears when disabled and returns when enabled.
+- **Case-only filename renames** appear in a separate Source Control group even when Git ignores capitalization changes. Select the entry and confirm **Stage rename** to record the exact new spelling in Git; scanning never changes the index, and ambiguous names are skipped. The `sweetiebot.caseOnlyRenameDetection` setting defaults to `true`; turn it off in Magic Settings globally or set `"sweetiebot.caseOnlyRenameDetection": false` in a repository's `.vscode/settings.json` to opt out there. The group disappears when disabled and returns when enabled.
 - **Post-commit Markdown spellcheck** is **off by default**. When enabled, it proposes changed Markdown prose as unstaged edits for review in **Spellchecks Performed**. Keep or discard reviewed changes before a follow-up commit.
-- **Spellcheck Only** is a separate manual action. The native ChatGPT browser session follows `sweetiebot.chatgptReviewProjectUrl` if configured, otherwise it inherits `sweetiebot.chatgptProjectUrl` (or uses regular chats when neither is set). An inaccessible Project fails rather than silently submitting outside it.
+- **Spellcheck Only** reviews text using the configured local spellcheck model and previews the result in an editor. It never opens ChatGPT or uses a ChatGPT Project.
 
-**Sweetiebot: Suggest Commit Title with ChatGPT Project** is an optional, explicitly initiated command. After your confirmation, it sends a bounded staged diff to the signed-in ChatGPT browser and previews a suggested title. It only fills the Source Control message box after your approval, without committing. It uses the dedicated optional `sweetiebot.chatgptReviewProjectUrl` if present, or the shared `sweetiebot.chatgptProjectUrl` otherwise. **Automatic** commit-title generation and the post-commit Markdown spellchecker continue using local Ollama, including unattended jobs; configuring a ChatGPT Project does not change their model provider.
+**Sweetiebot: Suggest Commit Title Locally** previews a suggested title from a bounded staged diff using the configured local commit model. It fills the Source Control message box only after approval, without committing. ChatGPT Project settings do not affect native inference.
 
 To keep post-commit Markdown spellcheck enabled globally while disabling it in one repository, add to that repository's `.vscode/settings.json`:
 
@@ -210,7 +233,7 @@ Workspace Search is a **local file index**, not a complete historical archive of
 **Codex → Time → Show cannon** (off by default) enables Flawless-GPT’s cannon and minute counter beside active **Working for** and completed **Worked for** durations in the Codex sidebar. Precise elapsed times remain available, and the cannon takes priority over the Hide chat timestamps activity-label substitution.
 
 ```sh
-git config --global scm-toolkit.codex-show-cannon true
+git config --global sweetiebot.codex-show-cannon true
 python3 scripts/install.py --codex-only
 ```
 
@@ -225,13 +248,15 @@ Prefer the live settings page for the current option names and defaults rather t
 
 | Symptom | First checks |
 | --- | --- |
-| Customizations disappeared after an update | **Output → Sweetie Bot app repair**; app version, supported patch anchors, permissions; `python3 scripts/install.py --check` |
+| Customizations disappeared after an update | **Output → Sweetiebot app repair**; app version, supported patch anchors, permissions; `python3 scripts/install.py --check` |
 | Commit title/model failure | Ollama running locally, selected model installed, available memory; `~/Library/Logs/Sweetiebot/sweetiebot.log` |
 | Git command fails with `No module named 'toolkit_settings'` (sometimes through `git-auto-title`) | Update the source checkout and rerun `bash scripts/install.command`. The installer restores the wrapper's sibling Python dependencies and migrates the legacy `git-auto-title` executable to the canonical wrapper. Avoid bypassing the wrapper for commits, pushes, or branch changes while background jobs may be unfinished. |
 | Pending background commit or push | Read the queued job's status; avoid amending, resetting, or forcing a push while title finalization is pending |
 | New PR button cannot publish | Published branch and unchanged head SHA, local Kefania service, GitHub App/CLI access, active PR workspace |
 | Merge action is unavailable | Live head/base, merge conflicts, status checks, rulesets, attribution requirements, and stacked dependencies |
 | Workspace Search is incomplete | Selected search scope, indexing exclusions/limits, local embedding model, and Search settings |
+
+The shared local inference scheduler accepts at most 64 pending requests per OS account, independently of active requests. Eight pending slots are reserved for interactive work; normal and background requests share the remaining capacity. When admission is full, callers receive a retryable queue-full error instead of growing the queue or automatically replaying work. Cancelled, timed-out, and abandoned tickets free capacity. Update all installed helpers to enforce this bound across clients.
 
 Most model inference stays on local Ollama. Operational diagnostics are designed to avoid logging raw staged diffs, prompts, and model responses. If you need to remove the toolkit, use the supported installer/uninstall workflow for the version you installed; do not blindly delete linked worktrees or their Git metadata.
 

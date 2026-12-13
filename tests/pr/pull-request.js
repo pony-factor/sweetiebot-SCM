@@ -3,6 +3,8 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
+const { normalizePonyProfile } = require('../../extension/codex/pony-profile');
+const { resolveForkPullRequestTarget, chooseForkPullRequestTarget } = require('../../extension/github/fork-pr-target');
 const {
   codexConversationUrl,
   conversationSourceLinks,
@@ -22,7 +24,7 @@ const {
 
 async function run() {
   assert.equal(await readLudicrousMode(async (_git, args) => {
-    assert.deepEqual(args, ['config', '--global', '--type=bool', '--get', 'scm-toolkit.ludicrous-mode']);
+    assert.deepEqual(args, ['config', '--global', '--type=bool', '--get', 'sweetiebot.ludicrous-mode']);
     return {stdout:'true\n'};
   }), true);
   assert.equal(await readLudicrousMode(async () => ({stdout:'false\n'})), false);
@@ -35,9 +37,78 @@ async function run() {
     assert.equal(githubRepository(remote), undefined);
   }
 
+
+  const readRepository = async endpoint => {
+    if (endpoint === 'repos/owner/fork') return { full_name: 'owner/fork', fork: true, parent: { full_name: 'upstream/project' } };
+    if (endpoint === 'repos/upstream/project') return { full_name: 'upstream/project', default_branch: 'main' };
+    throw new Error('Unexpected endpoint: ' + endpoint);
+  };
+  const target = await resolveForkPullRequestTarget({}, 'https://github.com/owner/fork', 'main', readRepository);
+  assert.deepEqual(target, { repository: 'upstream/project',
+    repositoryUrl: 'https://github.com/upstream/project', headRepository: 'owner/fork',
+    base: 'main', forkBase: 'main', fork: true });
+  const unreadable = await resolveForkPullRequestTarget({}, 'https://github.com/owner/fork', 'main',
+    async endpoint => {
+      if (endpoint === 'repos/owner/fork') return { full_name: 'owner/fork', fork: true,
+        parent: { full_name: 'upstream/project' } };
+      throw new Error('GitHub request failed (HTTP 403)');
+    });
+  assert.equal(unreadable.upstreamAccessError, 'GitHub request failed (HTTP 403)');
+  const ordinary = await resolveForkPullRequestTarget({}, 'https://github.com/owner/fork', 'main',
+    async () => ({ full_name: 'owner/fork', fork: false }));
+  assert.equal(ordinary.headRepository, undefined);
+  let choices = ['Try upstream', 'Open PR in my fork'];
+  const prompts = [];
+  const fakeVscode = { window: { async showWarningMessage(message, _options, ...actions) {
+    prompts.push({ message, actions });
+    return choices.shift();
+  } } };
+  const fallback = await chooseForkPullRequestTarget(fakeVscode, '/workspace/fork', target, 'topic',
+    { checkApp: async () => false, run: async (_root, input) => {
+      assert.equal(input.repository, 'upstream/project');
+      assert.equal(input.headRepository, 'owner/fork');
+      throw new Error('GitHub request failed (HTTP 403)');
+    } });
+  assert.equal(fallback.repository, 'owner/fork');
+  assert.equal(fallback.base, 'main');
+  assert.equal(fallback.fallbackToFork, true);
+  choices = ['Open PR in my fork'];
+  const unreadableChoice = await chooseForkPullRequestTarget(fakeVscode, '/workspace/fork',
+    unreadable, 'topic', { checkApp: async () => false });
+  assert.equal(unreadableChoice.repository, 'owner/fork');
+  assert.equal(unreadableChoice.fallbackToFork, true);
+  assert.match(prompts[0].message, /upstream/);
+  assert.match(prompts[1].message, /NOT create a PR on upstream/);
+  choices = ['Try upstream', undefined];
+  assert.equal(await chooseForkPullRequestTarget(fakeVscode, '/workspace/fork', target, 'topic',
+    { checkApp: async () => false, run: async () => { throw new Error('GitHub request failed (HTTP 403)'); } }),
+    undefined, 'Declining fork/main must cancel without publishing');
+  choices = ['Try upstream'];
+  let probes = 0;
+  const selected = await chooseForkPullRequestTarget(fakeVscode, '/workspace/fork', target, 'topic',
+    { checkApp: async () => false, run: async () => { probes++; } });
+  assert.equal(selected.repository, 'upstream/project');
+  assert.equal(probes, 1);
+  assert.deepEqual(prompts[0].actions, ['Try upstream', 'Open PR in my fork'],
+    'Upstream must remain the first (default) modal action');
+  const nonMainFork = await resolveForkPullRequestTarget({}, 'https://github.com/owner/fork', 'main',
+    async endpoint => endpoint === 'repos/owner/fork'
+      ? { full_name: 'owner/fork', fork: true, default_branch: 'develop', parent: { full_name: 'upstream/project' } }
+      : { full_name: 'upstream/project', default_branch: 'main' });
+  choices = ['Open PR in my fork'];
+  const directFork = await chooseForkPullRequestTarget(fakeVscode, '/workspace/fork', nonMainFork, 'topic',
+    { checkApp: async () => false, run: async () => { assert.fail('Direct fork choice must not probe upstream'); } });
+  assert.deepEqual(directFork, { repository: 'owner/fork', repositoryUrl: 'https://github.com/owner/fork',
+    base: 'develop', fallbackToFork: true });
+  choices = [undefined];
+  assert.equal(await chooseForkPullRequestTarget(fakeVscode, '/workspace/fork', target, 'topic',
+    { checkApp: async () => false, run: async () => { assert.fail('Cancellation must not probe upstream'); } }), undefined);
+  assert.deepEqual(await chooseForkPullRequestTarget(fakeVscode, '/workspace/fork', nonMainFork, 'topic',
+    { priorDecision: 'fork-main', checkApp: async () => { assert.fail('Handoff must not recheck upstream'); } }), directFork);
+
   assert.equal(
     kefaniaRulesPath('/workspace/project'),
-    path.join('/workspace', 'kefania', 'PULL_REQUEST.md')
+    path.join('/workspace', '.kefania', 'PULL_REQUEST.md')
   );
 
   const ponyCatalog = JSON.parse(
@@ -50,68 +121,31 @@ async function run() {
   assert.equal(celena.packId, 'idw-comics');
   assert.equal(celena.source, undefined, 'Built-in source URLs now live in Kefania');
   assert(ponyCatalog.packs.every(pack => !pack.sources), 'Migrated catalog sources must not remain duplicated');
-  const legacyCelena = matchSweetiebotPonyCatalog('magical-ponycelena', ponyCatalog);
-  assert.equal(legacyCelena.slug, 'magical-ponycelena');
-  assert.equal(legacyCelena.canonicalSlug, 'celena');
-  assert.equal(legacyCelena.name, 'Celena');
-  assert.equal(legacyCelena.source, celena.source);
-  assert.equal((await readSweetiebotPony('magical-ponycelena')).name, 'Celena');
-  assert.equal(ponyCatalog.packs.flatMap(pack => pack.names).filter(name => name === 'celena').length, 1);
-  // Every corrected branch remains recognizable without appearing as a new branch option.
-  const legacyNames = {
-    'athletic-dancerflashdancer': 'flashdancer',
-    'builder-ponyambrosia': 'ambrosia',
-    'clerkraspberry-vinaigrette': 'raspberry-vinaigrette',
-    'inquisitive-shopperrainbowshine': 'rainbowshine',
-    'librarianamethyst-maresbury': 'amethyst-maresbury',
-    'masseuse-ponyquake': 'quake-masseuse',
-    'nasal-ponypretzel': 'pretzel',
-    'posh-ponycayenne': 'cayenne-canterlot',
-    'pushy-ponyturf': 'turf',
-    'salesponyjasmine-leaf': 'jasmine-leaf',
-    'serene-dignitaryimmemoria': 'immemoria',
-    'announcer-ponymadden': 'madden',
-    'astro-ponyneptunio': 'neptunio',
-    'caballerons-bandolerobiff': 'biff',
-    'caballerons-brigandrogue': 'rogue',
-    'caballerons-thugwithers': 'withers',
-    'clumsy-clownsponypratfall': 'pratfall',
-    'coloraturas-stylistlimelight': 'limelight',
-    'dancing-clownsponycaramel': 'caramel',
-    'elite-ponyponet': 'ponet',
-    'emt-ponyhermes': 'hermes',
-    'eyeshade-ponykarat': 'karat',
-    'henchponypickpocket': 'pickpocket',
-    'horticultural-pegasusevergreen': 'evergreen',
-    'messy-stallionpigpen': 'pigpen',
-    'pegasus-dadnightjar': 'nightjar',
-    'sandbars-dadbeachcomber': 'beachcomber',
-    'security-guardlockdown': 'lockdown',
-    'snide-bullyscore': 'score',
-    'train-conductorsteamer': 'steamer',
-    'clever-schoolponyboysenberry': 'boysenberry',
-    'rookie-archaeologistgentiana': 'gentiana',
-    'the-great-and-powerfultwily': 'twily',
-  };
-  assert.equal(Object.keys(legacyNames).length + 1, 34); // Celena is tested above.
+  assert(ponyCatalog.packs.every(pack => !pack.aliases));
+  for (const slug of ['flim', 'flam']) {
+    assert.equal(matchSweetiebotPonyCatalog(slug, ponyCatalog).packId, 'g4-stallions');
+  }
   const allSelectableNames = ponyCatalog.packs.flatMap(pack => pack.names);
-  const correctedNames = new Set([...Object.values(legacyNames), 'celena']);
-  assert.equal(correctedNames.size, 34);
-  for (const name of correctedNames) {
-    assert.equal(allSelectableNames.filter(candidate => candidate === name).length, 1,
-      `${name} must be offered in exactly one built-in pony pack`);
+  assert.equal(new Set(allSelectableNames).size, allSelectableNames.length, 'Catalog slugs must be unique');
+  for (const pack of ponyCatalog.packs) {
+    for (const slug of pack.names) {
+      const match = matchSweetiebotPonyCatalog(slug, ponyCatalog);
+      assert.equal(match?.canonicalSlug, slug);
+      assert.equal(match?.packId, pack.id);
+    }
   }
-  for (const [old, target] of Object.entries(legacyNames)) {
-    const legacy = matchSweetiebotPonyCatalog(old, ponyCatalog);
-    const canonical = matchSweetiebotPonyCatalog(target, ponyCatalog);
-    assert(canonical, `Missing target: ${target}`);
-    assert(legacy, `Missing legacy alias: ${old}`);
-    assert.equal(legacy.slug, old);
-    assert.equal(legacy.packId, canonical.packId);
-    assert.equal(legacy.name, canonical.name || target.split('-').map(part => part[0].toUpperCase() + part.slice(1)).join(' '));
-    assert.equal(legacy.source, canonical.source);
-    assert(!ponyCatalog.packs.some(pack => pack.names.includes(old)));
-  }
+  const exactCatalog = { packs: [{ id: 'example', names: ['sample-pony'], aliases: { 'old-slug': 'sample-pony' } }] };
+  assert.equal(matchSweetiebotPonyCatalog('sample-pony', exactCatalog).canonicalSlug, 'sample-pony');
+  assert.equal(matchSweetiebotPonyCatalog('old-slug', exactCatalog), undefined);
+  const frazzleRock = matchSweetiebotPonyCatalog('frazzle-rock', ponyCatalog);
+  assert.equal(frazzleRock.canonicalSlug, 'frazzle-rock');
+  assert.equal(normalizePonyProfile(frazzleRock).name, 'Frazzle Rock');
+  assert.equal(frazzleRock.packId, 'g4-mares');
+  assert.equal(allSelectableNames.filter(name => name === 'frazzle-rock').length, 1);
+  const pretzelTwist = matchSweetiebotPonyCatalog('pretzel-twist', ponyCatalog);
+  assert.equal(pretzelTwist.canonicalSlug, 'pretzel-twist');
+  assert.equal(normalizePonyProfile(pretzelTwist).name, 'Pretzel Twist');
+  assert.equal(allSelectableNames.filter(name => name === 'pretzel-twist').length, 1);
   assert.equal(matchSweetiebotPonyCatalog('quake-masseuse', ponyCatalog).name, 'Quake');
   assert.equal(matchSweetiebotPonyCatalog('cayenne-canterlot', ponyCatalog).name, 'Cayenne');
   assert.equal(matchSweetiebotPonyCatalog('quake', ponyCatalog).packId, 'g4-stallions');
@@ -145,8 +179,10 @@ async function run() {
   const codexSource = { kind: 'codex', uuid: '019c56c3-06fc-7db3-a928-9c3607e17129',
     url: codexConversationUrl('019c56c3-06fc-7db3-a928-9c3607e17129'),
     desktopUrl: 'codex://threads/019c56c3-06fc-7db3-a928-9c3607e17129' };
-  assert.equal(conversationSourceLinks({ ...codexSource, desktopUrl: undefined }).desktop, undefined,
-    'Do not invent a Desktop link when Codex did not copy one');
+  assert.equal(conversationSourceLinks({ ...codexSource, desktopUrl: undefined }).desktop, codexSource.desktopUrl,
+    'Derive the Desktop link from the same thread ID as Local when native copy is unavailable');
+  assert.equal(conversationSourceLinks({ ...codexSource, desktopUrl: 'codex://threads/11111111-2222-4333-8444-555555555555' }).desktop,
+    codexSource.desktopUrl, 'An invalid copied route falls back to the originating thread');
   assert.equal(conversationSourceLinks({ ...codexSource, desktopUrl: codexSource.desktopUrl + '?host=remote' }).desktop,
     codexSource.desktopUrl + '?host=remote', 'Preserve the copied native route parameters');
   const stored = { [codexSource.uuid]: share };
@@ -169,12 +205,15 @@ async function run() {
     desktop: 'codex://threads/' + codexSource.uuid });
   const decorated = appendSourceDetails('Actual change.', { ...codexSource, sharedUrl: share });
   assert(decorated.endsWith(sourceDetailsMarkdown({ ...codexSource, sharedUrl: share })));
-  assert.match(decorated, /<summary>Source links<\/summary>/);
+  assert.match(decorated, /<summary>🔗 Source<\/summary>/);
   assert(!decorated.includes('**Privacy:**'));
   assert(decorated.includes('[Local](' + codexConversationUrl(codexSource.uuid) + ')'));
   assert.equal(new URL(codexLinks.local).searchParams.get('url'),
     `vscode://openai.chatgpt/local/${codexSource.uuid}`);
-  assert(decorated.includes('[Desktop](codex://threads/' + codexSource.uuid + ')'));
+  const desktopWeb = new URL(decorated.match(/\[Desktop\]\(([^)]+)\)/)[1]);
+  assert.equal(desktopWeb.origin,'https://wooten.link','Desktop links use the independent HTTPS launcher');
+  assert.equal(desktopWeb.pathname,'/codex/'+codexSource.uuid);
+  assert.equal(desktopWeb.searchParams.get('url'),null,'Default native links need no query parameters');
   assert.equal(appendSourceDetails(decorated, { ...codexSource, sharedUrl: share }), decorated);
   assert(!appendSourceDetails('Local only.', codexSource).includes('[Online]('),
     'Unavailable web links must be omitted');
@@ -203,7 +242,7 @@ async function run() {
     instructions: '', source: unlinkedSource
   });
   assert.match(unlinkedPrompt, /omit the entire Source links disclosure/);
-  assert(!unlinkedPrompt.includes('<summary>Source links</summary>'));
+  assert(!unlinkedPrompt.includes('<summary>🔗 Source</summary>'));
   assert(!unlinkedPrompt.includes('End the published PR description with exactly this expandable'));
   assert.equal(appendSourceDetails('Body.\n\n' + sourceDetailsMarkdown(codexSource), unlinkedSource),
     'Body.', 'New-style source footers also disappear without links');
@@ -310,8 +349,11 @@ async function run() {
 
   let callback;
   let eligibilityCallback;
+  let duplicateCallback;
+  let activeDraft = false;
   let setupCallback;
   let shareCallback;
+  let captureCallback;
   let sharedInput;
   const sharedState = new Map();
   let uriHandler;
@@ -336,6 +378,8 @@ async function run() {
   let nativeShareCalls = 0;
   let ludicrousMode = false;
   let commitWait;
+  let onComparison;
+  let publishedHead = 'a'.repeat(40);
   let contextReads = 0;
   let contextFailure;
   let aheadBy = 1;
@@ -346,10 +390,12 @@ async function run() {
     { url: 'https://x.com/cheekibat/status/2111066237820133658', label: 'Artwork and context' },
   ];
   const cacheOperations = [];
+  const artworkLookups = [];
   let publicationFailure;
   let existingPullRequest;
   let repeatedStartingBase = false;
   const informationMessages = [];
+  const warningMessages = [];
   const vscode = {
     workspace: { getConfiguration(section) {
       assert.equal(section, 'sweetiebot');
@@ -367,7 +413,7 @@ async function run() {
          assert.match(options.prompt, /included in future PR descriptions/);
          return sharedInput;
        },
-      async showWarningMessage() {},
+      async showWarningMessage(message) { warningMessages.push(message); },
       showErrorMessage() { return new Promise(() => {}); },
     },
     ProgressLocation: { Notification: 1 },
@@ -381,7 +427,9 @@ async function run() {
     commands: {
       registerCommand(id, handler) {
         if (id === 'sweetiebot.openPullRequestChat') callback = handler;
+        else if (id === 'sweetiebot.capturePullRequestSource') captureCallback = handler;
         else if (id === 'sweetiebot.pullRequestEligibility') eligibilityCallback = handler;
+        else if (id === 'sweetiebot.warnAboutDuplicatePullRequest') duplicateCallback = handler;
         else if (id === 'sweetiebot.explainPullRequestSetup') setupCallback = handler;
          else if (id === 'sweetiebot.setCodexSharedConversationUrl') shareCallback = handler;
         else assert.fail('Unexpected command: ' + id);
@@ -389,12 +437,21 @@ async function run() {
       },
       async getCommands() {
         return browserAvailable
-          ? ['workbench.action.browser.open', 'workbench.action.moveEditorToNewWindow', ...(codexSnapshot ? ['sweetiebot.readCodexConversation'] : [])]
+          ? ['workbench.action.browser.open', 'workbench.action.moveEditorToNewWindow',
+            ...(codexSnapshot ? ['sweetiebot.readCodexConversation', 'sweetiebot.readCodexIdentity',
+              'sweetiebot.readCodexMarkdown', 'sweetiebot.readCodexDeeplink'] : [])]
           : [];
       },
       async executeCommand(id, ...args) {
-        if (id === 'sweetiebot.readCodexConversation') return codexSnapshot;
-        if (id === 'sweetiebot.shareCodexConversation') { nativeShareCalls++; return { ...codexSnapshot.source, sharedUrl: share }; }
+        if (id === 'sweetiebot.kefaniaThemeColors') return null;
+        if (id === 'sweetiebot.readCodexConversation' || id === 'sweetiebot.readCodexMarkdown') return codexSnapshot;
+        if (id === 'sweetiebot.readCodexIdentity') return { threadId: codexSnapshot?.source?.uuid };
+        if (id === 'sweetiebot.readCodexDeeplink') return { source: codexSnapshot?.source };
+        if (id === 'sweetiebot.shareCodexConversation') {
+          assert.deepEqual(args, [codexSource.uuid, { explicitNewPullRequest: true }]);
+          nativeShareCalls++;
+          return { ...codexSnapshot.source, sharedUrl: share };
+        }
         calls.push({ id, args });
       }
     }
@@ -405,21 +462,33 @@ async function run() {
   } };
   registerPullRequestCommand(vscode, context, {
     findOpenPullRequest: async () => existingPullRequest,
-    verifyPublishedBranch: async () => {},
-    pendingPRCommits: async () => commitWait,
+    hasActivePRDraft: async () => activeDraft,
+    trackPRDraft: async () => ({ id: 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee', handoff() {}, dispose() {} }),
+    resolveForkPullRequestTarget: async (_vscode, repositoryUrl, base) => ({
+      repository: repositoryUrl.slice('https://github.com/'.length), repositoryUrl, base
+    }),
+    verifyPublishedBranch: async () => publishedHead,
+    pendingPRCommits: async () => {
+      if (!commitWait) return;
+      const wait = commitWait;
+      return async () => {
+        if (commitWait === wait) commitWait = undefined;
+        await wait();
+      };
+    },
     readLudicrousMode: async () => ludicrousMode,
     async launchPRSession(_vscode, _context, root, options) {
       if (!launchInSeparateWorkspace) return false;
       sessionLaunches.push({ root, options });
       return true;
     },
-    async runKefania(repositoryPath, input, options) {
+    async runKefania(repositoryPath, input) {
       assert.equal(repositoryPath, uri.fsPath);
-      assert.equal(options.botOnly, true);
       if (input.contextOnly) {
         contextReads++;
         if (contextFailure) throw contextFailure;
-        return { aheadBy, headSha: 'a'.repeat(40), files: [],
+        const headSha = onComparison?.() || publishedHead;
+        return { aheadBy, headSha, files: [],
           newPullRequest: existingPullRequest
             ? { allowed: false, reason: 'open-pr', pullRequest: existingPullRequest }
             : repeatedStartingBase
@@ -446,6 +515,11 @@ async function run() {
         : undefined;
     },
     showPony: async input => { shownPonies.push(input); },
+    openKefaniaArtwork: async (repositoryPath, pony) => {
+      assert.equal(repositoryPath, uri.fsPath);
+      artworkLookups.push(pony);
+      return { list: async () => [], save: async () => { throw new Error('Unexpected artwork save'); } };
+    },
     cachePony: async input => {
       cacheOperations.push(input);
       if (input.action === 'get') return cachedProfile
@@ -457,6 +531,10 @@ async function run() {
   });
 
   codexSnapshot = { source: codexSource, text: 'A previously shared Codex conversation' };
+  const captured = await captureCallback();
+  assert.equal(captured.source.uuid, codexSource.uuid);
+  assert.equal(captured.text, codexSnapshot.text);
+  assert.equal(nativeShareCalls, 0, 'Capturing a queued PR source must not publish the chat');
   sharedInput = share;
   assert.equal(await shareCallback(), true);
   assert.equal(sourceWithSharedConversationUrl(context, codexSource).sharedUrl, share);
@@ -489,12 +567,125 @@ async function run() {
   assert.equal(sessionLaunches.at(-1).options.source.sharedUrl, undefined,
     'Opting out must not silently reattach a previously saved public snapshot');
   assert.equal(sessionLaunches.at(-1).options.conversationContext, 'Unanswered PR intent');
+  const beforeCaptureFailure = vscode.commands.executeCommand;
+  vscode.commands.executeCommand = async (id, ...args) => {
+    if (id === 'sweetiebot.readCodexIdentity') {
+      throw Error('The active Codex chat changed during capture.');
+    }
+    return beforeCaptureFailure(id, ...args);
+  };
+  const resumedDraft = await callback(uri, { branch: 'draft', remote: 'origin', base: 'main' });
+  assert.equal(resumedDraft.launched, true, 'An interrupted capture must not block PR drafting');
+  assert.equal(sessionLaunches.at(-1).options.source, undefined,
+    'Never substitute a different chat after a branch switch');
+  assert.equal(sessionLaunches.at(-1).options.conversationContext, '',
+    'Do not send a partial or stale transcript');
+  assert.match(warningMessages.at(-1), /^Could not identify the originating Codex chat.*active Codex chat changed/);
+  vscode.commands.executeCommand = beforeCaptureFailure;
   autoShareCodexChat = true;
-  const unshared = await callback(uri, { branch: 'draft', remote: 'origin', base: 'main' });
+  const unshared = await callback(uri, { branch: 'draft', remote: 'origin', base: 'main',
+    explicitNewPullRequest: true });
   assert.equal(unshared.launched, true, 'A failed public Share cannot block PR drafting');
   assert.equal(sessionLaunches.at(-1).options.conversationContext, 'Unanswered PR intent');
+  assert.equal(sessionLaunches.at(-1).options.source.desktopUrl, codexSource.desktopUrl,
+    'A failed Share must not discard a successful native deeplink');
+  assert.match(warningMessages.at(-1), /^The chat could not be shared\./,
+    'Share failures must use the native warning notification without a prefixed emoji');
   autoShareCodexChat = false;
+
+  // Markdown, deeplink, and public Share must be separately recoverable.
+  const captureWarnings = [];
+  const originalShowWarning = vscode.window.showWarningMessage;
+  vscode.window.showWarningMessage = async message => { captureWarnings.push(message); };
+  autoShareCodexChat = true;
+  vscode.commands.executeCommand = async (id, ...args) => {
+    if (id === 'sweetiebot.readCodexMarkdown') {
+      throw new Error('Native Markdown export failed.');
+    }
+    return regularExecute(id, ...args);
+  };
+  const shareBeforeMarkdownFailure = nativeShareCalls;
+  const continuedDraft = await callback(uri, { branch: 'draft', remote: 'origin', base: 'main',
+    explicitNewPullRequest: true });
+  assert.equal(continuedDraft.launched, true, 'Markdown capture failure must not block PR drafting');
+  assert.equal(nativeShareCalls, shareBeforeMarkdownFailure + 1,
+    'Share must still run when Markdown copy fails');
+  assert.equal(sessionLaunches.at(-1).options.source.uuid, codexSource.uuid);
+  assert.equal(sessionLaunches.at(-1).options.source.desktopUrl, codexSource.desktopUrl,
+    'Failed Markdown capture must not suppress the native deeplink');
+  assert.equal(sessionLaunches.at(-1).options.source.sharedUrl, share,
+    'Failed Markdown capture must not suppress public Share');
+  assert.equal(sessionLaunches.at(-1).options.conversationContext, '',
+    'An unavailable Markdown export cannot be replaced by guessed transcript text');
+  assert.equal(captureWarnings.length, 1);
+  assert.match(captureWarnings[0], /^Could not copy the originating Codex chat Markdown/,
+    'Markdown failure must use a native warning notification without a prefixed emoji');
+
+  // The inverse failure must keep the valid transcript and still try Share.
+  vscode.commands.executeCommand = async (id, ...args) => {
+    if (id === 'sweetiebot.readCodexDeeplink') {
+      throw new Error('Native deeplink copy failed.');
+    }
+    return regularExecute(id, ...args);
+  };
+  const shareBeforeDeeplinkFailure = nativeShareCalls;
+  const withoutDeeplink = await callback(uri, { branch: 'draft', remote: 'origin', base: 'main',
+    explicitNewPullRequest: true });
+  assert.equal(withoutDeeplink.launched, true);
+  assert.equal(nativeShareCalls, shareBeforeDeeplinkFailure + 1,
+    'Deeplink copy failure must not suppress the public Share step');
+  assert.equal(sessionLaunches.at(-1).options.conversationContext, 'Unanswered PR intent');
+  assert.equal(sessionLaunches.at(-1).options.source.desktopUrl, undefined,
+    'Do not fabricate a desktop route after a failed native deeplink');
+  assert.equal(sessionLaunches.at(-1).options.source.sharedUrl, share);
+  assert.equal(captureWarnings.length, 2);
+  assert.match(captureWarnings[1], /^Could not copy the originating Codex deeplink/,
+    'Deeplink failure must use a native warning notification without a prefixed emoji');
+
+  // If identity itself is unverified, none of the copied links may be
+  // attributed to a different Codex chat.
+  vscode.commands.executeCommand = async (id, ...args) => {
+    if (id === 'sweetiebot.readCodexIdentity') {
+      throw new Error('The active Codex chat changed during capture.');
+    }
+    return regularExecute(id, ...args);
+  };
+  const shareBeforeIdentityFailure = nativeShareCalls;
+  const withoutIdentity = await callback(uri, { branch: 'draft', remote: 'origin', base: 'main',
+    explicitNewPullRequest: true });
+  assert.equal(withoutIdentity.launched, true);
+  assert.equal(nativeShareCalls, shareBeforeIdentityFailure,
+    'Unverified chat identity must not initiate public sharing');
+  assert.equal(sessionLaunches.at(-1).options.source, undefined,
+    'Do not attach a source from an unverified thread');
+  assert.equal(sessionLaunches.at(-1).options.conversationContext, '');
+  assert.equal(captureWarnings.length, 3);
+  assert(captureWarnings.every(message => !message.startsWith('⚠️')),
+    'Warning message text must not duplicate the native notification icon');
+  assert.match(captureWarnings[2], /^Could not identify the originating Codex chat/,
+    'Identity failure must use a native warning notification without a prefixed emoji');
+  assert.match(captureWarnings[2], /active Codex chat changed during capture/);
+  vscode.window.showWarningMessage = originalShowWarning;
   vscode.commands.executeCommand = regularExecute;
+
+  const queuedOptions = { branch: 'draft', remote: 'origin', base: 'main',
+    explicitNewPullRequest: true, source: captured.source, conversationContext: captured.text };
+  const beforeQueuedShare = nativeShareCalls;
+  const queuedDraft = await callback(uri, queuedOptions);
+  assert.equal(queuedDraft.launched, true);
+  assert.equal(nativeShareCalls, beforeQueuedShare + 1,
+    'New PR must still invoke native Share after the picker captures source metadata');
+  const queuedSource = sessionLaunches.at(-1).options.source;
+  assert.equal(queuedSource.sharedUrl, share);
+  assert.equal(conversationSourceLinks(queuedSource).online, share);
+  assert.equal(sessionLaunches.at(-1).options.conversationContext, captured.text);
+
+  const previouslyCopied = share.replace(/e$/, 'f');
+  await callback(uri, { ...queuedOptions, source: { ...queuedSource, sharedUrl: previouslyCopied } });
+  assert.equal(nativeShareCalls, beforeQueuedShare + 1, 'Reuse an already captured share link');
+  assert.equal(conversationSourceLinks(sessionLaunches.at(-1).options.source).online, previouslyCopied);
+
+  autoShareCodexChat = false;
   codexSnapshot = undefined;
   launchInSeparateWorkspace = false;
 
@@ -507,6 +698,7 @@ async function run() {
     source: chatSource
   });
   assert.equal(shownPonies.length, 0, 'Pony information appears only in the confirmation window');
+  assert.equal(artworkLookups.at(-1)?.packId, 'test-pack', 'Artwork uses the selected pony without accessing a real Kefania installation');
   assert.equal(calls.length, 3);
   assert.equal(calls[0].id, 'workbench.action.browser.open');
   assert.equal(calls[2].id, 'workbench.action.browser.open');
@@ -533,7 +725,7 @@ async function run() {
   assert.match(calls[0].args[0].url, /^http:\/\/127\.0\.0\.1:/);
   assert.match(openedPrompt, /Do not publish through any GitHub connector/);
   assert.match(openedPrompt, /primary sources/);
-  assert.match(openedPrompt, /codex-pony\[bot\]/);
+  assert.match(openedPrompt, /Sweetiebot handles publication and any required disclosure image locally/);
   assert.equal(calls[2].args[0].openToSide, true, 'Pony research opens beside the PR draft');
   const firstConfirmation = calls[0].args[0].url;
   const savedProfile = 'Berry Punch — sourced profile with https://example.org/pony';
@@ -549,8 +741,12 @@ async function run() {
   calls.length = 0;
   await callback(uri, { branch: 'draft', remote: 'origin', base: 'main', source: chatSource });
   assert.deepEqual(calls.map(call => call.id), [
-    'workbench.action.browser.open', 'workbench.action.browser.open'
-  ], 'Cache hits omit the independent pony research ChatGPT tab');
+    'workbench.action.browser.open', 'workbench.action.browser.open', 'workbench.action.browser.open'
+  ], 'Cache hits open an independent artwork-only research tab');
+  const enrichmentPrompt = new URLSearchParams(new URL(calls[2].args[0].url).hash.slice(1)).get('q');
+  assert.match(enrichmentPrompt, /already-cached pony/);
+  assert(enrichmentPrompt.includes('https://example.org/pony'), 'Previously known links are excluded');
+  assert(!enrichmentPrompt.includes('headSha'));
   const cachedConfirmation = calls[0].args[0].url;
   const cachedState = await (await fetch(cachedConfirmation + '/state')).json();
   assert.equal(cachedState.profile, savedProfile, 'Cached results immediately appear in the new confirmation');
@@ -559,6 +755,18 @@ async function run() {
   assert.equal((await (await fetch(cachedConfirmation + '/state')).json()).ludicrousMode, true, 'The Kefania dialog reads the current magic-wand preference');
   ludicrousMode = false;
   assert.equal(cachedState.draft, undefined, 'PR drafting remains independent');
+  assert.equal(cachedState.artworkRefreshPending, true);
+  const priorPuts = cacheOperations.filter(item => item.action === 'put').length;
+  const artMarkdown = '[![Artist](https://example.com/new.png)](https://example.com/new-post)';
+  const artResponse = await fetch(cachedConfirmation + '/pony', {method:'POST',
+    headers:{Origin:new URL(cachedConfirmation).origin,'Content-Type':'application/json'},
+    body:JSON.stringify({profile:artMarkdown})});
+  assert.equal(artResponse.status, 200);
+  const enrichedState = await (await fetch(cachedConfirmation + '/state')).json();
+  assert.equal(enrichedState.profile, savedProfile);
+  assert.equal(enrichedState.ponyArt, artMarkdown);
+  assert.equal(enrichedState.artworkRefreshPending, false);
+  assert.equal(cacheOperations.filter(item => item.action === 'put').length, priorPuts, 'Enrichment cannot overwrite the saved biography');
   cachedProfile = undefined;
   const draftPath = openedPrompt.match(/http:\/\/127\.0\.0\.1:\d+(\/kefania-draft\/[0-9a-f-]{36})/)[1];
   assert.equal(browserOptions.openToSide, false);
@@ -589,6 +797,21 @@ async function run() {
   assert.equal(await setupCallback('GitHub request failed (HTTP 503).'), true);
   assert.deepEqual(warning.slice(1), ['Retry'], 'Other failures must not claim the app needs installation');
 
+  activeDraft = true;
+  const draftOptions = { branch: 'draft', base: 'main', remote: 'origin', explicitNewPullRequest: true };
+  assert.equal((await eligibilityCallback(uri, draftOptions)).reason, 'drafting');
+  calls.length = 0;
+  assert.deepEqual(await callback(uri, draftOptions), { drafting: true });
+  assert.match(warning[0], /already being drafted/);
+  assert.deepEqual(calls, [], 'An active draft must block any unconfirmed duplicate launch');
+  warningChoice = 'Bypass';
+  launchInSeparateWorkspace = true;
+  assert.equal((await callback(uri, draftOptions)).launched, true);
+  assert.equal(sessionLaunches.at(-1).options.allowDuplicatePR, true,
+    'A confirmed override survives independent workspace handoff');
+  warningChoice = undefined;
+  activeDraft = false;
+
   // Repeated clicks must reuse an open PR for the head even if its base differs.
   existingPullRequest = { number: 42, url: 'https://github.com/owner/repo/pull/42', head: 'draft', base: 'release' };
   launchInSeparateWorkspace = true;
@@ -602,6 +825,23 @@ async function run() {
   assert.match(informationMessages.at(-1), /already exists/);
   assert.equal(sessionLaunches.length, launchesBeforeExisting,
     'An existing PR must block the independent workspace before any drafting starts');
+  existingPullRequest.isDraft = true;
+  const draftEligibility = await eligibilityCallback(uri, draftOptions);
+  assert.equal(draftEligibility.reason, 'open-pr');
+  assert.equal(draftEligibility.pullRequest.isDraft, true);
+  calls.length = 0;
+  warningChoice = 'Open Pull Request';
+  await duplicateCallback('draft', draftEligibility);
+  assert.match(warning[0], /Draft PR #42 already exists/);
+  assert.deepEqual(calls.map(call => call.id), ['vscode.open']);
+  calls.length = 0;
+  warningChoice = undefined;
+  assert.equal((await callback(uri, draftOptions)).existing, true);
+  assert.deepEqual(calls, [], 'A second New PR click warns without opening anything when dismissed');
+  warningChoice = 'Bypass';
+  assert.equal((await callback(uri, draftOptions)).launched, true);
+  assert.equal(sessionLaunches.at(-1).options.allowDuplicatePR, true);
+  warningChoice = undefined;
   launchInSeparateWorkspace = false;
   browserAvailable = false;
   calls.length = 0;
@@ -733,20 +973,37 @@ async function run() {
   calls.length = 0;
   cachedProfile = undefined;
   const beforeWaitReads = contextReads;
-  let releaseCommits;
-  commitWait = () => new Promise(resolve => { releaseCommits = resolve; });
+  let releaseCommits, signalWaiting, waitTimeout;
+  const waitingForCommits = new Promise(resolve => { signalWaiting = resolve; });
+  commitWait = () => new Promise(resolve => {
+    releaseCommits = resolve;
+    signalWaiting();
+  });
   const waitingPR = callback(uri, { branch: 'draft', base: 'main', remote: 'origin', source: chatSource });
-  for (let attempt = 0; attempt < 100 && !releaseCommits; attempt++) {
-    await new Promise(resolve => setImmediate(resolve));
+  try {
+    await Promise.race([
+      waitingForCommits,
+      waitingPR.then(() => { throw new Error('PR preparation completed before waiting for commits'); }),
+      new Promise((_, reject) => {
+        waitTimeout = setTimeout(() => reject(new Error('PR preparation did not reach the pending-commit checkpoint')), 5000);
+      }),
+    ]);
+  } finally {
+    clearTimeout(waitTimeout);
   }
   assert.equal(typeof releaseCommits, 'function');
   assert.equal(contextReads, beforeWaitReads, 'Do not capture provisional commit evidence');
   assert.equal(calls.length, 2, 'Confirmation and independent pony research open before commit naming finishes');
+  const waitingUrl = calls[0].args[0].url + '/state';
+  const waitingState = await (await fetch(waitingUrl)).json();
+  assert.equal(waitingState.waitingForCommits, true);
+  assert.equal(waitingState.draftStopped, undefined);
   const waitingPrompt = new URLSearchParams(new URL(calls[1].args[0].url).hash.slice(1)).get('q');
   assert(waitingPrompt.includes('test-pack'));
   releaseCommits();
   await waitingPR;
   assert.equal(contextReads, beforeWaitReads + 1, 'Read fresh published evidence after commit naming and push');
+  assert.equal((await (await fetch(waitingUrl)).json()).waitingForCommits, false);
   assert.equal(calls.length, 3, 'Launch PR drafting once the commit is ready');
   const readyPrompt = new URLSearchParams(new URL(calls[2].args[0].url).hash.slice(1)).get('q');
   assert(readyPrompt.includes('headSha'));
@@ -758,6 +1015,47 @@ async function run() {
   assert.equal(calls.length, 2, 'Keep confirmation and independent pony research on a paused commit');
   const pausedState = await (await fetch(calls[0].args[0].url + '/state')).json();
   assert.equal(pausedState.errors.draft, 'Commit naming paused');
+  assert.equal(pausedState.waitingForCommits, false);
+  calls.length = 0;
+  aheadBy = 0;
+  onComparison = () => {
+    // Enqueue while GitHub is comparing the previous published head.
+    onComparison = undefined;
+    commitWait = async () => { aheadBy = 1; };
+  };
+  const beforeEnqueueRace = contextReads;
+  await callback(uri, { branch: 'draft', base: 'main', remote: 'origin', source: chatSource });
+  assert.equal(contextReads, beforeEnqueueRace + 2, 'Discard the empty comparison and reread after the new push');
+  assert.equal(calls.length, 3, 'Launch drafting from the new comparison without stopping the window');
+  const racedState = await (await fetch(calls[0].args[0].url + '/state')).json();
+  assert.equal(racedState.draftStopped, undefined);
+  assert.equal(racedState.waitingForCommits, false);
+  calls.length = 0;
+  aheadBy = 0;
+  const previousHead = publishedHead;
+  onComparison = () => {
+    publishedHead = 'b'.repeat(40);
+    onComparison = () => {
+      aheadBy = 1;
+      onComparison = undefined;
+    };
+    return previousHead;
+  };
+  const beforeStaleComparison = contextReads;
+  await callback(uri, { branch: 'draft', base: 'main', remote: 'origin', source: chatSource });
+  assert.equal(contextReads, beforeStaleComparison + 2, 'Retry an empty comparison for the pre-push head');
+  assert.equal(calls.length, 3, 'A stale empty comparison cannot stop PR drafting');
+  publishedHead = previousHead;
+  calls.length = 0;
+  commitWait = async () => {};
+  aheadBy = 0;
+  const skippedAfterWait = await callback(uri, { branch: 'draft', base: 'main', remote: 'origin', source: chatSource });
+  assert.equal(skippedAfterWait.reason, 'no-commits');
+  assert.equal(calls.length, 2, 'No drafting chat opens after an empty published comparison');
+  const stoppedState = await (await fetch(calls[0].args[0].url + '/state')).json();
+  assert.match(stoppedState.draftStopped, /No published commits on draft ahead of main/);
+  assert.equal(stoppedState.errors.draft, undefined);
+  aheadBy = 1;
   commitWait = undefined;
 
   const packageJson = require('../../extension/package.json');
@@ -790,7 +1088,6 @@ async function run() {
   await assert.rejects(preflightContext.check({}, {}, preflightSettings), /cannot access GitHub/);
   statusResult = { content: [{ type: 'text', text: 'not-json' }] };
   await assert.rejects(preflightContext.check({}, {}, preflightSettings), /invalid connection status/);
-  const callbackSource = source.match(/    const createPullRequest = ([\s\S]*?)\n    };/)[1];
   const chatSourceFunction = source.match(/function scmToolkitChatgptConversationSource\(doc\) \{[\s\S]*?\n\}/)[0];
   const coordinatesFunction = source.match(/function scmToolkitGithubCoordinates\(repositoryUrl\) \{[\s\S]*?\n\}/)[0];
   const helperContext = vm.createContext({});
@@ -810,92 +1107,7 @@ async function run() {
   assert.equal(helperContext.coordinates('https://github.com/owner/repo').repo, 'repo');
   assert.equal(helperContext.coordinates('https://gitlab.com/owner/repo'), undefined);
 
-  const pickerSource = {
-    kind: 'chatgpt',
-    uuid: 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee',
-    url: 'https://chatgpt.com/c/aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee'
-  };
-  const recorded = [];
-  const sandbox = vm.createContext({
-    doc: {},
-    currentBranch: 'draft',
-    currentRepositoryUri: uri,
-    currentDefaultBranch: 'develop',
-    settings: {
-      mcpPullRequest: true,
-      defaultBranch: 'main',
-      remote: 'origin',
-      mcpPrServer: 'codex-drafter',
-      mcpPrTool: 'github_create_pull_request'
-    },
-    pending: false,
-    deletingBranch: false,
-    creatingPullRequest: false,
-    creatingPonyBranch: false,
-    pullRequestEligibility: { allowed: true, reason: 'new-starting-base' },
-    scmToolkitChatgptConversationSource() { return pickerSource; },
-    recorded,
-    async scmToolkitRecordPullRequestSource(_doc, _mcpService, _settings, launch, branch, base, source) {
-      recorded.push({ launch, branch, base, source });
-    },
-    mcpService: {},
-    async scmToolkitCheckPullRequestMcp() {},
-    refreshBranchControls() {},
-    notifications: { error(error) { throw error; } },
-    commands: { async executeCommand(id, root, options) {
-      assert.equal(id, 'sweetiebot.openPullRequestChat');
-      assert.equal(root, uri);
-      assert.equal(options.branch, 'draft');
-      assert.equal(options.base, 'develop');
-      assert.equal(options.mcpServer, 'codex-drafter');
-      assert.equal(options.mcpTool, 'github_create_pull_request');
-      assert.deepEqual(options.source, pickerSource);
-      return { source: pickerSource, repositoryUrl: 'https://github.com/owner/repo' };
-    } }
-  });
-  const click = vm.runInContext(`(${callbackSource}\n    })`, sandbox);
-  await click({ stopPropagation() {} });
-  await Promise.resolve();
-  assert.equal(sandbox.creatingPullRequest, false);
-  assert.equal(sandbox.recorded.length, 0);
-  sandbox.pullRequestEligibility = { allowed: false, reason: 'same-starting-base' };
-  const beforeDisabledClick = sandbox.recorded.length;
-  await click({ stopPropagation() {} });
-  assert.equal(sandbox.recorded.length, beforeDisabledClick, 'Disabled New PR must not invoke the drafter');
-  const launchCommand = sandbox.commands.executeCommand;
-  let accessWarnings = 0, refreshedAccess = 0;
-  sandbox.pullRequestEligibility = { allowed: false, reason: 'unavailable', message: 'Install codex-pony on this repository before creating a bot PR.' };
-  sandbox.pullRequestEligibilityKey = 'cached-failure';
-  sandbox.refreshPullRequest = () => { refreshedAccess += 1; };
-  sandbox.commands.executeCommand = async (id, message) => {
-    assert.equal(id, 'sweetiebot.explainPullRequestSetup', 'Missing access must explain setup without launching or publishing');
-    assert.match(message, /Install codex-pony/);
-    accessWarnings += 1;
-    return true;
-  };
-  await click({ stopPropagation() {} });
-  assert.equal(accessWarnings, 1);
-  assert.equal(refreshedAccess, 1);
-  assert.equal(sandbox.pullRequestEligibilityKey, undefined, 'Retry clears the cached failure');
-  assert.equal(sandbox.creatingPullRequest, false);
-  sandbox.commands.executeCommand = launchCommand;
-  sandbox.pullRequestEligibility = { allowed: true, reason: 'new-starting-base' };
-  sandbox.scmToolkitCheckPullRequestMcp = async () => { throw new Error('Kefania unavailable'); };
-  let fallbackLaunches = 0;
-  sandbox.commands.executeCommand = async (id) => {
-    if (id === 'sweetiebot.openPullRequestChat') throw Object.assign(new Error('Browser unavailable'), { name: 'SweetiebotBrowserUnavailable' });
-    assert.equal(id, 'sweetiebot.createLocalPullRequest');
-    fallbackLaunches += 1;
-    return { repositoryUrl: 'https://github.com/owner/repo' };
-  };
-  await click({ stopPropagation() {} });
-  await Promise.resolve();
-  assert.equal(fallbackLaunches, 1);
-  assert.equal(sandbox.creatingPullRequest, false);
-  assert.equal(sandbox.recorded.length, 0);
-  sandbox.commands.executeCommand = async () => { throw new Error('A chat may already be running'); };
-  await assert.rejects(click({ stopPropagation() {} }), /already be running/);
-  assert.equal(fallbackLaunches, 1, 'An uncertain browser launch must never start a second drafter');
+  // Picker click, queued dispatch, and override behavior are covered in eligibility-retry.js.
 
   console.log('Kafania pull-request bridge checks passed.');
 }

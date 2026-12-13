@@ -121,6 +121,28 @@ const flush = () => new Promise(resolve => setImmediate(resolve));
   await flush();
   assert.equal(sessionCalls.length, 2, 'Setting changes never reapply automatic compaction');
 
+  const detached = documentFixture();
+  detached.defaultView.vscodeWindowId = 8;
+  ctx.document = { createElement: detached.createElement };
+  detached.createElement = () => { throw new Error('VS Code blocks creating elements in the child document'); };
+  const detachedResizes = [];
+  const detachedCommands = [];
+  const popupWatchCount = watched.length;
+  ctx.scmToolkitMountCompactWindow(detached, {
+    async positionWindow(bounds, options) { detachedResizes.push({ bounds, options }); }
+  }, {
+    async executeCommand(id) { detachedCommands.push(id); }
+  }, sessionConfiguration, {}, true);
+  await flush();
+  assert.equal(detachedResizes.length, 0, 'Detached editors ignore the workspace startup layout');
+  assert.equal(watched.length, popupWatchCount, 'The detached editor does not consume workspace spellcheck reviews');
+  detached.action().events.click(event);
+  detached.newWindowAction().events.click(event);
+  await flush();
+  assert.equal(detachedResizes.at(-1).bounds.width, 640);
+  assert.equal(detachedResizes.at(-1).options.targetWindowId, 8);
+  assert.deepEqual(detachedCommands, ['sweetiebot.openIndependentWorkspace']);
+
   // Bulk-merge workspaces start directly at the expanded 75% layout without
   // a brief 640px resize, and the ordinary title-bar control remains reversible.
   const bulk = documentFixture();

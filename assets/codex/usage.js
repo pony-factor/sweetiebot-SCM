@@ -1,13 +1,25 @@
-function scmToolkitRemainingUsage(usage) {
-    const windows = usage?.rate_limit;
+function scmToolkitUsageWindows(usage, selectedModel) {
+    const additional = Array.isArray(usage?.additional_rate_limits)
+        ? usage.additional_rate_limits.filter(limit => limit?.rate_limit) : [];
+    const normalize = name => String(name || '').trim().toLowerCase().replace(/[_.\s]+/g, '-');
+    const active = normalize(selectedModel || usage?.rate_limit_name);
+    const named = active && additional.find(limit => normalize(limit.limit_name) === active);
+    // Codex can expose the selected model's allowance only in
+    // additional_rate_limits while leaving the general rate_limit empty.
+    return named?.rate_limit || usage?.rate_limit
+        || (additional.length === 1 ? additional[0].rate_limit : null);
+}
+
+function scmToolkitRemainingUsage(usage, selectedModel) {
+    const windows = scmToolkitUsageWindows(usage, selectedModel);
     const bucket = [windows?.primary_window, windows?.secondary_window]
         .find(bucket => bucket?.limit_window_seconds === 300 * 60
             && Number.isFinite(bucket.used_percent));
     return bucket ? Math.round(Math.max(0, Math.min(100, 100 - bucket.used_percent))) : null;
 }
 
-function scmToolkitWeeklyRemainingUsage(usage) {
-    const windows = usage?.rate_limit;
+function scmToolkitWeeklyRemainingUsage(usage, selectedModel) {
+    const windows = scmToolkitUsageWindows(usage, selectedModel);
     const bucket = [windows?.primary_window, windows?.secondary_window]
         .find(bucket => bucket?.limit_window_seconds === 7 * 24 * 60 * 60
             && Number.isFinite(bucket.used_percent));
@@ -114,7 +126,8 @@ function scmToolkitRelativeUsageResetLabel(text, now = Date.now()) {
 
 function scmToolkitCorrectLastMinuteUsageLabels(root) {
     if (!root || typeof root.querySelectorAll !== 'function') return;
-    for (const element of root.querySelectorAll('*')) {
+    const elements = root.nodeType === 1 ? [root, ...root.querySelectorAll('*')] : root.querySelectorAll('*');
+    for (const element of elements) {
         if (Array.from(element.children || []).length) continue;
         const current = String(element.textContent || '');
         if (!/\bin 0m\b/i.test(current)) continue;
@@ -133,7 +146,8 @@ function scmToolkitApplyUsageDialogRelativeTimes(root, now = Date.now()) {
         typeof scmToolkitUsageResetCountdown === 'undefined'
         || scmToolkitUsageResetCountdown;
     if (!countdownEnabled && !hideResetTimes) return;
-    for (const dialog of root.querySelectorAll('[role="dialog"]')) {
+    const dialogs = root.matches?.('[role="dialog"]') ? [root] : root.querySelectorAll('[role="dialog"]');
+    for (const dialog of dialogs) {
         const dialogText = String(dialog.textContent || '');
         if (!/5 hour usage limit/i.test(dialogText) || !/Weekly usage limit/i.test(dialogText)) continue;
 
@@ -209,11 +223,33 @@ function scmToolkitKeepUsageFresh(refetch) {
         attributeChangedCallback() { this.update(); }
         update() {
             const percent = scmToolkitUsagePiePercent(this.getAttribute('percent'));
+            const exhausted = percent === 0 && this.getAttribute('kind') !== 'reset';
+            const warningColor = scmToolkitUsageColor(0);
+            this.style.boxSizing = 'border-box';
+            this.style.display = exhausted ? 'inline-grid' : 'inline-block';
+            this.style.placeItems = exhausted ? 'center' : '';
+            this.style.border = exhausted ? '1px solid ' + warningColor : '';
+            this.style.color = exhausted ? warningColor : '';
+            this.style.fontSize = exhausted ? '10px' : '';
+            this.style.fontWeight = exhausted ? '700' : '';
+            this.style.lineHeight = exhausted ? '1' : '';
+            if (this.textContent !== (exhausted ? '!' : '')) {
+                this.textContent = exhausted ? '!' : '';
+            }
             if (percent == null) {
                 this.style.background = 'transparent';
                 this.removeAttribute('role');
                 this.removeAttribute('aria-label');
                 this.removeAttribute('title');
+                return;
+            }
+            if (exhausted) {
+                this.style.background = 'transparent';
+                this.setAttribute('role', 'img');
+                this.setAttribute('aria-label', this.getAttribute('kind') === 'weekly'
+                    ? 'Rate limited — 0% weekly Codex usage remaining'
+                    : 'Rate limited — 0% Codex usage remaining');
+                this.setAttribute('title', 'Rate limited');
                 return;
             }
             const degrees = (100 - percent) * 3.6;
@@ -242,6 +278,10 @@ function scmToolkitKeepUsageFresh(refetch) {
                 this.pie = document.createElement('scm-toolkit-usage-pie');
                 this.append(this.pie);
             }
+            this.update();
+        }
+        ensureBar() {
+            if (!this.isConnected) return false;
             let surface = this.closest('[data-composer-surface-variant]');
             // Newer composers place the utility rail beside the input surface.
             // Stay within the nearest composer, rather than selecting another chat.
@@ -251,17 +291,23 @@ function scmToolkitKeepUsageFresh(refetch) {
                 surface = scope.querySelector('[data-composer-surface-variant]');
                 break;
             }
-            if (surface && !this.bar) {
+            if (!surface) return false;
+            if (!this.bar) {
                 this.bar = document.createElement('div');
                 this.bar.className = 'scm-toolkit-usage-bar';
                 this.bar.setAttribute('role', 'progressbar');
                 this.bar.setAttribute('aria-label', 'Five-hour Codex usage remaining');
                 this.bar.setAttribute('aria-valuemin', '0');
                 this.bar.setAttribute('aria-valuemax', '100');
-                surface.classList.add('scm-toolkit-usage-surface');
-                surface.append(this.bar);
             }
-            this.update();
+            if (this.bar.parentElement === surface) return false;
+            const previous = this.bar.parentElement;
+            surface.classList.add('scm-toolkit-usage-surface');
+            surface.append(this.bar);
+            if (previous && !previous.querySelector('.scm-toolkit-usage-bar')) {
+                previous.classList.remove('scm-toolkit-usage-surface');
+            }
+            return true;
         }
         disconnectedCallback() {
             const surface = this.bar?.parentElement;
@@ -273,24 +319,22 @@ function scmToolkitKeepUsageFresh(refetch) {
         }
         attributeChangedCallback() { this.update(); }
         update() {
+            this.ensureBar();
             const percent = scmToolkitUsagePiePercent(this.getAttribute('percent'));
-            this.pie?.setAttribute('percent', percent == null ? 'unavailable' : percent);
-            // A depleted allowance is a status, not an attachment action.
-            // Keep it on the dedicated usage control and show only its label.
-            if (this.pie) this.pie.style.display = percent === 0 ? 'none' : 'inline-block';
-            if (percent === 0 && !this.limitLabel) {
-                this.limitLabel = document.createElement('span');
-                this.limitLabel.setAttribute('role', 'status');
-                this.limitLabel.setAttribute('data-scm-toolkit-rate-limit-label', 'true');
-                this.append(this.limitLabel);
-            }
-            if (this.limitLabel) {
-                this.limitLabel.textContent = percent === 0 ? 'Rate limited' : '';
-                this.limitLabel.style.display = percent === 0 ? 'inline' : 'none';
+            const weekly = this.hasAttribute('weekly-percent');
+            const weeklyPercent = weekly ? scmToolkitUsagePiePercent(this.getAttribute('weekly-percent')) : null;
+            // Either exhausted allowance blocks Codex, even if the five-hour
+            // window has reset and its own remaining percentage is still 100%.
+            const exhaustedWeekly = weeklyPercent === 0;
+            const piePercent = exhaustedWeekly ? 0 : percent;
+            if (this.pie) {
+                this.pie.setAttribute('kind', exhaustedWeekly ? 'weekly' : 'usage');
+                this.pie.setAttribute('percent', piePercent == null ? 'unavailable' : piePercent);
+                // Preserve the hollow exclamation indicator for either limit.
+                this.pie.style.display = piePercent === 0 ? 'inline-grid' : 'inline-block';
             }
             if (!this.bar) return;
-            const weekly = this.hasAttribute('weekly-percent');
-            const barPercent = weekly ? scmToolkitUsagePiePercent(this.getAttribute('weekly-percent')) : percent;
+            const barPercent = weekly ? weeklyPercent : percent;
             this.bar.setAttribute('aria-label', weekly ? 'Weekly Codex usage remaining' : 'Five-hour Codex usage remaining');
             this.bar.hidden = barPercent == null;
             if (barPercent == null) {
@@ -364,46 +408,77 @@ function scmToolkitKeepUsageFresh(refetch) {
 (() => {
     if (typeof document === 'undefined' || typeof MutationObserver === 'undefined') return;
 
-    // Native narrow-footer rules hide the entire value, including our 12px pie.
-    // Keep only pie-bearing location values visible; other labels still collapse.
+    // Keep pie-bearing location values visible under both native collapse rules.
     const style = document.createElement('style');
-    const localOnly = typeof scmToolkitCloudTasks === 'undefined' || !scmToolkitCloudTasks;
+    const preserveRunLocation = typeof scmToolkitPreserveRunLocation !== 'undefined'
+        && scmToolkitPreserveRunLocation;
+    const localOnly = !preserveRunLocation && (typeof scmToolkitCloudTasks === 'undefined' || !scmToolkitCloudTasks);
     style.textContent = `
       button[data-composer-navigation-target="run-location"]
       [data-composer-footer-collapse]:has(:is(scm-toolkit-usage-pie, scm-toolkit-usage-meter)) {
         display: inline-flex !important;
       }
-      scm-toolkit-usage-meter > [data-scm-toolkit-rate-limit-label] {
-        white-space:nowrap; font-size:12px;
+      button[data-composer-navigation-target="run-location"]
+      [class~="[--footer-collapsed-display:none]"]:has(:is(scm-toolkit-usage-pie, scm-toolkit-usage-meter)) {
+        --footer-collapsed-display: inline-flex !important;
       }
-      scm-toolkit-usage-meter { display:inline-flex; align-items:center; flex:none; }
+      scm-toolkit-usage-meter { display:inline-flex; align-items:center; flex:none; vertical-align:middle; }
+      button[data-composer-navigation-target="run-location"]:has(scm-toolkit-usage-meter) {
+        display:inline-flex; align-items:center;
+      }
       .scm-toolkit-usage-surface { position:relative; }
       .scm-toolkit-usage-bar {
         position:absolute; left:0; bottom:0; height:2px; pointer-events:none;
         border-radius:0 1px 1px 0; z-index:1;
       }
-      button[data-composer-navigation-target="run-location"]:has(scm-toolkit-usage-meter) svg {
+    ` + (preserveRunLocation ? '' : `
+      button[data-composer-navigation-target="run-location"]:has(scm-toolkit-usage-meter)
+      :is(svg, [class*="ComposerDropdownLabelIcon_"]) {
         display:none;
       }
-    ` + (localOnly ? `
-      button[data-composer-navigation-target="run-location"]:not(:has(:is(scm-toolkit-usage-meter, scm-toolkit-usage-pie))) { display:none !important; }
+    `) + (localOnly ? `
+      button[data-composer-navigation-target="run-location"]:not([data-scm-toolkit-direct-usage], :has(scm-toolkit-usage-meter, scm-toolkit-usage-pie)) { display:none !important; }
       button[data-composer-navigation-target="run-location"]:has(scm-toolkit-usage-meter) {
-        cursor:default; opacity:1 !important; color:inherit !important; order:-1;
+        opacity:1 !important; color:inherit !important; order:-1;
       }
     ` : '');
     document.head.append(style);
 
-    const refresh = () => {
+    const refresh = (roots = [document]) => {
+        // Codex can replace the input surface without remounting its sibling
+        // usage meter, or remove our bar while reconciling native children.
+        for (const meter of document.querySelectorAll('scm-toolkit-usage-meter')) {
+            if (meter.ensureBar?.()) meter.update();
+        }
         if (localOnly) for (const button of document.querySelectorAll('button[data-composer-navigation-target="run-location"]')) {
+            if (button.hasAttribute('data-scm-toolkit-direct-usage')) continue;
             if (!button.disabled) button.disabled = true;
-            const exhausted = button.querySelector('scm-toolkit-usage-meter[percent="0"]');
+            const exhausted = button.querySelector(
+                'scm-toolkit-usage-meter[percent="0"], scm-toolkit-usage-meter[weekly-percent="0"]');
             const label = exhausted ? 'Rate limited' : 'Five-hour Codex usage remaining';
             if (button.getAttribute('aria-label') !== label) button.setAttribute('aria-label', label);
         }
-        scmToolkitApplyUsageDialogRelativeTimes(document);
-        scmToolkitCorrectLastMinuteUsageLabels(document);
+        for (const root of roots) {
+            const dialog = root.closest?.('[role="dialog"]');
+            scmToolkitApplyUsageDialogRelativeTimes(dialog || root);
+            scmToolkitCorrectLastMinuteUsageLabels(root);
+        }
     };
-    const observer = new MutationObserver(refresh);
+    const observer = new MutationObserver(records => {
+        // Composer edits and streamed tokens should not revisit every historic
+        // message. Added subtrees and changed text contain the new labels;
+        // meter rebinding above still handles removals and replaced composers.
+        const roots = new Set();
+        for (const record of records) {
+            if (record.type === 'characterData') {
+                if (record.target.parentElement) roots.add(record.target.parentElement);
+            } else for (const node of record.addedNodes || []) {
+                const root = node.nodeType === 3 ? node.parentElement : node;
+                if (root?.querySelectorAll) roots.add(root);
+            }
+        }
+        refresh(roots);
+    });
     observer.observe(document, { childList: true, characterData: true, subtree: true });
     refresh();
     setInterval(refresh, 30000);

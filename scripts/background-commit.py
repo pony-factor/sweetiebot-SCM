@@ -34,8 +34,12 @@ from sweetiebot_async_commit import (write_journal as _write_journal, read_journ
                                     BASE58_ID_PATTERN, PLACEHOLDER_SUBJECT_PATTERN)
 from sweetiebot_diagnostics import log_event
 from wrapper_dependencies import runtime_sources
+from sensitive_commit_scan import REPORT_FILE, scan_in_subprocess, scan_snapshot
+from push_protection import BLOCK_PREFIX, REVIEW_NAME, ProtectionIncomplete, git_adapter, read_review, run_git_push
+from sensitive_policy import configured_policy, destination_scopes
 
 MARKER = 'sweetiebot-background-commit.json'
+OLLAMA_WARNING = 'sweetiebot-ollama-warning.json'
 LABEL = 'dev.ponyfactor.sweetiebot-commits'
 TRANSACTION = 'sweetiebot-background-finalization.json'
 FORKS = 'sweetiebot-background-forks.json'
@@ -48,8 +52,10 @@ def transient_network_error(error):
     message = str(error).lower()
     return any(fragment in message for fragment in (
         'tls handshake timeout', 'i/o timeout', 'connection timed out',
-        'connection reset by peer', 'temporary failure in name resolution',
-        'could not resolve host', 'network is unreachable',
+        'connection reset', 'connection closed', 'connection refused',
+        'temporary failure in name resolution', 'could not resolve host',
+        'failed to connect', 'error connecting to api.github.com',
+        'network is unreachable', 'no route to host', 'dial tcp: lookup',
     ))
 
 
@@ -62,15 +68,18 @@ def retry_network_read(operation):
             if not transient_network_error(error):
                 raise
             if attempt == 3:
-                error.network_retries_exhausted = True
                 raise
             time.sleep(2 ** attempt)
 
 
+class RemoteVerificationUnavailable(RuntimeError):
+    """An offline publication check must finish before finalizing a queued title."""
+
+
 class SyncConflicts(RuntimeError):
-    def __init__(self, paths):
+    def __init__(self, paths, method='Lindsey sync'):
         self.paths = paths
-        super().__init__('Lindsey sync found merge conflicts: ' + ', '.join(paths)
+        super().__init__(method + ' found merge conflicts: ' + ', '.join(paths)
                          + '. Your local commit and working files are preserved. '
                          'Stop the background push before resolving these conflicts.')
 
@@ -88,6 +97,26 @@ def branch_sync_lock(meta, branch):
     with (Path(meta) / name).open('a+b') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         yield
+
+
+def requested_push(job):
+    """Read the latest persisted interactive checkbox; missing state fails closed."""
+    policy = job.get('push_policy')
+    if not policy:
+        return job.get('push') is True
+    try:
+        window_policy = job.get('window_push_policy')
+        if window_policy:
+            try:
+                window_value = json.loads(Path(window_policy).read_text(encoding='utf-8'))
+            except FileNotFoundError:
+                pass  # The window still inherits its Git setting.
+            else:
+                return isinstance(window_value, dict) and window_value.get('enabled') is True
+        value = read_journal(Path(policy))
+        return isinstance(value, dict) and value.get('enabled') is True
+    except (OSError, ValueError):
+        return False
 
 
 def queue_entries(marker):
@@ -139,10 +168,19 @@ def recover_finalization(meta):
                 result = git('read-tree', '-u', '-m', move['before'], move['after'],
                              check=False, env=env)
                 if result.returncode:
-                    raise RuntimeError('Local edits changed during Lindsey sync; publication was paused.')
-        commands.append(f"update {move['branch']} {move['after']} {actual}")
+                    raise RuntimeError('Local edits changed during branch sync; publication was paused.')
+        if move['after']:
+            commands.append(f"update {move['branch']} {move['after']} {actual}")
+        elif actual:
+            commands.append(f"delete {move['branch']} {actual}")
+        else:
+            commands.append(f"verify {move['branch']}")
     commands += ['prepare', 'commit']
-    git('update-ref', '-m', 'sweetiebot: finalize queued commit messages', '--stdin',
+    undo = transaction.get('undo')
+    if undo:
+        commands.insert(-2, 'update ORIG_HEAD ' + transaction['before'])
+    reason = 'sweetiebot: undo pending commit' if undo else 'sweetiebot: finalize queued commit messages'
+    git('update-ref', '-m', reason, '--stdin',
         input='\n'.join(commands) + '\n')
     for update in transaction['updates']:
         journal = Path(update['directory']) / 'job.json'
@@ -154,7 +192,49 @@ def recover_finalization(meta):
             git('update-ref', 'refs/sweetiebot/jobs/' + job['id'], job['tree'])
     if 'forks' in transaction:
         write_journal(Path(meta) / FORKS, transaction['forks'])
+    if undo:
+        marker = Path(meta) / MARKER
+        save_queue(marker, [entry for entry in queue_entries(marker) if entry['id'] != undo['id']])
+        git('update-ref', '-d', 'refs/sweetiebot/jobs/' + undo['id'], undo['tree'])
     file.unlink()
+
+
+def undo_pending_commit(expected_sha):
+    """Undo the selected provisional tip without touching the index or files."""
+    meta = Path(git('rev-parse', '--absolute-git-dir'))
+    marker = meta / MARKER
+    if not marker.exists() and not (meta / TRANSACTION).exists():
+        return False
+    with repository_lock(meta):
+        recover_finalization(meta)
+        branch = git('symbolic-ref', '--quiet', 'HEAD', check=False).stdout.strip()
+        if not branch:
+            return False
+        tip = branch_tip(branch)
+        entries = [(entry, read_journal(Path(entry['directory']) / 'job.json'))
+                   for entry in queue_entries(marker)]
+        selected = next(((entry, job) for entry, job in reversed(entries)
+                         if job and job.get('branch') == branch and job.get('sha') == tip), None)
+        if selected is None or not selected[1].get('provisional'):
+            return False
+        entry, job = selected
+        if tip != expected_sha:
+            raise RuntimeError('The last commit changed. Review it before trying Undo Last Commit again.')
+        if (job['phase'] not in ('committed', 'generating', 'ready', 'finalizing')
+                or git('show', '-s', '--format=%P', tip) != job['parent']):
+            raise RuntimeError('This pending commit cannot be undone while it is being finalized.')
+        if any((meta / name).exists() for name in
+               ('MERGE_HEAD', 'CHERRY_PICK_HEAD', 'REVERT_HEAD', 'rebase-merge', 'rebase-apply')):
+            raise RuntimeError('Finish the current Git operation before undoing the pending commit.')
+        refs = git('for-each-ref', '--format=%(refname)', '--contains', tip, 'refs/heads', 'refs/remotes')
+        if refs.splitlines() != [branch]:
+            raise RuntimeError('Another branch contains this pending commit. Finish its title before undoing it.')
+        write_journal(meta / TRANSACTION, dict(
+            branch=branch, before=tip, after=job['parent'], undo=dict(id=job['id'], tree=job['tree']),
+            updates=[dict(directory=entry['directory'],
+                          values=dict(phase='cancelled', provisional=False, push=False, context=''))]))
+        recover_finalization(meta)
+        return True
 
 
 def fork_branch(source, name, expected_head, destination=None, expected_tip=None):
@@ -233,8 +313,10 @@ def remote_contains_commit(job, sha):
     try:
         result = git('ls-remote', '--refs', remote, destination, check=False, timeout=8)
     except subprocess.TimeoutExpired:
-        raise RuntimeError(error) from None
+        raise RemoteVerificationUnavailable(error) from None
     if result.returncode:
+        if transient_network_error(result.stderr):
+            raise RemoteVerificationUnavailable(error)
         raise RuntimeError(error)
     rows = [line.split() for line in result.stdout.splitlines()]
     if not rows:
@@ -248,6 +330,8 @@ def remote_contains_commit(job, sha):
         result = git('fetch', '--no-tags', '--no-write-fetch-head', remote, tip,
                      check=False, timeout=8)
         if result.returncode:
+            if transient_network_error(result.stderr):
+                raise RemoteVerificationUnavailable(error)
             raise RuntimeError(error)
     return git('merge-base', '--is-ancestor', sha, tip, check=False).returncode == 0
 
@@ -307,7 +391,15 @@ def jobs_home():
 
 
 def git(*args, check=True, **kwargs):
-    result = subprocess.run([core.REAL_GIT, *args], capture_output=True, text=True, **kwargs)
+    parsed = core.git_command_index(args)
+    if parsed and parsed[1] == 'push':
+        try:
+            result = run_git_push(core.REAL_GIT, args, capture_output=True, text=True, **kwargs)
+        except (ProtectionIncomplete, OSError, subprocess.TimeoutExpired) as error:
+            detail = str(error) if isinstance(error, ProtectionIncomplete) else 'required scanning could not complete'
+            raise RuntimeError(f'{BLOCK_PREFIX}: {detail}.') from None
+    else:
+        result = subprocess.run([core.REAL_GIT, *args], capture_output=True, text=True, **kwargs)
     if check and result.returncode:
         # Raw Git output can contain private diffs, URLs, or hook output.
         raise RuntimeError('Git operation failed; inspect the repository before retrying.')
@@ -337,17 +429,20 @@ def runtime():
             os.replace(temporary, target / name)
         finally:
             Path(temporary).unlink(missing_ok=True)
-    pony_source = Path(__file__).with_name('pony-git-publish.js')
-    if not pony_source.exists():
-        pony_source = Path(__file__).resolve().parent.parent / 'extension' / 'commits' / 'pony-git-publish.js'
-    if pony_source.resolve() != (target / pony_source.name).resolve():
-        fd, temporary = tempfile.mkstemp(dir=target)
-        try:
-            with os.fdopen(fd, 'wb') as output:
-                output.write(pony_source.read_bytes())
-            os.replace(temporary, target / pony_source.name)
-        finally:
-            Path(temporary).unlink(missing_ok=True)
+    extension = Path(__file__).resolve().parent.parent / 'extension' / 'commits'
+    for name, source in (('pony-git-publish.js', extension / 'pony' / 'publish.js'),
+                         ('push-protection.js', extension / 'push-protection.js')):
+        packaged = Path(__file__).with_name(name)
+        if packaged.exists():
+            source = packaged
+        if source.resolve() != (target / name).resolve():
+            fd, temporary = tempfile.mkstemp(dir=target)
+            try:
+                with os.fdopen(fd, 'wb') as output:
+                    output.write(source.read_bytes())
+                os.replace(temporary, target / name)
+            finally:
+                Path(temporary).unlink(missing_ok=True)
     return target / 'background-commit.py'
 
 def enqueue_pony(request, start=True):
@@ -359,23 +454,32 @@ def enqueue_pony(request, start=True):
         slug = 'hoo-far'
     if not all(re.fullmatch(r'[a-z0-9][a-z0-9_-]{0,127}', value) for value in (pack, slug)):
         raise ValueError('Invalid pony identity.')
-    stored = f'{pack}/{slug}.json'
-    if request.get('path') != stored:
+    stored = request.get('path')
+    match = re.fullmatch(r'artwork-cache/' + re.escape(pack) + '/' + re.escape(slug) + r'/([a-f0-9]{64})\.json', stored or '')
+    key = match.group(1) if match else None
+    if not key and stored != f'{pack}/{slug}.json':
         raise ValueError('Unexpected pony profile path.')
     root = str(Path(git('rev-parse', '--show-toplevel')).resolve())
     meta = Path(git('rev-parse', '--absolute-git-dir'))
-    relative = 'ponies/' + stored
+    relative = stored if key else 'ponies/' + stored
     profile = Path(root) / relative
     if not profile.is_file() or profile.is_symlink():
         raise ValueError('The pony profile must be a regular file.')
     # This path is exclusively a validated pony record, never an arbitrary file.
     record = json.loads(profile.read_text())
-    if (record.get('packId') != pack or record.get('slug') != slug
-            or not isinstance(record.get('profile'), str) or not record['profile'].strip()):
+    if record.get('packId') != pack or record.get('slug') != slug:
         raise ValueError('Pony profile identity does not match its path.')
+    if key:
+        if (profile.resolve() != Path(root).resolve() / relative or profile.stat().st_size > 8192
+                or record.get('version') != 1 or record.get('key') != key
+                or not isinstance(record.get('url'), str)
+                or hashlib.sha256(record['url'].encode()).hexdigest() != key):
+            raise ValueError('Artwork reference identity does not match its path.')
+    elif not isinstance(record.get('profile'), str) or not record['profile'].strip():
+        raise ValueError('Invalid pony profile.')
     with repository_lock(meta):
         status = git('status', '--porcelain=1', '--untracked-files=all', '--', relative)
-        receipt = meta / 'sweetiebot-pony-publish' / f'{pack}--{slug}.json'
+        receipt = meta / 'sweetiebot-pony-publish' / (f'{pack}--{slug}' + (f'--{key}' if key else '') + '.json')
         if status not in (f'?? {relative}', f'A  {relative}') and not receipt.exists():
             return {'queued': False, 'reason': 'existing-profile-preserved'}
         job_id = 'pony-' + hashlib.sha256((root + '\0' + stored).encode()).hexdigest()[:24]
@@ -409,7 +513,7 @@ def work_pony(directory):
             return
         file = directory / 'job.json'
         job = read_journal(file)
-        if not job or job['phase'] in ('done', 'cancelled') or job.get('nextAttemptAt', 0) > time.time():
+        if not job or job['phase'] in ('done', 'cancelled', 'blocked') or job.get('nextAttemptAt', 0) > time.time():
             return
         previous_cwd = os.getcwd()
         try:
@@ -424,14 +528,15 @@ def work_pony(directory):
                     return
                 helper = Path(__file__).with_name('pony-git-publish.js')
                 if not helper.exists():
-                    helper = Path(__file__).resolve().parent.parent / 'extension' / 'commits' / 'pony-git-publish.js'
+                    helper = Path(__file__).resolve().parent.parent / 'extension' / 'commits' / 'pony' / 'publish.js'
                 env = os.environ.copy()
                 env.pop('GIT_INDEX_FILE', None)
                 env['GIT_TERMINAL_PROMPT'] = '0'
                 env['SCM_TOOLKIT_REAL_GIT'] = core.REAL_GIT
+                env['SWEETIEBOT_PUSH_PYTHON'] = sys.executable
                 result = subprocess.run([job['node'], str(helper)],
                     input=json.dumps(dict(directory=job['root'], pony=job['pony'], path=job['path'])),
-                    capture_output=True, text=True, env=env, timeout=300)
+                    capture_output=True, text=True, env=env, timeout=600)
                 if result.returncode:
                     # The helper emits only its controlled error messages, not raw Git output.
                     raise RuntimeError(result.stderr.strip() or 'Pony publication will retry.')
@@ -441,7 +546,8 @@ def work_pony(directory):
                 write_journal(file, job)
         except Exception as error:
             attempts = job.get('attempts', 0) + 1
-            job.update(phase='retrying', error=str(error), attempts=attempts,
+            phase = 'blocked' if str(error).startswith(BLOCK_PREFIX) else 'retrying'
+            job.update(phase=phase, error=str(error), attempts=attempts,
                        nextAttemptAt=time.time() + min(60 * 2 ** min(attempts - 1, 3), 300))
             write_journal(file, job)
         finally:
@@ -466,16 +572,96 @@ def install_agent(script):
                        check=True, capture_output=True)
 
 
-def prepare_staged_preflight():
-    """Normalize the staged index under the queue lock before size inspection."""
+def prepare_staged_preflight(preserve_whitespace=False):
+    """Capture the staged tree under the queue lock before size inspection."""
     meta = Path(git('rev-parse', '--absolute-git-dir'))
     with repository_lock(meta):
-        if core.staged_whitespace_enabled():
+        if not preserve_whitespace and core.staged_whitespace_enabled():
             core.normalize_staged_final_newlines()
         return {'stagedTree': git('write-tree')}
 
 
-def validated_preflight_files(snapshot, tree, parent):
+def group_git(*args, env=None, input_data=None):
+    result = subprocess.run([core.REAL_GIT, '--literal-pathspecs', *args],
+                            env=env, input=input_data, capture_output=True)
+    if result.returncode:
+        raise RuntimeError('Could not capture the selected staging group.')
+    return result.stdout
+
+
+def group_changed_paths(parent, tree):
+    return {os.fsdecode(name) for name in group_git(
+        'diff', '--no-renames', '--name-only', '-z', parent, tree, '--').split(b'\x00') if name}
+
+
+def selected_group_tree(selection, parent, full_tree):
+    if not isinstance(selection, dict):
+        raise ValueError('Invalid staging group selection.')
+    paths = selection.get('paths')
+    if (not isinstance(paths, list) or not paths or len(paths) > 100_000
+            or any(not isinstance(name, str) or not name or '\x00' in name
+                   or Path(name).is_absolute() or '..' in Path(name).parts for name in paths)
+            or len(set(paths)) != len(paths)):
+        raise ValueError('Invalid staging group paths.')
+    chosen = set(paths)
+    if not chosen <= group_changed_paths(parent, full_tree):
+        raise RuntimeError('The selected staged paths changed; review and retry.')
+    names = group_git('diff', '--find-renames', '--name-status', '-z',
+                      parent, full_tree, '--').split(b'\x00')
+    while names and names[0]:
+        status = names.pop(0)
+        entry = [os.fsdecode(names.pop(0))]
+        if status.startswith((b'R', b'C')):
+            entry.append(os.fsdecode(names.pop(0)))
+        if chosen.intersection(entry) and not chosen.issuperset(entry):
+            raise RuntimeError('Select both sides of a staged rename.')
+    with tempfile.TemporaryDirectory(prefix='sweetiebot-group-index-') as temporary:
+        env = {**os.environ, 'GIT_INDEX_FILE': str(Path(temporary) / 'index')}
+        group_git('read-tree', parent, env=env)
+        # Read exact selected blobs from the immutable full staged tree.
+        # Remove all selected paths first to support deletions and renames.
+        group_git('update-index', '--force-remove', '-z', '--stdin',
+                  env=env, input_data=b''.join(os.fsencode(name) + b'\x00' for name in paths))
+        entries = group_git('ls-tree', '-r', '-z', full_tree, '--', *paths)
+        records = []
+        for entry in entries.split(b'\x00'):
+            if not entry:
+                continue
+            meta, name = entry.split(b'\t', 1)
+            mode, _, blob = meta.split()
+            if os.fsdecode(name) not in chosen:
+                raise RuntimeError('The staging selection overlaps another path.')
+            records.append(mode + b' ' + blob + b'\t' + name + b'\x00')
+        if records:
+            group_git('update-index', '-z', '--index-info', env=env, input_data=b''.join(records))
+        tree = git('write-tree', env=env)
+    if group_changed_paths(parent, tree) != chosen:
+        raise RuntimeError('The captured tree differs from the selected staging group.')
+    return tree
+
+
+def prepare_group_preflight(selection):
+    meta = Path(git('rev-parse', '--absolute-git-dir'))
+    with repository_lock(meta):
+        branch, parent = state()
+        full_tree = git('write-tree')
+        if not parent or selection.get('parent') != parent or selection.get('fullTree') != full_tree:
+            raise RuntimeError('The branch or staged content changed; refresh and retry.')
+        if any((meta / name).exists() for name in
+               ('MERGE_HEAD', 'CHERRY_PICK_HEAD', 'REVERT_HEAD', 'rebase-merge', 'rebase-apply',
+                'sequencer', 'BISECT_LOG')):
+            raise RuntimeError('Finish the current Git operation before committing a staging group.')
+        selected_group_tree(selection, parent, full_tree)
+        if selection.get('preserveWhitespace') is not True and core.staged_whitespace_enabled():
+            core.normalize_staged_final_newlines(selection['paths'])
+        normalized = git('write-tree')
+        if state() != (branch, parent) or not group_changed_paths(full_tree, normalized) <= set(selection['paths']):
+            raise RuntimeError('The branch or staged content changed; refresh and retry.')
+        tree = selected_group_tree(selection, parent, normalized)
+        return {'paths': selection['paths'], 'parent': parent, 'fullTree': normalized, 'tree': tree}
+
+
+def validated_preflight_files(snapshot, tree, parent, group=False):
     """Consume an approved VS Code snapshot only for its exact tree and HEAD.
 
     A verified source snapshot avoids another Git blob-size walk during
@@ -516,7 +702,8 @@ def validated_preflight_files(snapshot, tree, parent):
         files.append((path, size))
     # Names are inexpensive to verify and prevent a malformed snapshot from
     # omitting a file, while the expensive blob-size query is never repeated.
-    current = [name for name in git('diff', '--cached', '--name-only', '-z').split('\x00') if name]
+    current = ([os.fsdecode(name) for name in group_git('diff', '--name-only', '-z', parent, tree, '--').split(b'\x00') if name]
+               if group else [name for name in git('diff', '--cached', '--name-only', '-z').split('\x00') if name])
     if current != [path for path, _ in files]:
         raise RuntimeError('Staged changes changed after the commit-size check. Review and retry.')
     if diff['totalLines'] > diff['totalBytes'] + 1:
@@ -526,6 +713,120 @@ def validated_preflight_files(snapshot, tree, parent):
     return files
 
 
+def retire_failed_uncommitted_job(meta, branch, parent):
+    """A rejected local commit must not pin future attempts to its old tree.
+
+    Called under the repository lock. Keep the journal and snapshot ref for
+    recovery; never retire a job which created a commit or moved its branch.
+    """
+    marker = Path(meta) / MARKER
+    entries = queue_entries(marker)
+    if not entries or (Path(meta) / TRANSACTION).exists():
+        return
+    directory = Path(entries[0]['directory'])
+    with (directory / 'worker.lock').open('a+b') as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return
+        job = read_journal(directory / 'job.json')
+        if (not job or job.get('phase') != 'blocked' or job.get('sha')
+                or job.get('branch') != branch or job.get('parent') != parent
+                or branch_tip(branch) != parent):
+            return
+        job.update(phase='cancelled', context='', superseded_uncommitted=True)
+        write_journal(directory / 'job.json', job)
+        save_queue(marker, entries)
+
+
+def commit_hook_environment():
+    """GUI/launchd workers need installed hook tools as well as system Git.
+
+    Preserve the caller's tool precedence and add conventional tool locations
+    without sourcing shell profiles or changing Git's signing configuration.
+    """
+    return core.hook_environment()
+
+
+def commit_failure_message(result):
+    """Classify Git failures without retaining arbitrary hook output or secrets."""
+    output = '\n'.join((result.stderr or '', result.stdout or '')).lower()
+    if any(text in output for text in ('gpg failed to sign', 'failed to sign the data',
+                                       'signing failed', 'could not load public key')):
+        reason = 'Commit signing failed. Unlock or repair your configured signing tool and retry.'
+    elif re.search(r'(?:pnpm|npm|node|yarn): (?:command )?not found', output) or any(
+            text in output for text in ('command not found: pnpm', 'command not found: node',
+                                        'env: node: no such file or directory')):
+        reason = 'A Git hook could not find Node or its package manager. Fix the hook environment and retry.'
+    elif 'index.lock' in output and ('file exists' in output or 'unable to create' in output):
+        reason = 'The Git index is locked. Wait for the other Git operation to finish and retry.'
+    elif 'unable to auto-detect email address' in output or 'author identity unknown' in output:
+        reason = 'Git author identity is missing. Configure user.name and user.email and retry.'
+    elif 'pre-commit' in output or 'commit-msg' in output or 'husky' in output:
+        reason = 'A Git commit hook rejected the changes. Run the repository checks, fix their failures, and retry.'
+    else:
+        reason = 'Check the repository commit hooks and configured signing tool before retrying.'
+    return f'Background Git commit failed (exit {result.returncode}). {reason}'
+
+
+def snapshot_file_sizes(base, tree):
+    """Inspect changed object metadata without rendering a patch or finding renames."""
+    raw = core.git_bytes('diff-tree', '--no-commit-id', '-r', '--raw', '-z',
+                         '--no-renames', base, tree)
+    if raw.returncode:
+        raise RuntimeError('Could not inspect captured file metadata.')
+    fields = raw.stdout.split(b'\0')[:-1]
+    if len(fields) % 2:
+        raise RuntimeError('Invalid captured file metadata.')
+    changed = {}
+    for metadata, path in zip(fields[::2], fields[1::2]):
+        _old_mode, mode, _old_sha, sha, _status = metadata.split()
+        if mode in (b'100644', b'100755', b'120000'):
+            changed[os.fsdecode(path)] = sha
+    sizes = {}
+    if changed:
+        checked = core.git_bytes('cat-file', '--batch-check=%(objectname) %(objectsize)',
+                                 input_data=b'\n'.join(dict.fromkeys(changed.values())) + b'\n')
+        if checked.returncode:
+            raise RuntimeError('Could not measure captured Git objects.')
+        for line in checked.stdout.splitlines():
+            sha, size = line.split()
+            sizes[sha] = int(size)
+    return [(path, sizes[sha]) for path, sha in changed.items()]
+
+
+def captured_diff_warnings(job):
+    """GitHub display limits are advisory; inspect only the immutable snapshot."""
+    base = job['parent'] or git('hash-object', '-w', '-t', 'tree', '--stdin', input='')
+    args = ('diff', '--no-ext-diff', '--no-textconv', '--no-color')
+    patch = core.git_bytes(*args, base, job['tree'])
+    names = core.git_bytes(*args, '--name-only', '-z', base, job['tree'])
+    if patch.returncode or names.returncode:
+        raise RuntimeError('Could not validate the captured diff.')
+    raw = patch.stdout
+    files = [os.fsdecode(name) for name in names.stdout.split(b'\0') if name]
+    def lines(data):
+        return data.count(b'\n') + int(bool(data) and not data.endswith(b'\n'))
+    starts = [match.start() for match in re.finditer(rb'^diff --git ', raw, re.MULTILINE)]
+    sections = [raw[start:end] for start, end in zip(starts, starts[1:] + [len(raw)])]
+    warnings = []
+    if lines(raw) > 20000:
+        warnings.append('the diff exceeds 20,000 lines')
+    if len(raw) > 1000000:
+        warnings.append('the raw diff exceeds 1 MB')
+    if len(files) > 300:
+        warnings.append('more than 300 files are changed')
+    renderable = {'.avif', '.bmp', '.gif', '.heic', '.jpeg', '.jpg', '.png', '.svg',
+                  '.tif', '.tiff', '.webp', '.pdf', '.geojson'}
+    if sum(Path(path).suffix.lower() in renderable for path in files) > 25:
+        warnings.append('more than 25 renderable files are changed')
+    if any(lines(section) > 20000 for section in sections):
+        warnings.append('a file diff exceeds 20,000 lines')
+    if any(len(section) > 500000 for section in sections):
+        warnings.append('a file diff exceeds 500 KB')
+    return warnings
+
+
 def enqueue(request, start=True):
     root = git('rev-parse', '--show-toplevel')
     meta = Path(git('rev-parse', '--absolute-git-dir'))
@@ -533,6 +834,16 @@ def enqueue(request, start=True):
     with (meta / (MARKER + '.lock')).open('a+b') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         branch, parent = state()
+        expected_branch = request.get('expectedBranch')
+        if expected_branch is not None and branch != 'refs/heads/' + expected_branch:
+            raise RuntimeError('The branch changed before background commit enqueue.')
+        expected_head = request.get('expectedHead')
+        if expected_head is not None:
+            if not isinstance(expected_head, str) or not re.fullmatch(r'[0-9a-f]{40}|[0-9a-f]{64}', expected_head):
+                raise ValueError('Invalid standalone attribution parent.')
+            if parent != expected_head:
+                raise RuntimeError('The standalone checkout changed before commit capture.')
+        retire_failed_uncommitted_job(meta, branch, parent)
         dependencies = related_pending_jobs(core.REAL_GIT, [])
         # A branch explicitly forked under the background finalizer may queue
         # descendants of its inherited provisional commit. This is not an
@@ -570,12 +881,24 @@ def enqueue(request, start=True):
         # The VS Code command inspected the exact staged tree once. Reject
         # later staged edits without rescanning its diff or blob sizes; this
         # also protects the time spent capturing optional Codex context.
+        group = request.get('groupSelection')
+        defer_diff = (request.get('deferDiffInspection') is True and not message.strip()
+                      and group is None and request.get('paths') is None
+                      and request.get('expectedTree') is None)
+        group_tree = None
+        if group is not None:
+            if (not isinstance(group, dict) or request.get('paths') is not None
+                    or group.get('parent') != parent or group.get('fullTree') != git('write-tree')):
+                raise RuntimeError('The branch or staged content changed; refresh and retry.')
+            group_tree = selected_group_tree(group, parent, group['fullTree'])
+            if group_tree != group.get('tree') or group_tree != request.get('expectedTree'):
+                raise RuntimeError('The selected staging group changed; review and retry.')
         expected_tree = request.get('expectedTree')
         if expected_tree is not None:
             if (not isinstance(expected_tree, str)
                     or not re.fullmatch(r'[0-9a-f]{40}|[0-9a-f]{64}', expected_tree)):
                 raise ValueError('Invalid approved staged-tree identifier.')
-            if git('write-tree') != expected_tree:
+            if (group_tree or git('write-tree')) != expected_tree:
                 raise RuntimeError(
                     'Staged changes changed after the commit-size check. '
                     'Review the staged selection and retry the commit.'
@@ -588,9 +911,11 @@ def enqueue(request, start=True):
                     or normalized_tree != expected_tree
                     or request.get('validatedSnapshot') is None):
                 raise ValueError('Invalid pre-normalized staged-tree identifier.')
-        elif core.staged_whitespace_enabled():
+        elif group is not None:
+            raise ValueError('A staging group requires normalized, approved preflight metadata.')
+        elif request.get('skipSpellcheck') is not True and core.staged_whitespace_enabled():
             core.normalize_staged_final_newlines()
-        tree = git('write-tree')
+        tree = group_tree or git('write-tree')
         # Legacy normalization can modify the tree; never reuse its old
         # approval without another staged-tree verification.
         if expected_tree is not None and tree != expected_tree:
@@ -603,8 +928,19 @@ def enqueue(request, start=True):
         if snapshot is not None:
             if expected_tree is None:
                 raise ValueError('A staged-inspection snapshot requires an approved tree.')
-            blob_sizes = validated_preflight_files(snapshot, tree, parent)
-        if not message.strip():
+            blob_sizes = validated_preflight_files(snapshot, tree, parent, group=group is not None)
+        if defer_diff:
+            baseline = git('rev-parse', parent + '^{tree}') if parent else git(
+                'hash-object', '-w', '-t', 'tree', '--stdin', input='')
+            if tree == baseline:
+                raise RuntimeError('Stage the intended changes before queuing a commit.')
+            blob_sizes = snapshot_file_sizes(baseline, tree)
+            # Preserve the interactive large-file warning/splitting flow for
+            # exceptional payloads. No placeholder has been created yet.
+            if (any(size > 50 * 1024**2 for _, size in blob_sizes)
+                    or (not trailer and sum(size for _, size in blob_sizes) > core.AUTO_SPLIT_TARGET_BYTES)):
+                return {'queued': False, 'requireFullPreflight': True}
+        if not message.strip() and not defer_diff:
             if blob_sizes is None:
                 files = [name for name in core.git_output(
                     'diff', '--cached', '--name-only', '-z').split('\x00') if name]
@@ -629,16 +965,42 @@ def enqueue(request, start=True):
                 git('read-tree', parent, env=env)
                 git('update-index', '-z', '--index-info', input=entries_for_paths + ('\x00' if not entries_for_paths.endswith('\x00') else ''), env=env)
                 tree = git('write-tree', env=env)
-        baseline = git('rev-parse', 'HEAD^{tree}', check=False).stdout.strip()
-        if tree == baseline or not git('diff', '--cached', '--name-only'):
-            raise RuntimeError('Stage the intended changes before queuing a commit.')
+        if group is not None and (state() != (branch, parent) or git('write-tree') != group['fullTree']):
+            raise RuntimeError('The branch or staged content changed; refresh and retry.')
+        if not defer_diff:
+            baseline = git('rev-parse', 'HEAD^{tree}', check=False).stdout.strip()
+            if tree == baseline or not git('diff', '--cached', '--name-only'):
+                raise RuntimeError('Stage the intended changes before queuing a commit.')
+        if expected_head is not None and state() != (branch, parent):
+            raise RuntimeError('The standalone checkout changed before commit capture.')
+        expected_paths = request.get('expectedPaths')
+        if expected_paths is not None:
+            if (expected_head is None or not isinstance(expected_paths, list) or not expected_paths
+                    or any(not isinstance(name, str) or not name or Path(name).is_absolute()
+                           or '..' in Path(name).parts or '\x00' in name or '\n' in name
+                           for name in expected_paths)):
+                raise ValueError('Invalid standalone attributed file list.')
+            actual_paths = {name for name in core.git_output('diff-tree', '--no-commit-id', '--no-renames',
+                            '-r', '--name-only', '-z', parent, tree).split('\x00') if name}
+            if actual_paths != set(expected_paths):
+                raise RuntimeError('The captured tree differs from the attributed file list.')
         upstream = git('for-each-ref', '--format=%(upstream:remotename)|%(upstream:remoteref)', branch)
         remote, _, destination = upstream.partition('|')
         tracking = bool(remote and destination)
         remote = remote or request.get('remote', 'origin')
         destination = destination or branch
-        push = request.get('push') is True
-        if push and (not isinstance(remote, str) or remote.startswith('-')
+        # A remote-less repository is local-only even when Commit & Push is on.
+        has_remote = bool(git('remote'))
+        push_policy = request.get('pushPolicy') if has_remote else None
+        if push_policy is not None and (not isinstance(push_policy, str)
+                                        or not Path(push_policy).is_absolute()):
+            raise ValueError('Invalid background push policy path.')
+        window_policy = request.get('windowPushPolicy') if push_policy else None
+        if window_policy is not None and (not isinstance(window_policy, str)
+                                          or not Path(window_policy).is_absolute()):
+            raise ValueError('Invalid window push policy path.')
+        push = request.get('push') is True and has_remote
+        if push and not push_policy and (not isinstance(remote, str) or remote.startswith('-')
                      or git('remote', 'get-url', remote, check=False).returncode != 0):
             raise RuntimeError('Configure the push remote before queuing Commit & Push.')
         script = runtime()
@@ -652,8 +1014,28 @@ def enqueue(request, start=True):
                    sign=request.get('sign') is True, signoff=request.get('signoff') is True,
                    no_verify=request.get('noVerify') is True,
                    skip_spellcheck=request.get('skipSpellcheck') is True,
+                   defer_diff_inspection=defer_diff,
                    include_description=core.should_add_default_branch_description(),
                    phase='preparing', enqueue_pid=os.getpid())
+        scan_background = git('config', '--type=bool', '--get', 'sweetiebot.sensitive-scan',
+                              check=False).stdout.strip() == 'true'
+        scopes = ()
+        if isinstance(remote, str) and remote and not remote.startswith('-'):
+            push_url = git('remote', 'get-url', '--push', remote, check=False).stdout.strip()
+            scopes = destination_scopes(push_url)
+        model = core.git_config_string('sweetiebot.sensitive-scan-model', '')
+        vision = core.git_config_string('sweetiebot.sensitive-scan-vision-model', '')
+        try:
+            policy = configured_policy(scopes, background=scan_background, text_model=model, vision_model=vision)
+        except (OSError, ValueError, RuntimeError):
+            policy = None
+        if policy is None or policy.background:
+            job.update(sensitive_scan=True, sensitive_scan_model=model, sensitive_vision_model=vision,
+                       sensitive_policy_scopes=scopes)
+        if push_policy:
+            job['push_policy'] = push_policy
+        if window_policy:
+            job['window_push_policy'] = window_policy
         write_journal(directory / 'job.json', job)
         git('update-ref', 'refs/sweetiebot/jobs/' + job['id'], job['tree'])
         entries.append({'id': job['id'], 'directory': str(directory)})
@@ -723,7 +1105,8 @@ def finalize_message(directory, job):
     meta = Path(job['gitdir'])
     with repository_lock(meta):
         recover_finalization(meta)
-        current = read_journal(directory / 'job.json')
+        journal = directory / 'job.json'
+        current = read_journal(journal)
         if not current.get('provisional'):
             job.update(current)
             return
@@ -732,6 +1115,9 @@ def finalize_message(directory, job):
         position = next(i for i, item in enumerate(jobs) if item['id'] == job['id'])
         if any(item.get('provisional') for item in jobs[:position]):
             raise RuntimeError('An earlier queued commit message must finish first.')
+        if current['phase'] != 'finalizing':
+            current['phase'] = 'finalizing'
+            write_journal(journal, current)
         before = branch_tip(current['branch'])
         extension = linear_branch_extension(jobs[-1]['sha'], before)
         if remote_contains_commit(current, current['sha']):
@@ -823,9 +1209,11 @@ def finalize_message(directory, job):
 
 def captured_diff(job):
     base = job['parent'] or git('hash-object', '-w', '-t', 'tree', '--stdin', input='')
-    args = ['diff', '--no-ext-diff', '--no-color']
-    stat = git(*args, '--stat', base, job['tree'])
-    diff = git(*args, '--unified=2', base, job['tree'])
+    args = ['diff', '--no-ext-diff', '--no-textconv', '--no-color']
+    # Git can emit non-UTF-8 text from blobs it treats as text. Replace invalid
+    # bytes in the title prompt without changing the snapshot or its paths.
+    stat = git(*args, '--stat', base, job['tree'], encoding='utf-8', errors='replace')
+    diff = git(*args, '--unified=2', base, job['tree'], encoding='utf-8', errors='replace')
     files = git(*args, '--name-only', '-z', base, job['tree']).split('\x00')
     return stat, diff, [name for name in files if name]
 
@@ -840,8 +1228,16 @@ def branch_recovery_candidate(job):
 
 
 def permanent_push_error(job, result):
-    """Stop retrying remote branch namespace collisions; never expose raw Git output."""
+    """Stop retrying deterministic rejections; never expose raw Git output."""
     output = '\n'.join((result.stderr or '', result.stdout or ''))
+    guarded = next((line for line in output.splitlines() if line.startswith(BLOCK_PREFIX)), '')
+    if guarded:
+        return guarded
+    if re.search(r'(?:pre-push|husky)', output, re.IGNORECASE) and re.search(
+            r'command not found|not found|cannot find', output, re.IGNORECASE):
+        return ('Push blocked: a Git pre-push hook could not find a required tool. '
+                'Install the repository hook dependencies, or enable Source control → '
+                'Skip Git hooks in Sweetiebot settings, then retry the push.')
     if not re.search(
             r"cannot lock ref 'refs/heads/[^']+': 'refs/heads/[^']+' exists; cannot create 'refs/heads/[^']+'",
             output, re.IGNORECASE):
@@ -854,30 +1250,10 @@ def permanent_push_error(job, result):
             "changes are preserved.")
 
 
-def rejected_push_error(job, result, remote_tip):
-    """Diagnose history rejection without exposing Git output or touching the index."""
-    rejected = any(line.startswith('!\t') and line.endswith(
+def push_needs_sync(result):
+    """Recognize a non-fast-forward rejection in Git's porcelain output."""
+    return any(line.startswith('!\t') and line.endswith(
         ('(fetch first)', '(non-fast-forward)')) for line in result.stdout.splitlines())
-    if not rejected:
-        return None  # Network failures retain the durable automatic retry.
-    message = ('Push rejected: the remote branch has newer commits. '
-               'Cancel the background job, sync the branch, then push again. '
-               'Your local commit and uncommitted changes are preserved.')
-    if not remote_tip or not re.fullmatch(r'[0-9a-f]{40,64}', remote_tip):
-        return message
-    if git('cat-file', '-e', remote_tip + '^{commit}', check=False).returncode:
-        fetched = git('fetch', '--no-tags', '--no-write-fetch-head', job['remote'],
-                      remote_tip, check=False, timeout=120)
-        if fetched.returncode:
-            return message
-    # merge-tree creates only temporary Git objects: no merge, commit, or checkout.
-    preview = git('merge-tree', '--write-tree', '--name-only', job['sha'], remote_tip,
-                  check=False, timeout=30)
-    if preview.returncode == 1:
-        return ('Push rejected: local and remote changes have merge conflicts. '
-                'Cancel the background job, sync the branch and resolve the conflicts, '
-                'then push again. Your local commit and uncommitted changes are preserved.')
-    return message
 
 
 def adopt_published_fast_forward(job, remote_tip):
@@ -922,15 +1298,61 @@ def adopt_published_fast_forward(job, remote_tip):
             return True
 
 
+def merge_for_background_push(meta, job, before, remote_tip, env, check_worktrees):
+    """Merge the exact queued push tip with Git when Lindsey is unavailable."""
+    preview = git('merge-tree', '--write-tree', '--name-only', '-z', before, remote_tip,
+                  check=False, timeout=30, env=env, encoding='utf-8', errors='replace')
+    tree, *paths = preview.stdout.split('\0')
+    if preview.returncode == 1 and '' in paths:
+        raise SyncConflicts(paths[:paths.index('')], 'Git sync')
+    if preview.returncode or not re.fullmatch(r'[0-9a-f]{40,64}', tree):
+        raise RuntimeError('Git could not merge the remote branch. Your local commits and files are preserved.')
+    with repository_lock(meta):
+        recover_finalization(meta)
+        if branch_tip(job['branch']) != before:
+            raise RuntimeError('The branch changed while Git prepared the sync; publication was paused.')
+        check_worktrees()
+        entries, jobs = captured_chain(meta / MARKER, job['branch'], allow_extension=True,
+                                       allow_finalized_advance=True)
+        if any(item.get('provisional') for item in jobs):
+            return False
+        latest = jobs[-1]
+        if not requested_push(latest) or before != latest.get('publish_sha', latest['sha']):
+            raise RuntimeError('Git sync needs the current branch tip queued for push. '
+                               'Stop the background push and sync before publishing your branch.')
+        destination = (job['remote'], job['destination'])
+        pushing_jobs = [(entry, item) for entry, item in zip(entries, jobs) if requested_push(item)]
+        if any((item['remote'], item['destination']) != destination for _, item in pushing_jobs):
+            raise RuntimeError('Git sync paused because the queued pushes target different destinations. '
+                               'Stop the background push and sync the intended destination before publishing.')
+        active = git('symbolic-ref', '--quiet', 'HEAD', check=False, env=env).stdout.strip()
+        if active == job['branch'] and git('status', '--porcelain', env=env):
+            raise RuntimeError('Git sync is waiting for your uncommitted changes. '
+                               'Commit or stash them before retrying; your files are preserved.')
+        args = ['commit-tree', tree, '-p', before, '-p', remote_tip]
+        if latest['sign'] or commit_has_signature(before):
+            args.append('-S')
+        after = git(*args, '-m', '🔀 Merge upstream changes before pushing', env=env)
+        updates = [dict(directory=entry['directory'], values={'publish_sha': after})
+                   for entry, _ in pushing_jobs]
+        write_journal(meta / TRANSACTION, dict(branch=job['branch'], before=before,
+                      after=after, updates=updates, checkout=True))
+        recover_finalization(meta)
+        job['publish_sha'] = after
+    return True
+
+
 def sync_with_lindsey(job, remote_tip):
-    """Replay unpublished history through Lindsey, then atomically adopt its plan."""
+    """Integrate the remote tip using Lindsey when available or a native Git merge."""
     meta = Path(job['gitdir'])
     with branch_sync_lock(meta, job['branch']):
         with repository_lock(meta):
             recover_finalization(meta)
-            entries, jobs = captured_chain(meta / MARKER, job['branch'], allow_extension=True)
+            entries, jobs = captured_chain(meta / MARKER, job['branch'], allow_extension=True,
+                                           allow_finalized_advance=True)
             if any(item.get('provisional') for item in jobs):
-                return False  # Let all queued titles finish before rebasing the chain.
+                return False  # Let all queued titles finish before integrating the remote tip.
+            job.update(next(item for item in jobs if item['id'] == job['id']))
             before = branch_tip(job['branch'])
         # Network and replay planning must not hold the shared queue lock.
         configured = os.environ.get('LINDSEY_SYNC_REPO')
@@ -941,14 +1363,15 @@ def sync_with_lindsey(job, remote_tip):
                        if (root / 'scripts/sync-local.js').is_file()), None)
         node = shutil.which('node') or next((str(path) for path in (
             Path('/opt/homebrew/bin/node'), Path('/usr/local/bin/node')) if path.is_file()), None)
-        if not script or not node:
-            raise RuntimeError('Push needs sync, but Lindsey local sync is unavailable. Install Lindsey Sync and Node, then retry.')
         if not re.fullmatch(r'[0-9a-f]{40,64}', remote_tip or ''):
-            raise RuntimeError('Lindsey could not verify the remote branch; retry when it is reachable.')
+            raise RuntimeError('Could not verify the remote branch; retry when it is reachable.')
         if git('cat-file', '-e', remote_tip + '^{commit}', check=False).returncode:
             if git('fetch', '--no-tags', '--no-write-fetch-head', job['remote'], remote_tip,
                    check=False, timeout=120).returncode:
-                raise RuntimeError('Lindsey could not fetch the remote branch; retry when it is reachable.')
+                raise RuntimeError('Could not fetch the remote branch; retry when it is reachable.')
+        if job.get('publish_sha') and not git('merge-base', '--is-ancestor', remote_tip, job['publish_sha'],
+                   check=False).returncode:
+            return True  # Another queued push already integrated this tip.
         env = os.environ.copy()
         env.pop('GIT_INDEX_FILE', None)
         # Do not update a branch checked out in another linked worktree.
@@ -956,11 +1379,18 @@ def sync_with_lindsey(job, remote_tip):
             worktrees = git('worktree', 'list', '--porcelain').split('\n\n')
             for worktree in worktrees:
                 if '\nbranch ' + job['branch'] in worktree and not worktree.startswith('worktree ' + job['root'] + '\n'):
-                    raise RuntimeError('Lindsey sync paused because the branch is open in another worktree.')
+                    raise RuntimeError('Branch sync paused because the branch is open in another worktree.')
         check_worktrees()
-        result = subprocess.run([node, str(script), job['root'], before, remote_tip, core.REAL_GIT],
-                                capture_output=True, text=True, timeout=180, env=env)
+        if not script or not node or job.get('publish_sha'):
+            return merge_for_background_push(meta, job, before, remote_tip, env, check_worktrees)
+        with git_adapter(core.REAL_GIT) as guarded_git:
+            env['PATH'] = str(guarded_git.parent) + os.pathsep + env.get('PATH', '')
+            result = subprocess.run([node, str(script), job['root'], before, remote_tip, str(guarded_git)],
+                                    capture_output=True, text=True, timeout=540, env=env)
         if result.returncode:
+            guarded = next((line for line in result.stderr.splitlines() if line.startswith(BLOCK_PREFIX)), '')
+            if guarded:
+                raise RuntimeError(guarded)
             raise RuntimeError('Lindsey could not prepare the sync; your local commits and files are preserved.')
         plan = json.loads(result.stdout)
         if plan.get('status') == 'conflicts':
@@ -1101,7 +1531,7 @@ def start_spellcheck(job, journal):
         return
     if state() != (job['branch'], job['sha']):
         return
-    if not core.git_config_bool('scm-toolkit.post-commit-spellcheck', False):
+    if not core.git_config_bool('sweetiebot.post-commit-spellcheck', False):
         return
     import post_commit_spellcheck as spellcheck
     if spellcheck.repository_spellcheck_disabled([]):
@@ -1118,6 +1548,28 @@ def start_spellcheck(job, journal):
     finally:
         if index is not None:
             os.environ['GIT_INDEX_FILE'] = index
+
+
+def record_sensitive_scan(job, journal, meta):
+    if 'sensitiveScan' in job:
+        return job
+    model = job.get('sensitive_scan_model', '')
+    vision_model = job.get('sensitive_vision_model', '')
+    report = scan_in_subprocess(Path(__file__).resolve(), job['sha'], job['parent'], model, vision_model,
+                                scopes=job.get('sensitive_policy_scopes', ()))
+    with repository_lock(meta):
+        recover_finalization(meta)
+        job = read_journal(journal)
+        if job['phase'] == 'cancelled':
+            return job
+        if report['findings'] or report['issues']:
+            history_file = Path(meta) / REPORT_FILE
+            history = read_journal(history_file) or {}
+            recent = [item for item in history.get('reports', []) if item['id'] != job['id']]
+            write_journal(history_file, {'reports': [*recent[-9:], {'id': job['id'], **report}]})
+        job['sensitiveScan'] = report
+        write_journal(journal, job)
+    return job
 
 
 def work(directory, commit_only=False):
@@ -1155,11 +1607,11 @@ def work(directory, commit_only=False):
             if not any(entry['id'] == job['id'] for entry in entries):
                 raise RuntimeError('The background commit no longer owns this repository.')
             if (job['phase'] == 'blocked' and job.get('push') and job.get('sha')
-                    and transient_network_error(job.get('error', ''))
-                    and not job.get('network_retries_exhausted')):
-                # Repair jobs paused by the older immediate-notification path.
+                    and transient_network_error(job.get('error', ''))):
+                # Resume jobs paused by earlier versions during an outage.
                 job['phase'] = 'committed'
                 job.pop('error', None)
+                job.pop('network_retries_exhausted', None)
                 write_journal(file, job)
             if job['phase'] == 'blocked':
                 # An already-running older worker can finish generation after
@@ -1208,41 +1660,90 @@ def work(directory, commit_only=False):
                 if job['signoff']: args.append('--signoff')
                 if job.get('no_verify'): args.append('--no-verify')
                 os.environ['GIT_REFLOG_ACTION'] = 'sweetiebot-background:' + job['id']
-                result = git(*args, check=False)
+                result = git(*args, check=False, env=commit_hook_environment())
                 if result.returncode:
-                    raise RuntimeError('Background Git commit failed; inspect Git hooks or signing.')
+                    raise RuntimeError(commit_failure_message(result))
                 sha = git('rev-parse', 'HEAD')
                 # Capture the actual message too (hooks/signoff may add trailers).
                 if state()[0] != job['branch'] or not matches_commit(job, sha):
                     raise RuntimeError('A hook changed the captured tree; push was paused.')
                 job.update(sha=sha, phase='committed')
                 write_journal(file, job)
+            if commit_only and (job.get('defer_diff_inspection') or job.get('sensitive_scan')):
+                return  # Acknowledge the durable placeholder before optional processing.
+            if job.get('sensitive_scan'):
+                job = record_sensitive_scan(job, file, marker.parent)
+                if job['phase'] == 'cancelled':
+                    return
+            scan_report = job.get('sensitiveScan', {})
+            protect_scan_content = bool(scan_report.get('findings') or scan_report.get('contextualEnabled')
+                                        or scan_report.get('mediaDetected')
+                                        or 'scanner-unavailable' in scan_report.get('issues', []))
+            if job.get('defer_diff_inspection') and not job.get('diff_inspection_approved'):
+                warnings = captured_diff_warnings(job)
+                with repository_lock(job['gitdir']):
+                    recover_finalization(job['gitdir'])
+                    job = read_journal(file)
+                    if warnings:
+                        job['diffWarnings'] = warnings
+                        write_journal(file, job)
+                        raise RuntimeError('GitHub may truncate this commit: ' + '; '.join(warnings)
+                                           + '. Review the local commit and explicitly continue.')
+                    job['diff_inspection_approved'] = True
+                    write_journal(file, job)
             try:
-                start_spellcheck(job, file)
+                if not protect_scan_content:
+                    start_spellcheck(job, file)
             except (OSError, RuntimeError) as error:
                 log_event('background_commit', 'spellcheck_start_pending', error_type=type(error).__name__, outcome='retry')
             if commit_only:
                 return
             with repository_lock(job['gitdir']):
                 recover_finalization(job['gitdir'])
-                _, pending = captured_chain(marker, job['branch'], allow_extension=True, allow_finalized_advance=True)
                 job = read_journal(file)
+                if job['phase'] == 'cancelled':
+                    return
+                captured_chain(marker, job['branch'], allow_extension=True, allow_finalized_advance=True)
             if job.get('provisional'):
                 if not job.get('replacement_sha') and job['phase'] not in ('ready', 'finalizing'):
                     with repository_lock(job['gitdir']):
                         recover_finalization(job['gitdir'])
                         job = read_journal(file)
+                        if job['phase'] == 'cancelled':
+                            return
                         job['phase'] = 'generating'
                         write_journal(file, job)
-                    stat, diff, files = captured_diff(job)
-                    title, description = core.generate_message(stat, diff, files,
-                        include_description=job.get('include_description', False),
-                        conversation_context=job['context'])
+                    def warn_ollama(message):
+                        try:
+                            write_journal(marker.with_name(OLLAMA_WARNING),
+                                          {'message': message, 'time': time.time()})
+                        except OSError:
+                            pass  # Warning delivery must not hold a local commit.
+                    if protect_scan_content:
+                        title, description = '📝 Record staged changes', ''
+                    else:
+                        stat, diff, files = captured_diff(job)
+                        token = core.OLLAMA_WARNING.set(warn_ollama)
+                        try:
+                            title, description = core.generate_message(stat, diff, files,
+                                include_description=job.get('include_description', False),
+                                conversation_context=job['context'])
+                        finally:
+                            core.OLLAMA_WARNING.reset(token)
+                    # Do not checkpoint unusable inference output as a ready title.
+                    # The existing generating-phase retry retains the saved commit.
+                    if (not isinstance(title, str) or not title.strip()
+                            or any(char in title for char in '\r\n\x00')
+                            or re.fullmatch(PLACEHOLDER_SUBJECT_PATTERN, title.strip())
+                            or not isinstance(description, str) or '\x00' in description):
+                        raise ValueError('Invalid generated commit message.')
                     with repository_lock(job['gitdir']):
                         recover_finalization(job['gitdir'])
                         # Earlier titles can reparent this commit while Ollama
                         # works. Save only the generated message onto fresh state.
                         job = read_journal(file)
+                        if job['phase'] == 'cancelled':
+                            return
                         suffix = git('show', '-s', '--format=%B', job['sha']).partition('\n')[2].strip()
                         job['message'] = title + ('\n\n' + description if description else '')
                         if suffix:
@@ -1251,8 +1752,10 @@ def work(directory, commit_only=False):
                         write_journal(file, job)
             with repository_lock(job['gitdir']):
                 recover_finalization(job['gitdir'])
-                _, pending = captured_chain(marker, job['branch'], allow_extension=True, allow_finalized_advance=True)
                 job = read_journal(file)
+                if job['phase'] == 'cancelled':
+                    return
+                _, pending = captured_chain(marker, job['branch'], allow_extension=True, allow_finalized_advance=True)
                 position = next(i for i, item in enumerate(pending) if item['id'] == job['id'])
                 if any(item.get('provisional') for item in pending[:position]):
                     return
@@ -1265,48 +1768,85 @@ def work(directory, commit_only=False):
                             and git('merge-base', '--is-ancestor', ancestor['sha'], job['sha'], check=False).returncode == 0):
                         return
             if job.get('provisional'):
-                job['phase'] = 'finalizing'
-                write_journal(file, job)
                 finalize_message(directory, job)
             with repository_lock(job['gitdir']):
-                captured_chain(marker, job['branch'], allow_extension=True, allow_finalized_advance=True)
                 job = read_journal(file)
-            pushed = job['push']
+                if job['phase'] == 'cancelled':
+                    return
+                captured_chain(marker, job['branch'], allow_extension=True, allow_finalized_advance=True)
+                pushed = requested_push(job)
+                job['push'] = pushed
+                if pushed:
+                    job['phase'] = 'pushing'
+                else:
+                    job.pop('push_policy', None)
+                write_journal(file, job)
             if pushed:
                 from merged_branch import require_unmerged
-                retry_network_read(lambda: require_unmerged(job['branch'], job['remote']))
-                job['phase'] = 'pushing'
-                write_journal(file, job)
-                env = os.environ.copy()
+                try:
+                    remote = job['remote']
+                    if (not isinstance(remote, str) or remote.startswith('-')
+                            or git('remote', 'get-url', remote, check=False).returncode != 0):
+                        raise RuntimeError('Configure the push remote before publishing the queued commit.')
+                    retry_network_read(lambda: require_unmerged(job['branch'], remote))
+                except RuntimeError:
+                    # A checkbox change during the remote guard can still stop
+                    # publication without turning a saved local commit into a failure.
+                    # Never dispatch after a failed guard, even if it is re-enabled.
+                    with repository_lock(job['gitdir']):
+                        job = read_journal(file)
+                        if requested_push(job):
+                            raise
+                        pushed = False
+                        job['push'] = False
+                        job.pop('push_policy', None)
+                        write_journal(file, job)
+                else:
+                    with repository_lock(job['gitdir']):
+                        job = read_journal(file)
+                        if job['phase'] == 'cancelled':
+                            return
+                        pushed = requested_push(job)
+                        job['push'] = pushed
+                        # Freeze only at dispatch. Subsequent retries belong to an
+                        # already authorized push, not to a new interactive commit.
+                        job.pop('push_policy', None)
+                        write_journal(file, job)
+            if pushed:
+                env = commit_hook_environment()
                 env.setdefault('GIT_SSH_COMMAND', 'ssh -oBatchMode=yes')
+                publish_sha = job.get('publish_sha', job['sha'])
+                if job.get('expected_push_review'):
+                    env['SWEETIEBOT_EXPECTED_PUSH_REVIEW'] = job['expected_push_review']
                 result = git('-c', 'credential.interactive=false', 'push', '--porcelain', job['remote'],
-                             job['sha'] + ':' + job['destination'], check=False, timeout=120, env=env)
+                             publish_sha + ':' + job['destination'], check=False, timeout=540, env=env)
                 if result.returncode:
                     permanent = permanent_push_error(job, result)
                     if permanent:
                         raise RuntimeError(permanent)
+                    if transient_network_error(result.stderr):
+                        log_event('background_commit', 'push_pending', outcome='retry')
+                        return
                     # A later finalized job may already have published this one.
                     published = git('ls-remote', job['remote'], job['destination'], check=False, timeout=30)
                     tip = published.stdout.split()[0] if published.returncode == 0 and published.stdout.strip() else ''
-                    included = tip and git('merge-base', '--is-ancestor', job['sha'], tip, check=False).returncode == 0
+                    included = tip and git('merge-base', '--is-ancestor', publish_sha, tip, check=False).returncode == 0
                     if included and job.get('published_title_unapplied'):
                         adopt_published_fast_forward(job, tip)
                     if not included:
-                        error = rejected_push_error(job, result, tip)
-                        if error:
+                        if push_needs_sync(result):
                             if not sync_with_lindsey(job, tip):
                                 return
                             # One recovery attempt per push; never force-push.
                             result = git('-c', 'credential.interactive=false', 'push', '--porcelain',
-                                         job['remote'], job['sha'] + ':' + job['destination'],
-                                         check=False, timeout=120, env=env)
+                                         job['remote'], job.get('publish_sha', job['sha']) + ':' + job['destination'],
+                                         check=False, timeout=540, env=env)
                             if result.returncode:
                                 permanent = permanent_push_error(job, result)
                                 if permanent:
                                     raise RuntimeError(permanent)
-                                error = rejected_push_error(job, result, '')
-                                if error:
-                                    raise RuntimeError('The remote advanced again after Lindsey sync. Retry the background job.')
+                                if push_needs_sync(result):
+                                    raise RuntimeError('The remote advanced again after branch sync. Retry the background job.')
                                 log_event('background_commit', 'push_pending', outcome='retry')
                                 return
                         else:
@@ -1334,11 +1874,17 @@ def work(directory, commit_only=False):
             if job['phase'] == 'generating':
                 log_event('background_commit', 'generation_pending', error_type=type(exc).__name__, outcome='retry')
                 return
+            if isinstance(exc, RemoteVerificationUnavailable):
+                log_event('background_commit', 'finalization_pending', outcome='retry')
+                return
+            if job['phase'] == 'pushing' and transient_network_error(exc):
+                log_event('background_commit', 'push_pending', outcome='retry')
+                return
             with nullcontext() if commit_only else repository_lock(job['gitdir']):
                 current = read_journal(file)
+                if current['phase'] == 'cancelled':
+                    return
                 current.update(phase='blocked', error=str(exc), context='')
-                if getattr(exc, 'network_retries_exhausted', False):
-                    current['network_retries_exhausted'] = True
                 current.pop('conflictPaths', None)
                 if isinstance(exc, SyncConflicts):
                     current['conflictPaths'] = exc.paths
@@ -1375,6 +1921,7 @@ def dismiss_merged_push(job_id):
             if not job or job['branch'] != paused['branch']:
                 continue
             job['push'] = False
+            job.pop('push_policy', None)
             if job['id'] == job_id:
                 job['phase'] = 'committed'
                 job.pop('error', None)
@@ -1383,10 +1930,20 @@ def dismiss_merged_push(job_id):
     return True
 
 
-def control(action):
+def review_matches_blocked_push(job, review):
+    return bool(job and review and job.get('phase') == 'blocked'
+                and job.get('sha') and not job.get('provisional') and requested_push(job)
+                and job.get('error', '').startswith(BLOCK_PREFIX)
+                and review.get('enforcement') == 'review' and review.get('findings') and not review.get('issues')
+                and review.get('roots') == [job.get('publish_sha', job['sha'])])
+
+
+def control(action, expected_id=None, expected_review=None):
     marker = Path(git('rev-parse', '--absolute-git-dir')) / MARKER
     entries = queue_entries(marker)
     if not entries:
+        if expected_review is not None:
+            raise RuntimeError('The reviewed push is no longer queued.')
         return
     directory = Path(entries[0]['directory'])
     with (directory / 'worker.lock').open('a+b') as lock:
@@ -1395,30 +1952,56 @@ def control(action):
         except BlockingIOError:
             raise RuntimeError('The background worker is active; try again after it finishes.')
         job = read_journal(directory / 'job.json')
+        if expected_id is not None and (not job or job['id'] != expected_id):
+            raise RuntimeError('The queued job changed. Review the current warning.')
+        if action == 'retry-reviewed-push':
+            review = read_review(marker.with_name(REVIEW_NAME))
+            if (not review_matches_blocked_push(job, review) or review.get('id') != expected_review
+                    or review.get('authorizedUntil', 0) <= time.time()):
+                raise RuntimeError('The authorization no longer matches the queued push.')
+            job['expected_push_review'] = expected_review
+        elif action == 'approve-diff':
+            if job['phase'] != 'blocked' or not job.get('diffWarnings') or not job.get('sha'):
+                raise RuntimeError('There is no pending diff warning for this commit.')
+            job['diff_inspection_approved'] = True
+            job.pop('diffWarnings', None)
+        elif action == 'retry' and job.get('diffWarnings'):
+            raise RuntimeError('Explicitly approve the diff warnings before continuing.')
         if action == 'cancel':
-            if job.get('provisional'):
+            if job.get('provisional') and job.get('sha'):
                 # Removing an unresolved ancestor would release placeholders to
                 # push. Give it a local fallback message before cancelling push.
                 _, _, files = captured_diff(job)
                 title, description = core.fallback_message(files, False)
-                job['message'] = title + ('\n\n' + description if description else '')
-                suffix = git('show', '-s', '--format=%B', job['sha']).partition('\n')[2].strip()
-                if suffix:
-                    job['message'] += '\n\n' + suffix
-                job['phase'] = 'finalizing'
-                write_journal(directory / 'job.json', job)
+                with repository_lock(job['gitdir']):
+                    recover_finalization(job['gitdir'])
+                    job = read_journal(directory / 'job.json')
+                    if job['phase'] == 'cancelled':
+                        return
+                    if job.get('provisional'):
+                        job['message'] = title + ('\n\n' + description if description else '')
+                        suffix = git('show', '-s', '--format=%B', job['sha']).partition('\n')[2].strip()
+                        if suffix:
+                            job['message'] += '\n\n' + suffix
+                        job['phase'] = 'finalizing'
+                        write_journal(directory / 'job.json', job)
                 finalize_message(directory, job)
-            job.update(phase='cancelled', context='')
-            write_journal(directory / 'job.json', job)
             with repository_lock(job['gitdir']):
+                job = read_journal(directory / 'job.json')
+                job.update(phase='cancelled', context='')
+                write_journal(directory / 'job.json', job)
                 save_queue(marker, queue_entries(marker))
             git('update-ref', '-d', 'refs/sweetiebot/jobs/' + job['id'], job['tree'], check=False)
         elif job['phase'] == 'blocked':
+            if action != 'retry-reviewed-push':
+                job.pop('expected_push_review', None)
             job['phase'] = ('finalizing' if job.get('replacement_sha') else
                             'committed' if job.get('sha') else 'committing' if job['message'] else 'queued')
             job.pop('error', None)
             job.pop('network_retries_exhausted', None)
             write_journal(directory / 'job.json', job)
+
+    return directory
 
 
 def launch_job(directory, script=None):
@@ -1590,6 +2173,7 @@ def request_push(request, start=True):
             if job['phase'] in ('done', 'cancelled'):
                 continue
             job['push'] = True
+            job.pop('push_policy', None)  # Explicit Push overrides the checkbox.
             write_journal(Path(entry['directory']) / 'job.json', job)
     if start:
         subprocess.Popen([sys.executable, str(Path(__file__).resolve()), '--resume'],
@@ -1713,24 +2297,86 @@ def wait_for_background(real_git, global_args, branch_base=None, refs=('HEAD',))
         raise RuntimeError('Sweetiebot: Commit & Push is still running. Let it finish before modifying pending history or committing again.')
 
 
+def commit_status(job, directory):
+    status = {key: job[key] for key in ('id', 'phase', 'error', 'branch', 'conflictPaths', 'mergedBranch', 'diffWarnings') if key in job}
+    status['hasLocalCommit'] = bool(job.get('sha'))
+    if job.get('phase') == 'blocked' and branch_recovery_candidate(job):
+        try:
+            with repository_lock(directory):
+                captured_chain(Path(directory) / MARKER, job['branch'],
+                               allow_extension=True, allow_finalized_advance=True)
+            status.update(phase='recovering', recoverable=True)
+        except RuntimeError:
+            pass
+    return status
+
+
+def pr_commit_status(branch):
+    ref = 'refs/heads/' + branch
+    git('check-ref-format', ref)
+    records = related_pending_jobs(core.REAL_GIT, [], [ref])
+    affected = {record['directory'] for record in records if record['kind'] == 'background'
+                and record['job'].get('phase') == 'blocked' and record['job'].get('sha')}
+    for directory in affected:
+        reconcile_published_jobs(directory)
+    if affected:
+        records = related_pending_jobs(core.REAL_GIT, [], [ref])
+    pending = {}
+    for record in records:
+        job = record['job']
+        status = commit_status(job, record['directory']) if record['kind'] == 'background' else {}
+        status.setdefault('id', 'pending')
+        if status.get('phase') == 'blocked':
+            return status
+        if not pending:
+            pending = status
+    return pending
+
+
 if __name__ == '__main__':
+    os.environ.setdefault(
+        'SWEETIEBOT_INFERENCE_ROOT_PID',
+        os.environ.get('VSCODE_PID') or str(os.getpid()),
+    )
     try:
-        if len(sys.argv) == 3 and sys.argv[1] == '--branch-base':
+        if len(sys.argv) in (6, 8) and sys.argv[1] == '--scan-sensitive-snapshot':
+            # Scanner configuration comes from the user's Git configuration.
+            def recover_scan_ollama(endpoint):
+                if core.ollama_concurrency is not None:
+                    core.ollama_concurrency.recover(endpoint, 15)
+
+            def emit_scan_report(report):
+                print(json.dumps(report), flush=True)
+
+            emit_scan_report(scan_snapshot(core.REAL_GIT, *sys.argv[2:4],
+                rules_path=core.git_config_string('sweetiebot.sensitive-scan-rules', ''),
+                gitleaks=core.git_config_string('sweetiebot.sensitive-scan-gitleaks', ''),
+                gitleaks_config=core.git_config_string('sweetiebot.sensitive-scan-gitleaks-config', ''),
+                contextual_model=sys.argv[4], endpoint=core.configured_ollama_endpoint(),
+                recover=recover_scan_ollama, checkpoint=emit_scan_report,
+                vision_model=sys.argv[5],
+                media_cache=jobs_home() / 'media-runtime', evidence_cache=jobs_home() / 'sensitive-cache',
+                policy=configured_policy(sys.argv[6:], text_model=sys.argv[4], vision_model=sys.argv[5])))
+        elif len(sys.argv) == 3 and sys.argv[1] == '--branch-base':
             print(completed_branch_base(core.REAL_GIT, [], sys.argv[2]))
         elif len(sys.argv) == 5 and sys.argv[1] == '--fork-branch':
             print(fork_branch(*sys.argv[2:]))
+        elif len(sys.argv) == 3 and sys.argv[1] == '--undo-pending':
+            print(json.dumps({'undone': undo_pending_commit(sys.argv[2])}))
         elif len(sys.argv) == 6 and sys.argv[1] == '--fork-verified':
             print(fork_branch(*sys.argv[2:5], expected_tip=sys.argv[5]))
         elif len(sys.argv) == 6 and sys.argv[1] == '--fork-worktree':
             print(fork_branch(*sys.argv[2:]))
-        elif sys.argv[1:] == ['--prepare-stage']:
-            print(json.dumps(prepare_staged_preflight()))
+        elif sys.argv[1:] in (['--prepare-stage'], ['--prepare-stage', '--preserve-whitespace']):
+            print(json.dumps(prepare_staged_preflight(preserve_whitespace=len(sys.argv) == 3)))
         elif sys.argv[1:] == ['--enqueue']:
             print(json.dumps(enqueue(json.load(sys.stdin))))
         elif sys.argv[1:] == ['--enqueue-pony']:
             print(json.dumps(enqueue_pony(json.load(sys.stdin))))
         elif sys.argv[1:] == ['--request-push']:
             print(json.dumps(request_push(json.load(sys.stdin))))
+        elif sys.argv[1:] == ['--prepare-group']:
+            print(json.dumps(prepare_group_preflight(json.load(sys.stdin))))
         elif len(sys.argv) >= 2 and sys.argv[1] in ('--pending', '--pending-legacy'):
             print(json.dumps(bool(related_pending_jobs(core.REAL_GIT, [], sys.argv[2:] or ['HEAD'],
                                                       background=sys.argv[1] == '--pending'))))
@@ -1741,6 +2387,12 @@ if __name__ == '__main__':
         elif len(sys.argv) == 3 and sys.argv[1] == '--dismiss-merged':
             dismiss_merged_push(sys.argv[2])
             resume()
+        elif len(sys.argv) == 3 and sys.argv[1] == '--approve-diff':
+            control('approve-diff', sys.argv[2])
+            resume()
+        elif len(sys.argv) == 4 and sys.argv[1] == '--retry-reviewed-push':
+            directory = control('retry-reviewed-push', sys.argv[2], sys.argv[3])
+            launch_job(directory)
         elif sys.argv[1:] in (['--retry'], ['--cancel']):
             control(sys.argv[1][2:])
             if sys.argv[1] == '--retry':
@@ -1750,19 +2402,19 @@ if __name__ == '__main__':
             reconcile_published_jobs(marker.parent)
             pending = read_journal(marker)
             job = read_journal(Path(pending['directory']) / 'job.json') if pending else None
-            status = {key: job[key] for key in ('id', 'phase', 'error', 'branch', 'conflictPaths', 'mergedBranch') if key in job} if job else {}
-            recoverable = False
-            if job and job['phase'] == 'blocked' and branch_recovery_candidate(job):
-                try:
-                    with repository_lock(marker.parent):
-                        captured_chain(marker, job['branch'], allow_extension=True, allow_finalized_advance=True)
-                    recoverable = True
-                except RuntimeError:
-                    pass
-            if recoverable:
-                status['phase'] = 'recovering'
-                status['recoverable'] = True
+            status = commit_status(job, marker.parent) if job else {}
+            recoverable = status.get('recoverable', False)
             status['titleJobs'] = []
+            status['sensitiveScans'] = (read_journal(marker.with_name(REPORT_FILE)) or {}).get('reports', [])
+            push_review = read_review(marker.with_name(REVIEW_NAME))
+            if push_review and (push_review.get('issues') or
+                                (push_review.get('findings') and push_review.get('enforcement') != 'audit')):
+                status['sensitivePushReview'] = push_review.get('id')
+                if review_matches_blocked_push(job, push_review):
+                    status['sensitivePushReviewJob'] = job['id']
+            warning = read_journal(marker.with_name(OLLAMA_WARNING))
+            if warning and time.time() - warning.get('time', 0) < 60:
+                status['ollamaWarning'] = warning.get('message')
             status['ponyJobs'] = []
             for file in jobs_home().glob('pony-*/job.json'):
                 item = read_journal(file)
@@ -1773,7 +2425,7 @@ if __name__ == '__main__':
             status['pushPending'] = False
             for entry in queue_entries(marker):
                 item = read_journal(Path(entry['directory']) / 'job.json')
-                if (item and item.get('push')
+                if (item and requested_push(item)
                         and (item['phase'] not in ('blocked', 'done', 'cancelled')
                              or (recoverable and item['id'] == job['id']))):
                     status['pushPending'] = True
@@ -1782,6 +2434,8 @@ if __name__ == '__main__':
                              or (recoverable and item['id'] == job['id']))):
                     status['titleJobs'].append(item['id'])
             print(json.dumps(status))
+        elif len(sys.argv) == 3 and sys.argv[1] == '--pr-status':
+            print(json.dumps(pr_commit_status(sys.argv[2])))
         else:
             raise ValueError('Unknown background commit action.')
     except Exception as error:

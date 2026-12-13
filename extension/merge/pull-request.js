@@ -1,29 +1,47 @@
 'use strict';
 
-const { spawn, execFile } = require('node:child_process');
+const { spawn } = require('node:child_process');
 const { existsSync } = require('node:fs');
-const { promisify } = require('node:util');
-const exec = promisify(execFile);
 const { verifiedHumanAuthor } = require('./human-squash-merge');
 const { humanSquashMerge } = require('./local-human-squash');
 const { squashMessage, readCommits } = require('./squash-attribution');
 const { configuredMergeActor } = require('../github/app-commit-identity');
+const { readMergeChecks, describeMergeChecks, mergeCheckNames } = require('./checks');
 
 const REPOSITORY = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
 const REF = /^[^\\\x00-\x20\x7f]+$/;
 const SHA = /^[a-f0-9]{40}$/i;
 
-async function gitCommitSigningEnabled(directory) {
-  if (typeof directory !== 'string' || !directory.trim()) return false;
-  const { stdout } = await exec('git', [
-    '-C', directory, 'config', '--type=bool', '--default', 'false', '--get', 'commit.gpgsign'
-  ], { timeout: 5000, maxBuffer: 4096 });
-  return stdout.trim() === 'true';
+async function readPullRequestCI(repository, result, request) {
+  if (!REPOSITORY.test(repository) || !Number.isSafeInteger(result?.number) || result.number < 1 ||
+      result.url !== `https://github.com/${repository}/pull/${result.number}`) {
+    throw new Error('Cannot verify the selected pull request.');
+  }
+  const pr = await request(`repos/${repository}/pulls/${result.number}`);
+  if (pr.html_url !== result.url || !SHA.test(pr.head?.sha || '')) {
+    throw new Error('Cannot verify the pull-request head.');
+  }
+  if (pr.state !== 'open' || pr.merged_at) return null;
+  const checks = await readMergeChecks(request, repository, pr.head.sha, { collectEvidence: true });
+  return {
+    state: checks.state,
+    message: describeMergeChecks(checks),
+    summary: describeMergeChecks(checks, { includeNames: false }),
+    names: mergeCheckNames(checks),
+    checks: checks.evidence || []
+  };
+}
+
+function ciError(status, message) {
+  return Object.assign(new Error(message), {
+    code: status === 'waiting' ? 'SWEETIEBOT_CI_PENDING' : 'SWEETIEBOT_CI_FAILED'
+  });
 }
 
 // Legacy transport when distinct App mode is disabled. Configured Lindsey
 // workflows replace this transport before reading or writing the selected PR.
-function githubApi(endpoint, { method = 'GET', body } = {}, spawnProcess = spawn) {
+async function githubApi(endpoint, { method = 'GET', body } = {}, spawnProcess = spawn) {
+  require('../commits/push-protection').guardRemotePublication(endpoint, method, body);
   return new Promise((resolve, reject) => {
     const args = ['api', '--include', '--hostname', 'github.com', '--method', method, endpoint];
     if (body !== undefined) args.push('--input', '-');
@@ -70,13 +88,24 @@ function githubApi(endpoint, { method = 'GET', body } = {}, spawnProcess = spawn
   });
 }
 
+// Retry only a pre-publication destination race. Revalidate the selected PR
+// before every retry; a published squash or changed head is never resubmitted.
+async function retryBaseAdvance(operation, { refresh, onRetry = () => {}, attempts = 3 }) {
+  for (let attempt = 0; ; attempt++) {
+    try { return await operation(); }
+    catch (error) {
+      if (error.code !== 'MERGE_BASE_CHANGED' || error.publishedSha || error.preparedHead ||
+          error.sha || attempt >= attempts - 1) throw error;
+      await refresh();
+      onRetry(attempt + 1);
+    }
+  }
+}
+
 async function squashMergePullRequest({ repository, head, base, result }, request = githubApi,
   { humanMerge = humanSquashMerge, method = 'squash', gitToken, repositoryPath, onProgress = () => {},
     getAppActor = configuredMergeActor } = {}) {
   if (!['squash', 'merge', 'local-signed-squash'].includes(method)) throw new Error('Unknown merge method.');
-  if (method === 'squash' && repositoryPath && await gitCommitSigningEnabled(repositoryPath)) {
-    method = 'local-signed-squash';
-  }
   if (typeof repository !== 'string' || !REPOSITORY.test(repository) ||
       typeof head !== 'string' || !REF.test(head) ||
       typeof base !== 'string' || !REF.test(base) ||
@@ -84,7 +113,9 @@ async function squashMergePullRequest({ repository, head, base, result }, reques
       result.url !== `https://github.com/${repository}/pull/${result.number}`) {
     throw new Error('Invalid published pull-request identity; refusing to merge.');
   }
-  const appActor = await getAppActor(repository);
+  const originalRequest = request;
+  const directLocal = method === 'local-signed-squash';
+  const appActor = directLocal ? null : await getAppActor(repository);
   if (appActor) { request = appActor.request; gitToken = appActor.gitToken; }
   const endpoint = `repos/${repository}/pulls/${result.number}`;
   onProgress({ stage: 'reading-pr' });
@@ -94,11 +125,18 @@ async function squashMergePullRequest({ repository, head, base, result }, reques
       pr.head?.ref !== head || pr.base?.ref !== base) {
     throw new Error('Pull-request repository, head, or base changed; review it on GitHub before merging.');
   }
+  if (pr.state === 'closed' && pr.merged === true && SHA.test(pr.merge_commit_sha || '')) {
+    return { merged: true, alreadyMerged: true, sha: pr.merge_commit_sha, url: result.url, number: result.number, base };
+  }
   if (pr.state !== 'open' || pr.merged_at) throw new Error('Pull request is no longer open.');
   if (pr.draft) throw new Error('Mark this pull request ready for review on GitHub before merging.');
   if (!SHA.test(pr.head.sha)) throw new Error('Cannot verify the pull-request head SHA.');
   if (!pr.user?.login || !['Bot', 'User'].includes(pr.user.type)) {
     throw new Error('Cannot verify PR opener identity; refusing a bot-authored squash.');
+  }
+  if (directLocal && (pr.mergeable === false || pr.mergeable_state === 'dirty')) {
+    throw Object.assign(new Error('Resolve overlapping edits on this pull request before squashing.'),
+      { code: 'SWEETIEBOT_MERGE_CONFLICT' });
   }
   // Compare live branch tips, not the potentially stale PR base.sha.
   const readBaseTip = async () => {
@@ -107,20 +145,27 @@ async function squashMergePullRequest({ repository, head, base, result }, reques
     return branch.commit.sha;
   };
   onProgress({ stage: 'checking-base' });
-  const baseSha = await readBaseTip();
+  let baseSha = await readBaseTip();
   if (method === 'merge') {
     onProgress({ stage: 'reading-history' });
     const info = await request('repos/' + repository);
     if (info.allow_merge_commit !== true) throw new Error('This repository does not allow merge commits.');
+    // GitHub attributes the merge action to the App login, which is distinct
+    // from the Lindsey Pony name/email on commits created by Sweetiebot.
     const actor = appActor ? { type: 'Bot', login: appActor.login } : await request('user');
+    if (appActor && (!actor.login || !/\[bot\]$/i.test(actor.login))) {
+      throw new Error('Could not verify the Lindsey App login for merge attribution.');
+    }
     if (!appActor && (actor.type !== 'User' || /\[bot\]$/i.test(actor.login || ''))) throw new Error('A signed-in human account is required for this merge.');
     const commits = await readCommits(async ([url]) => request(url), repository, result.number);
     const human = verifiedHumanAuthor(commits);
     const prepared = squashMessage(pr.title, result.number, commits,
       { primaryAuthor: human.login.toLowerCase() === actor.login.toLowerCase() ? human : undefined });
     onProgress({ stage: 'reading-checks' });
-    const checks = await require('./checks').readMergeChecks(path => request(path), repository, pr.head.sha);
-    if (checks.state !== 'passed') throw new Error('PR checks must pass before merging while preserving commits.');
+    const checks = await readMergeChecks(path => request(path), repository, pr.head.sha, { collectEvidence: true });
+    if (checks.state !== 'passed') {
+      throw ciError(checks.state === 'pending' ? 'waiting' : 'checks_failed', describeMergeChecks(checks));
+    }
     const fresh = await request(endpoint);
     if (fresh.state !== 'open' || fresh.draft || fresh.merged_at || fresh.title !== pr.title ||
         fresh.head?.sha !== pr.head.sha || fresh.head?.ref !== head || fresh.base?.ref !== base || await readBaseTip() !== baseSha) {
@@ -157,24 +202,42 @@ async function squashMergePullRequest({ repository, head, base, result }, reques
       return request(endpoint, { method, body });
     };
     onProgress({ stage: 'preparing-local' });
-    const landed = await humanMerge(repository, result.number, { api, gitToken, onProgress, localGitMerge: true, offerAuthorChoice: false,
-      getAppActor: async () => appActor,
+    const landed = await retryBaseAdvance(() => humanMerge(repository, result.number, { api, gitToken, onProgress, localGitMerge: true, offerAuthorChoice: false,
+      nativeAPI: require('../github/user-api').legacyAPI(originalRequest),
+      getAppActor: async () => appActor, directLocal, repositoryPath,
       allowHistoryRewrite: false, rewriteReason: '', requireSignedCommit: signLocally,
-      expected: { headSha: pr.head.sha, baseSha, head, base, title: pr.title } });
-    if (landed?.merged !== true || !SHA.test(landed.sha || '')) {
+      expected: { headSha: pr.head.sha, baseSha, head, base, title: pr.title } }), {
+      refresh: async () => {
+        const fresh = await request(endpoint);
+        if (fresh.state !== 'open' || fresh.draft || fresh.merged_at || fresh.title !== pr.title ||
+            fresh.head?.sha !== pr.head.sha || fresh.head?.ref !== head || fresh.base?.ref !== base)
+          throw Error('PR changed while refreshing the destination; no merge was retried.');
+        baseSha = await readBaseTip();
+      },
+      onRetry: () => onProgress({ stage: 'refreshing-base' })
+    });
+    if (landed?.published === true && SHA.test(landed.sha || '')) return { ...landed, url: result.url, commitUrl: landed.url };
+    if (landed?.merged !== true || landed.githubMerged === false || !SHA.test(landed.sha || '')) {
+      if (landed?.githubChecks) {
+        throw ciError(landed.status, landed.reason);
+      }
       throw Object.assign(new Error(landed?.reason || 'GitHub did not confirm the merge. Check the pull request.'),
-        landed?.needsAuthorChoice ? { code: 'SQUASH_AUTHOR_CHOICE_REQUIRED' } : {});
+        landed?.needsAuthorChoice ? { code: 'SQUASH_AUTHOR_CHOICE_REQUIRED' }
+          : landed?.status === 'needs_resolution' ? { code: 'SWEETIEBOT_MERGE_CONFLICT' } : {});
     }
     return { merged: true, sha: landed.sha, url: result.url,
       number: result.number, base, author: landed.author,
+      githubMerged: landed.githubMerged, prClosed: landed.prClosed,
+      headSha: landed.headSha, previousHeadSha: landed.previousHeadSha, baseSha: landed.baseSha,
       ...(landed.method ? { method: landed.method } : {}),
       ...(landed.signed ? { signed: true } : {}) };
   };
   if (method === 'local-signed-squash') {
-    if (pr.mergeable !== true) throw new Error('The PR must be confirmed mergeable before starting a signed local squash.');
     return mergeWithHumanAuthor(true);
   }
-  if (pr.user.type === 'Bot' || /\[bot\]$/i.test(pr.user.login)) {
+  // Workspace-backed requests may have a receipt from the former direct-push
+  // path. The guarded merge checks for it before sending a GitHub merge request.
+  if (repositoryPath || pr.user.type === 'Bot' || /\[bot\]$/i.test(pr.user.login)) {
     return mergeWithHumanAuthor();
   }
   onProgress({ stage: 'reading-history' });
@@ -183,7 +246,9 @@ async function squashMergePullRequest({ repository, head, base, result }, reques
   if (human.login.toLowerCase() !== pr.user.login.toLowerCase()) {
     return mergeWithHumanAuthor();
   }
-  const prepared = squashMessage(pr.title, result.number, originalCommits);
+  // Lindsey remains the authenticated merge actor. The human PR author and
+  // GitHub-generated commit identity are independent of who calls the API.
+  const prepared = squashMessage(pr.title, result.number, originalCommits, {primaryAuthor:human});
   const fresh = await request(endpoint);
   if (fresh.state !== 'open' || fresh.draft || fresh.merged_at ||
       fresh.title !== pr.title || fresh.head?.ref !== pr.head.ref ||
@@ -204,4 +269,4 @@ async function squashMergePullRequest({ repository, head, base, result }, reques
   return { merged: true, sha: merged.sha, url: result.url, number: result.number, base };
 }
 
-module.exports = { squashMergePullRequest, githubApi, gitCommitSigningEnabled };
+module.exports = { squashMergePullRequest, readPullRequestCI, githubApi, retryBaseAdvance };

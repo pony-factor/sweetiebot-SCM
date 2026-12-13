@@ -6,14 +6,19 @@ const path = require('node:path');
 const { pullRequestFromTreeNode } = require('./pr-refresh');
 const { squashMessage, readCommits } = require('../merge/squash-attribution');
 const { humanSquashMerge, verifiedHumanAuthor } = require('../merge/human-squash-merge');
+const { retryBaseAdvance } = require('../merge/pull-request');
 const { promisify } = require('node:util');
 
 const run = promisify(execFile);
 const gh = ['/opt/homebrew/bin/gh', '/usr/local/bin/gh'].find(existsSync) || 'gh';
-const executeGh = args => run(gh, args, { timeout: 120000 });
+const executeGh = async args => {
+  const method = args.indexOf('--method');
+  if (args[0] === 'api' && method !== -1) {
+    require('../commits/push-protection').guardRemotePublication(args[method + 2], args[method + 1]);
+  }
+  return run(gh, args, { timeout: 120000 });
+};
 
-// Local Git refuses protected bases and active rulesets. Retry through GitHub
-// only for these exact policy failures; unrelated local errors remain fatal.
 const protectedLocalBase = reason => [
   'The base branch is protected; local Git cannot bypass its merge policy.',
   'The base branch is protected; a locally signed squash cannot bypass its merge policy.',
@@ -27,7 +32,7 @@ const protectedLocalBase = reason => [
 // branch protections and merge-queue requirements.
 async function squashMergePullRequest(url, execute = executeGh, confirmNonMain = async () => false,
   { wait = ms => new Promise(resolve => setTimeout(resolve, ms)), pollAttempts = 12, pollIntervalMs = 1000,
-    humanMerge = humanSquashMerge, readAPI, preferLocalGit = true, confirmPreserveCommits } = {}) {
+    humanMerge = humanSquashMerge, readAPI, preferLocalGit = false, confirmLocalPublication } = {}) {
   const match = String(url || '').match(/^https:\/\/github\.com\/([\w.-]+)\/([\w.-]+)\/pull\/([1-9]\d*)$/);
   if (!match) throw new Error('Could not identify the pull request. Refresh the GitHub Pull Requests view and use the merge button on its PR row.');
   const repo = `${match[1]}/${match[2]}`;
@@ -43,7 +48,7 @@ async function squashMergePullRequest(url, execute = executeGh, confirmNonMain =
     { code: 'SWEETIEBOT_MERGE_CONFLICT' }
   );
   if (pr.mergeable === 'CONFLICTING') throw conflict();
-  if (pr.baseRefName !== 'main' &&
+  if (!preferLocalGit && pr.baseRefName !== 'main' &&
       !(await confirmNonMain({ repo, number, base: pr.baseRefName }))) {
     return { merged: false, cancelled: true, repo, number, base: pr.baseRefName };
   }
@@ -56,6 +61,24 @@ async function squashMergePullRequest(url, execute = executeGh, confirmNonMain =
     throw new Error(`PR #${number} changed since selection. Refresh and try again.`);
   }
   if (latest.mergeable === 'CONFLICTING') throw conflict();
+  const localMerge = options => retryBaseAdvance(() => humanMerge(repo, Number(number), options), {
+    refresh: async () => {
+      const fresh = await read();
+      if (fresh.state !== 'OPEN' || fresh.isDraft || fresh.baseRefName !== pr.baseRefName ||
+          fresh.headRefName !== pr.headRefName || fresh.headRefOid !== pr.headRefOid || fresh.title !== pr.title)
+        throw Error(`PR #${number} changed while refreshing its base; no merge was retried.`);
+      if (fresh.mergeable === 'CONFLICTING') throw conflict();
+    }
+  });
+  const verifyLocalCompletion = async landed => {
+    const finished = await read();
+    if (landed.githubMerged === false || finished.state !== 'MERGED' ||
+        finished.baseRefName !== pr.baseRefName || finished.headRefName !== pr.headRefName ||
+        finished.headRefOid !== pr.headRefOid || finished.title !== pr.title)
+      throw Error('GitHub has not confirmed the selected PR as merged. A closed PR is not a completed merge.');
+    return { merged: true, repo, number, base: pr.baseRefName, pr: finished,
+      sha: landed.sha, author: landed.author };
+  };
 
   const endpoint = `repos/${repo}/pulls/${number}/merge-async`;
   const versionHeader = ['-H', 'X-GitHub-Api-Version: 2026-03-10'];
@@ -75,92 +98,34 @@ async function squashMergePullRequest(url, execute = executeGh, confirmNonMain =
   if (metadata?.stack) {
     throw new Error(`PR #${number} belongs to a GitHub-native stack. Use the bulk merge workflow to select the intended layers.`);
   }
-  // GitHub's native squash endpoint assigns the PR opener as Git author.
-  // Bot-opened PRs need verified human authorship, but the one-click button
-  // must never change a PR branch's history to manufacture a squash.
-  // Delegate to local Git for a verified human-authored integration commit
-  // retaining both parents and the original PR head.
+  // Verify the opener before choosing the GitHub merge and attribution path.
   if (!metadata?.user?.login || !['Bot', 'User'].includes(metadata.user.type)) {
     throw new Error('Cannot verify PR opener identity; refusing a possibly bot-authored squash.');
   }
-  let protectedBase = false;
-  if (preferLocalGit && !pr.isCrossRepository) {
+  if (preferLocalGit) {
+    if (pr.isCrossRepository) {
+      throw new Error(`PR #${number} comes from a fork. The sidebar’s local squash requires the head and base in the same repository.`);
+    }
     let landed;
     try {
-      landed = await humanMerge(repo, Number(number), { allowHistoryRewrite: false, localGitMerge: true,
+      landed = await localMerge({ allowHistoryRewrite: false, localGitMerge: true, directLocal: true,
+        confirmLocalPublication: () => confirmLocalPublication?.({ repo, number, base: pr.baseRefName }),
         expected: { headSha: pr.headRefOid, head: pr.headRefName, base: pr.baseRefName, title: pr.title } });
     } catch (error) {
       if (!protectedLocalBase(error)) throw error;
-      protectedBase = true;
+      throw new Error(`PR #${number} targets \`${pr.baseRefName}\`, which has branch protections or rules. Sweetiebot requires a locally scanned squash, and this branch requires its GitHub merge policy.`);
     }
-    if (landed && !landed.merged && protectedLocalBase(landed.reason)) protectedBase = true;
-    if (!protectedBase) {
-      if (landed.status === 'waiting') return { merged: false, pending: true, repo, number, base: pr.baseRefName };
-      if (!landed.merged) throw new Error(landed.reason || 'The local Git merge did not complete.');
-      const finished = await read();
-      if (finished.state !== 'MERGED' || finished.baseRefName !== pr.baseRefName || finished.headRefName !== pr.headRefName) {
-        throw new Error('Local Git merge landed but its GitHub PR state could not be verified.');
-      }
-      return { merged: true, repo, number, base: pr.baseRefName, pr: finished, sha: landed.sha, author: landed.author };
+    if (landed.cancelled || (landed.published && !landed.merged)) {
+      return { ...landed, repo, number, base: pr.baseRefName, pr };
     }
-    // GitHub alone enforces the protected base's merge policy. Its native
-    // squash path is safe only when the opener matches the original Git author.
+    if (landed.status === 'waiting') return { merged: false, pending: true, repo, number, base: pr.baseRefName };
+    if (!landed.merged) throw new Error(landed.reason || 'The local Git merge did not complete.');
+    return { ...await verifyLocalCompletion(landed), preserveBranch: true };
   }
-  const mergeProtectedPreservingCommits = async () => {
-    if (typeof confirmPreserveCommits !== 'function') {
-      throw new Error('The base is protected. Squash merging this PR would replace the verified original human Git author. Use GitHub’s Merge pull request option to preserve the original commits; local Git cannot bypass the rules.');
-    }
-    // Do not offer a merge that would preserve only bot-authored commits.
-    const originals = await readCommits(api, repo, Number(number));
-    verifiedHumanAuthor(originals);
-    const accepted = await confirmPreserveCommits({ repo, number, base: pr.baseRefName });
-    if (!accepted) return { merged: false, cancelled: true, repo, number, base: pr.baseRefName };
-    const fresh = await read();
-    if (fresh.state !== 'OPEN' || fresh.isDraft ||
-        fresh.baseRefName !== pr.baseRefName || fresh.headRefName !== pr.headRefName ||
-        fresh.headRefOid !== pr.headRefOid || fresh.title !== pr.title) {
-      throw new Error(`PR #${number} changed before the approved merge; refresh and try again.`);
-    }
-    if (fresh.mergeable === 'CONFLICTING') throw conflict();
-    const prepared = squashMessage(pr.title, Number(number), originals);
-    const response = await api(['--method', 'PUT', `repos/${repo}/pulls/${number}/merge`,
-      '-f', `sha=${pr.headRefOid}`, '-f', 'merge_method=merge',
-      '-f', `commit_title=${prepared.title}`, '-f', `commit_message=${prepared.message}`]);
-    if (response?.merged !== true || !/^[a-f0-9]{40}$/i.test(response.sha || '')) {
-      throw new Error(`GitHub did not confirm the protected-branch merge for PR #${number}.`);
-    }
-    const commit = await api([`repos/${repo}/git/commits/${response.sha}`]);
-    const parents = commit?.parents?.map(parent => parent.sha) || [];
-    if (!parents.includes(pr.headRefOid) || parents.length !== 2 ||
-        String(commit?.message || '').replace(/\r\n/g, '\n').trimEnd() !==
-          `${prepared.title}\n\n${prepared.message}`.trimEnd()) {
-      throw new Error(`PR #${number} was merged, but its original head ancestry or commit message could not be verified. Review GitHub before any cleanup.`);
-    }
-    let confirmed;
-    for (let attempt = 0; attempt < 4; attempt++) {
-      confirmed = await read();
-      if (confirmed.state === 'MERGED') break;
-      await wait(500);
-    }
-    if (confirmed.state !== 'MERGED' ||
-        confirmed.baseRefName !== pr.baseRefName || confirmed.headRefName !== pr.headRefName ||
-        confirmed.headRefOid !== pr.headRefOid) {
-      throw new Error(`GitHub accepted PR #${number}, but its merged state could not be verified. Branch cleanup was skipped.`);
-    }
-    return { merged: true, repo, number, base: pr.baseRefName, pr: confirmed,
-      sha: response.sha, method: 'merge', authorsPreserved: true };
-  };
   if (metadata.user.type === 'Bot' || /\[bot\]$/i.test(metadata.user.login)) {
-    if (protectedBase) return mergeProtectedPreservingCommits();
-    const landed = await humanMerge(repo, Number(number), { allowHistoryRewrite: false, localGitMerge: true });
+    const landed = await localMerge({ allowHistoryRewrite: false, localGitMerge: true });
     if (!landed.merged) throw new Error(landed.reason || 'The PR remains open; its guarded squash merge is not complete.');
-    const finished = await read();
-    if (!landed.merged || finished.state !== 'MERGED' ||
-        finished.baseRefName !== pr.baseRefName || finished.headRefName !== pr.headRefName) {
-      throw new Error('Human-authored squash landed but its GitHub PR state could not be verified.');
-    }
-    return { merged: true, repo, number, base: pr.baseRefName, pr: finished,
-      sha: landed.sha, author: landed.author };
+    return verifyLocalCompletion(landed);
   }
   if (!pr.title || (metadata?.title && metadata.title !== pr.title)) {
     throw new Error(`PR #${number} title is unavailable or changed; merge blocked.`);
@@ -170,18 +135,11 @@ async function squashMergePullRequest(url, execute = executeGh, confirmNonMain =
   const commits = await readCommits(api, repo, Number(number));
   const human = verifiedHumanAuthor(commits);
   if (human.login.toLowerCase() !== metadata.user.login.toLowerCase()) {
-    if (protectedBase) return mergeProtectedPreservingCommits();
-    const landed = await humanMerge(repo, Number(number), { allowHistoryRewrite: false, localGitMerge: true });
+    const landed = await localMerge({ allowHistoryRewrite: false, localGitMerge: true });
     if (!landed.merged) throw new Error(landed.reason || 'The PR remains open; its guarded squash merge is not complete.');
-    const finished = await read();
-    if (!landed.merged || finished.state !== 'MERGED' ||
-        finished.baseRefName !== pr.baseRefName || finished.headRefName !== pr.headRefName) {
-      throw new Error('Original human Git author was not verified after the guarded merge.');
-    }
-    return { merged: true, repo, number, base: pr.baseRefName, pr: finished,
-      sha: landed.sha, author: landed.author };
+    return verifyLocalCompletion(landed);
   }
-  const squash = squashMessage(pr.title, Number(number), commits);
+  const squash = squashMessage(pr.title, Number(number), commits, {primaryAuthor:human});
   let outcome;
   let resumed = false;
   try {
@@ -281,6 +239,35 @@ ${error.message || ''}`;
   return { merged: false, repo, number, base: pr.baseRefName,
     pending: outcome.status === 'pending' || outcome.status === 'merged',
     enqueued: outcome.status === 'enqueued' };
+}
+
+async function closePublishedPullRequest(result, api) {
+  const { repo, number, base, sha, pr } = result;
+  if (result.merged || !result.published || !result.publicationVerified ||
+      !/^[a-f0-9]{40}$/i.test(sha || '') || !pr || result.headSha !== pr.headRefOid) {
+    throw new Error('Verify the published squash before closing its pull request.');
+  }
+  const root = `repos/${repo}`;
+  const endpoint = `${root}/pulls/${number}`;
+  const branch = await api(`${root}/branches/${encodeURIComponent(base)}`);
+  const tip = branch?.commit?.sha;
+  if (!/^[a-f0-9]{40}$/i.test(tip || '') ||
+      (tip !== sha && (await api(`${root}/compare/${sha}...${tip}`))?.status !== 'ahead')) {
+    throw new Error('The published squash is no longer on the destination branch.');
+  }
+  const matchesSelection = current => current?.title === pr.title &&
+    current.head?.ref === pr.headRefName && current.head?.sha === pr.headRefOid &&
+    current.base?.ref === base &&
+    current.head?.repo?.full_name?.toLowerCase() === repo.toLowerCase() &&
+    current.base?.repo?.full_name?.toLowerCase() === repo.toLowerCase();
+  const current = await api(endpoint);
+  if (!matchesSelection(current) || current.state !== 'open' || current.draft || current.merged || current.merged_at) {
+    throw new Error('The pull request changed after publication. Review it on GitHub before closing.');
+  }
+  const closed = await api(endpoint, { method: 'PATCH', body: { state: 'closed' } });
+  if (!matchesSelection(closed) || closed.state !== 'closed' || closed.merged || closed.merged_at) {
+    throw new Error('GitHub did not confirm closure of the selected pull request. Review it on GitHub.');
+  }
 }
 
 async function deleteMergedRemoteBranch(result, execute = executeGh) {
@@ -416,8 +403,7 @@ function registerGitHubPullRequestActions(vscode, context, merge = squashMergePu
       };
       const userAPI = require('./user-api').githubUserAPI(session.accessToken);
       const repo = new URL(url).pathname.slice(1).split('/').slice(0, 2).join('/');
-      const appRead = require('./user-api').githubUserAPI(session.accessToken,
-        require('./read-api').createLindseyReadFetch(repo));
+      const appRead = userAPI;
       const humanAPI = (endpoint, method = 'GET', fields = []) => {
         const body = {};
         for (let i = 0; i < fields.length; i += 2) {
@@ -427,12 +413,12 @@ function registerGitHubPullRequestActions(vscode, context, merge = squashMergePu
           (endpoint, { method, ...(method === 'GET' ? {} : { body }) });
       };
       const result = await merge(url, execute, confirmNonMain, {
-        readAPI: appRead,
-        confirmPreserveCommits: async ({ number, base }) => {
-          const action = 'Merge preserving commits';
+        readAPI: appRead, preferLocalGit: true,
+        confirmLocalPublication: async ({ repo, number, base }) => {
+          const action = `Squash and push to ${base}`;
           const choice = await vscode.window.showWarningMessage(
-            `PR #${number} targets protected \`${base}\`. GitHub squash would change the original human Git author. Merge with the original commits instead?`,
-            { modal: true, detail: 'Uses GitHub’s native merge API. Required checks, reviews, and branch rules still apply. No local push or history rewrite.' },
+            `Squash ${repo} #${number} and push directly to ${base}?`,
+            { modal: true, detail: 'Sweetiebot scans the local squash before pushing. GitHub may leave the pull request open afterward.' },
             action
           );
           return choice === action;
@@ -440,10 +426,28 @@ function registerGitHubPullRequestActions(vscode, context, merge = squashMergePu
         // The sidebar merge button must never authorize history rewrites, even if a
         // future caller accidentally requests one. Explicit author-handoff is separate.
         humanMerge: (repo, number, options) => humanSquashMerge(repo, number,
-          { ...options, allowHistoryRewrite: false, api: humanAPI, gitToken: session.accessToken })
+          { ...options, allowHistoryRewrite: false, api: humanAPI, nativeAPI: humanAPI, gitToken: session.accessToken,
+            getAppActor: async () => null })
       });
       if (result.cancelled) return { state: 'cancelled' };
       const base = result.base || result.pr?.baseRefName || 'main';
+      if (result.published && !result.merged) {
+        if (result.publicationVerified && result.pr) {
+          const close = 'Close pull request';
+          void vscode.window.showInformationMessage(
+            `PR #${result.number}: squash ${result.sha.slice(0, 8)} is on ${base}. GitHub still shows the PR as open. You can close it and keep the branch.`,
+            close
+          ).then(async choice => {
+            if (choice !== close) return;
+            await closePublishedPullRequest(result, userAPI);
+            vscode.window.showInformationMessage(`PR #${result.number} closed. Squash ${result.sha.slice(0, 8)} is on ${base}.`);
+            await vscode.commands.executeCommand('pr.refreshList').catch(() => {});
+          }).catch(error => vscode.window.showErrorMessage(error.message));
+        } else {
+          vscode.window.showWarningMessage(`PR #${result.number}: squash ${result.sha.slice(0, 8)} published to ${base}. ${result.reason || 'GitHub has not confirmed the PR as merged.'}`);
+        }
+        return { state: 'published', sha: result.sha };
+      }
       if (!result.merged) {
         const status = result.pending ? 'asynchronous squash still processing'
           : result.enqueued ? 'added to merge queue' : 'queued for merge';
@@ -459,7 +463,7 @@ function registerGitHubPullRequestActions(vscode, context, merge = squashMergePu
         vscode.window.showWarningMessage(`PR #${result.number} merged, but its tab could not be closed: ${error.message}`);
       }
       try {
-        await deleteMergedRemoteBranch(result, execute);
+        if (!result.preserveBranch) await deleteMergedRemoteBranch(result, execute);
       } catch (error) {
         vscode.window.showWarningMessage(`PR #${result.number} merged, but remote branch cleanup failed: ${error.stderr?.trim() || error.message}`);
       }
@@ -470,7 +474,7 @@ function registerGitHubPullRequestActions(vscode, context, merge = squashMergePu
           [remote.fetchUrl, remote.pushUrl].some(value => value &&
             require('./pull-request').githubRepository(value) === `https://github.com/${result.repo}`)));
         // Default-branch cleanup must not infer that a non-main merge reached main.
-        if (repository && base === 'main' && !result.pr.isCrossRepository && result.pr.headRefName !== 'main') {
+        if (!result.preserveBranch && repository && base === 'main' && !result.pr.isCrossRepository && result.pr.headRefName !== 'main') {
           const installed = path.join(__dirname, '../prune-merged-branches.py');
           const script = existsSync(installed) ? installed : path.join(__dirname, '../../scripts/prune-merged-branches.py');
           await run(process.platform === 'win32' ? 'python' : 'python3', [script, '--force', '--repo',
@@ -532,4 +536,4 @@ function registerGitHubPullRequestActions(vscode, context, merge = squashMergePu
 
 }
 
-module.exports = { squashMergePullRequest, deleteMergedRemoteBranch, resolveMergeTarget, closeMergedPullRequestTab, registerGitHubPullRequestActions };
+module.exports = { squashMergePullRequest, closePublishedPullRequest, deleteMergedRemoteBranch, resolveMergeTarget, closeMergedPullRequestTab, registerGitHubPullRequestActions };

@@ -4,7 +4,7 @@ Use non-destructive inspection first; do not force-push, reset history, delete w
 
 | Symptom | Inspect | Safe next step |
 | --- | --- | --- |
-| Patch missing after VS Code update | **Output → Sweetie Bot app repair**, `python3 scripts/install.py --check`, permissions | Repair/reload only supported anchors |
+| Patch missing after VS Code update | **Output → Sweetiebot app repair**, `python3 scripts/install.py --check`, permissions | Repair/reload only supported anchors |
 | Settings tab missing | Source Control gear, authenticated local configurator | Retry `python3 scripts/configure.py`; inspect extension startup |
 | Ollama commit title fails | Local model, memory, staging and `~/Library/Logs/Sweetiebot/sweetiebot.log` | Keep staged changes; use manual title if necessary |
 | Background commit/push pending | Job finalization state, remote head and Git credentials | **Do not amend/reset/force-push** pending placeholder history |
@@ -15,6 +15,13 @@ Use non-destructive inspection first; do not force-push, reset history, delete w
 | Merge blocked | Live head/base, checks, rules, stack relationship | Repair on PR head without bypassing checks |
 | EFS incomplete | Scope, mode, exclusions, model, file-size/file-count limits | Try Exact, correct model/scope, then reindex if needed |
 | Codex toggle ineffective | Installed Codex/VS Code version, patch anchors | Treat unsupported patch as skipped |
+| Local inference manager unavailable | Same VS Code launch tree, manager process, socket ownership, and redacted diagnostics | Retry a supported feature request so request_manager can start the manager on demand; use Restart manager only if it is responsive. Do not delete socket or lease files |
+| Inference queued or queue full | Local Inference Diagnostics, queue wait, active reservations, and terminal event | Let admitted work finish, then retry explicitly; do not bypass admission |
+| Ollama cloud status rejected | Local endpoint and affirmative cloud-disabled status | Follow the local Ollama configuration procedure; unknown status fails closed |
+| Interrupted or uncertain inference result | Request ID and queued/admitted/finished diagnostics | Treat generation as uncertain; do not automatically replay it |
+| Legacy Ollama worker retirement deferred | Shared model inventory, endpoint override, and LaunchAgent ownership | Follow installation migration recovery; preserve the agent and model directory |
+
+For shared-inference consumer migration and manager-specific recovery, see [Shared inference migration and recovery](shared-inference-migration.md). Dedicated-worker retirement and rollback remain in [Installation, compatibility, and repair](installation-and-repair.md#retiring-the-dedicated-ollama-worker).
 
 Safe initial commands:
 

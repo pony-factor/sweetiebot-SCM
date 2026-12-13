@@ -12,7 +12,6 @@ const { validateResolutionHunks, applyResolutionHunks } = require('../../extensi
 const head = 'a'.repeat(40), base = 'b'.repeat(40);
 const { reviewPublicationInstructions } = require('../../extension/merge/review-policy');
 const { blockerPrompt } = require('../../extension/merge/blocker-actions');
-const { assistantCoauthorTrailer } = require('../../extension/merge/resolution-commits');
 assert(reviewPublicationInstructions().includes('Never create a per-file inline comment'));
 assert(reviewPublicationInstructions().includes('Only tag truly actionable findings'));
 const selection = { repository: 'owner/repo', pullRequests: [{ number: 12,
@@ -27,11 +26,6 @@ const webPrompt = blockerPrompt(selection.repository, selection.pullRequests[0],
 assert(webPrompt.includes('Co-authored-by: ChatGPT MODEL <noreply@openai.com>'));
 assert(webPrompt.includes('replacing MODEL with that actual version number'));
 assert(!webPrompt.includes('Co-authored-by: ChatGPT 6 <noreply@openai.com>'));
-assert.equal(assistantCoauthorTrailer('6.1'), 'Co-authored-by: ChatGPT 6.1 <noreply@openai.com>');
-assert.equal(assistantCoauthorTrailer('7.2'), 'Co-authored-by: ChatGPT 7.2 <noreply@openai.com>');
-assert.equal(assistantCoauthorTrailer(undefined), '');
-for (const invalid of ['Codex Web', 'GPT-6', '6 Med', '6\nOther', '', null, 6])
-  assert.throws(() => assistantCoauthorTrailer(invalid), /Invalid current web coding model number/);
 assert(!webPrompt.includes('Co-authored-by: Codex Web <noreply@openai.com>'));
 const handoffPolicy = resolutionInstructions(selection, 'http://127.0.0.1:12345/return');
 assert(handoffPolicy.includes('GITHUB REVIEW PUBLICATION POLICY'));
@@ -48,11 +42,13 @@ assert(handoffPolicy.includes('SWEETIEBOT_HANDOFF_GZIP_V1'),'No raw diffs in ove
 assert(handoffPolicy.includes('<details>'),'Oversized transport stays collapsed in chat');
 assert.equal(MAX_PATCH_BYTES,32*1024*1024,'Larger complete patches remain accepted');
 assert(handoffPolicy.includes('BULK CONFLICT RESOLUTION'),'Compact per-hunk merge integration is preferred');
-assert(handoffPolicy.includes('MODEL ATTRIBUTION'));
-assert(handoffPolicy.includes('assistantModelNumber'));
+assert(handoffPolicy.includes('LINDSEY COMMIT MESSAGES'));
+assert(!handoffPolicy.includes('MODEL ATTRIBUTION'));
+assert(!handoffPolicy.includes('assistantModelNumber'));
 assert(!handoffPolicy.includes('Co-authored-by: ChatGPT 6 <noreply@openai.com>'));
-assert.throws(() => validateResolution({ ...input, results: [{ ...input.results[0],
-  assistantModelNumber: 'Codex Web' }] }, selection), /Invalid current web coding model number/);
+assert.equal(validateResolution({ ...input, results: [{ ...input.results[0],
+  assistantModelNumber: '7.2' }] }, selection)[0].assistantModelNumber, undefined,
+  'Legacy model metadata is ignored instead of becoming commit attribution');
 assert(handoffPolicy.includes('resolutionHunks'),'Model need not output complete Git diffs');
 
 assert(handoffPolicy.includes('#result_gz='),'Primary Apply link uses gzip Base64URL');
@@ -70,32 +66,50 @@ assert(handoffPolicy.includes('Do not create or request a synchronization commit
   try {
     await fs.mkdir(path.join(directory, '.git'));
     for (const enabled of [true, false]) {
-      const created = [];
+      const created = [], messages = [];
+      let writes = 0;
+      const newSha = 'c'.repeat(40);
       const git = async (...args) => {
-        if (args[0] === 'config') return String(enabled);
+        if (args[0] === 'config') {
+          if (args.at(-1) === 'gpg.format') return 'openpgp';
+          if (args.at(-1) === 'user.name') return 'Human';
+          if (args.at(-1) === 'user.email') return 'human@example.test';
+          return String(enabled);
+        }
+        if (args[0] === 'read-tree') { writes = 0; return ''; }
+        if (args[0] === 'write-tree') return writes++ ? base : head;
         if (args[0] === 'ls-tree') return '100644 blob ' + head + '\tfile.txt\0';
-        if (args.includes('commit-tree')) { created.push(args); return head; }
+        if (args[0] === 'rev-parse') return args[1] === head + '^{tree}' ? head : base;
+        if (args[0] === 'show' && args.includes('--format=%P')) return head + ' ' + base;
+        if (args[0] === 'show') return ['Human', 'human@example.test', 'Human', 'human@example.test'].join('\0');
+        if (args[0] === 'cat-file') return 'tree ' + base + '\ngpgsig signature\n';
+        if (args[0] === 'verify-commit') return '';
         return base;
       };
+      const createCommitTree = async ({ identity, messageFile, parents, tree }) => {
+        assert.deepEqual(parents, [head, base]);
+        assert.equal(tree, base);
+        messages.push(await fs.readFile(messageFile, 'utf8'));
+        const args = ['commit-tree', ...(identity.signed ? ['-S'] : [])];
+        created.push(args);
+        return newSha;
+      };
       const options = { git, directory, headSha: head, baseSha: base, finalTree: base,
-        conflicts: ['file.txt'], decisions: [{ path: 'file.txt', title: '🛠️ Preserve behavior', description: 'Keep both changes.' }],
-        author: { name: 'Human', email: 'human@example.test' }, base: 'main', assistantModelNumber: '6.1' };
+        createCommitTree, conflicts: ['file.txt'], decisions: [{ path: 'file.txt', title: '🛠️ Preserve behavior', description: 'Keep both changes.' }],
+        author: { name: 'Human', email: 'human@example.test' }, base: 'main' };
       await require('../../extension/merge/resolution-commits').createResolutionCommits(options);
-      assert.equal(created.length, 2, 'Sign both file decisions and the final synchronization');
+      assert.equal(created.length, 1, 'The substantive decision records merge ancestry without an empty sync marker');
       assert(created.every(args => args.includes('-S') === enabled));
       assert(created.every(args => !args.includes('commit.gpgsign=false')));
       const syncMessage = await fs.readFile(path.join(directory, '.git', 'sweetiebot-resolution-message'), 'utf8');
-      assert(syncMessage.includes('Co-authored-by: ChatGPT 6.1 <noreply@openai.com>'));
-      await assert.rejects(require('../../extension/merge/resolution-commits').createResolutionCommits({
-        ...options, assistantModelNumber: undefined }), /require the web generator model number/);
-      assert(!syncMessage.includes('Co-authored-by: Codex Web <noreply@openai.com>'));
+      assert.equal(messages[0], '🛠️ Preserve behavior\n\nKeep both changes.\n',
+        'Each resolution commit describes the decision without attribution or procedural metadata');
+      assert.equal(syncMessage, messages[0], 'No unchanged sync marker is created');
 
       if (enabled) {
         await assert.rejects(require('../../extension/merge/resolution-commits').createResolutionCommits({ ...options,
-          git: async (...args) => {
-            if (args.includes('commit-tree')) throw Error('Signing failed');
-            return git(...args);
-          } }), /Signing failed/, 'Signing failures must stop preparation, never retry unsigned');
+          createCommitTree: async () => { throw Error('Signing failed'); } }),
+        /Signing failed/, 'Signing failures must stop preparation, never retry unsigned');
       }
     }
   } finally { await fs.rm(directory, { recursive: true, force: true }); }
@@ -115,6 +129,8 @@ assert(handoffPolicy.includes('Do not create or request a synchronization commit
     ]) {
       const { configured, required = false, signerFailure = false,
         missingSignature = false, githubRejectedSignature = false } = testCase;
+      const signing = true;
+      const expectedSigned = !signerFailure && !missingSignature;
       const sha = 'c'.repeat(40), tree = 'd'.repeat(40);
       const author = { name: 'Human', email: 'human@example.test' };
       const message = '🐞 Signed Lindsey merge\n\nCo-authored-by: ChatGPT 6 <noreply@openai.com>';
@@ -122,7 +138,6 @@ assert(handoffPolicy.includes('Do not create or request a synchronization commit
         head: { ref: 'feature', sha: head, repo: { full_name: 'owner/repo' } },
         base: { ref: 'main', repo: { full_name: 'owner/repo' } } };
       let pushes = 0, created = 0;
-      const expectedSigned = !signerFailure && !missingSignature;
       const api = async endpoint => {
         if (endpoint === 'repos/owner/repo/pulls/12') {
           return pushes ? { ...original, state: 'closed', merged: true,
@@ -145,23 +160,26 @@ assert(handoffPolicy.includes('Do not create or request a synchronization commit
       };
       const git = async (...args) => {
         if (args[0] === 'config') {
+          if (args.at(-1) === 'gpg.format') return 'openpgp';
+          if (args.at(-1) === 'user.name') return author.name;
+          if (args.at(-1) === 'user.email') return author.email;
           assert.deepEqual(args, ['config', '--type=bool', '--default', 'false', '--get', 'commit.gpgsign']);
           return String(configured);
         }
         if (args[0] === 'rev-parse') {
-          return { [head + '^{tree}']: tree, [sha + '^1']: base, [sha + '^2']: head }[args[1]];
+          return { [head + '^{tree}']: tree, [base + '^{tree}']: base,
+            [sha + '^{tree}']: tree, [sha + '^1']: base, [sha + '^2']: head }[args[1]];
         }
-        if (args.includes('commit-tree')) {
-          created++;
-          assert.equal(args.includes('-S'), created === 1,
-            'Sign the first commit and retry unsigned only when the signer fails');
-          assert(!args.includes('commit.gpgsign=false'));
-          if (signerFailure && args.includes('-S')) throw Error('signer unavailable');
-          return sha;
+        if (args[0] === 'show') {
+          if (args.includes('--format=%an%x00%ae%x00%cn%x00%ce%x00%B'))
+            return [author.name,author.email,author.name,author.email,message+'\n'].join('\0');
+          if (args.includes('--format=%an%x00%ae%x00%cn%x00%ce'))
+            return [author.name, author.email, author.name, author.email].join('\0');
+          return author.name + '\0' + author.email + '\0' + message + '\n';
         }
-        if (args[0] === 'show') return author.name + '\0' + author.email + '\0' + message + '\n';
+        if (args[0] === 'verify-commit') return '';
         if (args[0] === 'cat-file') {
-          return !expectedSigned ? 'tree ' + tree + '\n' :
+          return missingSignature ? 'tree ' + tree + '\n' :
             'tree ' + tree + '\ngpgsig -----BEGIN SSH SIGNATURE-----\n signature-data\n';
         }
         if (args[0] === 'push') {
@@ -172,17 +190,26 @@ assert(handoffPolicy.includes('Do not create or request a synchronization commit
         }
         throw Error('Unexpected Lindsey signing Git command: ' + args.join(' '));
       };
+      const createCommitTree = async ({ identity }) => {
+        created++;
+        assert.equal(identity.signed, created === 1 && signing, 'Prefer signing, then fall back unsigned if unavailable');
+        assert.deepEqual(identity.author, author);
+        assert.deepEqual(identity.committer, author);
+        if (signerFailure && identity.signed) throw Error('signer unavailable');
+        return sha;
+      };
       const action = () => localAuthorMerge({ repository: 'owner/repo', number: 12,
         original, headSha: head, baseSha: base, tree, author, message,
-        git, api, directory: signingDirectory, requireSignedCommit: required });
+        git, api, directory: signingDirectory, requireSignedCommit: required, createCommitTree });
       const merged = await action();
       assert.equal(merged.merged, true);
-      assert.equal(merged.signed, expectedSigned, 'Report whether Git signed the replacement');
+      assert.equal(merged.signed, expectedSigned, 'Signed status reflects the final commit');
       assert.equal(merged.verified, expectedSigned && !githubRejectedSignature,
-        'Report GitHub verification without blocking an unverified merge');
-      assert.equal(pushes, 1, 'The selected base is pushed exactly once');
-      assert.equal(created, signerFailure ? 2 : 1,
-        'Only a signing failure retries commit creation without repeating the push');
+        'GitHub verification must not block an unverified merge');
+      assert.equal(pushes, 1, 'Only one destination push may occur');
+      assert.equal(created, signerFailure || missingSignature ? 2 : 1,
+        'Retry only commit creation when signing fails');
+
     }
   } finally { await fs.rm(signingDirectory, { recursive: true, force: true }); }
   for (const bad of [
@@ -203,18 +230,22 @@ assert(handoffPolicy.includes('Do not create or request a synchronization commit
   assert.throws(() => applyResolutionHunks(conflict,[]), /count changed/);
   assert.throws(() => validateResolutionHunks([{path:'../../secrets',hunks:same}]), /safe file/);
   assert.throws(() => validateResolutionHunks([{path:'file.txt',hunks:[{index:1,choice:'ours'}]}]), /ordered/);
-  assert.throws(() => validateResolutionHunks([{path:'file.txt',hunks:[{index:0,choice:'custom'}]}]), /ordered/);
+  const validateHunk = hunk => validateResolutionHunks([{ path: 'file.txt', hunks: [{ index: 0, ...hunk }] }])[0].hunks[0];
+  assert.throws(() => validateHunk({ choice: 'custom' }), /resolved/);
+  assert.deepEqual(validateHunk({ choice: 'custom', text: '' }), { index: 0, choice: 'custom', resolved: '' });
+  assert.throws(() => validateHunk({ choice: 'custom', text: 'a', resolved: 'b' }), /resolved/);
+  assert.throws(() => validateHunk({ choice: 'ours', text: 'a' }), /resolved/);
   const compactDecision=[{path:'file.txt',title:'🛠️ Keep both sides',description:'Retain the corrected main behavior and PR feature.'}];
   const compactHunks=[{path:'file.txt',hunks:[{index:0,choice:'both-ours-first'}]}];
   const compactInput={...input,results:[{...input.results[0],resolutionHunks:compactHunks,
-    decisions:compactDecision,assistantModelNumber:'7.2'}]};
+    decisions:compactDecision}]};
   assert.equal(validateResolution(compactInput,selection)[0].resolutionHunks[0].hunks[0].choice,'both-ours-first');
   assert.throws(() => validateResolution({...compactInput,results:[{...compactInput.results[0],patch:'patch'}]},selection),/never both/);
   assert.throws(() => validateResolution({...compactInput,results:[{...compactInput.results[0],decisions:[]}]},selection),/concrete/);
   await executeResolution(compactInput,selection,{merge:async(_repo,_number,options)=>{
     assert.equal(options.resolutionPatch,null);
     assert.deepEqual(options.resolutionHunks,compactHunks,'Local executor receives only the small conflict choices');
-    assert.equal(options.assistantModelNumber, '7.2', 'The web generator version reaches the local executor');
+    assert.equal(options.assistantModelNumber, undefined, 'Lindsey does not require assistant metadata');
     return {merged:false,status:'synced'};
   }});
   let calls = 0;
@@ -235,15 +266,30 @@ assert(handoffPolicy.includes('Do not create or request a synchronization commit
   } });
   assert.equal(calls, 1); assert.equal(result.results[0].status, 'merged');
   for (const decisions of [[{ path: '../../outside', title: '🛠️ Preserve behavior', description: 'why' }],
-    [{ path: 'file.txt', title: 'Resolve conflicts', description: 'why' }],
+    [{ path: 'file.txt', title: '🛠️', description: 'why' }],
     [{ path: 'file.txt', title: '🛠️ Preserve behavior', description: '' }]]) {
     assert.throws(() => validateResolution({ ...input, results: [{ ...input.results[0], decisions }] }, selection));
   }
-  const branchOnly = { ...input, results: [{ ...input.results[0], operation: 'sync' }] };
+  const decisions = [
+    { path: 'file.txt', title: 'Resolve conflicts', groupTitle: 'Preserve checkout behavior', description: 'Keep the feature.' },
+    { path: 'test.txt', title: '  🧑🏽‍🔧Keep test coverage ', groupTitle: '🛠️ Preserve checkout behavior', description: 'Exercise the feature.' }
+  ];
+  const branchOnly = { ...input, results: [{ ...input.results[0], operation: 'sync', decisions }] };
   assert.equal(validateSyncResolution(branchOnly, selection)[0].operation, 'sync');
+  for (const title of ['🛠️', '🛠️ 🐛 Fix', 'a\nb', 'a\x00b', 'a\u2028b', 'x'.repeat(160)]) {
+    for (const field of ['title', 'groupTitle']) {
+      const invalid = [decisions[0], { ...decisions[1], [field]: title }];
+      assert.throws(() => validateSyncResolution({ ...branchOnly, results: [{ ...branchOnly.results[0], decisions: invalid }] }, selection),
+        new RegExp('Resolution decision 2 ' + field + ' must have a nonempty subject, no line breaks or NUL characters, and at most one leading emoji; the normalized title must not exceed 160 characters\\.'));
+    }
+  }
   assert.throws(() => validateSyncResolution(input, selection), /merging is not authorized/);
   const synced = await executeResolution(branchOnly, selection, { merge: async (repo, number, options) => {
     assert.equal(options.operation, 'sync');
+    assert.deepEqual(options.decisions, [
+      { ...decisions[0], title: '🛠️ Resolve conflicts', groupTitle: '🛠️ Preserve checkout behavior' },
+      { ...decisions[1], title: '🧑🏽‍🔧 Keep test coverage' }
+    ]);
     return { merged: false, status: 'synced', sha: 'c'.repeat(40) };
   } });
   assert.equal(synced.results[0].status, 'synced', 'Branch preparation is never reported as merged');
@@ -304,11 +350,19 @@ assert(handoffPolicy.includes('Do not create or request a synchronization commit
     assert.throws(() => patchPaths('', '1\t1\t' + name + '\0', [name]));
   }
   assert.throws(() => patchPaths('new file mode 120000\n', '1\t0\tfile.txt\0', ['file.txt']), /regular text/);
-  assert.throws(() => patchPaths('', '1\t1\tunrelated.txt\0', ['file.txt']), /unrelated/);
+  assert.deepEqual(patchPaths('', '1\t1\tsupporting.js\0', ['file.txt']), ['supporting.js']);
+  assert.throws(() => patchPaths('', '1\t1\t../outside.txt\0', ['file.txt']), error =>
+    error.code !== 'INVALID_RESOLUTION_PATCH' && /unsafe/.test(error.message));
   assert.deepEqual(patchPaths('', '1\t1\ttests/test_regression.js\0', ['file.txt'], { allowCheckRepairTests: true }), ['tests/test_regression.js']);
-  assert.throws(() => patchPaths('', '1\t1\ttests/test_regression.js\0', ['file.txt']), /unrelated/);
-  assert.throws(() => patchPaths('', '1\t1\tproduction.js\0', ['file.txt'], { allowCheckRepairTests: true }), /unrelated/);
+  assert.deepEqual(patchPaths('', '1\t1\ttests/test_regression.js\0', ['file.txt']), ['tests/test_regression.js']);
+  assert.deepEqual(patchPaths('', '1\t1\tproduction.js\0', ['file.txt'], { allowCheckRepairTests: true }), ['production.js']);
   assert.throws(() => patchPaths('GIT binary patch\n', '', ['file.txt']), /regular text/);
+  const rename = 'rename from old.webp\nrename to moved.webp\n';
+  assert.deepEqual(patchPaths(rename, '0\t0\tmoved.webp\0', '0\t0\told.webp\0'), ['moved.webp', 'old.webp']);
+  assert.throws(() => patchPaths(rename, '0\t0\tmoved.webp\0'), /Both paths/);
+  assert.throws(() => patchPaths(rename, '0\t0\tmoved.webp\0', '0\t0\t.env\0'), /unsafe/);
+  assert.throws(() => patchPaths(rename, '0\t0\t.git/config\0', '0\t0\told.webp\0'), /unsafe/);
+  assert.throws(() => patchPaths('copy from old.webp\ncopy to moved.webp\n', '0\t0\tmoved.webp\0'), /copies/);
 
   let executions = 0, finish;
   const bridge = await createMergeHandoff(selection, { execute: async received => {
@@ -340,6 +394,11 @@ assert(handoffPolicy.includes('Do not create or request a synchronization commit
     assert.equal((await post(input, { Origin: 'https://evil.invalid' })).status, 403);
     assert.equal((await post(input, { Host: 'evil.invalid' })).status, 404);
     assert.equal((await post({ ...input, results: [{ ...input.results[0], number: 99 }] })).status, 400);
+    const badDecision = { ...decisions[1], description: '' };
+    const badDecisions = await post({ ...branchOnly, results: [{ ...branchOnly.results[0], decisions: [decisions[0], badDecision] }] });
+    assert.equal(badDecisions.status, 400);
+    assert.match((await badDecisions.json()).error, /Resolution decision 2 description/);
+    assert.equal((await (await fetch(bridge.url + '/status')).json()).phase, 'ready');
     assert.equal(executions, 0);
     const compressed = gzipSync(JSON.stringify(input));
     const data = compressed.toString('base64url');
@@ -372,5 +431,28 @@ assert(handoffPolicy.includes('Do not create or request a synchronization commit
     assert.deepEqual(await (await post(input)).json(), result, 'Replay returns the recorded result');
     assert.equal(executions, 1);
   } finally { bridge.dispose(); }
+  const durable=await createMergeHandoff(selection,{persistent:true,execute:async()=>result});
+  const durableURL=new URL(durable.url);
+  assert.equal((await fetch(durable.url,{method:'POST',headers:{Origin:durableURL.origin,'Content-Type':'application/json'},body:JSON.stringify(input)})).status,200);
+  durable.dispose();
+  assert.equal((await fetch(durable.url)).status,200,'A disposed executor leaves its result page readable');
+  assert.equal((await (await fetch(durable.url+'/status')).json()).phase,'finished','An observed receipt survives executor disposal');
+  require('../../extension/merge/handoff-proxy').shutdownHandoffProxy();
+  const {fork}=require('node:child_process');
+  const receiver=fork(require.resolve('../../extension/merge/handoff-proxy'),[],{stdio:['ignore','ignore','ignore','ipc']});
+  try {
+    const port=await new Promise(resolve=>receiver.once('message',message=>resolve(message.port)));
+    const route='/lindsey-merge/11111111-1111-1111-1111-111111111111';
+    const registered=new Promise(resolve=>receiver.once('message',resolve));
+    receiver.send({type:'register',id:'fixture',route,backendPort:1,page:'Recovered page',ttlMs:60000});
+    await registered;receiver.disconnect();
+    const url='http://127.0.0.1:'+port+route;
+    assert.equal(await (await fetch(url)).text(),'Recovered page','The page survives its parent IPC connection closing');
+    const stopped=await (await fetch(url+'/status')).json();
+    assert.equal(stopped.phase,'failed');assert.match(stopped.error,/cannot execute or replay/);
+    assert.equal((await fetch(url,{method:'POST',headers:{Origin:new URL(url).origin,'Content-Type':'application/json'},body:JSON.stringify(input)})).status,409,
+      'A stopped host cannot replay a resolution');
+    assert.equal((await fetch(url,{method:'POST',headers:{Origin:'https://evil.test','Content-Type':'application/json'},body:'{}'})).status,403);
+  } finally {receiver.kill();}
   console.log('Selected-patch validation, local CLI intake, origin guards, replay and credential transport checks passed.');
-})().catch(error => { console.error(error); process.exitCode = 1; });
+})().catch(error => { require('../../extension/merge/handoff-proxy').shutdownHandoffProxy();console.error(error); process.exitCode = 1; });

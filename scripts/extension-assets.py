@@ -17,6 +17,8 @@ for _sb_parent in _sb_path(__file__).resolve().parents:
         break
 
 
+import os
+import subprocess
 from pathlib import Path
 
 IGNORED_DIRECTORIES = frozenset({
@@ -62,3 +64,28 @@ def runtime_files(source_root: Path, *, allow_missing: bool = False) -> dict[Pat
         if source.is_file():
             files[relative] = source
     return dict(sorted(files.items()))
+
+
+def include_script_relative(relative: Path) -> bool:
+    """Keep script resources of any format, excluding local environment files."""
+    relative = Path(relative)
+    return include_runtime_relative(relative) and relative.suffix.lower() != ".env"
+
+
+def script_runtime_files(source_root: Path) -> dict[Path, Path]:
+    """Use tracked script sources in a checkout, or managed files in a bundle."""
+    root = Path(source_root)
+    files = {relative: source for relative, source in
+             runtime_files(root, allow_missing=True).items()
+             if include_script_relative(relative)}
+    if (root.parent / ".git").exists():
+        # Do not package untracked local files when broadening the format list.
+        result = subprocess.run(
+            ["git", "-C", str(root.parent), "ls-files", "-z", "--", "scripts"],
+            check=True, capture_output=True, timeout=30,
+        )
+        tracked = {Path(os.fsdecode(name)).relative_to("scripts")
+                   for name in result.stdout.split(b"\0") if name}
+        files = {relative: source for relative, source in files.items()
+                 if relative in tracked}
+    return files

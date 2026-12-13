@@ -29,6 +29,10 @@ class PackagedRuntimeTests(unittest.TestCase):
         runtime = wrapper_dependencies.runtime_sources(Path(__file__).resolve().parents[2] / "scripts")
         packaged = workspace_search.source_files()
         self.assertIn("toolkit-settings.py", runtime)
+        self.assertIn("model-keep-alive.json", runtime)
+        self.assertIn("inference-ipc.py", runtime)
+        self.assertIn("inference-manager.py", runtime)
+        self.assertEqual(packaged[Path("model-keep-alive.json")], runtime["model-keep-alive.json"])
         for name, source in runtime.items():
             key = Path("codex-customizations/scripts") / name
             self.assertIn(key, packaged, name)
@@ -38,7 +42,7 @@ class PackagedRuntimeTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             for relative, source in workspace_search.source_files().items():
-                if len(relative.parts) == 1 and relative.suffix in {'.py', '.json'}:
+                if len(relative.parts) == 1 and relative.suffix in {'.py', '.json', '.swift'}:
                     (root / relative).write_bytes(source.read_bytes())
             wrapper_dependencies.validate_imports(root)
 
@@ -121,6 +125,22 @@ class PackagedRuntimeTests(unittest.TestCase):
              if path.parts[:2] == ("codex-customizations", "extension")},
             set(runtime),
         )
+
+    def test_standalone_scm_runtime_is_packaged_for_install_and_repair(self):
+        import build_installer_app
+
+        root = workspace_search.SOURCE / "standalone-scm"
+        signed = build_installer_app.source_files()
+        repaired = workspace_search.source_files()
+        for name in ("extension.js", "generate-title.py", "git.js", "history-panel.js",
+                     "history-view.js", "history.css", "history.js", "pull-requests.js",
+                     "scm.svg", "view.css", "view.js", "worktrees.js"):
+            path = Path("standalone-scm") / name
+            self.assertEqual(signed[Path("extension") / path], root / name)
+            self.assertEqual(repaired[path], root / name)
+            self.assertEqual(repaired[Path("codex-customizations/extension") / path], root / name)
+        self.assertNotIn(Path("standalone-scm/package.json"), repaired)
+        self.assertNotIn(Path("standalone-scm/git.test.js"), repaired)
 
     def test_unknown_formats_are_packaged_and_temporary_files_excluded(self):
         import build_installer_app

@@ -1,10 +1,9 @@
 'use strict';
 
 // Prefer leaving the original PR branch unchanged for a squash.
-// GitHub's native squash attributes bot-opened PRs to the bot. The only
-// no-rewrite, single-commit exception is a pre-existing, already human-authored
-// PR commit with the exact intended title and verified credits. Rebase-merging
-// that commit preserves its original Git author while leaving the PR head alone.
+// Every GitHub-generated merge commit must have an equivalent local Git plan
+// inspected before the merge API is allowed to publish it. The local executor
+// handles both prepared one-commit PRs and multi-commit squash plans.
 const { execFile } = require('node:child_process');
 const { promisify } = require('node:util');
 const { existsSync } = require('node:fs');
@@ -40,11 +39,13 @@ function humanAuthor(commits) {
   return { name, email };
 }
 
-function verifyCommit(commit, expected, author, { allowBot = false, committer } = {}) {
+function verifyCommit(commit, expected, author, { authorLogin, allowBot = false, committer } = {}) {
   const message = commit?.commit?.message?.replace(/\r\n/g, '\n').trimEnd();
   const gitAuthor = commit?.commit?.author;
   if (message !== expected.trimEnd() ||
-      gitAuthor?.name !== author.name || gitAuthor?.email !== author.email ||
+      !gitAuthor?.name || !gitAuthor.email ||
+      (author && (gitAuthor.name !== author.name || gitAuthor.email !== author.email)) ||
+      (authorLogin && commit?.author?.login?.toLowerCase() !== authorLogin.toLowerCase()) ||
       (!allowBot && /\[bot\]|codex-pony/i.test(gitAuthor.name)) ||
       (committer && (commit?.commit?.committer?.name !== committer.name || commit?.commit?.committer?.email !== committer.email))) {
     throw Error('Merged commit author or exact squash message differs; do not claim a verified merge.');
@@ -52,12 +53,13 @@ function verifyCommit(commit, expected, author, { allowBot = false, committer } 
 }
 
 
-async function humanSquashMerge(repository, number, { api, gitToken, allowHistoryRewrite = false, localGitMerge = false, expected: selected, localMerge, trailerSeparatorStyle,
+async function humanSquashMerge(repository, number, { api, nativeAPI, gitToken, allowHistoryRewrite = false, localGitMerge = false, expected: selected, localMerge, trailerSeparatorStyle,
+  directLocal = false, repositoryPath, requireSignedCommit = false, onProgress, confirmLocalPublication, inspectPublicationPlan,
   getAppActor = require('../github/app-commit-identity').configuredMergeActor } = {}) {
   if (!REPO.test(repository) || !Number.isSafeInteger(number) || number <= 0) {
     throw Error('Invalid repository or PR number.');
   }
-  const appActor = await getAppActor(repository);
+  const appActor = directLocal ? null : await getAppActor(repository);
   if (appActor) { api = appActor.api; gitToken = appActor.gitToken; }
   api ||= require('../github/user-api').legacyAPI(require('./pull-request').githubApi);
 
@@ -67,6 +69,10 @@ async function humanSquashMerge(repository, number, { api, gitToken, allowHistor
   const base = original?.base?.ref;
   const head = original?.head?.ref;
   const headSha = original?.head?.sha;
+  if (directLocal && (original?.mergeable === false || original?.mergeable_state === 'dirty')) {
+    throw Object.assign(Error('Resolve overlapping edits on this pull request before squashing.'),
+      { code: 'SWEETIEBOT_MERGE_CONFLICT' });
+  }
   if (original?.state !== 'open' || original.draft || original.merged_at ||
       original?.stack || original.mergeable !== true ||
       original?.head?.repo?.full_name?.toLowerCase() !== repository.toLowerCase() ||
@@ -91,25 +97,24 @@ async function humanSquashMerge(repository, number, { api, gitToken, allowHistor
 
   const commits = await readCommits(async ([endpoint]) => api(endpoint), repository, number);
   const author = humanAuthor(commits);
-  if (localGitMerge) {
+  if (directLocal || localGitMerge || appActor) {
     localMerge ||= require('./local-human-squash').humanSquashMerge;
     return localMerge(repository, number, {
-      api, gitToken, localGitMerge: true, allowHistoryRewrite: false, getAppActor: async () => appActor,
+      api, nativeAPI, gitToken, localGitMerge: true, allowHistoryRewrite: false, getAppActor: async () => appActor,
+      directLocal, repositoryPath, requireSignedCommit, onProgress, confirmLocalPublication, trailerSeparatorStyle, inspectPublicationPlan,
       expected: { headSha, baseSha, head, base, title: original.title }
     });
   }
-  const prepareSquash = async () => {
-    // Only the local one-PR merge action opts into this last resort. The local
-    // executor independently verifies necessity, branch isolation, live tips,
-    // human attribution, and checks before its exact-head leased push.
+  const publishLocalSquash = () => {
     localMerge ||= require('./local-human-squash').humanSquashMerge;
     return localMerge(repository, number, {
-      api, gitToken, allowHistoryRewrite: true, rewriteReason: 'preserve-human-author', getAppActor: async () => appActor,
+      api, nativeAPI, gitToken, localGitMerge: true, allowHistoryRewrite: false, requireSignedCommit,
+      trailerSeparatorStyle, onProgress, repositoryPath, getAppActor: async () => appActor, inspectPublicationPlan,
       expected: { headSha, baseSha, head, base, title: original.title }
     });
   };
   if (commits.length !== 1) {
-    if (allowHistoryRewrite) return prepareSquash();
+    if (allowHistoryRewrite) return publishLocalSquash();
     throw Error('No-force-push policy: cannot squash multiple original PR commits under a verified human author without rewriting the PR branch. No push was attempted. Use Merge preserving commits to retain the original history.');
   }
   const originalCommit = commits[0];
@@ -123,35 +128,12 @@ async function humanSquashMerge(repository, number, { api, gitToken, allowHistor
     ? sections[1].split('\n').every(line => /^Co-authored-by: .+ <[^<>\s]+@[^<>\s]+>$/.test(line))
     : sections.length === 1 && !existing.split('\n').some(line => /^Co-authored-by:/i.test(line));
   if (existing.split('\n', 1)[0] !== expectedTitle || !validTrailers) {
-    if (allowHistoryRewrite) return prepareSquash();
+    if (allowHistoryRewrite) return publishLocalSquash();
     throw Error('No-force-push policy: the single original human-authored commit is not already prepared with the exact PR title and valid configured co-author separator/trailers. No push was attempted. Use Merge preserving commits rather than rewriting this PR branch.');
   }
-  const repositoryInfo = await api(root);
-  if (repositoryInfo?.allow_rebase_merge !== true) {
-    throw Error('GitHub rebase merging is disabled; no non-rewriting human-authored squash is available.');
-  }
-
-  // Re-read both tips immediately before the only write: the GitHub PR rebase
-  // merge. This operation never pushes to (or changes the history of) the head.
-  const fresh = await api(prPath);
-  if (fresh?.state !== 'open' || fresh.draft || fresh.merged_at ||
-      fresh.title !== original.title || fresh.head?.ref !== head || fresh.head?.sha !== headSha ||
-      fresh.base?.ref !== base || fresh.stack || await readBaseTip() !== baseSha) {
-    throw Error('PR head or base changed before merge; the PR remains untouched.');
-  }
-  const outcome = await api(prPath + '/merge', 'PUT',
-    ['-f', 'sha=' + headSha, '-f', 'merge_method=rebase']);
-  if (outcome?.merged !== true || !SHA.test(outcome.sha || '')) {
-    throw Error('GitHub did not confirm the human-authored rebase merge.');
-  }
-  const destination = await api(root + '/commits/' + outcome.sha);
-  verifyCommit(destination, existing, author);
-  const merged = await api(prPath);
-  if (!merged?.merged || merged.base?.ref !== base || merged.merge_commit_sha !== outcome.sha) {
-    throw Error('Merged PR destination or bookkeeping could not be verified.');
-  }
-  return { merged: true, sha: outcome.sha, author, base, number,
-    url: 'https://github.com/' + repository + '/commit/' + outcome.sha };
+  // The local executor builds and scans the exact one-parent publication plan.
+  // It uses GitHub's native merge only after the plan is approved and matched.
+  return publishLocalSquash();
 }
 
 if (require.main === module) {

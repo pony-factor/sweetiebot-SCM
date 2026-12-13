@@ -116,7 +116,8 @@
                         // Restore is native Undo: server queues deliberately reuse
                         // its old serialized input. Edited text must use native Send
                         // with edit-position metadata, just like Codex's own editor.
-                        const context = receipt.message.context;
+                        const context = {...receipt.message.context, prompt:this.text};
+                        receipt.message.context = context;
                         const editPosition = {
                             messageId:this.receipt.message.id,
                             previousMessageId:this.receipt.previousMessageId,
@@ -129,7 +130,9 @@
                             restoredPromptContext:context.restoredPromptContext,
                         };
                         const result = await this.adapter.actions.send(receipt.message, {
-                            acceptLocally:true, queueModeOverride:'queue', editPosition,
+                            // Local acceptance waits for automatic processing, which
+                            // this editor deliberately holds until saving completes.
+                            acceptLocally:false, queueModeOverride:'queue-only', editPosition,
                         });
                         if (!['queued','sent'].includes(result?.status)) throw Error('Queue edit was not accepted.');
                     }
@@ -153,6 +156,25 @@
             this.adapter = adapter;
             this.notify = notify;
         }
+        async readHostPause(coordinator) {
+            if (this.adapter.hostId !== 'local' || this.legacyHost) return;
+            const state = await coordinator.deferAutomaticTurns(this.adapter.threadId, 'sweetiebot-user-pause');
+            if (typeof state === 'boolean') return state;
+            // Older hosts ignore the extra argument and acquire a real lease.
+            // Releasing it can wake the queue, so never repeat this probe on
+            // subsequent native store notifications (including dispatch itself).
+            this.legacyHost = true;
+            (state?.[Symbol.dispose] ?? state?.dispose)?.call(state);
+        }
+        async refresh() {
+            if (this.pending || this.disposed || this.legacyHost || this.adapter.hostId !== 'local') return;
+            this.pending = true;
+            try {
+                const paused = await this.readHostPause(await this.adapter.coordinator());
+                if (!this.disposed && paused !== undefined) this.hostPaused = paused;
+            } catch { /* The composer may be reconnecting to its host. */ }
+            finally { this.pending = false; this.notify(this); }
+        }
         async toggle() {
             if (this.pending || this.disposed) return;
             this.error = '';
@@ -169,10 +191,16 @@
             try {
                 const coordinator = await this.adapter.coordinator();
                 if (typeof coordinator?.deferAutomaticTurns !== 'function') throw Error('Unsupported');
-                const lease = await coordinator.deferAutomaticTurns(this.adapter.threadId);
-                if (typeof (lease?.[Symbol.dispose] ?? lease?.dispose) !== 'function') throw Error('Unsupported');
-                if (this.disposed) (lease[Symbol.dispose] ?? lease.dispose).call(lease);
-                else this.lease = lease;
+                const paused = await this.readHostPause(coordinator);
+                if (this.disposed) return;
+                if (paused !== undefined) {
+                    this.hostPaused = await coordinator.deferAutomaticTurns(this.adapter.threadId, 'sweetiebot-user-pause', !paused);
+                } else {
+                    const lease = await coordinator.deferAutomaticTurns(this.adapter.threadId);
+                    if (typeof (lease?.[Symbol.dispose] ?? lease?.dispose) !== 'function') throw Error('Unsupported');
+                    if (this.disposed) (lease[Symbol.dispose] ?? lease.dispose).call(lease);
+                    else this.lease = lease;
+                }
             } catch { this.error = 'Queue pause is unavailable in this Codex version.'; }
             finally { this.pending = false; this.notify(this); }
         }
@@ -197,22 +225,6 @@
     if (!owner) { owner = crypto.randomUUID(); sessionStorage.setItem(OWNER_KEY, owner); }
     const style = document.createElement('style');
     style.textContent = `
-      :root[data-codex-window-type="extension"] [data-composer-rail][data-composer-rail-placement="above"] {
-        --composer-rail-tuck:0px; --composer-rail-overlap:0px;
-        margin-bottom:8px !important; padding-bottom:0 !important;
-        border:1px solid color-mix(in srgb,var(--vscode-foreground,#888) 22%,transparent);
-        border-radius:8px !important; corner-shape:round !important;
-        /* Rail items can be framed independently; clip their square corners. */
-        overflow:clip !important;
-        background:var(--vscode-input-background,var(--color-surface-primary));
-        color:var(--vscode-input-foreground,var(--vscode-foreground));
-      }
-      :root[data-codex-window-type="extension"] [data-composer-rail][data-composer-rail-placement="above"]::after { display:none; }
-      :root[data-codex-window-type="extension"] [data-composer-rail][data-composer-rail-placement="above"] [data-composer-rail-item] {
-        margin-bottom:0 !important; padding-bottom:0 !important;
-        background:transparent !important; border-color:var(--vscode-widget-border,transparent) !important;
-        color:inherit !important;
-      }
       :root[data-codex-window-type="extension"] [data-composer-rail] button:not(.scm-toolkit-queue-save):not(.scm-toolkit-queue-cancel) {
         color:var(--scm-toolkit-queue-accent,var(--color-codex-drop-overlay,var(--vscode-focusBorder))) !important;
       }
@@ -320,7 +332,9 @@
         if (!adapter || !fallback) return;
         event.preventDefault(); event.stopImmediatePropagation();
         mount(adapter, row.dataset.scmToolkitQueueId, {
-            parent:row.parentElement, before:row.nextSibling, fallback,
+            // Native beginEdit removes the row and may unmount its entire rail.
+            // Keep the editor in the stable composer from its first render.
+            parent:fallback.host, before:fallback.before, fallback,
         });
     }, true);
     document.addEventListener('keydown', event => {
@@ -343,24 +357,26 @@
                 const message = document.createElement('span'); message.setAttribute('role', 'status');
                 bar.append(button, message);
                 const renderButton = (state = {}) => {
-                    const label = state.pending ? 'Pausing queue…' : state.lease ? 'Resume queue' : 'Pause queue';
-                    const icon = state.lease ? 'play' : 'pause';
+                    const paused = Boolean(state.hostPaused || state.lease);
+                    const label = state.pending ? 'Updating queue…' : paused ? 'Resume queue' : 'Pause queue';
+                    const icon = paused ? 'play' : 'pause';
                     if (button.dataset.icon !== icon) {
                         button.innerHTML = '<svg width="14" height="14" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">'
-                            + (state.lease ? '<path d="M4 2v12l10-6z"/>' : '<path d="M3 2h4v12H3zM9 2h4v12H9z"/>') + '</svg>';
+                            + (paused ? '<path d="M4 2v12l10-6z"/>' : '<path d="M3 2h4v12H3zM9 2h4v12H9z"/>') + '</svg>';
                         button.dataset.icon = icon;
                     }
                     button.setAttribute('aria-label', label);
-                    button.title = state.lease ? 'Resume automatic queued sends' : 'Pause automatic queued sends; the current response continues';
+                    button.title = paused ? 'Resume automatic queued sends' : 'Pause automatic queued sends; the current response continues';
                     button.disabled = Boolean(state.pending);
-                    button.setAttribute('aria-pressed', String(Boolean(state.lease)));
-                    const text = state.error || (state.lease ? 'Queued messages are paused' : '');
+                    button.setAttribute('aria-pressed', String(paused));
+                    const text = state.error || (paused ? 'Queued messages are paused' : '');
                     if (message.textContent !== text) message.textContent = text;
                 };
                 const pause = new QueuePause(adapter, renderButton);
                 renderButton();
                 button.addEventListener('click', () => { void pause.toggle(); });
                 entry = {bar, pause}; pausedQueues.set(key, entry);
+                void pause.refresh();
             }
             const rail = row.closest('[data-composer-rail-item]');
             const host = rail?.firstElementChild || row.parentElement;
@@ -387,6 +403,10 @@
         }
     }
     new MutationObserver(() => { try { maintain(); } catch {} }).observe(document.documentElement, {childList:true, subtree:true});
+    window.addEventListener('scm-toolkit-queue-store', ({detail: adapter}) => {
+        const key = JSON.stringify([adapter.hostId, adapter.threadId]);
+        void pausedQueues.get(key)?.pause.refresh();
+    });
     maintain();
     window.addEventListener('pagehide', () => {
         for (const {pause} of pausedQueues.values()) pause.dispose();

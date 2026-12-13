@@ -21,9 +21,15 @@ START = '\n/* sweetiebot-github-pr:start */\n'
 END = '\n/* sweetiebot-github-pr:end */\n'
 REFRESH_START = '\n/* sweetiebot-github-pr-refresh:start */\n'
 REFRESH_END = '\n/* sweetiebot-github-pr-refresh:end */\n'
+CHECKOUT_START = '\n/* sweetiebot-github-pr-checkout:start */\n'
+CHECKOUT_END = '\n/* sweetiebot-github-pr-checkout:end */\n'
 DESCRIPTION_START = '\n/* sweetiebot-github-pr-description:start */\n'
 DESCRIPTION_END = '\n/* sweetiebot-github-pr-description:end */\n'
-DESCRIPTION = re.compile(r'async updateItemNow\(([\w$]+)\)\{var ([\w$]+),([\w$]+),([\w$]+);this\._item=\1,')
+DESCRIPTION = re.compile(
+    r'async updateItemNow\(([\w$]+)\)\{var ([\w$]+),([\w$]+),([\w$]+);'
+    r'(?=(?:const [\w$]+=!!this\._item&&this\.getStackRecommendationKey\(this\._item\)'
+    r'===this\.getStackRecommendationKey\(\1\);)?this\._item=\1,)'
+)
 TREE = re.compile(r'([\w$]+)\.window\.createTreeView\("pr:github",\{treeDataProvider:this,showCollapseAll:!0,(?:canSelectMany:(?:[\w$]+\(\)|![01]),)?manageCheckboxStateManually:!0\}\)')
 REFRESH_COMMAND = re.compile(r'([\w$]+)=>\{this\.prsTreeModel\.forceClearCache\(\)(?:,this\.refreshAllQueryResults\(!0\))?\}')
 FETCH_NOTICE = re.compile(
@@ -31,11 +37,25 @@ FETCH_NOTICE = re.compile(
 )
 CLEANUP = re.compile(
     r'else if\(\(await [\w$]+\.githubRepository\.getMetadata\(\)\)\.delete_branch_on_merge\)'
-    r'\{const ([\w$]+)=await [\w$]+\([\w$]+,[\w$]+\);return \1\.isReply\?void 0:\1\.message\}'
+    r'\{const (?:[\w$]+=\([\w$]+=\([\w$]+=[\w$]+\.head\)==null\?void 0:'
+    r'[\w$]+\.repositoryCloneUrl\.equals\([\w$]+\.base\.repositoryCloneUrl\)\)!=null\?'
+    r'[\w$]+:!1,)?(?P<result>[\w$]+)=await [\w$]+\([\w$]+,[\w$]+(?:,[\w$]+)?\);'
+    r'return (?P=result)\.isReply\?void 0:(?P=result)\.message\}'
 )
 NUMBER_LINK = re.compile(
     r'href:([\w$]+),title:\1,"data-vscode-context":JSON\.stringify\([\w$]+\),'
     r'onClick:[\w$]+\(([\w$]+)=>\{\2\.preventDefault\(\),([\w$]+)\(\)\},"onClick"\)'
+)
+TITLE_LINK = re.compile(
+    r'href:([\w$]+),title:\1,"data-vscode-context":([\w$]+)\?JSON\.stringify\(\2\):void 0,'
+    r'onClick:([\w$]+)\?([\w$]+)=>\{\4\.preventDefault\(\),\4\.stopPropagation\(\),\3\(\)\}:void 0'
+)
+STICKY_LINK = re.compile(
+    r'href:([\w$]+)\.url,title:\1\.url,"data-vscode-context":JSON\.stringify\('
+    r'\{url:\1\.url,preventDefaultContextMenuItems:!0,owner:\1\.owner,repo:\1\.repo,'
+    r'number:\1\.number,"github:copyMenu":!0\}\),'
+    r'onClick:([\w$]+)\(([\w$]+)=>\{\3\.preventDefault\(\),\3\.stopPropagation\(\),'
+    r'([\w$]+)\(\)\},"onClick"\)'
 )
 
 
@@ -45,28 +65,42 @@ def transform(source, kind, remove=False):
     if START in source:
         before, remainder = source.split(START)
         metadata, after = remainder.split(END)
-        original, replacement = json.loads(metadata.removeprefix("/* edit:").removesuffix(" */"))
+        edits = json.loads(metadata.removeprefix("/* edit:").removesuffix(" */"))
+        if isinstance(edits[0], str):
+            edits = [edits]  # Existing installations record one edit.
         source = before + after
-        if source.count(replacement) != 1:
-            raise ValueError('GitHub PR patch changed; refusing to overwrite it.')
-        source = source.replace(replacement, original, 1)
+        for original, replacement in reversed(edits):
+            if source.count(replacement) != 1:
+                raise ValueError('GitHub PR patch changed; refusing to overwrite it.')
+            source = source.replace(replacement, original, 1)
     if remove:
         return source
     pattern = CLEANUP if kind == 'host' else NUMBER_LINK
     matches = list(pattern.finditer(source))
-    if len(matches) != 1:
+    modern = [] if kind == 'host' else [list(TITLE_LINK.finditer(source)), list(STICKY_LINK.finditer(source))]
+    if kind == 'webview' and not matches and all(len(items) == 1 for items in modern):
+        matches = [items[0] for items in modern]
+    elif len(matches) != 1 or any(modern):
         raise ValueError(f'Unsupported GitHub PR {kind} build: expected one matching anchor.')
-    original = matches[0].group()
-    if kind == 'host':
-        # Leave explicitly configured native automatic deletion and manual deletion intact.
-        replacement = original[:original.index('{')] + '{return void 0}'
-    else:
-        # React's existing handler remains the sole opener; workbench link interception sees no href.
-        opener = matches[0].group(3)
-        replacement = ('role:"link",tabIndex:0,onKeyDown:event=>{if(event.key==="Enter")'
-                       '{event.preventDefault();' + opener + '()}},'
-                       + original.replace('href:', '"data-sweetiebot-url":', 1))
-    return source.replace(original, replacement, 1) + START + "/* edit:" + json.dumps([original, replacement]) + " */" + END
+    edits = []
+    for match in matches:
+        original = match.group()
+        if kind == 'host':
+            # Leave explicitly configured native automatic deletion and manual deletion intact.
+            replacement = original[:original.index('{')] + '{return void 0}'
+        else:
+            conditional = match.re is TITLE_LINK
+            opener = match.group(4 if match.re is STICKY_LINK else 3)
+            guard = f'&&{opener}' if conditional else ''
+            fallback = f'href:{opener}?void 0:{match[1]},' if conditional else ''
+            # React remains the sole opener when a handler exists. Preserve
+            # native navigation for the shared title component without one.
+            replacement = ('role:"link",tabIndex:0,onKeyDown:event=>{if(event.key==="Enter"'
+                           + guard + '){event.preventDefault();' + opener + '()}},' + fallback
+                           + original.replace('href:', '"data-sweetiebot-url":', 1))
+        edits.append([original, replacement])
+        source = source.replace(original, replacement, 1)
+    return source + START + "/* edit:" + json.dumps(edits[0] if len(edits) == 1 else edits) + " */" + END
 
 
 def bundled_refresh_helper():
@@ -158,8 +192,65 @@ def transform_description(source, remove=False):
         'if(!sweetiebotResolved)throw new Error("Failed to load pull request description");'
         f'{model}=sweetiebotResolved;}}'
     )
-    replacement = original.replace(f'this._item={model},', hydration + f'this._item={model},')
+    replacement = original + hydration
     return source.replace(original, replacement, 1) + DESCRIPTION_START + '/* edit:' + json.dumps([original, replacement]) + ' */' + DESCRIPTION_END
+
+
+def transform_checkout(source, remove=False):
+    if source.count(CHECKOUT_START) != source.count(CHECKOUT_END) or source.count(CHECKOUT_START) > 1:
+        raise ValueError('Incomplete GitHub PR checkout patch; refusing to overwrite it.')
+    if CHECKOUT_START in source:
+        before, remainder = source.split(CHECKOUT_START)
+        metadata, after = remainder.split(CHECKOUT_END)
+        edits = json.loads(metadata.removeprefix('/* edit:').removesuffix(' */'))
+        # Older installations stored a single pair rather than a list of pairs.
+        if isinstance(edits[0], str):
+            edits = [edits]
+        source = before + after
+        for original, replacement in reversed(edits):
+            if source.count(replacement) != 1:
+                raise ValueError('GitHub PR checkout patch changed; refusing to overwrite it.')
+            source = source.replace(replacement, original, 1)
+    if remove:
+        return source
+    # Intercept both native entry points before either can change the source
+    # checkout. The three/four-argument helpers are distinct from the wrappers.
+    vscode = re.search(r'([\w$]+)\.commands\.executeCommand\("pr\.pick"', source)
+    edits = []
+    for name, arguments, pr_index in [('checkoutExistingPullRequestBranch', 3, 1),
+                                      ('fetchAndCheckout', 4, 2)]:
+        signature = r'async ' + name + r'\((' + r'),('.join([r'[\w$]+'] * arguments) + r')\)\{'
+        methods = list(re.finditer(signature, source))
+        if len(methods) != 1 or not vscode:
+            raise ValueError('Unsupported GitHub PR checkout build: expected both helper anchors.')
+        method = methods[0]
+        repository, pr = method[1], method[pr_index + 1]
+        original = method.group()
+        command = (vscode[1] + '.commands.executeCommand("sweetiebot.checkoutBranchStrip",'
+                   + repository + '.rootUri,{pullRequest:{number:' + pr + '.number,head:'
+                   + pr + '.head,base:' + pr + '.base}})')
+        replacement = original + 'return await ' + command + ';'
+        edits.append([original, replacement])
+    # The review manager can merge/update the base after its checkout helper
+    # returns. Exit the entire switch before that native code can touch main.
+    switches = []
+    for method in re.finditer(r'async switch\(([\w$]+)\)\{', source):
+        body = source[method.end():method.end() + 1800]
+        if ('this._switchedToPullRequest' in body and
+                'this._folderRepoManager.checkoutExistingPullRequestBranch(' in body):
+            switches.append(method)
+    if len(switches) != 1:
+        raise ValueError('Unsupported GitHub PR checkout build: expected review switch anchor.')
+    method = switches[0]
+    pr = method[1]
+    original = method.group()
+    command = (vscode[1] + '.commands.executeCommand("sweetiebot.checkoutBranchStrip",'
+               + 'this._repository.rootUri,{pullRequest:{number:' + pr + '.number,head:'
+               + pr + '.head,base:' + pr + '.base}})')
+    edits.append([original, original + 'return await ' + command + ';'])
+    for original, replacement in edits:
+        source = source.replace(original, replacement, 1)
+    return source + CHECKOUT_START + '/* edit:' + json.dumps(edits) + ' */' + CHECKOUT_END
 
 
 def patch_files(extension_path=None, remove=False):
@@ -173,14 +264,14 @@ def patch_files(extension_path=None, remove=False):
             if not path.is_file():
                 continue
             old = path.read_text()
-            markers = (START, REFRESH_START, DESCRIPTION_START, github_pr_reactions.CSP_START, github_pr_reactions.WEBVIEW_START)
+            markers = (CHECKOUT_START, START, REFRESH_START, DESCRIPTION_START, github_pr_reactions.CSP_START, github_pr_reactions.WEBVIEW_START)
             if remove and not any(marker in old for marker in markers):
                 continue
             # Existing guarded patches must always unpatch cleanly. An unrelated
             # optional anchor in a newer build must not suppress tree commands.
             stripped = (github_pr_reactions.transform_csp(old, remove=True) if kind == 'host'
                         else github_pr_reactions.transform_webview(old, remove=True))
-            stripped = transform_description(transform_refresh(stripped, remove=True), remove=True) if kind == 'host' else stripped
+            stripped = transform_checkout(transform_description(transform_refresh(stripped, remove=True), remove=True), remove=True) if kind == 'host' else stripped
             try:
                 new = transform(stripped, kind, remove)
             except ValueError:
@@ -189,6 +280,12 @@ def patch_files(extension_path=None, remove=False):
                 print(f'Warning: unsupported GitHub PR {kind} cleanup in {path.name}; retaining independent tree and reaction repairs.')
                 new = stripped
             if kind == 'host' and not remove:
+                try:
+                    new = transform_checkout(new)
+                except ValueError:
+                    if CHECKOUT_START in old:
+                        raise
+                    print(f'Warning: unsupported GitHub PR checkout in {path.name}; skipping workspace routing.')
                 try:
                     new = transform_description(new)
                 except ValueError:

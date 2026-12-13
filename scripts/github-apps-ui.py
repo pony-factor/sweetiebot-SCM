@@ -21,6 +21,11 @@ are never displayed again. Environment variables override saved settings.</p>
 <small>Checks authenticate without creating a PR, comment or merge.</small></span>
 <input id="app-repository" aria-label="Repository to check" value="pony-factor/sweetiebot-SCM"></div>
 <p><a id="app-installations" target="_blank" rel="noopener noreferrer">Manage organization installations</a></p>
+<div class="setting"><span><strong>GitHub account and Kefania setup</strong>
+<small>Open Kefania to connect or reconnect your GitHub user account, select repositories,
+repair its local PR integration, or configure its drafting tools. Existing connections are reused.</small></span>
+<button type="button" id="kefania-open-setup">Open Kefania setup</button></div>
+<output id="kefania-setup-status" role="status" aria-live="polite"></output>
 <div id="app-cards"></div>
 <div class="setting field-row"><span><strong>Local App identities</strong>
 <small>Local Kefania PRs and Lindsey’s headless runner. Hosted services and
@@ -51,6 +56,30 @@ function installationLink() {
 }
 appRepository.addEventListener('input', installationLink);
 installationLink();
+document.getElementById('kefania-open-setup').addEventListener('click', async event => {
+  const button = event.currentTarget;
+  const output = document.getElementById('kefania-setup-status');
+  button.disabled = true;
+  output.textContent = 'Opening Kefania setup…';
+  try {
+    const response = await fetch('/kefania-setup/open' + location.search, {
+      method: 'POST', body: new URLSearchParams()
+    });
+    const result = await response.json();
+    if (!response.ok) throw new Error(result.error || 'Unable to start Kefania setup.');
+    if (!/^http:\/\/127\.0\.0\.1:\d+\/$/.test(result.url)) {
+      throw new Error('Kefania returned an invalid local setup address.');
+    }
+    // VS Code's integrated browser does not support popup windows reliably.
+    // Navigate this tab; Back returns to the authenticated settings page.
+    output.textContent = result.reused ? 'Opened the existing Kefania setup.' : 'Started Kefania setup.';
+    location.assign(result.url);
+  } catch (error) {
+    output.textContent = error.message;
+  } finally {
+    button.disabled = false;
+  }
+});
 async function loadApps() {
   try {
     const status = await appRequest('');
@@ -61,6 +90,7 @@ async function loadApps() {
       const app = status.apps[role];
       const card = document.createElement('fieldset');
       card.className = 'pack-picker';
+      card.id = 'github-app-card-' + role;
       // Saved values enter DOM properties, never HTML interpolation.
       card.innerHTML = `<legend>${role === 'kefania' ? 'Kefania' : 'Lindsey'}</legend>
         <label class="setting field-row"><span>App ID</span><input data-id inputmode="numeric"></label>
@@ -69,7 +99,7 @@ async function loadApps() {
           <input type="file" data-key accept=".pem" autocomplete="off"></label>
         <p><a data-install target="_blank" rel="noopener noreferrer">Install App</a></p>
         <button type="button" data-save>Save App</button>
-        <button type="button" data-check>Check connection</button>
+        <button type="button" data-check>${role === 'lindsey' ? 'Check comment permissions' : 'Check connection'}</button>
         <output data-result role="status" aria-live="polite"></output>`;
       const id = card.querySelector('[data-id]');
       const slug = card.querySelector('[data-slug]');
@@ -128,6 +158,27 @@ document.getElementById('app-mode-save').addEventListener('click', async event =
     output.textContent = result.message;
   } catch (error) { output.textContent = error.message; }
   finally { event.target.disabled = false; }
+});
+// Lindsey comments use the same App credential card as other GitHub operations.
+document.getElementById('lindsey-comments-settings')?.addEventListener('click', async () => {
+  const apps = document.getElementById('app-cards');
+  const panel = apps?.closest('.settings-panel');
+  const tab = panel && document.querySelector('.settings-tab[aria-controls="' + panel.id + '"]');
+  if (!tab) {
+    document.getElementById('app-status').textContent = 'GitHub App Settings is unavailable.';
+    return;
+  }
+  tab.click();
+  let card = document.getElementById('github-app-card-lindsey');
+  if (!card) {
+    // May still be loading on first visit; refresh the existing settings only.
+    await loadApps();
+    card = document.getElementById('github-app-card-lindsey');
+  }
+  if (card) {
+    card.scrollIntoView({block: 'nearest'});
+    card.querySelector('[data-check]')?.focus();
+  }
 });
 void loadApps();
 '''

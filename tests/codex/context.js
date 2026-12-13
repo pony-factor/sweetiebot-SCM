@@ -10,7 +10,47 @@ function load(name, context) {
 }
 
 async function run() {
-  const conversationId = '019c56c3-06fc-7db3-a928-9c3607e17129';
+  // Model-only detection must use Codex's code setting, never the overridden
+  // display label, editor, transcript, or open model-menu options.
+  const modelConversationId = '019c56c3-06fc-7db3-a928-9c3607e17129';
+  let modelReceive;
+  const modelReplies = [];
+  const modelView = vm.createContext({
+    window: { location: { hash: '#/local/' + modelConversationId },
+      addEventListener: (_, listener) => { modelReceive = listener; } },
+    document: { querySelectorAll() {
+      throw new Error('Model attribution must not inspect display controls.');
+    } },
+    scmToolkitActiveCodexModels: Object.create(null)
+  });
+  load('context-webview.js', modelView);
+  modelView.scmToolkitRegisterCodexSnapshot({ postMessage: reply => modelReplies.push(reply) });
+  const detect = async expected => {
+    await modelReceive({data:{type:'scm-toolkit-context-request',id:'model',modelOnly:true}});
+    assert.deepEqual(JSON.parse(JSON.stringify(modelReplies.at(-1).model)), expected);
+    assert.equal('text' in modelReplies.at(-1), false);
+  };
+  modelView.scmToolkitActiveCodexModels[modelConversationId] = {
+    model: 'gpt-6.2-sol', effort: 'medium'
+  };
+  await detect({name:'gpt-6.2-sol',effort:'medium'});
+  modelView.scmToolkitActiveCodexModels[modelConversationId] = {
+    model: 'ollama/qwen2.5:7b'
+  };
+  await detect({name:'ollama/qwen2.5:7b',effort:''});
+  modelView.scmToolkitActiveCodexModels[modelConversationId] = {
+    model: {slug:'gpt-5.6-luna'}, effort: 'max'
+  };
+  await detect({name:'gpt-5.6-luna',effort:'max'});
+  delete modelView.scmToolkitActiveCodexModels[modelConversationId];
+  modelView.scmToolkitActiveCodexModel = {
+    conversationId: modelConversationId, model: {id:'ollama/qwen2.5:7b'}, effort: 'high'
+  };
+  await detect({name:'ollama/qwen2.5:7b',effort:'high'});
+  delete modelView.scmToolkitActiveCodexModel;
+  await detect({name:'',effort:''});
+
+  const conversationId = modelConversationId;
   let receive;
   const responses = [];
   let stage = 0;
@@ -42,6 +82,76 @@ async function run() {
     expectedThreadId: conversationId } });
   assert.equal(stage, 4, 'Capture the native deeplink separately');
   assert.equal(responses[1].nativeCopy, 'deeplink');
+
+  const beforeHandoff = stage;
+  await receive({ data: { type: 'scm-toolkit-chat-identity-request', id: 'branch-identity' } });
+  assert.equal(responses.at(-1).conversationId, conversationId);
+  await receive({ data: { type: 'scm-toolkit-composer-focus-request', id: 'branch-focus' } });
+  assert.equal(responses.at(-1).focused, false);
+  assert.equal(stage, beforeHandoff, 'Branch identity and focus never invoke Copy or Share, even without flags');
+
+  const paragraph = { create: (_attrs, text) => ({ eq: other => other.text === text, text }) };
+  const editorDocument = { childCount: 2, content: { size: 15 } };
+  const view = { editable: true, state: {
+    doc: editorDocument, schema: { nodes: { paragraph }, text: value => value },
+    tr: { insert: (position, lines) => ({ position, lines }) }
+  }, dispatch(transaction) {
+    assert.equal(transaction.position, 15, 'Append after the existing draft and its rich nodes');
+    assert.deepEqual(Array.from(transaction.lines, line => line.text), ['Fix the concern.', null, '> Review text']);
+    this.state.doc = { lastChild: transaction.lines.at(-1) };
+  } };
+  const editor = { pmViewDesc: { view }, getClientRects: () => [1], closest: () => null, focus() {} };
+  context.document.querySelectorAll = selector => selector.includes('ProseMirror') ? [editor] : [];
+  await receive({ data: { type: 'scm-toolkit-composer-prompt-request', id: 'review-prompt',
+    composerPrompt: 'Fix the concern.\n\n> Review text' } });
+  assert.equal(responses.at(-1).inserted, true);
+  assert.equal(stage, beforeHandoff, 'Drafting must not click a control');
+
+  // Editor hydration is retryable, but user activity or a chat change cancels it.
+  const focusListeners = new Map(), focusTimers = [];
+  let changedFocus, visibleThread = conversationId;
+  const focusDocument = {
+    documentElement: {},
+    activeElement: null,
+    querySelectorAll() { return []; },
+    addEventListener(name, callback) { focusListeners.set(name, callback); },
+    removeEventListener(name) { focusListeners.delete(name); }
+  };
+  const focusVM = vm.createContext({
+    document: focusDocument, window: { getSelection: () => null },
+    MutationObserver: class {
+      constructor(callback) { changedFocus = callback; }
+      observe() {}
+      disconnect() {}
+    },
+    setTimeout(callback) { focusTimers.push(callback); return focusTimers.length; },
+    clearTimeout() {}
+  });
+  load('composer/focus.js', focusVM);
+  const focus = focusVM.scmToolkitComposerFocus();
+  const waiting = focus.restore({}, () => visibleThread, conversationId);
+  focusTimers.at(-1)();
+  assert.equal(await waiting, null, 'An unhydrated composer should request a later retry');
+  const cancelled = focus.restore({}, () => visibleThread, conversationId);
+  focusListeners.get('pointerdown')();
+  assert.equal(await cancelled, false, 'User interaction must stop focus retries');
+  const departed = focus.restore({}, () => visibleThread, conversationId);
+  visibleThread = 'another-chat';
+  changedFocus();
+  assert.equal(await departed, false, 'Never restore focus after the intended chat is left');
+
+  let focusReceive;
+  const focusResponses = [];
+  const focusWebview = vm.createContext({
+    scmToolkitComposerFocus: () => ({ restore: async () => null }),
+    window: { location: { hash: `#/local/${conversationId}` }, addEventListener: (_, callback) => { focusReceive = callback; } },
+    document: { querySelectorAll: () => [] }
+  });
+  load('context-webview.js', focusWebview);
+  focusWebview.scmToolkitRegisterCodexSnapshot({ postMessage: value => focusResponses.push(value) });
+  await focusReceive({ data: { type: 'scm-toolkit-composer-focus-request', id: 'still-loading',
+    composerFocus: { state: {}, threadId: conversationId } } });
+  assert.equal(focusResponses[0].focusRetry, true, 'Pass the hydration retry signal to the host');
 
   // The webview saves only a UUID, retaining the existing VS Code webview state.
   let reloadReceive;
@@ -277,8 +387,35 @@ async function run() {
   const disposable = host.scmToolkitRegisterCodexSnapshotProvider(provider, hostVscode);
   assert(registered.has('sweetiebot.readCodexContext'));
   assert(registered.has('sweetiebot.readCodexConversation'));
+  assert(registered.has('sweetiebot.readCodexMarkdown'));
+  assert(registered.has('sweetiebot.readCodexDeeplink'));
 
   provider.initializeWebview(webview, 'sidebar', () => {});
+  let receiveClipboardReply;
+  const clipboardView = vm.createContext({
+    window: { addEventListener(type, listener) { if (type === 'message') receiveClipboardReply = listener; } },
+    setTimeout, clearTimeout
+  });
+  load('context-webview.js', clipboardView);
+  const clipboardWebview = { postMessage: data => receiveClipboardReply({ data }) };
+  let clipboardRequest;
+  clipboardView.scmToolkitRegisterCodexSnapshot({
+    postMessage(message) {
+      clipboardRequest = message;
+      provider.handleMessage(clipboardWebview, message);
+    }
+  });
+  const firstRead = clipboardView.scmToolkitReadCodexClipboard();
+  await receiveClipboardReply({ data: {
+    type: 'scm-toolkit-clipboard-result', requestId: clipboardRequest.requestId - 1, text: 'stale reply'
+  } });
+  assert.equal(await firstRead, clipboard, 'Match the host reply without requiring webview focus');
+  const readClipboard = hostVscode.env.clipboard.readText;
+  hostVscode.env.clipboard.readText = async () => { throw new Error('clipboard unavailable'); };
+  await assert.rejects(clipboardView.scmToolkitReadCodexClipboard(), /Clipboard read failed/);
+  hostVscode.env.clipboard.readText = readClipboard;
+  assert.equal(await clipboardView.scmToolkitReadCodexClipboard(), clipboard, 'A failed read releases the request');
+
   provider.handleMessage(webview, {type: 'scm-toolkit-checkout-visibility-request',
     threadId: conversationId, requestId: 3});
   await new Promise(resolve => setImmediate(resolve));
@@ -372,10 +509,34 @@ async function run() {
   sidebar.visible = false;
 
   const identityPending = registered.get('sweetiebot.readCodexIdentity')();
+  assert.equal(messages.at(-1).type, 'scm-toolkit-chat-identity-request');
   assert.equal(messages.at(-1).identityOnly, true);
   assert.equal(messages.at(-1).allowHidden, true);
   listener({ type: 'scm-toolkit-context-response', id: messages.at(-1).id, conversationId, hasConversation: true });
   assert.equal((await identityPending).threadId, conversationId);
+  const focusPending = registered.get('sweetiebot.codex.restoreComposerFocus')({ state: {}, threadId: conversationId });
+  assert.equal(messages.at(-1).type, 'scm-toolkit-composer-focus-request');
+  listener({ type: 'scm-toolkit-context-response', id: messages.at(-1).id, focused: true });
+  assert.equal(await focusPending, true);
+  const loadingFocus = registered.get('sweetiebot.codex.restoreComposerFocus')({ state: {}, threadId: conversationId });
+  listener({ type: 'scm-toolkit-context-response', id: messages.at(-1).id, focused: false, focusRetry: true });
+  assert.equal(await loadingFocus, null, 'A delayed editor is distinct from cancellation');
+  const cancelledFocus = registered.get('sweetiebot.codex.restoreComposerFocus')({ state: {}, threadId: conversationId });
+  listener({ type: 'scm-toolkit-context-response', id: messages.at(-1).id, focused: false });
+  assert.equal(await cancelledFocus, false, 'User cancellation must not cause retries');
+
+  clipboard = 'clipboard before branch switch';
+  const interruptedCopy = registered.get('sweetiebot.readCodexContext')();
+  const cancelledCopy = assert.rejects(interruptedCopy, /checkout is changing/);
+  await new Promise(setImmediate);
+  const cancelledId = messages.at(-1).id;
+  await registered.get('sweetiebot.cancelCodexCapture')();
+  await cancelledCopy;
+  assert.equal(messages.at(-1).type, 'scm-toolkit-cancel-capture');
+  assert.equal(clipboard, 'clipboard before branch switch');
+  listener({ type: 'scm-toolkit-context-response', id: cancelledId, nativeCopy: 'markdown', conversationId });
+  assert.equal(clipboard, 'clipboard before branch switch', 'Late copy responses cannot restart a cancelled export');
+  clipboard = 'previous clipboard';
   const ambiguous = registered.get('sweetiebot.readCodexIdentity')();
   listener({ type: 'scm-toolkit-context-response', id: messages.at(-1).id, hasConversation: true });
   await assert.rejects(ambiguous, /identify/);
@@ -412,6 +573,32 @@ async function run() {
   await cancellation;
   assert.equal(messages.at(-1).type, 'scm-toolkit-cancel-share');
 
+  const queuedFirst = registered.get('sweetiebot.readCodexContext')();
+  const firstFailure = assert.rejects(queuedFirst, /first copy failed/);
+  await new Promise(setImmediate);
+  const firstRequest = messages.at(-1);
+  const requestsBeforeQueue = messages.length;
+  const queuedSecond = registered.get('sweetiebot.readCodexConversation')();
+  await new Promise(setImmediate);
+  assert.equal(messages.length, requestsBeforeQueue, 'A busy copy queues the next request without opening another menu');
+  listener({ type: 'scm-toolkit-context-response', id: firstRequest.id, error: 'first copy failed' });
+  await firstFailure;
+  await new Promise(setImmediate);
+  assert.notEqual(messages.at(-1).id, firstRequest.id, 'A failed copy releases the queue after restoring the clipboard');
+  listener({ type: 'scm-toolkit-context-response', id: messages.at(-1).id, text: 'Queued conversation', conversationId });
+  assert.equal((await queuedSecond).text, 'Queued conversation');
+  assert.equal(clipboard, 'previous clipboard');
+
+  const runningCopy = registered.get('sweetiebot.readCodexContext')();
+  const runningCancelled = assert.rejects(runningCopy, /checkout is changing/);
+  await new Promise(setImmediate);
+  const waitingCopy = registered.get('sweetiebot.readCodexConversation')();
+  const waitingCancelled = assert.rejects(waitingCopy, /checkout is changing/);
+  await registered.get('sweetiebot.cancelCodexCapture')();
+  const messagesAfterCancel = messages.length;
+  await Promise.all([runningCancelled, waitingCancelled]);
+  assert.equal(messages.length, messagesAfterCancel, 'A checkout change cancels queued copies before they open a menu');
+
   provider.sidebarViews.clear();
   await assert.rejects(
     registered.get('sweetiebot.readCodexConversation')(),
@@ -436,6 +623,38 @@ async function run() {
  nativeListener({type:'scm-toolkit-context-response',id:messages.at(-1).id,conversationId:id,nativeCopy:'deeplink',model:{name:'GPT-6.1'}});
  const snapshot=await result;assert.match(snapshot.text,/historical message/);assert.match(snapshot.text,/Latest user request/);assert(!snapshot.text.includes('AAAAAA'));assert(snapshot.text.length<500);assert.equal(snapshot.source.desktopUrl,`codex://threads/${id}?host=remote`);assert.equal(clipboard,'user clipboard');
 
+ // A Markdown-only capture must finish without attempting to copy a deeplink.
+ const markdownOnly=commands.get('sweetiebot.readCodexMarkdown')(id);
+ await new Promise(setImmediate);
+ const markdownRequest=messages.at(-1);
+ assert.equal(markdownRequest.copyDeepLink,false);
+ assert.equal(markdownRequest.expectedThreadId,id);
+ clipboard='# Native Markdown only';
+ nativeListener({type:'scm-toolkit-context-response',id:markdownRequest.id,conversationId:id,nativeCopy:'markdown'});
+ const markdownResult=await markdownOnly;
+ assert.equal(markdownResult.text,'# Native Markdown only');
+ assert.equal(markdownResult.source.uuid,id);
+ assert.equal(markdownResult.source.desktopUrl,undefined);
+ assert.equal(messages.at(-1),markdownRequest,'Markdown-only capture must not request a deeplink');
+ assert.equal(clipboard,'user clipboard');
+
+ // A failed Markdown operation must release the clipboard and the next
+ // independent deeplink operation must still complete.
+ const failedMarkdown=commands.get('sweetiebot.readCodexMarkdown')(id);
+ await new Promise(setImmediate);
+ nativeListener({type:'scm-toolkit-context-response',id:messages.at(-1).id,error:'Markdown export failed'});
+ await assert.rejects(failedMarkdown,/Markdown export failed/);
+ const deeplinkOnly=commands.get('sweetiebot.readCodexDeeplink')(id);
+ await new Promise(setImmediate);
+ const deeplinkRequest=messages.at(-1);
+ assert.equal(deeplinkRequest.copyDeepLink,true);
+ assert.equal(deeplinkRequest.expectedThreadId,id);
+ clipboard=`codex://threads/${id}?host=remote`;
+ nativeListener({type:'scm-toolkit-context-response',id:deeplinkRequest.id,conversationId:id,nativeCopy:'deeplink'});
+ const deeplinkResult=await deeplinkOnly;
+ assert.equal(deeplinkResult.source.uuid,id);
+ assert.equal(deeplinkResult.source.desktopUrl,`codex://threads/${id}?host=remote`);
+ assert.equal(clipboard,'user clipboard');
   }
   console.log('Read-only Codex snapshot and provenance bridge checks passed.');
 }

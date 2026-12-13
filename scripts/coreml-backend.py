@@ -27,6 +27,9 @@ import subprocess
 import sys
 import threading
 import time
+import uuid
+
+from model_residency import REGISTRY
 
 MAX_RESPONSE_BYTES = 2 * 1024 * 1024
 MAX_REQUEST_BYTES = 256 * 1024
@@ -38,16 +41,39 @@ def available(command: str) -> bool:
             and os.access(path, os.X_OK))
 
 
+def capabilities(command: str) -> dict:
+    """Describe the adapter's observable serial, single-request protocol."""
+    return {
+        "backend": "coreml",
+        "available": available(command),
+        "version": None,
+        "concurrency": {
+            "max_parallel_requests_per_model": 1,
+            "supports_parallel_requests": False,
+        },
+        "batching": {
+            "compatible_generation_requests": False,
+            "embedding_inputs": False,
+            "generation_input_arrays": False,
+        },
+        "configuration_source": "adapter",
+    }
+
+
 class ModelWorker:
     def __init__(self, command: str):
         self.command = str(Path(command).expanduser())
         self.process = None
+        self.runner = None
         self.pending = bytearray()
         self.lock = threading.Lock()
 
     def close(self):
         process = self.process
         self.process = None
+        if self.runner is not None:
+            REGISTRY.coreml_exited(self.runner)
+            self.runner = None
         self.pending.clear()
         if process is not None:
             if process.poll() is None:
@@ -72,6 +98,13 @@ class ModelWorker:
             stdin=subprocess.PIPE, stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL, bufsize=0, close_fds=True,
         )
+        self.runner = uuid.uuid4().hex
+
+    def start(self):
+        """Start the manager-owned bridge before executing a request."""
+        with self.lock:
+            self._start()
+        return self
 
     def request(self, data: dict, timeout: float) -> dict:
         payload = (json.dumps(data, ensure_ascii=False) + "\n").encode("utf-8")
@@ -105,6 +138,8 @@ class ModelWorker:
                     raise ValueError("Core ML bridge returned an invalid response")
                 if result.get("error"):
                     raise RuntimeError("Core ML inference failed: " + str(result["error"])[:200])
+                process = self.process
+                REGISTRY.coreml_loaded(self.runner, data['model'], lambda: process.poll() is None)
                 return result
             except Exception:
                 self.close()
@@ -132,15 +167,10 @@ def shutdown():
         worker.close()
 
 
-def generate(command: str, payload: dict, timeout: float) -> dict:
-    """Adapt Ollama's non-streaming /api/generate shape to the Swift bridge.
-
-    The Swift package currently accepts natural-language prompts, not an
-    Ollama JSON-schema constraint. Sweetiebot's normal JSON/output validators
-    must still inspect every response.
-    """
-    if not available(command):
-        raise FileNotFoundError("Core ML bridge is unavailable; install it first")
+def generate_with_worker(worker: ModelWorker, payload: dict, timeout: float) -> dict:
+    """Execute one request on an already acquired manager-owned worker."""
+    if not isinstance(payload, dict):
+        raise ValueError("Core ML requires an inference payload")
     model = payload.get("model")
     prompt = payload.get("prompt")
     if not isinstance(model, str) or not model or not isinstance(prompt, str):
@@ -154,6 +184,18 @@ def generate(command: str, payload: dict, timeout: float) -> dict:
     if not isinstance(tokens, int) or isinstance(tokens, bool):
         tokens = 256
     tokens = max(16, min(1024, tokens))
-    return worker_for(command).request({
+    return worker.request({
         "model": model, "prompt": prompt, "max_tokens": tokens,
     }, timeout)
+
+
+def generate(command: str, payload: dict, timeout: float) -> dict:
+    """Adapt Ollama's non-streaming /api/generate shape to the Swift bridge.
+
+    The Swift package currently accepts natural-language prompts, not an
+    Ollama JSON-schema constraint. Sweetiebot's normal JSON/output validators
+    must still inspect every response.
+    """
+    if not available(command):
+        raise FileNotFoundError("Core ML bridge is unavailable; install it first")
+    return generate_with_worker(worker_for(command), payload, timeout)

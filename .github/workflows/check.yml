@@ -1,22 +1,21 @@
 name: Checks
 
 on:
-  # Every push to main runs the full check suite independently.
-  push:
-    branches: [main]
-  # PR updates run the same suite but can supersede older checks for that PR.
+  # Run the full suite on PR changes, not again after each merge to main.
   pull_request:
+  # Maintainers can still run the full suite explicitly for diagnostics.
+  workflow_dispatch:
 
-# Only PR runs can cancel one another. Use unique groups for main pushes
-# and rerun attempts to avoid replacing even queued main runs.
+# New PR revisions supersede older PR runs; manually triggered runs are independent.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || format('main-{0}-{1}', github.run_id, github.run_attempt) }}
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || format('manual-{0}', github.run_id) }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
 
 jobs:
+
   python-compatibility:
     name: Python repair and web-commit safety (3.12 and 3.14)
     runs-on: ubuntu-latest
@@ -40,16 +39,16 @@ jobs:
         continue-on-error: true
         run: |
           python -m unittest -v \
-            tests.commits.background_commit.BackgroundCommitTests.test_published_external_commit_blocks_placeholder_replacement \
-            tests.commits.background_commit.BackgroundCommitTests.test_web_commit_published_during_generation_cannot_replace_history \
-            tests.commits.background_commit.BackgroundCommitTests.test_published_followup_after_title_is_ready_blocks_replacement \
-            tests.commits.background_commit.BackgroundCommitTests.test_published_web_followup_blocks_multiple_pending_local_titles \
-            tests.commits.background_commit.BackgroundCommitTests.test_published_provisional_without_followup_keeps_existing_sha \
-            tests.commits.background_commit.BackgroundCommitTests.test_published_ancestor_allows_unpublished_local_title_finalization \
-            tests.commits.background_commit.BackgroundCommitTests.test_previously_blocked_published_job_can_resume_without_rewrite \
-            tests.commits.background_commit.BackgroundCommitTests.test_published_title_fast_forwards_clean_branch_to_web_commits \
-            tests.commits.background_commit.BackgroundCommitTests.test_published_title_does_not_fast_forward_dirty_checkout \
-            tests.commits.background_commit.BackgroundCommitTests.test_linear_external_commit_survives_pending_title_and_push
+            tests.commits.background_history.BackgroundCommitHistoryTests.test_published_external_commit_blocks_placeholder_replacement \
+            tests.commits.background_history.BackgroundCommitHistoryTests.test_web_commit_published_during_generation_cannot_replace_history \
+            tests.commits.background_history.BackgroundCommitHistoryTests.test_published_followup_after_title_is_ready_blocks_replacement \
+            tests.commits.background_history.BackgroundCommitHistoryTests.test_published_web_followup_blocks_multiple_pending_local_titles \
+            tests.commits.background_history.BackgroundCommitHistoryTests.test_published_provisional_without_followup_keeps_existing_sha \
+            tests.commits.background_history.BackgroundCommitHistoryTests.test_published_ancestor_allows_unpublished_local_title_finalization \
+            tests.commits.background_history.BackgroundCommitHistoryTests.test_previously_blocked_published_job_can_resume_without_rewrite \
+            tests.commits.background_history.BackgroundCommitHistoryTests.test_published_title_fast_forwards_clean_branch_to_web_commits \
+            tests.commits.background_history.BackgroundCommitHistoryTests.test_published_title_does_not_fast_forward_dirty_checkout \
+            tests.commits.background_history.BackgroundCommitHistoryTests.test_linear_external_commit_survives_pending_title_and_push
       - name: Set up Python 3.14
         id: setup314
         if: ${{ !cancelled() }}
@@ -67,16 +66,16 @@ jobs:
         continue-on-error: true
         run: |
           python -m unittest -v \
-            tests.commits.background_commit.BackgroundCommitTests.test_published_external_commit_blocks_placeholder_replacement \
-            tests.commits.background_commit.BackgroundCommitTests.test_web_commit_published_during_generation_cannot_replace_history \
-            tests.commits.background_commit.BackgroundCommitTests.test_published_followup_after_title_is_ready_blocks_replacement \
-            tests.commits.background_commit.BackgroundCommitTests.test_published_web_followup_blocks_multiple_pending_local_titles \
-            tests.commits.background_commit.BackgroundCommitTests.test_published_provisional_without_followup_keeps_existing_sha \
-            tests.commits.background_commit.BackgroundCommitTests.test_published_ancestor_allows_unpublished_local_title_finalization \
-            tests.commits.background_commit.BackgroundCommitTests.test_previously_blocked_published_job_can_resume_without_rewrite \
-            tests.commits.background_commit.BackgroundCommitTests.test_published_title_fast_forwards_clean_branch_to_web_commits \
-            tests.commits.background_commit.BackgroundCommitTests.test_published_title_does_not_fast_forward_dirty_checkout \
-            tests.commits.background_commit.BackgroundCommitTests.test_linear_external_commit_survives_pending_title_and_push
+            tests.commits.background_history.BackgroundCommitHistoryTests.test_published_external_commit_blocks_placeholder_replacement \
+            tests.commits.background_history.BackgroundCommitHistoryTests.test_web_commit_published_during_generation_cannot_replace_history \
+            tests.commits.background_history.BackgroundCommitHistoryTests.test_published_followup_after_title_is_ready_blocks_replacement \
+            tests.commits.background_history.BackgroundCommitHistoryTests.test_published_web_followup_blocks_multiple_pending_local_titles \
+            tests.commits.background_history.BackgroundCommitHistoryTests.test_published_provisional_without_followup_keeps_existing_sha \
+            tests.commits.background_history.BackgroundCommitHistoryTests.test_published_ancestor_allows_unpublished_local_title_finalization \
+            tests.commits.background_history.BackgroundCommitHistoryTests.test_previously_blocked_published_job_can_resume_without_rewrite \
+            tests.commits.background_history.BackgroundCommitHistoryTests.test_published_title_fast_forwards_clean_branch_to_web_commits \
+            tests.commits.background_history.BackgroundCommitHistoryTests.test_published_title_does_not_fast_forward_dirty_checkout \
+            tests.commits.background_history.BackgroundCommitHistoryTests.test_linear_external_commit_survives_pending_title_and_push
       - name: Require all four Python compatibility checks to pass
         if: ${{ !cancelled() }}
         env:
@@ -113,6 +112,15 @@ jobs:
     runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
+      - name: Set up Python for macOS peer-authorization tests
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Verify kernel-authenticated inference IPC authorization on macOS
+        run: |
+          python3 tests/search/inference-ipc.py \
+            InferenceIPCTests.test_peer_credentials_report_kernel_identity \
+            InferenceIPCTests.test_authorization_rejects_unapproved_clients_and_operations
       - name: Build optional Swift bridge (no model download)
         run: swift build --package-path native/coreml-llm-bridge -c release --product sweetiebot-ane
 
@@ -134,6 +142,8 @@ jobs:
             label: GitHub pull requests
           - group: codex
             label: Codex
+          - group: codex-app-server
+            label: Standalone Codex App Server
           - group: kefania
             label: Kefania GitHub App auth, PR workflows, and chat UI
           - group: lindsey
@@ -181,8 +191,13 @@ jobs:
         run: python3 scripts/ci/ci-test-runner.py run "${{ matrix.group }}"
 
   worktree-window-handoff:
-    name: Worktree window handoff (ubuntu-latest)
-    runs-on: ubuntu-latest
+    name: Worktree window handoff (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -198,14 +213,60 @@ jobs:
           node --check extension/branches/strip.js
           node --check extension/branches/actions.js
           node --check tests/branches/window.js
-          node --check tests/branches/strip.js
+          node --check tests/branches/strip/core.js
           node --check tests/branches/shared-main.js
-      - name: Test live-window focus, refusal, and stale session handling
+          node --check extension/branches/prepared-worktrees.js
+          node --check tests/branches/prepared-worktrees.js
+      - name: Test window activity discovery and stale markers
         run: node tests/branches/window.js
       - name: Test Git's occupied-branch checkout guard
-        run: node tests/branches/strip.js
+        run: node tests/branches/strip/core.js
       - name: Test real Git worktrees, session publication, and branch handoff
-        run: node tests/branches/shared-main.js
+        run: |
+          node tests/branches/shared-main.js
+          node --test tests/branches/prepared-worktrees.js
+
+      - name: Test ownership across independent extension hosts
+        run: node tests/branches/worktree-ownership.js
+      - name: Require the ownership regression to detect a disabled guard
+        run: python3 scripts/ci/check-worktree-ownership-mutation.py
+      - name: Install official VS Code for the window probe
+        id: vscode
+        shell: bash
+        env:
+          VSCODE_VERSION: '1.106.3'
+        run: |
+          set -euo pipefail
+          destination="$RUNNER_TEMP/worktree-vscode"
+          mkdir -p "$destination"
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            curl -fLsS --retry 3 --max-time 180 "https://update.code.visualstudio.com/$VSCODE_VERSION/linux-x64/stable" -o "$destination/code.tar.gz"
+            tar -xzf "$destination/code.tar.gz" -C "$destination"
+            test -x "$destination/VSCode-linux-x64/code"
+            echo "executable=$destination/VSCode-linux-x64/code" >> "$GITHUB_OUTPUT"
+          else
+            platform=darwin
+            if [[ "$(uname -m)" == arm64 ]]; then platform=darwin-arm64; fi
+            curl -fLsS --retry 3 --max-time 180 "https://update.code.visualstudio.com/$VSCODE_VERSION/$platform/stable" -o "$destination/code.zip"
+            ditto -x -k "$destination/code.zip" "$destination"
+            executable="$destination/Visual Studio Code.app/Contents/MacOS/Code"
+            if [[ ! -x "$executable" ]]; then
+              executable="$destination/Visual Studio Code.app/Contents/MacOS/Electron"
+            fi
+            test -x "$executable"
+            echo "executable=$executable" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Verify real VS Code windows and extension-host restarts
+        shell: bash
+        env:
+          VSCODE_EXECUTABLE: ${{ steps.vscode.outputs.executable }}
+        run: |
+          set -euo pipefail
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            xvfb-run -a node scripts/ci/test-vscode-worktree-windows.js "$VSCODE_EXECUTABLE"
+          else
+            node scripts/ci/test-vscode-worktree-windows.js "$VSCODE_EXECUTABLE"
+          fi
 
   worktree-shutdown-safety:
     name: Closed worktree safety (ubuntu-latest)
@@ -217,8 +278,8 @@ jobs:
           node-version: '22'
       - name: Check shutdown and pruning source and test syntax
         run: |
-          node --check extension/branches/workspace-activity.js
-          node --check extension/branches/workspace-prune.js
+          node --check extension/branches/workspace/activity.js
+          node --check extension/branches/workspace/prune.js
           node --check extension/branches/closed-worktree.js
           node --check tests/search/workspace-activity.js
           node --check tests/search/workspace-prune.js
@@ -258,8 +319,9 @@ jobs:
       - name: Browser-backed Codex webview simulation
         run: |
           python tests/browser/codex-queued-edit-browser.py
-          python tests/browser/codex-webview-browser.py
-          python tests/browser/codex-webview-iframe.py
+          python tests/browser/codex-submission-performance.py
+          python tests/browser/codex_webview/browser.py
+          python tests/browser/codex_webview/iframe.py
       - name: Commit wand placement, shared outline and workflow recovery
         run: python tests/browser/workflow-recovery-browser.py
       - name: Node.js timestamp, heading and countdown tests
@@ -289,7 +351,7 @@ jobs:
       - name: Check separate App auth wiring and regressions
         run: |
           node --check extension/github/app-identity.js
-          node --check extension/codex/kefania-runner.js
+          node --check extension/codex/kefania/runner.js
           node --check extension/github/local-pull-request.js
           node --check extension/merge/lindsey-bulk-merge.js
           node --check extension/github/pull-request.js
@@ -297,6 +359,7 @@ jobs:
           node tests/kefania/github-app-settings.js
           node tests/kefania/app-environment.js
           node tests/lindsey/bulk-merge.js
+          node tests/lindsey/resolver-auth.js
 
   packaged-runtime:
     name: Installed extension imports (ubuntu-latest)
@@ -338,22 +401,26 @@ jobs:
           node --check extension/branches/strip.js
           node --check extension/branches/actions.js
           node --check tests/branches/window.js
-          node --check tests/branches/strip.js
+          node --check tests/branches/strip/core.js
           node --check tests/branches/shared-main.js
-      - name: Test live-window focus, refusal, and stale session handling
+          node --check extension/branches/prepared-worktrees.js
+          node --check tests/branches/prepared-worktrees.js
+      - name: Test window activity discovery and stale markers
         if: ${{ !cancelled() }}
         run: node tests/branches/window.js
       - name: Test Git's occupied-branch checkout guard
         if: ${{ !cancelled() }}
-        run: node tests/branches/strip.js
+        run: node tests/branches/strip/core.js
       - name: Test real Git worktrees, session publication, and branch handoff
         if: ${{ !cancelled() }}
-        run: node tests/branches/shared-main.js
+        run: |
+          node tests/branches/shared-main.js
+          node --test tests/branches/prepared-worktrees.js
       - name: Check shutdown and pruning source and test syntax
         if: ${{ !cancelled() }}
         run: |
-          node --check extension/branches/workspace-activity.js
-          node --check extension/branches/workspace-prune.js
+          node --check extension/branches/workspace/activity.js
+          node --check extension/branches/workspace/prune.js
           node --check extension/branches/closed-worktree.js
           node --check tests/search/workspace-activity.js
           node --check tests/search/workspace-prune.js
@@ -366,6 +433,9 @@ jobs:
       - name: Resolve every installed relative JavaScript dependency
         if: ${{ !cancelled() }}
         run: python -m unittest tests.installation.packaged_runtime -v
+      - name: Check local-only sensitive scanning and shared Git evidence on macOS
+        if: ${{ !cancelled() }}
+        run: python -m unittest tests.commits.sensitive-cache -v
       - name: Detect and stage filename capitalization renames on macOS
         if: ${{ !cancelled() }}
         run: node --test tests/search/case-only-renames.js
@@ -387,7 +457,24 @@ jobs:
       # Keep each test as a separate step, even when an earlier test fails.
       - name: Install Electron 43.7.7
         id: electron43
-        run: npm install --prefix "$RUNNER_TEMP/sweetiebot-native-ci-43" --no-save electron@43.7.7
+        shell: bash
+        run: |
+          prefix="$RUNNER_TEMP/sweetiebot-native-ci-43"
+          npm install --prefix "$prefix" --no-save electron@43.7.7
+          # The npm package can be present while its runtime download is deferred.
+          # Retry transient GitHub release failures before running either test.
+          for attempt in 1 2 3 4 5; do
+            if node "$prefix/node_modules/electron/install.js" &&
+              node -e 'const fs = require("node:fs"); try { process.exit(fs.existsSync(require(process.argv[1])) ? 0 : 1); } catch { process.exit(1); }' "$prefix/node_modules/electron"; then
+              break
+            fi
+            if [[ "$attempt" -eq 5 ]]; then
+              echo "::error::Electron 43.7.7 binary unavailable after five attempts"
+              exit 1
+            fi
+            echo "::warning::Retrying Electron 43.7.7 binary download (attempt $attempt)"
+            sleep $((attempt * 5))
+          done
       - name: Electron 43.7.7 sandbox, CSP, prompt and JSON handoff
         if: ${{ !cancelled() && steps.electron43.outcome == 'success' }}
         shell: bash
@@ -401,7 +488,24 @@ jobs:
       - name: Install Electron 45.1.0
         id: electron45
         if: ${{ !cancelled() }}
-        run: npm install --prefix "$RUNNER_TEMP/sweetiebot-native-ci-45" --no-save electron@45.1.0
+        shell: bash
+        run: |
+          prefix="$RUNNER_TEMP/sweetiebot-native-ci-45"
+          npm install --prefix "$prefix" --no-save electron@45.1.0
+          # The npm package can be present while its runtime download is deferred.
+          # Retry transient GitHub release failures before running either test.
+          for attempt in 1 2 3 4 5; do
+            if node "$prefix/node_modules/electron/install.js" &&
+              node -e 'const fs = require("node:fs"); try { process.exit(fs.existsSync(require(process.argv[1])) ? 0 : 1); } catch { process.exit(1); }' "$prefix/node_modules/electron"; then
+              break
+            fi
+            if [[ "$attempt" -eq 5 ]]; then
+              echo "::error::Electron 45.1.0 binary unavailable after five attempts"
+              exit 1
+            fi
+            echo "::warning::Retrying Electron 45.1.0 binary download (attempt $attempt)"
+            sleep $((attempt * 5))
+          done
       - name: Electron 45.1.0 sandbox, CSP, prompt and JSON handoff
         if: ${{ !cancelled() && steps.electron45.outcome == 'success' }}
         shell: bash
@@ -426,7 +530,25 @@ jobs:
         with:
           node-version: '22'
       - name: Install the native test runtime
-        run: npm install --prefix "$RUNNER_TEMP/sweetiebot-native-ci" --no-save electron@${{ matrix.electron }}
+        shell: bash
+        run: |
+          electron_version="${{ matrix.electron }}"
+          prefix="$RUNNER_TEMP/sweetiebot-native-ci"
+          npm install --prefix "$prefix" --no-save "electron@$electron_version"
+          # Electron's binary may download after npm succeeds; transient 503/504
+          # responses from the release host must not skip native test coverage.
+          for attempt in 1 2 3 4 5; do
+            if node "$prefix/node_modules/electron/install.js" &&
+              node -e 'const fs = require("node:fs"); try { process.exit(fs.existsSync(require(process.argv[1])) ? 0 : 1); } catch { process.exit(1); }' "$prefix/node_modules/electron"; then
+              break
+            fi
+            if [[ "$attempt" -eq 5 ]]; then
+              echo "::error::Electron $electron_version binary unavailable after five attempts"
+              exit 1
+            fi
+            echo "::warning::Retrying Electron $electron_version binary download (attempt $attempt)"
+            sleep $((attempt * 5))
+          done
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
@@ -438,8 +560,7 @@ jobs:
           if [[ "$RUNNER_OS" == "Linux" ]]; then
             # Electron's Chromium sandbox requires a root-owned, setuid helper.
             # Do not disable sandboxing or pass --no-sandbox in this security test.
-            # Some runners defer the Electron binary download until first use.
-            node "$RUNNER_TEMP/sweetiebot-native-ci/node_modules/electron/install.js"
+            # The setup step already downloaded and verified the runtime binary.
             sandbox="$RUNNER_TEMP/sweetiebot-native-ci/node_modules/electron/dist/chrome-sandbox"
             sudo chown root:root "$sandbox"
             sudo chmod 4755 "$sandbox"
@@ -458,3 +579,40 @@ jobs:
           else
             python tests/fixtures/browser-cookie-sessions.py "$runner"
           fi
+
+  required-checks:
+    name: Required CI checks
+    if: ${{ always() }}
+    needs:
+      - python-compatibility
+      - inventory
+      - coreml-bridge
+      - suites
+      - worktree-window-handoff
+      - worktree-shutdown-safety
+      - codex-webview-browser
+      - bot-app-identities
+      - packaged-runtime
+      - macos-functionality
+      - macos-native-prompt-transport
+      - native-prompt-transport
+    runs-on: ubuntu-latest
+    steps:
+      - name: Verify every required job succeeded
+        env:
+          JOB_RESULTS: ${{ toJSON(needs) }}
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+          import sys
+
+          jobs = json.loads(os.environ["JOB_RESULTS"])
+          for name, details in sorted(jobs.items()):
+              result = details["result"]
+              print(f"{name}: {result}")
+              if result != "success":
+                  print(f"::error::{name} returned {result}")
+          if any(details["result"] != "success" for details in jobs.values()):
+              sys.exit(1)
+          PY

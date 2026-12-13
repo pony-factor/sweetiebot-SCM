@@ -7,7 +7,7 @@
 <title>Lindsey merge progress</title>
 <style>
 __MERGE_HEADER_CSS__
-:root{color-scheme:light dark;--merge-complete-color:#ac11ff}
+:root{color-scheme:light dark;--merge-complete-color:#ac11ff;--merge-accent:var(--vscode-focusBorder,var(--vscode-button-background,#468cdb));--merge-border:var(--merge-accent)}
 *{box-sizing:border-box}
 body{margin:0;background:var(--vscode-editor-background);color:var(--vscode-editor-foreground);font:13px/1.5 var(--vscode-font-family,system-ui)}
 button{font:inherit;cursor:pointer;color:inherit}
@@ -148,6 +148,8 @@ main{padding:18px 22px 32px;overflow:auto;min-width:0}
 .file{border:1px solid var(--vscode-widget-border,#555);border-radius:8px;margin:8px 0;overflow:hidden}
 .file summary{cursor:pointer;padding:10px 12px;overflow-wrap:anywhere}
 .file summary span{float:right}
+.file.additional-file{border-left:3px solid var(--vscode-editorWarning-foreground,#cca700);background:var(--vscode-textBlockQuote-background,rgba(204,167,0,.08))}
+.additional-file-label{display:block;color:var(--vscode-foreground,inherit);font-size:12px;margin-top:4px}
 pre{margin:0;background:var(--vscode-textCodeBlock-background);padding:12px;overflow:auto;white-space:pre;font:12px/1.55 var(--vscode-editor-font-family,monospace);max-height:450px}
 /* Resolved VS Code theme tokens already include workbench.colorCustomizations in settings.json. */
 pre.diff-patch{padding:8px 0;white-space:normal;background:var(--vscode-editor-background,var(--vscode-textCodeBlock-background));color:var(--vscode-editor-foreground,var(--vscode-foreground))}
@@ -162,7 +164,7 @@ pre.diff-patch{padding:8px 0;white-space:normal;background:var(--vscode-editor-b
 .diff-line--hunk,.diff-line--meta{background:var(--vscode-diffEditor-unchangedRegionBackground,var(--vscode-editorWidget-background,transparent));color:var(--vscode-diffEditor-unchangedRegionForeground,var(--vscode-descriptionForeground))}
 .diff-line--note{color:var(--vscode-descriptionForeground)}
 .notice{padding:8px 14px;background:var(--vscode-inputValidation-warningBackground);border-bottom:1px solid var(--vscode-inputValidation-warningBorder);color:var(--vscode-foreground)}
-.pr-detail-layout{display:grid;grid-template-columns:minmax(0,1fr) 220px;gap:18px}.pr-commit-tree{position:sticky;top:0;align-self:start;max-height:70vh;overflow:auto;border-left:1px solid var(--vscode-panel-border,#555);padding-left:12px}.commit-tree-list{position:relative}.commit-tree-list svg{position:absolute;left:0;top:0;stroke:var(--vscode-charts-green,#62b879);fill:var(--vscode-charts-green,#62b879)}.commit-tree-item{display:block;box-sizing:border-box;min-height:52px;height:auto;overflow:visible;text-align:left;border:0;background:transparent;font-size:11px;line-height:16px;padding:8px 4px;max-width:none;white-space:normal;overflow-wrap:anywhere}.commit-tree-sha{display:inline-block;font:inherit;font-family:var(--vscode-editor-font-family,monospace);background:var(--vscode-textCodeBlock-background,var(--vscode-editorWidget-background,#333));color:inherit;border-radius:3px;padding:1px 4px;white-space:nowrap}.local-runner-details{white-space:pre-wrap;overflow-wrap:anywhere}.blocker-notice{padding:8px 20px}.blocker-notice button{margin-left:8px}@media(max-width:850px){.pr-detail-layout{display:block}.pr-commit-tree{position:static;max-height:240px;border-left:0;border-top:1px solid var(--vscode-panel-border,#555);margin-top:14px}}
+.pr-detail-layout{display:grid;grid-template-columns:minmax(0,1fr) 220px;gap:18px}.pr-commit-tree{position:sticky;top:0;align-self:start;max-height:70vh;overflow:auto;border-left:1px solid var(--vscode-panel-border,#555);padding-left:12px}.commit-tree-list{position:relative}.commit-tree-list svg{position:absolute;left:0;top:0;stroke:var(--vscode-charts-green,#62b879);fill:var(--vscode-charts-green,#62b879)}.commit-tree-item{display:block;box-sizing:border-box;min-height:52px;height:auto;overflow:visible;text-align:left;border:0;background:transparent;font-size:11px;line-height:16px;padding:8px 4px;max-width:none;white-space:normal;overflow-wrap:anywhere}.commit-tree-sha{display:inline-block;font:inherit;font-family:var(--vscode-editor-font-family,monospace);background:var(--vscode-textCodeBlock-background,var(--vscode-editorWidget-background,#333));color:inherit;border-radius:3px;padding:1px 4px;white-space:nowrap}.local-runner-details{white-space:pre-wrap;overflow-wrap:anywhere}.blocker-notice{display:flex;align-items:center;flex-wrap:wrap;gap:6px;padding:8px 20px;flex-shrink:0}.blocker-notice[hidden]{display:none}.blocker-notice-label{margin-inline-end:2px;white-space:nowrap}.blocker-notice .blocker-shortcut{display:inline-flex;align-items:center;justify-content:center;flex:none;min-width:46px;min-height:28px;padding:3px 7px;border-radius:6px;font-size:12px;line-height:1.5;white-space:nowrap;font-variant-numeric:tabular-nums}.blocker-shortcut[aria-current="true"]{border-color:var(--vscode-focusBorder,#468cdb)}@media(max-width:850px){.pr-detail-layout{display:block}.pr-commit-tree{position:static;max-height:240px;border-left:0;border-top:1px solid var(--vscode-panel-border,#555);margin-top:14px}}
 .pr-detail-layout.no-commits{display:block}
 .pr-commit-tree[hidden]{display:none}
 .commit-tree-toggle{display:inline-flex;align-items:center;justify-content:center;gap:6px;white-space:nowrap}
@@ -189,7 +191,6 @@ pre.diff-patch{padding:8px 0;white-space:normal;background:var(--vscode-editor-b
   color:var(--vscode-foreground);font-size:12px;white-space:nowrap
 }
 .overview .toolbar-option{cursor:pointer}
-.overview .ci-repair-controls{display:inline-flex;align-items:center;flex-wrap:wrap;gap:4px 6px}
 .github-post-menu{position:relative;flex:0 0 auto;font-size:12px}
 .github-post-trigger{display:inline-flex;align-items:center;gap:8px;min-height:30px;padding:4px 9px;border:1px solid var(--vscode-dropdown-border,var(--merge-border));border-radius:9px;background:var(--vscode-dropdown-background,var(--vscode-input-background));color:var(--vscode-dropdown-foreground,var(--vscode-foreground));white-space:nowrap;cursor:pointer;user-select:none}
 .github-post-trigger::-webkit-details-marker{display:none}
@@ -199,11 +200,12 @@ pre.diff-patch{padding:8px 0;white-space:normal;background:var(--vscode-editor-b
 .github-post-menu[open] .github-post-trigger{border-color:var(--vscode-focusBorder,#468cdb)}
 .github-post-chevron{width:12px;height:12px;flex:none;transition:transform 120ms ease}
 .github-post-menu[open] .github-post-chevron{transform:rotate(180deg)}
-.github-post-count{padding:1px 7px;border-radius:999px;font-size:11px;background:var(--vscode-badge-background,var(--vscode-input-background));color:var(--vscode-badge-foreground,var(--vscode-descriptionForeground))}
+.github-post-count{padding:1px 7px;border-radius:999px;font-size:11px;background:var(--merge-accent);color:var(--vscode-button-foreground,#fff)}
 .github-post-options{position:absolute;top:calc(100% + 6px);right:0;z-index:20;display:flex;flex-direction:column;gap:2px;min-width:205px;padding:6px;border:1px solid var(--merge-border);border-radius:10px;background:var(--merge-surface);box-shadow:0 8px 24px rgba(0,0,0,.22)}
 .github-post-options .toolbar-option{display:flex;width:100%;min-height:34px;padding:6px 8px;border-radius:7px}
 .github-post-options .toolbar-option:hover{background:var(--vscode-list-hoverBackground,rgba(128,128,128,.12))}
 .method-control .muted{font-size:12px;cursor:pointer}
+#auto-fix-menu .method-control{justify-content:center}
 .overview input[type="checkbox"]{
   appearance:none;display:inline-grid;place-items:center;flex:0 0 16px;
   width:16px;height:16px;margin:0;border:1px solid var(--vscode-checkbox-border,var(--merge-border));
@@ -217,8 +219,8 @@ pre.diff-patch{padding:8px 0;white-space:normal;background:var(--vscode-editor-b
   transition:transform 120ms ease
 }
 .overview input[type="checkbox"]:checked{
-  background:var(--vscode-checkbox-selectBackground,var(--vscode-button-background,#8034de));
-  border-color:var(--vscode-checkbox-selectBorder,var(--vscode-button-background,#8034de))
+  background:var(--merge-accent);
+  border-color:var(--merge-accent);color:var(--vscode-button-foreground,#fff)
 }
 .overview input[type="checkbox"]:checked::after{transform:translateY(-1px) rotate(-45deg) scale(1)}
 .overview input[type="checkbox"]:focus-visible,
@@ -234,14 +236,14 @@ pre.diff-patch{padding:8px 0;white-space:normal;background:var(--vscode-editor-b
   display:inline-flex;align-items:center;gap:10px;margin-left:auto;
   padding:6px 12px;min-height:30px;max-width:100%;
   color:var(--vscode-foreground);font-size:12px;font-weight:600;
-  line-height:1.4;border-color:color-mix(in srgb,var(--merge-success) 45%,var(--merge-border));
-  background:color-mix(in srgb,var(--merge-success) 7%,var(--merge-surface));
+  line-height:1.4;border-color:color-mix(in srgb,var(--merge-accent) 45%,var(--merge-border));
+  background:color-mix(in srgb,var(--merge-accent) 7%,var(--merge-surface));
   white-space:normal
 }
 #progress::before{
   content:"";display:block;flex:0 0 4px;width:4px;height:14px;
-  border-radius:2px;background:var(--merge-success);
-  box-shadow:6px 0 0 -1px var(--merge-success),12px -3px 0 -1px var(--merge-success);
+  border-radius:2px;background:var(--merge-accent);
+  box-shadow:6px 0 0 -1px var(--merge-accent),12px -3px 0 -1px var(--merge-accent);
   margin-right:10px
 }
 .refresh-icon{
@@ -332,10 +334,11 @@ main{padding:20px 24px 32px}
 
 /* Full-window finish line; preserve the original dashboard for review. */
 #completion[hidden],#show-celebration[hidden]{display:none}
+#reset-completion-image[hidden],#completion-attribution[hidden]{display:none}
 body.celebrating .layout,body.celebrating #merge-progress{display:none}
 body.celebrating{
   background-color:#0b101a;
-  background-image:linear-gradient(180deg,rgba(5,8,18,.5),rgba(5,8,18,.2) 35%,rgba(5,8,18,.68)),url('__CELEBRATION_BACKGROUND__');
+  background-image:linear-gradient(180deg,rgba(5,8,18,.5),rgba(5,8,18,.2) 35%,rgba(5,8,18,.68)),var(--completion-image,url('__CELEBRATION_BACKGROUND__'));
   background-position:center center;
   background-size:cover;
   background-repeat:no-repeat;
@@ -344,19 +347,19 @@ body.celebrating{
 }
 body.celebrating .merge-header{
   color:#fff;background:rgba(5,8,18,.42);
-  border-bottom-color:rgba(255,255,255,.3);backdrop-filter:blur(5px);
+  border-bottom-color:var(--merge-accent);backdrop-filter:blur(5px);
 }
 body.celebrating .merge-header .muted,
 body.celebrating .merge-header .refresh-icon,
 body.celebrating .merge-header .merge-worker{color:rgba(255,255,255,.92)}
-body.celebrating .merge-header .pill{border-color:rgba(255,255,255,.5)}
+body.celebrating .merge-header .pill{border-color:var(--merge-accent)}
 .completion{
   flex:1;min-height:0;overflow:auto;display:grid;place-items:center;
   padding:24px 20px 48px;background:transparent;
 }
 .completion-card{
   position:relative;isolation:isolate;width:min(100%,720px);padding:38px 36px;
-  border:1px solid rgba(255,255,255,.42);border-radius:24px;
+  border:1px solid var(--merge-accent);border-radius:24px;
   background:rgba(5,10,25,.46);box-shadow:0 18px 64px rgba(0,0,0,.32);
   color:#fff;text-align:center;text-shadow:0 2px 12px rgba(0,0,0,.8);
 }
@@ -369,9 +372,7 @@ body.celebrating .merge-header .pill{border-color:rgba(255,255,255,.5)}
 .completion-eyebrow{font-size:12px;font-weight:750;text-transform:uppercase;letter-spacing:.17em;color:#f5d9ff}
 .completion h2{font-size:clamp(25px,4vw,36px);line-height:1.18;margin:10px 0 12px;letter-spacing:-.03em}
 .completion p{margin:10px auto;max-width:520px}
-.completion-message{font-size:15px}
 .completion-count{font-size:18px;font-weight:750}
-.completion-recap{color:rgba(255,255,255,.9);font-size:13px}
 .completion-actions{display:flex;justify-content:center;gap:10px;flex-wrap:wrap;margin-top:26px}
 .completion-actions .action-primary{width:auto;min-width:220px}
 .completion-attribution{margin-top:22px!important;font-size:11px;color:rgba(255,255,255,.9)}
@@ -387,7 +388,14 @@ body.celebrating .merge-header .pill{border-color:rgba(255,255,255,.5)}
 <body>
 <header class="merge-header">
 <div class="dashboard-brand"><h1>Lindsey</h1><nav id="merge-workers" class="merge-workers" aria-label="GPT review sessions" hidden></nav><span id="conflicts-cleared" class="cleared-counter" role="status" aria-label="Conflicts cleared" title="Conflicts cleared">0 cleared</span></div>
-<div class="overview" role="group" aria-label="Bulk merge preferences"><span class="ci-repair-controls"><label class="toolbar-option" title="After a verified CI failure, open one targeted repair task per failing PR head. On by default; turn off to disable automatic repair. Merges still require passing checks."><input type="checkbox" id="auto-fix-ci"> Auto-fix failing CI</label><span class="method-control"><label class="muted" for="auto-fix-ci-method">using</label><select id="auto-fix-ci-method" aria-label="Automatic CI repair method" title="Also selects the manual Fix failing checks runner"><option value="web">ChatGPT</option><option value="codex">Codex</option></select></span></span><details class="github-post-menu" id="github-post-menu">
+<div class="overview" role="group" aria-label="Bulk merge preferences"><details class="github-post-menu" id="auto-fix-menu">
+  <summary class="github-post-trigger">Automatic fixing <span id="auto-fix-count" class="github-post-count">Off</span><svg class="github-post-chevron" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="m3 6 5 5 5-5"/></svg></summary>
+  <div class="github-post-options" role="group" aria-label="Automatic fixing options">
+    <label class="toolbar-option" title="After a verified CI failure, open one targeted repair task per failing PR head. On by default; turn off to disable automatic repair. Merges still require passing checks."><input type="checkbox" id="auto-fix-ci"> CI failures</label>
+    <label class="toolbar-option" title="After the merge runner defers confirmed conflicts, open a repair task preserving both intentions. Human implementation choices remain manual."><input type="checkbox" id="auto-fix-conflicts"> Conflicts</label>
+    <span class="method-control"><label class="muted" for="auto-fix-ci-method">using</label><select id="auto-fix-ci-method" aria-label="Automatic fixing method" title="Runner for automatic fixing and manual repair actions"><option value="web">ChatGPT</option><option value="codex">Codex</option></select></span>
+  </div>
+</details><details class="github-post-menu" id="github-post-menu">
   <summary class="github-post-trigger">Post to GitHub <span id="github-post-count" class="github-post-count">Off</span><svg class="github-post-chevron" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="m3 6 5 5 5-5"/></svg></summary>
   <div class="github-post-options" role="group" aria-label="GitHub posting options">
     <label class="toolbar-option" title="Applies immediately to verified completed merges and upcoming handoffs. Local explanations are always shown."><input type="checkbox" id="post-summaries"> AI summaries</label>
@@ -401,14 +409,13 @@ body.celebrating .merge-header .pill{border-color:rgba(255,255,255,.5)}
 
 <section id="completion" class="completion" aria-labelledby="completion-title" hidden>
   <div class="completion-card">
-    <div class="completion-eyebrow">Lindsey · Mission accomplished</div>
+    <div class="completion-eyebrow">Mission accomplished</div>
     
-    <h2 id="completion-title">Everypony made it! 🎉</h2>
-    <p class="completion-message">Every selected pull request has been confirmed merged into its destination branch.</p>
+    <h2 id="completion-title">Win</h2>
     <p id="completion-count" class="completion-count"></p>
-    <p id="completion-recap" class="completion-recap"></p>
     <div class="completion-actions"><button id="review-merges" class="action-primary">View merged PRs and activity timeline</button></div>
-    <p class="completion-attribution">Cannon artwork by <a href="https://x.com/fcolumnare/status/1952740544443998252" target="_blank" rel="noopener noreferrer">Cerberus (@fcolumnare)</a>.</p>
+    <div class="completion-actions"><button id="choose-completion-image" class="secondary">Choose image…</button><button id="reset-completion-image" class="secondary" __ARTWORK_RESET_HIDDEN__>Use default image</button></div>
+    <p id="completion-attribution" class="completion-attribution" __ARTWORK_CREDIT_HIDDEN__>Cannon artwork by <a href="https://x.com/fcolumnare/status/1952740544443998252" target="_blank" rel="noopener noreferrer">Cerberus</a>.</p>
   </div>
 </section>
 <div class="layout">
@@ -757,14 +764,19 @@ __RATE_LIMIT_FORMATTER__
     }
     showTextPanel(parent, 'Original PR description', pr.description,
       'No PR description supplied.', true);
-    show('h3', '', 'Changed files (' + pr.files.length + (pr.filesTruncated ? '+' : '') + ')', parent);
-    if (!pr.files.length) show('p', 'empty', 'No file diff loaded yet.', parent);
-    for (const file of pr.files) {
-      const wrap = show('details', 'file', undefined, parent);
+    const additionalFiles = new Set(pr.additionalFiles || []);
+    const displayedFiles = [...pr.files, ...[...additionalFiles].filter(name => !pr.files.some(file => file.name === name))
+      .map(name => ({ name, status: 'prepared locally', pending: true }))];
+    show('h3', '', 'Changed files (' + displayedFiles.length + (pr.filesTruncated ? '+' : '') + ')', parent);
+    if (!displayedFiles.length) show('p', 'empty', 'No file diff loaded yet.', parent);
+    for (const file of displayedFiles) {
+      const additional = additionalFiles.has(file.name);
+      const wrap = show('details', 'file' + (additional ? ' additional-file' : ''), undefined, parent);
       const summary = show('summary', '', file.name + ' · ' + file.status, wrap);
-      show('span', 'muted', '+' + file.additions + ' / −' + file.deletions, summary);
+      if (!file.pending) show('span', 'muted', '+' + file.additions + ' / −' + file.deletions, summary);
+      if (additional) show('small', 'additional-file-label', 'Additional repair change · outside the original PR diff', summary);
       if (file.patch) renderMergePatch(show('pre', 'diff-patch', undefined, wrap), file.patch);
-      else show('p', 'empty', 'Patch unavailable (binary or GitHub omitted it).', wrap);
+      else show('p', 'empty', file.pending ? 'Prepared locally; awaiting the GitHub diff.' : 'Patch unavailable (binary or GitHub omitted it).', wrap);
     }
     show('p', 'footer', 'Live GitHub status and diffs are authoritative. AI-written explanations are labeled separately; no claim of merge success is based on the chat alone.', parent);
     const tree = show('section', 'pr-commit-tree', undefined, layout);
@@ -795,7 +807,6 @@ __RATE_LIMIT_FORMATTER__
     byId('completion').hidden = !showCelebration;
     byId('show-celebration').hidden = !complete || showCelebration;
     byId('completion-count').textContent = merged + ' of ' + model.prs.length + ' pull requests merged';
-    byId('completion-recap').textContent = resolved + ' conflicts cleared · 0 remaining';
     const pending = model.prs.filter(pr => pr.state !== 'merged' && pr.state !== 'closed');
     const runningPhases = ['verifying', 'reviewing', 'applying', 'refreshing', 'preparing', 'message-prepared',
       'integrating', 'applying-resolution', 'rewrite-approved', 'prepared', 'decision-commit', 'sync-prepared',
@@ -816,7 +827,7 @@ __RATE_LIMIT_FORMATTER__
     workerList.replaceChildren();
     workerList.hidden = !model.workers?.length;
     for (const worker of model.workers || []) {
-      const button = show('button', 'merge-worker', worker.label + ' · ' + worker.phase + ' · ' + worker.merged + '/' + worker.total + ' merged', workerList);
+      const button = show('button', 'merge-worker', worker.label.replace(/\s+first$/i, '') + ' · ' + worker.phase + (worker.kind === 'repair' ? '' : ' · ' + worker.merged + '/' + worker.total + ' merged'), workerList);
       button.title = 'GPT session ' + worker.id + ' · ' + worker.numbers.map(number => '#' + number).join(', ');
       button.addEventListener('click', () => dispatch('focus-worker', worker.id));
     }
@@ -840,9 +851,13 @@ __RATE_LIMIT_FORMATTER__
     list.scrollTop = listScroll;
     const blockerNotice = byId('blocker-notice'); blockerNotice.replaceChildren(); blockerNotice.hidden = !blockers.length;
     if (blockers.length) {
-      show('span', '', 'Needs attention', blockerNotice);
+      show('span', 'blocker-notice-label', 'Needs attention', blockerNotice);
       for (const pr of blockers) {
-        const button = show('button', 'secondary', (pr.blockerOptions?.length ? 'Review #' + pr.number + ' options' : 'View #' + pr.number + ' integration'), blockerNotice);
+        const button = show('button', 'secondary blocker-shortcut', '#' + pr.number, blockerNotice);
+        const action = pr.blockerOptions?.length ? 'Review #' + pr.number + ' options' : 'View #' + pr.number + ' integration';
+        button.title = action;
+        button.setAttribute('aria-label', action);
+        if (selected === pr.number) button.setAttribute('aria-current', 'true');
         button.addEventListener('click', () => { selected = pr.number; dispatch('select-pr', pr.number); render(); });
       }
     }
@@ -882,6 +897,8 @@ __RATE_LIMIT_FORMATTER__
     byId('post-summaries').checked = model.postSummaries === true;
     updateGitHubPostingCount();
     byId('auto-fix-ci').checked = model.autoFixCi === true;
+    byId('auto-fix-conflicts').checked = model.autoFixConflicts === true;
+    updateAutomaticFixingCount();
     byId('auto-fix-ci-method').value = model.autoFixCiMethod === 'codex' ? 'codex' : 'web';
     const eventScroll = events.scrollTop;
     events.replaceChildren();
@@ -933,6 +950,12 @@ __RATE_LIMIT_FORMATTER__
     renderDetail();
   }
   window.addEventListener('message', event => {
+    if (event.data?.type === 'completion-artwork') {
+      document.body.style.setProperty('--completion-image', 'url(' + JSON.stringify(event.data.uri) + ')');
+      byId('completion-attribution').hidden = event.data.custom;
+      byId('reset-completion-image').hidden = !event.data.custom;
+      return;
+    }
     if (event.data?.type !== 'state') return;
     const preferences = event.data.layoutPreferences;
     if (preferences && Number.isInteger(preferences.sidebar) && preferences.sidebar >= 15 && preferences.sidebar <= 75 &&
@@ -977,26 +1000,41 @@ __RATE_LIMIT_FORMATTER__
     updateGitHubPostingCount();
     vscode.postMessage({ type: 'post-status-updates', enabled: event.target.checked });
   });
-  byId('auto-fix-ci').addEventListener('change', event => vscode.postMessage({ type: 'auto-fix-ci', enabled: event.target.checked }));
+  function updateAutomaticFixingCount() {
+    const enabled = Number(byId('auto-fix-ci').checked) + Number(byId('auto-fix-conflicts').checked);
+    byId('auto-fix-count').textContent = enabled === 0 ? 'Off' : enabled + ' enabled';
+  }
+  for (const id of ['auto-fix-ci', 'auto-fix-conflicts']) {
+    byId(id).addEventListener('change', event => {
+      updateAutomaticFixingCount();
+      vscode.postMessage({ type: id, enabled: event.target.checked });
+    });
+  }
   byId('auto-fix-ci-method').addEventListener('change', event => vscode.postMessage({ type: 'auto-fix-ci-method', method: event.target.value }));
   byId('post-summaries').addEventListener('change', event => {
     updateGitHubPostingCount();
     vscode.postMessage({ type: 'post-summaries', enabled: event.target.checked });
   });
   document.addEventListener('pointerdown', event => {
-    const menu = byId('github-post-menu');
-    if (menu.open && !menu.contains(event.target)) menu.open = false;
+    for (const id of ['github-post-menu', 'auto-fix-menu']) {
+      const menu = byId(id);
+      if (menu.open && !menu.contains(event.target)) menu.open = false;
+    }
   });
   document.addEventListener('keydown', event => {
-    const menu = byId('github-post-menu');
-    if (event.key === 'Escape' && menu.open) {
-      menu.open = false;
-      menu.querySelector('summary').focus();
-      event.preventDefault();
+    for (const id of ['github-post-menu', 'auto-fix-menu']) {
+      const menu = byId(id);
+      if (event.key === 'Escape' && menu.open) {
+        menu.open = false;
+        menu.querySelector('summary').focus();
+        event.preventDefault();
+      }
     }
   });
   byId('refresh').addEventListener('click', () => dispatch('refresh'));
   byId('review-merges').addEventListener('click', () => { celebrationDismissed = true; render(); });
+  byId('choose-completion-image').addEventListener('click', () => dispatch('choose-completion-image'));
+  byId('reset-completion-image').addEventListener('click', () => dispatch('reset-completion-image'));
   byId('show-celebration').addEventListener('click', () => { celebrationDismissed = false; render(); });
   setInterval(refreshRelativeEventTimes, 30000);
   setInterval(() => {

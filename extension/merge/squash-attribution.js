@@ -9,7 +9,7 @@ const SYNC_MAIN_SUBJECT = /^(?:🔄\s*)?Sync (?:brach|branch) to main(?:\s*\(#\d
 function filterSyncCommitSummariesEnabled() {
   try {
     return execFileSync('git', ['config', '--global', '--type=bool', '--get',
-      'scm-toolkit.filter-sync-commit-summaries'], { encoding: 'utf8', timeout: 3000 }).trim() !== 'false';
+      'sweetiebot.filter-sync-commit-summaries'], { encoding: 'utf8', timeout: 3000 }).trim() !== 'false';
   } catch {
     return true;
   }
@@ -18,7 +18,7 @@ const EMOJI_PREFIX = /^(?:\p{Extended_Pictographic}|\p{Regional_Indicator}{2}|[0
 function omitBulletsForEmojiTitlesEnabled() {
   try {
     return execFileSync('git', ['config', '--global', '--type=bool', '--get',
-      'scm-toolkit.squash-omit-bullets-for-emoji-titles'],
+      'sweetiebot.squash-omit-bullets-for-emoji-titles'],
       { encoding: 'utf8', timeout: 3000 }).trim() === 'true';
   } catch {
     return false;
@@ -27,7 +27,7 @@ function omitBulletsForEmojiTitlesEnabled() {
 function squashTrailerSeparatorStyle() {
   try {
     const value = execFileSync('git', ['config', '--global', '--get',
-      'scm-toolkit.squash-trailer-separator-style'], { encoding: 'utf8', timeout: 3000 }).trim();
+      'sweetiebot.squash-trailer-separator-style'], { encoding: 'utf8', timeout: 3000 }).trim();
     return Object.hasOwn(SQUASH_SEPARATOR_STYLES, value) ? value : 'underscores';
   } catch {
     return 'underscores';
@@ -118,7 +118,7 @@ function squashMessage(title,num,commits,{primaryAuthor,filterSyncCommitSummarie
    }
  }
  // The actual squash Git author is never repeated as a Co-authored-by trailer.
- const trailers=[...names.values()].filter(p=>!primaryAuthor || !(p.name.toLowerCase()===primaryAuthor.name.toLowerCase() || (isCodex(p.name,p.email) && isCodex(primaryAuthor.name,primaryAuthor.email))))
+ const trailers=[...names.values()].filter(p=>!primaryAuthor || !(p.name.toLowerCase()===primaryAuthor.name.toLowerCase() || p.email.toLowerCase()===primaryAuthor.email.toLowerCase() || (isCodex(p.name,p.email) && isCodex(primaryAuthor.name,primaryAuthor.email))))
    // Keep human authors and co-authors in first-seen order, before bot tiers.
    .sort((a,b)=>(a.tier<=1?0:a.tier)-(b.tier<=1?0:b.tier)||a.appearance-b.appearance)
    .map(p=>'Co-authored-by: '+p.name+' <'+p.email+'>');

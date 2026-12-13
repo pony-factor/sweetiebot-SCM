@@ -25,13 +25,14 @@ async function run(allowed, failCommit = false) {
   const commands = {
     async executeCommand(command) {
       if (command === 'sweetiebot.queueCommit') return undefined;
+      if (command === 'sweetiebot.pushAfterCommit') return undefined;
       calls.push(command);
       if (command === 'sweetiebot.checkCommitLimits') return allowed;
       if (command === 'sweetiebot.beginCommit' || command === 'sweetiebot.endCommit') return undefined;
       throw new Error(`Unexpected command: ${command}`);
     }
   };
-  const configuration = { getValue() { return 'none'; } };
+  const configuration = { getValue() { return {}; } };
   const notifications = { error() {} };
   const context = vm.createContext({ repository, commands, configuration, notifications });
   vm.runInContext(
@@ -64,7 +65,32 @@ async function run(allowed, failCommit = false) {
   assert.equal(failed.commits, 1);
   assert.equal(failed.calls.at(-1), 'sweetiebot.endCommit',
     'A failed Git commit must still release the auto-pull pause');
-  for (const pushFails of [false, true]) {
+  for (const asynchronous of [false, true]) {
+    let committed = false, queued = false;
+    const repository = {
+      rootUri: { fsPath: '/tmp/local-repo' }, remotes: [],
+      async commit(_message, options) { committed = true; assert.equal(options.postCommitCommand, null); },
+      async push() { assert.fail('A local-only commit must not push'); }
+    };
+    const commands = { async executeCommand(command, _uri, options) {
+      if (command === 'sweetiebot.queueCommit') {
+        queued = true;
+        assert.equal(options.push, false);
+        return { queued: true };
+      }
+      if (command === 'sweetiebot.beginCommit') assert.equal(options.waitForPush, false);
+      if (command === 'sweetiebot.checkCommitLimits') return true;
+    } };
+    const context = vm.createContext({ repository, commands,
+      configuration: { getValue(key) { return key === 'sweetiebot.repositoryPushPreferences' ? { '/tmp/repo': true } : 'push'; } },
+      notifications: { error(error) { throw error; } } });
+    vm.runInContext(snippet + '\nscmToolkitGuardCommit(repository, commands, configuration, notifications);', context);
+    await repository.commit('message', { postCommitCommand: 'push', empty: !asynchronous });
+    assert.equal(queued, asynchronous);
+    assert.equal(committed, !asynchronous);
+  }
+  for (const pushError of [null, new Error('push failed'),
+    Object.assign(new Error('Git error'), { stderr: 'fatal: Could not resolve host: github.com' })]) {
     const events = [];
     let finishPush;
     const repository = {
@@ -73,7 +99,7 @@ async function run(allowed, failCommit = false) {
       async push() {
         events.push('push');
         await new Promise(resolve => { finishPush = resolve; });
-        if (pushFails) throw new Error('push failed');
+        if (pushError) throw pushError;
       }
     };
     const commands = { async executeCommand(command, uri, options) {
@@ -92,7 +118,7 @@ async function run(allowed, failCommit = false) {
     } };
     const errors = [];
     const context = vm.createContext({
-      repository, commands, configuration: { getValue() { return 'push'; } },
+      repository, commands, configuration: { getValue(key) { return key === 'sweetiebot.repositoryPushPreferences' ? { '/tmp/repo': true } : 'push'; } },
       notifications: { error(error) { errors.push(error); } }
     });
     vm.runInContext(snippet + '\nscmToolkitGuardCommit(repository, commands, configuration, notifications);', context);
@@ -102,8 +128,34 @@ async function run(allowed, failCommit = false) {
     for (let tries = 0; tries < 20 && !events.some(item => Array.isArray(item)); tries++) {
       await new Promise(resolve => setTimeout(resolve, 0));
     }
-    assert.deepEqual(events.at(-1), ['end', 'token', !pushFails]);
-    assert.equal(errors.length, pushFails ? 1 : 0);
+    assert.deepEqual(events.at(-1), ['end', 'token', !pushError]);
+    assert.equal(errors.length, pushError?.message === 'push failed' ? 1 : 0);
+  }
+  // A previously selected repository must never enable Push in a new checkout,
+  // even if the old native global post-commit setting is still enabled.
+  {
+    const events = [];
+    const preferences = { '/repo-a': true };
+    const configuration = { getValue(key) {
+      return key === 'sweetiebot.repositoryPushPreferences' ? preferences : 'push';
+    } };
+    for (const root of ['/repo-a', '/repo-b', '/repo-a']) {
+      const repository = {
+        rootUri: { fsPath: root }, HEAD: { name: 'topic' },
+        async commit(_message, options) { assert.equal(options.postCommitCommand, null); },
+        async push() {}
+      };
+      const commands = { async executeCommand(id, _root, options) {
+        if (id === 'sweetiebot.queueCommit') {
+          events.push(options.push);
+          return { queued: true };
+        }
+      } };
+      const context = vm.createContext({ repository, commands, configuration, notifications: {} });
+      vm.runInContext(snippet + '\nscmToolkitGuardCommit(repository, commands, configuration, notifications);', context);
+      await repository.commit('message', { postCommitCommand: 'push' });
+    }
+    assert.deepEqual(events, [true, false, true]);
   }
   // Confirm immediate feedback, no premature success, and cancellation cleanup.
   {
@@ -117,6 +169,7 @@ async function run(allowed, failCommit = false) {
       }
     };
     const commands = { async executeCommand(command) {
+      if (command === 'sweetiebot.pushAfterCommit') return undefined;
       events.push(command);
       if (command === 'sweetiebot.checkCommitLimits') {
         return new Promise(resolve => { allowPreflight = resolve; });
@@ -132,18 +185,25 @@ async function run(allowed, failCommit = false) {
       info(message) { events.push(message); }
     };
     const context = vm.createContext({
-      repository, commands, notifications, configuration: { getValue() { return 'none'; } }
+      repository, commands, notifications, configuration: { getValue() { return {}; } }
     });
     vm.runInContext(
       snippet + '\nscmToolkitGuardCommit(repository, commands, configuration, notifications, { aiCommit: true });',
       context
     );
     const committing = repository.commit('', {});
-    assert.deepEqual(events, ['progress', 'sweetiebot.checkCommitLimits'],
-      'Notification must be queued before any asynchronous work');
+    assert.deepEqual(events, ['sweetiebot.queueCommit'],
+      'Title generation uses the queue first');
+    await repository.commit('', {});
+    assert.deepEqual(events, ['sweetiebot.queueCommit', 'progress', 'sweetiebot.checkCommitLimits'],
+      'The fallback shows progress before native preflight');
+    assert.equal(events.filter(event => event === 'sweetiebot.checkCommitLimits').length, 1,
+      'A second click during preflight must not start another commit');
     allowPreflight(true);
     await new Promise(resolve => setImmediate(resolve));
-    assert(events.includes('git commit'), 'The normal commit starts after preflight');
+    await repository.commit('', {});
+    assert.equal(events.filter(event => event === 'git commit').length, 1,
+      'A second click while Git is updating HEAD must not run Git again');
     assert(!events.includes('Commit created.'), 'Never announce success before Git finishes');
     finishCommit();
     await committing;
@@ -154,6 +214,7 @@ async function run(allowed, failCommit = false) {
 
     const successes = events.filter(event => event === 'Commit created.').length;
     const rejected = repository.commit('', {});
+    await new Promise(resolve => setImmediate(resolve));
     allowPreflight(false);
     await rejected;
     assert.equal(events.at(-1), 'closed', 'Canceling preflight closes progress');
@@ -172,7 +233,7 @@ async function run(allowed, failCommit = false) {
       info() { events.push('success'); }
     };
     const context = vm.createContext({
-      repository, commands, notifications, configuration: { getValue() { return 'none'; } }
+      repository, commands, notifications, configuration: { getValue() { return {}; } }
     });
     vm.runInContext(
       snippet + '\nscmToolkitGuardCommit(repository, commands, configuration, notifications, { aiCommit: true });',
@@ -199,7 +260,7 @@ async function run(allowed, failCommit = false) {
         requests.push(request);
         return { queued: true };
       } },
-      configuration: { getValue(key) { return key === 'sweetiebot.durableBackgroundCommits' ? true : 'push'; } },
+      configuration: { getValue(key) { return key === 'sweetiebot.repositoryPushPreferences' ? { '/tmp/repo': true } : 'push'; } },
       notifications: { notify() { return { close() {} }; } }
     });
     vm.runInContext(snippet + '\nscmToolkitGuardCommit(repository, commands, configuration, notifications, { aiCommit: true });', context);
@@ -245,9 +306,7 @@ async function run(allowed, failCommit = false) {
         if (id === 'sweetiebot.beginCommit' || id === 'sweetiebot.endCommit') return undefined;
         throw new Error('Unexpected command: ' + id);
       } },
-      configuration: { getValue(key) {
-        return key === 'sweetiebot.durableBackgroundCommits' ? true : 'none';
-      } },
+      configuration: { getValue() { return {}; } },
       notifications: { notify() { return { close() {} }; } }
     });
     vm.runInContext(snippet + '\nscmToolkitGuardCommit(repository, commands, configuration, notifications);', context);

@@ -22,17 +22,18 @@ import shutil
 import subprocess
 import sys
 import tarfile
+import tempfile
 from pathlib import Path
 from workspace_search import default_extensions_dir, source_files
-from extension_assets import include_runtime_relative
+from extension_assets import include_runtime_relative, include_script_relative
 from wrapper_dependencies import wrapper_files
 
 REMOTE = "https://github.com/pony-factor/sweetiebot-SCM.git"
 THINKING_ASSET = Path('assets/browser/maximize-thinking.js')
 SHARED_PROFILE_SOURCE = Path('scripts/browser-pr.py')
-SHARED_PROFILE_MARKER = 'SHARED_BROWSER_PROFILE = 4'
+SHARED_PROFILE_MARKER = 'SHARED_BROWSER_PROFILE = 7'
 FORMATS = {
-    "scripts": {".py", ".json"},
+    "scripts": None,  # Tracked resources may have any format.
     "extension": None,  # Archive the complete extension subtree; filter with the shared predicate.
     "assets/workbench": {".js", ".css"},
     "assets/codex": {".js", ".css"},
@@ -56,6 +57,8 @@ def extract_sources(archive, destination):
             if relative.is_absolute() or ".." in relative.parts or not member.isfile():
                 continue
             if not any(relative.is_relative_to(folder) and (
+                    include_script_relative(relative.relative_to(folder))
+                    if folder == "scripts" else
                     include_runtime_relative(relative.relative_to(folder))
                     if folder == "extension" else relative.suffix.lower() in suffixes)
                     for folder, suffixes in FORMATS.items()):
@@ -98,7 +101,7 @@ def installed_sources_match(candidate, extensions_dir):
                 not os.access(target, os.X_OK) or target.read_bytes() != source.read_bytes()):
             return False
     legacy = Path.home() / ".local/bin/git-auto-title"
-    pony_source = candidate / "extension/commits/pony-git-publish.js"
+    pony_source = candidate / "extension/commits/pony/publish.js"
     pony_target = wrapper.with_name("pony-git-publish.js")
     if pony_source.is_file() and (pony_target.is_symlink() or not pony_target.is_file()
             or pony_target.read_bytes() != pony_source.read_bytes()):
@@ -111,11 +114,30 @@ def installed_sources_match(candidate, extensions_dir):
 
 
 def installer_imports(candidate):
-    """Check runtime compatibility before an installer can change the app."""
+    """Validate the candidate's own dependency and packaging inventories."""
+    code = """
+import sys
+from pathlib import Path
+sys.path.insert(0, str(Path.cwd()))
+import install
+from wrapper_dependencies import wrapper_files
+from workspace_search import source_files
+wrapper_files(Path.cwd(), Path("git-wrapper"))
+sources = source_files()
+for relative, source in sources.items():
+    if not source.is_file():
+        raise RuntimeError(f"Installer resource is missing: {relative}")
+if Path("package.json") not in sources:
+    raise RuntimeError("Installer extension manifest is missing")
+"""
     result = subprocess.run(
-        [sys.executable, "-B", "-c", "import install"],
-        cwd=candidate / "scripts", capture_output=True, timeout=30,
+        [sys.executable, "-I", "-B", "-c", code],
+        cwd=candidate / "scripts", capture_output=True, timeout=30, text=True,
     )
+    if result.returncode:
+        lines = result.stderr.strip().splitlines()
+        print(f"Published installer preflight failed: {lines[-1] if lines else 'unknown error'}",
+              flush=True)
     return result.returncode == 0
 
 
@@ -134,19 +156,44 @@ def release_retains_extension_html(candidate):
     return True
 
 
+def fetch_release(repository):
+    git(repository, "fetch", "--depth=1", "--no-tags", REMOTE, "refs/heads/main")
+    metadata = git(repository, "show", "-s", "--format=%H%n%ct", "FETCH_HEAD").decode().strip()
+    revision = metadata.partition("\n")[0]
+    return metadata, git(repository, "archive", revision, *FORMATS)
+
+
 def prepare_update(cache, extensions_dir=None, *, force=False):
     repository = cache / "upstream.git"
     if not repository.exists():
         repository.mkdir(parents=True)
         git(repository, "init", "--bare")
-    git(repository, "fetch", "--depth=1", "--no-tags", REMOTE, "refs/heads/main")
-    revision = git(repository, "rev-parse", "FETCH_HEAD").decode().strip()
+    try:
+        metadata, sources = fetch_release(repository)
+    except subprocess.CalledProcessError as error:
+        detail = error.stderr or b""
+        if b"Unable to create '" not in detail or b".lock': File exists" not in detail:
+            raise
+        # An interrupted fetch can leave shallow.lock indefinitely. Never
+        # remove it: another Git process could still own it. Retry once in an
+        # independent cache, keeping the original repository untouched.
+        print('Update cache is locked; retrying in an isolated Git cache.', flush=True)
+        with tempfile.TemporaryDirectory(prefix="upstream-recovery-", dir=cache) as directory:
+            recovery = Path(directory)
+            git(recovery, "init", "--bare")
+            metadata, sources = fetch_release(recovery)
+    revision, _, committed_at = metadata.partition("\n")
     marker = cache / "installed-revision"
     candidate = cache / "candidate"
     if candidate.exists():
         shutil.rmtree(candidate)
     candidate.mkdir()
-    extract_sources(git(repository, "archive", revision, *FORMATS), candidate)
+    extract_sources(sources, candidate)
+    # Git archives have no .git metadata. Record FETCH_HEAD before installation.
+    build = {"commit": revision}
+    if committed_at.isdigit():
+        build["committed_at"] = int(committed_at)
+    (candidate / "scripts/build-revision.json").write_text(json.dumps(build) + "\n")
     # Do not downgrade the bootstrap to a release that cannot update itself.
     if not all((candidate / "scripts" / name).is_file()
                for name in ("update.py", "repair.py", "install.py")):
@@ -173,6 +220,12 @@ def prepare_update(cache, extensions_dir=None, *, force=False):
             and (not published_profile.is_file()
                  or SHARED_PROFILE_MARKER not in published_profile.read_text())):
         print('Published release predates shared browser sign-ins; keeping the installed preview.', flush=True)
+        return None
+    local_repair = Path(__file__).with_name('repair.py')
+    published_repair = candidate / 'scripts/repair.py'
+    if (not force and '--core-only' in local_repair.read_text()
+            and '--core-only' not in published_repair.read_text()):
+        print('Published release predates local-first app recovery; keeping the installed preview.', flush=True)
         return None
     if not installer_imports(candidate):
         print('Published installer cannot load with this Python; keeping the installed sources.', flush=True)

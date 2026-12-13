@@ -1,0 +1,138 @@
+name: Codex queue release compatibility
+
+on:
+  workflow_call:
+  workflow_dispatch:
+  # Publish an explicit scope decision even on unrelated pull requests.
+  pull_request:
+  schedule:
+    # Daily to catch upstream releases even without Sweetiebot changes.
+    - cron: '23 10 * * *'
+
+permissions:
+  contents: read
+
+jobs:
+  adapter-scope:
+    name: Official Codex adapter scope
+    runs-on: ubuntu-latest
+    outputs:
+      relevant: ${{ steps.scope.outputs.relevant }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Determine whether native adapter compatibility is relevant
+        id: scope
+        shell: bash
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          if [[ "$EVENT" != pull_request ]]; then
+            echo "relevant=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          # Production adapters, their payloads, and release regression tests.
+          # The independent App Server UI is not a private bundle adapter.
+          paths=(
+            scripts/ci/check-codex-queue-compatibility.py
+            scripts/importaliases.py
+            scripts/codex-queued-edit.py
+            scripts/codex-composer.py
+            assets/codex/queued-edit.js
+            assets/codex/queued-edit-bridge.js
+            assets/codex/clipboard-submit.js
+            assets/codex/send-wing.js
+            assets/codex/send-interrupt.js
+            assets/codex/composer/
+            assets/codex/placeholders.js
+            tests/codex/queue-release-compatibility.py
+            tests/codex/composer.py
+            tests/codex/clipboard-submit.js
+            tests/codex/queued-edit.py
+            tests/codex/queued-edit.js
+            tests/codex/queue-pause.js
+            tests/codex/__init__.py
+          )
+          merge_base=$(git merge-base "$BASE_SHA" "$HEAD_SHA")
+          status=0
+          git diff --quiet "$merge_base" "$HEAD_SHA" -- "${paths[@]}" || status=$?
+          case "$status" in
+            0) ;;
+            1) echo "relevant=true" >> "$GITHUB_OUTPUT"; exit 0 ;;
+            *) exit "$status" ;;
+          esac
+          # A change to the actual release runner also requires the live probe.
+          # Scope-only workflow changes leave that runner untouched.
+          workflow=.github/workflows/codex-queue-compatibility.yml
+          for revision in "$merge_base" "$HEAD_SHA"; do
+            git show "$revision:$workflow" |
+              awk '/^  current-release:$/ { job=1 } job && /^    runs-on:/ { body=1 } body' > "$RUNNER_TEMP/queue-$revision"
+            test -s "$RUNNER_TEMP/queue-$revision"
+          done
+          status=0
+          cmp -s "$RUNNER_TEMP/queue-$merge_base" "$RUNNER_TEMP/queue-$HEAD_SHA" || status=$?
+          case "$status" in
+            0) echo "relevant=false" >> "$GITHUB_OUTPUT"
+               echo "No native queue adapter or release runner changes." ;;
+            1) echo "relevant=true" >> "$GITHUB_OUTPUT" ;;
+            *) exit "$status" ;;
+          esac
+
+  current-release:
+    name: Queue adapters (${{ matrix.channel }})
+    needs: adapter-scope
+    if: needs.adapter-scope.outputs.relevant == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        channel: [stable, pre-release]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Install current official Codex release in a disposable profile
+        env:
+          CODEX_CHANNEL: ${{ matrix.channel }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/vscode" "$RUNNER_TEMP/codex-extensions" "$RUNNER_TEMP/codex-profile"
+          curl -fLsS --retry 3 https://update.code.visualstudio.com/latest/linux-x64/stable -o "$RUNNER_TEMP/vscode.tar.gz"
+          tar -xzf "$RUNNER_TEMP/vscode.tar.gz" -C "$RUNNER_TEMP/vscode"
+          channel_args=()
+          if [[ "$CODEX_CHANNEL" == pre-release ]]; then channel_args+=(--pre-release); fi
+          "$RUNNER_TEMP/vscode/VSCode-linux-x64/bin/code" --no-sandbox \
+            --user-data-dir "$RUNNER_TEMP/codex-profile" --extensions-dir "$RUNNER_TEMP/codex-extensions" \
+            --install-extension openai.chatgpt --force "${channel_args[@]}"
+      - name: Require compatibility with the real unmodified release bundles
+        env:
+          CODEX_CHANNEL: ${{ matrix.channel }}
+        run: |
+          python scripts/ci/check-codex-queue-compatibility.py \
+            --extensions-dir "$RUNNER_TEMP/codex-extensions" --channel "$CODEX_CHANNEL" \
+            --report "$RUNNER_TEMP/queue-compatibility/report.json"
+      - name: Require native queue and clipboard regressions
+        run: |
+          python tests/codex/queue-release-compatibility.py
+          python tests/codex/composer.py
+          node tests/codex/clipboard-submit.js
+          python tests/codex/queued-edit.py
+          node tests/codex/queued-edit.js
+          node tests/codex/queue-pause.js
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: codex-queue-compatibility-${{ matrix.channel }}
+          path: ${{ runner.temp }}/queue-compatibility/report.json
+          if-no-files-found: warn
+          retention-days: 14

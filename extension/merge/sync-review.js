@@ -4,6 +4,9 @@ const { promisify } = require('node:util');
 const { existsSync } = require('node:fs');
 const fs = require('node:fs/promises');
 const path = require('node:path');
+const { prepareChatGPTSyncPreview } = require('./sync-chatgpt');
+const { discoverReferenceMigrations, migrationSummary, migrationReviewPaths } = require('./semantic-sync');
+const { collectBranchEvidence, collectChangeInventory } = require('./sync-audit');
 const exec = promisify(execFile);
 const SHA = /^[a-f0-9]{40}(?:[a-f0-9]{24})?$/i;
 const gh = ['/opt/homebrew/bin/gh', '/usr/local/bin/gh'].find(existsSync) || 'gh';
@@ -16,8 +19,78 @@ function githubRepository(url) {
   const found = String(url || '').match(/^(?:https:\/\/github\.com\/|git@github\.com:|ssh:\/\/git@github\.com\/)([\w.-]+)\/([\w.-]+?)(?:\.git)?\/?$/i);
   return found ? found[1] + '/' + found[2] : null;
 }
-async function reviewSyncConflicts(vscode, repository, details) {
-  const { branch, defaultBranch, remote, head, target, strategy } = details;
+
+// Match the isolated repair executor's incoming-base-first merge orientation.
+// Only Git objects may be created; no index, working files, refs or remote are changed.
+async function collectSyncEvidence(root, { headSha, baseSha }) {
+  const evidence = { headSha, baseSha, status: 'unavailable' };
+  if (!root || !SHA.test(headSha || '') || !SHA.test(baseSha || '')) return evidence;
+  const read = async (...args) => {
+    const { stdout } = await exec('git', args, { cwd: root, encoding: 'buffer',
+      maxBuffer: 64 * 1024 * 1024, env: { ...process.env, GIT_TERMINAL_PROMPT: '0' } });
+    if (!require('node:buffer').isUtf8(stdout)) throw Error('Non-UTF-8 Git output');
+    return stdout.toString('utf8');
+  };
+  try {
+    evidence.mergeBaseShas = (await read('merge-base', '--all', baseSha, headSha)).trim().split(/\s+/);
+    if (!evidence.mergeBaseShas.every(sha => SHA.test(sha))) throw Error('Invalid merge base');
+    if (evidence.mergeBaseShas.length === 1) evidence.mergeBaseSha = evidence.mergeBaseShas[0];
+    let output;
+    try {
+      output = await read('merge-tree', '--write-tree', '--name-only', '-z', baseSha, headSha);
+      evidence.status = 'clean';
+    } catch (error) {
+      if (error.code !== 1 || !Buffer.isBuffer(error.stdout) ||
+          !require('node:buffer').isUtf8(error.stdout)) throw error;
+      output = error.stdout.toString('utf8');
+      evidence.status = 'conflicts';
+    }
+    const records = output.split('\0');
+    if (!SHA.test(records.shift() || '') || (evidence.status === 'conflicts' && !records.includes(''))) {
+      throw Error('Invalid merge-tree output');
+    }
+    evidence.conflictPaths = [...new Set(records.slice(0, records.indexOf('')).filter(Boolean))];
+    evidence.omittedConflictPaths = 0;
+    evidence.migrations = await discoverReferenceMigrations(read, headSha, baseSha);
+    if (!evidence.mergeBaseSha) throw Error('No unique common ancestor');
+    const branch = await collectBranchEvidence(root, { head: headSha, incoming: baseSha, ancestor: evidence.mergeBaseSha });
+    evidence.ancestorToHead = branch.ancestorToHead;
+    evidence.ancestorToIncoming = branch.ancestorToIncoming;
+    const related = await migrationReviewPaths(read, evidence.migrations);
+    const paths = [...new Set([...evidence.conflictPaths, ...related])];
+    if (paths.length) evidence.changeInventory = await collectChangeInventory(root, { head: headSha, incoming: baseSha, paths });
+    return evidence;
+  } catch {
+    // Never treat a clipped or unavailable inspection as a complete review.
+    return { ...evidence, status: 'unavailable', reason: 'Local Git could not inspect these exact revisions completely. No partial evidence may authorize integration.' };
+  }
+}
+
+async function findSyncPullRequest(details, api = githubApi) {
+  const { publishingRepository: repo, branch, defaultBranch, head, target } = details;
+  const query = new URLSearchParams({ state: 'open', head: repo.split('/')[0] + ':' + branch,
+    base: defaultBranch, per_page: '100' });
+  const pulls = await api('repos/' + repo + '/pulls?' + query);
+  const matching = pulls.filter(pr => pr.state === 'open' && !pr.draft && !pr.merged &&
+    pr.head?.repo?.full_name === repo && pr.head.ref === branch && pr.head.sha === head &&
+    pr.base?.repo?.full_name === repo && pr.base.ref === defaultBranch &&
+    Number.isSafeInteger(pr.number) && pr.number > 0 && pr.title &&
+    pr.html_url === 'https://github.com/' + repo + '/pull/' + pr.number);
+  if (matching.length !== 1) return undefined;
+  // GitHub's PR record can retain an older base SHA after the branch moves.
+  const currentBase = await api('repos/' + repo + '/branches/' + encodeURIComponent(defaultBranch));
+  if (currentBase?.commit?.sha !== target) return undefined;
+  const pr = matching[0];
+  return { repository: repo, pullRequests: [
+    { number: pr.number, title: pr.title, url: pr.html_url, head: branch, headSha: head, base: defaultBranch }
+  ] };
+}
+
+async function reviewSyncConflicts(vscode, repository, details, {
+  prepareInChatGPT = prepareChatGPTSyncPreview,
+  launchPullRequestRepair, findPullRequest = findSyncPullRequest
+} = {}) {
+  const { branch, defaultBranch, remote, head, target, strategy, migrations = [], batchConflictReview } = details;
   const root = repository.rootUri?.fsPath;
   if (!root || !SHA.test(head) || !SHA.test(target)) throw Error('Missing verified sync revisions.');
   const unchanged = async () => {
@@ -32,16 +105,31 @@ async function reviewSyncConflicts(vscode, repository, details) {
   await unchanged();
   for (;;) {
     const choice = await vscode.window.showQuickPick([
-      ...(details.appIdentity ? [{ id: 'lindsey', label: '$(sparkle) Resolve and sync with Lindsey', description: 'Review conflict proposals, then commit and publish with the configured App' }] : []),
+      ...(details.publishingRepository ? [{ id: 'lindsey', label: '$(sparkle) Resolve and sync with Lindsey', description: 'Resolve conflicts and sync the PR branch with the incoming base' }] : []),
       { id: 'inspect', label: '$(diff) Inspect conflict preview', description: 'Read Git conflict details; no files are changed' },
-      { id: 'resolve', label: '$(tools) Start conflict resolution', description: 'Proceed to Git merge editor without auto-committing' },
+      ...(migrations.length ? [] : [{ id: 'resolve', label: '$(tools) Start conflict resolution', description: 'Proceed to Git merge editor without auto-committing' }]),
       { id: 'own', label: '$(git-commit) Make my own commit first', description: 'Prefill an editable commit title and cancel this sync' },
       { id: 'cancel', label: '$(circle-slash) Cancel sync', description: 'Keep branch and working files unchanged' }
     ], { title: 'Review ' + defaultBranch + ' → ' + branch,
-      placeHolder: 'Git cannot automatically reconcile this ' + strategy + ' sync', ignoreFocusOut: true });
+      placeHolder: migrations.length ? 'Configuration references changed; review the related files before syncing' :
+        'Git cannot automatically reconcile this ' + strategy + ' sync', ignoreFocusOut: true });
     if (!choice || choice.id === 'cancel') return false;
     await unchanged();
-    if (choice.id === 'lindsey') return 'lindsey';
+    if (choice.id === 'lindsey') {
+      const browserReview = () => ({ browser: true, lindsey: (checkout, output, setReceipt) =>
+        prepareInChatGPT(vscode, details.publishingRepository, details, checkout, output, setReceipt) });
+      if (batchConflictReview || migrations.length || details.usesApp === false) return browserReview();
+      const selection = launchPullRequestRepair
+        ? await findPullRequest(details).catch(() => undefined) : undefined;
+      if (selection) {
+        await unchanged();
+        await launchPullRequestRepair(repository.rootUri, selection, details);
+        return false;
+      }
+      // Branch synchronization requires the complete change inventory and the
+      // audited proposal protocol, not the legacy stage-only resolver service.
+      return browserReview();
+    }
     if (choice.id === 'own') {
       const suggested = '🛠️ Prepare ' + branch + ' for synchronization with ' + defaultBranch;
       const input = await vscode.window.showInputBox({
@@ -56,9 +144,9 @@ async function reviewSyncConflicts(vscode, repository, details) {
       return false;
     }
     if (choice.id === 'inspect') {
-      let details = 'Git found conflicting changes.';
+      let details = migrations.length ? 'Configuration migrations requiring semantic review:\n' + migrationSummary(migrations) : 'Git found conflicting changes.';
       try { await git(root, ['merge-tree', '--write-tree', head, target]); }
-      catch (error) { details = String(error.stdout || error.stderr || error.message).slice(0, 30000); }
+      catch (error) { details += '\n' + String(error.stdout || error.stderr || error.message).slice(0, 30000); }
       const contents = ['Sync preflight review (no files changed)',
         'Branch: ' + branch + ' ' + head,
         'Incoming: ' + defaultBranch + ' ' + target,
@@ -183,5 +271,5 @@ function registerSyncReportPublisher(vscode, context) {
   context.subscriptions.push({ dispose() { disposed = true; clearInterval(timer); } });
   void poll().catch(() => {});
 }
-module.exports = { githubRepository, reviewSyncConflicts, reportBody,
+module.exports = { githubRepository, findSyncPullRequest, reviewSyncConflicts, reportBody, collectSyncEvidence,
   queueSyncReport, publishSyncReports, registerSyncReportPublisher };

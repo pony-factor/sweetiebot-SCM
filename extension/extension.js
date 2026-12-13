@@ -1,19 +1,22 @@
 'use strict';
 
 const vscode = require('vscode');
-const { spawn } = require('child_process');
+const { execFile, spawn } = require('child_process');
+const { promisify } = require('node:util');
 const os = require('node:os');
 const path = require('node:path');
 const { SearchIndex } = require('./search/index');
 const { WorkspaceSearchViewProvider } = require('./search/view');
 const { registerBranchCommands } = require('./branches/actions');
 const { registerGraphStartupRefresh } = require('./branches/graph-refresh');
-const { registerCodexCommitCommand } = require('./commits/codex-commit');
+const { registerCodexCommitCommand } = require('./commits/codex/manual');
 const { registerCommitShortcut } = require('./commits/shortcut');
-const { registerBackgroundCommit } = require('./commits/background-commit');
+const { registerBackgroundCommit } = require('./commits/background');
+const { registerNativePushProtection } = require('./commits/push-protection');
+const { getPushAfterCommit } = require('./commits/push-preference');
 const { registerAiReviewReply } = require('./codex/ai-review-reply');
 const { registerAutoPublish } = require('./branches/auto-publish');
-const { registerAutoCodexCommit } = require('./commits/auto-codex-commit');
+const { registerAutoCodexCommit } = require('./commits/codex/auto');
 const { registerPullRequestCommand } = require('./github/pull-request');
 const { resumePRSession } = require('./github/pr-session');
 const { configureWorkspaceBrowserStorage } = require('./ui/browser-storage');
@@ -22,31 +25,34 @@ const { registerPullRequestBatchCommand } = require('./github/pull-request-batch
 const { registerChangeSummaryCommand } = require('./github/pr-change-summary');
 const { registerEditorActions } = require('./ui/editor-actions');
 const { registerNewWorkspaceCommand } = require('./branches/new-workspace');
-const { registerExperimentWorkspaceCommand } = require('./branches/experiment-workspace');
+const { registerExperimentWorkspaceCommand } = require('./branches/experiment/workspace');
 const { registerSharedMain } = require('./branches/shared-main');
+const { registerEditorWorkspaceHandoff } = require('./branches/editor-handoff');
 const { registerCodexWorkspaceHandoff } = require('./codex/workspace-handoff');
 const { registerTerminalActions } = require('./ui/terminal-actions');
 const { registerGitHubPullRequestActions } = require('./github/pr-actions');
 const { registerOpenFileOnGitHub } = require('./github/file');
 const { registerBranchMaintenance } = require('./branches/maintenance');
 const { registerCloudRepoSync } = require('./branches/cloud-repo-sync');
-const { registerWorkspaceCleanup } = require('./branches/workspace-prune');
-const { registerManagedWindowActivity, stopManagedWindowActivity } = require('./branches/workspace-activity');
-const { registerPushRecovery } = require('./commits/push-recovery');
+const { registerWorkspaceCleanup } = require('./branches/workspace/prune');
+const { registerWindowOwnership, sanitizeGitEnvironment } = require('./branches/workspace/ownership');
+let stopWindowOwnership;
+const { registerManagedWindowActivity, stopManagedWindowActivity } = require('./branches/workspace/activity');
+const { registerPushRecovery } = require('./commits/recovery/push');
 const { registerCodexRefresh } = require('./codex/refresh');
 const { registerCodexDraftCommands } = require('./codex/drafts');
 const { registerCommitLimitCommand } = require('./commits/limits');
-const { registerSpellcheckPreviewCommand } = require('./commits/spellcheck-preview');
-const { registerNativeSpellcheckBridge } = require('./commits/native-spellcheck-bridge');
-const { registerChatgptCommitTitle } = require('./commits/chatgpt-commit-title');
-const { registerPostCommitSpellcheckNotice } = require('./commits/post-commit-spellcheck-notice');
-const { registerFilenameSpellcheck } = require('./commits/filename-spellcheck');
+const { registerSpellcheckPreviewCommand } = require('./commits/spellcheck/preview');
+const { registerNativeSpellcheckBridge } = require('./commits/spellcheck/native-bridge');
+const { registerChatgptCommitTitle } = require('./commits/chatgpt-title');
+const { registerPostCommitSpellcheckNotice } = require('./commits/spellcheck/post-commit-notice');
+const { registerFilenameSpellcheck } = require('./commits/spellcheck/filename');
 const { registerCaseOnlyRenames } = require('./commits/case-only-renames');
 const { resolvePythonExecutable, pythonLaunchError } = require('./ui/python-runtime');
 const { registerLegacyCommandAliases } = require('./ui/command-aliases');
 const { migrateLegacySettings } = require('./ui/settings-migration');
 const { registerGitGraphRelativeDates } = require('./ui/git-graph-relative-dates');
-const { kefaniaClosePosition } = require('./codex/kefania-close-position');
+const { kefaniaClosePosition } = require('./codex/kefania/close-position');
 const { invalidateUserExtensionCache } = require('./ui/extension-cache');
 
 const VIEW_ID = 'sweetiebot.workspaceSearch';
@@ -135,6 +141,39 @@ async function ensureSettingsServer(context, openBrowserWhenReady = false, welco
   const currentSettings = {
     workspaceSearch: settings(),
     vscodeSettings: {
+      sourceControlLabel: scm.get('sourceControlLabel', "Sweetiebot"),
+      messageBarLayout: scm.get('messageBarLayout', ""),
+      hideIncomingSyncCount: scm.get('hideIncomingSyncCount', false),
+      hideOutgoingSyncCount: scm.get('hideOutgoingSyncCount', true),
+      caseOnlyRenameDetection: scm.get('caseOnlyRenameDetection', true),
+      stagingGroups: scm.get('stagingGroups', false),
+      prewarmBranchWorktrees: scm.get('prewarmBranchWorktrees', true),
+      prewarmModels: scm.inspect?.('prewarmModels')?.globalValue ?? [],
+      experimentalCodexSidebar: scm.inspect?.('experimentalCodexSidebar')?.globalValue === true,
+      experimentalCodexSharedServer: scm.inspect?.('experimentalCodexSharedServer')?.globalValue === true,
+      experimentalStandaloneScm: scm.inspect?.('experimentalStandaloneScm')?.globalValue === true,
+      experimentalStandaloneHistory: scm.inspect?.('experimentalStandaloneHistory')?.globalValue === true,
+      preparedWorktreesPerRepository: scm.get('preparedWorktreesPerRepository', 3),
+      replenishPreparedWorktrees: scm.get('replenishPreparedWorktrees', true),
+      preparedWorktreeIdleMinutes: scm.get('preparedWorktreeIdleMinutes', 30),
+      promptForIndependentWorkspaceTrust: scm.get('promptForIndependentWorkspaceTrust', true),
+      mergePostStatusUpdates: scm.get('mergePostStatusUpdates', false),
+      mergeAutoFixCi: scm.get('mergeAutoFixCi', true),
+      mergeAutoFixConflicts: scm.get('mergeAutoFixConflicts', false),
+      mergeAutoFixCiMethod: scm.get('mergeAutoFixCiMethod', "web"),
+      singleRepositoryPerWindow: scm.get('singleRepositoryPerWindow', true),
+      prWarningHighlights: scm.get('prWarningHighlights', false),
+      pullRequestRefreshIntervalSeconds: scm.get('pullRequestRefreshIntervalSeconds', 120),
+      filterSyncCommitSummaries: scm.get('filterSyncCommitSummaries', true),
+      squashOmitBulletsForEmojiTitles: scm.get('squashOmitBulletsForEmojiTitles', false),
+      squashTrailerSeparatorStyle: scm.get('squashTrailerSeparatorStyle', "underscores"),
+      mergePostSummaries: scm.get('mergePostSummaries', false),
+      kefaniaAutoShareCodexChat: scm.get('kefaniaAutoShareCodexChat', false),
+      kefaniaUseThemeColors: scm.get('kefaniaUseThemeColors', true),
+      chatgptReviewProjectUrl: scm.get('chatgptReviewProjectUrl', ""),
+      spellcheckDateFormat: scm.get('spellcheckDateFormat', "preserve"),
+      aiReviewModel: scm.get('aiReviewModel', 'qwen2.5-coder:7b'),
+      durableBackgroundCommits: scm.get('durableBackgroundCommits', false),
       compactWindowButton: scm.get('compactWindowButton', true),
       newWorkspaceWindowButton: scm.get('newWorkspaceWindowButton', true),
       windowHeading: scm.get('windowHeading', ''),
@@ -157,7 +196,6 @@ async function ensureSettingsServer(context, openBrowserWhenReady = false, welco
       cloudRepositorySync: scm.get('cloudRepositorySync', false),
       codexKeepAwake: scm.get('codexKeepAwake', true),
       codexContinueAtReset: scm.get('codexContinueAtReset', false),
-      codexHidePermissionsIcon: scm.get('codexHidePermissionsIcon', false),
       pullRequestAutoRefresh: scm.get('pullRequestAutoRefresh', true),
       pullRequestQuickMerge: scm.get('pullRequestQuickMerge', true),
       autoPublishPullRequests: scm.get('autoPublishPullRequests', true),
@@ -187,7 +225,7 @@ async function ensureSettingsServer(context, openBrowserWhenReady = false, welco
       position: vscode.workspace.getConfiguration('workbench.notifications').get('position', 'bottom-left')
     },
     gitSettings: {
-      postCommitCommand: vscode.workspace.getConfiguration('git').get('postCommitCommand', 'none')
+      postCommitCommand: getPushAfterCommit(vscode, vscode.workspace.workspaceFolders?.[0]?.uri) ? 'push' : 'none'
     }
   };
   const child = spawn(python, [
@@ -224,6 +262,14 @@ async function ensureSettingsServer(context, openBrowserWhenReady = false, welco
         if (message.rebuildComplete === true) {
           if (rebuildReloadRequested || configuratorProcess !== child) continue;
           rebuildReloadRequested = true;
+          if (message.restartRequired === true) {
+            // A renderer reload cannot activate the main-process browser patch.
+            // Keep the settings page open with the full restart instructions.
+            void Promise.resolve(vscode.window.showInformationMessage(
+              'Sweetiebot rebuilt. Fully quit VS Code (Cmd+Q), then reopen it to apply browser session changes. Reload Window is not sufficient.'
+            )).finally(() => { rebuildReloadRequested = false; });
+            continue;
+          }
           void (async () => {
             await stopSettingsServer();
             invalidateUserExtensionCache(context);
@@ -251,8 +297,7 @@ async function ensureSettingsServer(context, openBrowserWhenReady = false, welco
           ['appUpdateSettings', 'update'],
           ['extensionUpdateSettings', 'extensions'],
           ['workbenchNotificationSettings', 'workbench.notifications'],
-          ['editorSettings', 'editor'],
-          ['gitSettings', 'git']
+          ['editorSettings', 'editor']
         ]) {
           if (!message[group]) continue;
           const cfg = vscode.workspace.getConfiguration(root);
@@ -266,6 +311,11 @@ async function ensureSettingsServer(context, openBrowserWhenReady = false, welco
             }
             return cfg.update(key, settingValue, vscode.ConfigurationTarget.Global);
           }));
+        }
+        if (typeof message.gitSettings?.postCommitCommand === 'string') {
+          settingUpdates.push(vscode.commands.executeCommand(
+            'sweetiebot.pushAfterCommit', undefined, message.gitSettings.postCommitCommand === 'push'
+          ));
         }
         if (settingUpdates.length) {
           void Promise.all(settingUpdates).catch(error =>
@@ -406,7 +456,32 @@ function settings() {
 }
 
 async function activate(context) {
+  try {
+    sanitizeGitEnvironment();
+    stopWindowOwnership = await registerWindowOwnership(vscode, context);
+  } catch (error) {
+    void vscode.window.showErrorMessage('Sweetiebot could not activate this workspace. ' + error.message);
+    throw error;
+  }
+  require('./privacy-audit').registerPrivacyAudit(vscode, context);
+  require('./codex/experimental-sidebar').registerExperimentalCodex(vscode, context);
+  // The canonical runtime is bundled in the companion's extension subtree.
+  const standaloneScm = path.join(__dirname, 'standalone-scm');
+  const enabled = key => () => vscode.workspace.isTrusted && !vscode.env.remoteName &&
+    vscode.workspace.getConfiguration('sweetiebot').inspect?.(key)?.globalValue === true;
+  require('./standalone-scm/extension').activate(context, {
+    assetUri: vscode.Uri.file(standaloneScm),
+    companionRoot: __dirname,
+    viewId: 'sweetiebot.standaloneScm',
+    historyCommand: 'sweetiebot.openStandaloneHistory',
+    historyScheme: 'sweetiebot-standalone-history',
+    scmEnabled: enabled('experimentalStandaloneScm'),
+    historyEnabled: enabled('experimentalStandaloneHistory'),
+  });
+  registerEditorWorkspaceHandoff(vscode, context);
   await migrateLegacySettings(vscode);
+  require('./search/ollama-scheduler').startModelPrewarm(vscode);
+  require('./search/ollama-scheduler').registerIdleModelUnload(vscode, context);
   // Choose native persistent workspace browser storage before opening ChatGPT
   // tabs; never overwrite explicit user settings or erase existing drafts.
   try {
@@ -415,9 +490,12 @@ async function activate(context) {
     console.warn('Sweetiebot could not configure workspace browser storage:', error.message);
   }
   registerCodexDraftCommands(vscode, context);
+  require('./branches/development-launcher').registerDevelopmentLauncher(vscode, context);
   // The workbench reads branch preferences while SCM is opening, before the
   // remaining asynchronous startup work has finished.
   registerAutoCodexCommit(vscode, context);
+  void require('./commits/staging-groups').registerStagingGroups(vscode, context)
+    .catch(error => console.warn('Sweetiebot staging groups initialization:', error.message));
   registerGitGraphRelativeDates(vscode, context);
   void require('./branches/commit-drafts').registerCommitDrafts(vscode, context)
     .catch(error => console.warn('Sweetiebot commit draft restore:', error.message));
@@ -469,7 +547,8 @@ async function activate(context) {
   void registerAutoPublish(vscode, context).catch(error => console.warn('Automatic branch publishing:', error.message));
   registerCodexCommitCommand(vscode, context);
   registerCommitShortcut(vscode, context);
-  registerBackgroundCommit(vscode, context);
+  const showSensitiveReview = registerNativePushProtection(vscode, context, promisify(execFile));
+  registerBackgroundCommit(vscode, context, showSensitiveReview);
   registerAiReviewReply(vscode, context);
   registerPullRequestCommand(vscode, context);
   // Schedule after activation completes so command execution never waits on
@@ -533,7 +612,7 @@ async function activate(context) {
     watcher.onDidDelete(uri => index.remove(uri))
   );
 
-  void index.load().then(() => index.refresh()).catch(error => {
+  void index.refreshAutomatically().catch(error => {
     console.error('Workspace Search startup index sync failed:', error);
   });
 
@@ -541,7 +620,7 @@ async function activate(context) {
   const indexSyncTimer = setInterval(() => {
     if (indexSyncRunning || !settings().autoReindex) return;
     indexSyncRunning = true;
-    void Promise.all([index.refresh(), ...(githubIndex.loaded ? [githubIndex.refresh()] : [])]).catch(error => {
+    void Promise.all([index.refreshAutomatically(), ...(githubIndex.loaded ? [githubIndex.refreshAutomatically()] : [])]).catch(error => {
       console.error('Workspace Search automatic index sync failed:', error);
     }).finally(() => {
       indexSyncRunning = false;
@@ -559,7 +638,8 @@ async function activate(context) {
 }
 
 async function deactivate() {
-  await stopManagedWindowActivity();
+  try { await stopManagedWindowActivity(); }
+  finally { await stopWindowOwnership?.(); }
   await stopSettingsServer();
 }
 

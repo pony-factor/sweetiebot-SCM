@@ -2,6 +2,20 @@
 
 The `extension/` directory contains Sweetiebot's VS Code companion extension. It powers Source Control actions, Git worktrees, commit flows, GitHub integration, merge dashboards, Codex handoffs, and workspace search.
 
+## Repository privacy audit
+
+Click the shield button in the Source Control Graph header, or run **Sweetiebot: Audit Repository Privacy** from the Command Palette in a trusted workspace and select the repository if more than one is open. The cancellable audit walks locally available historical Git objects, including files removed from the current checkout. It does not fetch, modify the worktree or index, change refs, rewrite history, publish reports, or perform remediation.
+
+The audit uses the same Python and native macOS sensitive-content engine as commit scanning and push protection. It differs in traversal scope: the audit visits captured local ref tips and HEAD rather than outgoing objects. It reuses the private redacted evidence cache and classifies historical blobs, paths, ref names, and commit metadata. Findings include commit IDs, blob IDs, affected refs, and remediation guidance. Raw matched values, filenames, nonstandard ref names, commit messages, and document contents are excluded. GitHub-generated noreply attribution addresses, configured public addresses, and the canonical all-zero Stellar seed are excluded by the shared rules.
+
+An installed local Ollama text model is required for the audit. Select a text model and, when available, a separate local vision model. The scanner verifies that cloud features are disabled before sending historical content to the loopback server. Set OLLAMA_NO_CLOUD=1 and restart Ollama if necessary. AI output is restricted to fixed rule identifiers; failed or incomplete classification is reported explicitly, and deterministic findings remain visible.
+
+Supported images, PDFs, and Office documents are inspected using the shared native extraction, OCR, barcode, metadata, and classification pipeline. Unsupported formats, resource limits, encrypted files, missing history, and incomplete extraction are explicit coverage gaps. Absence of findings is not a guarantee of safety. Review historical access, rotate exposed credentials, and separately authorize and coordinate any history cleanup.
+
+### Test Data Detection
+
+Choose whether to enable Test Data Detection when starting the audit. This adds an independent report section for recognizable test and fixture paths, synthetic-data markers, and reserved example email domains. Neither path names nor markers exempt material from the shared privacy and credential rules.
+
 ## Credits
 
 ### EFS Activity Bar icon

@@ -64,6 +64,24 @@ assert.equal(weeklyRemaining(usage(bucket(10080, 25), bucket(300, 0))), 75);
 assert.equal(weeklyRemaining(usage(bucket(300, 0), null)), null);
 assert.equal(weeklyRemaining(undefined), null);
 
+const modelLimits = {
+    rate_limit: null,
+    rate_limit_name: 'gpt-6.2-sol',
+    additional_rate_limits: [
+        { limit_name: 'gpt-6.2-sol', rate_limit: {
+            primary_window: bucket(300, 7), secondary_window: bucket(10080, 29),
+        } },
+        { limit_name: 'gpt-6.2-astra', rate_limit: {
+            primary_window: bucket(300, 30), secondary_window: bucket(10080, 40),
+        } },
+    ],
+};
+assert.equal(remaining(modelLimits, 'gpt-6.2-sol'), 93);
+assert.equal(weeklyRemaining(modelLimits, 'gpt-6.2-sol'), 71);
+assert.equal(remaining(modelLimits, 'gpt-6.2-astra'), 70);
+assert.equal(weeklyRemaining(modelLimits, 'gpt-6.2-astra'), 60);
+assert.equal(remaining(modelLimits), 93);
+
 const piePercent = context.scmToolkitUsagePiePercent;
 assert.equal(piePercent(100), 100);
 assert.equal(piePercent(42.4), 42);
@@ -106,7 +124,6 @@ for (const [percent, color] of [
     [11, 'currentColor'],
     [10, 'var(--vscode-button-hoverBackground, var(--vscode-focusBorder, #ffb900))'],
     [1, 'var(--vscode-button-hoverBackground, var(--vscode-focusBorder, #ffb900))'],
-    [0, 'var(--vscode-button-hoverBackground, var(--vscode-focusBorder, #ffb900))'],
     [50, 'currentColor'],
 ]) {
     indicator.setAttribute('percent', percent);
@@ -114,7 +131,28 @@ for (const [percent, color] of [
     assert.ok(indicator.style.background.includes(`, ${color} `), `${percent}% foreground`);
     assert.equal(indicator.getAttribute('aria-label'), `${percent}% Codex usage remaining`);
 }
+// An exhausted allowance remains a hollow pie with a centered warning mark.
+indicator.setAttribute('percent', 0);
+indicator.update();
+assert.equal(indicator.style.background, 'transparent');
+assert.equal(indicator.style.border, '1px solid var(--vscode-button-hoverBackground, var(--vscode-focusBorder, #ffb900))');
+assert.equal(indicator.style.display, 'inline-grid');
+assert.equal(indicator.style.placeItems, 'center');
+assert.equal(indicator.textContent, '!');
+assert.equal(indicator.getAttribute('aria-label'), 'Rate limited — 0% Codex usage remaining');
+assert.equal(indicator.getAttribute('title'), 'Rate limited');
+indicator.setAttribute('percent', 50);
+indicator.update();
+assert.equal(indicator.style.display, 'inline-block');
+assert.equal(indicator.style.border, '');
+assert.equal(indicator.textContent, '');
+// Reset-time pies must not display the rate-limit warning at zero.
 indicator.setAttribute('kind', 'reset');
+indicator.setAttribute('percent', 0);
+indicator.update();
+assert.equal(indicator.textContent, '');
+assert.match(indicator.style.background, /^conic-gradient/);
+assert.equal(indicator.getAttribute('aria-label'), '0% of Codex reset interval remaining');
 indicator.setAttribute('percent', 50);
 indicator.update();
 assert.equal(indicator.getAttribute('aria-label'), '50% of Codex reset interval remaining');
@@ -122,8 +160,8 @@ indicator.removeAttribute('kind');
 indicator.setAttribute('percent', 'unavailable');
 indicator.update();
 assert.equal(indicator.style.background, 'transparent');
-// Usage and attachments must remain separate controls. At zero allowance the
-// dedicated meter shows a plain rate-limit label instead of a misleading pie.
+// Usage and attachments remain separate controls. An exhausted usage meter
+// keeps the pie visible instead of substituting a rate-limit text label.
 const Meter = components.get('scm-toolkit-usage-meter');
 const meter = new Meter();
 meter.closest = () => null;
@@ -134,15 +172,50 @@ assert.equal(meter.pie.style.display, 'inline-block');
 assert.equal(meter.limitLabel, undefined);
 meter.setAttribute('percent', 0);
 meter.update();
-assert.equal(meter.pie.style.display, 'none');
-assert.equal(meter.limitLabel.textContent, 'Rate limited');
-assert.equal(meter.limitLabel.getAttribute('role'), 'status');
+assert.equal(meter.pie.style.display, 'inline-grid');
+assert.equal(meter.limitLabel, undefined);
+meter.pie.update();
+assert.equal(meter.pie.textContent, '!');
+assert.equal(meter.pie.getAttribute('aria-label'), 'Rate limited — 0% Codex usage remaining');
 meter.setAttribute('percent', 75);
 meter.update();
 assert.equal(meter.pie.style.display, 'inline-block');
-assert.equal(meter.limitLabel.style.display, 'none');
-assert.equal(meter.limitLabel.textContent, '');
+assert.equal(meter.limitLabel, undefined);
+meter.pie.update();
+assert.equal(meter.pie.textContent, '');
+// The weekly limit takes precedence even when the five-hour allowance is full.
+meter.setAttribute('percent', 100);
+meter.setAttribute('weekly-percent', 0);
+meter.update();
+meter.pie.update();
+assert.equal(meter.pie.getAttribute('percent'), '0');
+assert.equal(meter.pie.getAttribute('kind'), 'weekly');
+assert.equal(meter.pie.style.display, 'inline-grid');
+assert.equal(meter.pie.textContent, '!');
+assert.equal(meter.pie.getAttribute('aria-label'), 'Rate limited — 0% weekly Codex usage remaining');
+// Renewing the weekly allowance restores the five-hour percentage and green pie.
+meter.setAttribute('weekly-percent', 50);
+meter.update();
+meter.pie.update();
+assert.equal(meter.pie.getAttribute('percent'), '100');
+assert.equal(meter.pie.style.display, 'inline-block');
+assert.equal(meter.pie.textContent, '');
+assert.equal(meter.pie.getAttribute('aria-label'), '100% Codex usage remaining');
+// When the five-hour limit is exhausted instead, the usual warning remains.
+meter.setAttribute('percent', 0);
+meter.update();
+meter.pie.update();
+assert.equal(meter.pie.textContent, '!');
+assert.equal(meter.pie.getAttribute('aria-label'), 'Rate limited — 0% Codex usage remaining');
+// A known empty weekly allowance still warns if five-hour data is unavailable.
+meter.setAttribute('percent', 'unavailable');
+meter.setAttribute('weekly-percent', 0);
+meter.update();
+meter.pie.update();
+assert.equal(meter.pie.getAttribute('percent'), '0');
+assert.equal(meter.pie.textContent, '!');
 const usageSource = fs.readFileSync(path.join(__dirname, '../../assets/codex/usage.js'), 'utf8');
+assert.ok(usageSource.includes('scm-toolkit-usage-meter[weekly-percent="0"]'));
 assert.doesNotMatch(usageSource, /scm-toolkit-usage-add-button|scm-toolkit-usage-replaced|attachToAddButton/);
 assert.doesNotMatch(usageSource, /button\[aria-label="Add files and more"\]/);
 const MenuReset = components.get('scm-toolkit-menu-reset');
@@ -228,5 +301,37 @@ context.scmToolkitApplyUsageDialogRelativeTimes({
 }, lateEvening);
 assert.equal(resetRows[0].textContent, '');
 assert.equal(resetRows[1].textContent, '');
+
+// Mutation refreshes inspect new/changed labels, preserving the periodic full
+// refresh without rescanning historic messages on every composer keystroke.
+let usageMutationCallback;
+let fullTextScans = 0;
+const observedDocument = {
+    createElement: () => ({textContent: ''}),
+    head: {append() {}},
+    querySelectorAll(selector) {
+        if (selector === '*') fullTextScans++;
+        return [];
+    },
+};
+const observerContext = vm.createContext({...context,
+    document: observedDocument,
+    scmToolkitHideUsageResetTimes: false,
+    MutationObserver: class {
+        constructor(callback) { usageMutationCallback = callback; }
+        observe() {}
+    },
+});
+vm.runInContext(fs.readFileSync(path.join(__dirname, '../../assets/codex/usage.js'), 'utf8'), observerContext);
+assert.equal(fullTextScans, 1);
+const changedLabel = {nodeType: 1, children: [], textContent: 'Your rate limit resets in 0m.',
+    querySelectorAll: () => [], closest: () => null};
+usageMutationCallback([{type: 'childList', target: observedDocument, addedNodes: [changedLabel]}]);
+assert.equal(changedLabel.textContent, 'Your rate limit resets in 1m.');
+assert.equal(fullTextScans, 1);
+changedLabel.textContent = 'Your rate limit resets in 0m.';
+usageMutationCallback([{type: 'characterData', target: {parentElement: changedLabel}}]);
+assert.equal(changedLabel.textContent, 'Your rate limit resets in 1m.');
+assert.equal(fullTextScans, 1);
 
 console.log('Codex five-hour usage and reset regression checks passed.');

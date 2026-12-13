@@ -55,6 +55,45 @@ autosave. Environment variables take precedence over saved configuration.
 The Keychain import UI currently requires macOS; other platforms can use the
 environment configuration below. Hosted services still require their own setup.
 
+### Lindsey comment connection
+
+In **Magic Settings → Lindsey**, click **Configure Lindsey comments** to jump
+to the Lindsey App card under **Apps**. Select the repository to check, provide
+the Lindsey App ID, slug, and a PEM key only if they have not already been saved,
+and use **Check comment permissions** to verify the saved installation. This
+check covers Issues and Pull requests write access alongside the existing
+read-only checks, and does not post a comment, submit a review, or merge code.
+
+**Resolve and sync with Lindsey** offers the full PR repair in ChatGPT when an
+open pull request matches the branch and incoming revision. The review
+can include related source or tests needed for the fix. Lindsey publishes to the
+PR branch after you approve the proposed edits.
+
+For other branches, Sweetiebot discovers the resolver from the App's HTTPS
+`/webhook` URL and authenticates with the saved GitHub App key. The resolver
+verifies the signed request and the publishing repository's installation. This
+requires a compatible local `lindsey-sync` checkout and server deployment. If
+the server and Sweetiebot use different keys for the App, the server must also
+trust the public key corresponding to the saved Sweetiebot key.
+
+For a matching open PR, **Resolve and sync with Lindsey** opens a full-context
+ChatGPT repair. Other branches can use the contextual conflict-hunk fallback.
+Lindsey retains per-file explanations but commits related source, test, rename
+and supporting changes together by repair category, skipping unchanged groups.
+Remaining upstream changes are committed separately only when substantive. If the
+last repair category completes the tree, it records incoming ancestry itself.
+An entirely unchanged integrated tree leaves the branch untouched.
+The connection is still the **Lindsey GitHub App**: its installation token is the
+author of automated review and merge comments, not the GitHub user signed in to
+Sweetiebot. The shortcut does not introduce a second credential store or a
+separate local website. New actions use the configured App after the
+**Separate Kefania and Lindsey Apps** identity mode is enabled. Already stored
+macOS Keychain credentials stay in place.
+
+For the *hosted* Lindsey Sync reviewer, local Settings is not a deployment
+console: [Lindsey Sync](https://github.com/pony-factor/lindsey-sync) requires its
+own configured webhook host and credentials.
+
 ## Environment configuration
 
 Alternatively, set the following in the **Sweetiebot extension host's environment**, then
@@ -104,6 +143,7 @@ Sweetiebot repository readers (including New PR's existing-PR lookup) use
 repository-scoped Lindsey installation tokens. They request only read
 permissions (contents, pull requests, issues, checks and statuses), cache
 credentials per repository, and fail closed on App authorization errors.
+If Lindsey has no installation for the repository, New PR's existing-PR lookup uses the connected VS Code GitHub account.
 The native GitHub Pull Requests extension's own reads are not rerouted.
 
 **Local merge and branch-sync handoffs do not require a Lindsey GitHub App.**
@@ -114,11 +154,24 @@ attribution safeguards intact without silently borrowing a user's token for
 bot-only reads. Inactive-window polling stays paused; primary and secondary
 rate limits still apply.
 
+**Sync to main** prefers the Lindsey installation for publication. When the
+repository has no Lindsey installation, sync retains Lindsey Pony commit
+attribution and pushes using the configured Git remote's normal credentials.
+
 The optional external Lindsey `bulk-merge.js`, discovered by
 Sweetiebot's `extension/lindsey-bulk-merge.js`, receives Lindsey's own
 installation token. Its current safety restrictions (including linked/native
 stacks and ambiguous attribution) still apply; authentication does not relax
 merge policy.
+
+## Git commit attribution
+
+In **Separate Kefania and Lindsey Apps** mode, Git commits created by Lindsey
+(e.g., automated branch-sync and conflict-resolution commits) use
+`Lindsey Pony <346700433+sync@users.noreply.github.com>` as the selected Git
+identity. This does not change the actual authenticated `lindsey-pony[bot]`
+App actor, rename its GitHub account, or replace a verified original human
+Git author on human-authored merges. Existing commits are not rewritten.
 
 ## What this does not change
 

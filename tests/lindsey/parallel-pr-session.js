@@ -16,9 +16,11 @@ const os = require('node:os');
 const path = require('node:path');
 const { execFileSync } = require('node:child_process');
 const moduleRoot = path.resolve(__dirname, process.env.LINDSEY_MODULE_ROOT || '../../extension');
-const { launchMergeSession, resumePRSession } = require(moduleRoot + '/github/pr-session');
+const { launchMergeSession, resumePRSession, launchBlockerWebSession } = require(moduleRoot + '/github/pr-session');
 
 (async () => {
+  const prCount=Number(process.env.LINDSEY_TEST_PR_COUNT || 11);
+  const runnerCount=prCount>=10?3:2,repairCount=runnerCount*2;
   const temporary = await fs.mkdtemp(path.join(os.tmpdir(), 'parallel-pr-session-'));
   const originalFetch = globalThis.fetch;
   const dashboardPath = require.resolve(moduleRoot + '/merge/dashboard');
@@ -27,30 +29,35 @@ const { launchMergeSession, resumePRSession } = require(moduleRoot + '/github/pr
   const context = { globalStorageUri: { fsPath: temporary }, subscriptions: [] };
   try {
     const root = path.join(temporary, 'repo');
-    await fs.mkdir(root); execFileSync('git', ['init', '--quiet', root]);
+    await fs.mkdir(root); execFileSync('git', ['init', '--quiet', '-b', 'main', root]);
     const file = fsPath => ({ scheme: 'file', fsPath });
-    const selection = { repository: 'owner/repo', pullRequests: Array.from({ length: 11 }, (_, index) => ({
+    const selection = { repository: 'owner/repo', pullRequests: Array.from({ length: prCount }, (_, index) => ({
       number: index + 1, title: 'Feature ' + (index + 1), url: 'https://github.com/owner/repo/pull/' + (index + 1),
       head: 'feature-' + (index + 1), headSha: 'a'.repeat(40), base: 'main'
     })) };
-    const calls = [], tabs = [];
-    let workspace, dashboardOptions, recorded;
+    const calls = [], tabs = [], tabListeners=new Set();
+    let maximumTabs=0;
+    let workspace, dashboardOptions, recorded, dashboardCount=0;
     const config = () => ({ get: (key, fallback) => fallback, inspect:()=>({}), update:async()=>{} });
     const vscode = { Uri: { file }, ConfigurationTarget:{Workspace:2}, ProgressLocation: { Notification: 15 }, ViewColumn: { One: 1, Two: 2 },
       workspace: { getConfiguration: config, onDidChangeConfiguration: () => ({ dispose() {} }), workspaceFolders: [{ uri: file(root) }] },
-      window: { tabGroups: { all: [{ viewColumn: 1, tabs }] },
+      window: { tabGroups: { all: [{ viewColumn: 1, tabs }],
+        close:async tab=>{const index=tabs.indexOf(tab);if(index>=0)tabs.splice(index,1);for(const fn of tabListeners)fn();return true;},
+        onDidChangeTabs:fn=>{tabListeners.add(fn);return {dispose:()=>tabListeners.delete(fn)};}
+      },
         withProgress: async (options, task) => task({ report() {} }) },
       authentication: { getSession: async () => ({ accessToken: 'fixture-token' }) },
       commands: { executeCommand: async (command, options) => {
         calls.push([command, options]);
         if (command === 'vscode.openFolder') workspace = options;
-        if (command === 'workbench.action.browser.open') tabs.push({ label: 'GPT review ' + (tabs.length + 1) });
+        if (command === 'workbench.action.browser.open') {tabs.push({ label: 'GPT review ' + (tabs.length + 1) });maximumTabs=Math.max(maximumTabs,tabs.length);}
       } }
     };
     require.cache[dashboardPath] = { ...dashboardModule, exports: { ...dashboardExports,
       startMergeDashboard(host, selected, token, options) {
-        assert.equal(selected.pullRequests.length, 11); dashboardOptions = options;
-        return { recordBatchState(state) { recorded = state; } };
+        dashboardCount++;
+        assert.equal(selected.pullRequests.length, prCount); dashboardOptions = options;
+        return { recordBatchState(state) { recorded = state; },recordRepairWorker() {},recordLocalResult() {} };
       } } };
     globalThis.fetch = async address => {
       const pathname = new URL(address).pathname;
@@ -79,7 +86,7 @@ const { launchMergeSession, resumePRSession } = require(moduleRoot + '/github/pr
     const originalSelection = JSON.parse(await fs.readFile(path.join(path.dirname(workspace.fsPath), 'merge-selection.json'), 'utf8'));
     assert(originalSelection.pullRequests.every(pr => pr.headSha === 'a'.repeat(40)), 'Recovery preserves original dashboard snapshots');
     const launches = calls.filter(([command]) => command === 'workbench.action.browser.open');
-    assert.equal(launches.length, 3, 'Large independent queues open three GPT sessions');
+    assert.equal(launches.length, runnerCount, 'Review runner count follows the ten-PR boundary');
     const assigned = [];
     for (const [, options] of launches) {
       const prompt = await localPrompt(options.url);
@@ -88,19 +95,68 @@ const { launchMergeSession, resumePRSession } = require(moduleRoot + '/github/pr
       assert(JSON.parse(snapshot).every(pr => pr.headSha === 'c'.repeat(40)), 'Explicit recovery reviews the current heads');
       assigned.push(...JSON.parse(snapshot).map(pr => pr.number));
     }
-    assert.equal(assigned.length, 11); assert.equal(new Set(assigned).size, 11);
-    assert.equal(recorded.workers.length, 3);
+    assert.equal(assigned.length, prCount); assert.equal(new Set(assigned).size, prCount);
+    assert.equal(recorded.workers.length, runnerCount);
     await dashboardOptions.onFocusWorker(2);
     assert.deepEqual(calls.slice(-2).map(([command]) => command),
       ['workbench.action.focusFirstEditorGroup', 'workbench.action.openEditorAtIndex2']);
     await resumePRSession(vscode, context);
-    assert.equal(calls.filter(([command]) => command === 'workbench.action.browser.open').length, 3,
+    assert.equal(calls.filter(([command]) => command === 'workbench.action.browser.open').length, runnerCount,
       'Restoring a dashboard does not resubmit the three merge chats');
+    const repairLaunches=Array.from({length:repairCount+1},(_,index)=>launchBlockerWebSession(vscode,context,file(root),
+      'https://chatgpt.com/#sweetiebot_merge=1&q=Resolve+compatible+conflicts',index+1,
+      {...selection,pullRequests:[selection.pullRequests[index]]}));
+    const handles=await Promise.all(repairLaunches.slice(0,repairCount));
+    assert.equal(tabs.length,runnerCount+repairCount,'Each reviewer gets two concurrent repair chats');
+    assert.equal(calls.filter(([command])=>command==='vscode.openFolder').length,1,
+      'Parallel conflict repairs stay in the existing bulk window');
+    for(const [,options] of calls.filter(([command])=>command==='workbench.action.browser.open').slice(runnerCount)) {
+      const prompt=await localPrompt(options.url);
+      assert(prompt.includes('BRANCH-ONLY EXECUTION'),'A repair chat cannot merge or close its PR');
+    }
+    await vscode.window.tabGroups.close(handles[0].tab,true);
+    handles.push(await repairLaunches[repairCount]);
+    assert.equal(maximumTabs,runnerCount+repairCount,'Overflow repairs wait for a free chat slot');
+    for(const handle of handles)handle.dispose();
+    await Promise.all(handles.map(handle=>handle.done));
+    assert.equal(tabs.length,runnerCount,'Finishing repairs retains the review chats');
+    const previousOpens = calls.filter(([command]) => command === 'workbench.action.browser.open').length;
+    let acknowledged = false;
+    const automaticLaunch = launchBlockerWebSession(vscode,context,file(root),
+      'https://chatgpt.com/#sweetiebot_merge=1&q=Repair+current+checks',1,
+      {...selection,pullRequests:[selection.pullRequests[0]]},{automatic:true}).then(handle => {
+      acknowledged = true;
+      return handle;
+    });
+    const deadline = Date.now() + 5000;
+    let automaticUrl;
+    while (!automaticUrl && Date.now() < deadline) {
+      automaticUrl = calls.filter(([command]) => command === 'workbench.action.browser.open')[previousOpens]?.[1].url;
+      if (!automaticUrl) await new Promise(resolve => setTimeout(resolve,10));
+    }
+    const flags = new URLSearchParams(new URL(automaticUrl).hash.slice(1));
+    assert.equal(flags.get('sweetiebot_confirm_prompt'),'1');
+    assert.equal(acknowledged,false,'Opening a tab does not complete the automatic launch');
+    const callback = new URL(flags.get('return_to'));
+    const confirmation = await originalFetch(callback.href+'/prompt-result',{method:'POST',
+      headers:{Origin:callback.origin,'Content-Type':'application/json'},body:'{"submitted":true}'});
+    assert.equal(confirmation.status,200);
+    const automaticHandle = await automaticLaunch;
+    automaticHandle.dispose();
+    await automaticHandle.done;
+    assert.equal(tabs.length,runnerCount,'Completed automatic repair retires only its own tab');
+    const openedBeforeRestore=calls.filter(([command])=>command==='workbench.action.browser.open').length;
+    dashboardOptions.onClose();
+    await new Promise(resolve=>setTimeout(resolve,20));
+    assert.equal(dashboardCount,2,'Closing the report restores one persistent dashboard');
+    assert.equal(calls.filter(([command])=>command==='workbench.action.browser.open').length,openedBeforeRestore,
+      'Restoring the center report never relaunches or replays chats');
     console.log('Three independent GPT tabs, dashboard status, tab focus and restore checks passed.');
   } finally {
     globalThis.fetch = originalFetch;
     require.cache[dashboardPath] = dashboardModule;
     for (const item of context.subscriptions) item.dispose();
+    require('../../extension/merge/handoff-proxy').shutdownHandoffProxy();
     await fs.rm(temporary, { recursive: true, force: true });
   }
 })().catch(error => { console.error(error); process.exitCode = 1; });

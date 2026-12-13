@@ -61,6 +61,7 @@ async function checkFolderMergeEligibility(request, accessToken, fetchImpl = glo
     }
     if (pr.mergeable !== true || pr.mergeable_state !== "clean") {
       return { ...snapshot, eligible: false,
+        retryable: pr.mergeable == null || pr.mergeable_state === "unknown",
         reason: "GitHub has not confirmed merge readiness (" + (pr.mergeable_state || "unknown") + ")" };
     }
     return { ...snapshot, eligible: true };
@@ -191,7 +192,10 @@ async function pullRequestsInFolder(owner, folder) {
   return requests;
 }
 
-function installPullRequestRefresh(vscode, view, owner, { checkBulkEligibility = checkFolderMergeEligibility } = {}) {
+function installPullRequestRefresh(vscode, view, owner, {
+  checkBulkEligibility = checkFolderMergeEligibility,
+  waitForReadiness = ms => new Promise(resolve => setTimeout(resolve, ms))
+} = {}) {
   // Sweetiebot owns the public merge commands and their legacy aliases.
   // Only resolve nodes here, in the extension that owns the GitHub PR tree.
   const resolve = async node => {
@@ -377,19 +381,28 @@ function installPullRequestRefresh(vscode, view, owner, { checkBulkEligibility =
       title: "Squash merge eligible folder pull requests",
       cancellable: false
     }, async progress => {
-      const counts = { merged: 0, queued: 0, pending: 0, cancelled: 0, failed: 0, skipped: 0 };
+      const counts = { merged: 0, published: 0, queued: 0, pending: 0, cancelled: 0, failed: 0, skipped: 0 };
       const skippedReasons = [];
       for (const [index, { request, status }] of eligible.entries()) {
         progress?.report?.({ message: `PR ${index + 1}/${count}: #${request.number}` });
         try {
           // Every earlier merge may change this PR's base or invalidate its
           // checks. Never rely on the confirmation-time eligibility snapshot.
-          const fresh = await checkBulkEligibility(request, accessToken);
-          const changed = fresh.eligible && (fresh.headSha !== status.headSha ||
+          let fresh = await checkBulkEligibility(request, accessToken);
+          const changed = () => Boolean(fresh.headSha) && (fresh.headSha !== status.headSha ||
             fresh.head !== status.head || fresh.base !== status.base || fresh.title !== status.title);
-          if (!fresh.eligible || changed) {
+          // GitHub computes mergeability asynchronously after the base moves.
+          // Retry only explicitly unknown readiness, with bounded backoff;
+          // never retry a confirmed conflict, failed check or API failure.
+          for (const delay of [1000, 2000, 4000, 8000, 15000]) {
+            if (fresh.eligible || !fresh.retryable || changed()) break;
+            progress?.report?.({ message: `PR ${index + 1}/${count}: #${request.number} — waiting for GitHub merge readiness…` });
+            await waitForReadiness(delay);
+            fresh = await checkBulkEligibility(request, accessToken);
+          }
+          if (!fresh.eligible || changed()) {
             counts.skipped++;
-            skippedReasons.push(`#${request.number}: ${changed ? "PR changed since confirmation" : fresh.reason}`);
+            skippedReasons.push(`#${request.number}: ${changed() ? "PR changed since confirmation" : fresh.reason}`);
             continue;
           }
           const result = await mergeTreeRow(request.node);
@@ -401,7 +414,8 @@ function installPullRequestRefresh(vscode, view, owner, { checkBulkEligibility =
           vscode.window.showErrorMessage(`Unable to merge PR #${request.number}: ${error.message}`);
         }
       }
-      const summary = `Folder merge: ${counts.merged} merged, ${counts.queued} queued, ${counts.pending} pending, ${counts.cancelled} cancelled, ${counts.failed} failed, ${counts.skipped} skipped (${excluded.length} excluded before confirmation).`;
+      const published = counts.published ? `, ${counts.published} published with the PR still open` : '';
+      const summary = `Folder merge: ${counts.merged} merged${published}, ${counts.queued} queued, ${counts.pending} pending, ${counts.cancelled} cancelled, ${counts.failed} failed, ${counts.skipped} skipped (${excluded.length} excluded before confirmation).`;
       if (counts.failed || counts.cancelled || counts.skipped) {
         vscode.window.showWarningMessage(summary + (skippedReasons.length ? "\n" + skippedReasons.join("\n") : ""));
       } else vscode.window.showInformationMessage(summary);

@@ -4,8 +4,8 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs/promises');
 const os = require('node:os');
 const path = require('node:path');
-const { publishPonyProfile, pendingPonyProfiles } = require('../../extension/commits/pony-git-publish');
-const { createPonyPublishQueue, resolvePonyWorkerScript } = require('../../extension/commits/pony-publish-queue');
+const { publishPonyProfile, pendingPonyProfiles } = require('../../extension/commits/pony/publish');
+const { createPonyPublishQueue, resolvePonyWorkerScript } = require('../../extension/commits/pony/queue');
 
 const pony = { packId: 'g4-mares', slug: 'stardom' };
 const stored = 'g4-mares/stardom.json';
@@ -18,6 +18,10 @@ async function fixture(check) {
   const state = { head: initial, remote: initial, status: `?? ${file}`, pushes: 0, commits: 0,
     adds: 0, failPush: false, failFetch: false, published: false, commands: [] };
   const run = async (_command, args) => {
+    if (args[1] === '--push') {
+      assert(args[0].endsWith('/push-protection.py'));
+      args = args.slice(3);
+    }
     const key = args.join(' ');
     state.commands.push(key);
     let stdout;
@@ -70,6 +74,20 @@ async function fixture(check) {
     assert.equal(state.pushes, 2);
     assert.deepEqual(await pendingPonyProfiles(root, { run }), []);
     assert.equal((await publishPonyProfile(root, pony, stored, { run })).reason, 'existing-profile-preserved');
+  });
+  await fixture(async (root, state, run) => {
+    // The model number survives retries without relying on the active web model.
+    state.failFetch = true;
+    await assert.rejects(publishPonyProfile(root, { ...pony, assistantModelNumber: '6.2' },
+      stored, { run }), /Network/);
+    const pending = await pendingPonyProfiles(root, { run });
+    assert.equal(pending[0].assistantModelNumber, '6.2');
+    await assert.rejects(publishPonyProfile(root, { ...pony, assistantModelNumber: '6.1' },
+      stored, { run }), /different web coding model number/);
+    state.failFetch = false;
+    await publishPonyProfile(root, pending[0].pony, stored, { run });
+    assert.match(state.message, /Co-authored-by: ChatGPT 6\.2 <noreply@openai.com>/);
+    assert.doesNotMatch(state.message, /Co-authored-by: Codex Web/);
   });
   await fixture(async (root, state, run) => {
     state.failPush = true;

@@ -19,19 +19,21 @@ for _sb_parent in _sb_path(__file__).resolve().parents:
 import argparse
 import json
 import os
+import re
 import shutil
+import subprocess
 from pathlib import Path
 
 from toolkit_settings import load_settings, VSCODE_SETTINGS
-from extension_assets import runtime_files
+from extension_assets import runtime_files, script_runtime_files
 
 HERE = Path(__file__).resolve().parent
 SOURCE = HERE.parent / "extension"
 # Shared artwork stays in assets while VS Code receives stable installed icon paths.
 IMAGE_SOURCES = {
     "efs.svg": Path("efs.svg"),
-    "merge-prs-light.svg": Path("kefania/merge-prs-light.svg"),
-    "merge-prs-dark.svg": Path("kefania/merge-prs-dark.svg"),
+    "merge-prs-light.svg": Path("kefania/merge/prs-light.svg"),
+    "merge-prs-dark.svg": Path("kefania/merge/prs-dark.svg"),
 }
 STANDALONE_CONTAINER_ID = "sweetiebot-workspaceSearchContainer"
 LEGACY_EXTENSION_PATTERNS = ("jfwooten4.scm-toolkit-workspace-search-*",)
@@ -79,7 +81,9 @@ def render_package(settings: dict[str, object] | None = None) -> dict[str, objec
 
     for group, root in (("workspaceSearch", "sweetiebot.workspaceSearch"), ("vscodeSettings", "sweetiebot")):
         for key, name in VSCODE_SETTINGS[group].items():
-            if name not in settings:
+            if name not in settings or name in {"prewarmModels", "experimentalCodexSidebar", "experimentalCodexSharedServer", "experimentalStandaloneScm", "experimentalStandaloneHistory"}:
+                # These features require explicit application preferences;
+                # never turn a Git-backed settings mirror into an installed default.
                 continue
             prop = properties[f"{root}.{key}"]
             value = settings[name]
@@ -89,20 +93,22 @@ def render_package(settings: dict[str, object] | None = None) -> dict[str, objec
                 value = float(value)
             prop["default"] = value
 
+    other_views = {key: value for key, value in contributes["views"].items() if key != "scm"}
+    other_containers = contributes.get("viewsContainers", {})
     if settings["workspaceSearchActivityBar"]:
-        contributes["viewsContainers"] = {
+        contributes["viewsContainers"] = {**other_containers,
             "activitybar": [
                 {
                     "id": STANDALONE_CONTAINER_ID,
                     "title": str(settings["workspaceSearchLabel"]),
                     "icon": "media/efs.svg",
-                }
+                },
+                *other_containers.get("activitybar", []),
             ]
         }
-        contributes["views"] = {STANDALONE_CONTAINER_ID: [workspace_view], "scm": companion_views}
+        contributes["views"] = {STANDALONE_CONTAINER_ID: [workspace_view], "scm": companion_views, **other_views}
     else:
-        contributes.pop("viewsContainers", None)
-        contributes["views"] = {"scm": [workspace_view, *companion_views]}
+        contributes["views"] = {"scm": [workspace_view, *companion_views], **other_views}
 
     return package
 
@@ -144,6 +150,30 @@ def transform_view_manifest(source, settings):
     return json.dumps(package, indent=2) + '\n'
 
 
+def build_revision_bytes(source: Path) -> bytes:
+    """Use the archived revision, or capture HEAD from the local source checkout."""
+    if source.name == "build-revision.json":
+        return source.read_bytes()
+    root = source.parent.parent
+    revision = ""
+    committed_at = ""
+    if (root / ".git").exists():
+        try:
+            metadata = subprocess.run(
+                ["git", "-C", str(root), "show", "-s", "--format=%H%n%ct", "HEAD"],
+                check=True, capture_output=True, text=True, timeout=5,
+            ).stdout.strip()
+            revision, _, committed_at = metadata.partition("\n")
+        except (OSError, subprocess.SubprocessError):
+            pass
+    if not re.fullmatch(r"[0-9a-f]{40}(?:[0-9a-f]{24})?", revision):
+        revision = ""
+    payload = {"commit": revision}
+    if revision and committed_at.isdigit():
+        payload["committed_at"] = int(committed_at)
+    return (json.dumps(payload) + "\n").encode("utf-8")
+
+
 def source_files(root: Path | None = None) -> dict[Path, Path]:
     here = root / "scripts" if root is not None else HERE
     source_root = root / "extension" if root is not None else SOURCE
@@ -154,6 +184,9 @@ def source_files(root: Path | None = None) -> dict[Path, Path]:
     # runtime_files includes extension/README.md with its third-party credits.
     files[Path("prune-merged-branches.py")] = here / "prune-merged-branches.py"
     files[Path("configurator.py")] = here / "configurator.py"
+    # The installed extension has no .git directory; retain its exact build SHA.
+    marker = here / "build-revision.json"
+    files[Path("build-revision.json")] = marker if marker.is_file() else here / "configurator.py"
     files[Path("welcome-tour.py")] = here / "welcome-tour.py"
     files[Path("importaliases.py")] = here / "importaliases.py"
     files[Path("github-apps.py")] = here / "github-apps.py"
@@ -170,10 +203,27 @@ def source_files(root: Path | None = None) -> dict[Path, Path]:
     files[Path("codex-colors.py")] = here / "codex-colors.py"
     files[Path("ai-commit.py")] = here / "ai-commit.py"
     files[Path("coreml-backend.py")] = here / "coreml-backend.py"
+    files[Path("ollama-concurrency.py")] = here / "ollama-concurrency.py"
+    files[Path("ollama-scheduler.py")] = here / "ollama-scheduler.py"
+    files[Path("model-keep-alive.json")] = here / "model-keep-alive.json"
     files[Path("background-commit.py")] = here / "background-commit.py"
+    files[Path("sensitive-commit-scan.py")] = here / "sensitive-commit-scan.py"
+    files[Path("sensitive-context.py")] = here / "sensitive-context.py"
+    files[Path("sensitive-media.py")] = here / "sensitive-media.py"
+    files[Path("sensitive-media.swift")] = here / "sensitive-media.swift"
+    files[Path("sensitive-scan.py")] = here / "sensitive-scan.py"
+    files[Path("sensitive-cache.py")] = here / "sensitive-cache.py"
+    files[Path("sensitive-audit.py")] = here / "sensitive-audit.py"
+    files[Path("sensitive-local.py")] = here / "sensitive-local.py"
+    files[Path("sensitive-policy.py")] = here / "sensitive-policy.py"
+    files[Path("sensitive-policy-settings.py")] = here / "sensitive-policy-settings.py"
+    files[Path("bip39-english.json")] = here / "bip39-english.json"
     files[Path("wrapper-dependencies.py")] = here / "wrapper-dependencies.py"
     files[Path("cloud-repo-sync.py")] = here / "cloud-repo-sync.py"
-    files[Path("pony-git-publish.js")] = here.parent / "extension/commits/pony-git-publish.js"
+    files[Path("pony-git-publish.js")] = here.parent / "extension/commits/pony/publish.js"
+    files[Path("push-protection.js")] = here.parent / "extension/commits/push-protection.js"
+    files[Path("sensitive-review.js")] = here.parent / "extension/commits/sensitive-review.js"
+    files[Path("push-protection.py")] = here / "push-protection.py"
     files[Path("merged-branch.py")] = here / "merged-branch.py"
     files[Path("post-commit-spellcheck.py")] = here / "post-commit-spellcheck.py"
     files[Path("sweetiebot-async-commit.py")] = here / "sweetiebot-async-commit.py"
@@ -182,14 +232,25 @@ def source_files(root: Path | None = None) -> dict[Path, Path]:
     files[Path("branch-names.py")] = here / "branch-names.py"
     files[Path("branch-name-packs.json")] = here / "branch-name-packs.json"
     files[Path("local-setup.py")] = here / "local-setup.py"
+    # Preserve all managed script resources for update-time repair.
+    for relative, source in script_runtime_files(here).items():
+        files[Path("codex-customizations/scripts") / relative] = source
+    if root is None:
+        # The executable extension also needs the complete wrapper closure.
+        from wrapper_dependencies import runtime_sources
+        for name, source in runtime_sources(here).items():
+            files.setdefault(Path(name), source)
     # Preserve the installer's relative asset layout for update-time repair.
-    for directory, suffixes in (("scripts", {".py", ".json"}), ("assets/codex", {".js", ".css"}), ("assets/imgs", {".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg", ".avif", ".ico", ".md"}), ("assets/browser", {".js"}), ("assets/github", {".js"}), ("assets/workbench", {".js", ".css"})):
+    for directory, suffixes in (("assets/codex", {".js", ".css"}), ("assets/imgs", {".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg", ".avif", ".ico", ".md"}), ("assets/browser", {".js"}), ("assets/github", {".js"}), ("assets/workbench", {".js", ".css"})):
         for source in (here.parent / directory).rglob("*"):
             if source.is_file() and source.suffix.lower() in suffixes:
                 files[Path("codex-customizations") / source.relative_to(here.parent)] = source
     # Retain every extension runtime file for future repairs, not only known suffixes.
     for relative, source in runtime_files(here.parent / "extension", allow_missing=root is not None).items():
         files[Path("codex-customizations/extension") / relative] = source
+    # Local installs generate the marker without adding it to the checkout.
+    # Bundle it for offline repairs too, which run without the source .git.
+    files[Path("codex-customizations/scripts/build-revision.json")] = files[Path("build-revision.json")]
     return dict(sorted(files.items()))
 
 
@@ -200,6 +261,8 @@ def expected_bytes(
 ) -> bytes:
     if relative == Path("package.json"):
         return (json.dumps(render_package(settings), indent=2) + "\n").encode()
+    if relative in (Path("build-revision.json"), Path("codex-customizations/scripts/build-revision.json")):
+        return build_revision_bytes(source)
     return source.read_bytes()
 
 
@@ -301,7 +364,7 @@ def sync_extension(
     for relative, source in source_files().items():
         if relative.parent != Path("."):
             (temp / relative.parent).mkdir(parents=True, exist_ok=True)
-        if relative == Path("package.json"):
+        if relative in (Path("package.json"), Path("build-revision.json"), Path("codex-customizations/scripts/build-revision.json")):
             (temp / relative).write_bytes(expected_bytes(relative, source, settings))
         else:
             shutil.copy2(source, temp / relative)

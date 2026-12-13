@@ -12,6 +12,8 @@ for _sb_parent in _sb_path(__file__).resolve().parents:
         break
 
 import io
+import json
+import subprocess
 from pathlib import Path
 import tarfile
 import tempfile
@@ -44,6 +46,61 @@ class UpdateTests(unittest.TestCase):
         self.import_check.start()
         self.addCleanup(self.import_check.stop)
 
+    def test_locked_cache_fetch_recovers_without_touching_existing_lock(self):
+        for lock_name in ('shallow.lock', 'FETCH_HEAD.lock'):
+            with self.subTest(lock=lock_name), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                repository = root / 'upstream.git'
+                repository.mkdir()
+                lock = repository / lock_name
+                lock.write_bytes(b'owned by another fetch')
+                payload = {'scripts/install.py': 'installer', 'scripts/update.py': 'updater',
+                           'scripts/repair.py': 'repair --core-only'}
+                calls = []
+
+                def run_git(target, *args):
+                    calls.append((target, args))
+                    if args[0] == 'fetch' and target == repository:
+                        raise subprocess.CalledProcessError(128, 'git', stderr=(
+                            f"fatal: Unable to create '{lock}': File exists.\n".encode()))
+                    if args[0] == 'show':
+                        return b'abc\n1700000000\n'
+                    if args[0] == 'archive':
+                        return archive(payload)
+                    return b''
+
+                with patch.object(update, 'git', side_effect=run_git):
+                    installer, revision = update.prepare_update(root, force=True)
+                self.assertEqual(revision, 'abc')
+                self.assertEqual(installer.read_text(), 'installer')
+                self.assertEqual(json.loads((root / 'candidate/scripts/build-revision.json').read_text()),
+                                 {'commit': 'abc', 'committed_at': 1700000000})
+                self.assertEqual(lock.read_bytes(), b'owned by another fetch')
+                recovery = next(target for target, args in calls if args[0] == 'init')
+                self.assertNotEqual(recovery, repository)
+                self.assertFalse(recovery.exists(), 'temporary recovery cache must be cleaned up')
+                self.assertEqual([target for target, args in calls if args[0] == 'fetch'],
+                                 [repository, recovery])
+
+    def test_fetch_errors_do_not_retry_indefinitely_or_hide_other_failures(self):
+        for detail, attempts in ((b'fatal: network unavailable', 1),
+                                 (b"fatal: Unable to create '/cache/shallow.lock': File exists.", 2)):
+            with self.subTest(detail=detail), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                (root / 'upstream.git').mkdir()
+                failure = subprocess.CalledProcessError(128, 'git', stderr=detail)
+
+                def run_git(_target, *args):
+                    if args[0] == 'fetch':
+                        raise failure
+                    return b''
+
+                with patch.object(update, 'git', side_effect=run_git) as run:
+                    with self.assertRaises(subprocess.CalledProcessError):
+                        update.prepare_update(root, force=True)
+                self.assertEqual(sum(call.args[1] == 'fetch' for call in run.call_args_list), attempts)
+                self.assertEqual(list(root.glob('upstream-recovery-*')), [])
+
     def test_installer_import_check_catches_runtime_errors_without_running_main(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -52,14 +109,84 @@ class UpdateTests(unittest.TestCase):
             installer.write_text('raise TypeError("unsupported annotation")\n')
             self.assertFalse(self.real_import_check(root))
             installer.write_text('if __name__ == "__main__":\n    raise RuntimeError("must not install")\n')
+            scripts = installer.parent
+            (scripts / 'wrapper_dependencies.py').write_text(
+                'def wrapper_files(*args):\n    return {}\n')
+            manifest = root / 'package.json'
+            manifest.write_text('{}')
+            (scripts / 'workspace_search.py').write_text(
+                'from pathlib import Path\n'
+                'def source_files():\n    return {Path("package.json"): Path("../package.json")}\n')
             self.assertTrue(self.real_import_check(root))
+            manifest.unlink()
+            self.assertFalse(self.real_import_check(root))
+
+    def test_candidate_preflight_rejects_missing_wrapper_resource(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            scripts = root / 'scripts'
+            scripts.mkdir()
+            repo = Path(update.__file__).resolve().parent.parent
+            for source in wrapper_dependencies.wrapper_files(
+                    repo / 'scripts', Path('git-wrapper')).values():
+                target = root / source.relative_to(repo)
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_bytes(source.read_bytes())
+            (scripts / 'install.py').write_text(
+                'import importaliases\nimportaliases.install()\n')
+            (root / 'package.json').write_text('{}')
+            (scripts / 'workspace_search.py').write_text(
+                'from pathlib import Path\n'
+                'def source_files():\n    return {Path("package.json"): Path("../package.json")}\n')
+            self.assertTrue(self.real_import_check(root))
+            (scripts / 'sensitive-media.swift').unlink()
+            self.assertFalse(self.real_import_check(root))
+
+    def test_new_script_resource_formats_survive_all_packaging_paths(self):
+        import build_installer_app
+        entries = {
+            'scripts/future/renderer.wasm': 'runtime bytes',
+            'scripts/future/helper': 'extensionless resource',
+            'scripts/sensitive-media.swift': 'native helper',
+            'scripts/config.env': 'local config',
+            'scripts/.env.local': 'local config',
+            'scripts/__pycache__/cache.pyc': 'cache',
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            update.extract_sources(archive(entries), root)
+            repair = update.source_files(root)
+            with patch.object(build_installer_app, 'ROOT', root):
+                signed = build_installer_app.source_files()
+            for name, content in entries.items():
+                relative = Path(name)
+                if name in ('scripts/config.env', 'scripts/.env.local',
+                            'scripts/__pycache__/cache.pyc'):
+                    self.assertFalse((root / relative).exists())
+                    continue
+                self.assertEqual((root / relative).read_text(), content)
+                self.assertEqual(repair[Path('codex-customizations') / relative], root / relative)
+                self.assertEqual(signed[relative], root / relative)
+
+    def test_local_script_packaging_excludes_untracked_files(self):
+        import extension_assets
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            scripts = root / 'scripts'
+            scripts.mkdir()
+            subprocess.run(['git', 'init', '-q', str(root)], check=True)
+            (scripts / 'runtime.wasm').write_text('tracked resource')
+            (scripts / 'private.json').write_text('untracked local file')
+            subprocess.run(['git', '-C', str(root), 'add', 'scripts/runtime.wasm'], check=True)
+            self.assertEqual(extension_assets.script_runtime_files(scripts),
+                             {Path('runtime.wasm'): scripts / 'runtime.wasm'})
 
     def test_manual_rebuild_rejects_an_unloadable_release(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             (root / 'upstream.git').mkdir()
             payload = {'scripts/install.py': 'installer', 'scripts/update.py': 'updater',
-                       'scripts/repair.py': 'repair'}
+                       'scripts/repair.py': 'repair --core-only'}
             with patch.object(update, 'git', side_effect=[b'', b'abc\n', archive(payload)]), \
                     patch.object(update, 'installer_imports', return_value=False):
                 self.assertIsNone(update.prepare_update(root, force=True))
@@ -193,7 +320,7 @@ class UpdateTests(unittest.TestCase):
                     update.THINKING_ASSET.as_posix(): 'thinking guard'}
                 if supports_updates:
                     payload['scripts/update.py'] = 'updater'
-                    payload['scripts/repair.py'] = 'repair'
+                    payload['scripts/repair.py'] = 'repair --core-only'
                 with patch.object(update, 'git', side_effect=[b'', b'', b'abc\n', archive(payload)]):
                     result = update.prepare_update(root)
                 self.assertEqual(result is not None, supports_updates)
@@ -204,7 +331,7 @@ class UpdateTests(unittest.TestCase):
                 root = Path(directory)
                 (root / 'upstream.git').mkdir()
                 payload = {
-                    'scripts/install.py': 'installer', 'scripts/repair.py': 'repair',
+                    'scripts/install.py': 'installer', 'scripts/repair.py': 'repair --core-only',
                     'scripts/update.py': 'FORMATS = {"extension": {".js", ".html"}}',
                     'scripts/workspace-search.py': 'FORMATS = {"extension": {".js", ".html"}}',
                     'extension/codex/draft-handoff.js': 'handoff',
@@ -225,7 +352,7 @@ class UpdateTests(unittest.TestCase):
             root = Path(directory)
             (root / 'upstream.git').mkdir()
             payload = {'scripts/install.py': 'installer', 'scripts/update.py': 'updater',
-                       'scripts/repair.py': 'repair'}
+                       'scripts/repair.py': 'repair --core-only'}
             for force in (False, True):
                 with patch.object(update, 'git', side_effect=[b'', b'abc\n', archive(payload)]):
                     result = update.prepare_update(root, force=force)
@@ -236,9 +363,10 @@ class UpdateTests(unittest.TestCase):
             root = Path(directory)
             (root / 'upstream.git').mkdir()
             payload = {'scripts/install.py': 'installer', 'scripts/update.py': 'updater',
-                       'scripts/repair.py': 'repair',
+                       'scripts/repair.py': 'repair --core-only',
                        update.THINKING_ASSET.as_posix(): 'thinking guard'}
-            for profile in (None, 'SHARED_BROWSER_PROFILE = 2', update.SHARED_PROFILE_MARKER):
+            for profile in (None, 'SHARED_BROWSER_PROFILE = 5', 'SHARED_BROWSER_PROFILE = 6',
+                            update.SHARED_PROFILE_MARKER):
                 if profile is not None:
                     payload[update.SHARED_PROFILE_SOURCE.as_posix()] = profile
                 for force in (False, True):
@@ -246,6 +374,21 @@ class UpdateTests(unittest.TestCase):
                             update, 'git', side_effect=[b'', b'abc\n', archive(payload)]):
                         result = update.prepare_update(root, force=force)
                     self.assertEqual(result is not None, force or profile == update.SHARED_PROFILE_MARKER)
+
+    def test_automatic_update_retains_local_first_recovery_until_published(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / 'upstream.git').mkdir()
+            payload = {'scripts/install.py': 'installer', 'scripts/update.py': 'updater',
+                       'scripts/repair.py': 'older repair',
+                       update.THINKING_ASSET.as_posix(): 'thinking guard',
+                       update.SHARED_PROFILE_SOURCE.as_posix(): update.SHARED_PROFILE_MARKER}
+            for force in (False, True):
+                with patch.object(update, 'git', side_effect=[b'', b'abc\n', archive(payload)]):
+                    self.assertEqual(update.prepare_update(root, force=force) is not None, force)
+            payload['scripts/repair.py'] = 'repair --core-only'
+            with patch.object(update, 'git', side_effect=[b'', b'abc\n', archive(payload)]):
+                self.assertIsNotNone(update.prepare_update(root))
 
     def test_same_revision_repairs_missing_or_stale_installed_sources(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -256,32 +399,34 @@ class UpdateTests(unittest.TestCase):
             (cache / 'installed-revision').write_text('abc\n')
             payload = {
                 'scripts/install.py': 'installer', 'scripts/update.py': 'updater',
-                'scripts/repair.py': 'repair', 'scripts/codex-composer.py': 'new placeholders',
+                'scripts/repair.py': 'repair --core-only', 'scripts/codex-composer.py': 'new placeholders',
                 update.SHARED_PROFILE_SOURCE.as_posix(): update.SHARED_PROFILE_MARKER,
                     update.THINKING_ASSET.as_posix(): 'thinking guard',
                 'scripts/ai-commit.py': 'current Git wrapper',
                 'scripts/sweetiebot-async-commit.py': 'current async helper',
                 'scripts/post-commit-spellcheck.py': 'current spellcheck helper',
-                'extension/commits/post-commit-spellcheck-notice.js': 'current notice handler',
+                'extension/commits/spellcheck/post-commit-notice.js': 'current notice handler',
                 'extension/package.json': '{"publisher":"pony-factor","name":"sweetiebot-scm","version":"0.3.2"}',
             }
             # Model a complete published runtime, not only the historically
             # hard-coded three modules. The updater checks every local import.
             script_dir = Path(update.__file__).resolve().parent
-            payload.update({f"scripts/{name}": source.read_text()
-                            for name, source in wrapper_dependencies.runtime_sources(script_dir).items()})
-            payload["extension/commits/pony-git-publish.js"] = (
-                script_dir.parent / "extension/commits/pony-git-publish.js").read_text()
+            payload.update({source.relative_to(script_dir.parent).as_posix(): source.read_text()
+                            for source in wrapper_dependencies.wrapper_files(script_dir, Path('git-wrapper')).values()})
             destination = extensions / 'pony-factor.sweetiebot-scm-0.3.2'
             installed = destination / 'codex-customizations'
             wrapper = root / 'bin/scm-toolkit-git'
             helper = wrapper.with_name(wrapper.name + '-spellcheck.py')
 
             def prepare(force=False):
-                with patch.object(update, 'git', side_effect=[b'', b'abc\n', archive(payload)]), patch.dict(update.os.environ, {'SCM_TOOLKIT_AI_WRAPPER_PATH': str(wrapper)}), patch.object(Path, 'home', return_value=root):
+                with patch.object(update, 'git', side_effect=[b'', b'abc\n1795000000\n', archive(payload)]), patch.dict(update.os.environ, {'SCM_TOOLKIT_AI_WRAPPER_PATH': str(wrapper)}), patch.object(Path, 'home', return_value=root):
                     return update.prepare_update(cache, extensions, force=force)
 
             self.assertIsNotNone(prepare())
+            self.assertEqual(
+                json.loads((cache / "candidate/scripts/build-revision.json").read_text()),
+                {"commit": "abc", "committed_at": 1795000000},
+            )
             update.extract_sources(archive(payload), installed)
             # Matching bundle metadata is insufficient without active runtime files.
             self.assertIsNotNone(prepare())
@@ -314,7 +459,7 @@ class UpdateTests(unittest.TestCase):
             self.assertIsNotNone(prepare())
             legacy.with_name(legacy.name + '-spellcheck.py').symlink_to(helper)
             self.assertIsNone(prepare())
-            for target in [destination / 'commits' / 'post-commit-spellcheck-notice.js', destination / 'ai-commit.py', wrapper, helper, async_helper]:
+            for target in [destination / 'commits' / 'spellcheck' / 'post-commit-notice.js', destination / 'ai-commit.py', wrapper, helper, async_helper]:
                 expected = target.read_bytes()
                 target.write_text('stale runtime')
                 self.assertIsNotNone(prepare())

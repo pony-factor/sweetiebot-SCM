@@ -5,12 +5,13 @@ const vm = require('node:vm');
 const { EventEmitter } = require('node:events');
 
 async function run() {
-  const children = [], calls = [], errors = [], updates = [];
+  const children = [], calls = [], errors = [], updates = [], notices = [];
   let managedActivityStops = 0;
   const state = new Map();
   const workspaceState = new Map();
   let available = true, failOpen = false;
   let extensionAutoUpdate = 'off';
+  let pushAfterCommit = false;
   const vscode = {
     ConfigurationTarget: { Global: 1 },
     workspace: { getConfiguration(root) {
@@ -33,14 +34,29 @@ async function run() {
           if (root === 'sweetiebot.workspaceSearch' && key === 'resultLimit') return 35;
           return fallback;
         },
-        async update(key, value, target) { updates.push({root, key, value, target}); }
+        inspect(key) {
+          if (root === 'sweetiebot' && key === 'prewarmModels') {
+            return {globalValue: ['local:7b'], workspaceValue: ['workspace:ignored']};
+          }
+        },
+        async update(key, value, target) {
+          // The configurator runs in a separate VM realm; compare array contents here.
+          updates.push({root, key, value: Array.isArray(value) ? Array.from(value) : value, target});
+        }
       };
     } },
     Uri: { joinPath: (_, file) => ({ fsPath: `/extension/${file}` }) },
-    window: { showErrorMessage: message => errors.push(message) },
+    window: { showErrorMessage: message => errors.push(message),
+      showInformationMessage: async message => { notices.push(message); } },
     commands: {
       async getCommands() { return available ? ['workbench.action.browser.open'] : []; },
-      async executeCommand(id, options) {
+      async executeCommand(id, options, value) {
+        if (id === 'sweetiebot.pushAfterCommit') {
+          assert.equal(options, undefined);
+          assert.equal(typeof value, 'boolean');
+          pushAfterCommit = value;
+          return;
+        }
         calls.push({ id, options });
         if (failOpen) throw new Error('Browser failed');
       }
@@ -52,9 +68,10 @@ async function run() {
       if (name === 'vscode') return vscode;
       if (name === 'node:os') return { homedir: () => '/stable-home' };
       if (name === 'node:path') return require('node:path');
-      if (name === './codex/kefania-close-position') return require('../../extension/codex/kefania-close-position');
+      if (name === './codex/kefania/close-position') return require('../../extension/codex/kefania/close-position');
+      if (name === './commits/push-preference') return { getPushAfterCommit: () => pushAfterCommit };
       if (name === './ui/extension-cache') return { invalidateUserExtensionCache() {} };
-      if (name === './branches/workspace-activity') {
+      if (name === './branches/workspace/activity') {
         return { stopManagedWindowActivity: async () => { managedActivityStops++; } };
       }
       if (name === './ui/python-runtime') {
@@ -71,6 +88,7 @@ async function run() {
         ]);
         const current = JSON.parse(args[3]);
         assert.equal(current.vscodeSettings.openPanelOnStartup, false);
+        assert.deepEqual(current.vscodeSettings.prewarmModels, ['local:7b']);
         assert.equal(current.vscodeSettings.autoPublishNewBranches, true);
         assert.equal(current.vscodeSettings.automaticWorkspaceCleanup, true);
         assert.equal(current.vscodeSettings.messagePlaceholder, 'Commit here');
@@ -86,7 +104,7 @@ async function run() {
         assert.equal(current.extensionUpdateSettings.autoCheckUpdates, false);
         assert.equal(current.workspaceSearch.resultLimit, 35);
         assert.equal(current.editorSettings['inlineSuggest.enabled'], true);
-        assert.equal(current.gitSettings.postCommitCommand, 'none');
+        assert.equal(current.gitSettings.postCommitCommand, pushAfterCommit ? 'push' : 'none');
         assert.equal(options.cwd, '/stable-home', 'The settings server must outlive extension directory replacement');
         assert.equal(options.stdio[1], 'pipe');
         const child = new EventEmitter();
@@ -153,6 +171,7 @@ async function run() {
     workspaceSearch: saved,
     vscodeSettings: {
       openPanelOnStartup: true,
+      prewarmModels: ['new:7b', 'small:3b'],
       autoPublishNewBranches: true,
       automaticWorkspaceCleanup: false,
       messagePlaceholder: 'Type a commit message',
@@ -174,6 +193,7 @@ async function run() {
       root: 'sweetiebot.workspaceSearch', key, value, target: 1
     })),
     {root: 'sweetiebot', key: 'openPanelOnStartup', value: true, target: 1},
+    {root: 'sweetiebot', key: 'prewarmModels', value: ['new:7b', 'small:3b'], target: 1},
     {root: 'sweetiebot', key: 'autoPublishNewBranches', value: true, target: 1},
     {root: 'sweetiebot', key: 'automaticWorkspaceCleanup', value: false, target: 1},
     {root: 'sweetiebot', key: 'messagePlaceholder', value: 'Type a commit message', target: 1},
@@ -186,9 +206,9 @@ async function run() {
     {root: 'update', key: 'mode', value: 'manual', target: 1},
     {root: 'extensions', key: 'autoCheckUpdates', value: true, target: 1},
     {root: 'extensions', key: 'autoUpdate', value: 'on', target: 1},
-    {root: 'editor', key: 'inlineSuggest.enabled', value: false, target: 1},
-    {root: 'git', key: 'postCommitCommand', value: 'push', target: 1}
+    {root: 'editor', key: 'inlineSuggest.enabled', value: false, target: 1}
   ]);
+  assert.equal(pushAfterCommit, true, 'Saving Push updates the workspace preference without writing Git configuration');
   assert.equal(calls.length, 2, 'Saving settings must apply them without reopening the browser');
   updates.length = 0;
   extensionAutoUpdate = false;
@@ -223,6 +243,12 @@ async function run() {
   children[2].stdout.emit('data', '{"rebuildComplete":false}\n');
   await tick();
   assert(!calls.some(call => call.id === 'workbench.action.reloadWindow'));
+  children[2].stdout.emit('data', '{"rebuildComplete":true,"restartRequired":true}\n');
+  await tick();
+  assert.match(notices.pop(), /Fully quit VS Code/);
+  assert(!children[2].killed, 'Keep restart instructions available in settings');
+  assert(!calls.some(call => call.id === 'workbench.action.reloadWindow'),
+    'Browser main-process changes cannot be applied by reloading a window');
   children[2].stdout.emit('data', '{"rebuildComplete":true}\n{"rebuildComplete":true}\n');
   await tick();
   assert.equal(children[2].killed, true, 'Stop the owning settings server before reloading');

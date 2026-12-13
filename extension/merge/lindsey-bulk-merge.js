@@ -59,6 +59,8 @@ function validateResult(result, selection) {
 
 async function invokeLindseyBulkMerge(script, selection, token, runner = exec,
   { env = process.env, roleToken = getRoleInstallationToken } = {}) {
+  // This external legacy CLI generates and publishes server-side commits.
+  if (runner === exec) require('../commits/push-protection').requireInspectablePublication();
   const appToken = separateAppsEnabled(env)
     ? (await roleToken('lindsey', selection.repository, { env })).token : token;
   if (typeof appToken !== 'string' || !appToken) throw new Error('Lindsey GitHub authentication is unavailable.');

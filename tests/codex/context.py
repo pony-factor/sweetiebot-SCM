@@ -13,6 +13,8 @@ for _sb_parent in _sb_path(__file__).resolve().parents:
 
 import unittest
 import tempfile
+import shutil
+import subprocess
 from pathlib import Path
 from unittest.mock import patch
 
@@ -31,6 +33,14 @@ class CodexContextTests(unittest.TestCase):
                 patched = codex_context.transform(original, kind)
                 self.assertEqual(codex_context.transform(patched, kind), patched)
                 self.assertEqual(codex_context.transform(patched, kind, False), original)
+
+    @unittest.skipUnless(shutil.which("node"), "Node is required to validate JavaScript syntax")
+    def test_bootstrap_preserves_const_initializer_syntax(self):
+        original = 'const api=acquireVsCodeApi();'
+        patched = codex_context.transform(original, 'webview')
+        result = subprocess.run(['node', '--check'], input=patched, text=True, capture_output=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(codex_context.transform(patched, 'webview', False), original)
 
     def test_reset_continuation_is_a_settings_toggle_not_a_composer_button(self):
         source = 'function init(){api=acquireVsCodeApi()}'
