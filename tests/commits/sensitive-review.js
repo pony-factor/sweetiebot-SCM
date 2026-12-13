@@ -18,6 +18,15 @@ const secondSignal = { ...row, origin: 'gitleaks', location: { ...row.location, 
 assert.equal(groupRows([row, secondSignal]).get(commit).size, 1);
 const html = reportHtml({ findings: [row], issues: [] });
 assert.match(html, /Commit 111111111111/);
+assert.match(html, /1 commit · 1 affected object · 1 finding/);
+assert.match(html, /<details class="commit" open>/);
+assert.match(html, /<details class="file" open>/);
+assert.match(html, /<span class="metadata">Local vision model · Page or image 3 · Line 5/);
+assert.doesNotMatch(html, /<h4>|max-width: 860px/);
+const multiple = reportHtml({ findings: [row, secondSignal], issues: [] });
+assert.match(multiple, /1 commit · 1 affected object · 2 findings/);
+assert.match(multiple, /data-action="open" data-index="1"/);
+assert.doesNotMatch(multiple, /untrusted-fixture-photo|redacted-fixture-value/);
 assert.match(html, /Page or image 3 · Line 5/);
 assert.match(html, /Authorize this push once/);
 assert.match(html, /Open working file/);
