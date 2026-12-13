@@ -205,7 +205,7 @@ async function fixture({protectedBase=false,rules=[],failed=false,pending=false,
       git:localGit,localGitMerge:true,requireSignedCommit,directLocal,
       nativeAPI:appMode?()=>assert.fail('App merges never borrow the human native API'):userGraphQL?api:undefined,
       getAppActor:async()=>{if(directLocal)assert.fail('Ordinary local squash must not resolve Lindsey credentials');return appMode?{api,gitToken:async()=> 'fixture-app-token',author:bot}:null;},
-      expected:{headSha,baseSha,head:'feature',base:'main',title:'✨ Complete feature'},
+      expected:{headSha,baseSha,head:'feature',base:'main',title:prepared?'✨ Complete feature (#1)':'✨ Complete feature'},
       publicationDirectory:path.join(root,'receipts'),
       temporaryDirectory:()=>fs.mkdtemp(path.join(root,'executor-')),...options});
     if(directLocal) {

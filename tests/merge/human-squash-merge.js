@@ -142,11 +142,11 @@ async function main() {
   let preparedDelegations = 0;
   assert((await humanSquashMerge('owner/repo', 12, {
     api: prepared.api, allowHistoryRewrite: true, requireSignedCommit: true,
-    trailerSeparatorStyle: 'single-newline',
+    trailerSeparatorStyle: 'underscores',
     localMerge: async (repository, number, options) => {
       preparedDelegations++;
       assert.equal(options.requireSignedCommit, true);
-      assert.equal(options.trailerSeparatorStyle, 'single-newline');
+      assert.equal(options.trailerSeparatorStyle, 'underscores');
       return localSuccess(repository, number, options);
     }
   })).merged);

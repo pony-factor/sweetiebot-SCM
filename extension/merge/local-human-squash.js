@@ -207,7 +207,6 @@ async function humanSquashMerge(repository, number, {
     };
     const runInspectedMerge = async (route, verb, body, request) => {
       if (!publicationPlan) throw Error('An inspectable local Git publication plan is required.');
-      const credential = typeof gitToken === 'function' ? await gitToken() : gitToken;
       const inspected = await inspectPublicationPlan(exec, {
         root: publicationPlan.root, url: publicationPlan.url,
         localSha: publicationPlan.localSha, remoteSha: publicationPlan.baseSha,
@@ -215,7 +214,6 @@ async function humanSquashMerge(repository, number, {
         remoteRef: 'refs/heads/' + base, endpoint: route, method: verb, body,
         treeSha: publicationPlan.treeSha, baseSha: publicationPlan.baseSha,
         headSha: publicationPlan.headSha, message: publicationPlan.message,
-        env: credential ? { GH_TOKEN: credential, GITHUB_TOKEN: credential } : {},
         beforeReviewRetry: verifyPlanSnapshot
       });
       await verifyPlanSnapshot();
@@ -568,7 +566,7 @@ async function humanSquashMerge(repository, number, {
           const treeSha = await inRepo('rev-parse', originalSha + '^{tree}');
           const plan = await createNativePublicationPlan(treeSha, originalSha, existing,
             { requireHeadBasedOnBase: true, preserveAuthor: true });
-          return finish(originalSha, existing, 'rebase', plan);
+          return await finish(originalSha, existing, 'rebase', plan);
         }
       }
       if (!directLocal && operation === 'merge' && !nativeSquash && original.mergeable === true && !needsResolution) {
@@ -578,7 +576,7 @@ async function humanSquashMerge(repository, number, {
       if (nativeSquash) {
         const treeSha = await inRepo('rev-parse', liveHead + '^{tree}');
         const plan = await createNativePublicationPlan(treeSha, originalSha, preparedMessage);
-        return finish(originalSha, preparedMessage, 'squash', plan);
+        return await finish(originalSha, preparedMessage, 'squash', plan);
       }
     }
     const migrations = operation === 'sync' ? await discoverReferenceMigrations(inRepo, liveHead, liveBase) : [];
@@ -823,7 +821,7 @@ async function humanSquashMerge(repository, number, {
       if (operation === 'merge' && nativeSquash) {
         const treeSha = await inRepo('rev-parse', prepared.sha + '^{tree}');
         const plan = await createNativePublicationPlan(treeSha, prepared.sha, preparedMessage);
-        return finish(prepared.sha, preparedMessage, 'squash', plan);
+        return await finish(prepared.sha, preparedMessage, 'squash', plan);
       }
       return { merged: false, additionalFiles, status: 'synced', number, sha: prepared.sha, previousHeadSha: originalSha,
         base, baseSha, resolutionCommits: prepared.commits,
