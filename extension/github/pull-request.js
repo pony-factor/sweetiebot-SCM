@@ -143,7 +143,7 @@ function matchSweetiebotPonyCatalog(branch, catalog) {
 async function readSweetiebotPony(branch, readFile = fs.readFile) {
   const candidates = [
     path.join(__dirname, '..', PONY_CATALOG_FILE),
-    path.join(__dirname, '../..', 'scripts', PONY_CATALOG_FILE),
+    path.join(__dirname, '../..', 'scripts', 'branches', 'name-packs.json'),
   ];
   for (const catalogPath of candidates) {
     try {

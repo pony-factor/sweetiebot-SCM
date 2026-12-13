@@ -168,7 +168,7 @@
       ],
       "syntax": [
         "extension/branches/name-selection.js",
-        "scripts/branch-names.py"
+        "scripts/branches/names.py"
       ]
     },
     "github-pr": {

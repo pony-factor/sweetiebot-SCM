@@ -21,8 +21,8 @@ double-clicked on macOS or run with `bash scripts/install.command`. It builds
 - `unified-memory-benchmark.py`: sample peak system-wide unified-memory use during a local workload on Apple Silicon.
 - `local-codex-commit.py`, `post-commit-spellcheck.py`, `commit-hotkey.py`: co-author commits, spellchecking, and shortcuts.
 - `commit-diagnostics-dashboard.py`, `sweetiebot-diagnostics.py`: operational diagnostics.
-- `branch-names.py`, `branch-name-packs.json`: branch-name selection and character packs.
-- `cloud-repo-sync.py`, `merged-branch.py`, `prune-merged-branches.py`: synchronization and branch maintenance.
+- `branches/names.py`, `branches/name-packs.json`: branch-name selection and character packs.
+- `branches/cloud-repo-sync.py`, `branches/merged.py`, `branches/prune-merged.py`: synchronization and branch maintenance.
 
 ## Codex and UI integrations
 
@@ -35,7 +35,7 @@ double-clicked on macOS or run with `bash scripts/install.command`. It builds
 ## Pull requests and CI
 
 - `github/apps.py`, `github/apps-ui.py`, `github/bot-avatars.py`: GitHub App integration and avatar rendering.
-- `github/pr.py`, `github/pr-reactions.py`, `browser-pr.py`: GitHub PR integration.
+- `github/pr.py`, `github/pr-reactions.py`, `github/browser-pr.py`: GitHub PR integration.
 - `ci/ci-test-runner.py`: CI inventory validation and suite execution.
 - `ci/ci-test-groups.json`: exclusive test-suite assignments and syntax checks.
 

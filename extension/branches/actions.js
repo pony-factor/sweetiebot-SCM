@@ -435,7 +435,7 @@ async function autoPullDefaultWorktree(repository, openRoots = new Set(), attemp
 
 async function cleanupMergedBranch(repository, branch) {
   const installedScript = path.join(__dirname, '../prune-merged-branches.py');
-  const script = existsSync(installedScript) ? installedScript : path.join(__dirname, '../../scripts/prune-merged-branches.py');
+  const script = existsSync(installedScript) ? installedScript : path.join(__dirname, '../../scripts/branches/prune-merged.py');
   await promisify(execFile)(process.platform === 'win32' ? 'python' : 'python3', [
     script, '--force', '--repo', repository.rootUri.fsPath, `--branch=${branch}`
   ], { timeout: 120000 });

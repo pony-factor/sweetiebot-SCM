@@ -30,7 +30,7 @@ from wrapper_dependencies import wrapper_files
 
 REMOTE = "https://github.com/pony-factor/sweetiebot-SCM.git"
 THINKING_ASSET = Path('assets/browser/maximize-thinking.js')
-SHARED_PROFILE_SOURCE = Path('scripts/browser-pr.py')
+SHARED_PROFILE_SOURCE = Path('scripts/github/browser-pr.py')
 SHARED_PROFILE_MARKER = 'SHARED_BROWSER_PROFILE = 7'
 FORMATS = {
     "scripts": None,  # Tracked resources may have any format.
@@ -213,8 +213,8 @@ def prepare_update(cache, extensions_dir=None, *, force=False):
             and not (candidate / THINKING_ASSET).is_file()):
         print('Published release predates maximum thinking; keeping the installed preview.', flush=True)
         return None
-    local_profile = Path(__file__).resolve().parent.parent / SHARED_PROFILE_SOURCE
-    published_profile = candidate / SHARED_PROFILE_SOURCE
+    local_profile = importaliases.source_path(Path(__file__).resolve().parent, 'browser-pr.py')
+    published_profile = importaliases.source_path(candidate / 'scripts', 'browser-pr.py')
     if (not force and local_profile.is_file()
             and SHARED_PROFILE_MARKER in local_profile.read_text()
             and (not published_profile.is_file()

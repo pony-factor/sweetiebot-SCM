@@ -52,7 +52,7 @@ function branchDisplayLabel(branch, catalog) {
 
 function ponyCatalog() {
   for (const file of [path.join(__dirname, '../branch-name-packs.json'),
-    path.join(__dirname, '../../', 'scripts', 'branch-name-packs.json')]) {
+    path.join(__dirname, '../../', 'scripts', 'branches', 'name-packs.json')]) {
     try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch { /* Optional display enrichment. */ }
   }
   return undefined;

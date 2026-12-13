@@ -40,6 +40,8 @@ def runtime_sources(directory):
     directory = Path(directory)
     candidates = {path.stem.replace("-", "_"): path for path in directory.glob("*.py") if path.is_file()}
     for filename in GROUPED_SOURCES:
+        if not filename.endswith(".py"):
+            continue
         source = source_path(directory, filename)
         if source.is_file():
             candidates[filename[:-3].replace("-", "_")] = source
@@ -68,7 +70,7 @@ def runtime_sources(directory):
     sources = {name.replace("_", "-") + ".py": source for name, source in modules.items()}
     for module, filename in RESOURCE_FILES.items():
         if module in modules:
-            resource = directory / filename
+            resource = source_path(directory, filename)
             if not resource.is_file():
                 raise RuntimeError(f"Git wrapper resource is missing: {filename}")
             sources[filename] = resource

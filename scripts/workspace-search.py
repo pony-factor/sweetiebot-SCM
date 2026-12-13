@@ -182,7 +182,7 @@ def source_files(root: Path | None = None) -> dict[Path, Path]:
     for icon_name, asset_path in IMAGE_SOURCES.items():
         files[Path("media") / icon_name] = image_root / asset_path
     # runtime_files includes extension/README.md with its third-party credits.
-    files[Path("prune-merged-branches.py")] = here / "prune-merged-branches.py"
+    files[Path("prune-merged-branches.py")] = importaliases.source_path(here, "prune-merged-branches.py")
     files[Path("configurator.py")] = here / "configurator.py"
     # The installed extension has no .git directory; retain its exact build SHA.
     marker = here / "build-revision.json"
@@ -219,18 +219,18 @@ def source_files(root: Path | None = None) -> dict[Path, Path]:
     files[Path("sensitive-policy-settings.py")] = here / "sensitive-policy-settings.py"
     files[Path("bip39-english.json")] = here / "bip39-english.json"
     files[Path("wrapper-dependencies.py")] = here / "wrapper-dependencies.py"
-    files[Path("cloud-repo-sync.py")] = here / "cloud-repo-sync.py"
+    files[Path("cloud-repo-sync.py")] = importaliases.source_path(here, "cloud-repo-sync.py")
     files[Path("pony-git-publish.js")] = here.parent / "extension/commits/pony/publish.js"
     files[Path("push-protection.js")] = here.parent / "extension/commits/push-protection.js"
     files[Path("sensitive-review.js")] = here.parent / "extension/commits/sensitive-review.js"
     files[Path("push-protection.py")] = here / "push-protection.py"
-    files[Path("merged-branch.py")] = here / "merged-branch.py"
+    files[Path("merged-branch.py")] = importaliases.source_path(here, "merged-branch.py")
     files[Path("post-commit-spellcheck.py")] = here / "post-commit-spellcheck.py"
     files[Path("sweetiebot-async-commit.py")] = here / "sweetiebot-async-commit.py"
     files[Path("sweetiebot-diagnostics.py")] = here / "sweetiebot-diagnostics.py"
     files[Path("local-codex-commit.py")] = here / "local-codex-commit.py"
-    files[Path("branch-names.py")] = here / "branch-names.py"
-    files[Path("branch-name-packs.json")] = here / "branch-name-packs.json"
+    files[Path("branch-names.py")] = importaliases.source_path(here, "branch-names.py")
+    files[Path("branch-name-packs.json")] = importaliases.source_path(here, "branch-name-packs.json")
     files[Path("local-setup.py")] = here / "local-setup.py"
     # Preserve all managed script resources for update-time repair.
     for relative, source in script_runtime_files(here).items():

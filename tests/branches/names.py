@@ -647,7 +647,7 @@ class BranchNamePackTests(unittest.TestCase):
 
         files = build_installer_app.source_files()
         self.assertEqual(
-            files[Path("scripts/branch-name-packs.json")],
+            files[Path("scripts/branches/name-packs.json")],
             branch_names.CATALOG_PATH,
         )
         self.assertIn(Path("assets/workbench/picker.js"), files)

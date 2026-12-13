@@ -17,7 +17,7 @@ import re
 
 START = '\n/* sweetiebot-browser-pr:start */\n'
 END = '\n/* sweetiebot-browser-pr:end */\n'
-ASSET = Path(__file__).resolve().parent.parent / 'assets/browser/pull-request-submit.js'
+ASSET = importaliases.script_directory(__file__).parent / 'assets/browser/pull-request-submit.js'
 THINKING_ASSET = ASSET.with_name('maximize-thinking.js')
 SPELLCHECK_ASSET = ASSET.with_name('spellcheck-bridge.js')
 BACKGROUND_ASSET = ASSET.with_name('pr-background.js')

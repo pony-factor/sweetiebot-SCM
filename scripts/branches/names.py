@@ -21,7 +21,7 @@ from pathlib import Path
 
 
 HERE = Path(__file__).resolve().parent
-CATALOG_PATH = HERE / "branch-name-packs.json"
+CATALOG_PATH = importaliases.source_path(importaliases.script_directory(__file__), "branch-name-packs.json")
 SAFE_NAME = re.compile(r"^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$")
 LEGACY_PACK_IDS = {
     "g4-founders-power-ponies": "g4-caricatures",

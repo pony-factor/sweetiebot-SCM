@@ -36,6 +36,12 @@ GROUPED_SOURCES = {
     "github-pr.py": "github/pr.py",
     "message-bar.py": "message-bar/runtime.py",
     "message-bar-configurator.py": "message-bar/configurator.py",
+    "branch-names.py": "branches/names.py",
+    "branch-name-packs.json": "branches/name-packs.json",
+    "merged-branch.py": "branches/merged.py",
+    "prune-merged-branches.py": "branches/prune-merged.py",
+    "cloud-repo-sync.py": "branches/cloud-repo-sync.py",
+    "browser-pr.py": "github/browser-pr.py",
 }
 GROUP_DIRECTORIES = frozenset(Path(relative).parts[0] for relative in GROUPED_SOURCES.values())
 
