@@ -57,7 +57,7 @@ function who(name,email,original=false) {
  // A historical Ollama placeholder is not a verified account-linked co-author.
  if(email.trim().toLowerCase()==='hello@ollama.com') return null;
  const id=(name+' '+email).toLowerCase();
- const tier=isCodex(name,email)?2:/codex-pony/.test(id)?4:/copilot/.test(id)?5:/ollama/.test(id)?6:/\[bot\]|bot@|dependabot|github.actions|web-flow/.test(id)?7:/openai|claude|gemini|ai.agent/.test(id)?8:original?0:1;
+ const tier=isCodex(name,email)?2:/codex-pony/.test(id)?4:/copilot/.test(id)?5:/ollama/.test(id)?6:(/\[bot\]|bot@|dependabot|github.actions|web-flow/.test(id)||email.trim().toLowerCase()==='368646427+spellcheck@users.noreply.github.com')?7:/openai|claude|gemini|ai.agent/.test(id)?8:original?0:1;
  return {name:name.trim(),email:email.trim(),tier};
 }
 function exactSquashTitle(title, num) {
