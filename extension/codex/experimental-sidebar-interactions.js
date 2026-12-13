@@ -97,10 +97,103 @@ function normalizeMcpElicitation(params) {
     fields.push(field);
   }
   return {
-    serverName: bounded(params.serverName, 120) || "MCP server",
-    message: bounded(params.message, 2000),
+    serverName: bounded(params.serverName, 120).replace(/[\u0000-\u001f\u007f]/g, " ") || "MCP server",
+    message: bounded(params.message, 2000).replace(/[\u0000-\u001f\u007f]/g, " "),
     fields
   };
+}
+
+
+function normalizeMcpElicitationUrl(params) {
+  if (params?.mode !== "url" || typeof params.serverName !== "string" || !params.serverName.trim() ||
+      typeof params.message !== "string" || !params.message.trim() || typeof params.url !== "string" ||
+      params.url.length > 4096 || (params.environmentId !== null && typeof params.environmentId !== "string") ||
+      typeof params.elicitationId !== "string" || !params.elicitationId.trim() || params.elicitationId.length > 256 ||
+      /[\u0000-\u001f\u007f]/.test(params.elicitationId)) return null;
+  return {
+    serverName: bounded(params.serverName.trim(), 120).replace(/[\u0000-\u001f\u007f]/g, " "),
+    environmentId: bounded(params.environmentId, 256).replace(/[\u0000-\u001f\u007f]/g, " "),
+    message: bounded(params.message, 2000).replace(/[\u0000-\u001f\u007f]/g, " "),
+    url: params.url,
+    elicitationId: params.elicitationId
+  };
+}
+
+function permissionPathLabel(value) {
+  if (!value || typeof value !== "object") return null;
+  if (value.type === "path" && typeof value.path === "string" && value.path.length <= 4096 && !/[\u0000-\u001f\u007f]/.test(value.path)) return value.path;
+  if (value.type === "glob_pattern" && typeof value.pattern === "string" && value.pattern.length > 0 && value.pattern.length <= 1024 && !/[\u0000-\u001f\u007f]/.test(value.pattern)) return "glob " + value.pattern;
+  if (value.type !== "special" || !value.value || typeof value.value !== "object") return null;
+  const special = value.value;
+  const subpath = typeof special.subpath === "string" && special.subpath.length <= 4096 && !/[\u0000-\u001f\u007f]/.test(special.subpath) ? special.subpath : "";
+  if (special.subpath != null && !subpath) return null;
+  if (special.kind === "root") return ":root";
+  if (special.kind === "minimal") return ":minimal";
+  if (special.kind === "project_roots") return ":workspace_roots" + (subpath ? "/" + subpath : "");
+  if (special.kind === "tmpdir") return ":tmpdir";
+  if (special.kind === "slash_tmp") return "/tmp";
+  if (special.kind === "unknown" && typeof special.path === "string" && special.path.length > 0 && special.path.length <= 4096 &&
+      !/[\u0000-\u001f\u007f]/.test(special.path)) return special.path + (subpath ? "/" + subpath : "");
+  return null;
+}
+
+
+function normalizePermissionPath(value) {
+  const label = permissionPathLabel(value);
+  if (!label) return null;
+  if (value.type === "path") return { label, value: { type: "path", path: value.path } };
+  if (value.type === "glob_pattern") return { label, value: { type: "glob_pattern", pattern: value.pattern } };
+  const special = value.value;
+  if (special.kind === "project_roots") return { label, value: { type: "special", value: { kind: special.kind, subpath: special.subpath ?? null } } };
+  if (special.kind === "unknown") return { label, value: { type: "special", value: { kind: special.kind, path: special.path, subpath: special.subpath ?? null } } };
+  return { label, value: { type: "special", value: { kind: special.kind } } };
+}
+
+function normalizeRequestedPermissions(value) {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  const permissions = {}, summary = [];
+  if (value.network !== null && value.network !== undefined) {
+    if (!value.network || typeof value.network !== "object" ||
+        (value.network.enabled !== null && typeof value.network.enabled !== "boolean")) return null;
+    permissions.network = { enabled: value.network.enabled };
+    summary.push("Network access: " + (value.network.enabled === true ? "enabled" : value.network.enabled === false ? "disabled" : "unchanged"));
+  }
+  if (value.fileSystem !== null && value.fileSystem !== undefined) {
+    const source = value.fileSystem;
+    if (!source || typeof source !== "object" || Array.isArray(source)) return null;
+    const fileSystem = {};
+    for (const key of ["read", "write"]) {
+      const paths = source[key];
+      if (paths !== null && (!Array.isArray(paths) || paths.length > 32 ||
+          paths.some(path => typeof path !== "string" || !path.length || path.length > 4096 || /[\u0000-\u001f\u007f]/.test(path)))) return null;
+      fileSystem[key] = paths === null ? null : paths.slice();
+      if (paths?.length) summary.push("Filesystem " + key + ": " + paths.map(path => bounded(path, 512)).join(", "));
+    }
+    if (source.globScanMaxDepth !== undefined) {
+      if (!Number.isInteger(source.globScanMaxDepth) || source.globScanMaxDepth < 0 || source.globScanMaxDepth > 4294967295) return null;
+      fileSystem.globScanMaxDepth = source.globScanMaxDepth;
+      summary.push("Glob scan maximum depth: " + source.globScanMaxDepth);
+    }
+    if (source.entries !== undefined) {
+      if (!Array.isArray(source.entries) || source.entries.length > 32) return null;
+      fileSystem.entries = [];
+      for (const entry of source.entries) {
+        const path = normalizePermissionPath(entry?.path);
+        if (!path || !["read", "write", "deny"].includes(entry.access)) return null;
+        fileSystem.entries.push({ path: path.value, access: entry.access });
+        summary.push("Filesystem " + entry.access + ": " + bounded(path.label, 512));
+      }
+    }
+    permissions.fileSystem = fileSystem;
+  }
+  const fileSystem = permissions.fileSystem;
+  const hasFileGrant = Boolean(fileSystem && (
+    (fileSystem.read?.length || 0) || (fileSystem.write?.length || 0) ||
+    (fileSystem.entries || []).some(entry => entry.access !== "deny")
+  ));
+  const hasGrant = permissions.network?.enabled === true || hasFileGrant;
+  if (!Object.keys(permissions).length || !hasGrant || !summary.length) return null;
+  return { permissions, summary };
 }
 
 function projectSubagentResult(thread, parentThreadId, childThreadId, cwd) {
@@ -114,4 +207,4 @@ function projectSubagentResult(thread, parentThreadId, childThreadId, cwd) {
   return selected?.text || null;
 }
 
-module.exports = { normalizeUserInputQuestions, normalizeMcpElicitation, projectSubagentResult };
+module.exports = { normalizeUserInputQuestions, normalizeMcpElicitation, normalizeMcpElicitationUrl, normalizeRequestedPermissions, projectSubagentResult };
