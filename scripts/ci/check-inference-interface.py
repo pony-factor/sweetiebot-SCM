@@ -51,7 +51,7 @@ INFERENCE_EXECUTION_ENDPOINT = re.compile(
 # a manager-owned adapter, the scheduler itself, or read-only control-plane code.
 DIRECT_TRANSPORT_OWNERS = {
     "extension/search/ollama.js": "Shared Node HTTP adapter; every provider request holds a shared scheduler lease.",
-    "scripts/ai-commit.py": "Commit and spellcheck wrappers send inference.request through the shared manager.",
+    "scripts/commits/ai.py": "Commit and spellcheck wrappers send inference.request through the shared manager.",
     "scripts/inference/manager.py": "The sole Ollama and Core ML provider manager; both backends acquire request_slot().",
     "scripts/inference/coreml-backend.py": "Core ML runner adapter invoked by inference-manager.py while its scheduler lease is held.",
     "scripts/configurator.py": "Settings model discovery, capability checks, and explicit pulls use request_slot().",
@@ -60,7 +60,7 @@ DIRECT_TRANSPORT_OWNERS = {
     "scripts/ollama/concurrency.py": "Readiness, recovery, and legacy-worker inventory only; no model execution.",
     "scripts/ollama/scheduler.py": "Shared scheduler implementation, residency probes, and idle-only maintenance.",
     "scripts/sensitive/context.py": "Local-only classifier transport; each provider request holds request_slot().",
-    "scripts/post-commit-spellcheck.py": "The embedded Inkwell loopback transport runs inside an exclusive background scheduler lease.",
+    "scripts/commits/post-spellcheck.py": "The embedded Inkwell loopback transport runs inside an exclusive background scheduler lease.",
 }
 
 # Check the admission boundary in the function that actually opens each
@@ -71,7 +71,7 @@ SCHEDULED_TRANSPORTS = {
         "requestJson": ("withOllamaLease(", "postLocalInference("),
         "getJson": ("withOllamaLease(", "http.get("),
     },
-    "scripts/ai-commit.py": {
+    "scripts/commits/ai.py": {
         "ollama_json": ("inference_ipc.request_manager(",),
         "spellcheck_json": ("inference_ipc.request_manager(",),
     },
@@ -82,7 +82,7 @@ SCHEDULED_TRANSPORTS = {
     "scripts/sensitive/context.py": {
         "request": ("with request_slot(", "connection.request("),
     },
-    "scripts/post-commit-spellcheck.py": {
+    "scripts/commits/post-spellcheck.py": {
         "request_inkwell": ("ollama_scheduler.request_slot(", "subprocess.run("),
     },
     "scripts/configurator.py": {
@@ -267,11 +267,11 @@ def check_scheduler_coverage(root: Path) -> list[str]:
     if set(DIRECT_TRANSPORT_OWNERS) != classified:
         errors.append("direct transport owners must each have exactly one scheduler, manager, or control-plane classification")
 
-    ai_commit = read("scripts/ai-commit.py")
+    ai_commit = read("scripts/commits/ai.py")
     if ai_commit is not None and re.search(
         r"\b(?:worker_for|generate_with_worker)\s*\(", ai_commit
     ):
-        errors.append("scripts/ai-commit.py: Core ML runners must be invoked only through the scheduled inference manager")
+        errors.append("scripts/commits/ai.py: Core ML runners must be invoked only through the scheduled inference manager")
     return errors
 
 

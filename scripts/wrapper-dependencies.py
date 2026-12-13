@@ -82,9 +82,9 @@ def wrapper_files(directory, executable):
     directory, executable = Path(directory), Path(executable)
     files = {executable.with_name(name): source
              for name, source in runtime_sources(directory).items()}
-    files[executable] = directory / "ai-commit.py"
+    files[executable] = source_path(directory, "ai-commit.py")
     files[executable.with_name(executable.name + "-spellcheck.py")] = (
-        directory / "post-commit-spellcheck.py")
+        source_path(directory, "post-commit-spellcheck.py"))
     files[executable.with_name("pony-git-publish.js")] = (
         directory.parent / "extension/commits/pony/publish.js")
     files[executable.with_name("push-protection.js")] = (

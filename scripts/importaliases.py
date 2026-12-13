@@ -68,6 +68,14 @@ GROUPED_SOURCES = {
     "coreml-backend.py": "inference/coreml-backend.py",
     "benchmark-cold-start.py": "diagnostics/cold-start.py",
     "unified-memory-benchmark.py": "diagnostics/unified-memory.py",
+    "ai-commit.py": "commits/ai.py",
+    "background-commit.py": "commits/background.py",
+    "commit-hotkey.py": "commits/hotkey.py",
+    "local-codex-commit.py": "commits/local-codex.py",
+    "post-commit-spellcheck.py": "commits/post-spellcheck.py",
+    "sweetiebot-async-commit.py": "commits/async.py",
+    "commit-diagnostics-dashboard.py": "diagnostics/commit-dashboard.py",
+    "sweetiebot-diagnostics.py": "diagnostics/runtime.py",
 }
 GROUP_DIRECTORIES = frozenset(Path(relative).parts[0] for relative in GROUPED_SOURCES.values())
 

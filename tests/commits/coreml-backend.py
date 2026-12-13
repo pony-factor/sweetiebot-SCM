@@ -29,7 +29,7 @@ coreml = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(coreml)
 
 
-ai_spec = importlib.util.spec_from_file_location("ai_commit_ane_test", ROOT / "ai-commit.py")
+ai_spec = importlib.util.spec_from_file_location("ai_commit_ane_test", ROOT / "commits" / "ai.py")
 ai_commit = importlib.util.module_from_spec(ai_spec)
 ai_spec.loader.exec_module(ai_commit)
 

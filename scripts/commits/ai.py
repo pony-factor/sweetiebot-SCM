@@ -2610,7 +2610,7 @@ def generate_title(stat: str, diff: str, files: list[str]) -> str:
 def load_post_commit_spellcheck():
     import importlib.util
     from pathlib import Path
-    source = Path(__file__).with_name("post-commit-spellcheck.py")
+    source = importaliases.source_path(importaliases.script_directory(__file__), "post-commit-spellcheck.py")
     if not source.exists():
         source = Path(__file__).with_name(Path(__file__).name + "-spellcheck.py")
     spec = importlib.util.spec_from_file_location("scm_toolkit_post_commit_spellcheck", source)

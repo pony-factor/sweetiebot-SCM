@@ -106,7 +106,7 @@ def installed_sources_match(candidate, extensions_dir):
     if pony_source.is_file() and (pony_target.is_symlink() or not pony_target.is_file()
             or pony_target.read_bytes() != pony_source.read_bytes()):
         return False
-    if (candidate / "scripts/ai-commit.py").is_file() and legacy != wrapper and (legacy.exists() or legacy.is_symlink()):
+    if importaliases.source_path(candidate / "scripts", "ai-commit.py").is_file() and legacy != wrapper and (legacy.exists() or legacy.is_symlink()):
         for alias, target in ((legacy, wrapper), (legacy.with_name(legacy.name + "-spellcheck.py"), wrapper.with_name(wrapper.name + "-spellcheck.py"))):
             if not alias.is_symlink() or alias.resolve() != target.resolve():
                 return False

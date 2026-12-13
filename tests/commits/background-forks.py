@@ -49,7 +49,7 @@ class BackgroundCommitForkTests(BackgroundCommitFixture):
         second = self.queue(message='')
         provisional = self.git('rev-parse', 'main')
         self.assertEqual(worker.completed_branch_base('/usr/bin/git', [], 'refs/heads/main'), base)
-        script = str(Path(worker.__file__).with_name('ai-commit.py'))
+        script = str(Path(worker.__file__).with_name('ai.py'))
         for flag, name in (('-b', 'checkout-copy'), ('-c', 'switch-copy')):
             command = 'checkout' if flag == '-b' else 'switch'
             result = subprocess.run([sys.executable, script, command, flag, name, base],
@@ -153,7 +153,7 @@ class BackgroundCommitForkTests(BackgroundCommitFixture):
         self.git('add', 'story.txt')
         directory = self.queue(message='')
         pending = self.git('rev-parse', 'HEAD')
-        script = str(Path(worker.__file__).with_name('ai-commit.py'))
+        script = str(Path(worker.__file__).with_name('ai.py'))
         for args in [('checkout', '-b', 'named-copy', 'main'),
                      ('switch', '-c', 'implicit-copy')]:
             result = subprocess.run([sys.executable, script, *args], capture_output=True, text=True, timeout=10)
@@ -213,7 +213,7 @@ class BackgroundCommitForkTests(BackgroundCommitFixture):
         directory = self.queue(message='')
         pending = self.git('rev-parse', 'main')
         self.git('switch', '-q', 'other')
-        script = os.environ.get('SWEETIEBOT_TEST_GIT_WRAPPER', str(Path(worker.__file__).with_name('ai-commit.py')))
+        script = os.environ.get('SWEETIEBOT_TEST_GIT_WRAPPER', str(Path(worker.__file__).with_name('ai.py')))
         def run(*args):
             return subprocess.run([sys.executable, script, *args], capture_output=True, text=True, timeout=15)
         for args in [('merge', '--ff-only', 'completed')]:
@@ -324,7 +324,7 @@ class BackgroundCommitForkTests(BackgroundCommitFixture):
         self.git('add', 'story.txt')
         first = self.queue(message='')
         pending = self.git('rev-parse', 'main')
-        script = os.environ.get('SWEETIEBOT_TEST_GIT_WRAPPER', str(Path(worker.__file__).with_name('ai-commit.py')))
+        script = os.environ.get('SWEETIEBOT_TEST_GIT_WRAPPER', str(Path(worker.__file__).with_name('ai.py')))
         same_branch = self.root / 'same-branch'
         self.git('worktree', 'add', '-q', '--force', str(same_branch), 'main')
         (same_branch / 'same.txt').write_text('Related work\n')

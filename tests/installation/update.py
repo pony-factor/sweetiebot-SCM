@@ -402,9 +402,9 @@ class UpdateTests(unittest.TestCase):
                 'scripts/repair.py': 'repair --core-only', 'scripts/codex/composer.py': 'new placeholders',
                 update.SHARED_PROFILE_SOURCE.as_posix(): update.SHARED_PROFILE_MARKER,
                     update.THINKING_ASSET.as_posix(): 'thinking guard',
-                'scripts/ai-commit.py': 'current Git wrapper',
-                'scripts/sweetiebot-async-commit.py': 'current async helper',
-                'scripts/post-commit-spellcheck.py': 'current spellcheck helper',
+                'scripts/commits/ai.py': 'current Git wrapper',
+                'scripts/commits/async.py': 'current async helper',
+                'scripts/commits/post-spellcheck.py': 'current spellcheck helper',
                 'extension/commits/spellcheck/post-commit-notice.js': 'current notice handler',
                 'extension/package.json': '{"publisher":"pony-factor","name":"sweetiebot-scm","version":"0.3.2"}',
             }
@@ -436,13 +436,13 @@ class UpdateTests(unittest.TestCase):
                     target.parent.mkdir(parents=True, exist_ok=True)
                     target.write_bytes(source.read_bytes())
             wrapper.parent.mkdir()
-            wrapper.write_text(payload['scripts/ai-commit.py'])
-            helper.write_text(payload['scripts/post-commit-spellcheck.py'])
+            wrapper.write_text(payload['scripts/commits/ai.py'])
+            helper.write_text(payload['scripts/commits/post-spellcheck.py'])
             wrapper.chmod(0o755)
             helper.chmod(0o755)
             async_helper = wrapper.with_name('sweetiebot-async-commit.py')
             self.assertIsNotNone(prepare())
-            async_helper.write_text(payload['scripts/sweetiebot-async-commit.py'])
+            async_helper.write_text(payload['scripts/commits/async.py'])
             async_helper.chmod(0o755)
             self.assertIsNotNone(prepare())
             for target, source in wrapper_dependencies.wrapper_files(cache / 'candidate/scripts', wrapper).items():

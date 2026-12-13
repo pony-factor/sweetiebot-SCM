@@ -13,7 +13,7 @@ function resolvePonyWorkerScript(directory = path.dirname(__dirname), exists = f
   const installed = path.resolve(moduleDirectory, '../background-commit.py');
   if (exists(installed)) return installed;
   if (path.basename(path.dirname(moduleDirectory)) === 'extension') {
-    const source = path.resolve(moduleDirectory, '../../scripts/background-commit.py');
+    const source = path.resolve(moduleDirectory, '../../scripts/commits/background.py');
     if (exists(source)) return source;
   }
   throw new Error('Sweetiebot background-commit worker is missing. Repair the Sweetiebot extension and retry this saved pony profile.');

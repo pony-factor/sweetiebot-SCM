@@ -419,7 +419,7 @@ def runtime():
     target = jobs_home() / 'runtime'
     target.mkdir(parents=True, exist_ok=True, mode=0o700)
     # Copy the complete runtime import closure, including shared settings.
-    for name, source in runtime_sources(Path(__file__).resolve().parent).items():
+    for name, source in runtime_sources(importaliases.script_directory(__file__)).items():
         if source.resolve() == (target / name).resolve():
             continue
         fd, temporary = tempfile.mkstemp(dir=target)
@@ -429,7 +429,7 @@ def runtime():
             os.replace(temporary, target / name)
         finally:
             Path(temporary).unlink(missing_ok=True)
-    extension = Path(__file__).resolve().parent.parent / 'extension' / 'commits'
+    extension = importaliases.script_directory(__file__).parent / 'extension' / 'commits'
     for name, source in (('pony-git-publish.js', extension / 'pony' / 'publish.js'),
                          ('push-protection.js', extension / 'push-protection.js')):
         packaged = Path(__file__).with_name(name)
@@ -528,7 +528,7 @@ def work_pony(directory):
                     return
                 helper = Path(__file__).with_name('pony-git-publish.js')
                 if not helper.exists():
-                    helper = Path(__file__).resolve().parent.parent / 'extension' / 'commits' / 'pony' / 'publish.js'
+                    helper = importaliases.script_directory(__file__).parent / 'extension' / 'commits' / 'pony' / 'publish.js'
                 env = os.environ.copy()
                 env.pop('GIT_INDEX_FILE', None)
                 env['GIT_TERMINAL_PROMPT'] = '0'
@@ -1542,7 +1542,7 @@ def start_spellcheck(job, journal):
         return
     index = os.environ.pop('GIT_INDEX_FILE', None)
     try:
-        spellcheck.spawn_post_commit([], paths, job['sha'], str(Path(__file__).with_name('ai-commit.py')), job['parent'])
+        spellcheck.spawn_post_commit([], paths, job['sha'], str(importaliases.source_path(importaliases.script_directory(__file__), 'ai-commit.py')), job['parent'])
         job['spellcheck_started'] = True
         write_journal(journal, job)
     finally:

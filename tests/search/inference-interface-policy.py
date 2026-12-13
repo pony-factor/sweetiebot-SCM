@@ -155,7 +155,7 @@ class InferenceInterfacePolicyTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             self.copy_policy_sources(root)
-            path = root / "scripts/post-commit-spellcheck.py"
+            path = root / "scripts/commits/post-spellcheck.py"
             source = path.read_text(encoding="utf-8")
             source = source.replace(
                 "ollama_scheduler.request_slot(",
@@ -165,7 +165,7 @@ class InferenceInterfacePolicyTests(unittest.TestCase):
             path.write_text(source, encoding="utf-8")
             errors = policy.check_scheduler_coverage(root)
             self.assertTrue(any(
-                "scripts/post-commit-spellcheck.py: request_inkwell()" in error
+                "scripts/commits/post-spellcheck.py: request_inkwell()" in error
                 for error in errors
             ), errors)
 

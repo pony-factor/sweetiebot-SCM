@@ -125,7 +125,7 @@ class RepairTests(unittest.TestCase):
             with patch.object(install, 'write_pair') as write:
                 install.main()
                 write.assert_not_called()
-            self.assertEqual(helper.read_bytes(), (install.HERE / 'post-commit-spellcheck.py').read_bytes())
+            self.assertEqual(helper.read_bytes(), (install.HERE / 'commits' / 'post-spellcheck.py').read_bytes())
             self.assertEqual(notice.read_bytes(), (workspace_search.SOURCE / 'commits' / 'spellcheck' / notice.name).read_bytes())
             self.assertFalse(install.sync_ai_wrapper(check=True, destination=wrapper_path))
             self.assertFalse(workspace_search.sync_extension(check=True, settings=dict(toolkit_settings.DEFAULT_SETTINGS)))

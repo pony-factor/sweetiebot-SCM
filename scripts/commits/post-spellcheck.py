@@ -36,7 +36,7 @@ REAL_GIT = os.environ.get("SCM_TOOLKIT_REAL_GIT", "/usr/bin/git")
 CORE_PATH = os.path.expanduser(
     os.environ.get(
         "SCM_TOOLKIT_COMMIT_CORE",
-        str(Path(__file__).with_name("ai-commit.py")),
+        str(importaliases.source_path(importaliases.script_directory(__file__), "ai-commit.py")),
     )
 )
 SPELLCHECK_EXTENSIONS = {".md", ".mdx"}

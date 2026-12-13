@@ -16,11 +16,11 @@ double-clicked on macOS or run with `bash scripts/install.command`. It builds
 
 ## Commits, branches, and Git
 
-- `ai-commit.py`, `background-commit.py`, `sweetiebot-async-commit.py`: commit wrappers and durable finalization.
+- `commits/ai.py`, `commits/background.py`, `commits/async.py`: commit wrappers and durable finalization.
 - `inference/manager.py`, `inference/ipc.py`: shared local inference routing and the private account-wide manager socket.
 - `diagnostics/unified-memory.py`: sample peak system-wide unified-memory use during a local workload on Apple Silicon.
-- `local-codex-commit.py`, `post-commit-spellcheck.py`, `commit-hotkey.py`: co-author commits, spellchecking, and shortcuts.
-- `commit-diagnostics-dashboard.py`, `sweetiebot-diagnostics.py`: operational diagnostics.
+- `commits/local-codex.py`, `commits/post-spellcheck.py`, `commits/hotkey.py`: co-author commits, spellchecking, and shortcuts.
+- `diagnostics/commit-dashboard.py`, `diagnostics/runtime.py`: operational diagnostics.
 - `branches/names.py`, `branches/name-packs.json`: branch-name selection and character packs.
 - `branches/cloud-repo-sync.py`, `branches/merged.py`, `branches/prune-merged.py`: synchronization and branch maintenance.
 
