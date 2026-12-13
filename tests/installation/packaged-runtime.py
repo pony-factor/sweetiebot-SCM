@@ -26,7 +26,8 @@ import wrapper_dependencies
 
 class PackagedRuntimeTests(unittest.TestCase):
     def test_all_git_wrapper_python_dependencies_are_packaged(self):
-        runtime = wrapper_dependencies.runtime_sources(Path(__file__).resolve().parents[2] / "scripts")
+        scripts = Path(__file__).resolve().parents[2] / "scripts"
+        runtime = wrapper_dependencies.runtime_sources(scripts)
         packaged = workspace_search.source_files()
         self.assertIn("toolkit-settings.py", runtime)
         self.assertIn("model-keep-alive.json", runtime)
@@ -34,9 +35,13 @@ class PackagedRuntimeTests(unittest.TestCase):
         self.assertIn("inference-manager.py", runtime)
         self.assertEqual(packaged[Path("model-keep-alive.json")], runtime["model-keep-alive.json"])
         for name, source in runtime.items():
-            key = Path("codex-customizations/scripts") / name
+            # Repair sources preserve the checkout layout; executable copies
+            # retain the historical flat runtime names.
+            key = Path("codex-customizations/scripts") / source.relative_to(scripts)
             self.assertIn(key, packaged, name)
             self.assertEqual(packaged[key].read_bytes(), source.read_bytes())
+            self.assertIn(Path(name), packaged, name)
+            self.assertEqual(packaged[Path(name)].read_bytes(), source.read_bytes())
 
     def test_executable_extension_can_import_the_complete_commit_runtime(self):
         with tempfile.TemporaryDirectory() as temporary:

@@ -511,7 +511,7 @@ class SharedSchedulerTests(unittest.TestCase):
         key = scheduler.model_identity("/api/generate", {"model": "Shared"})
         self.assertEqual(key, scheduler.model_identity("/api/embed", {"model": "shared:latest", "options": {"num_ctx": 8192}}))
         self.assertNotEqual(key, scheduler.model_identity("/api/chat", {"model": "shared:other"}))
-        js = Path(scheduler.__file__).resolve().parents[1] / "extension/search/ollama-scheduler.js"
+        js = Path(__file__).resolve().parents[2] / "extension/search/ollama-scheduler.js"
         result = subprocess.run(["node", "-e",
             "console.log(require(process.argv[1]).modelIdentity('/api/chat', {model:'SHARED:latest'}))",
             str(js)], capture_output=True, text=True, check=True, timeout=10)
@@ -993,7 +993,7 @@ class SharedSchedulerTests(unittest.TestCase):
             helper = Path(folder) / "control-helper"
             helper.write_text("#!/bin/sh\nprintf 'ready\\n'\nsleep 0.2\nprintf 'cancel\\n'\ncat >/dev/null\n")
             helper.chmod(0o700)
-            js = Path(scheduler.__file__).resolve().parents[1] / "extension/search/ollama-scheduler.js"
+            js = Path(__file__).resolve().parents[2] / "extension/search/ollama-scheduler.js"
             code = (
                 "const assert = require('node:assert/strict'); "
                 "const { withOllamaLease } = require(process.argv[1]); "
@@ -1113,7 +1113,7 @@ class SharedSchedulerTests(unittest.TestCase):
                 self.assertEqual(scheduler.inference_payload(endpoint, explicit)["keep_alive"], lifetime)
 
     def test_residency_preferences_are_live_private_and_shared(self):
-        js = Path(scheduler.__file__).resolve().parents[1] / "extension/search/ollama-scheduler.js"
+        js = Path(__file__).resolve().parents[2] / "extension/search/ollama-scheduler.js"
         script = ("const s = require(process.argv[1]); "
                   "console.log(JSON.stringify(JSON.parse(process.argv[3]).map(([e,p]) => "
                   "s.inferencePayload(e,p,process.argv[2]))));")
@@ -1159,7 +1159,7 @@ class SharedSchedulerTests(unittest.TestCase):
     def test_keep_alive_policy_matches_javascript_and_grouping(self):
         policy = json.loads((Path(scheduler.__file__).resolve().parents[1] / "models" / "keep-alive.json").read_text())
         self.assertEqual(scheduler.MODEL_KEEP_ALIVE, policy["default"])
-        js = Path(scheduler.__file__).resolve().parents[1] / "extension/search/ollama-scheduler.js"
+        js = Path(__file__).resolve().parents[2] / "extension/search/ollama-scheduler.js"
         cases = [{"model": "warm:latest", "input": "text", **override}
                  for override in ({}, {"keep_alive": 0}, {"keep_alive": -1}, {"keep_alive": "2m"})]
         script = ("const s = require(process.argv[1]); "
@@ -1563,7 +1563,7 @@ class SharedSchedulerTests(unittest.TestCase):
             **payload, "options": {"unknown_runner_option": True}}), "")
         self.assertNotEqual(key, scheduler.model_group_key("/api/embed", payload))
         self.assertEqual(scheduler.model_group_key("/api/show", payload), "")
-        js = Path(scheduler.__file__).resolve().parents[1] / "extension/search/ollama-scheduler.js"
+        js = Path(__file__).resolve().parents[2] / "extension/search/ollama-scheduler.js"
         result = subprocess.run(["node", "-e",
             "console.log(require(process.argv[1]).modelGroupKey('/api/generate', JSON.parse(process.argv[2])))",
             str(js), json.dumps(payload)], capture_output=True, text=True, check=True, timeout=10)
@@ -1596,7 +1596,7 @@ class SharedSchedulerTests(unittest.TestCase):
         import select
         import shlex
 
-        js = Path(scheduler.__file__).resolve().parents[1] / "extension/search/ollama-scheduler.js"
+        js = Path(__file__).resolve().parents[2] / "extension/search/ollama-scheduler.js"
         with tempfile.TemporaryDirectory() as folder, ExitStack() as stack:
             root = Path(folder)
             account = root / "account"
@@ -1847,7 +1847,7 @@ withOllamaLease('interactive', () => new Promise(resolve => {
         self.assertEqual(scheduler.context_class(8192), "short")
         self.assertEqual(scheduler.context_class(8193), "long")
         self.assertEqual(scheduler.context_class(0), "")
-        js = Path(scheduler.__file__).resolve().parents[1] / "extension/search/ollama-scheduler.js"
+        js = Path(__file__).resolve().parents[2] / "extension/search/ollama-scheduler.js"
         code = (
             "const { contextTokens } = require(process.argv[1]); "
             "console.log([contextTokens('/api/generate', {model:'shared'}), "
@@ -2171,7 +2171,7 @@ withOllamaLease('interactive', () => new Promise(resolve => {
             helper = Path(folder) / "queue-full"
             helper.write_text("#!/bin/sh\nexit 75\n")
             helper.chmod(0o700)
-            js = Path(scheduler.__file__).resolve().parents[1] / "extension/search/ollama-scheduler.js"
+            js = Path(__file__).resolve().parents[2] / "extension/search/ollama-scheduler.js"
             code = (
                 "const assert = require('node:assert/strict'); "
                 "const { withOllamaLease } = require(process.argv[1]); "
