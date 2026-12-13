@@ -72,6 +72,21 @@ process.stdout.write('ok');
             })
             self.assertEqual((root / "note.md").read_bytes(), original)
 
+    def test_current_file_reviews_the_unsaved_snapshot_without_writing(self):
+        content = "Teh first.\r\nTeh second."
+        response = {"model": "inkwell:0.1.0", "corrections": [
+            {"index": 0, "before": "Teh first.", "after": "The first."},
+            {"index": 1, "before": "Teh second.", "after": "The second."},
+        ]}
+        with patch.object(worker, "inkwell_command", return_value=["node"]), patch.object(
+            worker, "request_inkwell", return_value=response
+        ) as request:
+            result = worker.review_current_file({"file": "note.md", "content": content}, None)
+        request.assert_called_once_with(["node"], "note.md", content, [(1, 2)])
+        self.assertEqual(result, {"content": "The first.\r\nThe second."})
+        with self.assertRaises(ValueError):
+            worker.review_current_file({"file": "note.js", "content": content}, None)
+
     def test_missing_scheduler_fails_closed_before_launching_inkwell(self):
         with patch.object(worker, "ollama_scheduler", None), patch.object(worker.subprocess, "run") as run:
             with self.assertRaisesRegex(RuntimeError, "shared inference scheduler"):

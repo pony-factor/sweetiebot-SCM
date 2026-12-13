@@ -314,6 +314,12 @@ def spellcheck_file(command: list[str], root: Path, global_args: list[str], path
     if not ranges:
         return None
 
+    return review_inkwell_content(command, path, original, ranges)
+
+
+def review_inkwell_content(command: list[str], path: str, original: bytes,
+                           ranges: list[tuple[int, int]]) -> tuple[str, bytes, bytes] | None:
+    content = original.decode("utf-8")
     response = request_inkwell(command, path, content, ranges)
     corrections = response.get("corrections")
     model = response.get("model")
@@ -582,6 +588,39 @@ def spawn_post_commit(global_args: list[str], paths: list[str], committed_head: 
     )
 
 
+def review_current_file(request: dict, core: ModuleType) -> dict:
+    if not isinstance(request, dict):
+        raise ValueError("Invalid current-file request.")
+    path, content = request.get("file"), request.get("content")
+    if (not isinstance(path, str) or Path(path).name != path
+            or Path(path).suffix.lower() not in SPELLCHECK_EXTENSIONS
+            or not isinstance(content, str) or "\0" in content):
+        raise ValueError("Expected a local Markdown document.")
+    original = content.encode("utf-8")
+    if len(original) > 2 * 1024 * 1024:
+        raise ValueError("Markdown document exceeds the review size limit.")
+    if not content.strip():
+        return {"content": content}
+    proposal = review_inkwell_content(inkwell_command(core), path, original,
+                                     [(1, content.count("\n") + 1)])
+    return {"content": proposal[2].decode("utf-8") if proposal else content}
+
+
+def run_current_file_review() -> int:
+    try:
+        raw = sys.stdin.buffer.read(12 * 1024 * 1024 + 1)
+        if len(raw) > 12 * 1024 * 1024:
+            raise ValueError("Oversized request.")
+        result = review_current_file(json.loads(raw), load_core())
+        sys.stdout.write(json.dumps(result, ensure_ascii=False))
+        return 0
+    except Exception:
+        sys.stderr.write("Inkwell could not review this Markdown document. Check the local checkout and model.\n")
+        return 1
+
+
 if __name__ == "__main__":
+    if sys.argv[1:] == ["--review-current-file"]:
+        raise SystemExit(run_current_file_review())
     if sys.argv[1:] == [POST_COMMIT_ARG]:
         raise SystemExit(run_post_commit_job())

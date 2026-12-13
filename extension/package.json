@@ -51,6 +51,7 @@
     "onCommand:sweetiebot.suggestCommitTitleWithChatGPT",
     "onCommand:sweetiebot.previewCommitSpellcheck",
     "onCommand:sweetiebot.spellcheckWithChatGPT",
+    "onCommand:sweetiebot.spellcheckCurrentFile",
     "onCommand:sweetiebot.postCommitSpellcheck",
     "onCommand:sweetiebot.spellcheckFilenames",
     "onCommand:sweetiebot.createBranch",
@@ -213,6 +214,12 @@
         "icon": "$(edit)"
       },
       {
+        "command": "sweetiebot.spellcheckCurrentFile",
+        "title": "Spellcheck Current File",
+        "category": "Sweetiebot",
+        "icon": "$(checklist)"
+      },
+      {
         "command": "sweetiebot.spellcheckFilenames",
         "title": "Spellcheck Filenames",
         "category": "Sweetiebot",
@@ -364,6 +371,11 @@
         }
       ],
       "editor/title": [
+        {
+          "command": "sweetiebot.spellcheckCurrentFile",
+          "when": "resourceScheme == file && resourceExtname =~ /\\.mdx?$/i && isWorkspaceTrusted && !isWeb && !remoteName",
+          "group": "navigation@1"
+        },
         {
           "command": "sweetiebot.closeAllEditors",
           "group": "navigation@100"

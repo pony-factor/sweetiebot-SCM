@@ -205,7 +205,81 @@ async function localSpellcheck(draft, {dateFormat = 'preserve'} = {}, dependenci
   return {title: '', body: corrected.body};
 }
 
+function reviewCurrentFile(context, document, body) {
+  const path = require('node:path');
+  const {execFile} = require('node:child_process');
+  const {resolvePythonExecutable} = require('../../ui/python-runtime');
+  const script = path.join(context.extensionPath, 'post-commit-spellcheck.py');
+  return new Promise((resolve, reject) => {
+    const child = execFile(resolvePythonExecutable(), [script, '--review-current-file'], {
+      cwd: path.dirname(document.uri.fsPath), timeout: 660000, maxBuffer: 12 * 1024 * 1024,
+      env: {...process.env, SWEETIEBOT_INFERENCE_ROOT_PID: process.env.VSCODE_PID || String(process.pid)}
+    }, (error, stdout) => {
+      if (error) return reject(new Error('Inkwell could not review this file. Check the local checkout and model.'));
+      try {
+        const result = JSON.parse(stdout);
+        if (typeof result.content !== 'string' || result.content.includes('\0')
+            || Buffer.byteLength(result.content) > 4 * 1024 * 1024) {
+          throw new Error('Invalid Inkwell review result.');
+        }
+        resolve(result.content);
+      } catch (failure) { reject(failure); }
+    });
+    child.stdin.on('error', reject);
+    child.stdin.end(JSON.stringify({file: path.basename(document.uri.fsPath), content: body}));
+  });
+}
+
+async function spellcheckCurrentFile(vscode, context, review = reviewCurrentFile) {
+  const editor = vscode.window.activeTextEditor;
+  const document = editor?.document;
+  if (vscode.workspace.isTrusted !== true || vscode.env?.remoteName
+      || document?.uri.scheme !== 'file' || !/\.mdx?$/i.test(document.uri.fsPath)) {
+    vscode.window.showInformationMessage('Open a local Markdown file in a trusted workspace to use Inkwell.');
+    return;
+  }
+  const original = document.getText();
+  const version = document.version;
+  if (!original.trim()) return;
+  if (Buffer.byteLength(original) > 2 * 1024 * 1024) {
+    vscode.window.showErrorMessage('This Markdown file exceeds the Inkwell review size limit.');
+    return;
+  }
+  const unchanged = () => !document.isClosed && document.version === version && document.getText() === original;
+  try {
+    const corrected = await vscode.window.withProgress({
+      location: vscode.ProgressLocation.Notification, title: 'Inkwell: checking current file'
+    }, () => review(context, document, original));
+    if (!unchanged()) {
+      vscode.window.showInformationMessage('The file changed during spellcheck. Run the review again.');
+      return;
+    }
+    if (corrected === original) {
+      vscode.window.showInformationMessage('Inkwell found no spelling changes.');
+      return;
+    }
+    const proposed = await vscode.workspace.openTextDocument({language: document.languageId, content: corrected});
+    await vscode.commands.executeCommand('vscode.diff', document.uri, proposed.uri, 'Inkwell: Spellcheck Preview');
+    const choice = await vscode.window.showInformationMessage(
+      'Review the proposed spelling changes, then apply or keep the original.', 'Apply corrections', 'Keep original');
+    if (choice !== 'Apply corrections') return;
+    if (!unchanged() || proposed.getText() !== corrected) {
+      vscode.window.showInformationMessage('The original or preview changed. Run spellcheck again before applying.');
+      return;
+    }
+    const target = await vscode.window.showTextDocument(document, {preview: false});
+    if (!unchanged()) return;
+    const applied = await target.edit(builder => builder.replace(
+      new vscode.Range(document.positionAt(0), document.positionAt(original.length)), corrected));
+    if (!applied) vscode.window.showErrorMessage('The spelling corrections could not be applied.');
+  } catch (error) {
+    vscode.window.showErrorMessage('Current-file spellcheck failed: ' + error.message);
+  }
+}
+
 function registerNativeSpellcheckBridge(vscode, context, review = localSpellcheck) {
+  context.subscriptions.push(vscode.commands.registerCommand(
+    'sweetiebot.spellcheckCurrentFile', () => spellcheckCurrentFile(vscode, context)));
   // Retain the old command ID for existing keybindings; the command no longer
   // opens a browser or sends text to ChatGPT.
   const command = vscode.commands.registerCommand('sweetiebot.spellcheckWithChatGPT', async input => {
@@ -228,5 +302,5 @@ function registerNativeSpellcheckBridge(vscode, context, review = localSpellchec
 
 module.exports = {
   startNativeSpellcheckBridge, registerNativeSpellcheckBridge,
-  validDraft, validReply, blockquotesUnchanged, localSpellcheck
+  validDraft, validReply, blockquotesUnchanged, localSpellcheck, spellcheckCurrentFile
 };
