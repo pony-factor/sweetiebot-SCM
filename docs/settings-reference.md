@@ -138,3 +138,7 @@ Use the live settings page for remaining settings and effective values; a manual
 ### AI GitHub account
 
 Open **Magic Settings → AI GitHub Account**, enter the username, and click **Set up account** to start GitHub CLI sign-in. **Test connection** verifies a saved CLI login. The account is used for automatic AI review replies, the explicit Codex review command, and upstream PR publication when Kefania lacks App access. See [AI review replies](ai-review-reply.md) for authentication and usage.
+
+### Experimental Source Control
+
+In Magic Settings → Source control, enable **Standalone Source Control (experimental)** to display the independent SCM sidebar, or **Standalone History Graph (experimental)** to enable its separate read-only editor. Both are application-level opt-ins and default to off. The graph is available from the native Source Control title bar and the Sweetiebot: Open History Graph command even with the standalone sidebar disabled. Native Source Control and its graph remain available. The regular installer includes the runtime; no development launch is necessary. Use trusted local workspaces. See [the prototype guide](../standalone-scm/README.md) for limitations.

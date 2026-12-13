@@ -50,7 +50,11 @@ function scmToolkitProtectCodexDrafts(provider, vscode, keepIdeContext = false) 
         }
     };
     const originalInitialize = provider.initializeWebview;
-    provider.initializeWebview = function(webview, role, onDispose, ...args) {
+    provider.initializeWebview = function(...args) {
+        // Newer Codex builds pass a view or panel instead of a separate webview and disposal event.
+        const target = args[0];
+        const webview = target.webview ?? target;
+        const onDispose = target.webview ? target.onDidDispose : args[2];
         if (!views.has(webview)) {
             const post = webview.postMessage.bind(webview);
             const view = { post, refresh: 0 };
@@ -92,7 +96,7 @@ function scmToolkitProtectCodexDrafts(provider, vscode, keepIdeContext = false) 
                     scmToolkitDraftGeneration: view.generation, scmToolkitDraftThread: thread }, ...rest);
             };
         }
-        return originalInitialize.call(this, webview, role, onDispose, ...args);
+        return originalInitialize.apply(this, args);
     };
     vscode.commands.registerCommand('sweetiebot.codexDraft.refresh', async () => {
         for (const webview of views.keys()) await provider.sendPersistedAtomState?.(webview);

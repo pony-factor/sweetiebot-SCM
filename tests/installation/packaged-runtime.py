@@ -126,6 +126,22 @@ class PackagedRuntimeTests(unittest.TestCase):
             set(runtime),
         )
 
+    def test_standalone_scm_runtime_is_packaged_for_install_and_repair(self):
+        import build_installer_app
+
+        root = workspace_search.SOURCE / "standalone-scm"
+        signed = build_installer_app.source_files()
+        repaired = workspace_search.source_files()
+        for name in ("extension.js", "generate-title.py", "git.js", "history-panel.js",
+                     "history-view.js", "history.css", "history.js", "pull-requests.js",
+                     "scm.svg", "view.css", "view.js", "worktrees.js"):
+            path = Path("standalone-scm") / name
+            self.assertEqual(signed[Path("extension") / path], root / name)
+            self.assertEqual(repaired[path], root / name)
+            self.assertEqual(repaired[Path("codex-customizations/extension") / path], root / name)
+        self.assertNotIn(Path("standalone-scm/package.json"), repaired)
+        self.assertNotIn(Path("standalone-scm/git.test.js"), repaired)
+
     def test_unknown_formats_are_packaged_and_temporary_files_excluded(self):
         import build_installer_app
         import extension_assets
