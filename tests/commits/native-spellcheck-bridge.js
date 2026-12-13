@@ -295,3 +295,47 @@ test('the preload refuses unrelated sites and malformed launch credentials', asy
     }, {filename: 'spellcheck-bridge.js'});
   }
 });
+
+
+test('current-file spellcheck previews unsaved content and applies only after confirmation', async () => {
+  const {spellcheckCurrentFile} = require('../../extension/commits/spellcheck/native-bridge');
+  const document = {uri: {scheme: 'file', fsPath: '/repo/note.md'}, languageId: 'markdown',
+    version: 1, getText: () => 'Teh words.', positionAt: n => n};
+  const calls = [];
+  let choice = 'Keep original';
+  const editor = {document, async edit(fn) {
+    fn({replace(range, text) {calls.push(['apply', range, text]);}});
+    return true;
+  }};
+  const vscode = {
+    workspace: {isTrusted: true, async openTextDocument(spec) {
+      calls.push(['preview', spec.content]);
+      return {uri: 'untitled:preview', getText: () => spec.content};
+    }},
+    window: {activeTextEditor: editor, withProgress: (_opts, fn) => fn(),
+      async showInformationMessage() {return choice;},
+      async showTextDocument() {return editor;},
+      showErrorMessage(message) {throw new Error(message);}},
+    ProgressLocation: {Notification: 1},
+    Range: class {constructor(start, end) {this.start = start; this.end = end;}},
+    commands: {async executeCommand(id) {calls.push(['command', id]);}}
+  };
+  const review = async (_context, source, body) => {
+    assert.equal(source, document);
+    assert.equal(body, 'Teh words.');
+    return 'The words.';
+  };
+  await spellcheckCurrentFile(vscode, {}, review);
+  assert.deepEqual(calls, [['preview', 'The words.'], ['command', 'vscode.diff']]);
+  calls.length = 0;
+  choice = 'Apply corrections';
+  await spellcheckCurrentFile(vscode, {}, review);
+  assert.equal(calls[2][0], 'apply');
+  assert.equal(calls[2][2], 'The words.');
+  calls.length = 0;
+  await spellcheckCurrentFile(vscode, {}, async () => {
+    document.version++;
+    return 'The words.';
+  });
+  assert.deepEqual(calls, [], 'Do not preview or apply stale corrections');
+});
