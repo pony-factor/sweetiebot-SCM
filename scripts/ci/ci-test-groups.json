@@ -220,7 +220,11 @@
         "codex/experimental-sidebar-ownership.js",
         "codex/experimental-sidebar-pool.js",
         "codex/experimental-sidebar-dispatch.js",
-        "codex/experimental-sidebar-scm.js"
+        "codex/experimental-sidebar-scm.js",
+        "codex/experimental-sidebar-markdown.js",
+        "codex/experimental-sidebar-usage.js",
+        "codex/experimental-sidebar-integrations.js",
+        "codex/experimental-sidebar-interactions.js"
       ],
       "syntax": [
         "extension/codex/experimental-sidebar.js",
@@ -232,7 +236,11 @@
         "extension/codex/experimental-sidebar-ownership.js",
         "extension/codex/experimental-sidebar-pool.js",
         "extension/codex/experimental-sidebar-dispatch.js",
-        "extension/codex/experimental-sidebar-scm.js"
+        "extension/codex/experimental-sidebar-scm.js",
+        "extension/codex/experimental-sidebar-markdown.js",
+        "extension/codex/experimental-sidebar-usage.js",
+        "extension/codex/experimental-sidebar-integrations.js",
+        "extension/codex/experimental-sidebar-interactions.js"
       ]
     },
     "codex": {

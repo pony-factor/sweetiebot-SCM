@@ -85,6 +85,40 @@ The existing per-workspace, per-branch automatic commit clock is still opt-in an
 
 Attribution receipts are deliberately in memory, invalidated on reconnect/account changes or overlapping writes, and not reconstructed from arbitrary historical transcripts. A consumed or uncertain capture is not automatically retried. With the standalone pane disabled, the original branch clock works as before. Automatic worktree transfer, Kefania/Lindsey-specific tab actions, AI review replies, conversation source links, and public sharing remain separate work; existing native SCM workflows are not replaced.
 
+### Rich conversation rendering
+
+The standalone sidebar uses a self-contained, nonce-protected [Markdown renderer](../extension/codex/experimental-sidebar-markdown.js) with DOM-only text and elements. It supports headings, paragraphs, emphasis, strikethrough, quotes, lists, read-only task checkboxes, aligned tables, streaming fenced code blocks, and basic lexical syntax coloring for common programming languages. Code and message copy controls use the native VS Code clipboard only for recorded conversation text. File references still pass the original host-side workspace containment and provenance checks; external links, raw HTML, executable URIs, and remote images are displayed literally rather than executed or fetched.
+
+Inline and block equations use a bounded native MathML subset (groups, fractions, roots, superscripts, subscripts, numbers, Greek letters, and common operators). Unsupported math is displayed as literal source. This is not a full LaTeX engine or a complete CommonMark/GFM parser; code highlighting is lexical, not a language grammar.
+
+Tool output and public reasoning summaries are collapsible; only the explicit summary field is projected, never raw reasoning content. Confirmed-turn plan updates show read-only step progress. The selected chat shows a local elapsed timer while a turn runs and its duration after completion. These timings and plan snapshots are in-memory, not historical backend accounting.
+
+The renderer mounts at most sixty transcript messages per page and preserves unchanged message nodes during streamed updates. Older/Newer controls navigate all currently loaded messages without changing conversations. Each tab retains its scroll position and page selection, and tool expansion state is bounded in memory. This reduces DOM work but does not paginate App Server history beyond the existing host loader, limit cumulative host memory, or replace full snapshot transport with incremental events. Large individual messages remain subject to existing host limits; real webview performance and MathML compatibility still need live testing.
+
+### Composer and editor context
+
+Each open tab retains its own in-memory text draft. **Save draft** explicitly saves up to 100,000 characters in the existing local worktree/thread workspace state so it can survive reload or reconnect. Saving an empty draft clears the saved copy. The exact saved text is cleared when admitted for sending or durably enqueued; a newer unsaved draft is preserved by the renderer. Closing the tab removes its open-tab record, including the saved draft. Observed account changes clear local drafts and attachments; late save acknowledgments are fenced. This is ordinary workspace storage, not encrypted credential storage: do not save secrets. Unsent attachment bytes are intentionally not persisted.
+
+**Previous prompt** and **Next prompt** recall up to 100 loaded user messages in the selected conversation without automatically submitting anything. Messages marked as containing attachments are excluded to avoid reusing incomplete attachment context. Returning to the newest position restores the original draft.
+
+Pause an existing read-only queue before editing or moving an entry. Multiline edits retain its request identity, and earlier/later controls change only unsent queue order. The owner validates the queue bounds and persists each mutation before resuming delivery. The existing Remove and Resume controls remain available.
+
+**Attach selection** explicitly captures a bounded selection (up to 90,000 characters) from the active local text editor. The native confirmation identifies the destination thread, canonical workspace file, and line range. The attachment is a snapshot of the selected text, including unsaved edits, not ongoing editor access. The file must pass the existing realpath containment and regular-file checks. Attachment chips show their names and permit individual removal, alongside the existing file picker and Clear control. The four-attachment limit, model checks, and read-only queue/dispatcher restrictions are unchanged.
+
+Ordinary text pasting and the existing multiline composer and keyboard shortcuts remain available. Clipboard image ingestion, explorer/editor drag-and-drop, automatic context collection, symbol and directory pickers, slash commands, steering, dictation, and durable attachment drafts remain follow-up work. The editor selection and attachment controls require live VS Code validation in addition to the mocked regression suite.
+
+### Account, usage, and activity
+
+The selected standalone tab has an **Account and usage** section showing the connected provider, reported subscription plan, and workspace display name when available. The existing App Server account read is non-refreshing. Account management, sign-in, sign-out, and workspace switching remain in the official Codex pane or CLI. **Manage account…** opens the existing fallback guidance. No credentials, email addresses, account IDs, balances, or raw billing payloads are exposed to the standalone renderer or persisted by these controls.
+
+**Refresh usage** explicitly requests provider-reported quota windows for the selected subscribed thread. The display shows remaining percentages, five-hour and weekly windows when those durations are reported, model/quota aliases, reset countdowns, and snapshot age. Unavailable data is labeled as such; there is no periodic backend polling. Server-pushed account usage notifications update connected leases sharing that server. A notification contains a single quota snapshot rather than the multi-bucket read response, and is not evidence that included usage is permitted. The renderer shows the latest reported snapshot. A reset time reaching zero is not permission to resume a task. Only a successful explicit read can report the provider's ordinary-usage permission; the display never automatically retries a turn or resumes a queue.
+
+Confirmed-turn token notifications show the last reported token count, thread total, and model context window separately. The last reported token count is not asserted to be the exact occupied context size. Foreign or stale turn events do not update the selected tab. Account changes and disconnection clear displayed account and usage metadata, and late reads cannot replace a newer notification or a different connection's state.
+
+On macOS, standalone activity also honors the existing `sweetiebot.codexKeepAwake` setting. A single bounded `caffeinate` assertion per owning host is renewed while at least one submitted turn remains active and is not interrupting or awaiting an observed native approval. The assertion is released on completion, disconnection, shutdown, or preference changes. No wake assertion is started on other platforms. Actual power-management behavior and live provider compatibility require testing on macOS and the supported Codex CLI.
+
+Automatic rate-limit recovery, direct account mutation, usage-balance management, and historical billing reports remain outside the standalone prototype.
+
 ### Issue #915 implementation audit
 
 This is a source-level inventory, not a claim that all features are released or that live integration has passed.

@@ -28,6 +28,8 @@ test('reads only valid, repo-relative Markdown notice data', () => {
 
 test('uses only a configured GitHub noreply bot identity for co-authorship', () => {
   const email = '123456+ollama-bot@users.noreply.github.com';
+  assert.equal(coauthor(), 'Co-authored-by: Inkwell Pony <368646427+spellcheck@users.noreply.github.com>');
+  assert.equal(coauthor(undefined, 'qwen:3b'), 'Co-authored-by: Inkwell Pony <368646427+spellcheck@users.noreply.github.com>');
   assert.equal(coauthor(email), 'Co-authored-by: Spellchecker <' + email + '>');
   assert.equal(coauthor(''), '');
   assert.equal(coauthor('ollama@example.com'), '');
@@ -35,7 +37,7 @@ test('uses only a configured GitHub noreply bot identity for co-authorship', () 
   assert.match(spellcheckMessage(['a.md', 'b.mdx'], email), /^🤖 Spellcheck Changes/);
   assert.match(spellcheckMessage(['a.md'], email), /\n\nCo-authored-by: Spellchecker <123456\+ollama-bot@users\.noreply\.github\.com>$/);
   assert.equal(spellcheckMessage(['a.md'], undefined, 'qwen:3b'),
-    '🤖 Spellcheck Changes\n\nCo-authored-by: Spellchecker (Ollama qwen:3b) <326443430+codex-pony[bot]@users.noreply.github.com>');
+    '🤖 Spellcheck Changes\n\nCo-authored-by: Inkwell Pony <368646427+spellcheck@users.noreply.github.com>');
 });
 
 function fixture({ currentHead = head, changed = true, draft = '', noticeContent = notice, mtimeMs = 0 } = {}) {
@@ -738,7 +740,7 @@ test('normal titled spellcheck commit contains only reviewed staged files and pr
     assert.equal(git('diff', '--cached', '--name-only'), 'unrelated.txt');
     assert.equal(git('diff', '--', 'report.md'), '');
     const message = git('log', '-1', '--pretty=%B');
-    assert.match(message, /^🖊️ Correct Markdown spelling\n\nFix the reviewed spelling error\.\n\nCo-authored-by: Spellchecker \(Ollama qwen:3b\) <326443430\+codex-pony\[bot\]@users\.noreply\.github\.com>$/);
+    assert.match(message, /^🖊️ Correct Markdown spelling\n\nFix the reviewed spelling error\.\n\nCo-authored-by: Inkwell Pony <368646427\+spellcheck@users\.noreply\.github\.com>$/);
   } finally {
     if (preview) closeSpellcheckPopup(preview.sessionId);
     await fs.rm(root, {recursive: true, force: true});
