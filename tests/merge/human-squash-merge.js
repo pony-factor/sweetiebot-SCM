@@ -199,9 +199,9 @@ async function main() {
     [{pr:{...basePR(),state:'closed'}}, /open, mergeable/],
     [{pr:{...basePR(),draft:true}}, /open, mergeable/],
     [{changedBeforeMerge:true}, /head.*base.*changed/],
-    [{changedBaseBeforeMerge:true}, /head or base changed/],
+    [{changedBaseBeforeMerge:true}, /head.*base.*changed/],
     [{liveBaseSha:'invalid'}, /Cannot verify/],
-    [{changedTitleBeforeMerge:true}, /head or base changed/]
+    [{changedTitleBeforeMerge:true}, /head.*base.*changed/]
   ]) {
     const blocked = fixture(options);
     await assert.rejects(humanSquashMerge('owner/repo',12,{api:blocked.api,git}),pattern);

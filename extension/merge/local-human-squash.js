@@ -91,8 +91,8 @@ async function humanSquashMerge(repository, number, {
   };
   const baseSha = await readBaseTip();
   const refreshBase = () => Object.assign(Error('Base changed; refresh the remaining PR and regenerate its current-base resolution.'), { code: 'MERGE_BASE_CHANGED' });
-  if (expected && (originalSha !== expected.headSha || base !== expected.base ||
-      head !== expected.head || original.title !== expected.title)) {
+  if (expected && (originalSha !== expected.headSha || baseSha !== expected.baseSha ||
+      base !== expected.base || head !== expected.head || original.title !== expected.title)) {
     throw Error('Selected PR head, base or title changed; prepare a fresh handoff.');
   }
   resolutionHunks = validateResolutionHunks(resolutionHunks);
