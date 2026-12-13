@@ -764,11 +764,32 @@ def hook(real_git, directory, original_policy, remote, url):
     return 0
 
 
+
+def inspect_plan(real_git, url, local, remote, local_ref, remote_ref):
+    github_url = re.fullmatch(r'https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+\.git', url, re.IGNORECASE)
+    if not (github_url or os.path.isabs(url) or url.startswith('file://')):
+        raise ProtectionIncomplete('the inspection destination is not a GitHub repository')
+    if (not OID.fullmatch(os.fsencode(local)) or not OID.fullmatch(os.fsencode(remote)) or
+            len(local) != len(remote) or local == remote):
+        raise ProtectionIncomplete('the local publication plan has invalid commit IDs')
+    if not local_ref.startswith('refs/sweetiebot/merge-plan/') or not remote_ref.startswith('refs/heads/'):
+        raise ProtectionIncomplete('the local publication plan has invalid refs')
+    _, local_env = publication_environment()
+    git_read(real_git, ['check-ref-format', local_ref], local_env)
+    git_read(real_git, ['check-ref-format', remote_ref], local_env)
+    payload = f'{local_ref} {local} {remote_ref} {remote}\n'.encode('utf-8')
+    verify_outgoing(real_git, url, payload,
+                    expected_review=os.environ.get('SWEETIEBOT_EXPECTED_PUSH_REVIEW'))
+
+
 def main():
     if sys.argv[1:2] == ['--hook'] and len(sys.argv) == 7:
         return hook(*sys.argv[2:])
     if sys.argv[1:2] == ['--prepare'] and len(sys.argv) >= 5:
         print(json.dumps(protected_arguments(sys.argv[2], sys.argv[4:], sys.argv[3], os.environ)))
+        return 0
+    if sys.argv[1:2] == ['--inspect-plan'] and len(sys.argv) == 8:
+        inspect_plan(*sys.argv[2:])
         return 0
     if sys.argv[1:2] == ['--push'] and len(sys.argv) >= 4:
         return run_git_push(sys.argv[2], sys.argv[3:]).returncode

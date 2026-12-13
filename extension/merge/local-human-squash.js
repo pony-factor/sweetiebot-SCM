@@ -3,7 +3,7 @@
 // Preserve PR history: ordinary local squashes publish one destination commit;
 // Lindsey's assisted merges retain GitHub-confirmed merge finalization.
 const { execFile } = require('node:child_process');
-const { protectedGitPush } = require('../commits/push-protection');
+const { protectedGitPush, inspectGitPublicationPlan, withInspectablePublicationPlan } = require('../commits/push-protection');
 const { promisify } = require('node:util');
 const fs = require('node:fs/promises');
 const os = require('node:os');
@@ -39,7 +39,7 @@ async function humanSquashMerge(repository, number, {
   directLocal = false, repositoryPath, confirmLocalPublication,
   publicationDirectory = localSquashReceiptDirectory(),
   temporaryDirectory = () => fs.mkdtemp(path.join(os.tmpdir(), 'sweetiebot-human-squash-')),
-  getAppActor = configuredMergeActor
+  getAppActor = configuredMergeActor, inspectPublicationPlan = inspectGitPublicationPlan
 } = {}) {
   if (!REPO.test(repository) || !Number.isSafeInteger(number) || number <= 0 ||
       !expected || !SHA.test(expected.headSha || '') || !SHA.test(expected.baseSha || '')) {
@@ -177,7 +177,7 @@ async function humanSquashMerge(repository, number, {
     throw Error('A check repair requires a complete patch and confirmed failing checks on the selected head.');
   }
   let additionalFiles = [];
-  const finish = async (sha, expected, method = 'rebase') => {
+  const finish = async (sha, expected, method = 'rebase', publicationPlan = null) => {
     const creditAsCoauthor = method === 'squash' && creditOriginalAuthor;
     progress('waiting-checks', { sha, title: operationCommitTitle });
     const checks = await waitForMergeChecks(api, repository, sha, {
@@ -195,6 +195,32 @@ async function humanSquashMerge(repository, number, {
       throw Error('PR changed before GitHub merge; inspect the updated head and base.');
     }
     if (await readBaseTip() !== baseSha) throw Object.assign(refreshBase(), { sha, previousHeadSha: originalSha });
+    const verifyPlanSnapshot = async () => {
+      const current = await api(prPath);
+      if (current?.state !== 'open' || current.draft || current.merged_at || current.title !== original.title ||
+          current.head?.sha !== sha || current.base?.ref !== base || current.head?.ref !== head || current.stack) {
+        throw Error('The PR changed during sensitive content review; inspect the updated head and base.');
+      }
+      if (await readBaseTip() !== publicationPlan.baseSha) {
+        throw Object.assign(refreshBase(), { sha, previousHeadSha: originalSha });
+      }
+    };
+    const runInspectedMerge = async (route, verb, body, request) => {
+      if (!publicationPlan) throw Error('An inspectable local Git publication plan is required.');
+      const credential = typeof gitToken === 'function' ? await gitToken() : gitToken;
+      const inspected = await inspectPublicationPlan(exec, {
+        root: publicationPlan.root, url: publicationPlan.url,
+        localSha: publicationPlan.localSha, remoteSha: publicationPlan.baseSha,
+        localRef: 'refs/sweetiebot/merge-plan/pr-' + number + '/' + publicationPlan.headSha,
+        remoteRef: 'refs/heads/' + base, endpoint: route, method: verb, body,
+        treeSha: publicationPlan.treeSha, baseSha: publicationPlan.baseSha,
+        headSha: publicationPlan.headSha, message: publicationPlan.message,
+        env: credential ? { GH_TOKEN: credential, GITHUB_TOKEN: credential } : {},
+        beforeReviewRetry: verifyPlanSnapshot
+      });
+      await verifyPlanSnapshot();
+      return withInspectablePublicationPlan(inspected, request);
+    };
     progress('merging', { sha, title: operationCommitTitle });
     let outcome;
     try {
@@ -203,14 +229,23 @@ async function humanSquashMerge(repository, number, {
         const input = { pullRequestId: original.node_id, expectedHeadOid: sha,
           authorEmail: author.email, commitHeadline: prepared.title, commitBody: prepared.message };
         const fields = Object.entries(input).map(([key,value]) => key + ':' + JSON.stringify(value)).join(',');
-        const response = await nativeAPI('graphql', 'POST', ['-f',
-          'query=mutation { mergePullRequest(input:{' + fields + ',mergeMethod:SQUASH}) { pullRequest { merged mergeCommit { oid } } } }']);
+        const query = 'mutation { mergePullRequest(input:{' + fields + ',mergeMethod:SQUASH}) { pullRequest { merged mergeCommit { oid } } } }';
+        const response = await runInspectedMerge('graphql', 'POST', { query },
+          () => nativeAPI('graphql', 'POST', ['-f', 'query=' + query]));
         if (response?.errors?.length) throw Error('GitHub GraphQL: ' + response.errors.map(error => error.message).join('; '));
         const merged = response?.data?.mergePullRequest?.pullRequest;
-        outcome = {merged:merged?.merged === true,sha:merged?.mergeCommit?.oid};
-      } else outcome = await api(prPath + '/merge', 'PUT',
-        ['-f', 'sha=' + sha, '-f', 'merge_method=' + method,
-          ...(method === 'squash' ? ['-f', 'commit_title=' + prepared.title, '-f', 'commit_message=' + prepared.message] : [])]);
+        outcome = { merged: merged?.merged === true, sha: merged?.mergeCommit?.oid };
+      } else {
+        const fields = ['-f', 'sha=' + sha, '-f', 'merge_method=' + method,
+          ...(method === 'squash' ? ['-f', 'commit_title=' + prepared.title, '-f', 'commit_message=' + prepared.message] : [])];
+        const body = { sha, merge_method: method };
+        if (method === 'squash') {
+          body.commit_title = prepared.title;
+          body.commit_message = prepared.message;
+        }
+        outcome = await runInspectedMerge(prPath + '/merge', 'PUT', body,
+          () => api(prPath + '/merge', 'PUT', fields));
+      }
     } catch (error) {
       if (error.code === 'SWEETIEBOT_SENSITIVE_CONTENT') throw error;
       // A failed response does not prove the server rejected the write. Read
@@ -232,6 +267,12 @@ async function humanSquashMerge(repository, number, {
       throw Error('GitHub did not confirm the merge; the PR branch remains available.');
     }
     const destination = await api(endpoint + '/commits/' + outcome.sha);
+    if (publicationPlan && (destination.parents?.length !== 1 ||
+        destination.parents[0].sha !== publicationPlan.baseSha ||
+        destination.commit?.tree?.sha !== publicationPlan.treeSha)) {
+      throw Object.assign(Error('GitHub merged a different local Git publication plan; inspect the landed commit before retrying.'),
+        { publishedSha: outcome.sha });
+    }
     if (creditAsCoauthor) {
       if (destination.parents?.length !== 1) throw Error('GitHub merged the PR, but the squash ancestry could not be verified.');
       verifyCommit(destination, expected, undefined, { authorLogin: original.user.login, allowBot: true });
@@ -285,19 +326,22 @@ async function humanSquashMerge(repository, number, {
       }
     }
   }
-  // GitHub can squash a conflict-free PR without a preliminary sync. Let
-  // finish report failed checks on this head before attempting a merge.
-  if (operation === 'merge' && !needsResolution && original.mergeable === true && nativeSquash) {
-    return finish(originalSha, preparedMessage, 'squash');
-  }
-  if (!directLocal && operation === 'merge' && alreadyPrepared && !needsResolution && !signLocally && !appActor) {
-    const parent = await api(endpoint + '/commits/' + originalSha);
-    if (parent.parents?.length === 1 && parent.parents[0].sha === baseSha && repositoryInfo.allow_rebase_merge === true) return finish(originalSha, existing);
-    // A different base requires a new integrated tree and checks, not a blind retry.
+  // Avoid cloning a repository when the selected head already has failed or
+  // pending checks. A clean native merge still needs a local squash plan below.
+  if (operation === 'merge' && !needsResolution && original.mergeable === true && nativeSquash &&
+      initialChecks.state !== 'passed') {
+    const checks = await waitForMergeChecks(api, repository, originalSha, {
+      ...checkOptions, expectChecks: initialChecks.hasChecks, collectEvidence: true,
+      onPoll: checks => progress('checks-polled', { sha: originalSha, ...checks })
+    });
+    if (checks.state !== 'passed') return { merged: false, additionalFiles,
+      status: checks.state === 'pending' ? 'waiting' : 'checks_failed', sha: originalSha,
+      previousHeadSha: originalSha, base, baseSha, number, author, githubChecks: true,
+      reason: describeMergeChecks(checks) };
   }
   // Discover real conflicts even if final merge attribution is unavailable.
   // Otherwise the automatic branch-only repair queue never receives them.
-  if (!directLocal && operation === 'merge' && !nativeSquash && original.mergeable === true && !needsResolution) return {
+  if (!directLocal && operation === 'merge' && !nativeSquash && !alreadyPrepared && original.mergeable === true && !needsResolution) return {
     merged: false, status: 'blocked', number, headSha: originalSha, base, baseSha,
     reason: 'A genuine GitHub squash merge cannot satisfy the required human attribution and signing with the current PR opener or authentication. No commit was published, no branch was rewritten, and no PR was closed.'
   };
@@ -344,6 +388,41 @@ async function humanSquashMerge(repository, number, {
     progress('cloning');
     await git('clone', '--quiet', '--no-checkout', remote, temp);
     const inRepo = (...args) => git('-C', temp, ...args);
+    const createNativePublicationPlan = async (treeSha, headSha, commitMessage,
+      { requireHeadBasedOnBase = false, preserveAuthor = false } = {}) => {
+      if (!SHA.test(treeSha || '') || !SHA.test(headSha || '')) throw Error('Invalid local merge-plan tree or PR head.');
+      const baseTree = await inRepo('rev-parse', baseSha + '^{tree}');
+      if (treeSha === baseTree) throw Error('Refusing to publish an empty local merge plan.');
+      if (requireHeadBasedOnBase) {
+        const parent = await inRepo('show', '-s', '--format=%P', headSha);
+        const existingTree = await inRepo('rev-parse', headSha + '^{tree}');
+        const existingMessage = await inRepo('show', '-s', '--format=%B', headSha);
+        if (parent !== baseSha || existingTree !== treeSha ||
+            existingMessage.trimEnd() !== commitMessage.trimEnd()) {
+          throw Error('The prepared PR commit no longer matches the inspected rebase plan.');
+        }
+      }
+      const opener = original.user || {};
+      const login = typeof opener.login === 'string' ? opener.login : '';
+      if (creditOriginalAuthor && !preserveAuthor && !login) {
+        throw Error('The GitHub PR opener identity is unavailable for the squash publication plan.');
+      }
+      const planAuthor = preserveAuthor || !creditOriginalAuthor
+        ? author
+        : { name: login, email: (Number.isSafeInteger(opener.id) ? opener.id + '+' : '') +
+            login + '@users.noreply.github.com' };
+      const committer = appActor ? author : { name: 'GitHub', email: 'noreply@github.com' };
+      const identity = { author: planAuthor, committer, signed: false };
+      const messageFile = path.join(temp, '.git', 'sweetiebot-native-squash-message');
+      await fs.writeFile(messageFile, commitMessage + '\n', { mode: 0o600 });
+      const localSha = await attributedCommitTree({ directory: temp, tree: treeSha,
+        parents: [baseSha], messageFile, identity });
+      if (!SHA.test(localSha) || await inRepo('show', '-s', '--format=%P', localSha) !== baseSha ||
+          await inRepo('rev-parse', localSha + '^{tree}') !== treeSha) {
+        throw Error('Local Git did not create the intended one-parent merge plan.');
+      }
+      return { root: temp, url: remote, localSha, treeSha, baseSha, headSha, message: commitMessage };
+    };
     const verifyPushedPR = preparedSha => readPushedPR({
       original, preparedSha, readPR: () => api(prPath),
       readHead: async () => {
@@ -482,8 +561,25 @@ async function humanSquashMerge(repository, number, {
       if (operation === 'sync') return { merged: false, status: 'synced', number,
         sha: originalSha, previousHeadSha: originalSha, base, baseSha, unchanged: true,
         reason: 'PR branch already contains the current base; no incremental commit or push was needed.' };
-      if (nativeSquash) return finish(originalSha, preparedMessage, 'squash');
-
+      if (!directLocal && operation === 'merge' && !nativeSquash && alreadyPrepared &&
+          !signLocally && !appActor && repositoryInfo.allow_rebase_merge === true) {
+        const parent = await api(endpoint + '/commits/' + originalSha);
+        if (parent.parents?.length === 1 && parent.parents[0].sha === baseSha) {
+          const treeSha = await inRepo('rev-parse', originalSha + '^{tree}');
+          const plan = await createNativePublicationPlan(treeSha, originalSha, existing,
+            { requireHeadBasedOnBase: true, preserveAuthor: true });
+          return finish(originalSha, existing, 'rebase', plan);
+        }
+      }
+      if (!directLocal && operation === 'merge' && !nativeSquash && original.mergeable === true && !needsResolution) {
+        return { merged: false, status: 'blocked', number, headSha: originalSha, base, baseSha,
+          reason: 'A genuine GitHub squash merge cannot satisfy the required human attribution and signing with the current PR opener or authentication. No commit was published, no branch was rewritten, and no PR was closed.' };
+      }
+      if (nativeSquash) {
+        const treeSha = await inRepo('rev-parse', liveHead + '^{tree}');
+        const plan = await createNativePublicationPlan(treeSha, originalSha, preparedMessage);
+        return finish(originalSha, preparedMessage, 'squash', plan);
+      }
     }
     const migrations = operation === 'sync' ? await discoverReferenceMigrations(inRepo, liveHead, liveBase) : [];
     const semanticPaths = migrationPaths(migrations);
@@ -664,7 +760,8 @@ async function humanSquashMerge(repository, number, {
     if (operation === 'merge' && (!nativeSquash || (!conflicts.length && !needsResolution))) {
       const finalTree = await inRepo('write-tree');
       if (nativeSquash && !conflicts.length && !needsResolution) {
-        return await finish(originalSha, preparedMessage, 'squash');
+        const plan = await createNativePublicationPlan(finalTree, originalSha, preparedMessage);
+        return await finish(originalSha, preparedMessage, 'squash', plan);
       }
       const headTree = await inRepo('rev-parse', originalSha + '^{tree}');
       if (finalTree !== headTree && await fs.stat(path.join(temp,
@@ -723,7 +820,11 @@ async function humanSquashMerge(repository, number, {
       progress('pushed', { sha: prepared.sha, title: operationCommitTitle });
       progress('verifying-push', { sha: prepared.sha, title: operationCommitTitle });
       await verifyPushedPR(prepared.sha);
-      if (operation === 'merge' && nativeSquash) return finish(prepared.sha, preparedMessage, 'squash');
+      if (operation === 'merge' && nativeSquash) {
+        const treeSha = await inRepo('rev-parse', prepared.sha + '^{tree}');
+        const plan = await createNativePublicationPlan(treeSha, prepared.sha, preparedMessage);
+        return finish(prepared.sha, preparedMessage, 'squash', plan);
+      }
       return { merged: false, additionalFiles, status: 'synced', number, sha: prepared.sha, previousHeadSha: originalSha,
         base, baseSha, resolutionCommits: prepared.commits,
         reason: prepared.commits.length
