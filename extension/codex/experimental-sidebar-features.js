@@ -54,6 +54,28 @@ function projectItem(item, turnId) {
       text = [bounded(item.tool, 120) || "Subagent", bounded(item.agentStatus, 40), child ? "Thread " + child : ""].filter(Boolean).join(" · ");
       break;
     }
+    case "collabAgentToolCall": {
+      const states = item.agentsStates && typeof item.agentsStates === "object" ? item.agentsStates : {};
+      const ids = Array.isArray(item.receiverThreadIds) ? item.receiverThreadIds : Object.keys(states);
+      const agents = [...new Set(ids.filter(id => typeof id === "string" && /^[A-Za-z0-9_-]{1,256}$/.test(id)))].slice(0, 8).map(threadId => {
+        const state = states[threadId];
+        const agentStatus = ["pendingInit", "running", "interrupted", "completed", "errored", "shutdown", "notFound"].includes(state?.status)
+          ? state.status : status;
+        return { threadId, status: agentStatus, result: "", loading: false };
+      });
+      return {
+        role: "Tool", kind: "collabAgentToolCall", id: item.id, turnId, status,
+        text: [bounded(item.tool, 120) || "Subagent", status, agents.length + " agent(s)"].join(" · "),
+        agents
+      };
+    }
+    case "subAgentActivity": {
+      const child = typeof item.agentThreadId === "string" && /^[A-Za-z0-9_-]{1,256}$/.test(item.agentThreadId) ? item.agentThreadId : "";
+      return {
+        role: "Tool", kind: "subAgentActivity", id: item.id, turnId, status: "completed",
+        text: ["Subagent", bounded(item.kind, 80), child ? "Thread " + child : ""].filter(Boolean).join(" · ")
+      };
+    }
     case "dynamicToolCall": text = bounded(item.tool, 120) || "Tool call"; break;
     case "webSearch": text = bounded(item.query, 2000) || "Web search"; break;
     case "plan": return { role: "Codex", id: item.id, turnId, text: bounded(item.text) };
