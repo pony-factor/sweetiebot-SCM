@@ -281,6 +281,13 @@ async function humanSquashMerge(repository, number, {
     } else {
       verifyCommit(destination, expected, author);
     }
+    if (publicationPlan) {
+      await fs.mkdir(publicationDirectory, { recursive: true });
+      await fs.writeFile(receiptPath, JSON.stringify({
+        sha: outcome.sha, base, baseSha: publicationPlan.baseSha, headSha: originalSha,
+        tree: publicationPlan.treeSha, message: expected, signed: false, committer: publicationPlan.committer
+      }));
+    }
     const merged = await api(prPath);
     if (!merged.merged || merged.base?.ref !== base || merged.merge_commit_sha !== outcome.sha) {
       throw Error('PR merge bookkeeping or target was not verified; inspect GitHub.');
@@ -296,9 +303,7 @@ async function humanSquashMerge(repository, number, {
       throw error;
     });
     if (receipt) {
-      const localProposal = primaryAuthor ? prepared : require('./commit-proposal').validateCommitProposal(
-        commitProposal, squashMessage(original.title, number, commits, { primaryAuthor: author }));
-      const localMessage = localProposal.title + '\n\n' + localProposal.message;
+      const localMessage = message;
       if (!SHA.test(receipt.sha || '') || !SHA.test(receipt.baseSha || '') ||
           !SHA.test(receipt.tree || '') || receipt.headSha !== originalSha || receipt.base !== base ||
           receipt.message !== localMessage) throw Error('A previous local squash receipt needs manual reconciliation; no new squash was attempted.');
@@ -423,7 +428,7 @@ async function humanSquashMerge(repository, number, {
           await inRepo('rev-parse', localSha + '^{tree}') !== treeSha) {
         throw Error('Local Git did not create the intended one-parent merge plan.');
       }
-      return { root: temp, url: remote, localSha, treeSha, baseSha, headSha, message: commitMessage };
+      return { root: temp, url: remote, localSha, treeSha, baseSha, headSha, message: commitMessage, committer };
     };
     const verifyPushedPR = preparedSha => readPushedPR({
       original, preparedSha, readPR: () => api(prPath),
