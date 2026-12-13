@@ -148,7 +148,8 @@ async function fixture({protectedBase=false,rules=[],failed=false,pending=false,
       if(endpoint.endsWith('/pulls/1'))return pr();
       if(endpoint.includes('/pulls/1/commits?'))return commits;
       if(endpoint.includes('/pulls?state=open&per_page=100&page='))return dependentPR?[{number:2,head:{ref:'child'},base:{ref:'feature'}}]:[];
-      if(endpoint.includes('/rules/branches/')){
+      if(endpoint.includes('/compare/'))return {status:'ahead'};
+       if(endpoint.includes('/rules/branches/')){
         if(rulesUnavailable||rulesForbidden)throw Object.assign(Error('HTTP 403'),{status:403,githubMessage:rulesUnavailable?'Upgrade to GitHub Pro or make this repository public to enable this feature.':'Resource not accessible by integration'});
         return rules;
       }

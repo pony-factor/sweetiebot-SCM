@@ -90,8 +90,13 @@ async function humanSquashMerge(repository, number, {
     return branch.commit.sha;
   };
   const baseSha = await readBaseTip();
+  const receiptPath = path.join(publicationDirectory, repository.replace('/', '--') + '-' + number + '.json');
+  const hasPriorReceipt = operation === 'merge' && await fs.access(receiptPath).then(() => true).catch(error => {
+    if (error.code === 'ENOENT') return false;
+    throw error;
+  });
   const refreshBase = () => Object.assign(Error('Base changed; refresh the remaining PR and regenerate its current-base resolution.'), { code: 'MERGE_BASE_CHANGED' });
-  if (expected && (originalSha !== expected.headSha || baseSha !== expected.baseSha ||
+  if (expected && (originalSha !== expected.headSha || (baseSha !== expected.baseSha && !hasPriorReceipt) ||
       base !== expected.base || head !== expected.head || original.title !== expected.title)) {
     throw Error('Selected PR head, base or title changed; prepare a fresh handoff.');
   }
@@ -112,12 +117,12 @@ async function humanSquashMerge(repository, number, {
       !resolutionPatch.trim() || Buffer.byteLength(resolutionPatch) > 32 * 1024 * 1024)) {
     throw Error('A complete bounded resolution patch requires an exact selected snapshot.');
   }
-  if (original?.state !== 'open' || original.draft || original.merged_at ||
-      original?.stack ||
+  if (original?.stack ||
       original?.head?.repo?.full_name?.toLowerCase() !== repository.toLowerCase() ||
       original?.base?.repo?.full_name?.toLowerCase() !== repository.toLowerCase() ||
       !SHA.test(originalSha || '') || !SHA.test(baseSha || '') || !head || !base || head === base ||
-      head === 'main' || head === 'master') {
+      head === 'main' || head === 'master' ||
+      ((!hasPriorReceipt || operation !== 'merge') && (original?.state !== 'open' || original.draft || original.merged_at))) {
     throw Error('PR must be open, mergeable, unstacked and use a separate writable head in this repository.');
   }
   for (const ref of [base, head]) {
@@ -158,7 +163,6 @@ async function humanSquashMerge(repository, number, {
     squashMessage(original.title, number, commits, { primaryAuthor }));
   progress('message-prepared', { title: prepared.title, description: prepared.message, proposed: prepared.proposed, adjusted: prepared.adjusted });
   const preparedMessage = prepared.title + '\n\n' + prepared.message;
-  const receiptPath = path.join(publicationDirectory, repository.replace('/', '--') + '-' + number + '.json');
   // Retrying after GitHub rejects pending checks or reviews must NOT rewrite
   // the same PR head again: doing so would restart checks on every click.
   const existing = commits.length === 1 ? commits[0].commit.message.replace(/\r\n/g, '\n').trimEnd() : '';
