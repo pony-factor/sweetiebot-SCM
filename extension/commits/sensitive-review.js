@@ -49,11 +49,17 @@ function reportHtml(record, message = '') {
   const complete = record && !record.issues.length;
   const audited = complete && record.enforcement === 'audit';
   const canAuthorize = complete && record.findings.length && !audited && record.enforcement !== 'block';
+  const commitCount = [...groups.keys()].filter(Boolean).length;
+  const objectCount = [...groups.values()].reduce((count, files) => count + files.size, 0);
+  const findingCount = record?.findings.length || 0;
+  const countLabel = (count, label) => `${count} ${label}${count === 1 ? '' : 's'}`;
+  const summary = [countLabel(commitCount, 'commit'), countLabel(objectCount, 'affected object'),
+    countLabel(findingCount, 'finding')].join(' · ');
   const findings = [...groups].map(([commit, files]) =>
-    `<details open><summary>${commit ? 'Commit ' + escape(commit.slice(0, 12)) : 'Other outgoing objects'}</summary>${
-      [...files].map(([file, categories]) => `<details open><summary>${escape(file)}</summary>${
-        [...categories].map(([sensitivity, methods]) => `<section><h3>${escape(sensitivity)}</h3>${
-          [...methods].map(([method, rows]) => `<h4>${escape(method)}</h4><ul>${
+    `<details class="commit" open><summary>${commit ? 'Commit ' + escape(commit.slice(0, 12)) : 'Other outgoing objects'}</summary>${
+      [...files].map(([file, categories]) => `<details class="file" open><summary>${escape(file)}</summary>${
+        [...categories].map(([sensitivity, methods]) => `<section class="category"><h3>${escape(sensitivity)}</h3>${
+          [...methods].map(([method, rows]) => `<ul class="method" aria-label="${escape(method)}">${
             rows.map(({ index, target, location, rule, confidence, actualBytes, limitBytes, origin }) => {
               const parts = [];
               if (Number.isSafeInteger(location.page) && location.page > 0) parts.push(`Page or image ${location.page}`);
@@ -63,43 +69,54 @@ function reportHtml(record, message = '') {
               const label = ({ 'prohibited-file-extension': 'Prohibited file extension',
                 'prohibited-directory': 'Prohibited directory', 'maximum-file-size': 'File exceeds size limit',
                 'maximum-file-path-length': 'Path exceeds length limit' })[rule];
-              return `<li><strong>${escape(label || (LABEL.test(rule || '') ? rule : 'Sensitive finding'))}</strong>
-                  <span>${escape(parts.join(' · '))}</span>
+              return `<li><div class="finding-label"><strong>${escape(label || (LABEL.test(rule || '') ? rule : 'Sensitive finding'))}</strong>
+                  <span class="metadata">${escape([method, ...parts].join(' · '))}</span></div><div class="finding-actions">
                   ${target && target.kind !== 'directory' && HEX_ID.test(target.oid || '') ? `<button data-action="open" data-index="${index}">Open snapshot</button>` : ''}
-                  ${target?.pathId && target.kind !== 'directory' ? `<button data-action="edit" data-index="${index}">Open working file</button>` : ''}</li>`;
+                  ${target?.pathId && target.kind !== 'directory' ? `<button data-action="edit" data-index="${index}">Open working file</button>` : ''}</div></li>`;
             }).join('')}</ul>`).join('')}</section>`).join('')}</details>`).join('')}</details>`).join('');
   return `<!doctype html><html lang="en"><meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'nonce-${nonce}'">
   <title>Sensitive content review</title>
   <style>
-  body { max-width: 860px; margin: 0 auto; padding: 24px; color: var(--vscode-editor-foreground);
-    background: var(--vscode-editor-background); font: 14px/1.55 var(--vscode-font-family); }
-  h1 { margin: 0 0 8px; font-size: 24px; } h3,h4 { margin: 12px 0 2px; } p { margin: 0 0 12px; }
-  details { margin: 10px 0; padding: 9px 12px; border: 1px solid var(--vscode-widget-border); border-radius: 5px; }
-  summary { cursor: pointer; font-weight: 600; } ul { margin: 4px 0; padding-left: 18px; }
-  li { margin-bottom: 6px; } li span { color: var(--vscode-descriptionForeground); margin: 0 8px; }
-  button { border: 1px solid var(--vscode-button-border, transparent); border-radius: 4px; padding: 4px 9px;
+  body { margin: 0; padding: 12px 16px; color: var(--vscode-editor-foreground);
+    background: var(--vscode-editor-background); font: 13px/1.45 var(--vscode-font-family); }
+  h1 { margin: 0 0 4px; font-size: 18px; } h2 { font-size: 14px; } p { margin: 0 0 6px; }
+  .overview, .metadata { color: var(--vscode-descriptionForeground); }
+  .toolbar { display: flex; flex-wrap: wrap; gap: 6px; margin: 10px 0; }
+  .tree { border-top: 1px solid var(--vscode-widget-border); padding-top: 6px; }
+  details { margin: 0; padding: 0; }
+  summary { cursor: pointer; font-weight: 600; padding: 4px 0; overflow-wrap: anywhere; }
+  .file, .category { margin-inline-start: 16px; }
+  .category h3 { font-size: inherit; margin: 4px 0 2px; }
+  .method { list-style: none; margin: 0; padding: 0 0 0 16px; }
+  .method li { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
+    gap: 4px 12px; padding: 3px 0; }
+  .finding-label { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 8px;
+    min-width: 0; overflow-wrap: anywhere; }
+  .finding-actions { display: flex; flex-wrap: wrap; gap: 4px; }
+  button { border: 1px solid var(--vscode-button-border, transparent); border-radius: 3px; padding: 2px 6px;
     font: inherit; cursor: pointer; color: var(--vscode-button-secondaryForeground);
-    background: var(--vscode-button-secondaryBackground); margin: 2px; }
+    background: var(--vscode-button-secondaryBackground); }
   button:hover { background: var(--vscode-button-secondaryHoverBackground); }
   button:focus-visible, summary:focus-visible { outline: 2px solid var(--vscode-focusBorder); }
-  [role=status] { margin: 10px 0; }
+  [role=status] { margin: 6px 0; } [role=status]:empty { margin: 0; }
   </style>
   <main>
     <h1>Sensitive content review</h1>
     <p>${complete && !record.findings.length ? 'This snapshot has a clean scan.'
       : audited ? 'The audit policy logged these findings and allowed publication.'
       : 'Sweetiebot blocked publication.'}</p>
+    ${record ? `<p class="overview">${escape(summary)}</p>` : ''}
     ${record ? '<p>Remediate the findings in unpublished history, then retry the push to scan the updated revisions.</p>' :
       '<p>An inspectable local Git publication plan is required.</p>'}
     ${record?.issues.length ? `<h2>Incomplete coverage</h2><ul>${record.issues.map(issue =>
       `<li>${escape(LABEL.test(issue) ? issue : 'Required scanning could not complete')}</li>`).join('')}</ul>` : ''}
-    ${record ? '<button data-action="rescan">Rescan snapshot</button>' : ''}
-    ${canAuthorize ? '<button data-action="authorize">Authorize this push once</button>' : ''}
+    <div class="toolbar">${record ? '<button data-action="rescan">Rescan snapshot</button>' : ''}
+    ${canAuthorize ? '<button data-action="authorize">Authorize this push once</button>' : ''}</div>
     ${complete && record.enforcement === 'block' && record.findings.length ? '<p>The active policy requires remediation before publishing.</p>' : ''}
     <p role="status">${escape(message)}</p>
-    ${findings}
+    ${findings ? `<div class="tree">${findings}</div>` : ''}
   </main>
   <script nonce="${nonce}">
     const api = acquireVsCodeApi();
