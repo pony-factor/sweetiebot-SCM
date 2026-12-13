@@ -348,6 +348,20 @@ class BrowserAndExplorerTransformTests(unittest.TestCase):
             (original, "base-css"),
         )
 
+    def test_explorer_supports_native_single_folder_check_without_roots_argument(self):
+        source = workbench_fixture() + pr_explorer_fixture().replace(
+            'if(this.contextService.getWorkbenchState()!==WorkbenchState.FOLDER||roots[0].error)root=roots;',
+            '(!this.showsSingleFolder()||roots[0].error)&&(root=roots);',
+        )
+        patched = install.transform(source, 'base-css', settings=SETTINGS)
+        self.assertIn(
+            '(!this.showsSingleFolder()&&!scmToolkitIsSingleRoot(this.contextService.getWorkspace(),roots))'
+            '||roots[0].error',
+            patched[0],
+        )
+        self.assertEqual(install.transform(*patched, settings=SETTINGS), patched)
+        self.assertEqual(install.transform(*patched, remove=True, settings=SETTINGS), (source, 'base-css'))
+
     def test_explorer_supports_workspace_label_with_location(self):
         original = workbench_fixture() + pr_explorer_fixture().replace(
             'getWorkspaceLabel(this.contextService.getWorkspace())',

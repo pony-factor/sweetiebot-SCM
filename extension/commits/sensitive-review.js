@@ -136,10 +136,11 @@ function registerSensitiveReview(vscode, context, access) {
     rename() { throw vscode.FileSystemError.NoPermissions(); }
   }, { isReadonly: true }));
 
-  const show = async (uri, supplied, retry) => {
+  const show = async (uri, supplied, retry, expectedId) => {
     const root = uri?.fsPath || vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
     const publicationUnavailable = supplied?.unavailable === true;
     const record = publicationUnavailable ? null : supplied ?? (root ? await access.read(root) : null);
+    if (expectedId && record?.id !== expectedId) throw new Error('The review no longer matches this push.');
     const key = publicationUnavailable ? 'unavailable' : root || 'unavailable';
     const prior = panels.get(key);
     if (prior && prior.id === record?.id && !retry) {
@@ -179,9 +180,10 @@ function registerSensitiveReview(vscode, context, access) {
           if (!closed && choice === 'Authorize exact push') {
             await access.authorize(root, current.id);
             if (retry) {
-              retry(true);
-              render('One exact push is authorized. Sweetiebot will recheck the original operation.');
+              const resume = retry;
+              await resume(true, current.id);
               retry = undefined;
+              render('One exact push is authorized. Sweetiebot will recheck the original operation.');
             } else render('One exact push is authorized. Retry the original push to use it.');
           }
         } else if ((action === 'open' || action === 'edit') && Number.isSafeInteger(index)

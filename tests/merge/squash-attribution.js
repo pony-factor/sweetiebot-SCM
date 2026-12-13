@@ -114,6 +114,15 @@ async function run(){
  assert(!legacy.message.includes('hello@ollama.com'), 'Obsolete Ollama placeholder must never enter a squash commit');
  assert(legacy.trailers.includes('Co-authored-by: Ollama (qwen2.5-coder:7b) <326443430+codex-pony[bot]@users.noreply.github.com>'));
  assert(!legacy.message.includes('Co-authored-by: Ollama <'));
+ const inkwell=squashMessage('🧪 Preserve Inkwell attribution',270,[{commit:{
+  author:{name:'John Wooten',email:'noreply@wooten.link'},
+  message:'Spellcheck\n\nCo-authored-by: Inkwell Pony <368646427+spellcheck@users.noreply.github.com>\nCo-authored-by: Alice Example <alice@example.org>'
+ }}]);
+ assert.deepEqual(inkwell.trailers,[
+  'Co-authored-by: John Wooten <noreply@wooten.link>',
+  'Co-authored-by: Alice Example <alice@example.org>',
+  'Co-authored-by: Inkwell Pony <368646427+spellcheck@users.noreply.github.com>'
+ ], 'Inkwell remains credited after human contributors');
  assert.throws(()=>squashMessage('Wrong',269,[]),/history/);
  assert.throws(()=>squashMessage('Wrong',269,[{commit:{author:{}}}]),/Git author/);
  const syncCommit={commit:{author:{name:'John Wooten',email:'noreply@wooten.link'},

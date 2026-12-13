@@ -32,6 +32,15 @@ RECEIVER = rf'(?:{MEMBER}|\(0,\s*{MEMBER}\))(?:\.{IDENT}|{ARGUMENTS})*?'
 COORDINATOR_CALL = re.compile(rf'(?<![\w$.])(?P<receiver>{RECEIVER})\.getTurnCoordinator\(\)')
 
 
+LEGACY_ROW_PROPS = re.compile(
+    rf'\{{messageId:(?P<id>{IDENT}),position:{IDENT},fullMessageText:{IDENT},'
+    rf'[^{{}}]*?hostId:(?P<host>{IDENT}),isEditing:'
+)
+MESSAGE_ROW_PROPS = re.compile(
+    rf'\{{message:(?P<message>{IDENT}),position:{IDENT},isPaused:{IDENT},'
+    rf'hostId:(?P<host>{IDENT}),isEditing:{IDENT},isQueueingEnabled:'
+)
+
 # Scope a candidate to its own closing brace, not the next named function:
 # async modules may contain intervening arrow functions or anonymous callbacks.
 BRACE_TOKEN = re.compile(r'''(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`|/\*[\s\S]*?\*/|//[^\r\n]*|[{}])''')
@@ -146,23 +155,26 @@ def transform(source, kind, enabled=True):
         source = source[:offset] + replacement + source[offset + len(original):]
         edits.append([original, replacement])
     elif kind == 'rows':
-        props = re.search(rf'\{{messageId:({IDENT}),position:{IDENT},fullMessageText:{IDENT},.*?hostId:({IDENT}),isEditing:', source)
+        rows = [*LEGACY_ROW_PROPS.finditer(source), *MESSAGE_ROW_PROPS.finditer(source)]
+        if len(rows) != 1:
+            raise ValueError('Unsupported Codex queued-message row adapter.')
+        props = rows[0]
+        message_id = props['id'] if props.re is LEGACY_ROW_PROPS else props['message'] + '.id'
         # Codex replaced the motion row with a plain div in 26.1120. Scope
         # the ref to the queue component so unrelated native refs stay intact.
         row = source
-        if props is not None:
-            declarations = list(re.finditer(rf'function {IDENT}\([^)]*\)\{{', source))
-            preceding = [match for match in declarations if match.start() < props.start()]
-            if preceding:
-                start = preceding[-1].start()
-                end = next((match.start() for match in declarations if match.start() > props.start()), len(source))
-                row = source[start:end]
+        declarations = list(re.finditer(rf'function {IDENT}\([^)]*\)\{{', source))
+        preceding = [match for match in declarations if match.start() < props.start()]
+        if preceding:
+            start = preceding[-1].start()
+            end = next((match.start() for match in declarations if match.start() > props.start()), len(source))
+            row = source[start:end]
         refs = list(re.finditer(rf'ref:({IDENT}),style:({IDENT}),(?:initial:!1,animate:|children:)', row))
         preview = list(re.finditer(rf'"aria-label":{IDENT}\.formatMessage\(\{{id:(?P<quote>[`\"])composer\.queuedMessage\.preview\.trigger\.label(?P=quote)', source))
-        if props is None or len(refs) != 1 or len(preview) != 1:
+        if len(refs) != 1 or len(preview) != 1:
             raise ValueError('Unsupported Codex queued-message row adapter.')
         original = refs[0][0]
-        replacement = original.replace('ref:'+refs[0][1], 'ref:scmToolkitQueueRowRef('+refs[0][1]+','+props[1]+','+props[2]+')', 1)
+        replacement = original.replace('ref:'+refs[0][1], 'ref:scmToolkitQueueRowRef('+refs[0][1]+','+message_id+','+props['host']+')', 1)
         edits.append([original, replacement])
         edits.append([preview[0][0], '"data-scm-toolkit-queue-preview":!0,' + preview[0][0]])
         for original, replacement in edits:
@@ -188,7 +200,7 @@ def patch_files(extension_path=None, enabled=True):
         if 'beginEdit:' in source and 'restoreEdit:' in source and 'visibleMessages:' in source and '.getTurnCoordinator()' in source:
             found['store'].append((path, source))
         elif ('composer.queuedMessage.preview.trigger.label' in source and 'defaultMessage:' in source
-              and 'fullMessageText:' in source and 'isEditing:' in source):
+              and (LEGACY_ROW_PROPS.search(source) or MESSAGE_ROW_PROPS.search(source))):
             found['rows'].append((path, source))
         elif START in source:
             kind = 'store' if 'scmToolkitRegisterQueueStore(' in source.split(START, 1)[0] else 'rows'

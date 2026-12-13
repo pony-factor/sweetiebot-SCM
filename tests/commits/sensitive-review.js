@@ -2,7 +2,7 @@
 
 const assert = require('node:assert/strict');
 const { groupRows, reportHtml, registerSensitiveReview } = require('../../extension/commits/sensitive-review');
-const { guardRemotePublication } = require('../../extension/commits/push-protection');
+const { guardRemotePublication, inspectGitPublicationPlan, withInspectablePublicationPlan } = require('../../extension/commits/push-protection');
 
 const commit = '1'.repeat(40);
 const row = {
@@ -41,6 +41,42 @@ assert.throws(() => guardRemotePublication('repos/owner/repo/contents/fixture.tx
   { code: 'SWEETIEBOT_SENSITIVE_CONTENT' });
 
 (async () => {
+  const inspected = [];
+  const headSha = 'a'.repeat(40);
+  const baseSha = 'b'.repeat(40);
+  const body = { sha: headSha, merge_method: 'squash',
+    commit_title: '🐛 Inspected merge', commit_message: 'Synthetic fixture only' };
+  const options = {
+    root: '/tmp/sweetiebot-publication-plan-test',
+    url: 'https://github.com/owner/repo.git',
+    localSha: 'c'.repeat(40), remoteSha: baseSha, baseSha,
+    treeSha: 'd'.repeat(40), headSha,
+    localRef: 'refs/sweetiebot/merge-plan/pr-12/' + headSha,
+    remoteRef: 'refs/heads/main',
+    endpoint: 'repos/owner/repo/pulls/12/merge', method: 'PUT', body
+  };
+  const fakeRun = async (file, args, runOptions) => {
+    inspected.push({ file, args, runOptions });
+    return { stdout: '', stderr: '' };
+  };
+  const plan = await inspectGitPublicationPlan(fakeRun, options);
+  assert.equal(inspected[0].args[1], '--inspect-plan');
+  assert.equal(inspected[0].args.at(-2), options.localRef);
+  await withInspectablePublicationPlan(plan, async () => {
+    guardRemotePublication(options.endpoint, options.method, body);
+  });
+  assert.throws(() => guardRemotePublication(options.endpoint, options.method, body),
+    { code: 'SWEETIEBOT_SENSITIVE_CONTENT' });
+
+  const mismatchedPlan = await inspectGitPublicationPlan(fakeRun, options);
+  await assert.rejects(withInspectablePublicationPlan(mismatchedPlan, async () => {
+    guardRemotePublication(options.endpoint, options.method, { ...body, commit_message: 'different body' });
+  }), { code: 'SWEETIEBOT_SENSITIVE_CONTENT' });
+
+  const unusedPlan = await inspectGitPublicationPlan(fakeRun, options);
+  await assert.rejects(withInspectablePublicationPlan(unusedPlan, async () => {}),
+    /did not match the GitHub merge request/);
+
   const record = { id: '4'.repeat(64), findings: [row], issues: [] };
   const actions = [];
   let receive, dispose, provider, choice;
@@ -87,11 +123,11 @@ assert.throws(() => guardRemotePublication('repos/owner/repo/contents/fixture.tx
   dispose();
   await assert.rejects(provider.readFile(uri), /missing/);
   let resume;
-  await show({ fsPath: '/disposable/lindsey' }, record, decision => { resume = decision; });
+  await show({ fsPath: '/disposable/lindsey' }, record, (decision, id) => { resume = [decision, id]; });
   await receive({ action: 'authorize' });
-  assert.equal(resume, true);
+  assert.deepEqual(resume, [true, record.id]);
   assert.match(panel.webview.html, /recheck the original operation/);
   dispose();
-  assert.equal(resume, true);
+  assert.deepEqual(resume, [true, record.id]);
   console.log('Sensitive review actions, redaction, and publication safety checks passed.');
 })().catch(error => { console.error(error); process.exitCode = 1; });

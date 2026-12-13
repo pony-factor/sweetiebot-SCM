@@ -11,7 +11,7 @@ const { resolvePythonExecutable } = require('../../ui/python-runtime');
 
 const execFileAsync = promisify(execFile);
 const NOTICE_NAME = 'sweetiebot-spellcheck-ready.json';
-const DEFAULT_EMAIL = '326443430+codex-pony[bot]@users.noreply.github.com';
+const DEFAULT_EMAIL = '368646427+spellcheck@users.noreply.github.com';
 const SPELLCHECK_LABEL = 'Spellcheck Changes';
 const NOREPLY_EMAIL = /^(?:[1-9]\d*\+)?[a-z\d-]+(?:\[bot\])?@users\.noreply\.github\.com$/i;
 const previews = [];
@@ -46,8 +46,9 @@ function parseNotice(content) {
 }
 
 function coauthor(email = DEFAULT_EMAIL, model = '') {
-  const name = model ? 'Spellchecker (Ollama ' + model + ')' : 'Spellchecker';
   if (typeof email !== 'string' || !NOREPLY_EMAIL.test(email.trim())) return '';
+  if (email.trim().toLowerCase() === DEFAULT_EMAIL) return 'Co-authored-by: Inkwell Pony <' + DEFAULT_EMAIL + '>';
+  const name = model ? 'Spellchecker (Ollama ' + model + ')' : 'Spellchecker';
   if (typeof name !== 'string' || !name.trim() || /[\r\n<>]/.test(name)) return '';
   return 'Co-authored-by: ' + name.trim() + ' <' + email.trim() + '>';
 }
