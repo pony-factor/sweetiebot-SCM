@@ -204,7 +204,8 @@ class PublicationTests(BackgroundCommitFixture):
         demo.unlink()
         self.git('add', '-u')
         self.git('commit', '-qm', 'Remove synthetic change')
-        self.assert_blocked(self.push('origin', 'main'))
+        blocked = self.push('origin', 'main')
+        self.assert_blocked(blocked)
         storage = review_path('/usr/bin/git')
         raw = storage.read_text()  # This temporary fixture record must contain metadata only.
         self.assertNotIn(demo.name, raw)
@@ -212,13 +213,17 @@ class PublicationTests(BackgroundCommitFixture):
         self.assertEqual(storage.stat().st_mode & 0o777, 0o600)
         review = read_review(storage)
         self.assertFalse(review['issues'])
+        self.assertIn(f"Sweetiebot push review: {review['id']}\n", blocked.stderr)
         index = next(i for i, item in enumerate(review['findings']) if item['rule'] == 'password')
         target = navigate_review('/usr/bin/git', review['id'], index)
         self.assertEqual((target['commit'], target['path']), (introduced, demo.name))
         rescanned = review_action('/usr/bin/git', 'rescan', review['id'])
         self.assertEqual(rescanned['id'], review['id'])
         review_action('/usr/bin/git', 'authorize', review['id'])
-        self.assertEqual(self.push('origin', 'main').returncode, 0)
+        with patch.dict(os.environ, SWEETIEBOT_EXPECTED_PUSH_REVIEW='f' * 64):
+            self.assert_blocked(self.push('origin', 'main'))
+        with patch.dict(os.environ, SWEETIEBOT_EXPECTED_PUSH_REVIEW=review['id']):
+            self.assertEqual(self.push('origin', 'main').returncode, 0)
         self.assertFalse(storage.exists())
         self.git('init', '--bare', '-q', str(self.root / 'different-remote'))
         self.git('remote', 'add', 'other', str(self.root / 'different-remote'))
@@ -247,6 +252,21 @@ class PublicationTests(BackgroundCommitFixture):
         self.assertEqual(job['phase'], 'blocked')
         self.assertIn(BLOCK_PREFIX, job['error'])
         self.assertNotIn(SYNTHETIC, job['error'])
+
+        review = read_review(review_path('/usr/bin/git'))
+        self.assertTrue(worker.review_matches_blocked_push(job, review))
+        with self.assertRaisesRegex(RuntimeError, 'authorization no longer matches'):
+            worker.control('retry-reviewed-push', job['id'], review['id'])
+        review_action('/usr/bin/git', 'authorize', review['id'])
+        with self.assertRaisesRegex(RuntimeError, 'queued job changed'):
+            worker.control('retry-reviewed-push', 'different-job', review['id'])
+        with self.assertRaisesRegex(RuntimeError, 'authorization no longer matches'):
+            worker.control('retry-reviewed-push', job['id'], 'a' * 64)
+        self.assertEqual(self.job(directory)['phase'], 'blocked')
+        self.assertEqual(worker.control('retry-reviewed-push', job['id'], review['id']), directory)
+        worker.work(directory)
+        self.assertEqual(self.job(directory)['phase'], 'done')
+        self.assertEqual(self.git('ls-remote', 'origin', 'refs/heads/main').split()[0], job['sha'])
 
 
 if __name__ == '__main__':

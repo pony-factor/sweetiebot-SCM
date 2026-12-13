@@ -1540,6 +1540,7 @@ def transform_git_background(source, remove=False):
                        ('/* sweetiebot-background-push:start */', '/* sweetiebot-background-push:end */'),
                        ('/* sweetiebot-protected-push:start */', '/* sweetiebot-protected-push:end */'),
                        ('/* sweetiebot-protected-push-finally:start */', '/* sweetiebot-protected-push-finally:end */'),
+                       ('/* sweetiebot-protected-push-env:start */', '/* sweetiebot-protected-push-env:end */'),
                        ('/* sweetiebot-protected-push-fallback:start */', '/* sweetiebot-protected-push-fallback:end */'),
                        ('/* sweetiebot-background-undo:start */', '/* sweetiebot-background-undo:end */')):
         if source.count(start) != source.count(end) or source.count(start) > 1:
@@ -1603,22 +1604,36 @@ def transform_git_background(source, remove=False):
         argv = native_push[1]
         execution = f'await this.exec({argv},{{env:{{GIT_HTTP_USER_AGENT:this.git.userAgent}}}})'
         begin = ('/* sweetiebot-protected-push:start */'
+                 'let sweetiebotExpectedReview;'
+                 'for(;;){'
                  f'const sweetiebotLease=await {vscode}.commands.executeCommand("sweetiebot.prepareProtectedPush",'
                  f'{vscode}.Uri.file(this.root),{argv},this.git.path);'
                  'if(!sweetiebotLease?.args)throw new Error("Sensitive content protection is unavailable.");'
-                 f'{argv}.splice(0,{argv}.length,...sweetiebotLease.args);try{{'
+                 'let sweetiebotReviewId,sweetiebotBlocked;try{'
+                 f'const {{args:{argv}}}=sweetiebotLease;'
                  '/* sweetiebot-protected-push:end */')
         end = ('/* sweetiebot-protected-push-finally:start */'
+               ';break'
                '}catch(sweetiebotPushError){'
-               'if(String(sweetiebotPushError.stderr||"").includes("Sweetiebot sensitive content protection blocked publication")){'
-               f'await {vscode}.commands.executeCommand("sweetiebot.reviewSensitivePush",{vscode}.Uri.file(this.root)).then(()=>{{}},()=>{{}});'
-               'throw new Error("Sweetiebot sensitive content protection blocked publication.");}'
-               'throw sweetiebotPushError}'
+               'const sweetiebotStderr=String(sweetiebotPushError.stderr||"");'
+               'if(!sweetiebotStderr.includes("Sweetiebot sensitive content protection blocked publication"))throw sweetiebotPushError;'
+               r'sweetiebotReviewId=/^Sweetiebot push review: ([a-f0-9]{64})\r?$/m.exec(sweetiebotStderr)?.[1];'
+               'sweetiebotBlocked=new Error("Sweetiebot sensitive content protection blocked publication.");}'
                f'finally{{await {vscode}.commands.executeCommand("sweetiebot.releaseProtectedPush",'
                'sweetiebotLease.directory).then(()=>{},()=>{})}'
+               'if(sweetiebotExpectedReview||!sweetiebotReviewId){'
+               f'await {vscode}.commands.executeCommand("sweetiebot.reviewSensitivePush",{vscode}.Uri.file(this.root)).then(()=>{{}},()=>{{}});'
+               'throw sweetiebotBlocked;}'
+               f'sweetiebotExpectedReview=await {vscode}.commands.executeCommand("sweetiebot.confirmProtectedPushRetry",'
+               f'{vscode}.Uri.file(this.root),this.git.path,sweetiebotReviewId);'
+               'if(!sweetiebotExpectedReview)throw sweetiebotBlocked;}'
                '/* sweetiebot-protected-push-finally:end */')
         offset = native_push.end()
-        source = source[:offset] + begin + execution + end + source[offset + len(execution):]
+        guarded_execution = execution.replace('this.git.userAgent',
+            'this.git.userAgent/* sweetiebot-protected-push-env:start */'
+            ',SWEETIEBOT_EXPECTED_PUSH_REVIEW:sweetiebotExpectedReview??""'
+            '/* sweetiebot-protected-push-env:end */', 1)
+        source = source[:offset] + begin + guarded_execution + end + source[offset + len(execution):]
     elif push:
         offset = source.index('/* sweetiebot-background-push:end */', push.end()) + len('/* sweetiebot-background-push:end */')
         fallback = ('/* sweetiebot-protected-push-fallback:start */'
