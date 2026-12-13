@@ -384,7 +384,10 @@ assert.equal(f.window.localStorage.getItem(storageKey),null);
 }
 settleExisting(f); assert.equal(f.clicks(),1);
 f.acknowledgeSend(); f.tick(2500); assert.equal(f.navigations.length,0,'Never collect a streaming partial result');
-f.setStreaming(false);f.tick(2500);assert.deepEqual(f.navigations,[returnUrl]);
+f.setStreaming(false); f.tick(2500);
+assert.equal(f.navigations.length,0,'A completed pony response must start a fresh stabilization period');
+f.tick(1999); assert.equal(f.navigations.length,0,'Do not return before the validated profile stabilizes');
+f.tick(1); assert.deepEqual(f.navigations,[returnUrl],'Return the validated text-only profile once stable');
 const revisedUrl = callback+'#profile=Revised%20verified%20profile';
 f = fixture({url:collectLaunch,text:'',resultLinks:[returnUrl,revisedUrl]});
 f.tick(2500);
