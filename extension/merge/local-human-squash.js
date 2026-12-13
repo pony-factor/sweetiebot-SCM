@@ -285,7 +285,7 @@ async function humanSquashMerge(repository, number, {
       await fs.mkdir(publicationDirectory, { recursive: true });
       await fs.writeFile(receiptPath, JSON.stringify({
         sha: outcome.sha, base, baseSha: publicationPlan.baseSha, headSha: originalSha,
-        tree: publicationPlan.treeSha, message: expected, signed: false, committer: publicationPlan.committer
+        tree: publicationPlan.treeSha, message: expected, signed: false, native: true, committer: publicationPlan.committer
       }));
     }
     const merged = await api(prPath);
@@ -303,7 +303,9 @@ async function humanSquashMerge(repository, number, {
       throw error;
     });
     if (receipt) {
-      const localMessage = message;
+      const localProposal = primaryAuthor ? prepared : require('./commit-proposal').validateCommitProposal(
+        commitProposal, squashMessage(original.title, number, commits, { primaryAuthor: author }));
+      const localMessage = receipt.native ? message : localProposal.title + '\n\n' + localProposal.message;
       if (!SHA.test(receipt.sha || '') || !SHA.test(receipt.baseSha || '') ||
           !SHA.test(receipt.tree || '') || receipt.headSha !== originalSha || receipt.base !== base ||
           receipt.message !== localMessage) throw Error('A previous local squash receipt needs manual reconciliation; no new squash was attempted.');
