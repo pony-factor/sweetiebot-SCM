@@ -137,7 +137,7 @@ class InferenceInterfacePolicyTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             self.copy_policy_sources(root)
-            path = root / "scripts/inference-manager.py"
+            path = root / "scripts/inference/manager.py"
             source = path.read_text(encoding="utf-8")
             source = source.replace(
                 "with ollama_scheduler.request_slot(",
@@ -147,7 +147,7 @@ class InferenceInterfacePolicyTests(unittest.TestCase):
             path.write_text(source, encoding="utf-8")
             errors = policy.check_scheduler_coverage(root)
             self.assertTrue(any(
-                "scripts/inference-manager.py: ollama_request()" in error
+                "scripts/inference/manager.py: ollama_request()" in error
                 for error in errors
             ), errors)
 
@@ -173,12 +173,12 @@ class InferenceInterfacePolicyTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             self.copy_policy_sources(root)
-            path = root / "scripts/model-residency.py"
+            path = root / "scripts/models/residency.py"
             with path.open("a", encoding="utf-8") as handle:
                 handle.write('\nINFERENCE_ENDPOINT = "/api/chat"\n')
             errors = policy.check_scheduler_coverage(root)
             self.assertTrue(any(
-                "scripts/model-residency.py" in error and "read-only" in error
+                "scripts/models/residency.py" in error and "read-only" in error
                 for error in errors
             ), errors)
 

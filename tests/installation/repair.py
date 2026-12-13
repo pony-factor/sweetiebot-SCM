@@ -132,7 +132,7 @@ class RepairTests(unittest.TestCase):
             picker.assert_not_called()
             picker_path.write_text('stale installed picker')
             install.main()
-            self.assertEqual(picker_path.read_bytes(), (install.HERE / 'model-picker.py').read_bytes())
+            self.assertEqual(picker_path.read_bytes(), (install.HERE / 'models' / 'picker.py').read_bytes())
             self.assertTrue(picker_path.stat().st_mode & 0o111)
 
     def test_bundled_repair_has_workbench_assets(self):

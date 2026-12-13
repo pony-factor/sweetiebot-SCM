@@ -1,7 +1,7 @@
 # Model residency registry
 
 The manager owns one in-memory `ModelResidencyRegistry` (the shared Python
-instance is `REGISTRY` in [model-residency.py](../scripts/model-residency.py)).
+instance is `REGISTRY` in [model-residency.py](../scripts/models/residency.py)).
 It distinguishes installed model names from observed running models and
 does not infer residency from a request, an installation, or a keep-alive
 setting.
@@ -36,7 +36,7 @@ necessary.
 ## Keep-alive policy
 
 The Python and extension Ollama schedulers read the same packaged
-[`model-keep-alive.json`](../scripts/model-keep-alive.json) policy. Its
+[`model-keep-alive.json`](../scripts/models/keep-alive.json) policy. Its
 30-minute default applies to generation, chat, and both embedding endpoints.
 Explicit lifetimes (including immediate unload, indefinite retention, and
 shorter durations) are preserved; metadata requests are not modified. Model
@@ -202,7 +202,7 @@ On Apple Silicon, sample peak system-wide unified-memory use while a blocking
 local workload runs:
 
 ```sh
-python3 scripts/unified-memory-benchmark.py --interval-ms 100 -- \
+python3 scripts/diagnostics/unified-memory.py --interval-ms 100 -- \
   ollama run <installed-local-model> "short benchmark prompt"
 ```
 
@@ -256,7 +256,7 @@ Saving through Magic Settings updates the application-level VS Code user setting
 `["qwen2.5-coder:7b"]`. The default empty array performs no startup work.
 A trusted window launches the existing scheduler helper without waiting for
 it. The same helper can be invoked explicitly with
-`python3 scripts/ollama-scheduler.py --prewarm qwen2.5-coder:7b`.
+`python3 scripts/ollama/scheduler.py --prewarm qwen2.5-coder:7b`.
 
 At most three distinct tags are considered per startup. The helper uses the
 account-wide active lease and a separate prewarm lock; it skips queued or
@@ -272,7 +272,7 @@ Core ML and embedding-specific prewarming are not enabled by this setting.
 
 ## Manual idle-model unloading
 
-In a trusted VS Code window, use the command palette's **Sweetiebot: Unload Idle Local Model** command. Enter an exact local Ollama model tag and confirm the shared-service operation. Alternatively run `python3 scripts/ollama-scheduler.py --unload-idle model:latest`; the helper returns a JSON status. No automatic unloading preference changes are made.
+In a trusted VS Code window, use the command palette's **Sweetiebot: Unload Idle Local Model** command. Enter an exact local Ollama model tag and confirm the shared-service operation. Alternatively run `python3 scripts/ollama/scheduler.py --unload-idle model:latest`; the helper returns a JSON status. No automatic unloading preference changes are made.
 
 The helper refuses queued or active Sweetiebot inference, unknown inventory, remote models, ambiguous aliases, and retagged runners. It holds the exclusive shared scheduler lease through the unload request and fresh residency observation. Only confirmed absence is reported as unloaded. It does not stop the service, delete weights, or unload Core ML workers. Other Ollama clients do not necessarily share Sweetiebot's lease; Ollama remains responsible for coordinating its external workloads. The control does not guarantee that a subsequent request will not reload the model.
 

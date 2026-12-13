@@ -16,7 +16,7 @@ import unittest
 from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[2]
-SPEC = importlib.util.spec_from_file_location('inference_ipc', ROOT / 'scripts/inference-ipc.py')
+SPEC = importlib.util.spec_from_file_location('inference_ipc', ROOT / 'scripts/inference/ipc.py')
 ipc = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(ipc)
 
@@ -490,7 +490,7 @@ with ipc['listener'](sys.argv[2]) as server:
         stop = threading.Event()
         supervisor = threading.Thread(
             target=ipc.supervise_manager,
-            args=([sys.executable, '-c', child_code, str(ROOT / 'scripts/inference-ipc.py'),
+            args=([sys.executable, '-c', child_code, str(ROOT / 'scripts/inference/ipc.py'),
                    str(self.path)], stop),
             kwargs={'initial_delay': 0.05, 'maximum_delay': 0.1},
         )
@@ -560,7 +560,7 @@ with ipc['listener'](sys.argv[2]) as server:
 """
         command = [
             sys.executable, "-c", child_code,
-            str(ROOT / "scripts/inference-ipc.py"), str(self.path),
+            str(ROOT / "scripts/inference/ipc.py"), str(self.path),
         ]
         payload = {"prompt": "draft spellcheck", "unicode": "🦄"}
         spawned = []

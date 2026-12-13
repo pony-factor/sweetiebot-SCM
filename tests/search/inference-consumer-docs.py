@@ -44,8 +44,8 @@ class InferenceConsumerGuideTests(unittest.TestCase):
                 self.assertIn(phrase, content)
 
     def test_documented_limits_and_client_paths_match_source(self):
-        manager = (ROOT / "scripts/inference-manager.py").read_text(encoding="utf-8")
-        python_ipc = (ROOT / "scripts/inference-ipc.py").read_text(encoding="utf-8")
+        manager = (ROOT / "scripts/inference/manager.py").read_text(encoding="utf-8")
+        python_ipc = (ROOT / "scripts/inference/ipc.py").read_text(encoding="utf-8")
         javascript_ipc = (ROOT / "extension/search/inference-ipc.js").read_text(encoding="utf-8")
         self.assertIn(
             'ALLOWED_ENDPOINTS = frozenset({"/api/tags", "/api/show", "/api/generate", "/api/chat"})',

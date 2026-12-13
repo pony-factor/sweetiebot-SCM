@@ -21,12 +21,14 @@ import time
 import urllib.request
 import uuid
 
+if Path(__file__).resolve().parent.name == 'ollama' and (Path(__file__).resolve().parents[1] / 'importaliases.py').is_file():
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import importaliases
 importaliases.install()
 from model_residency import reconcile_ollama_memory_bytes
 
 WAIT_SECONDS = 300
-MODEL_KEEP_ALIVE = json.loads(Path(__file__).with_name("model-keep-alive.json").read_text(encoding="utf-8"))["default"]
+MODEL_KEEP_ALIVE = json.loads(importaliases.source_path(importaliases.script_directory(__file__), "model-keep-alive.json").read_text(encoding="utf-8"))["default"]
 MAX_ACTIVE = 4
 INTERACTIVE_RESERVED_SLOTS = 1
 MAX_CONFIGURED_ACTIVE = 64

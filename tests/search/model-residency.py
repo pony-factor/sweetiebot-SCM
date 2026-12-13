@@ -7,7 +7,7 @@ import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-SPEC = importlib.util.spec_from_file_location("model_residency", ROOT / "scripts/model-residency.py")
+SPEC = importlib.util.spec_from_file_location("model_residency", ROOT / "scripts/models/residency.py")
 residency = importlib.util.module_from_spec(SPEC)
 sys.modules[SPEC.name] = residency
 SPEC.loader.exec_module(residency)
@@ -142,7 +142,7 @@ class StartupPrewarmTests(unittest.TestCase):
     def setUp(self):
         from tempfile import TemporaryDirectory
         from unittest.mock import patch
-        spec = importlib.util.spec_from_file_location("prewarm_scheduler", ROOT / "scripts/ollama-scheduler.py")
+        spec = importlib.util.spec_from_file_location("prewarm_scheduler", ROOT / "scripts/ollama/scheduler.py")
         self.scheduler = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(self.scheduler)
         temporary = TemporaryDirectory()
@@ -284,7 +284,7 @@ class ResidencyDocumentationTests(unittest.TestCase):
     def test_admission_budget_matches_scheduler_defaults_and_contract(self):
         documentation = (ROOT / "docs/model-residency.md").read_text(encoding="utf-8")
         normalized = " ".join(documentation.split())
-        scheduler = (ROOT / "scripts/ollama-scheduler.py").read_text(encoding="utf-8")
+        scheduler = (ROOT / "scripts/ollama/scheduler.py").read_text(encoding="utf-8")
 
         for name in ("BASE_RESERVATION_MIB", "HEADROOM_MIB"):
             match = re.search(rf"^{name} = ([0-9]+)$", scheduler, re.MULTILINE)

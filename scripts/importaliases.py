@@ -54,6 +54,20 @@ GROUPED_SOURCES = {
     "sensitive-scan.py": "sensitive/scan.py",
     "bip39-english.json": "sensitive/bip39-english.json",
     "push-protection.py": "sensitive/push-protection.py",
+    "inference-ipc.py": "inference/ipc.py",
+    "inference-manager.py": "inference/manager.py",
+    "inference-model-aliases.py": "models/aliases.py",
+    "inference-request-schema.json": "inference/request-schema.json",
+    "inference-runner-identity.py": "inference/request-runner-identity.py",
+    "runner-identity.py": "inference/runner-identity.py",
+    "model-picker.py": "models/picker.py",
+    "model-residency.py": "models/residency.py",
+    "model-keep-alive.json": "models/keep-alive.json",
+    "ollama-concurrency.py": "ollama/concurrency.py",
+    "ollama-scheduler.py": "ollama/scheduler.py",
+    "coreml-backend.py": "inference/coreml-backend.py",
+    "benchmark-cold-start.py": "diagnostics/cold-start.py",
+    "unified-memory-benchmark.py": "diagnostics/unified-memory.py",
 }
 GROUP_DIRECTORIES = frozenset(Path(relative).parts[0] for relative in GROUPED_SOURCES.values())
 

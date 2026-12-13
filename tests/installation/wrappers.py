@@ -57,7 +57,7 @@ class AiWrapperTests(unittest.TestCase):
                 self.assertTrue(target.stat().st_mode & 0o111)
             wrapper_dependencies.validate_imports(destination.parent)
             backend = destination.with_name("coreml-backend.py")
-            self.assertEqual(backend.read_bytes(), (install.HERE / "coreml-backend.py").read_bytes())
+            self.assertEqual(backend.read_bytes(), (install.HERE / "inference" / "coreml-backend.py").read_bytes())
             # Exercise the installed wrapper without source-tree imports.
             result = subprocess.run(
                 [sys.executable, str(destination), "--version"],
@@ -317,7 +317,7 @@ class AiWrapperTests(unittest.TestCase):
             )
             self.assertEqual(
                 destination.read_bytes(),
-                (install.HERE / "model-picker.py").read_bytes(),
+                (install.HERE / "models" / "picker.py").read_bytes(),
             )
             self.assertTrue(destination.stat().st_mode & 0o111)
 

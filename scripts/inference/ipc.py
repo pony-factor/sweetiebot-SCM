@@ -941,7 +941,7 @@ def ensure_manager(*, socket_path=None, command=None, startup_timeout=5,
 
     if command is None:
         root_pid, root_start = trusted_root
-        script = Path(__file__).with_name("inference-manager.py")
+        script = Path(__file__).with_name("manager.py") if Path(__file__).name == "ipc.py" else Path(__file__).with_name("inference-manager.py")
         command = [
             sys.executable, str(script), "--supervise", "--socket-path", str(path),
             "--trusted-root-pid", str(root_pid), "--trusted-root-start", str(root_start),

@@ -38,7 +38,7 @@ The installed manager currently accepts these inference.request endpoints:
 
 Generation is deliberately non-streaming. Its payload may also include the
 validated options, format, think, and keep_alive fields described by
-[the manager](../scripts/inference-manager.py). The manager accepts Ollama or
+[the manager](../scripts/inference/manager.py). The manager accepts Ollama or
 Core ML as the backend. Core ML additionally requires manager-controlled command
 and model configuration; never accept an executable path or Core ML model allowlist
 from prompt text, a repository, or an untrusted caller.
@@ -95,7 +95,7 @@ small transport margin beyond the manager deadline. The manager starts its own
 trusted supervisor when needed, so do not add a per-feature process launcher.
 
 The request payload is the manager-specific object shown above, not the broader
-versioned object from scripts/inference-request-schema.json. Do not substitute
+versioned object from scripts/inference/request-schema.json. Do not substitute
 schema fields such as requestId, timeoutMs, or operation for the manager's
 backend, endpoint, timeout, and priority fields. Ollama requests may also specify
 a validated scheduler source; omitted source defaults to commit.
@@ -217,8 +217,8 @@ performance.
 - [Common request schema](inference-request-schema.md)
 - [Local inference IPC](local-inference-ipc.md)
 - [Local inference inventory](local-inference-inventory.md)
-- [Python IPC client](../scripts/inference-ipc.py)
-- [Inference manager](../scripts/inference-manager.py)
+- [Python IPC client](../scripts/inference/ipc.py)
+- [Inference manager](../scripts/inference/manager.py)
 - [JavaScript IPC client](../extension/search/inference-ipc.js)
-- [Shared Ollama scheduler](../scripts/ollama-scheduler.py)
+- [Shared Ollama scheduler](../scripts/ollama/scheduler.py)
 - [Inference interface policy](../scripts/ci/check-inference-interface.py)

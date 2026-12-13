@@ -17,8 +17,8 @@ double-clicked on macOS or run with `bash scripts/install.command`. It builds
 ## Commits, branches, and Git
 
 - `ai-commit.py`, `background-commit.py`, `sweetiebot-async-commit.py`: commit wrappers and durable finalization.
-- `inference-manager.py`, `inference-ipc.py`: shared local inference routing and the private account-wide manager socket.
-- `unified-memory-benchmark.py`: sample peak system-wide unified-memory use during a local workload on Apple Silicon.
+- `inference/manager.py`, `inference/ipc.py`: shared local inference routing and the private account-wide manager socket.
+- `diagnostics/unified-memory.py`: sample peak system-wide unified-memory use during a local workload on Apple Silicon.
 - `local-codex-commit.py`, `post-commit-spellcheck.py`, `commit-hotkey.py`: co-author commits, spellchecking, and shortcuts.
 - `commit-diagnostics-dashboard.py`, `sweetiebot-diagnostics.py`: operational diagnostics.
 - `branches/names.py`, `branches/name-packs.json`: branch-name selection and character packs.
@@ -29,8 +29,15 @@ double-clicked on macOS or run with `bash scripts/install.command`. It builds
 - `codex/colors.py`, `codex/composer.py`, `codex/context.py`, `codex/drafts.py`: Codex appearance, composer, context, and drafts.
 - `codex/image-drop.py`, `codex/keep-awake.py`, `codex/label.py`: Codex attachments, wake behavior, and labels.
 - `codex/recent-chats.py`, `codex/startup.py`, `codex/usage.py`: recent conversations, startup, and usage indicators.
-- `model-picker.py`, `message-bar/runtime.py`, `message-bar/configurator.py`: picker and message-bar controls.
-- `workspace-search.py`, `ollama-concurrency.py`: local search and Ollama integration.
+- `models/picker.py`, `message-bar/runtime.py`, `message-bar/configurator.py`: picker and message-bar controls.
+- `workspace-search.py`, `ollama/concurrency.py`: local search and Ollama integration.
+
+## Local inference and models
+
+- `inference/`: manager, IPC, request schema, runner identities, and Core ML adapter.
+- `models/`: aliases, picker, residency, and keep-alive defaults.
+- `ollama/`: scheduler and concurrency controls.
+- `diagnostics/`: cold-start and unified-memory benchmarks.
 
 ## Sensitive content protection
 

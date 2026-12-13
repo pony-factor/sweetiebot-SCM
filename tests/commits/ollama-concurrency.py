@@ -1157,7 +1157,7 @@ class SharedSchedulerTests(unittest.TestCase):
             check(["30m"] * 4)
 
     def test_keep_alive_policy_matches_javascript_and_grouping(self):
-        policy = json.loads(Path(scheduler.__file__).with_name("model-keep-alive.json").read_text())
+        policy = json.loads((Path(scheduler.__file__).resolve().parents[1] / "models" / "keep-alive.json").read_text())
         self.assertEqual(scheduler.MODEL_KEEP_ALIVE, policy["default"])
         js = Path(scheduler.__file__).resolve().parents[1] / "extension/search/ollama-scheduler.js"
         cases = [{"model": "warm:latest", "input": "text", **override}

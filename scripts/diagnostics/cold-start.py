@@ -5,6 +5,9 @@ import json
 import sys
 import time
 
+from pathlib import Path
+if Path(__file__).resolve().parent.name == 'diagnostics' and (Path(__file__).resolve().parents[1] / 'importaliases.py').is_file():
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import importaliases
 
 importaliases.install()

@@ -52,13 +52,13 @@ INFERENCE_EXECUTION_ENDPOINT = re.compile(
 DIRECT_TRANSPORT_OWNERS = {
     "extension/search/ollama.js": "Shared Node HTTP adapter; every provider request holds a shared scheduler lease.",
     "scripts/ai-commit.py": "Commit and spellcheck wrappers send inference.request through the shared manager.",
-    "scripts/inference-manager.py": "The sole Ollama and Core ML provider manager; both backends acquire request_slot().",
-    "scripts/coreml-backend.py": "Core ML runner adapter invoked by inference-manager.py while its scheduler lease is held.",
+    "scripts/inference/manager.py": "The sole Ollama and Core ML provider manager; both backends acquire request_slot().",
+    "scripts/inference/coreml-backend.py": "Core ML runner adapter invoked by inference-manager.py while its scheduler lease is held.",
     "scripts/configurator.py": "Settings model discovery, capability checks, and explicit pulls use request_slot().",
-    "scripts/model-picker.py": "Standalone installed-model inventory reads use request_slot().",
-    "scripts/model-residency.py": "Read-only /api/ps observations; no inference inputs or model execution.",
-    "scripts/ollama-concurrency.py": "Readiness, recovery, and legacy-worker inventory only; no model execution.",
-    "scripts/ollama-scheduler.py": "Shared scheduler implementation, residency probes, and idle-only maintenance.",
+    "scripts/models/picker.py": "Standalone installed-model inventory reads use request_slot().",
+    "scripts/models/residency.py": "Read-only /api/ps observations; no inference inputs or model execution.",
+    "scripts/ollama/concurrency.py": "Readiness, recovery, and legacy-worker inventory only; no model execution.",
+    "scripts/ollama/scheduler.py": "Shared scheduler implementation, residency probes, and idle-only maintenance.",
     "scripts/sensitive/context.py": "Local-only classifier transport; each provider request holds request_slot().",
     "scripts/post-commit-spellcheck.py": "The embedded Inkwell loopback transport runs inside an exclusive background scheduler lease.",
 }
@@ -75,7 +75,7 @@ SCHEDULED_TRANSPORTS = {
         "ollama_json": ("inference_ipc.request_manager(",),
         "spellcheck_json": ("inference_ipc.request_manager(",),
     },
-    "scripts/inference-manager.py": {
+    "scripts/inference/manager.py": {
         "ollama_request": ("with ollama_scheduler.request_slot(", "open_ollama_request("),
         "coreml_request": ("with ollama_scheduler.request_slot(", "_COREML_HANDLER("),
     },
@@ -89,7 +89,7 @@ SCHEDULED_TRANSPORTS = {
         "fetch_ollama_models": ("with request_slot(", "opener.open("),
         "ollama_request": ("with request_slot(", "opener.open("),
     },
-    "scripts/model-picker.py": {
+    "scripts/models/picker.py": {
         "installed_local_models": ("with request_slot(", "OLLAMA_OPENER.open("),
     },
 }
@@ -146,13 +146,13 @@ MANAGED_FEATURE_CLIENTS = {
 # These owners perform only read-only control-plane work. If they gain an
 # inference or model-download endpoint, they must move under SCHEDULED_TRANSPORTS.
 CONTROL_PLANE_TRANSPORTS = {
-    "scripts/model-residency.py": "resident-model observation",
-    "scripts/ollama-concurrency.py": "service readiness, recovery, and legacy-worker retirement",
+    "scripts/models/residency.py": "resident-model observation",
+    "scripts/ollama/concurrency.py": "service readiness, recovery, and legacy-worker retirement",
 }
 MANAGER_ADAPTERS = {
-    "scripts/coreml-backend.py": "Core ML process adapter called only from the scheduled manager",
+    "scripts/inference/coreml-backend.py": "Core ML process adapter called only from the scheduled manager",
 }
-SCHEDULER_IMPLEMENTATION = "scripts/ollama-scheduler.py"
+SCHEDULER_IMPLEMENTATION = "scripts/ollama/scheduler.py"
 
 
 def _python_function_body(source: str, name: str) -> str:
@@ -318,9 +318,9 @@ def check_repository(root: Path) -> list[str]:
 
     errors.extend(check_scheduler_coverage(root))
 
-    python_client = root / "scripts/inference-ipc.py"
+    python_client = root / "scripts/inference/ipc.py"
     if not python_client.is_file():
-        errors.append("missing shared Python inference client: scripts/inference-ipc.py")
+        errors.append("missing shared Python inference client: scripts/inference/ipc.py")
     else:
         source = python_client.read_text(encoding="utf-8")
         for function in ("request", "request_stream"):
