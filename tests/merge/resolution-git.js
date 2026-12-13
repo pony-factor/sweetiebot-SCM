@@ -106,7 +106,8 @@ const run = promisify(execFile);
       if (endpoint.includes('/commits/')) {
         const sha = endpoint.split('/').at(-1);
         const [name,email,cn,ce,...body] = (await git('--git-dir='+remote,'show','-s','--format=%an%x00%ae%x00%cn%x00%ce%x00%B',sha)).split('\0');
-        return {author:{login:name===botLogin?botLogin:'human'},commit:{author:{name,email},committer:{name:cn,email:ce},message:body.join('\0')},
+        return {author:{login:name===botLogin?botLogin:'human'},commit:{author:{name,email},committer:{name:cn,email},message:body.join('\0'),
+          tree:{sha:await git('--git-dir='+remote,'rev-parse',sha+'^{tree}')}},
           parents:(await git('--git-dir='+remote,'show','-s','--format=%P',sha)).split(' ').map(sha=>({sha}))};
       }
       if (endpoint.endsWith('/pulls/12') && method === 'PATCH') { closed=true; return {}; }
