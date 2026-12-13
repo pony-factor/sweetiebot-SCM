@@ -1,7 +1,7 @@
 "use strict";
 
 const assert = require("node:assert/strict");
-const { normalizeUserInputQuestions, normalizeMcpElicitation, projectSubagentResult } = require("../../extension/codex/experimental-sidebar-interactions");
+const { normalizeUserInputQuestions, normalizeMcpElicitation, normalizeMcpElicitationUrl, normalizeRequestedPermissions, projectSubagentResult } = require("../../extension/codex/experimental-sidebar-interactions");
 
 function testUserInputQuestions() {
   const questions = normalizeUserInputQuestions({ questions: [
@@ -30,8 +30,47 @@ function testMcpElicitationForms() {
   assert.deepEqual(form.fields.map(field => field.type), ["string", "integer", "boolean", "enum", "multiEnum"]);
   assert.deepEqual(form.fields[4].defaultValue, ["docs"]);
   assert.equal(normalizeMcpElicitation({ mode: "url", serverName: "github", url: "https://example.invalid", elicitationId: "id" }), null);
+  assert.deepEqual(normalizeMcpElicitationUrl({ mode: "url", serverName: "github", environmentId: null, message: "Continue sign-in", url: "https://example.invalid/oauth", elicitationId: "request_1" }), {
+    serverName: "github", environmentId: "", message: "Continue sign-in", url: "https://example.invalid/oauth", elicitationId: "request_1"
+  });
+  assert.equal(normalizeMcpElicitationUrl({ mode: "url", serverName: "github", message: "Continue", url: "javascript:alert(1)", elicitationId: "" }), null);
   assert.equal(normalizeMcpElicitation({ mode: "openai/form", requestedSchema: {} }), null);
   assert.equal(normalizeMcpElicitation({ mode: "form", requestedSchema: { type: "object", properties: { unsafe: { type: "object" } } } }), null);
+}
+
+
+function testRequestedPermissionProfiles() {
+  const profile = normalizeRequestedPermissions({
+    network: { enabled: true },
+    fileSystem: {
+      read: ["/workspace/notes"],
+      write: null,
+      globScanMaxDepth: 4,
+      entries: [
+        { path: { type: "glob_pattern", pattern: "*.md" }, access: "read" },
+        { path: { type: "special", value: { kind: "project_roots", subpath: "src" } }, access: "write" }
+      ]
+    }
+  });
+  assert.deepEqual(profile.permissions, {
+    network: { enabled: true },
+    fileSystem: {
+      read: ["/workspace/notes"],
+      write: null,
+      globScanMaxDepth: 4,
+      entries: [
+        { path: { type: "glob_pattern", pattern: "*.md" }, access: "read" },
+        { path: { type: "special", value: { kind: "project_roots", subpath: "src" } }, access: "write" }
+      ]
+    }
+  });
+  assert.ok(profile.summary.some(line => line.includes("Network access: enabled")));
+  assert.ok(profile.summary.some(line => line.includes("glob *.md")));
+  assert.ok(profile.summary.some(line => line.includes(":workspace_roots/src")));
+  assert.equal(normalizeRequestedPermissions({ network: { enabled: false }, fileSystem: { read: [], write: [] } }), null);
+  assert.equal(normalizeRequestedPermissions({ network: { enabled: "yes" } }), null);
+  assert.equal(normalizeRequestedPermissions({ fileSystem: { read: ["/safe"], write: [], entries: [{ path: { type: "path", path: "/tmp" }, access: "execute" }] } }), null);
+  assert.equal(normalizeRequestedPermissions({ fileSystem: { read: ["/bad\npath"], write: [] } }), null);
 }
 
 function testSubagentResultOwnership() {
@@ -49,5 +88,6 @@ function testSubagentResultOwnership() {
 
 testUserInputQuestions();
 testMcpElicitationForms();
+testRequestedPermissionProfiles();
 testSubagentResultOwnership();
 process.stdout.write("Codex interactive request and subagent projection regressions passed.\n");

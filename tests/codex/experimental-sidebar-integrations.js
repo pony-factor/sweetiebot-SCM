@@ -116,7 +116,7 @@ function testToolAndSubagentProjection() {
 }
 
 async function testSharedIntegrationMethodScopes() {
-  const calls = [];
+  const calls = [], responses = [];
   let exit, finish, emit;
   const terminated = new Promise(resolve => { finish = resolve; });
   const server = {
@@ -130,7 +130,7 @@ async function testSharedIntegrationMethodScopes() {
       return {};
     },
     respond() {},
-    respondRequest() {},
+    respondRequest(id, result) { responses.push({ id, result }); },
     close(reason) { if (!this.closed) { this.closed = true; exit?.(reason); finish(); } }
   };
   const pool = createWorkspacePool((cwd, onEvent, onExit) => { exit = onExit; emit = onEvent; return server; });
@@ -141,6 +141,12 @@ async function testSharedIntegrationMethodScopes() {
   emit({ method: "item/completed", params: { threadId, turnId: "turn-1", item: {
     id: "agent-call", type: "collabAgentToolCall", receiverThreadIds: ["child-thread"]
   } } });
+  emit({ id: "child-permission", method: "item/permissions/requestApproval", params: { threadId: "child-thread", turnId: "child-turn" } });
+  emit({ id: "foreign-permission", method: "item/permissions/requestApproval", params: { threadId: "foreign-child", turnId: "foreign-turn" } });
+  assert.deepEqual(responses, [
+    { id: "child-permission", result: { permissions: {}, scope: "turn" } },
+    { id: "foreign-permission", result: { permissions: {}, scope: "turn" } }
+  ]);
   await lease.request("thread/read", { threadId: "child-thread" });
   await lease.request("thread/turns/list", { threadId: "child-thread", limit: 50, sortDirection: "desc", itemsView: "full" });
   await assert.rejects(lease.request("thread/turns/list", { threadId: "foreign-child", limit: 50, sortDirection: "desc", itemsView: "full" }));

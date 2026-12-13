@@ -79,6 +79,7 @@ function createWorkspacePool(makeServer) {
           if (id !== undefined) {
             if (method === "mcpServer/elicitation/request") current.server.respondRequest(id, { action: "decline", content: null, _meta: null });
             else if (method === "item/tool/requestUserInput") current.server.respondRequest(id, { answers: {} });
+            else if (method === "item/permissions/requestApproval") current.server.respondRequest(id, { permissions: {}, scope: "turn" });
             else current.server.respond(id, "decline");
           }
           return;
@@ -92,6 +93,7 @@ function createWorkspacePool(makeServer) {
           if (!lease || lease.closed || !lease.ready) {
             if (method === "mcpServer/elicitation/request") current.server.respondRequest(id, { action: "decline", content: null, _meta: null });
             else if (method === "item/tool/requestUserInput") current.server.respondRequest(id, { answers: {} });
+            else if (method === "item/permissions/requestApproval") current.server.respondRequest(id, { permissions: {}, scope: "turn" });
             else current.server.respond(id, "decline");
             return;
           }

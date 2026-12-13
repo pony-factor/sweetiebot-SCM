@@ -11,7 +11,7 @@ const { restoreQueue, restoreRecovery, restoreCompletion, canEnqueue, editQueue,
 const { registerConversationAdapter, validThreadId } = require("./experimental-sidebar-adapter");
 const { MAX_DIFF, MAX_ATTACHMENTS, bounded, normalizeModels, projectItem, projectPlan, upsertItem, workspaceFile, attachmentFor, parseFileReference } = require("./experimental-sidebar-features");
 const { normalizeIntegrations, publicIntegrations, normalizeInstructionSources, requiresMcpAuthentication, safeAuthorizationUrl, buildTurnInput } = require("./experimental-sidebar-integrations");
-const { normalizeUserInputQuestions, normalizeMcpElicitation, projectSubagentResult } = require("./experimental-sidebar-interactions");
+const { normalizeUserInputQuestions, normalizeMcpElicitation, normalizeMcpElicitationUrl, normalizeRequestedPermissions, projectSubagentResult } = require("./experimental-sidebar-interactions");
 
 const VIEW = "sweetiebot.experimentalCodex";
 const SETTING = "experimentalCodexSidebar";
@@ -70,7 +70,7 @@ class AppServer {
         const message = JSON.parse(line);
         if (message.method && message.id !== undefined) {
           // The host owns the decision; no renderer-supplied RPC is accepted.
-          if (["item/commandExecution/requestApproval", "item/fileChange/requestApproval", "item/tool/requestUserInput", "mcpServer/elicitation/request"].includes(message.method)) onEvent(message);
+          if (["item/commandExecution/requestApproval", "item/fileChange/requestApproval", "item/tool/requestUserInput", "mcpServer/elicitation/request", "item/permissions/requestApproval"].includes(message.method)) onEvent(message);
           else this.write({ id: message.id, error: { code: -32601, message: "Unsupported server request" } });
         } else if (message.id !== undefined) {
           const entry = this.pending.get(message.id);
@@ -231,6 +231,7 @@ function registerExperimentalCodex(vscode, context, makeServer,
     if (!server || server.closed) return;
     if (message.method === "mcpServer/elicitation/request") server.respondRequest(message.id, { action: "decline", content: null, _meta: null });
     else if (message.method === "item/tool/requestUserInput") server.respondRequest(message.id, { answers: {} });
+    else if (message.method === "item/permissions/requestApproval") server.respondRequest(message.id, { permissions: {}, scope: "turn" });
     else server.respond(message.id, "decline");
   }
 
@@ -252,6 +253,7 @@ function registerExperimentalCodex(vscode, context, makeServer,
       if (turnId !== null && token.turnId !== turnId) continue;
       if (token.method === "mcpServer/elicitation/request") server.respondRequest(id, { action: "cancel", content: null, _meta: null });
       else if (token.method === "item/tool/requestUserInput") server.respondRequest(id, { answers: {} });
+      else if (token.method === "item/permissions/requestApproval") server.respondRequest(id, { permissions: {}, scope: "turn" });
       else server.respond(id, "cancel");
       tab.approvals.delete(id);
     }
@@ -372,10 +374,16 @@ function registerExperimentalCodex(vscode, context, makeServer,
     const { id, params = {} } = message, server = tab.server;
     if (!server || server.closed || !claimServerRequestId(tab, server, id)) return;
     const form = normalizeMcpElicitation(params);
-    const correlatedTurn = typeof params.turnId === "string" ? params.turnId : null;
-    if (!live(tab) || params.threadId !== tab.threadId || tab.connecting ||
-        (correlatedTurn !== null && (!tab.busy || !tab.submitted || tab.turnId !== correlatedTurn)) || !form) {
-      if (!form) { tab.status = "MCP server requested an unsupported interaction; use the official Codex pane."; render(); }
+    const urlRequest = normalizeMcpElicitationUrl(params);
+    const authorizationUrl = urlRequest ? safeAuthorizationUrl(urlRequest.url) : null;
+    const correlatedTurn = params.turnId === null ? null : typeof params.turnId === "string" ? params.turnId : undefined;
+    if (!live(tab) || params.threadId !== tab.threadId || tab.connecting || correlatedTurn === undefined ||
+        (correlatedTurn !== null && (!tab.busy || !tab.submitted || tab.turnId !== correlatedTurn)) ||
+        (!form && !(urlRequest && authorizationUrl))) {
+      if (!form && !(urlRequest && authorizationUrl)) {
+        tab.status = "MCP server requested an unsupported interaction; use the official Codex pane.";
+        render();
+      }
       rejectServerRequest(server, message);
       return;
     }
@@ -385,6 +393,27 @@ function registerExperimentalCodex(vscode, context, makeServer,
     pending.set(id, token);
     render();
     try {
+      if (urlRequest) {
+        const choice = await vscode.window.showWarningMessage(
+          "MCP server " + urlRequest.serverName + " requests an external step.",
+          { modal: true, detail: "Workspace: " + tab.cwd + "\nThread: " + token.threadId + "\n" +
+            (urlRequest.environmentId ? "Environment: " + urlRequest.environmentId + "\n" : "") +
+            urlRequest.message + "\n\nURL: " + authorizationUrl +
+            "\n\nOnly open this page if you trust the MCP server and intend to continue." },
+          "Open URL", "Decline"
+        );
+        let action = choice === "Decline" ? "decline" : "cancel";
+        if (choice === "Open URL" && requestTokenCurrent(tab, server, id, token)) {
+          try {
+            const opened = await vscode.env.openExternal(vscode.Uri.parse(authorizationUrl));
+            action = opened === false ? "cancel" : "accept";
+          } catch { action = "cancel"; }
+        }
+        if (requestTokenCurrent(tab, server, id, token)) {
+          server.respondRequest(id, { action, content: null, _meta: null });
+        }
+        return;
+      }
       const choice = await vscode.window.showWarningMessage(
         "MCP server " + form.serverName + " requests information.",
         { modal: true, detail: "Workspace: " + tab.cwd + "\nThread: " + token.threadId + "\n" + form.message + "\n\nOnly provide information you intend to share with this MCP server." },
@@ -406,6 +435,61 @@ function registerExperimentalCodex(vscode, context, makeServer,
       if (requestTokenCurrent(tab, server, id, token)) server.respondRequest(id, { action, content, _meta: null });
     } catch {
       if (requestTokenCurrent(tab, server, id, token)) server.respondRequest(id, { action: "decline", content: null, _meta: null });
+    } finally { finishServerRequest(tab, id, token); }
+  }
+
+  async function answerPermissionsApproval(tab, message) {
+    const { id, params = {} } = message, server = tab.server;
+    if (!server || server.closed || !claimServerRequestId(tab, server, id)) return;
+    const requested = normalizeRequestedPermissions(params.permissions);
+    if (!live(tab) || params.threadId !== tab.threadId || !tab.busy || !tab.submitted ||
+        typeof params.turnId !== "string" || params.turnId !== tab.turnId || tab.interrupting || tab.connecting ||
+        typeof params.itemId !== "string" || !params.itemId || params.itemId.length > 256 ||
+        params.cwd !== tab.cwd || !Number.isFinite(params.startedAtMs) || params.startedAtMs < 0 || params.startedAtMs > Number.MAX_SAFE_INTEGER ||
+        (params.environmentId !== null && (typeof params.environmentId !== "string" || params.environmentId.length > 256)) ||
+        (params.reason !== null && typeof params.reason !== "string") || !requested) {
+      if (!requested) { tab.status = "Codex requested an unsupported permission profile; no access was granted."; render(); }
+      rejectServerRequest(server, message);
+      return;
+    }
+    const pending = tab.approvals ||= new Map();
+    if (pending.has(id)) return;
+    const token = { threadId: tab.threadId, turnId: tab.turnId, connection: tab.connection, method: message.method };
+    pending.set(id, token);
+    render();
+    const denied = { permissions: {}, scope: "turn" };
+    try {
+      const choice = await vscode.window.showWarningMessage(
+        "Codex requests additional permissions in " + tab.label + ".",
+        { modal: true, detail: "Workspace: " + tab.cwd + "\nThread: " + token.threadId + "\nTurn: " + token.turnId +
+          "\nRequest: " + id + "\nWorking directory: " + params.cwd +
+          (params.environmentId ? "\nEnvironment: " + bounded(params.environmentId, 256).replace(/[\u0000-\u001f\u007f]/g, " ") : "") +
+          (params.reason ? "\nReason: " + bounded(params.reason, 2000).replace(/[\u0000-\u001f\u007f]/g, " ") : "") +
+          "\n\nRequested access:\n" + requested.summary.join("\n") +
+          "\n\nOnly grant the exact access needed. Session grants remain active for this Codex session." },
+        "Review permissions", "Decline"
+      );
+      let decision = "deny";
+      if (choice === "Review permissions" && requestTokenCurrent(tab, server, id, token)) {
+        const selected = await vscode.window.showQuickPick([
+          { label: "Grant for this turn", description: "Grant only the requested access until this turn ends.", value: "turn" },
+          { label: "Grant for this turn with strict auto review", description: "Review every subsequent command in this turn.", value: "strict" },
+          { label: "Grant for this session", description: "Grant only the requested access for this session.", value: "session" },
+          { label: "Decline", description: "Continue without granting additional permissions.", value: "deny" }
+        ], { title: "Review Codex permission request", placeHolder: "Choose how to handle the requested access", ignoreFocusOut: true });
+        decision = selected?.value || "deny";
+      }
+      let result = denied;
+      if (decision === "turn" || decision === "strict" || decision === "session") {
+        result = {
+          permissions: requested.permissions,
+          scope: decision === "session" ? "session" : "turn",
+          ...(decision === "strict" ? { strictAutoReview: true } : {})
+        };
+      }
+      if (requestTokenCurrent(tab, server, id, token)) server.respondRequest(id, result);
+    } catch {
+      if (requestTokenCurrent(tab, server, id, token)) server.respondRequest(id, denied);
     } finally { finishServerRequest(tab, id, token); }
   }
 
@@ -493,10 +577,17 @@ function registerExperimentalCodex(vscode, context, makeServer,
     const dispatchApproval = () => { void approve(tab, message).catch(() => server?.close("Approval response failed")); };
     const dispatchUserInput = () => { void answerUserInput(tab, message).catch(() => server?.close("User-input response failed")); };
     const dispatchElicitation = () => { void answerMcpElicitation(tab, message).catch(() => server?.close("MCP elicitation response failed")); };
+    const dispatchPermissions = () => { void answerPermissionsApproval(tab, message).catch(() => server?.close("Permission approval response failed")); };
     if (approval && method === "mcpServer/elicitation/request") {
       if (!live(tab) || params.threadId !== tab.threadId || tab.connecting) { rejectServerRequest(server, message); return; }
       if (params.turnId && tab.starting && !tab.turnId && bufferEarlyRequest(tab, message)) return;
       dispatchElicitation();
+      return;
+    }
+    if (approval && method === "item/permissions/requestApproval") {
+      if (!live(tab) || params.threadId !== tab.threadId || tab.connecting) { rejectServerRequest(server, message); return; }
+      if (tab.starting && !tab.turnId && bufferEarlyRequest(tab, message)) return;
+      dispatchPermissions();
       return;
     }
     if (approval && method === "item/tool/requestUserInput") {

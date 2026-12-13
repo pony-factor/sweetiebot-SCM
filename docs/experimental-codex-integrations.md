@@ -9,7 +9,7 @@ The optional CelestAI sidebar can inspect the integrations exposed by the same C
 - Accepts only HTTP(S) authorization URLs and matches the completion notification to the originating thread and login ID.
 - Reloads MCP configuration only after an explicit confirmation.
 
-The panel does not expose endpoint URLs, access tokens, OAuth credentials, local plugin paths, tool arguments, or tool results. MCP tool activity appears in the conversation stream. Form-mode MCP elicitation is shown through native VS Code prompts after explicit confirmation; values are returned only to the requesting server and are not persisted or forwarded to the webview. URL-based and custom elicitation modes are declined until their completion flows are implemented.
+The panel does not expose endpoint URLs, access tokens, OAuth credentials, local plugin paths, tool arguments, or tool results. MCP tool activity appears in the conversation stream. Form-mode MCP elicitation is shown through native VS Code prompts after explicit confirmation; values are returned only to the requesting server and are not persisted or forwarded to the webview. URL-mode elicitation shows the server, message, and validated destination in a native confirmation before opening the external browser; accepting the handoff returns a content-free acceptance response. Only HTTPS destinations and localhost HTTP URLs are opened.
 
 ## Skills
 
@@ -19,7 +19,7 @@ Skills are discovered for the active workspace. Disabled skills can be enabled a
 
 The panel shows connector accessibility, effective enabled/callable state, display-only tool summaries, read-only hints, disabled reasons, and plugin display names when Codex provides them. It does not install or enable connectors, and it does not invoke app tools directly. App details are read in the context of the active thread so the displayed permissions match that conversation.
 
-The panel also reads Codex plugin marketplaces and installed-plugin state. It displays marketplace, source type, installation/enabled state, availability, and public plugin metadata, but does not install, enable, or remove plugins. Command and file-change requests require native, one-time confirmation. Structured Codex user-input questions are presented through native prompts, including password-masked fields. Permission-profile changes and dynamic tool calls remain unsupported and fail closed; use the official Codex pane for those workflows.
+The panel also reads Codex plugin marketplaces and installed-plugin state. It displays marketplace, source type, installation/enabled state, availability, and public plugin metadata, but does not install, enable, or remove plugins. Command and file-change requests require native, one-time confirmation. Structured Codex user-input questions are presented through native prompts, including password-masked fields. Permission-profile requests show their requested network and filesystem scopes in a native confirmation. Users can grant only the requested access for the current turn, grant it for the session, enable strict auto review for the turn, or decline. Cancellation and stale requests fail closed without granting access. Dynamic tool calls remain unsupported and fail closed; use the official Codex pane for those workflows.
 
 ## Instructions, plans, and agents
 

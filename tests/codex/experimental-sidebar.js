@@ -289,19 +289,27 @@ async function testAppServerInteractiveRequests() {
   const server = new AppServer("/workspace", message => events.push(message), () => {}, () => proc);
   const elicitation = { id: "mcp-request", method: "mcpServer/elicitation/request", params: { threadId: "parent", turnId: null, mode: "form" } };
   const userInput = { id: "input-request", method: "item/tool/requestUserInput", params: { threadId: "parent", turnId: "turn" } };
+  const urlElicitation = { id: "url-request", method: "mcpServer/elicitation/request", params: { threadId: "parent", turnId: "turn", serverName: "github", environmentId: null, mode: "url", message: "Continue sign-in", url: "https://example.invalid/oauth", elicitationId: "elicitation-1" } };
+  const permissions = { id: "permissions-request", method: "item/permissions/requestApproval", params: { threadId: "parent", turnId: "turn", itemId: "request_permissions", cwd: "/workspace", startedAtMs: 1, environmentId: null, reason: "Need a read-only source folder", permissions: { network: null, fileSystem: { read: ["/workspace/docs"], write: null } } } };
   proc.stdout.write(JSON.stringify(elicitation) + "\n");
   proc.stdout.write(JSON.stringify(userInput) + "\n");
-  proc.stdout.write(JSON.stringify({ id: "unsupported", method: "item/permissions/requestApproval", params: {} }) + "\n");
+  proc.stdout.write(JSON.stringify(urlElicitation) + "\n");
+  proc.stdout.write(JSON.stringify(permissions) + "\n");
+  proc.stdout.write(JSON.stringify({ id: "unsupported", method: "item/tool/call", params: {} }) + "\n");
   await Promise.resolve();
-  assert.deepEqual(events, [elicitation, userInput]);
+  assert.deepEqual(events, [elicitation, userInput, urlElicitation, permissions]);
   server.respondRequest("mcp-request", { action: "accept", content: { project: "docs" }, _meta: null });
   server.respondRequest("input-request", { answers: { project: { answers: ["docs"] } } });
+  server.respondRequest("url-request", { action: "accept", content: null, _meta: null });
+  server.respondRequest("permissions-request", { permissions: { fileSystem: { read: ["/workspace/docs"], write: null } }, scope: "turn" });
   server.respond("approval-request", "accept");
   const unsupported = writes.find(message => message.id === "unsupported");
   assert.deepEqual(unsupported.error, { code: -32601, message: "Unsupported server request" });
   assert.deepEqual(writes.filter(message => message.result), [
     { id: "mcp-request", result: { action: "accept", content: { project: "docs" }, _meta: null } },
     { id: "input-request", result: { answers: { project: { answers: ["docs"] } } } },
+    { id: "url-request", result: { action: "accept", content: null, _meta: null } },
+    { id: "permissions-request", result: { permissions: { fileSystem: { read: ["/workspace/docs"], write: null } }, scope: "turn" } },
     { id: "approval-request", result: { decision: "accept" } }
   ]);
   server.close("transport test complete");
@@ -482,7 +490,14 @@ async function main() {
   let confirmCommit = false;
   let approvalAnswer;
   let deferredApproval;
+  let deferredPermissionReview;
+  let urlAnswer = "Open URL";
+  let permissionReviewAnswer = "Review permissions";
+  let permissionChoice = "strict";
+  let externalOpenResult = true;
   const approvalDetails = [];
+  const urlDetails = [];
+  const permissionDetails = [];
   let enableWrite = false;
   let resumeRecovery = false;
   let failSave = false;
@@ -493,13 +508,15 @@ async function main() {
   const promptInputs = [];
   const secretPrompts = [];
   const opened = [];
+  const externalUrls = [];
   let name = "  Research   session  ";
   let provider, receive, configChange, workspaceChange;
   const settle = async () => { for (let i = 0; i < 500; i++) await Promise.resolve(); };
   let enabled = true;
   const disposable = () => ({ dispose() {} });
   const vscode = {
-    env: {},
+    env: { openExternal: async uri => { externalUrls.push(uri.value); return externalOpenResult; } },
+    Uri: { parse: value => ({ value }) },
     workspace: {
       isTrusted: true,
       workspaceFolders: [{ uri: { scheme: "file", fsPath: "/trusted/project" } }],
@@ -520,13 +537,18 @@ async function main() {
       },
       async showWarningMessage(_text, options, action) {
         if (action === "Enable for this chat") return enableWrite ? action : undefined;
+        if (action === "Open URL") { urlDetails.push(options.detail); return urlAnswer; }
+        if (action === "Review permissions") { permissionDetails.push(options.detail); return permissionReviewAnswer; }
         if (action === "Approve once") { approvalDetails.push(options.detail); return approvalAnswer; }
         if (action === "Provide answers") return "Provide answers";
         if (action === "Decline") return "Decline";
         if (action === "Resume without replay") return resumeRecovery ? action : undefined;
         return options?.modal && confirmCommit ? "Continue" : undefined;
       },
-      async showQuickPick(items) { return items[0]; },
+      async showQuickPick(items, options = {}) {
+        if (options.title === "Review Codex permission request") return items.find(item => item.value === permissionChoice);
+        return items[0];
+      },
       async showInformationMessage() { fallbackShown = true; return "Open experimental pane setting"; },
       async showTextDocument(doc) { opened.push(doc); },
       async showInputBox(options = {}) { if (options.password) secretPrompts.push(options); return promptInputs.length ? promptInputs.shift() : name; }
@@ -689,10 +711,11 @@ async function main() {
     action: "accept", content: { project: "release-notes", priority: 4 }, _meta: null
   } });
   servers[1].notify({ id: "elicitation-url", method: "mcpServer/elicitation/request", params: {
-    threadId: "thread-2", turnId: null, serverName: "github", mode: "url", message: "Sign in", url: "https://example.invalid", elicitationId: "login"
+    threadId: "thread-2", turnId: null, serverName: "github", environmentId: null, mode: "url", message: "Sign in", url: "https://example.invalid", elicitationId: "login"
   } });
   await settle();
-  assert.deepEqual(responses.at(-1), { threadId: "thread-2", id: "elicitation-url", result: { action: "decline", content: null, _meta: null } });
+  assert.deepEqual(responses.at(-1), { threadId: "thread-2", id: "elicitation-url", result: { action: "accept", content: null, _meta: null } });
+  assert.equal(externalUrls.at(-1), "https://example.invalid");
   promptInputs.push("secret-value");
   servers[1].notify({ id: "user-input", method: "item/tool/requestUserInput", params: {
     threadId: "thread-2", turnId: "turn-b", itemId: "question",
@@ -747,7 +770,88 @@ async function main() {
   event(servers[1], "turn/diff/updated", { threadId: "thread-2", turnId: "turn-b", diff: "--- a/file\n+++ b/file" });
   assert.equal(latest()[1].hasDiff, true);
   await receive({ type: "diff", key: b });
+
   assert.deepEqual(opened.at(-1), { language: "diff", content: "--- a/file\n+++ b/file" });
+
+  urlAnswer = "Open URL";
+  servers[1].notify({ id: "mcp-url-open", method: "mcpServer/elicitation/request", params: {
+    threadId: "thread-2", turnId: "turn-b", serverName: "github", environmentId: "oauth",
+    mode: "url", message: "Complete the GitHub authorization step",
+    url: "https://github.com/login/oauth/authorize?client_id=example", elicitationId: "github-oauth"
+  } });
+  await settle();
+  assert.deepEqual(responses.at(-1), { threadId: "thread-2", id: "mcp-url-open", result: { action: "accept", content: null, _meta: null } });
+  assert.equal(externalUrls.at(-1), "https://github.com/login/oauth/authorize?client_id=example");
+  assert.ok(urlDetails.at(-1).includes("Complete the GitHub authorization step"));
+
+  const beforeUnsafeUrl = externalUrls.length;
+  servers[1].notify({ id: "mcp-url-unsafe", method: "mcpServer/elicitation/request", params: {
+    threadId: "thread-2", turnId: "turn-b", serverName: "untrusted", environmentId: null,
+    mode: "url", message: "Open this link", url: "javascript:alert(1)", elicitationId: "unsafe"
+  } });
+  assert.deepEqual(responses.at(-1), { threadId: "thread-2", id: "mcp-url-unsafe", result: { action: "decline", content: null, _meta: null } });
+  assert.equal(externalUrls.length, beforeUnsafeUrl);
+
+  urlAnswer = "Decline";
+  servers[1].notify({ id: "mcp-url-decline", method: "mcpServer/elicitation/request", params: {
+    threadId: "thread-2", turnId: "turn-b", serverName: "github", environmentId: null,
+    mode: "url", message: "Continue sign-in", url: "https://github.com/login", elicitationId: "declined"
+  } });
+  await settle();
+  assert.deepEqual(responses.at(-1), { threadId: "thread-2", id: "mcp-url-decline", result: { action: "decline", content: null, _meta: null } });
+  assert.equal(externalUrls.length, beforeUnsafeUrl);
+
+  urlAnswer = "Open URL";
+  externalOpenResult = false;
+  servers[1].notify({ id: "mcp-url-open-failed", method: "mcpServer/elicitation/request", params: {
+    threadId: "thread-2", turnId: "turn-b", serverName: "github", environmentId: null,
+    mode: "url", message: "Continue sign-in", url: "https://github.com/login", elicitationId: "failed"
+  } });
+  await settle();
+  assert.deepEqual(responses.at(-1), { threadId: "thread-2", id: "mcp-url-open-failed", result: { action: "cancel", content: null, _meta: null } });
+  externalOpenResult = true;
+
+  permissionReviewAnswer = "Review permissions";
+  permissionChoice = "strict";
+  servers[1].notify({ id: "permissions-strict", method: "item/permissions/requestApproval", params: {
+    threadId: "thread-2", turnId: "turn-b", itemId: "permission-item", cwd: "/trusted/project",
+    startedAtMs: 123, environmentId: null, reason: "Read project documentation and use the network",
+    permissions: { network: { enabled: true }, fileSystem: { read: ["/trusted/project/docs"], write: null } }
+  } });
+  await settle();
+  assert.deepEqual(responses.at(-1), { threadId: "thread-2", id: "permissions-strict", result: {
+    permissions: { network: { enabled: true }, fileSystem: { read: ["/trusted/project/docs"], write: null } },
+    scope: "turn", strictAutoReview: true
+  } });
+  assert.ok(permissionDetails.at(-1).includes("Network access: enabled") && permissionDetails.at(-1).includes("/trusted/project/docs"));
+
+  permissionChoice = "session";
+  servers[1].notify({ id: "permissions-session", method: "item/permissions/requestApproval", params: {
+    threadId: "thread-2", turnId: "turn-b", itemId: "permission-item-session", cwd: "/trusted/project",
+    startedAtMs: 124, environmentId: null, reason: "Read another source folder",
+    permissions: { network: null, fileSystem: { read: ["/trusted/project/source"], write: null } }
+  } });
+  await settle();
+  assert.deepEqual(responses.at(-1), { threadId: "thread-2", id: "permissions-session", result: {
+    permissions: { fileSystem: { read: ["/trusted/project/source"], write: null } }, scope: "session"
+  } });
+
+  permissionReviewAnswer = "Decline";
+  servers[1].notify({ id: "permissions-decline", method: "item/permissions/requestApproval", params: {
+    threadId: "thread-2", turnId: "turn-b", itemId: "permission-item-decline", cwd: "/trusted/project",
+    startedAtMs: 125, environmentId: null, reason: "Write outside the workspace",
+    permissions: { network: null, fileSystem: { read: [], write: ["/outside"] } }
+  } });
+  await settle();
+  assert.deepEqual(responses.at(-1), { threadId: "thread-2", id: "permissions-decline", result: { permissions: {}, scope: "turn" } });
+
+  permissionReviewAnswer = "Review permissions";
+  servers[1].notify({ id: "permissions-foreign-cwd", method: "item/permissions/requestApproval", params: {
+    threadId: "thread-2", turnId: "turn-b", itemId: "permission-item-foreign", cwd: "/outside",
+    startedAtMs: 126, environmentId: null, reason: null,
+    permissions: { network: { enabled: true }, fileSystem: null }
+  } });
+  assert.deepEqual(responses.at(-1), { threadId: "thread-2", id: "permissions-foreign-cwd", result: { permissions: {}, scope: "turn" } });
 
   event(servers[0], "turn/completed", { threadId: "thread-1", turn: { id: "turn-a", status: "completed" } });
   assert.equal(latest()[0].canSend, false);
@@ -764,12 +868,21 @@ async function main() {
   assert.equal(servers[0].calls.filter(c => c.method === "turn/start").length, 1);
 
   approvalAnswer = new Promise(resolve => { deferredApproval = resolve; });
+  permissionReviewAnswer = new Promise(resolve => { deferredPermissionReview = resolve; });
   servers[1].notify({ id: "cancel-pending", method: "item/commandExecution/requestApproval", params: { threadId: "thread-2", turnId: "turn-b", itemId: "cmd", command: "git status" } });
-  assert.equal(latest()[1].approvalCount, 1);
+  servers[1].notify({ id: "cancel-permission", method: "item/permissions/requestApproval", params: {
+    threadId: "thread-2", turnId: "turn-b", itemId: "permission-item-cancel", cwd: "/trusted/project",
+    startedAtMs: 127, environmentId: null, reason: "Read a source directory",
+    permissions: { network: null, fileSystem: { read: ["/trusted/project/source"], write: null } }
+  } });
+  await settle();
+  assert.equal(latest()[1].approvalCount, 2);
   await receive({ type: "stop", key: b });
-  assert.deepEqual(responses.at(-1), { threadId: "thread-2", id: "cancel-pending", decision: "cancel" });
+  assert.deepEqual(responses.find(response => response.id === "cancel-pending"), { threadId: "thread-2", id: "cancel-pending", decision: "cancel" });
+  assert.deepEqual(responses.find(response => response.id === "cancel-permission"), { threadId: "thread-2", id: "cancel-permission", result: { permissions: {}, scope: "turn" } });
   const beforeCancelled = responses.length;
   deferredApproval("Approve once");
+  deferredPermissionReview("Review permissions");
   await settle();
   assert.equal(responses.length, beforeCancelled);
   await receive({ type: "stop", key: b });
