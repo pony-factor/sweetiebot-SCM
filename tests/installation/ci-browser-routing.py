@@ -137,6 +137,26 @@ require('node:child_process').execFileSync('node', ['--check'], {input: 'const v
                 self.assertEqual(ci.execute([sys.executable, "-c", python], env), 0)
             self.assertEqual(env, original_env)
 
+    def test_migrated_inference_regressions_have_required_matrix_owners(self):
+        manifest = json.loads(ci.CONFIG.read_text(encoding="utf-8"))
+        groups = manifest["groups"]
+        workflow = (ROOT / ".github/workflows/check.yml").read_text(encoding="utf-8")
+        matrix_groups = set(re.findall(r"^\s+- group: ([a-z0-9-]+)\s*$", workflow, re.MULTILINE))
+        self.assertEqual(ci.inference_regression_problems(groups), [])
+        for feature, tests in ci.INFERENCE_REGRESSIONS.items():
+            self.assertTrue(tests, feature)
+            for name in tests:
+                with self.subTest(feature=feature, name=name):
+                    owners = [group for group, spec in groups.items() if name in spec["tests"]]
+                    self.assertEqual(len(owners), 1)
+                    self.assertIn(owners[0], matrix_groups)
+                    # Moving a file out of the ordinary matrix must fail even
+                    # if the file remains present in the repository.
+                    removed = {group: {**spec, "tests": [item for item in spec["tests"] if item != name]}
+                               for group, spec in groups.items()}
+                    self.assertIn(f"Missing required inference regression for {feature}: {name}",
+                                  ci.inference_regression_problems(removed))
+
     def test_commit_button_browser_regression_has_one_owner(self):
         manifest = json.loads(ci.CONFIG.read_text(encoding="utf-8"))
         owners = [name for name, group in manifest["groups"].items()

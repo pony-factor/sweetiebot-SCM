@@ -170,7 +170,7 @@ class WorkspaceSearchInstallerTests(unittest.TestCase):
         package = workspace_search.render_package(DEFAULTS)
 
         self.assertFalse(DEFAULTS["workspaceSearchActivityBar"])
-        self.assertEqual(list(package["contributes"]["views"]), ["scm", "sweetiebotExperimentalCodex"])
+        self.assertEqual(list(package["contributes"]["views"]), ["scm", "sweetiebotExperimentalCodex", "sweetiebotStandaloneScm"])
         self.assertEqual(package["contributes"]["viewsContainers"]["activitybar"][0]["id"], "sweetiebotExperimentalCodex")
         self.assertEqual(package["contributes"]["views"]["scm"][0]["name"], "EFS")
         properties = package["contributes"]["configuration"]["properties"]
@@ -206,6 +206,19 @@ class WorkspaceSearchInstallerTests(unittest.TestCase):
                 self.assertIn("config.sweetiebot.experimentalCodexSidebar", view["when"])
                 self.assertIn("isWorkspaceTrusted", view["when"])
 
+    def test_standalone_scm_view_survives_both_efs_layouts(self):
+        for activity_bar in (False, True):
+            with self.subTest(activity_bar=activity_bar):
+                contributes = workspace_search.render_package(dict(DEFAULTS, workspaceSearchActivityBar=activity_bar))["contributes"]
+                containers = contributes["viewsContainers"]["activitybar"]
+                self.assertEqual(sum(c["id"] == "sweetiebotStandaloneScm" for c in containers), 1)
+                view, = contributes["views"]["sweetiebotStandaloneScm"]
+                self.assertEqual(view["id"], "sweetiebot.standaloneScm")
+                self.assertEqual(view["when"], "config.sweetiebot.experimentalStandaloneScm && isWorkspaceTrusted && !isWeb && !remoteName")
+                preference = contributes["configuration"]["properties"]["sweetiebot.experimentalStandaloneScm"]
+                self.assertFalse(preference["default"])
+                self.assertEqual(preference["scope"], "application")
+
     def test_standalone_manifest_uses_activity_bar_and_efs_label(self):
         settings = dict(DEFAULTS, workspaceSearchActivityBar=True)
         package = workspace_search.render_package(settings)
@@ -218,7 +231,7 @@ class WorkspaceSearchInstallerTests(unittest.TestCase):
         self.assertEqual(container["icon"], "media/efs.svg")
         self.assertEqual(
             list(package["contributes"]["views"]),
-            [workspace_search.STANDALONE_CONTAINER_ID, "scm", "sweetiebotExperimentalCodex"],
+            [workspace_search.STANDALONE_CONTAINER_ID, "scm", "sweetiebotExperimentalCodex", "sweetiebotStandaloneScm"],
         )
 
 

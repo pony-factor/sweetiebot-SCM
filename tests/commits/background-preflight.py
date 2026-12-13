@@ -38,6 +38,20 @@ from tests.fixtures.background_commit_support import BackgroundCommitFixture
 
 
 class BackgroundCommitPreflightTests(BackgroundCommitFixture):
+    def test_standalone_attribution_guards_parent_and_captured_paths(self):
+        self.git('commit', '-qm', 'Base')
+        parent = self.git('rev-parse', 'HEAD')
+        (self.repo / 'story.txt').write_text('Attributed change\n')
+        self.git('add', 'story.txt')
+        with self.assertRaisesRegex(RuntimeError, 'checkout changed'):
+            self.queue(expectedHead='f' * 40, expectedBranch='main')
+        with self.assertRaisesRegex(RuntimeError, 'captured tree differs'):
+            self.queue(expectedHead=parent, expectedBranch='main', expectedPaths=['other.txt'])
+        self.assertEqual(self.git('rev-parse', 'HEAD'), parent)
+        directory = self.queue(expectedHead=parent, expectedBranch='main', expectedPaths=['story.txt'])
+        self.assertEqual(self.job(directory)['parent'], parent)
+        self.assertEqual(self.git('show', 'HEAD:story.txt'), 'Attributed change')
+
     def test_fast_placeholder_captures_once_before_diff_or_spellcheck(self):
         calls = []
         real_git = worker.git

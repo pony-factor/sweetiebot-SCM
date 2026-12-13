@@ -24,12 +24,14 @@ does not start, pin, unload, or evict models or change admission policy.
 `snapshot()` returns an immutable tuple of records and a separate known
 flag for Ollama. An unknown inventory is not an observed empty inventory.
 No prompts, responses, or model registry data are persisted or logged.
-The registry is designed to live in the account-wide manager when that
-process is introduced; current Core ML callers still own their own
-process-local bridge and registry instance. This change does not migrate
-clients to IPC or claim account-wide Core ML observation before that
-migration. Tests use synthetic inventories and a fake bridge; no model
-downloads are necessary.
+The current inference manager owns the registry and the Core ML bridge worker
+for its trusted launch tree. Separate launch roots may have separate manager
+instances, worker processes, and Core ML residency observations. The account-wide
+scheduler coordinates their admission and serializes Core ML inference, but it
+does not merge those process-local workers into one account-wide runner. The
+registry does not start, pin, unload, or evict models or change admission policy.
+Tests use synthetic inventories and a fake bridge; no model downloads are
+necessary.
 
 ## Keep-alive policy
 
@@ -64,6 +66,74 @@ packaged default. Nonstandard lifetimes opt out of the existing warm-affinity
 optimization. A zero-lifetime model is skipped during optional startup
 prewarming. Preferences do not pin models, force eviction, change memory
 admission, or unload already resident models immediately.
+
+## Admission memory budget
+
+The account-wide scheduler uses a conservative per-request reservation to decide
+whether more inference can run concurrently. This is a scheduling weight, not
+measured process RSS, model-weight allocation, KV-cache size, or a guarantee that
+the backend can satisfy a load.
+
+For `/api/generate`, `/api/chat`, `/api/embed`, and `/api/embeddings`,
+`reservation_mib()` uses:
+
+```text
+reservation_mib = BASE_RESERVATION_MIB + max(num_ctx, input_bytes)
+```
+
+`BASE_RESERVATION_MIB` is 8,192 MiB. `num_ctx` is the request's context-token
+count, defaulting to 4,096 when absent. `input_bytes` is the aggregate UTF-8 byte
+count from `prompt`, `messages`, `input`, and `system`; image values are
+excluded. The larger numeric value is added to the base as the reservation's MiB
+allowance. This deliberately coarse, model-size-independent formula is not a
+physical conversion of input bytes to memory, and it does not predict weights,
+KV cache, runtime overhead, RSS, or VRAM. A missing model, unsupported endpoint,
+or invalid context produces a zero reservation and uses the exclusive
+compatibility lane.
+
+The scheduler estimates available memory on macOS with
+`/usr/bin/memory_pressure -Q`, multiplying reported physical memory by the
+system-wide free percentage. A failed, unsupported, or unparseable probe is
+unknown, not zero. The default system headroom is `HEADROOM_MIB = 4,096 MiB`.
+It can be overridden account-wide with:
+
+```sh
+git config --global sweetiebot.ai-system-memory-reserve-mib 6144
+```
+
+Only a positive integer is accepted; a missing or invalid value restores the
+4,096 MiB default. Repository-local Git configuration does not override this
+account-wide reserve. The default global concurrency ceiling is
+`MAX_ACTIVE = 4` requests, with `INTERACTIVE_RESERVED_SLOTS = 1` slot kept
+out of the noninteractive allowance. The configured global ceiling and
+per-model/backend limits are separate from the memory calculation.
+
+While other adaptive leases are active, a new request needs a known memory
+observation and must satisfy:
+
+```text
+active reservations + requested reservation + system headroom <= available memory
+```
+
+The scheduler also enforces its global and per-model concurrency limits. It
+does not preempt active work to make room. If the memory probe is unknown while
+another reservation is active, a queued request cannot pass the memory check
+and waits for a usable observation or until it is cancelled or times out. When
+the adaptive reservation set is empty and the exclusive compatibility lane is
+free, one request may proceed even if the probe is low or unknown. This
+accommodates Ollama's ability to evict idle models to fit a single request; it
+is not a guarantee that a model will fit or a universal eviction guarantee for
+other backends.
+
+The Diagnostics dashboard exposes `availableMiB`, `systemReserveMiB`,
+`activeReservationsMiB`, `remainingMiB`, and `pressure`. Remaining memory
+is `max(0, available - active reservations - system headroom)` when both
+observations are known. Pressure is `capacity-shortfall` when available memory
+is below active reservations, `reserve-pressure` when it is below active
+reservations plus headroom, and `within-budget` otherwise. If either
+observation is unavailable, or the scheduler cannot safely read its live
+leases, pressure is `unknown`. Active reservations are scheduler request
+weights, not measured resident-model allocations.
 
 ## Model-weight estimates
 
@@ -126,6 +196,44 @@ weight estimate. The reconciliation is an accounting estimate rather than RSS,
 does not change admission reservations, and is refreshed with each residency
 snapshot; metadata failures do not invalidate the running inventory.
 
+## Peak unified-memory benchmark
+
+On Apple Silicon, sample peak system-wide unified-memory use while a blocking
+local workload runs:
+
+```sh
+python3 scripts/unified-memory-benchmark.py --interval-ms 100 -- \
+  ollama run <installed-local-model> "short benchmark prompt"
+```
+
+The benchmark samples `memory_pressure -Q` before launch, approximately at the
+requested interval while the workload runs, and once after it exits. Its JSON
+result reports physical memory, the baseline used-memory estimate, the peak
+sampled used-memory estimate, the increase over baseline, sample count, duration,
+and the workload's exit code. Sampling defaults to 100 ms and accepts 10–10000 ms.
+The workload inherits the environment with `OLLAMA_NO_CLOUD=1` and
+`OLLAMA_HOST=127.0.0.1:11434`; it is launched as an argument vector, not through a shell.
+
+Used memory is estimated from physical memory minus macOS's system-wide free-memory
+percentage. This is a system-wide pressure estimate, not process RSS, an exact
+allocator count, or attribution to Ollama; unrelated applications and OS activity
+are included. Percentage rounding limits precision, and brief peaks between
+samples can be missed. Compare runs on the same machine and OS with matching
+model, context, warm/cold state, and background workload. A sampling failure
+terminates the workload and returns an error rather than reporting a false zero.
+
+The measurement already covers the shared CPU/GPU physical memory pool. Do not
+add Ollama's reported VRAM to its model allocation or to this system-wide value:
+that would double-count unified memory. Existing Ollama allocation and weight
+estimates remain separate diagnostic values.
+
+
+These artifact-weight, running-allocation, and reconciled-residency observations
+are diagnostic accounting only. They do not feed the admission reservation
+formula above or establish free memory. Keep scheduler reservations, Ollama
+reported model allocations, artifact weights, and system-wide swap counters as
+separate measurements.
+
 ## Workspace search on VS Code startup
 
 Startup and periodic workspace index scans extract text without requesting
@@ -178,6 +286,53 @@ are distinct. Other launchers' Core ML workers are not inferred from installed
 models or historical requests. Model names in this view are not included in
 new diagnostic logs or report exports.
 
+## Privacy-safe model lifecycle diagnostics
+
+The existing account-wide, private and rotating inference JSONL log records
+scheduler queue, admission and completion events plus model lifecycle
+observations. Ollama's `model_loaded` and `model_evicted` events count additions
+and removals between consecutive known local running inventories. They do
+not identify the cause (including external loads, expiry, restarts or pressure).
+The initial observation and any transition across an unavailable inventory
+establish a baseline without claiming loads or evictions. Unchanged inventory
+alone is not evidence of model reuse. A fresh resident hint at admission
+records `model_reuse_candidate`, not a confirmed backend cache hit. Successful
+verified startup prewarming records `model_prewarmed` separately. A confirmed
+manual idle-model unload records `model_unloaded` separately, even without a
+prior persisted observation.
+
+Core ML's successful generation timing explicitly distinguishes a positive
+model-load duration from a zero-duration cache hit; these record
+`model_loaded` or `model_reused` with the scheduler request ID. Ollama load
+duration is still only a timing proxy. Model counts can overlap across
+observations and prewarming and are not unique-model totals.
+
+Records contain allowlisted events, outcomes, sources, operations, priorities,
+timestamps, ephemeral request or observation IDs, and bounded numeric metrics.
+No model names, digests, runner IDs, prompts, outputs, paths, or exception
+details are added. There are no new backend probes, network destinations, or
+changes to admission or eviction policy. The Diagnostics view displays the
+retained events using the existing local log; contention or rotation may
+drop observations and recording is best effort.
+
+## Cross-feature runner reuse regression
+
+The Commit system CI group runs `tests/search/inference-manager.py`. Its
+cross-feature regression sends a commit-generation request and a privacy-scan
+chat request concurrently through their production HTTP clients and the real
+shared scheduler. A private temporary directory and a loopback HTTP fixture
+supply deterministic parallel capacity and track runner allocation, identity,
+request-local options, load timing, and observed inventory. The test requires
+two simultaneous leases and one fixture runner allocation, and checks that a
+different context allocation receives a distinct runner. Run the focused test
+with `python3 tests/search/inference-manager.py InferenceManagerTests.test_simultaneous_commit_and_privacy_requests_reuse_one_runner`.
+
+The fixture does not download or execute model weights. It verifies the client,
+scheduler, and observation contract, not physical runner reuse or real token
+throughput on a particular Ollama build or machine. Live backend verification
+requires compatible installed local models, observed parallel capacity, and
+sufficient memory; matching affinity keys alone are not proof of runner reuse.
+
 ## Model runner sharing in Settings
 
 The Diagnostics page lists each runner in the last valid account-wide local
@@ -198,3 +353,29 @@ ownership or proof of physical weight sharing. Process-local Core ML runners
 and requests without sufficient selection metadata are not attributable by this
 account-wide view. An unavailable observation is distinct from an observed empty
 inventory. The existing JSON diagnostic export includes the same report.
+
+## Warm model startup benchmark
+
+Run the opt-in benchmark on a machine with a locally installed generation
+model and Ollama cloud functionality disabled:
+
+```sh
+python3 scripts/ci/benchmark-warm-start.py qwen2.5-coder:7b --samples 5
+```
+
+It primes the model once using the existing shared inference manager, then
+issues bounded synthetic requests with the same 4096-token context and
+sampling options. Each measured request requires the same unique observed
+model digest and context before and after execution; missing or changed
+residency aborts the benchmark. It respects existing retention and admission
+settings, never downloads or explicitly unloads models, and does not print
+prompts, outputs, model names, or digests. Run on an otherwise idle machine
+for comparable results; concurrent work and prompt caching can affect timing.
+
+The JSON report separates priming from warm samples, reports raw per-sample
+wall-clock nanoseconds (including IPC and queueing), provider-reported load
+nanoseconds, scheduler queue milliseconds, and medians. Priming is not a
+verified cold start. Matching observations are not proof of physical runner
+continuity, and load duration is a backend timing proxy, not first-token
+latency. CI tests use synthetic clocks and inventory rather than real model
+weights or hardware-dependent timing thresholds.

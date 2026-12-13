@@ -130,6 +130,7 @@ for (const id of ["commit", "both", "push", "refresh", "suggest", "newBranch", "
   $(id).addEventListener("click", () => send(id, { message: $("message").value }));
 }
 window.addEventListener("message", ({ data }) => {
+  if (data?.type === "historyEnabled") { $("history").hidden = !data.value; return; }
   if (data.type === "state") {
     if (data.root !== root || data.branch !== branch) {
       $("message").value = drafts[draftKey(data.root, data.branch)] || drafts[data.root] || "";

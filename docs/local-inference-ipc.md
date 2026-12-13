@@ -184,6 +184,21 @@ Run the cross-language regression tests with
 `python3 tests/search/inference-manager.py` (Node.js is required for the
 cross-language tests).
 
+### Restart the manager safely
+
+Magic Settings → AI & Spellcheck → Local Inference includes **Restart manager**.
+After confirmation, the authenticated local settings server requests a graceful
+restart of the manager for its current trusted launch tree. A separate private
+Unix control socket accepts only the fixed restart request from kernel-verified
+peers in that tree; the inference operation allowlist is unchanged. The manager
+stops accepting new work, drains already accepted requests, exits, and its
+existing supervisor starts a replacement. The acknowledgement means the restart
+was accepted, not that the replacement is already ready. New requests may
+temporarily fail and are never replayed. The action does not start a missing
+manager, kill processes by PID, restart Ollama, or change saved settings. If
+the control is unavailable, check the manager and open Settings from its VS Code
+launch tree before retrying.
+
 ## Cold-start coordination
 
 A manager creates one `ColdStartCoordinator` for all its concurrent model-backed
@@ -350,3 +365,57 @@ metadata so admission time is added back to the generation deadline without
 holding a second scheduler lease in the background worker. The manager returns
 provider errors as bounded categories and HTTP status codes, preserving the
 existing retry and fallback decisions without exposing prompts or exception text.
+
+## Interactive latency benchmark
+
+The Commit system CI suite records five individual interactive requests with
+an idle scheduler and five with all three background slots occupied and a
+fourth background request queued. Run just this benchmark from the repository
+root:
+
+```sh
+python3 tests/commits/ollama-concurrency.py SharedSchedulerTests.test_benchmark_individual_interactive_latency_under_background_load
+```
+
+Each `interactive-latency-benchmark` JSON line includes its condition, request
+number, queue/admission latency in milliseconds, and total completion latency
+(including an identical 10 ms synthetic execution and lease cleanup). The
+scheduler uses isolated temporary storage and a fixed available-memory probe.
+The benchmark asserts that interactive requests complete while background
+leases remain held and queued work does not take the reserved slot; it does
+not impose a machine-specific performance threshold. Compare samples within
+the same run. This measures scheduler overhead, not live model token latency
+or GPU contention.
+
+### Measure cold model startup
+
+On a supported local installation with Ollama running in cloud-disabled mode,
+run from the repository root:
+
+```sh
+python3 scripts/benchmark-cold-start.py --model qwen2.5-coder:7b --timeout 300
+```
+
+Choose an already installed generation model. Close other inference workloads
+and wait for all models to expire naturally before running. The benchmark
+refuses a nonempty or unavailable running inventory and a busy or unknown
+shared scheduler. It never pulls, restarts, or explicitly unloads a model.
+It submits one synthetic, one-token request through the shared manager, with
+a fixed 4096-token context and background admission, and corroborates the
+sample against the subsequent running inventory. Normal residency preferences
+remain in effect; immediate-unload policies can prevent corroboration.
+
+The JSON result reports provider load duration and total duration in
+nanoseconds, plus client elapsed time (including admission, IPC, metadata
+checks, and any manager startup). Provider load time is not first-token
+latency. Repeat manually after natural expiry for independent samples; do
+not compare different model/context/hardware configurations as like-for-like.
+An empty runner inventory establishes observed nonresidency, not a cold
+filesystem cache or exclusive access to Ollama: another client may race the
+observations. Run on a quiet dedicated machine for reliable comparisons.
+No model output or local paths are retained by the benchmark.
+
+The Commit system CI group exercises the measurement contract with synthetic
+timings and inventory, including rejection of busy and ambiguous samples.
+It does not download weights or impose a hardware-dependent timing threshold;
+actual measurements require a running local model.

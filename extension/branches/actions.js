@@ -1815,7 +1815,7 @@ function registerBranchCommands(vscode, context) {
                 );
               },
               isolateBranch: (branch, start, fork) =>
-                routeBranch(vscode, repository, { branch, start, create: true, ...fork, commitDraftValue })
+                routeBranch(vscode, repository, { branch, start, create: true, ...fork, defaultBranch, commitDraftValue })
             } : {}),
             ...(command === 'sweetiebot.syncBranch' && vscode.window ? {
               reviewConflicts: (repo, details) => reviewSyncConflicts(vscode, repo, details, {

@@ -118,6 +118,58 @@ class ServerTests(unittest.TestCase):
             self.assertFalse(thread.is_alive())
 
     @patch("configurator.fetch_ollama_models", return_value=([], "Ollama offline"))
+    def test_manager_restart_requires_token_and_exact_origin(self, _models):
+        opened = threading.Event()
+        captured = {}
+
+        def open_browser(url):
+            captured["url"] = url
+            opened.set()
+            return True
+
+        with patch("configurator.webbrowser.open", side_effect=open_browser), \
+                patch("configurator.print"), \
+                patch("configurator.inference_ipc.restart_manager") as restart:
+            thread = threading.Thread(target=configurator.run_configurator,
+                                      args=(install.DEFAULT_SETTINGS,), daemon=True)
+            thread.start()
+            self.assertTrue(opened.wait(5))
+            parsed = urllib.parse.urlsplit(captured["url"])
+            origin = f"{parsed.scheme}://{parsed.netloc}"
+            endpoint = origin + "/inference-manager/restart"
+            authorized = endpoint + "?" + parsed.query
+            try:
+                for url, headers, data in (
+                    (authorized, {}, b""),
+                    (authorized, {"Origin": "https://other.example"}, b""),
+                    (endpoint, {"Origin": origin}, b""),
+                    (authorized, {"Origin": origin}, b"unexpected"),
+                ):
+                    with self.assertRaises(urllib.error.HTTPError) as denied:
+                        urllib.request.urlopen(urllib.request.Request(
+                            url, headers=headers, data=data), timeout=5)
+                    denied.exception.close()
+                restart.assert_not_called()
+                with urllib.request.urlopen(urllib.request.Request(
+                    authorized, headers={"Origin": origin}, data=b""), timeout=5) as response:
+                    self.assertEqual(response.status, 202)
+                    self.assertEqual(json.load(response), {"accepted": True})
+                restart.assert_called_once_with()
+                restart.side_effect = configurator.inference_ipc.IPCError("private failure")
+                with self.assertRaises(urllib.error.HTTPError) as denied:
+                    urllib.request.urlopen(urllib.request.Request(
+                        authorized, headers={"Origin": origin}, data=b""), timeout=5)
+                self.assertEqual(denied.exception.code, 409)
+                self.assertNotIn("private failure", denied.exception.read().decode())
+                denied.exception.close()
+            finally:
+                with urllib.request.urlopen(urllib.request.Request(
+                    origin + "/save?" + parsed.query, data=b"action=cancel"), timeout=5):
+                    pass
+                thread.join(5)
+            self.assertFalse(thread.is_alive())
+
+    @patch("configurator.fetch_ollama_models", return_value=([], "Ollama offline"))
     def test_rebuild_endpoint_requires_token_and_prevents_overlap(self, _models):
         for restart_required in (False, True):
             with self.subTest(restart_required=restart_required):

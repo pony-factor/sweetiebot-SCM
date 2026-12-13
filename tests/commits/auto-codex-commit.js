@@ -30,20 +30,29 @@ async function run() {
       workingTreeChanges: [{}], untrackedChanges: [], mergeChanges: [] },
     async status() {}
   };
-  let fail = false;
+  let fail = false, standalone = false, claimMode = 'blocked';
+  const released = [];
   const vscode = {
     Uri: { from: uri => uri },
     extensions: { getExtension: () => ({ activate: async () => ({ getAPI: () => ({
       repositories: [repository, other],
       getRepository: uri => [repository, other].find(item => item.rootUri.fsPath === uri.fsPath)
     }) }) }) },
-    workspace: { getConfiguration: () => ({ get: (_, fallback) => fallback }) },
+    workspace: { workspaceFolders: [{ uri: root }], getConfiguration: () => ({ get: (key, fallback) => key === 'experimentalCodexSidebar' ? standalone : fallback }) },
     commands: {
       registerCommand(name, callback) {
         handlers.set(name, callback);
         return { dispose() { handlers.delete(name); } };
       },
+      async getCommands() { return ['sweetiebot.celestai.claimAutoCommit']; },
       async executeCommand(name, ...args) {
+        if (name === 'sweetiebot.celestai.claimAutoCommit') {
+          assert.equal(args[0], root);
+          assert.equal(args[1], repository.state.HEAD.name);
+          assert.equal(args[2], repository.state.HEAD.commit);
+          return claimMode === 'blocked' ? { mode: 'blocked' } : { mode: 'standalone', branch: args[1], head: args[2], paths: ['story.txt'], model: { name: 'GPT-6.2', effort: 'high' }, token: 'once' };
+        }
+        if (name === 'sweetiebot.celestai.releaseAutoCommit') { released.push(args[0]); return; }
         if (handlers.has(name)) return handlers.get(name)(...args);
         assert.equal(name, 'sweetiebot.queueCommit');
         if (fail) throw Error('Background queue is busy');
@@ -61,7 +70,8 @@ async function run() {
       assert.equal(id, './manual');
       return {
         readCommitGitSetting: async (_root, _key, fallback) => fallback,
-        coauthorTrailer: (name, email) => 'Co-authored-by: ' + name + ' <' + email + '>'
+        coauthorTrailer: (name, email) => 'Co-authored-by: ' + name + ' <' + email + '>',
+        coauthorTrailerForModel: (name, email, model) => 'Co-authored-by: ' + name + ' (' + model.name + ' ' + model.effort + ') <' + email + '>'
       };
     }
   };
@@ -139,6 +149,22 @@ async function run() {
   assert.equal(isAutoCommitEnabled(store, root, 'main'), true,
     'preferences persist in workspaceState independently of branch activity');
 
+  standalone = true;
+  repository.state.HEAD.commit = 'a'.repeat(40);
+  await scanAutoCodexCommits(vscode, store);
+  assert.equal(commits.length, 3, 'Do not guess at standalone attribution');
+  claimMode = 'standalone';
+  await scanAutoCodexCommits(vscode, store);
+  assert.equal(commits.length, 4);
+  assert.equal(commits.at(-1).options.expectedHead, 'a'.repeat(40));
+  assert.deepEqual(commits.at(-1).options.expectedPaths, ['story.txt']);
+  assert.equal(commits.at(-1).options.trailer, 'Co-authored-by: Codex (GPT-6.2 high) <noreply@openai.com>');
+  assert.equal(commits.at(-1).options.push, false);
+  assert.deepEqual(released, ['once']);
+  fail = true;
+  await scanAutoCodexCommits(vscode, store);
+  assert.deepEqual(released, ['once', 'once'], 'Release admission even when queue capture fails');
+  fail = false;
   const pickerSource = fs.readFileSync(path.join(__dirname, '../../assets/workbench/picker.js'), 'utf8');
   const barSource = fs.readFileSync(path.join(__dirname, '../../assets/workbench/message-bar.js'), 'utf8');
   assert(barSource.includes("autoCommitToggle: active.has('auto-commit')"));
