@@ -1482,35 +1482,52 @@ function scmToolkitWatchSpellcheckPopups(doc, commands) {
 // Debounce local Ollama calls, serialize checks, and discard stale responses.
 function scmToolkitWatchDraftSpellcheck(
     input, repositoryUri, commands, blocked = () => false,
-    { spellcheck = true, professionalEmoji = false, review = false, delaySeconds = 1.5 } = {}
+    { spellcheck = true, professionalEmoji = false, review = false, delaySeconds = 1.5,
+        actionRunner, ludicrousMode = () => false } = {}
 ) {
     let timer;
     let busy = false;
     let disposed = false;
     let checkedSubject;
+    let generatedSubject;
+    let generation;
     const subjectOf = value => String(value || '').split(/\r?\n/, 1)[0];
+    const copilotAction = 'github.copilot.git.generateCommitMessage';
+    const emojiOnly = subject => ludicrousMode() && subject === generatedSubject;
 
     const schedule = () => {
         clearTimeout(timer);
-        if (disposed || blocked()) return;
+        if (disposed || blocked() || generation) return;
         const subject = subjectOf(input.value);
+        if (subject !== generatedSubject) generatedSubject = undefined;
         if (!subject.trim() || subject === checkedSubject) return;
+        if (emojiOnly(subject) && !professionalEmoji) {
+            checkedSubject = subject;
+            return;
+        }
         timer = setTimeout(async () => {
             timer = undefined;
-            if (disposed || busy || blocked()) return;
+            if (disposed || busy || blocked() || generation) return;
             const original = input.value ?? '';
             const subject = subjectOf(original);
             if (!subject.trim() || subject === checkedSubject) return;
+            const preserveGenerated = emojiOnly(subject);
+            if (preserveGenerated && !professionalEmoji) {
+                checkedSubject = subject;
+                return;
+            }
             busy = true;
             checkedSubject = subject;
             try {
                 const corrected = await commands.executeCommand(
                     'sweetiebot.previewCommitSpellcheck', repositoryUri, original,
-                    { automatic: true, spellcheck, professionalEmoji, review }
+                    { automatic: true, spellcheck: spellcheck && !preserveGenerated,
+                        professionalEmoji, review: review && !preserveGenerated }
                 );
-                if (!disposed && !blocked() && input.value === original
+                if (!disposed && !blocked() && !generation && input.value === original
                     && typeof corrected === 'string' && corrected !== original) {
                     checkedSubject = subjectOf(corrected);
+                    if (preserveGenerated) generatedSubject = checkedSubject;
                     input.setValue(corrected, false);
                 }
             } catch (error) {
@@ -1523,6 +1540,23 @@ function scmToolkitWatchDraftSpellcheck(
         }, Math.max(500, Math.min(10000, (Number(delaySeconds) || 1.5) * 1000)));
     };
 
+    // Observe the native SCM toolbar action rather than guessing from an emoji
+    // or the wording of the title. User edits after generation restore spellcheck.
+    const start = actionRunner?.onWillRun?.(({ action }) => {
+        if (action?.id !== copilotAction) return;
+        generation = { action, subject: subjectOf(input.value) };
+        clearTimeout(timer);
+    });
+    const finish = actionRunner?.onDidRun?.(({ action, error }) => {
+        if (!generation || action !== generation.action) return;
+        const subject = subjectOf(input.value);
+        if (!error && subject !== generation.subject) {
+            generatedSubject = subject;
+            checkedSubject = undefined;
+        }
+        generation = undefined;
+        schedule();
+    });
     const listener = input.onDidChange(schedule);
     schedule();
     return {
@@ -1530,6 +1564,8 @@ function scmToolkitWatchDraftSpellcheck(
             disposed = true;
             clearTimeout(timer);
             listener.dispose();
+            start?.dispose();
+            finish?.dispose();
         }
     };
 }
@@ -3047,7 +3083,9 @@ function scmToolkitCreateControls(widget, observe, commands, notifications, conf
                         professionalEmoji: Boolean(settings.draftCommitEmoji),
                         review: Boolean(settings.spellcheckManualCommit)
                             && settings.draftSpellcheckAction === 'review',
-                        delaySeconds: settings.draftSpellcheckDelaySeconds || 1.5
+                        delaySeconds: settings.draftSpellcheckDelaySeconds || 1.5,
+                        actionRunner: widget.toolbar?.actionRunner,
+                        ludicrousMode: () => settings.ludicrousMode === true
                     }
                 ));
             }
