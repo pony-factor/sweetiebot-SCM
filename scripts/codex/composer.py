@@ -15,6 +15,8 @@ for _sb_parent in _sb_path(__file__).resolve().parents:
         importaliases.install()
         break
 
+from importaliases import script_directory
+
 
 import argparse
 import json
@@ -27,14 +29,14 @@ LAYOUT_START = '\n/* scm-toolkit-codex-inline-location:start */\n'
 LAYOUT_END = '\n/* scm-toolkit-codex-inline-location:end */\n'
 PASTE_START = '\n/* scm-toolkit-codex-clipboard:start */\n'
 PASTE_END = '\n/* scm-toolkit-codex-clipboard:end */\n'
-PASTE_ASSET = Path(__file__).resolve().parent.parent / 'assets/codex/clipboard-submit.js'
-WING_ASSET = Path(__file__).resolve().parent.parent / 'assets/codex/send-wing.js'
+PASTE_ASSET = script_directory(__file__).parent / 'assets/codex/clipboard-submit.js'
+WING_ASSET = script_directory(__file__).parent / 'assets/codex/send-wing.js'
 WING_START = '\n/* scm-toolkit-codex-send-wing:start */\n'
 WING_END = '\n/* scm-toolkit-codex-send-wing:end */\n'
 INTERRUPT_START = '\n/* scm-toolkit-codex-send-interrupt:start */\n'
 INTERRUPT_END = '\n/* scm-toolkit-codex-send-interrupt:end */\n'
-INTERRUPT_ASSET = Path(__file__).resolve().parent.parent / 'assets/codex/send-interrupt.js'
-ASSET = Path(__file__).resolve().parent.parent / 'assets/codex/composer/controls.js'
+INTERRUPT_ASSET = script_directory(__file__).parent / 'assets/codex/send-interrupt.js'
+ASSET = script_directory(__file__).parent / 'assets/codex/composer/controls.js'
 CUSTOM_ASSET = ASSET.parent / 'layout.js'
 CUSTOM_START = '\n/* scm-toolkit-codex-composer-layout:start */\n'
 CUSTOM_END = '\n/* scm-toolkit-codex-composer-layout:end */\n'

@@ -399,7 +399,7 @@ class UpdateTests(unittest.TestCase):
             (cache / 'installed-revision').write_text('abc\n')
             payload = {
                 'scripts/install.py': 'installer', 'scripts/update.py': 'updater',
-                'scripts/repair.py': 'repair --core-only', 'scripts/codex-composer.py': 'new placeholders',
+                'scripts/repair.py': 'repair --core-only', 'scripts/codex/composer.py': 'new placeholders',
                 update.SHARED_PROFILE_SOURCE.as_posix(): update.SHARED_PROFILE_MARKER,
                     update.THINKING_ASSET.as_posix(): 'thinking guard',
                 'scripts/ai-commit.py': 'current Git wrapper',
@@ -470,7 +470,7 @@ class UpdateTests(unittest.TestCase):
             helper.chmod(0o755)
             self.assertIsNone(prepare())
             self.assertIsNotNone(prepare(force=True))
-            (installed / 'scripts/codex-composer.py').write_text('old composer')
+            (installed / 'scripts/codex/composer.py').write_text('old composer')
             self.assertIsNotNone(prepare())
-            (installed / 'scripts/codex-composer.py').unlink()
+            (installed / 'scripts/codex/composer.py').unlink()
             self.assertIsNotNone(prepare())

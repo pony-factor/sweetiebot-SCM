@@ -7,6 +7,42 @@ import sys
 from pathlib import Path
 
 
+# Source-only groups retain the established flat runtime/import names.
+CODEX_SOURCES = frozenset({
+    "codex-button-icon.py",
+    "codex-cannon.py",
+    "codex-colors.py",
+    "codex-composer-layout.py",
+    "codex-composer.py",
+    "codex-context.py",
+    "codex-drafts.py",
+    "codex-image-drop.py",
+    "codex-keep-awake.py",
+    "codex-label.py",
+    "codex-queued-edit.py",
+    "codex-recent-chats.py",
+    "codex-startup.py",
+    "codex-sticker.py",
+    "codex-usage.py",
+})
+
+
+def source_path(folder, filename):
+    folder = Path(folder)
+    if filename in CODEX_SOURCES:
+        grouped = folder / "codex" / filename.removeprefix("codex-")
+        if grouped.is_file():
+            return grouped
+    return folder / filename
+
+
+def script_directory(file):
+    parent = Path(file).resolve().parent
+    if parent.name == "codex" and (parent.parent / "importaliases.py").is_file():
+        return parent.parent
+    return parent
+
+
 class HyphenAliasFinder(importlib.abc.MetaPathFinder):
     def find_spec(self, fullname, path=None, target=None):
         module = fullname.rpartition(".")[2]
@@ -14,7 +50,7 @@ class HyphenAliasFinder(importlib.abc.MetaPathFinder):
             return None
         filename = module.replace("_", "-") + ".py"
         for folder in path if path is not None else sys.path:
-            candidate = Path(folder) / filename
+            candidate = source_path(folder, filename)
             if candidate.is_file():
                 return importlib.util.spec_from_file_location(fullname, candidate)
             # Preserve path precedence when an earlier directory owns the normal

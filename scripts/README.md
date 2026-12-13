@@ -26,9 +26,9 @@ double-clicked on macOS or run with `bash scripts/install.command`. It builds
 
 ## Codex and UI integrations
 
-- `codex-colors.py`, `codex-composer.py`, `codex-context.py`, `codex-drafts.py`: Codex appearance, composer, context, and drafts.
-- `codex-image-drop.py`, `codex-keep-awake.py`, `codex-label.py`: Codex attachments, wake behavior, and labels.
-- `codex-recent-chats.py`, `codex-startup.py`, `codex-usage.py`: recent conversations, startup, and usage indicators.
+- `codex/colors.py`, `codex/composer.py`, `codex/context.py`, `codex/drafts.py`: Codex appearance, composer, context, and drafts.
+- `codex/image-drop.py`, `codex/keep-awake.py`, `codex/label.py`: Codex attachments, wake behavior, and labels.
+- `codex/recent-chats.py`, `codex/startup.py`, `codex/usage.py`: recent conversations, startup, and usage indicators.
 - `model-picker.py`, `message-bar.py`, `message-bar-configurator.py`: picker and message-bar controls.
 - `workspace-search.py`, `ollama-concurrency.py`: local search and Ollama integration.
 
@@ -38,12 +38,7 @@ double-clicked on macOS or run with `bash scripts/install.command`. It builds
 - `ci/ci-test-runner.py`: CI inventory validation and suite execution.
 - `ci/ci-test-groups.json`: exclusive test-suite assignments and syntax checks.
 
-The Python modules remain at the root of `scripts/` because the installer,
-repair/update payload, VS Code extension, and Python tests currently use
-flat module imports and stable paths (`PYTHONPATH=scripts`). The CI-specific
-files have no such runtime import contract and are grouped under `ci/`.
-When moving additional Python modules, migrate their consumers and packaged
-paths together rather than breaking existing installations.
+Codex sources live under `codex/`, without repeating the directory name in each filename. The import alias resolver and packaging mappings preserve the existing flat Python module names and installed extension paths. The repair bundle retains the grouped source layout. Other Python modules remain at the root until their callers and packaged paths are migrated together. CI-specific files are grouped under `ci/`.
 
 Run inventory verification with:
 

@@ -12,6 +12,8 @@ for _sb_parent in _sb_path(__file__).resolve().parents:
         importaliases.install()
         break
 
+from importaliases import script_directory
+
 
 import json
 import re
@@ -19,7 +21,7 @@ from pathlib import Path
 
 START = '\n/* scm-toolkit-codex-usage:start */\n'
 END = '\n/* scm-toolkit-codex-usage:end */\n'
-ASSET = Path(__file__).resolve().parent.parent / 'assets/codex/usage.js'
+ASSET = script_directory(__file__).parent / 'assets/codex/usage.js'
 HIDE_ASSET = ASSET.parent / 'hide/reset-times.js'
 IDENTIFIER = r'[A-Za-z_$][\w$]*'
 ASYNC_TRIGGER = '"data-composer-navigation-target":"run-location"'

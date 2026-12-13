@@ -12,6 +12,8 @@ for _sb_parent in _sb_path(__file__).resolve().parents:
         importaliases.install()
         break
 
+from importaliases import script_directory
+
 
 import json
 from pathlib import Path
@@ -26,7 +28,7 @@ ANCHOR = re.compile(
 VSCODE = re.compile(
     r'(?P<subscriptions>[\w$]+)\.push\((?P<vscode>[\w$]+)\.window\.registerUriHandler\('
 )
-ASSET = Path(__file__).resolve().parent.parent / 'assets/codex/keep-awake.js'
+ASSET = script_directory(__file__).parent / 'assets/codex/keep-awake.js'
 
 
 def transform(source, enabled=True, remove=False):

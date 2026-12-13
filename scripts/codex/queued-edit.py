@@ -12,6 +12,8 @@ for _sb_parent in _sb_path(__file__).resolve().parents:
         importaliases.install()
         break
 
+from importaliases import script_directory
+
 
 import json
 from pathlib import Path
@@ -19,7 +21,7 @@ import re
 
 from codex_composer import runtime_payload
 
-ASSETS = Path(__file__).resolve().parent.parent / 'assets/codex'
+ASSETS = script_directory(__file__).parent / 'assets/codex'
 START = '\n/* sweetiebot-codex-queued-edit:start */\n'
 END = '\n/* sweetiebot-codex-queued-edit:end */\n'
 IDENT = r'[A-Za-z_$][\w$]*'

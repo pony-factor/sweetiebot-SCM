@@ -18,14 +18,16 @@ for _sb_parent in _sb_path(__file__).resolve().parents:
         importaliases.install()
         break
 
+from importaliases import script_directory
+
 import base64
 from pathlib import Path
 
 import codex_sticker
 
 
-SOURCE_ICON = Path(__file__).resolve().parent.parent / "assets" / "imgs" / "sweetiebot.png"
-PACKAGED_ICON = Path(__file__).resolve().parent / "codex-customizations" / "assets" / "imgs" / "sweetiebot.png"
+SOURCE_ICON = script_directory(__file__).parent / "assets" / "imgs" / "sweetiebot.png"
+PACKAGED_ICON = script_directory(__file__) / "codex-customizations" / "assets" / "imgs" / "sweetiebot.png"
 BUNDLED_ICON = SOURCE_ICON if SOURCE_ICON.is_file() else PACKAGED_ICON
 MAX_ICON_BYTES = codex_sticker.MAX_STICKER_BYTES
 

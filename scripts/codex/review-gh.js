@@ -3,7 +3,7 @@
 
 const { execFile } = require('node:child_process');
 const { promisify } = require('node:util');
-const { reviewerIdentity, reviewArguments } = require('../extension/github/reviewer-account');
+const { reviewerIdentity, reviewArguments } = require('../../extension/github/reviewer-account');
 
 async function main() {
   const args = reviewArguments(process.argv.slice(2));

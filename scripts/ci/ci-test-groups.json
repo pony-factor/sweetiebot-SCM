@@ -299,13 +299,13 @@
         "assets/codex/send-interrupt.js",
         "assets/codex/send-wing.js",
         "assets/codex/video-frames.js",
-        "scripts/codex-queued-edit.py",
+        "scripts/codex/queued-edit.py",
         "scripts/ci/check-codex-queue-compatibility.py",
         "scripts/ui-customizations.py",
         "assets/codex/rate-limit-continuation.js",
         "assets/codex/activity-cannon.js",
         "assets/codex/composer/layout.js",
-        "scripts/codex-composer-layout.py"
+        "scripts/codex/composer-layout.py"
       ]
     },
     "kefania": {
@@ -499,7 +499,7 @@
         "extension/extension.js",
         "extension/ui/settings-migration.js",
         "scripts/configurator.py",
-        "scripts/codex-button-icon.py",
+        "scripts/codex/button-icon.py",
         "scripts/github-apps-ui.py",
         "scripts/github-apps.py",
         "scripts/install.py"

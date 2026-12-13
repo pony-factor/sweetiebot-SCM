@@ -12,12 +12,14 @@ for _sb_parent in _sb_path(__file__).resolve().parents:
         importaliases.install()
         break
 
+from importaliases import script_directory
+
 
 import json
 import re
 from pathlib import Path
 
-HERE = Path(__file__).resolve().parent
+HERE = script_directory(__file__)
 ASSETS = HERE.parent / 'assets/codex'
 HOST_START = '\n/* sweetiebot-codex-drafts-host:start */\n'
 HOST_END = '\n/* sweetiebot-codex-drafts-host:end */\n'

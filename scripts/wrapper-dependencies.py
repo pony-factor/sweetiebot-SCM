@@ -15,6 +15,7 @@ for _sb_parent in _sb_path(__file__).resolve().parents:
 
 
 import ast
+from importaliases import CODEX_SOURCES, source_path
 import os
 from pathlib import Path
 import subprocess
@@ -38,6 +39,10 @@ def runtime_sources(directory):
     """Discover the complete sibling-import closure and its required resources."""
     directory = Path(directory)
     candidates = {path.stem.replace("-", "_"): path for path in directory.glob("*.py") if path.is_file()}
+    for filename in CODEX_SOURCES:
+        source = source_path(directory, filename)
+        if source.is_file():
+            candidates[filename[:-3].replace("-", "_")] = source
     modules = {}
     pending = list(ENTRYPOINTS)
     while pending:
@@ -60,7 +65,7 @@ def runtime_sources(directory):
                 local = imported.partition(".")[0]
                 if local in candidates and local not in modules:
                     pending.append(local)
-    sources = {source.name: source for source in modules.values()}
+    sources = {name.replace("_", "-") + ".py": source for name, source in modules.items()}
     for module, filename in RESOURCE_FILES.items():
         if module in modules:
             resource = directory / filename
@@ -105,7 +110,7 @@ import importaliases
 importaliases.install()
 for name in sys.argv[2:]:
     module = importlib.import_module(name)
-    if Path(module.__file__).resolve() != root / (name.replace("_", "-") + ".py"):
+    if Path(module.__file__).resolve() != importaliases.source_path(root, name.replace("_", "-") + ".py"):
         raise RuntimeError("Module resolved outside the toolkit: " + name)
 """
     result = subprocess.run(
