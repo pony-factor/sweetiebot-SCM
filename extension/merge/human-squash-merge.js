@@ -1,10 +1,9 @@
 'use strict';
 
 // Prefer leaving the original PR branch unchanged for a squash.
-// GitHub's native squash attributes bot-opened PRs to the bot. The only
-// no-rewrite, single-commit exception is a pre-existing, already human-authored
-// PR commit with the exact intended title and verified credits. Rebase-merging
-// that commit preserves its original Git author while leaving the PR head alone.
+// Every GitHub-generated merge commit must have an equivalent local Git plan
+// inspected before the merge API is allowed to publish it. The local executor
+// handles both prepared one-commit PRs and multi-commit squash plans.
 const { execFile } = require('node:child_process');
 const { promisify } = require('node:util');
 const { existsSync } = require('node:fs');
@@ -55,7 +54,7 @@ function verifyCommit(commit, expected, author, { authorLogin, allowBot = false,
 
 
 async function humanSquashMerge(repository, number, { api, nativeAPI, gitToken, allowHistoryRewrite = false, localGitMerge = false, expected: selected, localMerge, trailerSeparatorStyle,
-  directLocal = false, repositoryPath, requireSignedCommit = false, onProgress, confirmLocalPublication,
+  directLocal = false, repositoryPath, requireSignedCommit = false, onProgress, confirmLocalPublication, inspectPublicationPlan,
   getAppActor = require('../github/app-commit-identity').configuredMergeActor } = {}) {
   if (!REPO.test(repository) || !Number.isSafeInteger(number) || number <= 0) {
     throw Error('Invalid repository or PR number.');
@@ -102,15 +101,15 @@ async function humanSquashMerge(repository, number, { api, nativeAPI, gitToken, 
     localMerge ||= require('./local-human-squash').humanSquashMerge;
     return localMerge(repository, number, {
       api, nativeAPI, gitToken, localGitMerge: true, allowHistoryRewrite: false, getAppActor: async () => appActor,
-      directLocal, repositoryPath, requireSignedCommit, onProgress, confirmLocalPublication,
+      directLocal, repositoryPath, requireSignedCommit, onProgress, confirmLocalPublication, trailerSeparatorStyle, inspectPublicationPlan,
       expected: { headSha, baseSha, head, base, title: original.title }
     });
   }
   const publishLocalSquash = () => {
     localMerge ||= require('./local-human-squash').humanSquashMerge;
     return localMerge(repository, number, {
-      api, nativeAPI, gitToken, localGitMerge: true, allowHistoryRewrite: false,
-      getAppActor: async () => appActor,
+      api, nativeAPI, gitToken, localGitMerge: true, allowHistoryRewrite: false, requireSignedCommit,
+      trailerSeparatorStyle, onProgress, repositoryPath, getAppActor: async () => appActor, inspectPublicationPlan,
       expected: { headSha, baseSha, head, base, title: original.title }
     });
   };
@@ -132,32 +131,9 @@ async function humanSquashMerge(repository, number, { api, nativeAPI, gitToken, 
     if (allowHistoryRewrite) return publishLocalSquash();
     throw Error('No-force-push policy: the single original human-authored commit is not already prepared with the exact PR title and valid configured co-author separator/trailers. No push was attempted. Use Merge preserving commits rather than rewriting this PR branch.');
   }
-  const repositoryInfo = await api(root);
-  if (repositoryInfo?.allow_rebase_merge !== true) {
-    throw Error('GitHub rebase merging is disabled; no non-rewriting human-authored squash is available.');
-  }
-
-  // Re-read both tips immediately before the only write: the GitHub PR rebase
-  // merge. This operation never pushes to (or changes the history of) the head.
-  const fresh = await api(prPath);
-  if (fresh?.state !== 'open' || fresh.draft || fresh.merged_at ||
-      fresh.title !== original.title || fresh.head?.ref !== head || fresh.head?.sha !== headSha ||
-      fresh.base?.ref !== base || fresh.stack || await readBaseTip() !== baseSha) {
-    throw Error('PR head or base changed before merge; the PR remains untouched.');
-  }
-  const outcome = await api(prPath + '/merge', 'PUT',
-    ['-f', 'sha=' + headSha, '-f', 'merge_method=rebase']);
-  if (outcome?.merged !== true || !SHA.test(outcome.sha || '')) {
-    throw Error('GitHub did not confirm the human-authored rebase merge.');
-  }
-  const destination = await api(root + '/commits/' + outcome.sha);
-  verifyCommit(destination, existing, author);
-  const merged = await api(prPath);
-  if (!merged?.merged || merged.base?.ref !== base || merged.merge_commit_sha !== outcome.sha) {
-    throw Error('Merged PR destination or bookkeeping could not be verified.');
-  }
-  return { merged: true, sha: outcome.sha, author, base, number,
-    url: 'https://github.com/' + repository + '/commit/' + outcome.sha };
+  // The local executor builds and scans the exact one-parent publication plan.
+  // It uses GitHub's native merge only after the plan is approved and matched.
+  return publishLocalSquash();
 }
 
 if (require.main === module) {

@@ -1,5 +1,7 @@
 'use strict';
 
+const { AsyncLocalStorage } = require('node:async_hooks');
+const { createHash } = require('node:crypto');
 const fs = require('node:fs/promises');
 const { existsSync } = require('node:fs');
 const os = require('node:os');
@@ -23,7 +25,20 @@ function pythonExecutable() {
 
 const defaultGit = () => process.env.SCM_TOOLKIT_REAL_GIT || (existsSync('/usr/bin/git') ? '/usr/bin/git' : 'git');
 const blockPrefix = 'Sweetiebot sensitive content protection blocked publication';
+const publicationContext = new AsyncLocalStorage();
+const verifiedPublicationPlans = new WeakSet();
 let showBlocked;
+
+function normalizePublicationEndpoint(endpoint) {
+  return decodeURIComponent(String(endpoint).split('?')[0]).replace(/^\/+/, '');
+}
+
+function publicationFingerprint(endpoint, method, body) {
+  return createHash('sha256').update(JSON.stringify([
+    normalizePublicationEndpoint(endpoint), String(method || 'GET').toUpperCase(),
+    body === undefined ? null : body
+  ])).digest('hex');
+}
 
 async function protectedGitPush(run, args, options, git = defaultGit()) {
   const { beforeReviewRetry, ...execution } = options;
@@ -60,14 +75,113 @@ async function protectedGitPush(run, args, options, git = defaultGit()) {
 }
 
 function guardRemotePublication(endpoint, method, body) {
-  const verb = method.toUpperCase();
+  const verb = String(method || 'GET').toUpperCase();
   if (verb === 'GET' || verb === 'HEAD') return;
-  const route = decodeURIComponent(endpoint.split('?')[0]).replace(/^\/+/, '');
+  const route = normalizePublicationEndpoint(endpoint);
   if (verb === 'DELETE' && /\/git\/refs\//i.test(route)) return;
   const createsObjects = /\/(?:pulls\/\d+\/(?:merge(?:-async)?|update-branch)|git\/(?:refs|commits|trees|blobs|tags)|contents|stacks?\/[^/]+\/merge)(?:\/|$)/i;
   const publishesGraphQL = route === 'graphql' &&
     /\b(?:mergePullRequest|enqueuePullRequest|enablePullRequestAutoMerge|createCommitOnBranch|createRef|updateRefs?)\b/.test(body?.query || '');
-  if (createsObjects.test(route) || publishesGraphQL) requireInspectablePublication();
+  if (createsObjects.test(route) || publishesGraphQL) {
+    const context = publicationContext.getStore();
+    if (context && !context.used && context.plan.endpoint === route && context.plan.method === verb &&
+        context.plan.fingerprint === publicationFingerprint(route, verb, body)) {
+      context.used = true;
+      return;
+    }
+    requireInspectablePublication();
+  }
+}
+
+async function inspectGitPublicationPlan(run, options, git = defaultGit()) {
+  const { root, url, localSha, remoteSha, localRef, remoteRef, endpoint, method, body,
+    beforeReviewRetry, env = {}, treeSha, baseSha, headSha } = options || {};
+  const route = normalizePublicationEndpoint(endpoint);
+  const verb = String(method || '').toUpperCase();
+  const validOid = value => /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/i.test(value || '');
+  const restMerge = /^repos\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+\/pulls\/\d+\/merge$/i.test(route) &&
+    verb === 'PUT' && ['squash', 'rebase'].includes(body?.merge_method) && validOid(body?.sha);
+  const graphMerge = route === 'graphql' && verb === 'POST' && typeof body?.query === 'string' &&
+    /\bmergePullRequest\b/.test(body.query) && /\bmergeMethod\s*:\s*SQUASH\b/.test(body.query);
+  if (typeof run !== 'function' || !path.isAbsolute(root || '') ||
+      !/^https:\/\/github\.com\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+\.git$/i.test(url || '') ||
+      !validOid(localSha) || !validOid(remoteSha) || localSha === remoteSha ||
+      !validOid(treeSha) || !validOid(headSha) || baseSha !== remoteSha ||
+      !/^refs\/sweetiebot\/merge-plan\/[^\s]+$/.test(localRef || '') ||
+      !localRef.endsWith('/' + headSha) || !/^refs\/heads\/[^\s]+$/.test(remoteRef || '') ||
+      (restMerge && body.sha !== headSha) ||
+      (graphMerge && !body.query.includes('expectedHeadOid:' + JSON.stringify(headSha))) ||
+      (!restMerge && !graphMerge)) {
+    throw Error('Invalid inspectable local Git publication plan.');
+  }
+  const environment = { ...process.env, ...env, GIT_TERMINAL_PROMPT: '0', GH_PROMPT_DISABLED: '1' };
+  for (const key of Object.keys(environment)) {
+    if (/^GIT_CONFIG_(?:COUNT|KEY_\d+|VALUE_\d+)$/.test(key)) delete environment[key];
+  }
+  const gh = process.env.KEFANIA_GH_COMMAND ||
+    ['/opt/homebrew/bin/gh', '/usr/local/bin/gh'].find(existsSync) || 'gh';
+  environment.GIT_CONFIG_COUNT = '1';
+  environment.GIT_CONFIG_KEY_0 = 'credential.helper';
+  environment.GIT_CONFIG_VALUE_0 = '!' + gh + ' auth git-credential';
+  const args = [scanner(), '--inspect-plan', git, url, localSha, remoteSha, localRef, remoteRef];
+  const execute = expectedReview => run(pythonExecutable(), args, {
+    cwd: root, timeout: 540000, maxBuffer: 2 * 1024 * 1024,
+    env: expectedReview ? { ...environment, SWEETIEBOT_EXPECTED_PUSH_REVIEW: expectedReview } : environment
+  });
+  let passed = false;
+  try {
+    await execute();
+    passed = true;
+  } catch (error) {
+    const detail = String(error.stderr || '').split(/\r?\n/).find(line => line.startsWith(blockPrefix));
+    if (!detail) throw error;
+    const access = createReviewAccess(run, git);
+    const review = await access.read(root).catch(() => null);
+    const blocked = Object.assign(new Error(detail),
+      { code: 'SWEETIEBOT_SENSITIVE_CONTENT', reviewRoot: review ? root : undefined });
+    if (showBlocked && beforeReviewRetry && review?.findings?.length && !review.issues?.length &&
+        review.enforcement === 'review') {
+      let timer;
+      const authorized = await new Promise(resolve => {
+        timer = setTimeout(resolve, 10 * 60 * 1000, false);
+        timer.unref();
+        void showBlocked(root, review, resolve).catch(() => resolve(false));
+      });
+      clearTimeout(timer);
+      if (!authorized) throw blocked;
+      try {
+        await beforeReviewRetry();
+        await execute(review.id);
+        passed = true;
+      } catch (retryError) {
+        const retryDetail = String(retryError.stderr || '').split(/\r?\n/).find(line => line.startsWith(blockPrefix));
+        if (!retryDetail) throw retryError;
+        const retryReview = await access.read(root).catch(() => null);
+        if (showBlocked) await showBlocked(root, retryReview || { unavailable: true }).catch(() => {});
+        throw Object.assign(new Error(retryDetail),
+          { code: 'SWEETIEBOT_SENSITIVE_CONTENT', reviewRoot: retryReview ? root : undefined });
+      }
+    } else {
+      if (showBlocked) await showBlocked(root, review || { unavailable: true }).catch(() => {});
+      throw blocked;
+    }
+  }
+  if (!passed) throw Error('The local Git publication plan was not inspected.');
+  const plan = Object.freeze({ endpoint: route, method: verb,
+    fingerprint: publicationFingerprint(route, verb, body), treeSha, baseSha, headSha });
+  verifiedPublicationPlans.add(plan);
+  return plan;
+}
+
+async function withInspectablePublicationPlan(plan, operation) {
+  if (!verifiedPublicationPlans.has(plan) || typeof operation !== 'function') {
+    throw Error('A verified local Git publication plan is required.');
+  }
+  verifiedPublicationPlans.delete(plan);
+  const context = { plan, used: false };
+  const result = await publicationContext.run(context, operation);
+  if (!context.used) throw Error('The inspected Git publication plan did not match the GitHub merge request.');
+  return result;
 }
 
 function requireInspectablePublication() {
@@ -149,5 +263,5 @@ function registerNativePushProtection(vscode, context, run) {
   return show;
 }
 
-module.exports = { createReviewAccess, guardRemotePublication, protectedGitPush, registerNativePushProtection,
-  requireInspectablePublication };
+module.exports = { createReviewAccess, guardRemotePublication, inspectGitPublicationPlan, withInspectablePublicationPlan,
+  protectedGitPush, registerNativePushProtection, requireInspectablePublication };
