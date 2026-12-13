@@ -489,7 +489,7 @@ async function successiveMerges(checkState, appMode = false, keepBaseMode) {
      return response.json();
    };
    const first = await submit(batch.url, 1);
-   assert.equal(first.results[0].status, 'merged');
+   assert.equal(first.results[0].status, 'merged', JSON.stringify(first));
    assert.equal(await branch('feature-1'), heads[1],
      'Squash publication leaves the original PR branch intact');
    const conflict = await submit(first.continueUrl, 2);
