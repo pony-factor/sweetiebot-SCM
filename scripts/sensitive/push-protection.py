@@ -53,10 +53,10 @@ GIT_TRAILER = re.compile(rb'^[a-zA-Z][a-zA-Z0-9-]*: .+$')
 SELF_TEST_SCOPES = destination_scopes('https://github.com/pony-factor/sweetiebot-SCM.git')
 SELF_TEST_BLOBS = frozenset({b'8fad661fc081f3fcfc61502613fb2be00cf11f47'})
 FIXTURE_HEADER = re.compile(rb'(?:\xef\xbb\xbf)?(?:\#![^\r\n]*\r?\n)?'
-                            rb'(?:(?:\#|//|--)[ \t]*sweetiebot: synthetic-fixture'
-                            rb'|/\*[ \t]*sweetiebot: synthetic-fixture[ \t]*\*/'
-                            rb'|<!--[ \t]*sweetiebot: synthetic-fixture[ \t]*-->'
-                            rb'|sweetiebot: synthetic-fixture)[ \t]*(?:\r?\n|\Z)')
+                            rb'(?:(?:\#|//|--)[ \t]*sweetiebot/artificial-stable'
+                            rb'|/\*[ \t]*sweetiebot/artificial-stable[ \t]*\*/'
+                            rb'|<!--[ \t]*sweetiebot/artificial-stable[ \t]*-->'
+                            rb'|sweetiebot/artificial-stable)[ \t]*(?:\r?\n|\Z)')
 
 
 class ProtectionIncomplete(RuntimeError):

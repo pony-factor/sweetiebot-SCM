@@ -45,7 +45,9 @@ class PolicyTests(unittest.TestCase):
         self.assertEqual({digest.encode()}, self.resolve({
             'repository': {REPO: {'syntheticFixtureDigests': [digest]}}
         }).fixture_digests)
-        self.assertIn('Approved synthetic fixture SHA-256 digests', render_policy_settings({}))
+        settings = render_policy_settings({})
+        self.assertIn('Approved synthetic fixture SHA-256 digests', settings)
+        self.assertIn('Add digest from file', settings)
 
     def test_priority_public_floor_and_a_separate_private_destination(self):
         config = {
@@ -153,9 +155,10 @@ class PolicyPublicationTests(BackgroundCommitFixture):
         self.git('commit', '-qm', 'Fictional policy fixture')
 
     def test_fixture_header_requires_approved_contents_and_destination(self):
-        marker = b'# sweetiebot: synthetic-fixture\n'
+        marker = b'# sweetiebot/artificial-stable\n'
         approved = marker + f'password={PASSWORD}\n'.encode()
         unmarked = f'password={PASSWORD}\n'.encode()
+        old_marker = b'# sweetiebot: synthetic-fixture\n' + unmarked
         scopes = destination_scopes('git@github.com:fictional/office.git')
         _, env = publication_environment()
         fixture = self.repo / 'fixture.py'
@@ -169,13 +172,13 @@ class PolicyPublicationTests(BackgroundCommitFixture):
 
         self.assertEqual(['password'], [row['rule'] for row in scan(original)['findings']])
         self.policy({'repository': {REPO: {'syntheticFixtureDigests': [
-            hashlib.sha256(content).hexdigest() for content in (approved, unmarked)
+            hashlib.sha256(content).hexdigest() for content in (approved, unmarked, old_marker)
         ]}}})
         self.assertEqual([], scan(original)['findings'])
         other = destination_scopes('git@github.com:fictional/elsewhere.git')
         self.assertEqual(['password'], [row['rule'] for row in scan(original, other)['findings']])
 
-        for content in (approved + b'# An edit changes the approved digest.\n', unmarked):
+        for content in (approved + b'# An edit changes the approved digest.\n', unmarked, old_marker):
             fixture.write_bytes(content)
             self.git('add', fixture.name)
             self.git('commit', '-qm', 'Change fixture bytes')
