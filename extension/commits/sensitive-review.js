@@ -114,6 +114,7 @@ function reportHtml(record, message = '') {
       `<li>${escape(LABEL.test(issue) ? issue : 'Required scanning could not complete')}</li>`).join('')}</ul>` : ''}
     <div class="toolbar">${record ? '<button data-action="rescan">Rescan snapshot</button>' : ''}
     ${canAuthorize ? '<button data-action="authorize">Authorize this push once</button>' : ''}</div>
+    ${canAuthorize ? '<p>Authorization applies to one push with the same destination, outgoing objects, and findings.</p>' : ''}
     ${complete && record.enforcement === 'block' && record.findings.length ? '<p>The active policy requires remediation before publishing.</p>' : ''}
     <p role="status">${escape(message)}</p>
     ${findings ? `<div class="tree">${findings}</div>` : ''}
@@ -179,7 +180,7 @@ function registerSensitiveReview(vscode, context, access) {
     const render = (message = '') => { if (!closed) panel.webview.html = reportHtml(current, message); };
     render();
     panel.webview.onDidReceiveMessage(async ({ action, index } = {}) => {
-      if (busy || !root || !REVIEW_ID.test(current?.id || '')) return;
+      if (busy || closed || !root || !REVIEW_ID.test(current?.id || '')) return;
       busy = true;
       try {
         if (action === 'rescan') {
@@ -189,20 +190,14 @@ function registerSensitiveReview(vscode, context, access) {
           render('Rescan complete.');
         } else if (action === 'authorize' && !current.issues.length && current.findings.length
                    && !['block', 'audit'].includes(current.enforcement)) {
-          const choice = await vscode.window.showWarningMessage('Authorize publication of the reviewed sensitive Git objects?',
-            { modal: true, detail: retry
-              ? 'Sweetiebot will retry the original push once if the destination, objects, and findings still match.'
-              : 'This permits one matching push within 15 minutes. Review the original destination and findings before proceeding.' },
-            'Authorize exact push');
-          if (!closed && choice === 'Authorize exact push') {
-            await access.authorize(root, current.id);
-            if (retry) {
-              const resume = retry;
-              await resume(true, current.id);
-              retry = undefined;
-              render('One exact push is authorized. Sweetiebot will recheck the original operation.');
-            } else render('One exact push is authorized. Retry the original push to use it.');
-          }
+          await access.authorize(root, current.id);
+          if (closed) return;
+          if (retry) {
+            const resume = retry;
+            await resume(true, current.id);
+            retry = undefined;
+            render('One exact push is authorized. Sweetiebot will recheck the original operation.');
+          } else render('One exact push is authorized. Retry the original push to use it.');
         } else if ((action === 'open' || action === 'edit') && Number.isSafeInteger(index)
                    && index >= 0 && index < current.findings.length) {
           const target = await access.navigate(root, current.id, index);

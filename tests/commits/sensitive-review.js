@@ -88,7 +88,7 @@ assert.throws(() => guardRemotePublication('repos/owner/repo/contents/fixture.tx
 
   const record = { id: '4'.repeat(64), findings: [row], issues: [] };
   const actions = [];
-  let receive, dispose, provider, choice;
+  let receive, dispose, provider;
   const panel = { reveal() {}, onDidDispose: listener => { dispose = listener; },
     webview: { onDidReceiveMessage: listener => { receive = listener; } } };
   const vscode = {
@@ -98,17 +98,13 @@ assert.throws(() => guardRemotePublication('repos/owner/repo/contents/fixture.tx
     EventEmitter: class {},
     FileSystemError: { FileNotFound() { return new Error('missing'); } },
     workspace: { registerFileSystemProvider: (scheme, fs) => { provider = fs; } },
-    window: { createWebviewPanel: () => panel,
-      showWarningMessage: async (_, options) => {
-        assert.equal(options.modal, true);
-        return choice;
-      } },
+    window: { createWebviewPanel: () => panel },
     commands: { registerCommand() {},
       executeCommand: async (command, uri) => { actions.push([command, uri]); } }
   };
   const show = registerSensitiveReview(vscode, { subscriptions: [] }, {
     read: async () => record,
-    authorize: async () => { actions.push(['authorized']); },
+    authorize: async (root, id) => { actions.push(['authorized', root, id]); },
     rescan: async () => { actions.push(['rescanned']); return record; },
     navigate: async () => ({ ...row.target, path: 'synthetic-id.jpg' }),
     size: async () => 1,
@@ -116,10 +112,8 @@ assert.throws(() => guardRemotePublication('repos/owner/repo/contents/fixture.tx
   });
   await show({ fsPath: '/disposable/fixture' });
   await receive({ action: 'authorize' });
-  assert.deepEqual(actions, []);
-  choice = 'Authorize exact push';
-  await receive({ action: 'authorize' });
-  assert.deepEqual(actions.pop(), ['authorized']);
+  assert.deepEqual(actions.pop(), ['authorized', '/disposable/fixture', record.id]);
+  assert.match(panel.webview.html, /Retry the original push to use it/);
   await receive({ action: 'rescan' });
   assert.deepEqual(actions.pop(), ['rescanned']);
   await receive({ action: 'open', index: 0 });
@@ -129,14 +123,21 @@ assert.throws(() => guardRemotePublication('repos/owner/repo/contents/fixture.tx
   assert.doesNotMatch(uri.path, /synthetic-id/);
   assert.deepEqual(actions, []);
   assert.deepEqual(await provider.readFile(uri), Buffer.from([1]));
+  assert.deepEqual(actions.pop(), ['read']);
   dispose();
   await assert.rejects(provider.readFile(uri), /missing/);
   let resume;
-  await show({ fsPath: '/disposable/lindsey' }, record, (decision, id) => { resume = [decision, id]; });
+  await show({ fsPath: '/disposable/lindsey' }, record, (decision, id) => {
+    assert.deepEqual(actions.pop(), ['authorized', '/disposable/lindsey', record.id]);
+    resume = [decision, id];
+  });
   await receive({ action: 'authorize' });
   assert.deepEqual(resume, [true, record.id]);
   assert.match(panel.webview.html, /recheck the original operation/);
   dispose();
   assert.deepEqual(resume, [true, record.id]);
+  await show({ fsPath: '/disposable/blocked' }, { ...record, enforcement: 'block' });
+  await receive({ action: 'authorize' });
+  assert.deepEqual(actions, []);
   console.log('Sensitive review actions, redaction, and publication safety checks passed.');
 })().catch(error => { console.error(error); process.exitCode = 1; });
