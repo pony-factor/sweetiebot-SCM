@@ -25,6 +25,8 @@ import workspace_search
 
 LABEL_START = '\n/* sweetiebot-ui-window-label:start */\n'
 LABEL_END = '\n/* sweetiebot-ui-window-label:end */\n'
+PROMOTIONS_START = '\n/* scm-toolkit-codex-promotions:start */\n'
+PROMOTIONS_END = '\n/* scm-toolkit-codex-promotions:end */\n'
 
 
 class ModuleScripts(HTMLParser):
@@ -40,6 +42,25 @@ class ModuleScripts(HTMLParser):
                 name = src.removeprefix('./assets/')
                 if Path(name).name == name and name.endswith('.js'):
                     self.names.append(name)
+
+
+def promotions(source, enabled):
+    if source.count(PROMOTIONS_START) != source.count(PROMOTIONS_END) or source.count(PROMOTIONS_START) > 1:
+        raise ValueError('Incomplete Codex promotion patch.')
+    if PROMOTIONS_START in source:
+        before, rest = source.split(PROMOTIONS_START, 1)
+        _, after = rest.split(PROMOTIONS_END, 1)
+        source = before + after
+    if not enabled:
+        return source
+    payload = (codex_composer.ASSET.parent.parent / 'hide/promotions.js').read_text()
+    return source + PROMOTIONS_START + codex_composer.runtime_payload('promotion filter', payload) + PROMOTIONS_END
+
+
+def webview_modules(index):
+    modules = ModuleScripts()
+    modules.feed(index.read_text())
+    return [index.parent / 'assets' / name for name in dict.fromkeys(modules.names)]
 
 
 def window_label(source, label):
@@ -75,11 +96,11 @@ def plan(extension, settings, companion=None):
     add(css_path, lambda old: codex_colors.transform(old, settings))
     index = extension / 'webview/index.html'
     add(index, lambda old: codex_colors.webview_appearance(old, patches[css_path][1]))
-    modules = ModuleScripts()
-    modules.feed(index.read_text())
-    if len(set(modules.names)) != 1:
+    modules = webview_modules(index)
+    if len(modules) != 1:
         raise ValueError('The native Codex module entry could not be identified uniquely.')
-    add(css_path.parent / modules.names[0], lambda old: window_label(old, settings['codexWindowLabel']))
+    add(modules[0], lambda old: promotions(window_label(old, settings['codexWindowLabel']),
+                                           settings.get('codexHidePromotions', False)))
     usage_options = dict(
         pie_indicator=settings.get('codexUsagePieIndicator', True),
         reset_countdown=settings.get('codexUsageResetCountdown', False),
