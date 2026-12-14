@@ -273,6 +273,13 @@ const item = (number, baseSha, patch = null, headSha = number === 1 ? a : b) => 
   const ownApi = async endpoint => endpoint.includes('/branches/') ? { commit: { sha: c } } : {
     state: 'open', draft: false, title: 'Feature 1', head: { ref: 'feature-1', sha: currentHead,
       repo: { full_name: 'owner/repo' } }, base: { ref: 'main' } };
+  currentHead = e;
+  const staleRepair = await createMergeBatch(one, { api: ownApi, branchOnly: true, allowHeadAdvance: false });
+  try {
+    assert.equal(staleRepair.url, undefined, 'A queued automatic repair stays bound to the validated head');
+    assert.equal(staleRepair.state().deferred[0].kind, 'snapshot_changed');
+  } finally { staleRepair.dispose(); }
+  currentHead = a;
   const own = await createMergeBatch(one, { api: ownApi, destination: 'https://chatgpt.com/', execute: async () => {
     attempts++; currentHead = e;
     return { repository: 'owner/repo', results: [{ number: 1, status: attempts === 1 ? 'waiting' : 'merged',
