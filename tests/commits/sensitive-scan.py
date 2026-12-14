@@ -184,6 +184,42 @@ class ScannerTests(unittest.TestCase):
         self.assertFalse(self.scan('123456+fixture@users.noreply.github.com').findings)
         self.assert_rules('noreply@mailbox.dev', 'private-email')
 
+    def test_github_refs_in_documentation_and_workflows_are_not_emails(self):
+        for reference in (
+            'Pin `actions/checkout@v4.2.0` in the example.',
+            'Pin `actions/checkout@v4.2.0-rc.beta` in the example.',
+            'Update octo/tools/actions/build@1.2.3-rc.preview before release.',
+            '  - uses: "octo/tools/actions/build@release.stable" # pinned',
+            '    uses: octo/reusable/.github/workflows/build.yml@release.stable',
+        ):
+            with self.subTest(reference=reference):
+                self.assertFalse(self.scan(reference).findings)
+
+        report = self.scan('Pin `actions/checkout@v4.2.0-rc.beta` and contact ada@fictional-scan-fixture.dev.')
+        self.assertEqual(['private-email'], [finding.rule for finding in report.findings])
+        self.assert_rules('Contact alerts/build@fictional-scan-fixture.dev.', 'private-email')
+        self.assert_rules('Contact alerts/build@1-ops.dev.', 'private-email')
+
+    def test_obfuscated_email_does_not_join_prose_or_match_decimals(self):
+        for text in (
+            'We met at noon. Please send the draft.',
+            'Please send the draft by email at noon.\nThanks again.',
+            'We met at\nnoon.\nPlease send the draft.',
+            'The total came in at 12.50 today.',
+        ):
+            with self.subTest(text=text):
+                self.assertNotIn('obfuscated-email', {finding.rule for finding in self.scan(text).findings})
+
+        for text in (
+            'fictional at mailbox.dev',
+            'fictional at mailbox dot dev',
+            'fictional (at) team.mailbox (dot) dev',
+            'fiktional [at] büro [dot] 公司',
+            'fictional [at] mailbox.xn--p1ai',
+        ):
+            with self.subTest(text=text):
+                self.assert_rules(text, 'obfuscated-email')
+
     def test_international_postal_addresses(self):
         for address in ('123 Fictional Ave.', '12 rue Fictionnelle', 'Musterstraße 12',
                         'PO Box 123', 'address_line_1: 123 Fictional Building'):

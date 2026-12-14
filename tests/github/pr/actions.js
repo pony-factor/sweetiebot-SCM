@@ -66,8 +66,69 @@ async function testClosePublishedPullRequest() {
   assert.deepEqual(calls, [[branch, undefined], [compare, undefined]]);
 }
 
+async function testPublicSquashEvidence() {
+  const { inspectPublicSquashPlan, withInspectablePublicationPlan, guardRemotePublication } =
+    require('../../../extension/commits/push-protection');
+  const root = 'repos/owner/repo';
+  const endpoint = root + '/pulls/12';
+  const head = 'a'.repeat(40), base = 'b'.repeat(40), preview = 'c'.repeat(40);
+  const tree = 'd'.repeat(40), baseTree = 'e'.repeat(40);
+  const repository = { full_name: 'owner/repo', private: false, visibility: 'public' };
+  const selection = { headSha: head, baseSha: base, head: 'topic', base: 'main', title: open.title };
+  const original = { number: 12, state: 'open', draft: false, mergeable: true,
+    title: open.title, merge_commit_sha: preview, user: { login: 'human', type: 'User' },
+    head: { sha: head, ref: 'topic', repo: repository },
+    base: { sha: base, ref: 'main', repo: repository } };
+  const commits = [{ sha: head, author: { type: 'User', login: 'human' },
+    commit: { author: { name: 'Human', email: 'human@example.org' }, message: 'Change' } }];
+  const oldFetch = globalThis.fetch;
+  let pr = original;
+  let previewParents = [{ sha: base }, { sha: head }];
+  try {
+    globalThis.fetch = async (url, options) => {
+      assert.equal(options.credentials, 'omit');
+      assert(!options.headers.Authorization);
+      const path = url.replace('https://api.github.com/', '');
+      const data = path === endpoint ? pr :
+        path === root + '/commits/' + preview ? { sha: preview, parents: previewParents, commit: { tree: { sha: tree } } } :
+        path === root + '/commits/' + base ? { sha: base, commit: { tree: { sha: baseTree } } } :
+        path.startsWith(endpoint + '/commits?') ? commits : null;
+      assert(data, path);
+      return { ok: true, json: async () => data };
+    };
+    const plan = await inspectPublicSquashPlan('owner/repo', 12, selection);
+    assert.equal(plan.treeSha, tree);
+    const prepared = squashMessage(open.title, 12, commits, { primaryAuthor: commits[0].commit.author });
+    const body = { sha: head, merge_method: 'squash', commit_title: prepared.title, commit_message: prepared.message };
+    await withInspectablePublicationPlan(plan.publicPermit, async () =>
+      guardRemotePublication(endpoint + '/merge', 'PUT', body));
+    await assert.rejects(withInspectablePublicationPlan(plan.publicPermit, async () => {}), /verified local/);
+    const wrong = await inspectPublicSquashPlan('owner/repo', 12, selection);
+    await assert.rejects(withInspectablePublicationPlan(wrong.publicPermit, async () =>
+      guardRemotePublication(endpoint + '/merge', 'PUT', { ...body, commit_message: 'Different content' })), /blocked publication/);
+    pr = { ...original, head: { ...original.head, repo: { ...repository, private: true } } };
+    assert.equal(await inspectPublicSquashPlan('owner/repo', 12, selection), null);
+    pr = original;
+    previewParents = [{ sha: 'f'.repeat(40) }, { sha: head }];
+    assert.equal(await inspectPublicSquashPlan('owner/repo', 12, selection), null);
+  } finally { globalThis.fetch = oldFetch; }
+}
+
 async function main() {
   await testClosePublishedPullRequest();
+  const native = mockMerge();
+  const nativeResult = await squashMergePullRequest(url, native.execute, undefined, {
+    preferNativeGit: true, humanMerge: async (_repo, _number, options) => {
+      assert.equal(options.localGitMerge, true);
+      assert.equal(options.allowHistoryRewrite, false);
+      assert.equal(options.directLocal, undefined);
+      assert.equal(options.expected.headSha, open.headRefOid);
+      return { merged: true, githubMerged: true, sha: 'c'.repeat(40) };
+    }
+  });
+  assert.equal(nativeResult.pr.state, 'MERGED');
+  assert(!native.calls.some(args => args.includes('--method')));
+  await testPublicSquashEvidence();
   const local = mockMerge();
   let delegated=false;
   const localResult=await squashMergePullRequest(url,local.execute,undefined,{preferLocalGit:true,humanMerge:async(repo,number,options)=>{
@@ -549,8 +610,9 @@ async function main() {
     return { merged: false, number: 12 };
   });
   await handler({ url, number: 12 });
-  assert.equal(squashOptions.preferLocalGit, true);
-  assert.equal(typeof squashOptions.confirmLocalPublication, 'function');
+  assert.equal(squashOptions.preferNativeGit, true);
+  assert.equal(squashOptions.preferLocalGit, undefined);
+  assert.equal(squashOptions.confirmLocalPublication, undefined);
   const selected = [];
   const notices = [];
   registerGitHubPullRequestActions({ authentication: { getSession: async () => ({ accessToken: 'test-vscode-session', scopes: ['repo'] }) },

@@ -24,6 +24,8 @@ from pathlib import Path
 IGNORED_DIRECTORIES = frozenset({
     ".git", ".hg", ".svn", ".idea", ".vscode",
     "__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache",
+    # Provider runtimes are separately reviewed and staged outside the payload.
+    "agent-runtimes",
 })
 IGNORED_FILES = frozenset({".DS_Store", "Thumbs.db", "desktop.ini", ".coverage"})
 IGNORED_SUFFIXES = frozenset({".pyc", ".pyo", ".swp", ".swo", ".tmp", ".temp", ".bak"})

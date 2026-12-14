@@ -185,16 +185,22 @@ function registerBackgroundCommit(vscode, context, showSensitiveReview) {
     child.unref();
   };
   const reviewPush = (uri, status) => {
-    if (!showSensitiveReview || !status.sensitivePushReviewJob) {
-      return vscode.commands.executeCommand('sweetiebot.reviewSensitivePush', uri);
-    }
+    if (!status?.sensitivePushReviewJob) return showSensitiveReview(uri);
     return showSensitiveReview(uri, undefined, async (approved, reviewId) => {
       if (!approved) return;
       await promisify(execFile)(resolvePythonExecutable(),
         [script, '--retry-reviewed-push', status.sensitivePushReviewJob, reviewId],
         { cwd: uri.fsPath, timeout: 10000 });
-    }, status.sensitivePushReview);
+    }, { expectedId: status.sensitivePushReview, retryKey: status.sensitivePushReviewJob });
   };
+  if (showSensitiveReview) {
+    context.subscriptions.push(vscode.commands.registerCommand('sweetiebot.reviewSensitivePush',
+      async (uri, supplied) => {
+        const root = uri ? vscode.Uri.from(uri) : vscode.workspace.workspaceFolders?.[0]?.uri;
+        if (supplied?.unavailable || root?.scheme !== 'file') return showSensitiveReview(root, supplied);
+        return reviewPush(root, await readStatus(script, root.fsPath));
+      }));
+  }
   let scanning = false;
   const seen = new Map();
   const ollamaWarnings = new Map();
@@ -262,7 +268,7 @@ function registerBackgroundCommit(vscode, context, showSensitiveReview) {
         const status = await readStatus(script, root);
         if (!status) continue;
         const reviewKey = JSON.stringify([status.sensitivePushReview, status.sensitivePushReviewJob]);
-        if (status.sensitivePushReview && pushReviews.get(root) !== reviewKey) {
+        if (showSensitiveReview && status.sensitivePushReview && pushReviews.get(root) !== reviewKey) {
           pushReviews.set(root, reviewKey);
           void reviewPush(repository.rootUri, status).catch(() => {});
         } else if (!status.sensitivePushReview) {
@@ -331,7 +337,7 @@ function registerBackgroundCommit(vscode, context, showSensitiveReview) {
           void vscode.window.showErrorMessage(notice.message,
             notice.action, notice.retryAction, notice.stopAction).then(choice => {
               if (choice === notice.action) {
-                if (status.sensitivePushReview) {
+                if (showSensitiveReview && status.sensitivePushReview) {
                   void reviewPush(repository.rootUri, status).catch(() => {});
                   return;
                 }
@@ -343,7 +349,7 @@ function registerBackgroundCommit(vscode, context, showSensitiveReview) {
                 output.show(true);
               }
               if (choice === notice.retryAction) {
-                if (status.sensitivePushReviewJob) void reviewPush(repository.rootUri, status).catch(() => {});
+                if (showSensitiveReview && status.sensitivePushReviewJob) void reviewPush(repository.rootUri, status).catch(() => {});
                 else if (status.diffWarnings?.length) control(root, 'approve-diff', status.id);
                 else control(root, 'retry');
               }
@@ -418,7 +424,7 @@ function registerBackgroundCommit(vscode, context, showSensitiveReview) {
     }
     const assertStandaloneCheckout = () => {
       if (!options.expectedHead && options.expectedPaths === undefined) return;
-      const snapshot = require('../codex/experimental-sidebar-scm').repositorySnapshot(repository, root.fsPath);
+      const snapshot = require(require('../ui/component-path').componentPath('codex', 'scm')).repositorySnapshot(repository, root.fsPath);
       if (!snapshot || snapshot.head !== options.expectedHead || snapshot.branch !== expectedBranch) {
         throw new Error('The standalone checkout changed; review before committing.');
       }

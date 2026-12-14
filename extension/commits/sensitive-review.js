@@ -43,12 +43,12 @@ function groupRows(rows) {
   return commits;
 }
 
-function reportHtml(record, message = '') {
+function reportHtml(record, message = '', canRetry = false) {
   const nonce = randomBytes(16).toString('hex');
   const groups = groupRows(record?.findings || []);
   const complete = record && !record.issues.length;
   const audited = complete && record.enforcement === 'audit';
-  const canAuthorize = complete && record.findings.length && !audited && record.enforcement !== 'block';
+  const canAuthorize = canRetry && complete && record.findings.length && record.enforcement === 'review';
   const commitCount = [...groups.keys()].filter(Boolean).length;
   const objectCount = [...groups.values()].reduce((count, files) => count + files.size, 0);
   const findingCount = record?.findings.length || 0;
@@ -106,7 +106,7 @@ function reportHtml(record, message = '') {
     <h1>Sensitive content review</h1>
     <p>${complete && !record.findings.length ? 'This snapshot has a clean scan.'
       : audited ? 'The audit policy logged these findings and allowed publication.'
-      : 'Sweetiebot blocked publication.'}</p>
+      : 'Sweetiebot paused publication for review.'}</p>
     ${record ? `<p class="overview">${escape(summary)}</p>` : ''}
     ${record ? '<p>Remediate the findings in unpublished history, then retry the push to scan the updated revisions.</p>' :
       '<p>An inspectable local Git publication plan is required.</p>'}
@@ -114,7 +114,10 @@ function reportHtml(record, message = '') {
       `<li>${escape(LABEL.test(issue) ? issue : 'Required scanning could not complete')}</li>`).join('')}</ul>` : ''}
     <div class="toolbar">${record ? '<button data-action="rescan">Rescan snapshot</button>' : ''}
     ${canAuthorize ? '<button data-action="authorize">Authorize this push once</button>' : ''}</div>
+    ${canAuthorize ? '<p>Authorization applies to one push with the same destination, outgoing objects, and findings.</p>' : ''}
     ${complete && record.enforcement === 'block' && record.findings.length ? '<p>The active policy requires remediation before publishing.</p>' : ''}
+    ${!canRetry && !message && complete && record.enforcement === 'review' && record.findings.length
+      ? '<p>Start the original push again to authorize and retry it here.</p>' : ''}
     <p role="status">${escape(message)}</p>
     ${findings ? `<div class="tree">${findings}</div>` : ''}
   </main>
@@ -153,14 +156,14 @@ function registerSensitiveReview(vscode, context, access) {
     rename() { throw vscode.FileSystemError.NoPermissions(); }
   }, { isReadonly: true }));
 
-  const show = async (uri, supplied, retry, expectedId) => {
+  const show = async (uri, supplied, retry, { expectedId, retryKey = retry, signal } = {}) => {
     const root = uri?.fsPath || vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
     const publicationUnavailable = supplied?.unavailable === true;
     const record = publicationUnavailable ? null : supplied ?? (root ? await access.read(root) : null);
     if (expectedId && record?.id !== expectedId) throw new Error('The review no longer matches this push.');
     const key = publicationUnavailable ? 'unavailable' : root || 'unavailable';
     const prior = panels.get(key);
-    if (prior && prior.id === record?.id && !retry) {
+    if (prior && prior.id === record?.id && (!retry || prior.retryKey === retryKey)) {
       prior.panel.reveal();
       return;
     }
@@ -169,17 +172,28 @@ function registerSensitiveReview(vscode, context, access) {
       vscode.ViewColumn.Active, { enableScripts: true, localResourceRoots: [] });
     let current = record, busy = false, closed = false;
     const entries = new Set();
-    panels.set(key, { panel, id: current?.id });
+    panels.set(key, { panel, id: current?.id, retryKey });
+    const render = (message = '') => {
+      if (!closed) panel.webview.html = reportHtml(current, message, Boolean(retry));
+    };
+    const expire = () => {
+      retry = undefined;
+      render('This push is no longer waiting for review. Start the original push again.');
+    };
     panel.onDidDispose(() => {
       closed = true;
+      signal?.removeEventListener('abort', expire);
       retry?.(false);
       if (panels.get(key)?.panel === panel) panels.delete(key);
       for (const name of entries) documents.delete(name);
     });
-    const render = (message = '') => { if (!closed) panel.webview.html = reportHtml(current, message); };
-    render();
+    if (signal?.aborted) expire();
+    else {
+      signal?.addEventListener('abort', expire, { once: true });
+      render();
+    }
     panel.webview.onDidReceiveMessage(async ({ action, index } = {}) => {
-      if (busy || !root || !REVIEW_ID.test(current?.id || '')) return;
+      if (busy || closed || !root || !REVIEW_ID.test(current?.id || '')) return;
       busy = true;
       try {
         if (action === 'rescan') {
@@ -187,21 +201,18 @@ function registerSensitiveReview(vscode, context, access) {
           current = await access.rescan(root, current.id);
           if (!closed) panels.get(key).id = current.id;
           render('Rescan complete.');
-        } else if (action === 'authorize' && !current.issues.length && current.findings.length
-                   && !['block', 'audit'].includes(current.enforcement)) {
+        } else if (action === 'authorize' && retry && !current.issues.length && current.findings.length
+                   && current.enforcement === 'review') {
           const choice = await vscode.window.showWarningMessage('Authorize publication of the reviewed sensitive Git objects?',
-            { modal: true, detail: retry
-              ? 'Sweetiebot will retry the original push once if the destination, objects, and findings still match.'
-              : 'This permits one matching push within 15 minutes. Review the original destination and findings before proceeding.' },
-            'Authorize exact push');
-          if (!closed && choice === 'Authorize exact push') {
+            { modal: true, detail: 'Sweetiebot will retry the original push once if the destination, objects, and findings still match.' },
+            'Authorize and retry push');
+          if (!closed && retry && choice === 'Authorize and retry push') {
             await access.authorize(root, current.id);
-            if (retry) {
-              const resume = retry;
-              await resume(true, current.id);
-              retry = undefined;
-              render('One exact push is authorized. Sweetiebot will recheck the original operation.');
-            } else render('One exact push is authorized. Retry the original push to use it.');
+            if (closed || !retry) return;
+            await retry(true, current.id);
+            retry = undefined;
+            signal?.removeEventListener('abort', expire);
+            render('Sweetiebot will recheck and retry the original push.');
           }
         } else if ((action === 'open' || action === 'edit') && Number.isSafeInteger(index)
                    && index >= 0 && index < current.findings.length) {
@@ -236,7 +247,6 @@ function registerSensitiveReview(vscode, context, access) {
       } finally { busy = false; }
     });
   };
-  context.subscriptions.push(vscode.commands.registerCommand('sweetiebot.reviewSensitivePush', show));
   return show;
 }
 

@@ -109,6 +109,7 @@ const { allPullRequestsMerged } = require('../../extension/merge/celebration');
   const reactionWrites = [];
   let fileRequests = 0, apiRequests = 0, commitFetches = 0;
   let checkConclusion = 'failure';
+  let baseTip = 'c'.repeat(40);
   let requestFault, reportFault, pausePRRead;
   const fakeFetch = async (address, options) => {
     if (requestFault) throw requestFault;
@@ -131,7 +132,7 @@ const { allPullRequestsMerged } = require('../../extension/merge/celebration');
     else if (pathname.endsWith('/pulls/comments/90/reactions')) result = reactionVotes;
     else if (pathname.endsWith('/pulls/comments/90')) result = inlineCommentsForPr[0];
     else if (pathname.endsWith('/pulls/12')) result = info;
-    else if (pathname.includes('/branches/')) result = {commit:{sha:'c'.repeat(40)}};
+    else if (pathname.includes('/branches/')) result = { commit: { sha: baseTip } };
     else if (pathname.endsWith('/commits')) {
       commitFetches++;
       result = [{ sha, commit: { message: 'Add the feature' }, parents: [] }];
@@ -805,6 +806,29 @@ const { allPullRequestsMerged } = require('../../extension/merge/celebration');
   dashboard.recordBatchState(conflictState);
   await new Promise(resolve => setTimeout(resolve, 10));
   assert.equal(actionLaunches.length, beforeConflicts + 1, 'Polling cannot duplicate a conflict repair');
+  panel.visible = false;
+  baseTip = 'd'.repeat(40);
+  dashboard.recordRepairWorker(7, { numbers: [12], phase: 'Resolving' });
+  pollCallback();
+  await new Promise(resolve => setTimeout(resolve, 25));
+  assert.equal(actionLaunches.length, beforeConflicts + 1, 'An active repair keeps ownership when main advances');
+  dashboard.recordRepairWorker(7, null);
+  info = { ...info, mergeable: null, mergeable_state: 'unknown' };
+  pollCallback();
+  await new Promise(resolve => setTimeout(resolve, 25));
+  assert.equal(actionLaunches.length, beforeConflicts + 1, 'Pending mergeability leaves the new base eligible for retry');
+  info = { ...info, mergeable: false, mergeable_state: 'dirty' };
+  launchResult = { baseSha: 'f'.repeat(40) };
+  pollCallback();
+  await new Promise(resolve => setTimeout(resolve, 25));
+  assert.equal(actionLaunches.length, beforeConflicts + 2, 'A finished repair can retry on the new base in a background window');
+  assert.equal(actionLaunches.at(-1)[4].baseSha, baseTip);
+  baseTip = launchResult.baseSha;
+  pollCallback();
+  await new Promise(resolve => setTimeout(resolve, 25));
+  assert.equal(actionLaunches.length, beforeConflicts + 2, 'Deduplication uses the base the queued worker actually reviewed');
+  panel.visible = true;
+  const beforeRetry = actionLaunches.length;
   const retryHead = 'e'.repeat(40);
   info = {...info, head:{...info.head, sha:retryHead}};
   const retryState = {...conflictState,
@@ -816,16 +840,16 @@ const { allPullRequestsMerged } = require('../../extension/merge/celebration');
   launchResult = false;
   await dashboard.refresh({force:true});
   await new Promise(resolve => setTimeout(resolve, 25));
-  assert.equal(actionLaunches.length, beforeConflicts + 2,
+  assert.equal(actionLaunches.length, beforeRetry + 1,
     'Status refresh retries a repair whose validation failed');
   launchResult = true;
   await dashboard.refresh({force:true});
   await new Promise(resolve => setTimeout(resolve, 25));
-  assert.equal(actionLaunches.length, beforeConflicts + 3,
+  assert.equal(actionLaunches.length, beforeRetry + 2,
     'A canceled launch does not permanently consume the repair attempt');
   await dashboard.refresh({force:true});
   await new Promise(resolve => setTimeout(resolve, 25));
-  assert.equal(actionLaunches.length, beforeConflicts + 3,
+  assert.equal(actionLaunches.length, beforeRetry + 2,
     'A successful launch stays deduplicated on later refreshes');
   await messageHandler({ type: 'auto-fix-conflicts', enabled: false });
   assert.equal(events.at(-1).autoFixConflicts, false);

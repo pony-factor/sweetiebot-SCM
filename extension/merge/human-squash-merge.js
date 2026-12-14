@@ -1,9 +1,9 @@
 'use strict';
 
 // Prefer leaving the original PR branch unchanged for a squash.
-// Every GitHub-generated merge commit must have an equivalent local Git plan
-// inspected before the merge API is allowed to publish it. The local executor
-// handles both prepared one-commit PRs and multi-commit squash plans.
+// GitHub-native squash uses an independently verified public test merge or
+// an inspected local Git plan. The local executor handles both prepared
+// one-commit PRs and multi-commit squash plans.
 const { execFile } = require('node:child_process');
 const { promisify } = require('node:util');
 const { existsSync } = require('node:fs');

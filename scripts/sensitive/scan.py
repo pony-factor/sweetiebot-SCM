@@ -265,6 +265,13 @@ def email(value):
             and not domain.endswith(('.example', '.invalid', '.test', '.localhost')))
 
 
+EMAIL_DOMAIN_LABEL = r'[^\W_](?:[\w-]{0,61}[^\W_])?'
+EMAIL_DOMAIN_SUFFIX = r'(?:[^\W\d_]{2,63}|xn--[a-z0-9-]{2,59})'
+OBFUSCATED_AT = r'(?:[ \t]*(?:\[[ \t]*at[ \t]*\]|\([ \t]*at[ \t]*\))[ \t]*|[ \t]+at[ \t]+)'
+# A literal period must touch both labels so sentence punctuation cannot join them.
+OBFUSCATED_DOT = r'(?:\.|[ \t]*(?:\[[ \t]*dot[ \t]*\]|\([ \t]*dot[ \t]*\))[ \t]*|[ \t]+dot[ \t]+)'
+
+
 def encrypted_or_armored_key(value):
     body = value.split('-----', 4)[2]
     payload = ''.join(line.strip() for line in body.splitlines()
@@ -350,12 +357,11 @@ RULES = (
                confidence='medium', validate=generic_token),
     Rule('private-email', re.compile(r"(?i)(?<![\w.!#$%&'*+/=?^\x60{|}~@-])"
                               r"[\w.!#$%&'*+/=?^\x60{|}~-]{1,64}@"
-                              r"(?:[^\W_](?:[\w-]{0,61}[^\W_])?\.){1,8}"
-                              r"(?:[^\W\d_]{2,63}|xn--[a-z0-9-]{2,59})(?![\w@-])"),
+                              rf"(?:{EMAIL_DOMAIN_LABEL}\.){{1,8}}{EMAIL_DOMAIN_SUFFIX}(?![\w@-])"),
          'pii', 'medium', email),
-    Rule('obfuscated-email', re.compile(r'(?i)\b[\w.%+-]{1,64}\s*(?:\[\s*at\s*\]|\(\s*at\s*\)|\s+at\s+)'
-                                 r'\s*[\w-]{1,63}(?:\s*(?:\[\s*dot\s*\]|\(\s*dot\s*\)|\s+dot\s+|\.)'
-                                 r'\s*[\w-]{1,63})+\b'), 'pii', 'medium'),
+    Rule('obfuscated-email', re.compile(rf'(?i)\b[\w.%+-]{{1,64}}{OBFUSCATED_AT}'
+                                 rf'(?:{EMAIL_DOMAIN_LABEL}{OBFUSCATED_DOT}){{1,8}}'
+                                 rf'{EMAIL_DOMAIN_SUFFIX}(?![\w@-])'), 'pii', 'medium'),
     Rule('telephone', rx(r'(?<![\w.])(?:\+\d{1,3}[ .-]?)?(?:\([2-9]\d{2}\)|[2-9]\d{2})'
                          r'[ .-]?[2-9]\d{2}[ .-]\d{4}(?![\d.+-])'), 'pii', 'medium', phone),
     field_rule('telephone', r'(?:private[_-]?|mobile[_-]?|home[_-]?)phone(?:[_-]?number)?|telephone|mobile',
@@ -395,6 +401,9 @@ RULES = (
 )
 PUBLIC_LABEL = rx(r'(?i)\b(?:public|support|office|business)[ _-]?(?:email|phone|address|contact)'
                   r'["\x27]?\s*[:=][ \t]*["\x27]?$')
+GITHUB_REPOSITORY_PATH = rx(r'`*[a-z0-9]+(?:-[a-z0-9]+)*/[a-z0-9_.-]+(?:/[a-z0-9_.-]+)*', re.I)
+GITHUB_USES = rx(r'[ \t]*(?:-[ \t]+)?uses:[ \t]*["\x27]?')
+VERSION_PRERELEASE = rx(r'(?:v\d+(?:\.\d+){0,2}|\d+\.\d+\.\d+)-[a-z0-9-]+(?:\.[a-z0-9-]+)*', re.I)
 ENCODED = rx(r'(?<![A-Za-z0-9_+/-])(?:[A-Za-z0-9_+/-]{20,262144}={0,2})(?![A-Za-z0-9_+/-])')
 ESCAPED = rx(r'\\(?:[nrt/"\\]|x[0-9a-fA-F]{2}|u[0-9a-fA-F]{4})')
 PERCENT = rx(r'%[0-9a-fA-F]{2}')
@@ -405,6 +414,12 @@ WORD_PART = rx(r'[a-z]{3,8}', re.I)
 def rule_matches(rule, value, prefix, *, trust_public_labels=True):
     if rule.ignore_placeholders and placeholder(value):
         return False
+    if rule.id == 'private-email':
+        path, _, ref = value.rpartition('@')
+        # Slash is also legal in an email local part. Require a workflow field or a prerelease tag.
+        if GITHUB_REPOSITORY_PATH.fullmatch(path) and (
+                GITHUB_USES.fullmatch(prefix) or VERSION_PRERELEASE.fullmatch(ref)):
+            return False
     if trust_public_labels and rule.category == 'pii' and rule.id in {
             'private-email', 'obfuscated-email', 'telephone', 'international-telephone', 'residential-address'}:
         if PUBLIC_LABEL.search(prefix):

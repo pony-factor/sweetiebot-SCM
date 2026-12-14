@@ -19,7 +19,7 @@ function recordBatchActivity(activities, number, phase, message, round, now = ne
 
 async function createMergeBatch(rawSelection, { api, execute, makePrompt, destination,
   onResult = async () => {}, onState = async () => {}, onProgress = () => {}, reviewOrder = 'Oldest first', branchOnly = false, explicitSync = false, fullSyncRepair = false,
-  collectSyncEvidence, parallelConflicts = false, persistentHandoffs = false, confirmPrompt = false,
+  collectSyncEvidence, parallelConflicts = false, persistentHandoffs = false, confirmPrompt = false, allowHeadAdvance = true,
   maxRounds = rawSelection.pullRequests.length * 4 + 4 } = {}) {
   if (explicitSync && !branchOnly) throw Error('Explicit bulk sync requires branch-only execution.');
   const original = validateSelection(rawSelection);
@@ -68,7 +68,7 @@ async function createMergeBatch(rawSelection, { api, execute, makePrompt, destin
       if (fresh.state !== 'open' || fresh.merged || fresh.draft ||
           fresh.head?.ref !== pr.head || fresh.base?.ref !== expectedBase || fresh.title !== pr.title ||
           fresh.head?.repo?.full_name !== original.repository ||
-          (fresh.head?.sha !== pr.headSha && !(await verifiedHeadAdvance(pr, fresh.head?.sha)))) {
+          (fresh.head?.sha !== pr.headSha && (!allowHeadAdvance || !(await verifiedHeadAdvance(pr, fresh.head?.sha))))) {
         deferred.push({ number: pr.number, kind: 'snapshot_changed', reason: 'The selected PR changed outside this batch; review the new head or PR state.' });
         activity(pr.number, 'blocked', 'PR identity or history changed; a fresh selection is required');
         continue;
