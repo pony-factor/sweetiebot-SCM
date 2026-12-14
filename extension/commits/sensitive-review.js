@@ -172,13 +172,6 @@ function registerSensitiveReview(vscode, context, access) {
     let current = record, busy = false, closed = false;
     const entries = new Set();
     panels.set(key, { panel, id: current?.id, retryKey });
-    panel.onDidDispose(() => {
-      closed = true;
-      signal?.removeEventListener('abort', expire);
-      retry?.(false);
-      if (panels.get(key)?.panel === panel) panels.delete(key);
-      for (const name of entries) documents.delete(name);
-    });
     const render = (message = '') => {
       if (!closed) panel.webview.html = reportHtml(current, message, Boolean(retry));
     };
@@ -186,6 +179,13 @@ function registerSensitiveReview(vscode, context, access) {
       retry = undefined;
       render('This push is no longer waiting for review. Start the original push again.');
     };
+    panel.onDidDispose(() => {
+      closed = true;
+      signal?.removeEventListener('abort', expire);
+      retry?.(false);
+      if (panels.get(key)?.panel === panel) panels.delete(key);
+      for (const name of entries) documents.delete(name);
+    });
     if (signal?.aborted) expire();
     else {
       signal?.addEventListener('abort', expire, { once: true });
