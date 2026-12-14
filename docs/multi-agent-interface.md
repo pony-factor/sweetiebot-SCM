@@ -4,7 +4,7 @@ Status: proposed; Claude and Antigravity are not implemented. This proposal foll
 
 ## Initial implementation
 
-The existing Codex sidebar now opens new conversations through a host-owned provider picker. Codex remains the only runnable provider; Claude and Antigravity are listed as unavailable and cannot launch or fall back to Codex. The initial provider registry lives under `extension/agents/` so the current installer includes it before the component relocation is reconciled. Regression coverage exercises selection, cancellation, workspace changes, and unavailable providers. This is not the shared session/adapter lifecycle or three-provider acceptance milestone.
+The existing Codex sidebar now opens new conversations through a host-owned provider picker. Codex remains the only runnable provider; Claude and Antigravity are listed as unavailable and cannot launch or fall back to Codex. The initial provider registry lives under `extension/agents/` so the current installer includes it before the component relocation is reconciled. Regression coverage exercises selection, cancellation, workspace changes, and unavailable providers. A shared contract now defines provider-scoped session identities, capability projection, and normalized text/terminal events. Its offline-tested request lifecycle reserves unique IDs, holds early events until admission, correlates cancellation and completion, and pauses on uncertain delivery or missing events. The existing Codex runtime still owns its original protocol lifecycle; no external transport is enabled. This is an incremental foundation, not the three-provider acceptance milestone.
 
 ## Goals
 

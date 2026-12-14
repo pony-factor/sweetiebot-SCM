@@ -1,5 +1,7 @@
 "use strict";
 
+const { PROVIDER_IDS } = require("./contract");
+
 // Extension-host provider selection. No provider is launched by registration,
 // rendering, an unavailable selection, or cancellation of the native picker.
 const PROVIDERS = Object.freeze([
@@ -24,6 +26,7 @@ function createProviderRegistry({ workspace, pick, notify, openCodex }) {
     try {
       const choice = await pick(entries.map(entry => ({ ...entry })));
       if (workspace() !== cwd || !choice) return;
+      if (!PROVIDER_IDS.includes(choice.id)) return;
       const entry = entries.find(candidate => candidate.id === choice.id);
       if (!entry) return;
       if (!entry.available) {
