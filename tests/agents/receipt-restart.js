@@ -32,7 +32,7 @@ async function main() {
   if (process.argv[2] === "--read") {
     const receipts = store(process.argv[3]);
     assert.deepEqual(receipts.read(claude), { requestId: "request", status: "uncertain" });
-    assert.deepEqual(receipts.read(antigravity), { requestId: "request", status: "completed" });
+    assert.deepEqual(receipts.read(antigravity), { requestId: "second", status: "completed" });
     for (const identity of [claude, antigravity]) {
       assert.equal(await receipts.reserve(identity, "request"), false);
       assert.equal(await receipts.reserve(identity, "another"), false);
@@ -40,6 +40,10 @@ async function main() {
       assert.equal(receipts.read({ ...identity, cwd: "/different" }).status, "unavailable");
     }
     assert.equal(await receipts.complete(antigravity, "request", "failed"), false);
+    assert.equal(await receipts.reserveNext(claude, "next", "request"), false);
+    assert.equal(await receipts.reserveNext(antigravity, "next", "request"), false);
+    assert.equal(await receipts.reserveNext(antigravity, "request", "second"), false);
+    assert.equal(await receipts.reserveNext(antigravity, "second", "second"), false);
     return;
   }
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), "sweetiebot-receipts-"));
@@ -48,6 +52,8 @@ async function main() {
     assert.equal(await receipts.reserve({ ...claude, credential: "fixture-secret" }, "request"), true);
     assert.equal(await receipts.reserve(antigravity, "request"), true);
     assert.equal(await receipts.complete(antigravity, "request", "completed"), true);
+    assert.equal(await receipts.reserveNext(antigravity, "second", "request"), true);
+    assert.equal(await receipts.complete(antigravity, "second", "completed"), true);
     const before = fs.readFileSync(path.join(directory, "receipts.json"), "utf8");
     assert.equal(before.includes("fixture-secret"), false);
     const child = spawnSync(process.execPath, [__filename, "--read", directory], { encoding: "utf8", timeout: 10000 });

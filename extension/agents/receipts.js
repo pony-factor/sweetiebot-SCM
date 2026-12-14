@@ -3,6 +3,7 @@
 const { sessionIdentity, sessionKey } = require("./contract");
 const PREFIX = "sweetiebot.agents.receipt.v1:";
 const TERMINAL = ["completed", "failed", "interrupted"];
+const MAX_TURNS = 4096;
 const validId = id => typeof id === "string" && /^[A-Za-z0-9_-]{1,256}$/.test(id);
 // Same-host serialization only. A production host must also establish
 // exclusive cross-process ownership and durable storage.
@@ -19,10 +20,23 @@ function createReceiptStore({ storage, authorized }) {
     return identity && validId(identity.accountScope) && authorized(identity) === true ? identity : null;
   };
   const keyFor = identity => PREFIX + sessionKey(identity);
+  // Retain every admitted request ID. Only an explicitly reconciled,
+  // successfully completed predecessor can authorize a new reservation.
+  // The same storage key prevents an older v1-only reader from replaying v2.
   const project = (value, identity) => {
-    if (!value || value.version !== 1 || sessionKey(value.identity) !== sessionKey(identity) ||
-        !validId(value.requestId) || !["reserved", ...TERMINAL].includes(value.status)) return null;
-    return { version: 1, identity, requestId: value.requestId, status: value.status };
+    if (!value || sessionKey(value.identity) !== sessionKey(identity)) return null;
+    const turns = value.version === 1 ? [{ requestId: value.requestId, status: value.status }] :
+      value.version === 2 ? value.turns : null;
+    if (!Array.isArray(turns) || !turns.length || turns.length > MAX_TURNS) return null;
+    const seen = new Set(), result = [];
+    for (const [index, turn] of turns.entries()) {
+      if (!turn || !validId(turn.requestId) || seen.has(turn.requestId) ||
+          !["reserved", ...TERMINAL].includes(turn.status) ||
+          (index < turns.length - 1 && turn.status !== "completed")) return null;
+      seen.add(turn.requestId);
+      result.push({ requestId: turn.requestId, status: turn.status });
+    }
+    return result;
   };
   function read(raw) {
     const identity = scope(raw);
@@ -32,12 +46,12 @@ function createReceiptStore({ storage, authorized }) {
     try {
       const value = storage.get(key);
       if (value === undefined) return { status: "empty" };
-      const receipt = project(value, identity);
+      const receipt = project(value, identity)?.at(-1);
       if (!receipt) return { status: "uncertain" };
       return { requestId: receipt.requestId, status: receipt.status === "reserved" ? "uncertain" : receipt.status };
     } catch { return { status: "uncertain" }; }
   }
-  async function change(raw, requestId, status) {
+  async function change(raw, requestId, status, predecessor) {
     const identity = scope(raw);
     if (!identity || !validId(requestId)) return false;
     const key = keyFor(identity);
@@ -45,17 +59,27 @@ function createReceiptStore({ storage, authorized }) {
     pending.add(key);
     try {
       const value = storage.get(key);
+      let turns = value === undefined ? [] : project(value, identity);
+      if (!turns) return false;
+      const prior = turns.at(-1);
       if (status === "reserved") {
-        // Single-use external sessions never overwrite a prior receipt.
-        if (value !== undefined) return false;
+        if (predecessor === undefined) {
+          // The existing single-turn API remains single-use.
+          if (turns.length) return false;
+        } else if (!validId(predecessor) || prior?.requestId !== predecessor ||
+            prior.status !== "completed" || turns.length >= MAX_TURNS ||
+            turns.some(turn => turn.requestId === requestId)) return false;
+        turns.push({ requestId, status });
       } else {
-        const prior = project(value, identity);
         if (!prior || prior.requestId !== requestId || prior.status !== "reserved") return false;
+        turns[turns.length - 1] = { requestId, status };
       }
       if (authorized(identity) !== true) return false;
-      await storage.update(key, { version: 1, identity, requestId, status });
+      const record = turns.length === 1 ? { version: 1, identity, requestId, status } :
+        { version: 2, identity, turns };
+      await storage.update(key, record);
       const saved = project(storage.get(key), identity);
-      if (!saved || saved.requestId !== requestId || saved.status !== status) {
+      if (!saved || JSON.stringify(saved) !== JSON.stringify(turns)) {
         poisoned.add(key);
         return false;
       }
@@ -69,6 +93,11 @@ function createReceiptStore({ storage, authorized }) {
   return Object.freeze({
     read,
     reserve: (identity, requestId) => change(identity, requestId, "reserved"),
+    // Only the reviewed host may call this after separately verifying that
+    // the provider session still belongs to this account and worktree.
+    reserveNext(identity, requestId, completedRequestId) {
+      return validId(completedRequestId) ? change(identity, requestId, "reserved", completedRequestId) : Promise.resolve(false);
+    },
     complete(identity, requestId, status) {
       return TERMINAL.includes(status) ? change(identity, requestId, status) : Promise.resolve(false);
     }

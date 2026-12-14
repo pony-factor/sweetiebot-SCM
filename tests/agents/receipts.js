@@ -33,6 +33,28 @@ async function main() {
   assert.equal(await b.reserve(scope, "new"), false);
   assert.equal(await b.complete(scope, "request", "failed"), false);
   assert.equal(JSON.stringify([...storage.records]).includes("never-store"), false);
+  assert.equal(await a.reserveNext(scope, "request", "request"), false);
+  assert.equal(await a.reserveNext(scope, "second", "wrong"), false);
+  const next = a.reserveNext(scope, "second", "request");
+  assert.equal(await b.reserveNext(scope, "third", "request"), false);
+  assert.equal(await next, true);
+  assert.equal(await b.reserveNext(scope, "third", "second"), false);
+  assert.equal(await b.complete(scope, "request", "completed"), false);
+  assert.equal(await b.complete(scope, "second", "completed"), true);
+  const resumed = createReceiptStore(options);
+  assert.equal(await resumed.reserveNext(scope, "request", "second"), false);
+  assert.equal(await resumed.reserveNext(scope, "third", "request"), false);
+  assert.equal(await resumed.reserveNext(scope, "third", "second"), true);
+  assert.equal(await resumed.complete(scope, "third", "interrupted"), true);
+  assert.equal(await resumed.reserveNext(scope, "fourth", "third"), false);
+  assert.deepEqual(resumed.read(scope), { requestId: "third", status: "interrupted" });
+  const malformed = memory();
+  const broken = createReceiptStore({ storage: malformed, authorized: () => true });
+  assert.equal(await broken.reserve(scope, "request"), true);
+  malformed.records.set([...malformed.records.keys()][0], { version: 2, identity: scope,
+    turns: [{ requestId: "request", status: "completed" }, { requestId: "request", status: "completed" }] });
+  assert.equal(broken.read(scope).status, "uncertain");
+  assert.equal(await broken.reserveNext(scope, "new", "request"), false);
   const corrupt = memory(), c = createReceiptStore({ storage: corrupt, authorized: () => true });
   assert.equal(await c.reserve(scope, "request"), true);
   corrupt.records.set([...corrupt.records.keys()][0], { version: 2 });
