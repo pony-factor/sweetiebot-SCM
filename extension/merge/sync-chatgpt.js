@@ -23,6 +23,26 @@ const isText = bytes => bytes.length <= maxFileBytes && isUtf8(bytes) && !bytes.
 // Leave room for model reasoning, complete replies, and structural evidence.
 const targetPromptBytes = 96 * 1024 - 8 * 1024;
 const targetFilesPerRun = 16;
+const maxConcurrentSyncRuns = 4;
+
+// A worker owns its slot through both passes. Only completed reviews free
+// capacity, and queued runs never allocate handoffs or start their timers.
+async function runSyncReviewPool(runs, review, isStopped, onError) {
+  const results = new Array(runs.length);
+  let nextIndex = 0;
+  await Promise.all(Array.from({ length: Math.min(maxConcurrentSyncRuns, runs.length) }, async () => {
+    while (!isStopped() && nextIndex < runs.length) {
+      const index = nextIndex++;
+      try {
+        results[index] = await review(runs[index], index);
+      } catch (error) {
+        onError(error);
+        return;
+      }
+    }
+  }));
+  return results;
+}
 
 function conflictText(bytes) {
   if (bytes.length > maxFileBytes || !isUtf8(bytes) || bytes.includes(0)) {
@@ -455,8 +475,15 @@ async function prepareChatGPTSyncPreview(vscode, repository, { branch, head, tar
       const candidates = [], decisions = [], changeAudit = [];
       let completed = 0, failure, auditFailure;
       try {
-        if (runs.length > 1) progress.report?.({ message: 'Reviewing ' + runs.length + ' runs in parallel' });
-        const results = await Promise.all(runs.map(async (run, index) => {
+        if (runs.length > 1) progress.report?.({ message: 'Reviewing ' + runs.length + ' runs (up to ' +
+          Math.min(maxConcurrentSyncRuns, runs.length) + ' in parallel)' });
+        const failRun = error => {
+          if (!stopped) {
+            failure = error;
+            stopRuns();
+          }
+        };
+        const results = await runSyncReviewPool(runs, async (run, index) => {
           if (stopped) return undefined;
           const names = new Set(run.names);
           const runIds = new Set(run.inventory.files.flatMap(file => file.changes.map(change => change.id)));
@@ -583,24 +610,21 @@ async function prepareChatGPTSyncPreview(vscode, repository, { branch, head, tar
             if (runs.length > 1) progress.report?.({ message: completed + ' of ' + runs.length + ' runs reviewed' });
             return batch;
           } catch (error) {
-            if (!stopped) {
-              failure = error;
-              stopRuns();
-            }
+            failRun(error);
             return undefined;
           } finally {
             finished = true;
             clearTimeout(timer);
             cancelRuns.delete(cancelRun);
           }
-        }));
+        }, () => stopped, failRun);
         // A queued/in-flight tab open must finish before receipts are
         // transferred or cleaned up, even if its result settled first.
         await launchTail;
         if (cancelled) return undefined;
         if (failure) throw failure;
         if (auditFailure) return auditFailure;
-        // Promise.all retains the original run order regardless of completion.
+        // The pool retains the original run order regardless of completion.
         for (const batch of results) {
           if (!batch) throw Error('A conflict review run ended without a proposal.');
           candidates.push(...batch.candidates);
@@ -652,4 +676,4 @@ async function prepareChatGPTSyncPreview(vscode, repository, { branch, head, tar
   }
 }
 
-module.exports = { prepareChatGPTSyncPreview };
+module.exports = { prepareChatGPTSyncPreview, runSyncReviewPool };
