@@ -229,7 +229,8 @@
         "agents/contract.js",
         "codex/experimental-sidebar-lifecycle.js",
         "agents/view.js",
-        "claude/adapter.js"
+        "claude/adapter.js",
+        "antigravity/adapter.js"
       ],
       "syntax": [
         "extension/codex/experimental-sidebar.js",
@@ -253,7 +254,9 @@
         "extension/agents/composer.js",
         "extension/agents/markdown.js",
         "extension/claude/adapter.js",
-        "extension/claude/transport.js"
+        "extension/claude/transport.js",
+        "extension/antigravity/adapter.js",
+        "extension/antigravity/transport.js"
       ]
     },
     "codex": {
