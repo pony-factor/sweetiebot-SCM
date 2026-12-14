@@ -134,8 +134,8 @@ function createClaudeAdapter({ prepareRuntime, authorized, onEvent, receipts, ma
     submit,
     cancel(scope, requestId) {
       const entry = active;
-      if (!entry || requestId !== entry.requestId || sessionKey(scope) !== sessionKey(entry.identity) ||
-          !entry.lifecycle.requestCancel(requestId, scope)) return { status: "not-admitted" };
+      if (!entry || closed || authorized(entry.identity) !== true || requestId !== entry.requestId ||
+          sessionKey(scope) !== sessionKey(entry.identity) || !entry.lifecycle.requestCancel(requestId, scope)) return { status: "not-admitted" };
       entry.controller.abort();
       return { status: "requested" };
     },

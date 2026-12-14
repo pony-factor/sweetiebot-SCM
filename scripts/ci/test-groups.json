@@ -232,7 +232,8 @@
         "claude/adapter.js",
         "antigravity/adapter.js",
         "agents/receipts.js",
-        "agents/runtime.js"
+        "agents/runtime.js",
+        "agents/integration.js"
       ],
       "syntax": [
         "extension/codex/experimental-sidebar.js",
