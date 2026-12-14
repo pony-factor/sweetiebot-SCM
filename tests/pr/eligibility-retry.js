@@ -78,6 +78,7 @@ async function run() {
   await busy.context.click(event);
   await tick();
   assert.equal(busy.context.pullRequestButton.disabled, false, 'Queued action remains clickable');
+  assert.match(busy.context.pullRequestTooltip.textContent, /Waiting for the current Git operation/);
   assert.ok(busy.context.intent(), 'Persist a request even without commits');
   assert.equal(busy.context.pullRequestCheck.classList['codicon-clock'], true, 'Use a neutral clock badge for the saved request');
   assert.equal(launches.length, 0);
@@ -87,6 +88,9 @@ async function run() {
   await busy.context.click(event);
   await tick();
   assert.ok(busy.context.intent());
+  busy.context.pending = false;
+  busy.context.refresh();
+  assert.match(busy.context.pullRequestTooltip.textContent, /Waiting for published commits/);
   const restored = harness(command, storage);
   restored.context.currentBranch = 'other';
   restored.context.refresh();
@@ -188,6 +192,9 @@ async function run() {
   assert.equal([...throttled.timers.values()][0].delay, 60000,
     'Avoid high-frequency token issuance after GitHub rejects an App check');
   assert.equal(throttled.context.pullRequestButton.disabled, false, 'A manual retry remains possible');
+  await throttled.context.click(event);
+  await tick();
+  assert.match(throttled.context.pullRequestTooltip.textContent, /GitHub App request failed \(HTTP 422\)/);
 
   const blocked = harness(async () => { throw new Error('Setup unavailable'); });
   blocked.context.refresh();

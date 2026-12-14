@@ -75,7 +75,7 @@ def validate_layer(raw, *, public=False, repository=False):
     allowed = {*SWITCHES, *MODELS, *FILE_POLICY_LISTS, *FILE_POLICY_LIMITS,
                'enforcement', 'customPatterns', 'publicEmails', 'contributorIdentities'}
     if repository:
-        allowed.add('visibility')
+        allowed.update(('visibility', 'syntheticFixtureDigests'))
     if not isinstance(raw, dict) or raw.keys() - allowed:
         raise ValueError('A sensitive content policy has an unsupported field.')
     for key, value in raw.items():
@@ -94,6 +94,9 @@ def validate_layer(raw, *, public=False, repository=False):
             raise ValueError('Select Public, Private, or Unknown visibility.')
         if key == 'customPatterns':
             custom_rules(value)
+        if key == 'syntheticFixtureDigests' and (not isinstance(value, list) or len(value) > 64 or any(
+                not isinstance(entry, str) or not re.fullmatch(r'[a-f0-9]{64}', entry) for entry in value)):
+            raise ValueError('Enter exact lowercase SHA-256 digests for reviewed synthetic fixtures.')
         if key in FILE_POLICY_LISTS:
             pattern = r'\.[A-Za-z0-9][A-Za-z0-9._+-]{0,63}' if key == 'prohibitedExtensions' else r'[A-Za-z0-9_.+-]{1,64}'
             if (not isinstance(value, list) or len(value) > 64 or any(
@@ -155,6 +158,7 @@ class ScanPolicy:
     rules: tuple = ()
     public_emails: frozenset = field(default_factory=frozenset)
     contributor_identities: frozenset = field(default_factory=frozenset)
+    fixture_digests: frozenset = field(default_factory=frozenset)
     fingerprint: str = ''
     prohibitedExtensions: tuple = PROHIBITED_EXTENSIONS
     prohibitedDirectories: tuple = PROHIBITED_DIRECTORIES
@@ -211,11 +215,16 @@ def resolve_policy(raw, scopes=(), *, background=False, text_model='', vision_mo
     emails = [email_key(value) for layer in layers for value in layer.get('publicEmails', ())]
     identities = [IDENTITY.fullmatch(value).groups() for layer in layers for value in layer.get('contributorIdentities', ())]
     patterns = [layer['customPatterns'] for layer in layers if 'customPatterns' in layer]
-    fingerprint = digest(json.dumps([values, bool(public), emails, identities, patterns], sort_keys=True))
+    fixtures = sorted(set(repository.get('syntheticFixtureDigests', ())))
+    fingerprint_parts = [values, bool(public), emails, identities, patterns]
+    if fixtures:
+        fingerprint_parts.append(fixtures)
+    fingerprint = digest(json.dumps(fingerprint_parts, sort_keys=True))
     return ScanPolicy(**values, strict_public=bool(public),
                       rules=tuple(rule for batch in patterns for rule in custom_rules(batch)),
                       public_emails=frozenset(emails),
                       contributor_identities=frozenset((name, email_key(address)) for name, address in identities),
+                      fixture_digests=frozenset(entry.encode('ascii') for entry in fixtures),
                       fingerprint=fingerprint)
 
 

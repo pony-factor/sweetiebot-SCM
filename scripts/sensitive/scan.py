@@ -265,6 +265,13 @@ def email(value):
             and not domain.endswith(('.example', '.invalid', '.test', '.localhost')))
 
 
+EMAIL_DOMAIN_LABEL = r'[^\W_](?:[\w-]{0,61}[^\W_])?'
+EMAIL_DOMAIN_SUFFIX = r'(?:[^\W\d_]{2,63}|xn--[a-z0-9-]{2,59})'
+OBFUSCATED_AT = r'(?:[ \t]*(?:\[[ \t]*at[ \t]*\]|\([ \t]*at[ \t]*\))[ \t]*|[ \t]+at[ \t]+)'
+# A literal period must touch both labels so sentence punctuation cannot join them.
+OBFUSCATED_DOT = r'(?:\.|[ \t]*(?:\[[ \t]*dot[ \t]*\]|\([ \t]*dot[ \t]*\))[ \t]*|[ \t]+dot[ \t]+)'
+
+
 def encrypted_or_armored_key(value):
     body = value.split('-----', 4)[2]
     payload = ''.join(line.strip() for line in body.splitlines()
@@ -350,12 +357,11 @@ RULES = (
                confidence='medium', validate=generic_token),
     Rule('private-email', re.compile(r"(?i)(?<![\w.!#$%&'*+/=?^\x60{|}~@-])"
                               r"[\w.!#$%&'*+/=?^\x60{|}~-]{1,64}@"
-                              r"(?:[^\W_](?:[\w-]{0,61}[^\W_])?\.){1,8}"
-                              r"(?:[^\W\d_]{2,63}|xn--[a-z0-9-]{2,59})(?![\w@-])"),
+                              rf"(?:{EMAIL_DOMAIN_LABEL}\.){{1,8}}{EMAIL_DOMAIN_SUFFIX}(?![\w@-])"),
          'pii', 'medium', email),
-    Rule('obfuscated-email', re.compile(r'(?i)\b[\w.%+-]{1,64}\s*(?:\[\s*at\s*\]|\(\s*at\s*\)|\s+at\s+)'
-                                 r'\s*[\w-]{1,63}(?:\s*(?:\[\s*dot\s*\]|\(\s*dot\s*\)|\s+dot\s+|\.)'
-                                 r'\s*[\w-]{1,63})+\b'), 'pii', 'medium'),
+    Rule('obfuscated-email', re.compile(rf'(?i)\b[\w.%+-]{{1,64}}{OBFUSCATED_AT}'
+                                 rf'(?:{EMAIL_DOMAIN_LABEL}{OBFUSCATED_DOT}){{1,8}}'
+                                 rf'{EMAIL_DOMAIN_SUFFIX}(?![\w@-])'), 'pii', 'medium'),
     Rule('telephone', rx(r'(?<![\w.])(?:\+\d{1,3}[ .-]?)?(?:\([2-9]\d{2}\)|[2-9]\d{2})'
                          r'[ .-]?[2-9]\d{2}[ .-]\d{4}(?![\d.+-])'), 'pii', 'medium', phone),
     field_rule('telephone', r'(?:private[_-]?|mobile[_-]?|home[_-]?)phone(?:[_-]?number)?|telephone|mobile',

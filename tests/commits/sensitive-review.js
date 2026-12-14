@@ -29,6 +29,7 @@ assert.match(multiple, /data-action="open" data-index="1"/);
 assert.doesNotMatch(multiple, /untrusted-fixture-photo|redacted-fixture-value/);
 assert.match(html, /Page or image 3 · Line 5/);
 assert.match(html, /Authorize this push once/);
+assert.match(html, /Authorization applies to one push with the same destination, outgoing objects, and findings/);
 assert.match(html, /Open working file/);
 assert.doesNotMatch(html, /untrusted-fixture-photo|redacted-fixture-value|<img/i);
 assert.doesNotMatch(reportHtml({ findings: [row], issues: ['unsupported-binary'], enforcement: 'review' }, '', true), /Authorize this push once/);
@@ -108,7 +109,7 @@ assert.throws(() => guardRemotePublication('repos/owner/repo/contents/fixture.tx
   };
   const show = registerSensitiveReview(vscode, { subscriptions: [] }, {
     read: async () => record,
-    authorize: async () => { actions.push(['authorized']); },
+    authorize: async (root, id) => { actions.push(['authorized', root, id]); },
     rescan: async () => { actions.push(['rescanned']); return record; },
     navigate: async () => ({ ...row.target, path: 'synthetic-id.jpg' }),
     size: async () => 1,
@@ -130,11 +131,15 @@ assert.throws(() => guardRemotePublication('repos/owner/repo/contents/fixture.tx
   assert.doesNotMatch(uri.path, /synthetic-id/);
   assert.deepEqual(actions, []);
   assert.deepEqual(await provider.readFile(uri), Buffer.from([1]));
+  assert.deepEqual(actions.pop(), ['read']);
   dispose();
   await assert.rejects(provider.readFile(uri), /missing/);
   let resume;
   const root = { fsPath: '/disposable/lindsey' };
-  await show(root, record, (decision, id) => { resume = [decision, id]; }, { retryKey: 'job' });
+  await show(root, record, (decision, id) => {
+    assert.deepEqual(actions.pop(), ['authorized', root.fsPath, record.id]);
+    resume = [decision, id];
+  }, { retryKey: 'job' });
   await show(root, record, () => assert.fail('Reopening the same job must preserve its pending review'),
     { retryKey: 'job' });
   await show(root);
@@ -144,6 +149,12 @@ assert.throws(() => guardRemotePublication('repos/owner/repo/contents/fixture.tx
   assert.match(panel.webview.html, /retry the original push/);
   dispose();
   assert.deepEqual(resume, [true, record.id]);
+  await show({ fsPath: '/disposable/blocked' }, { ...record, enforcement: 'block' },
+    () => assert.fail('Blocking policy must never authorize a push'));
+  await receive({ action: 'authorize' });
+  assert.deepEqual(actions, []);
+  assert.doesNotMatch(panel.webview.html, /Authorize this push once/);
+  dispose();
   const pushArgs = ['push', 'origin', commit + ':refs/heads/topic'];
   const invocations = [];
   let matcherId = record.id;

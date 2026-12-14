@@ -114,6 +114,7 @@ function reportHtml(record, message = '', canRetry = false) {
       `<li>${escape(LABEL.test(issue) ? issue : 'Required scanning could not complete')}</li>`).join('')}</ul>` : ''}
     <div class="toolbar">${record ? '<button data-action="rescan">Rescan snapshot</button>' : ''}
     ${canAuthorize ? '<button data-action="authorize">Authorize this push once</button>' : ''}</div>
+    ${canAuthorize ? '<p>Authorization applies to one push with the same destination, outgoing objects, and findings.</p>' : ''}
     ${complete && record.enforcement === 'block' && record.findings.length ? '<p>The active policy requires remediation before publishing.</p>' : ''}
     ${!canRetry && !message && complete && record.enforcement === 'review' && record.findings.length
       ? '<p>Start the original push again to authorize and retry it here.</p>' : ''}
@@ -192,7 +193,7 @@ function registerSensitiveReview(vscode, context, access) {
       render();
     }
     panel.webview.onDidReceiveMessage(async ({ action, index } = {}) => {
-      if (busy || !root || !REVIEW_ID.test(current?.id || '')) return;
+      if (busy || closed || !root || !REVIEW_ID.test(current?.id || '')) return;
       busy = true;
       try {
         if (action === 'rescan') {
