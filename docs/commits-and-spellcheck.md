@@ -39,7 +39,7 @@ Sweetiebot checks outgoing Git objects before manual pushes, Commit & Push, back
 
 **Sensitive content review** opens when Sweetiebot blocks publication. It groups findings by commit, numbered file, category, and detection method. Open the affected revision in the editor or open the corresponding working file to make changes. The review stores only redacted findings and Git identifiers. It contains no matched values, filenames, excerpts, or image previews.
 
-**Rescan snapshot** rechecks the recorded objects. After remediation, retry the push to check the updated history. Clearing a finding introduced in an unpublished commit may require removing it from that commit as well as the current file. For a completed scan with findings, **Authorize this push once** requires a separate confirmation and expires after 15 minutes. It applies only to the same destination, ref updates, outgoing objects, and findings. A paused Lindsey operation can resume from the review after it rechecks the PR and destination. Incomplete scans remain blocked.
+**Rescan snapshot** rechecks the recorded objects. After remediation, retry the push to check the updated history. Clearing a finding introduced in an unpublished commit may require removing it from that commit as well as the current file. For a paused push with a completed review that policy permits you to authorize, **Authorize this push once** asks for confirmation and retries the original operation. The authorization expires after 15 minutes and applies only to the same destination, ref updates, outgoing objects, and findings. Lindsey also rechecks the PR and destination before retrying. If the original push is no longer pending, start it again from the original action. Incomplete scans remain blocked.
 
 ### Scoped policies
 
@@ -50,6 +50,8 @@ Use the **Public and unknown visibility** policy to enable additional detectors 
 **Audit findings** records redacted results and permits a completed scan with findings. **Block with one-time authorization** is the default. **Block without bypass** requires remediation before publication. All modes block when an enabled check cannot complete. A policy change invalidates an earlier authorization for that push.
 
 Add exact public email addresses or exact `Name <email>` contributor identities at the narrowest applicable scope. Entries inherit from broader scopes. A contributor entry matches the exact name and address together. These allowlists apply to the built-in email detector. Credential rules, custom patterns, and contextual classifiers can still report the surrounding content.
+
+To exclude built-in push findings for a synthetic fixture, put `# sweetiebot/artificial-stable` at the top of the file. Use `// sweetiebot/artificial-stable` for JavaScript or `<!-- sweetiebot/artificial-stable -->` for Markdown. In the destination’s repository policy, click **Add digest from file**, select the reviewed fixture, and save the policy. The settings page hashes the selected file locally. If Git normalizes line endings or otherwise changes the stored bytes, run `git cat-file blob HEAD:path/to/fixture | shasum -a 256` and add the first column under **Approved synthetic fixture SHA-256 digests**. An edit changes the digest, so review the revised fixture before adding it. Custom rules, configured classifiers, incomplete-scan checks, and file restrictions still apply.
 
 ### File restrictions
 

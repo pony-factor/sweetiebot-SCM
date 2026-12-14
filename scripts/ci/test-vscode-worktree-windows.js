@@ -9,12 +9,17 @@ const { setTimeout: pause } = require('node:timers/promises');
 
 const source = path.resolve(__dirname, '../..');
 const executable = process.argv[2];
+const newBranchOnly = process.argv.includes('--new-branch-only');
 const children = new Set();
 
 async function run() {
   assert(executable && path.isAbsolute(executable), 'Pass the absolute path to the VS Code executable');
-  const temporary = await fs.realpath(await fs.mkdtemp('/tmp/sb-vscode-'));
-  let profile = path.join(temporary, 'profile');
+  const scratch = process.argv.slice(3).find(argument => argument !== '--new-branch-only') || '/tmp';
+  const temporaryPath = await fs.mkdtemp(path.join(scratch, 'sb-vscode-'));
+  const temporary = await fs.realpath(temporaryPath);
+  // A short alias keeps macOS IPC socket paths within their length limit.
+  let profile = path.join(temporaryPath, 'profile');
+  const shared = path.join(temporaryPath, 'shared');
   const extensions = path.join(temporary, 'extensions');
   const fixture = path.join(extensions, 'sweetiebot.window-probe-1.0.0');
   const main = path.join(temporary, 'main');
@@ -39,12 +44,13 @@ async function run() {
     assert.fail('Timed out waiting for ' + name + '.' + suffix + ': ' + JSON.stringify(result));
   }
   function open(name) {
-    const env = { ...process.env, HOME: temporary };
+    const env = { ...process.env };
     delete env.ELECTRON_RUN_AS_NODE;
     delete env.VSCODE_IPC_HOOK_CLI;
-    const child = spawn(executable, ['--new-window', '--user-data-dir', profile,
-      '--extensions-dir', extensions, '--disable-workspace-trust', '--disable-gpu',
-      '--skip-welcome', '--skip-release-notes', '--no-sandbox', '--verbose', workspace(name)], {
+    const child = spawn(executable, ['--new-window', '--user-data-dir', profile, '--shared-data-dir', shared,
+      '--extensions-dir', extensions, '--disable-workspace-trust',
+      '--skip-welcome', '--skip-release-notes',
+      ...(process.platform === 'linux' ? ['--no-sandbox', '--disable-gpu'] : []), workspace(name)], {
       env,
       stdio: ['ignore', log.fd, log.fd], detached: true
     });
@@ -71,7 +77,6 @@ async function run() {
     catch {
       try { process.kill(-child.pid, 'SIGKILL'); }
       catch (error) { if (error.code !== 'ESRCH') throw error; }
-      child.unref();
       if (child.exitCode === null && child.signalCode === null)
         await once(child, 'exit', { signal: AbortSignal.timeout(6000) });
     }
@@ -84,6 +89,31 @@ async function run() {
     await fs.rm(probeFile(name, 'response'), { force: true });
     await send(name, action);
     return waitFor(name, 'response', result => result.action === action);
+  }
+  async function verifyNewBranchRestart(previous) {
+    await fs.writeFile(path.join(main, 'notes.txt'), 'staged content\n');
+    git('-C', main, 'add', 'notes.txt');
+    await fs.appendFile(path.join(main, 'notes.txt'), 'unstaged content\n');
+    await fs.writeFile(path.join(main, 'new.txt'), 'untracked content\n');
+    const pending = git('-C', main, 'status', '--porcelain').toString();
+    assert.equal(pending, 'MM notes.txt\n?? new.txt\n');
+    await send('first', 'create-branch');
+    const moved = await waitFor('first', 'activation', result => result.roots[0] !== main);
+    assert.equal(moved.error, undefined);
+    assert.notEqual(moved.pid, previous.pid, 'New Branch must exercise a fresh extension host');
+    const [destination] = moved.roots;
+    assert.equal(git('-C', destination, 'branch', '--show-current').toString().trim(), 'moved-edits');
+    const deadline = Date.now() + 10000;
+    while (Date.now() < deadline && git('-C', main, 'status', '--porcelain').length) await pause(150);
+    assert.equal(git('-C', main, 'status', '--porcelain').toString(), '',
+      'The receiving extension host must clean main after a restart');
+    assert.equal(git('-C', main, 'branch', '--show-current').toString().trim(), 'main');
+    assert.equal(await fs.readFile(path.join(main, 'notes.txt'), 'utf8'), 'original\n');
+    await assert.rejects(fs.access(path.join(main, 'new.txt')), { code: 'ENOENT' });
+    assert.equal(git('-C', destination, 'status', '--porcelain').toString(), pending);
+    assert.equal(git('-C', destination, 'show', ':notes.txt').toString(), 'staged content\n');
+    assert.equal(await fs.readFile(path.join(destination, 'notes.txt'), 'utf8'), 'staged content\nunstaged content\n');
+    assert.equal(await fs.readFile(path.join(destination, 'new.txt'), 'utf8'), 'untracked content\n');
   }
   try {
     git('init', '-b', 'main', main);
@@ -114,9 +144,13 @@ async function run() {
           await fs.rename(file(suffix + '.tmp'), file(suffix));
         };
         try {
+          const trust = require(${JSON.stringify(path.join(source, 'extension/branches/workspace/trust'))});
+          trust.independentWorkspaceParent = () => path.join(folder, 'managed');
           const { registerWindowOwnership } = require(${JSON.stringify(path.join(source, 'extension/branches/workspace/ownership'))});
-          ({ routeBranch } = require(${JSON.stringify(path.join(source, 'extension/branches/shared-main'))}));
+          const { routeBranch: route, registerSharedMain } = require(${JSON.stringify(path.join(source, 'extension/branches/shared-main'))});
+          routeBranch = route;
           stop = await registerWindowOwnership(vscode, context);
+          registerSharedMain(vscode, context);
         } catch (error) {
           console.error(error);
           await publish('activation', { error: error.code || error.message });
@@ -153,7 +187,11 @@ async function run() {
               await vscode.commands.executeCommand('workbench.action.files.revert');
               return;
             }
-            await routeBranch(vscode, repository, { branch: action, baseDirectory: path.join(folder, 'managed') });
+            const baseDirectory = path.join(folder, 'managed');
+            const target = action === 'create-branch'
+              ? { branch: 'moved-edits', create: true, start: 'main' }
+              : { branch: action };
+            await routeBranch(vscode, repository, { ...target, baseDirectory });
             await publish('response', { action });
           } catch (error) { await publish('response', { action, error: error.code || error.message }); }
         }, 200);
@@ -162,7 +200,7 @@ async function run() {
       exports.deactivate = async () => { clearInterval(timer); await stop?.(); };
     `);
     for (const [name, root] of [['first', main], ['second', main], ['alias', alias]]) {
-      await fs.writeFile(workspace(name), JSON.stringify({ folders: [{ path: root }] }));
+      await fs.writeFile(workspace(name), JSON.stringify({ folders: [{ path: path.relative(temporary, root) }] }));
     }
 
     const firstChild = open('first');
@@ -177,13 +215,18 @@ async function run() {
       await stopChild(firstChild);
       startupFailure = undefined;
       await fs.rm(probeFile('first', 'activation'), { force: true });
-      profile = path.join(temporary, 'profile-retry');
+      profile = path.join(temporaryPath, 'profile-retry');
       await prepareProfile();
       open('first');
       first = await waitFor('first', 'activation');
     }
     assert.deepEqual(first.roots, [main]);
     assert.equal(first.error, undefined);
+    if (newBranchOnly) {
+      await verifyNewBranchRestart(first);
+      console.log('Passed real VS Code New Branch restart check');
+      return;
+    }
     // Open additional windows through the running workbench, not a detached CLI
     // invocation whose delivery can depend on platform-specific app routing.
     await send('first', 'open-window:second');
@@ -225,8 +268,9 @@ async function run() {
     await send('second', 'topic');
     const reopened = await waitFor('second', 'activation', result => result.roots[0] === topic);
     assert.equal(reopened.error, undefined);
+    await verifyNewBranchRestart(back);
     if (startupFailure) throw startupFailure;
-    console.log('Passed real VS Code multi-window worktree ownership probe');
+    console.log('Passed real VS Code multi-window ownership and New Branch restart checks');
   } catch (error) {
     const output = await fs.readFile(path.join(temporary, 'workbench.log'), 'utf8').catch(() => '');
     if (output) console.error(output.split('\n').slice(-80).join('\n'));

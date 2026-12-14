@@ -69,7 +69,7 @@ async function run() {
     await assert.rejects(inspectPreview(mockRepo, tmp,
       { ...manifest, files: [{ ...manifest.files[0], path: '../../bad' }] }), /invalid/);
     fs.writeFileSync(path.join(root, 'file.txt'), original);
-    let approve = false, onReview, savedNotes, openedNotes;
+    let approve = false, onReview, savedNotes, openedNotes, rejectAudit = false;
     const layout = { orientation: 0, groups: [{ size: 800 }, { size: 200 }] };
     const syncUI = {
       ViewColumn: { One: 1, Two: 2 },
@@ -97,7 +97,7 @@ async function run() {
         async showSaveDialog() { return '/tmp/lindsey-notes.txt'; },
         async showTextDocument(uri, options) { openedNotes = [uri, options.viewColumn]; },
         createWebviewPanel(_type, title, column) {
-          assert.equal(title, 'Confirm branch sync');
+          assert.equal(title, rejectAudit ? 'Review failed integration audit' : 'Confirm branch sync');
           assert.equal(column, 2);
           const subscription = { dispose() {} };
           return {
@@ -166,7 +166,13 @@ async function run() {
       const reviewed = { ...proposal, reviewOf: evidence.reviewOf, reviewedChangeIds: evidence.reviewedChangeIds };
       assert.equal((await post({ ...reviewed, reviewOf: '0'.repeat(64) })).status, 400);
       assert.equal((await post({ ...reviewed, reviewedChangeIds: [...reviewed.reviewedChangeIds, 'invented'] })).status, 400);
-      assert.deepEqual(await (await post(reviewed)).json(), { syncPreview: true });
+      if (rejectAudit) {
+        const response = await post({ ...reviewed, changeAudit: [] });
+        assert.equal(response.status, 409);
+        assert.match((await response.json()).error, /Integration audit rejected/);
+      } else {
+        assert.deepEqual(await (await post(reviewed)).json(), { syncPreview: true });
+      }
     }
     const webUI = {
       ...syncUI, ProgressLocation: { Notification: 15 },
@@ -336,9 +342,9 @@ async function run() {
     webUI.commands.executeCommand = async (command, value, candidatePath, title) => {
       if (['vscode.setEditorLayout', 'workbench.action.focusLastEditorGroup'].includes(command)) return;
       if (command === 'vscode.diff') {
-        assert.equal(path.basename(value), 'delete.txt');
+        assert(['delete.txt', 'empty.txt'].includes(path.basename(value)));
         assert.equal(fs.readFileSync(candidatePath, 'utf8'), '');
-        assert.match(title, /proposes deleting/);
+        if (path.basename(value) === 'delete.txt') assert.match(title, /proposes deleting/);
         return;
       }
       assert.equal(command, 'workbench.action.browser.open');
@@ -373,6 +379,26 @@ async function run() {
       resolutionHunks.find(file => file.path === 'delete.txt').hunks[0].choice = 'theirs';
       await secondPass(await post(), proposal());
     };
+    rejectAudit = true;
+    onReview = async (html, receive) => {
+      assert.match(html, /Unaccounted changes/);
+      assert.match(html, /Independent review failed on \d+ unaccounted changes?/);
+      assert.match(html, /Topic branch · delete\.txt/);
+      assert.match(html, /Topic branch · delete\.txt:1:/);
+      assert.match(html, /edited without a final newline/);
+      assert.match(html, /The proposal changed or dropped this edit without explaining how it was handled/);
+      assert.match(html, /id="apply" type="button" disabled/);
+      await receive({ action: 'apply' });
+      await receive({ action: 'download' });
+      assert.match(savedNotes, /Unaccounted changes/);
+      await receive({ action: 'cancel' });
+      return true;
+    };
+    const unresolved = git('ls-files', '-u');
+    assert.equal(await webPreview(), undefined);
+    assert.equal(git('ls-files', '-u'), unresolved);
+    assert.equal(fs.readFileSync(path.join(root, 'delete.txt'), 'utf8'), survivor);
+    rejectAudit = false;
     onReview = html => {
       assert.match(html, /Delete file/);
       const section = html.slice(html.indexOf('<h2>Discarded changes</h2>'), html.indexOf('</section>', html.indexOf('<h2>Discarded changes</h2>')));

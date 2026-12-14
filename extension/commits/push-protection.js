@@ -40,38 +40,56 @@ function publicationFingerprint(endpoint, method, body) {
   ])).digest('hex');
 }
 
+async function waitForReview(root, review) {
+  const controller = new AbortController();
+  const id = await new Promise(resolve => {
+    const timer = setTimeout(() => {
+      controller.abort();
+      resolve(undefined);
+    }, 10 * 60 * 1000);
+    timer.unref();
+    const finish = (approved, id) => {
+      clearTimeout(timer);
+      resolve(approved ? id : undefined);
+    };
+    void showBlocked(root, review, finish, { signal: controller.signal }).catch(() => finish(false));
+  });
+  return id;
+}
+
 async function protectedGitPush(run, args, options, git = defaultGit()) {
   const { beforeReviewRetry, ...execution } = options;
-  try {
-    return await run(pythonExecutable(), [scanner(), '--push', git, ...args], { ...execution, timeout: 540000 });
-  } catch (error) {
-    const detail = String(error.stderr || '').split(/\r?\n/).find(line => line.startsWith(blockPrefix));
-    if (detail) {
-      const directory = args.lastIndexOf('-C');
-      const root = directory < 0 ? options.cwd : args[directory + 1];
-      const review = root ? await createReviewAccess(run).read(root).catch(() => null) : null;
+  const directory = args.lastIndexOf('-C');
+  const root = directory < 0 ? execution.cwd : args[directory + 1];
+  const access = createReviewAccess(run, git);
+  const execute = async expectedReview => {
+    try {
+      return await run(pythonExecutable(), [scanner(), '--push', git, ...args], {
+        ...execution, timeout: 540000,
+        ...(expectedReview && { env: { ...(execution.env ?? process.env), SWEETIEBOT_EXPECTED_PUSH_REVIEW: expectedReview } })
+      });
+    } catch (error) {
+      const stderr = String(error.stderr || '');
+      const detail = stderr.split(/\r?\n/).find(line => line.startsWith(blockPrefix));
+      if (!detail) throw error;
+      const reviewId = /^Sweetiebot push review: ([a-f0-9]{64})\r?$/m.exec(stderr)?.[1];
+      const review = root ? await access.read(root).catch(() => null) : null;
       const blocked = Object.assign(new Error(detail),
         { code: 'SWEETIEBOT_SENSITIVE_CONTENT', reviewRoot: review ? root : undefined });
-      if (showBlocked && beforeReviewRetry && review?.findings.length && !review.issues.length
-          && review.enforcement !== 'block') {
-        let timer;
-        const authorized = await new Promise(resolve => {
-          timer = setTimeout(resolve, 10 * 60 * 1000, false);
-          timer.unref();
-          void showBlocked(root, review, resolve).catch(() => resolve(false));
-        });
-        clearTimeout(timer);
-        if (authorized) {
+      if (showBlocked && !expectedReview && reviewId && review?.id === reviewId &&
+          review.enforcement === 'review' && review.findings.length && !review.issues.length) {
+        const authorizedId = await waitForReview(root, review);
+        if (!authorizedId) throw blocked;
+        if (beforeReviewRetry) {
           try { await beforeReviewRetry(); } catch { throw blocked; }
-          return protectedGitPush(run, args, execution, git);
         }
-      } else if (showBlocked) {
-        await showBlocked(root, review || { unavailable: true }).catch(() => {});
+        return execute(authorizedId);
       }
+      if (showBlocked) await showBlocked(root, review || { unavailable: true }).catch(() => {});
       throw blocked;
     }
-    throw error;
-  }
+  };
+  return execute();
 }
 
 function guardRemotePublication(endpoint, method, body) {
@@ -141,17 +159,11 @@ async function inspectGitPublicationPlan(run, options, git = defaultGit()) {
       { code: 'SWEETIEBOT_SENSITIVE_CONTENT', reviewRoot: review ? root : undefined });
     if (showBlocked && beforeReviewRetry && review?.findings?.length && !review.issues?.length &&
         review.enforcement === 'review') {
-      let timer;
-      const authorized = await new Promise(resolve => {
-        timer = setTimeout(resolve, 10 * 60 * 1000, false);
-        timer.unref();
-        void showBlocked(root, review, resolve).catch(() => resolve(false));
-      });
-      clearTimeout(timer);
-      if (!authorized) throw blocked;
+      const authorizedId = await waitForReview(root, review);
+      if (!authorizedId) throw blocked;
       try {
         await beforeReviewRetry();
-        await execute(review.id);
+        await execute(authorizedId);
         passed = true;
       } catch (retryError) {
         const retryDetail = String(retryError.stderr || '').split(/\r?\n/).find(line => line.startsWith(blockPrefix));
@@ -171,6 +183,84 @@ async function inspectGitPublicationPlan(run, options, git = defaultGit()) {
     fingerprint: publicationFingerprint(route, verb, body), treeSha, baseSha, headSha });
   verifiedPublicationPlans.add(plan);
   return plan;
+}
+
+// A clean, already-public GitHub test merge is itself publication evidence.
+// Read it without credentials, and derive the request only from public PR data.
+// Never grant this optimization for private, stale, custom, or unverified content.
+async function inspectPublicSquashPlan(repository, number, selected, { graphql = false } = {}) {
+  // The standalone Git wrapper also installs this file at its runtime root.
+  // Public PR evidence is an extension-only operation; never load merge modules
+  // or attempt to authorize a public merge from the flattened wrapper copy.
+  if (path.basename(__dirname) !== 'commits') return null;
+  const mergeDirectory = path.join(__dirname, '..', 'merge');
+  const oid = value => /^[a-f0-9]{40}$/i.test(value || '');
+  if (!/^[\w.-]+\/[\w.-]+$/.test(repository) || !Number.isSafeInteger(number) ||
+      number < 1 || !oid(selected?.headSha) || !oid(selected?.baseSha)) return null;
+  const root = 'repos/' + repository;
+  const route = root + '/pulls/' + number;
+  const read = async endpoint => {
+    const response = await fetch('https://api.github.com/' + endpoint, {
+      headers: { Accept: 'application/vnd.github+json', 'X-GitHub-Api-Version': '2022-11-28' },
+      redirect: 'error', credentials: 'omit', signal: AbortSignal.timeout(10000)
+    });
+    if (!response.ok) throw Error('Public GitHub evidence unavailable.');
+    return response.json();
+  };
+  try {
+    const pr = await read(route);
+    const samePublicRepo = repo => repo?.private === false &&
+      (!repo.visibility || repo.visibility === 'public') &&
+      repo.full_name?.toLowerCase() === repository.toLowerCase();
+    if (pr.number !== number || pr.state !== 'open' || pr.draft || pr.merged_at ||
+        pr.stack || pr.mergeable !== true || !samePublicRepo(pr.head?.repo) ||
+        !samePublicRepo(pr.base?.repo) || pr.head.sha !== selected.headSha ||
+        pr.base.sha !== selected.baseSha || pr.head.ref !== selected.head ||
+        pr.base.ref !== selected.base || pr.title !== selected.title ||
+        !oid(pr.merge_commit_sha) || !pr.user?.login ||
+        !['User', 'Bot'].includes(pr.user.type)) return null;
+    const { readCommits, squashMessage } = require(path.join(mergeDirectory, 'squash-attribution'));
+    const [preview, baseCommit, commits] = await Promise.all([
+      read(root + '/commits/' + pr.merge_commit_sha),
+      read(root + '/commits/' + selected.baseSha),
+      readCommits(([endpoint]) => read(endpoint), repository, number)
+    ]);
+    const treeSha = preview?.commit?.tree?.sha;
+    if (preview.sha !== pr.merge_commit_sha || baseCommit.sha !== selected.baseSha ||
+        preview.parents?.length !== 2 || preview.parents[0].sha !== selected.baseSha ||
+        preview.parents[1].sha !== selected.headSha || !oid(treeSha) ||
+        !oid(baseCommit?.commit?.tree?.sha) || treeSha === baseCommit.commit.tree.sha ||
+        !commits.length || commits.at(-1)?.sha !== selected.headSha ||
+        commits.some(commit => !oid(commit.sha))) return null;
+    const author = require(path.join(mergeDirectory, 'human-squash-merge')).verifiedHumanAuthor(commits);
+    const openerIsAuthor = pr.user.type === 'User' &&
+      pr.user.login.toLowerCase() === author.login.toLowerCase();
+    const prepared = squashMessage(pr.title, number, commits, {
+      primaryAuthor: openerIsAuthor ? author : undefined
+    });
+    let endpoint = route + '/merge', method = 'PUT';
+    let body = { sha: selected.headSha, merge_method: 'squash',
+      commit_title: prepared.title, commit_message: prepared.message };
+    if (graphql) {
+      if (!openerIsAuthor || typeof pr.node_id !== 'string' || !pr.node_id) return null;
+      const input = { pullRequestId: pr.node_id, expectedHeadOid: selected.headSha,
+        authorEmail: author.email, commitHeadline: prepared.title, commitBody: prepared.message };
+      const fields = Object.entries(input).map(([key, value]) => key + ':' + JSON.stringify(value)).join(',');
+      endpoint = 'graphql';
+      method = 'POST';
+      body = { query: 'mutation { mergePullRequest(input:{' + fields +
+        ',mergeMethod:SQUASH}) { pullRequest { merged mergeCommit { oid } } } }' };
+    }
+    const permit = Object.freeze({ endpoint, method,
+      fingerprint: publicationFingerprint(endpoint, method, body),
+      treeSha, baseSha: selected.baseSha, headSha: selected.headSha });
+    verifiedPublicationPlans.add(permit);
+    return Object.freeze({ publicPermit: permit, treeSha, baseSha: selected.baseSha,
+      headSha: selected.headSha, message: prepared.title + '\n\n' + prepared.message });
+  } catch {
+    // An unavailable or incomplete public proof is not an authorization.
+    return null;
+  }
 }
 
 async function withInspectablePublicationPlan(plan, operation) {
@@ -218,7 +308,7 @@ function createReviewAccess(run, git = defaultGit()) {
 
 function registerNativePushProtection(vscode, context, run) {
   const show = require('./sensitive-review').registerSensitiveReview(vscode, context, createReviewAccess(run));
-  showBlocked = (root, review, resolve) => show(root ? vscode.Uri.file(root) : undefined, review, resolve);
+  showBlocked = (root, review, resolve, options) => show(root ? vscode.Uri.file(root) : undefined, review, resolve, options);
   const leases = new Map();
   const remove = directory => fs.rm(directory, { recursive: true, force: true });
   context.subscriptions.push(vscode.commands.registerCommand('sweetiebot.prepareProtectedPush',
@@ -263,5 +353,5 @@ function registerNativePushProtection(vscode, context, run) {
   return show;
 }
 
-module.exports = { createReviewAccess, guardRemotePublication, inspectGitPublicationPlan, withInspectablePublicationPlan,
+module.exports = { createReviewAccess, guardRemotePublication, inspectGitPublicationPlan, inspectPublicSquashPlan, withInspectablePublicationPlan,
   protectedGitPush, registerNativePushProtection, requireInspectablePublication };

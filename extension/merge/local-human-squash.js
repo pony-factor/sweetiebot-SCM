@@ -3,7 +3,7 @@
 // Preserve PR history: ordinary local squashes publish one destination commit;
 // Lindsey's assisted merges retain GitHub-confirmed merge finalization.
 const { execFile } = require('node:child_process');
-const { protectedGitPush, inspectGitPublicationPlan, withInspectablePublicationPlan } = require('../commits/push-protection');
+const { protectedGitPush, inspectGitPublicationPlan, inspectPublicSquashPlan, withInspectablePublicationPlan } = require('../commits/push-protection');
 const { promisify } = require('node:util');
 const fs = require('node:fs/promises');
 const os = require('node:os');
@@ -39,7 +39,8 @@ async function humanSquashMerge(repository, number, {
   directLocal = false, repositoryPath, confirmLocalPublication,
   publicationDirectory = localSquashReceiptDirectory(),
   temporaryDirectory = () => fs.mkdtemp(path.join(os.tmpdir(), 'sweetiebot-human-squash-')),
-  getAppActor = configuredMergeActor, inspectPublicationPlan = inspectGitPublicationPlan
+  getAppActor = configuredMergeActor, inspectPublicationPlan = inspectGitPublicationPlan,
+  inspectPublicPlan = inspectPublicSquashPlan
 } = {}) {
   if (!REPO.test(repository) || !Number.isSafeInteger(number) || number <= 0 ||
       !expected || !SHA.test(expected.headSha || '') || !SHA.test(expected.baseSha || '')) {
@@ -211,6 +212,10 @@ async function humanSquashMerge(repository, number, {
     };
     const runInspectedMerge = async (route, verb, body, request) => {
       if (!publicationPlan) throw Error('An inspectable local Git publication plan is required.');
+      if (publicationPlan.publicPermit) {
+        await verifyPlanSnapshot();
+        return withInspectablePublicationPlan(publicationPlan.publicPermit, request);
+      }
       const inspected = await inspectPublicationPlan(exec, {
         root: publicationPlan.root, url: publicationPlan.url,
         localSha: publicationPlan.localSha, remoteSha: publicationPlan.baseSha,
@@ -281,7 +286,7 @@ async function humanSquashMerge(repository, number, {
     } else {
       verifyCommit(destination, expected, author);
     }
-    if (publicationPlan) {
+    if (publicationPlan && !publicationPlan.publicPermit) {
       await fs.mkdir(publicationDirectory, { recursive: true });
       await fs.writeFile(receiptPath, JSON.stringify({
         sha: outcome.sha, base, baseSha: publicationPlan.baseSha, headSha: originalSha,
@@ -347,6 +352,20 @@ async function humanSquashMerge(repository, number, {
       status: checks.state === 'pending' ? 'waiting' : 'checks_failed', sha: originalSha,
       previousHeadSha: originalSha, base, baseSha, number, author, githubChecks: true,
       reason: describeMergeChecks(checks) };
+  }
+  // Use GitHub's already-public test merge directly when no local content,
+  // custom message, signing operation, or conflict repair has been introduced.
+  // Private repositories and unavailable public evidence retain local inspection.
+  if (operation === 'merge' && nativeSquash && original.mergeable === true &&
+      !needsResolution && !repairChecks && !commitProposal && !decisions.length &&
+      !changeAudit.length && repositoryInfo.private === false &&
+      repositoryInfo.visibility === 'public') {
+    const plan = await inspectPublicPlan(repository, number, {
+      headSha: originalSha, baseSha, head, base, title: original.title
+    }, { graphql: Boolean(nativeAPI && !appActor && !creditOriginalAuthor) });
+    if (plan?.publicPermit && plan.message === preparedMessage) {
+      return finish(originalSha, preparedMessage, 'squash', plan);
+    }
   }
   // Discover real conflicts even if final merge attribution is unavailable.
   // Otherwise the automatic branch-only repair queue never receives them.
