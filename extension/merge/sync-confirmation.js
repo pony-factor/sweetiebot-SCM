@@ -15,13 +15,19 @@ const auditLine = item => sourceLabel(item.side) + ' · ' + item.path +
   (item.line ? ':' + item.line : '') + ': ' +
   editValue(item.before) + ' → ' + editValue(item.after) + '\n  Why: ' + item.reason +
   (item.evidence ? '\n  Retained in ' + (item.evidencePath || item.path) + ': ' + editValue(item.evidence) : '');
-function auditSummary(nonVerbatim, auditFindings) {
+function auditSummary(nonVerbatim, auditFailure) {
   const list = items => '<ul class="audit-list">' + items.map(item =>
     '<li>' + escapeHtml(auditLine(item)) + '</li>').join('') + '</ul>';
-  if (auditFindings) return {
-    html: '<section class="audit"><h2>Unaccounted changes</h2>' + list(auditFindings) + '</section>',
-    notes: 'Unaccounted changes\n' + auditFindings.map(item => '- ' + auditLine(item)).join('\n')
-  };
+  if (auditFailure) {
+    const { stage, findings } = auditFailure;
+    const summary = stage + ' failed on ' + findings.length + ' unaccounted ' +
+      (findings.length === 1 ? 'change.' : 'changes.');
+    return {
+      html: '<section class="audit"><h2>Unaccounted changes</h2><p>' + escapeHtml(summary) + '</p>' +
+        list(findings) + '</section>',
+      notes: 'Unaccounted changes\n' + summary + '\n' + findings.map(item => '- ' + auditLine(item)).join('\n')
+    };
+  }
   if (!Array.isArray(nonVerbatim)) return {
     html: '<section class="audit"><h2>Discarded changes</h2><p>Change audit unavailable. This proposal has not established that no changes were discarded.</p></section>',
     notes: 'Discarded changes\nChange audit unavailable.'
@@ -37,12 +43,12 @@ function auditSummary(nonVerbatim, auditFindings) {
   };
 }
 
-function syncConfirmation(vscode, column, files, decisions, nonVerbatim, auditFindings) {
-  const title = auditFindings ? 'Review failed integration audit' : 'Confirm branch sync';
+function syncConfirmation(vscode, column, files, decisions, nonVerbatim, auditFailure) {
+  const title = auditFailure ? 'Review failed integration audit' : 'Confirm branch sync';
   const panel = vscode.window.createWebviewPanel('sweetiebot.syncConfirmation', title, column,
     { enableScripts: true, localResourceRoots: [] });
   const nonce = randomBytes(16).toString('hex');
-  const audit = auditSummary(nonVerbatim, auditFindings);
+  const audit = auditSummary(nonVerbatim, auditFailure);
   const decisionNotes = decisions?.map(({ path, title, description }) => [path, title, description].join('\n\n')).join('\n\n---\n\n');
   const notes = [decisionNotes, audit.notes].filter(Boolean).join('\n\n---\n\n');
   const changes = files.map((file, index) => {
@@ -84,14 +90,14 @@ strong{display:block;margin-top:6px}li p{margin:8px 0 0;white-space:pre-wrap}
 </header>
 <main class="merge-content">
   <div class="merge-card">
-    <p class="guidance muted">${auditFindings
-      ? 'The integration audit rejected this proposal. Review the findings and file diffs before retrying.'
+    <p class="guidance muted" id="sync-guidance">${auditFailure
+      ? 'Review the findings and file diffs. Apply and sync becomes available after a proposal passes the audit.'
       : 'Review the proposed changes. Applying commits the resolutions and pushes the branch to its publishing remote.'}</p>
-    <div class="actions"><button class="merge-button" id="apply" type="button"${auditFindings ? ' disabled' : ''}>Apply and sync with Lindsey</button>
-    <button class="merge-button" id="cancel" type="button">${auditFindings ? 'Close' : 'Cancel'}</button>${notes ? '<button class="merge-button" id="download" type="button">Download patch notes</button>' : ''}</div>
-    ${auditFindings ? audit.html : ''}
+    <div class="actions"><button class="merge-button" id="apply" type="button"${auditFailure ? ' disabled aria-describedby="sync-guidance"' : ''}>Apply and sync with Lindsey</button>
+    <button class="merge-button" id="cancel" type="button">${auditFailure ? 'Close' : 'Cancel'}</button>${notes ? '<button class="merge-button" id="download" type="button">Download patch notes</button>' : ''}</div>
+    ${auditFailure ? audit.html : ''}
     <ul aria-label="Proposed file changes">${changes}</ul>
-    ${auditFindings ? '' : audit.html}
+    ${auditFailure ? '' : audit.html}
   </div>
 </main>
 <script nonce="${nonce}">
@@ -104,8 +110,8 @@ document.addEventListener('click', event => {
   return { panel, notes };
 }
 
-async function confirmSync(vscode, column, files, decisions, showDiff, closeBrowser, nonVerbatim, auditFindings) {
-  const { panel, notes } = syncConfirmation(vscode, column, files, decisions, nonVerbatim, auditFindings);
+async function confirmSync(vscode, column, files, decisions, showDiff, closeBrowser, nonVerbatim, auditFailure) {
+  const { panel, notes } = syncConfirmation(vscode, column, files, decisions, nonVerbatim, auditFailure);
   let messages, disposal, finish, saving = false, closed = false;
   try {
     const approval = new Promise(resolve => {
@@ -116,7 +122,7 @@ async function confirmSync(vscode, column, files, decisions, showDiff, closeBrow
       disposal = panel.onDidDispose(() => finish(false));
       messages = panel.webview.onDidReceiveMessage(async message => {
         if (closed) return;
-        if ((message?.action === 'apply' && !auditFindings) || message?.action === 'cancel') {
+        if ((message?.action === 'apply' && !auditFailure) || message?.action === 'cancel') {
           finish(message.action === 'apply');
         } else if (message?.action === 'diff' && Number.isInteger(message.index) && files[message.index]) {
           try { await showDiff(files[message.index]); }
@@ -140,9 +146,9 @@ async function confirmSync(vscode, column, files, decisions, showDiff, closeBrow
         }
       });
     });
-    const firstFile = files.find(file => file.path === auditFindings?.[0]?.path) || files[0];
+    const firstFile = files.find(file => file.path === auditFailure?.findings[0]?.path) || files[0];
     await showDiff(firstFile);
-    if (closeBrowser && !auditFindings) {
+    if (closeBrowser && !auditFailure) {
       // Keep the confirmation usable if VS Code has already closed the browser.
       await closeBrowser().catch(() => {});
     }

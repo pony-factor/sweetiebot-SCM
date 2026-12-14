@@ -382,9 +382,11 @@ async function run() {
     rejectAudit = true;
     onReview = async (html, receive) => {
       assert.match(html, /Unaccounted changes/);
+      assert.match(html, /Independent review failed on \d+ unaccounted changes?/);
       assert.match(html, /Topic branch · delete\.txt/);
       assert.match(html, /Topic branch · delete\.txt:1:/);
       assert.match(html, /edited without a final newline/);
+      assert.match(html, /The proposal changed or dropped this edit without explaining how it was handled/);
       assert.match(html, /id="apply" type="button" disabled/);
       await receive({ action: 'apply' });
       await receive({ action: 'download' });

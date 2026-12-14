@@ -235,9 +235,12 @@ async function verifyChangeInventory(root, inventory, final, audit = []) {
         }
         line = sourceLines.get(change.side)[change.newStart];
       }
-      findings.push({ path: file.path, ...change, ...(line === undefined ? {} : { line }),
-        reason: stale ? 'Independent edit was omitted; the ancestor tokens remain unchanged.'
-          : 'Change is not retained verbatim and needs a specific, verified disposition.' });
+      let reason = 'The proposal changed or dropped this edit without explaining how it was handled.';
+      if (stale) reason = 'Independent edit was omitted. The proposal still contains the common ancestor’s text at this location.';
+      else if (disposition) {
+        reason = 'The proposal’s evidence for this edit did not match the proposed contents of ' + evidencePath + '.';
+      }
+      findings.push({ path: file.path, ...change, ...(line === undefined ? {} : { line }), reason });
     }
   }
   if (findings.length) {

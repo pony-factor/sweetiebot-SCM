@@ -505,7 +505,11 @@ async function prepareChatGPTSyncPreview(vscode, repository, { branch, head, tar
                             await verifyChangeInventory(root, run.inventory, candidateSnapshot(proposal), proposal.changeAudit);
                           } catch (error) {
                             if (error.auditFindings && !cancelled && !finished) {
-                              receive({ ...proposal, auditFindings: error.auditFindings });
+                              receive({ ...proposal, auditFailure: {
+                                stage: runs.length === 1 ? 'Independent review' :
+                                  'Independent review (run ' + (index + 1) + ' of ' + runs.length + ')',
+                                findings: error.auditFindings
+                              } });
                             }
                             throw error;
                           }
@@ -548,7 +552,7 @@ async function prepareChatGPTSyncPreview(vscode, repository, { branch, head, tar
             await previousBrowser?.().catch(() => {});
             const batch = await result;
             if (!batch || cancelled) return undefined;
-            if (batch.auditFindings) return batch;
+            if (batch.auditFailure) return batch;
             candidates.push(...batch.candidates);
             decisions.push(...batch.decisions);
             changeAudit.push(...batch.changeAudit);
@@ -575,7 +579,9 @@ async function prepareChatGPTSyncPreview(vscode, repository, { branch, head, tar
           return cancelled ? undefined : { ...combined, nonVerbatim };
         } catch (error) {
           if (!error.auditFindings) throw error;
-          return cancelled ? undefined : { ...combined, auditFindings: error.auditFindings };
+          return cancelled ? undefined : { ...combined, auditFailure: {
+            stage: 'Final integration audit', findings: error.auditFindings
+          } };
         }
       } finally { cancel.dispose(); }
     });
@@ -599,7 +605,7 @@ async function prepareChatGPTSyncPreview(vscode, repository, { branch, head, tar
       bridge = undefined; // The local review now owns both browser receipts.
     }
     return { version: 1, branch, head, files: candidates, decisions: proposal.decisions,
-      nonVerbatim: proposal.nonVerbatim, auditFindings: proposal.auditFindings };
+      nonVerbatim: proposal.nonVerbatim, auditFailure: proposal.auditFailure };
   } finally { disposeBridges(); }
 }
 
