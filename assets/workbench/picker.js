@@ -2300,12 +2300,23 @@ function scmToolkitCreateControls(widget, observe, commands, notifications, conf
         pullRequestButton.classList.toggle('scm-toolkit-pr-needs-attention',
             scmToolkitHighlightPrWarnings(configuration, settings) && pullRequestEligibility?.reason === 'unavailable');
         const previous = pullRequestEligibility?.pullRequest;
+        const queuedReason = pending
+            ? 'Waiting for the current Git operation'
+            : capturingPullRequests.has(intent?.id)
+                ? 'Capturing the originating chat'
+                : reason === 'unavailable'
+                    ? pullRequestEligibility.message
+                    : reason === 'no-commits'
+                        ? 'Waiting for published commits'
+                        : !pullRequestEligibility
+                            ? 'Checking PR eligibility'
+                            : 'Waiting to start the PR';
         pullRequestTooltip.textContent = branch === currentDefaultBranch
             ? `${currentDefaultBranch} is the pull-request base branch`
             : creatingPullRequest
                 ? 'New PR is starting — click to request another attempt'
             : intent
-                ? 'New PR queued until ready — click to cancel'
+                ? `New PR queued — ${queuedReason} (click to cancel)`
             : pending
                 ? 'Queue New PR after the current Git operation'
             : !pullRequestEligibility
