@@ -40,38 +40,56 @@ function publicationFingerprint(endpoint, method, body) {
   ])).digest('hex');
 }
 
+async function waitForReview(root, review) {
+  const controller = new AbortController();
+  const id = await new Promise(resolve => {
+    const timer = setTimeout(() => {
+      controller.abort();
+      resolve(undefined);
+    }, 10 * 60 * 1000);
+    timer.unref();
+    const finish = (approved, id) => {
+      clearTimeout(timer);
+      resolve(approved ? id : undefined);
+    };
+    void showBlocked(root, review, finish, { signal: controller.signal }).catch(() => finish(false));
+  });
+  return id;
+}
+
 async function protectedGitPush(run, args, options, git = defaultGit()) {
   const { beforeReviewRetry, ...execution } = options;
-  try {
-    return await run(pythonExecutable(), [scanner(), '--push', git, ...args], { ...execution, timeout: 540000 });
-  } catch (error) {
-    const detail = String(error.stderr || '').split(/\r?\n/).find(line => line.startsWith(blockPrefix));
-    if (detail) {
-      const directory = args.lastIndexOf('-C');
-      const root = directory < 0 ? options.cwd : args[directory + 1];
-      const review = root ? await createReviewAccess(run).read(root).catch(() => null) : null;
+  const directory = args.lastIndexOf('-C');
+  const root = directory < 0 ? execution.cwd : args[directory + 1];
+  const access = createReviewAccess(run, git);
+  const execute = async expectedReview => {
+    try {
+      return await run(pythonExecutable(), [scanner(), '--push', git, ...args], {
+        ...execution, timeout: 540000,
+        ...(expectedReview && { env: { ...(execution.env ?? process.env), SWEETIEBOT_EXPECTED_PUSH_REVIEW: expectedReview } })
+      });
+    } catch (error) {
+      const stderr = String(error.stderr || '');
+      const detail = stderr.split(/\r?\n/).find(line => line.startsWith(blockPrefix));
+      if (!detail) throw error;
+      const reviewId = /^Sweetiebot push review: ([a-f0-9]{64})\r?$/m.exec(stderr)?.[1];
+      const review = root ? await access.read(root).catch(() => null) : null;
       const blocked = Object.assign(new Error(detail),
         { code: 'SWEETIEBOT_SENSITIVE_CONTENT', reviewRoot: review ? root : undefined });
-      if (showBlocked && beforeReviewRetry && review?.findings.length && !review.issues.length
-          && review.enforcement !== 'block') {
-        let timer;
-        const authorized = await new Promise(resolve => {
-          timer = setTimeout(resolve, 10 * 60 * 1000, false);
-          timer.unref();
-          void showBlocked(root, review, resolve).catch(() => resolve(false));
-        });
-        clearTimeout(timer);
-        if (authorized) {
+      if (showBlocked && !expectedReview && reviewId && review?.id === reviewId &&
+          review.enforcement === 'review' && review.findings.length && !review.issues.length) {
+        const authorizedId = await waitForReview(root, review);
+        if (!authorizedId) throw blocked;
+        if (beforeReviewRetry) {
           try { await beforeReviewRetry(); } catch { throw blocked; }
-          return protectedGitPush(run, args, execution, git);
         }
-      } else if (showBlocked) {
-        await showBlocked(root, review || { unavailable: true }).catch(() => {});
+        return execute(authorizedId);
       }
+      if (showBlocked) await showBlocked(root, review || { unavailable: true }).catch(() => {});
       throw blocked;
     }
-    throw error;
-  }
+  };
+  return execute();
 }
 
 function guardRemotePublication(endpoint, method, body) {
@@ -141,17 +159,11 @@ async function inspectGitPublicationPlan(run, options, git = defaultGit()) {
       { code: 'SWEETIEBOT_SENSITIVE_CONTENT', reviewRoot: review ? root : undefined });
     if (showBlocked && beforeReviewRetry && review?.findings?.length && !review.issues?.length &&
         review.enforcement === 'review') {
-      let timer;
-      const authorized = await new Promise(resolve => {
-        timer = setTimeout(resolve, 10 * 60 * 1000, false);
-        timer.unref();
-        void showBlocked(root, review, resolve).catch(() => resolve(false));
-      });
-      clearTimeout(timer);
-      if (!authorized) throw blocked;
+      const authorizedId = await waitForReview(root, review);
+      if (!authorizedId) throw blocked;
       try {
         await beforeReviewRetry();
-        await execute(review.id);
+        await execute(authorizedId);
         passed = true;
       } catch (retryError) {
         const retryDetail = String(retryError.stderr || '').split(/\r?\n/).find(line => line.startsWith(blockPrefix));
@@ -218,7 +230,7 @@ function createReviewAccess(run, git = defaultGit()) {
 
 function registerNativePushProtection(vscode, context, run) {
   const show = require('./sensitive-review').registerSensitiveReview(vscode, context, createReviewAccess(run));
-  showBlocked = (root, review, resolve) => show(root ? vscode.Uri.file(root) : undefined, review, resolve);
+  showBlocked = (root, review, resolve, options) => show(root ? vscode.Uri.file(root) : undefined, review, resolve, options);
   const leases = new Map();
   const remove = directory => fs.rm(directory, { recursive: true, force: true });
   context.subscriptions.push(vscode.commands.registerCommand('sweetiebot.prepareProtectedPush',

@@ -199,8 +199,8 @@ async function run() {
       async update(key, value) { globalState.set(key, value); }
     }
   };
-  sandbox.module.exports.registerBackgroundCommit(vscode, context, async (uri, _record, retry, reviewId) => {
-    pushReviews.push({ uri, retry, reviewId });
+  sandbox.module.exports.registerBackgroundCommit(vscode, context, async (uri, _record, retry, options) => {
+    pushReviews.push({ uri, retry, reviewId: options?.expectedId, retryKey: options?.retryKey });
   });
   await new Promise(setImmediate);
   status = { ollamaWarning: 'Ollama is not installed. Install Ollama to generate commit titles.' };
@@ -450,8 +450,10 @@ async function run() {
   poll();
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(pushReviews.length, 1);
-  const review = pushReviews[0];
+  await commands.get('sweetiebot.reviewSensitivePush')(root);
+  const review = pushReviews[1];
   assert.equal(review.uri, root);
+  assert.equal(review.retryKey, pushReviews[0].retryKey);
   assert.equal(review.reviewId, status.sensitivePushReview);
   await review.retry(false);
   assert.deepEqual(reviewedRetries, [], 'Closing the review does not start a push');

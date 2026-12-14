@@ -2,7 +2,7 @@
 
 const assert = require('node:assert/strict');
 const { groupRows, reportHtml, registerSensitiveReview } = require('../../extension/commits/sensitive-review');
-const { guardRemotePublication, inspectGitPublicationPlan, withInspectablePublicationPlan } = require('../../extension/commits/push-protection');
+const { guardRemotePublication, inspectGitPublicationPlan, protectedGitPush, registerNativePushProtection, withInspectablePublicationPlan } = require('../../extension/commits/push-protection');
 
 const commit = '1'.repeat(40);
 const row = {
@@ -16,7 +16,7 @@ const groups = groupRows([row]);
 assert.equal(groups.get(commit).get('File 2').get('Personal information').get('Local vision model')[0].index, 0);
 const secondSignal = { ...row, origin: 'gitleaks', location: { ...row.location, source: 3 } };
 assert.equal(groupRows([row, secondSignal]).get(commit).size, 1);
-const html = reportHtml({ findings: [row], issues: [] });
+const html = reportHtml({ findings: [row], issues: [], enforcement: 'review' }, '', true);
 assert.match(html, /Commit 111111111111/);
 assert.match(html, /1 commit · 1 affected object · 1 finding/);
 assert.match(html, /<details class="commit" open>/);
@@ -29,13 +29,14 @@ assert.match(multiple, /data-action="open" data-index="1"/);
 assert.doesNotMatch(multiple, /untrusted-fixture-photo|redacted-fixture-value/);
 assert.match(html, /Page or image 3 · Line 5/);
 assert.match(html, /Authorize this push once/);
+assert.match(html, /Authorization applies to one push with the same destination, outgoing objects, and findings/);
 assert.match(html, /Open working file/);
 assert.doesNotMatch(html, /untrusted-fixture-photo|redacted-fixture-value|<img/i);
-assert.doesNotMatch(reportHtml({ findings: [row], issues: ['unsupported-binary'] }), /Authorize this push once/);
+assert.doesNotMatch(reportHtml({ findings: [row], issues: ['unsupported-binary'], enforcement: 'review' }, '', true), /Authorize this push once/);
 const filePolicy = reportHtml({ enforcement: 'block', issues: [], findings: [{
   ...row, rule: 'maximum-file-path-length', category: 'file-policy', origin: 'file-policy',
   actualBytes: 278, limitBytes: 260
-}] });
+}] }, '', true);
 assert.match(filePolicy, /File restrictions/);
 assert.match(filePolicy, /Path exceeds length limit/);
 assert.match(filePolicy, /278 bytes · Limit 260/);
@@ -86,19 +87,23 @@ assert.throws(() => guardRemotePublication('repos/owner/repo/contents/fixture.tx
   await assert.rejects(withInspectablePublicationPlan(unusedPlan, async () => {}),
     /did not match the GitHub merge request/);
 
-  const record = { id: '4'.repeat(64), findings: [row], issues: [] };
+  const record = { id: '4'.repeat(64), findings: [row], issues: [], enforcement: 'review' };
   const actions = [];
-  let receive, dispose, provider;
-  const panel = { reveal() {}, onDidDispose: listener => { dispose = listener; },
+  let receive, dispose, provider, choice, shown;
+  const panel = { reveal() {}, dispose() { dispose(); }, onDidDispose: listener => { dispose = listener; },
     webview: { onDidReceiveMessage: listener => { receive = listener; } } };
   const vscode = {
-    Uri: { from: properties => properties },
+    Uri: { from: properties => properties, file: fsPath => ({ fsPath }) },
     ViewColumn: { Active: 1 },
     Range: class {},
     EventEmitter: class {},
     FileSystemError: { FileNotFound() { return new Error('missing'); } },
     workspace: { registerFileSystemProvider: (scheme, fs) => { provider = fs; } },
-    window: { createWebviewPanel: () => panel },
+    window: { createWebviewPanel: () => { shown?.(); return panel; },
+      showWarningMessage: async (_, options) => {
+        assert.equal(options.modal, true);
+        return choice;
+      } },
     commands: { registerCommand() {},
       executeCommand: async (command, uri) => { actions.push([command, uri]); } }
   };
@@ -112,8 +117,11 @@ assert.throws(() => guardRemotePublication('repos/owner/repo/contents/fixture.tx
   });
   await show({ fsPath: '/disposable/fixture' });
   await receive({ action: 'authorize' });
-  assert.deepEqual(actions.pop(), ['authorized', '/disposable/fixture', record.id]);
-  assert.match(panel.webview.html, /Retry the original push to use it/);
+  assert.deepEqual(actions, []);
+  choice = 'Authorize and retry push';
+  await receive({ action: 'authorize' });
+  assert.deepEqual(actions, [], 'A standalone report cannot grant authorization without an operation to retry');
+  assert.doesNotMatch(panel.webview.html, /Authorize this push once/);
   await receive({ action: 'rescan' });
   assert.deepEqual(actions.pop(), ['rescanned']);
   await receive({ action: 'open', index: 0 });
@@ -127,17 +135,67 @@ assert.throws(() => guardRemotePublication('repos/owner/repo/contents/fixture.tx
   dispose();
   await assert.rejects(provider.readFile(uri), /missing/);
   let resume;
-  await show({ fsPath: '/disposable/lindsey' }, record, (decision, id) => {
-    assert.deepEqual(actions.pop(), ['authorized', '/disposable/lindsey', record.id]);
+  const root = { fsPath: '/disposable/lindsey' };
+  await show(root, record, (decision, id) => {
+    assert.deepEqual(actions.pop(), ['authorized', root.fsPath, record.id]);
     resume = [decision, id];
-  });
+  }, { retryKey: 'job' });
+  await show(root, record, () => assert.fail('Reopening the same job must preserve its pending review'),
+    { retryKey: 'job' });
+  await show(root);
+  assert.match(panel.webview.html, /Authorize this push once/);
   await receive({ action: 'authorize' });
   assert.deepEqual(resume, [true, record.id]);
-  assert.match(panel.webview.html, /recheck the original operation/);
+  assert.match(panel.webview.html, /retry the original push/);
   dispose();
   assert.deepEqual(resume, [true, record.id]);
-  await show({ fsPath: '/disposable/blocked' }, { ...record, enforcement: 'block' });
+  const blockedDecisions = [];
+  await show({ fsPath: '/disposable/blocked' }, { ...record, enforcement: 'block' },
+    decision => blockedDecisions.push(decision));
   await receive({ action: 'authorize' });
   assert.deepEqual(actions, []);
+  assert.deepEqual(blockedDecisions, [], 'Blocking policy must never authorize a push');
+  assert.doesNotMatch(panel.webview.html, /Authorize this push once/);
+  dispose();
+  assert.deepEqual(blockedDecisions, [false], 'Closing the review only cancels the pending operation');
+  const pushArgs = ['push', 'origin', commit + ':refs/heads/topic'];
+  const invocations = [];
+  let matcherId = record.id;
+  let authorized = false;
+  const runPush = async (_file, args, options) => {
+    if (args[1] === '--review') return { stdout: JSON.stringify(record) };
+    if (args[1] === '--authorize') {
+      assert.equal(args[3], record.id);
+      authorized = true;
+      return { stdout: JSON.stringify(record) };
+    }
+    assert.equal(args[1], '--push');
+    assert.deepEqual(args.slice(3), pushArgs);
+    const expected = options.env?.SWEETIEBOT_EXPECTED_PUSH_REVIEW;
+    invocations.push(expected);
+    if (!expected) throw Object.assign(new Error('blocked'), {
+      stderr: 'Sweetiebot sensitive content protection blocked publication: 1 finding.\nSweetiebot push review: ' + matcherId
+    });
+    assert.equal(expected, record.id);
+    assert.equal(authorized, true);
+    return { stdout: 'pushed' };
+  };
+  registerNativePushProtection(vscode, { subscriptions: [] }, runPush);
+  const opened = new Promise(resolve => { shown = resolve; });
+  const pushing = protectedGitPush(runPush, pushArgs, { cwd: '/disposable/direct' });
+  await opened;
+  assert.deepEqual(invocations, [undefined]);
+  await receive({ action: 'authorize' });
+  assert.equal((await pushing).stdout, 'pushed');
+  assert.deepEqual(invocations, [undefined, record.id]);
+  dispose();
+
+  matcherId = '5'.repeat(64);
+  invocations.length = 0;
+  await assert.rejects(protectedGitPush(runPush, pushArgs, { cwd: '/disposable/direct' }),
+    { code: 'SWEETIEBOT_SENSITIVE_CONTENT' });
+  assert.doesNotMatch(panel.webview.html, /Authorize this push once/);
+  assert.deepEqual(invocations, [undefined]);
+
   console.log('Sensitive review actions, redaction, and publication safety checks passed.');
 })().catch(error => { console.error(error); process.exitCode = 1; });
