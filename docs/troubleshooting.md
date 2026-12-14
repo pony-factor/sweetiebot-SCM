@@ -21,7 +21,7 @@ Use non-destructive inspection first; do not force-push, reset history, delete w
 | Interrupted or uncertain inference result | Request ID and queued/admitted/finished diagnostics | Treat generation as uncertain; do not automatically replay it |
 | Legacy Ollama worker retirement deferred | Shared model inventory, endpoint override, and LaunchAgent ownership | Follow installation migration recovery; preserve the agent and model directory |
 
-For shared-inference consumer migration and manager-specific recovery, see [Shared inference migration and recovery](shared-inference-migration.md). Dedicated-worker retirement and rollback remain in [Installation, compatibility, and repair](installation-and-repair.md#retiring-the-dedicated-ollama-worker).
+For shared-inference consumer migration and manager-specific recovery, see [Shared inference migration and recovery](inference/migration.md). Dedicated-worker retirement and rollback remain in [Installation, compatibility, and repair](installation-and-repair.md#retiring-the-dedicated-ollama-worker).
 
 Safe initial commands:
 
@@ -33,4 +33,4 @@ python3 scripts/install.py --check
 python3 scripts/ci/test-runner.py verify
 ```
 
-For bug reports, include VS Code/Codex version, affected control, recent update, effective settings and **redacted** diagnostics. Never paste tokens, private keys, sensitive diffs or entire private logs. See [App identity boundaries](distinct-github-apps.md), [installation](installation-and-repair.md) and [the manual audit plan](functionality-audit.md).
+For bug reports, include VS Code/Codex version, affected control, recent update, effective settings and **redacted** diagnostics. Never paste tokens, private keys, sensitive diffs or entire private logs. See [App identity boundaries](github/distinct-apps.md), [installation](installation-and-repair.md) and [the manual audit plan](development/functionality-audit.md).

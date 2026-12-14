@@ -317,7 +317,7 @@ def workload_request(role, model, index, tokens, context):
                         f"interactive workspace questions while commit generation is "
                         f"running. Request {index}.\n\n"
                         "Workspace passages:\n"
-                        "[1] docs/local-inference-ipc.md: Feature requests use a private "
+                        "[1] docs/inference/ipc.md: Feature requests use a private "
                         "local Unix-domain socket. The manager validates each request, "
                         "applies account-wide admission, and retains its lease until "
                         "the provider request completes.\n\n"

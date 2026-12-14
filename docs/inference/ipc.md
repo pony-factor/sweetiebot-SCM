@@ -1,7 +1,7 @@
 # Local inference IPC
 
-The shared manager can use the transport in [inference-ipc.py](../scripts/inference/ipc.py).
-The Python request function and [JavaScript client](../extension/search/inference-ipc.js)
+The shared manager can use the transport in [inference-ipc.py](../../scripts/inference/ipc.py).
+The Python request function and [JavaScript client](../../extension/search/inference-ipc.js)
 implement the same version 1 protocol. Each connection carries one newline-delimited
 UTF-8 JSON request with version, operation, and object payload. A normal request
 receives a single response containing version, ok, and (on success) result; the same

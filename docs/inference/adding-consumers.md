@@ -7,14 +7,14 @@ the live contract.
 
 ## 1. Start with the existing consumer inventory
 
-Read the [local inference inventory](local-inference-inventory.md) and search for an
+Read the [local inference inventory](inventory.md) and search for an
 existing feature adapter before adding code. Keep the feature boundary responsible
 for prompt construction, input preparation, result parsing, and feature-specific
 validation. The shared transport must not become a second feature layer.
 
 New feature code must not open its own provider connection, call an Ollama SDK, or
 import or launch the Core ML worker. The source-policy check in
-[check-inference-interface.py](../scripts/ci/check-inference-interface.py) rejects
+[check-inference-interface.py](../../scripts/ci/check-inference-interface.py) rejects
 unapproved direct transports and Core ML runner access. Do not add a new entry to
 LEGACY_DIRECT_TRANSPORTS to make a new feature pass.
 
@@ -38,16 +38,16 @@ The installed manager currently accepts these inference.request endpoints:
 
 Generation is deliberately non-streaming. Its payload may also include the
 validated options, format, think, and keep_alive fields described by
-[the manager](../scripts/inference/manager.py). The manager accepts Ollama or
+[the manager](../../scripts/inference/manager.py). The manager accepts Ollama or
 Core ML as the backend. Core ML additionally requires manager-controlled command
 and model configuration; never accept an executable path or Core ML model allowlist
 from prompt text, a repository, or an untrusted caller.
 
-The [common request schema](inference-request-schema.md) is broader than this live
+The [common request schema](request-schema.md) is broader than this live
 manager API. It describes additional operations, but that does not make /api/embed,
 /api/embeddings, or /api/pull available through inference.request. Workspace Search
 still uses its existing
-[Ollama scheduler adapter](../extension/search/ollama.js) for its legacy chat and
+[Ollama scheduler adapter](../../extension/search/ollama.js) for its legacy chat and
 embedding consumers. That compatibility path is not a template for a new feature.
 If a new consumer needs an unsupported operation, extend the manager validation,
 backend dispatch, and tests first; do not bypass the manager with direct HTTP.
@@ -123,7 +123,7 @@ stream to be false and returns one result object. Do not use request_stream() or
 requestStream() to stream current manager generation responses.
 
 Existing Ollama-only extension consumers that have not migrated may continue to use
-requestJson() and getJson() from [ollama.js](../extension/search/ollama.js). Those
+requestJson() and getJson() from [ollama.js](../../extension/search/ollama.js). Those
 helpers enforce the local origin and acquire the shared scheduler lease. Treat this
 as an existing compatibility boundary, not a new-consumer API.
 
@@ -193,7 +193,7 @@ depend on a live Ollama or Core ML installation.
 Register the test in scripts/ci/test-groups.json, normally in the commit group
 for inference consumer regressions. Keep the source-policy check in that group,
 and do not weaken its allowlist. Update the
-[consumer inventory](local-inference-inventory.md) when the feature or its transport
+[consumer inventory](inventory.md) when the feature or its transport
 changes, and keep this guide linked from the documentation index.
 
 From the repository root, run:
@@ -214,11 +214,11 @@ performance.
 
 ## Related implementation references
 
-- [Common request schema](inference-request-schema.md)
-- [Local inference IPC](local-inference-ipc.md)
-- [Local inference inventory](local-inference-inventory.md)
-- [Python IPC client](../scripts/inference/ipc.py)
-- [Inference manager](../scripts/inference/manager.py)
-- [JavaScript IPC client](../extension/search/inference-ipc.js)
-- [Shared Ollama scheduler](../scripts/ollama/scheduler.py)
-- [Inference interface policy](../scripts/ci/check-inference-interface.py)
+- [Common request schema](request-schema.md)
+- [Local inference IPC](ipc.md)
+- [Local inference inventory](inventory.md)
+- [Python IPC client](../../scripts/inference/ipc.py)
+- [Inference manager](../../scripts/inference/manager.py)
+- [JavaScript IPC client](../../extension/search/inference-ipc.js)
+- [Shared Ollama scheduler](../../scripts/ollama/scheduler.py)
+- [Inference interface policy](../../scripts/ci/check-inference-interface.py)

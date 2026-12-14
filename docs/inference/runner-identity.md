@@ -1,6 +1,6 @@
 # Inference runner identity
 
-The [runner identity helper](../scripts/inference/request-runner-identity.py) defines a
+The [runner identity helper](../../scripts/inference/request-runner-identity.py) defines a
 compatibility fingerprint after the caller resolves a concrete backend, model
 artifact digest, and effective runner configuration. Do not key residency on
 the request envelope or hash the entire payload or its options.
@@ -23,9 +23,9 @@ A model name or tag is a selection label, not an immutable artifact identity.
   A registered name alone does not prove that two unresolved model identities
   are compatible.
 
-See [model artifact aliases](inference-request-schema.md#model-artifact-aliases),
-the [alias resolver](../scripts/models/aliases.py), and its
-[regression tests](../tests/search/model-aliases.py).
+See [model artifact aliases](request-schema.md#model-artifact-aliases),
+the [alias resolver](../../scripts/models/aliases.py), and its
+[regression tests](../../tests/search/model-aliases.py).
 
 ## Effective runner configuration
 
