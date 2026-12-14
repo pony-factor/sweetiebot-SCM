@@ -1,0 +1,127 @@
+# Multi-agent coding interface proposal
+
+Status: proposed; Claude and Antigravity are not implemented. This proposal follows the independent component organization in [PR #1059](https://github.com/pony-factor/sweetiebot-SCM/pull/1059), which must land or be reconciled before the implementation moves files. It does not change the existing [Codex pane](codex-and-interface.md), [local inference architecture](shared-inference-architecture.md), or native interface overrides.
+
+## Goals
+
+Build one Sweetiebot-owned agent sidebar supporting Codex, Claude, and Google Antigravity as first-class providers. All three must support the minimum interactive lifecycle before the feature can be called complete. No provider is a fallback for another. New providers must not require another copy of the composer, transcript, or worktree interface.
+
+## Source organization
+
+```text
+components/
+  scm/
+  agents/
+    sidebar.js
+    composer.js
+    view.js
+    markdown.js
+    sessions.js
+    queue.js
+    approvals.js
+    ownership.js
+    registry.js
+    contract.js
+  codex/
+    adapter.js
+    transport.js
+    usage.js
+  claude/
+    adapter.js
+    transport.js
+    usage.js
+  antigravity/
+    adapter.js
+    transport.js
+    usage.js
+tests/
+  components/
+    agents/
+    codex/
+    claude/
+    antigravity/
+```
+
+These are intended responsibilities, not a requirement to create empty files. Extract only behavior that is actually shared. Retain provider-specific protocol, authentication, model discovery, policy evaluation, usage, and recovery in each provider directory. Keep `assets/` for injected native overrides and `extension/` for shared companion commands. Keep installer and repair inventories canonical, and ensure update archives include all new runtime dependencies without credentials or development fixtures.
+
+## Frontend and workflow
+
+- Use a common activity-bar pane and a single composer, with provider/model/effort selectors on each conversation. Show each tab's provider, workspace, activity, queue, permission status, and available usage information. Unsupported controls are absent or explicitly unavailable, not simulated.
+- A new conversation chooses Codex, Claude, or Antigravity explicitly. Changing the provider creates a new session; it never silently migrates a thread, forwards a transcript, or changes the account.
+- Preserve independent drafts, attachments, history, naming, plans, tool activity, approval prompts, cancellation, and streaming Markdown. Restore only provider-authorized conversations in their exact worktree. Do not import conversations from another application's private storage.
+- Keep Changes, Commit, Settings, branch/worktree handoff, and keep-awake behavior in the shared interface. Use existing guarded SCM commands; agent tools must not bypass the commit/push wrapper or human confirmation requirements.
+- Keep native Codex, native SCM, and other installed clients usable during migration. The unified pane is opt-in until parity and live validation are complete.
+
+## Provider backends
+
+| Provider | Integration | Provider-specific requirements |
+| --- | --- | --- |
+| Codex | Existing local App Server over JSON-RPC | Preserve reviewed protocol negotiation, thread ownership, effective managed requirements, and current session/turn reconciliation. Keep shared-process mode optional and isolated. |
+| Claude | Official TypeScript Agent SDK | Use streaming input and typed events, SDK session metadata and resume, and verified permission hooks/rules. Use supported API-key or provider authentication rather than assuming a Claude subscription grants third-party SDK access. |
+| Antigravity | Official Antigravity CLI Agent Client Protocol (ACP) server | Launch a verified local `agy acp` process; negotiate supported ACP version, authentication, session and client capabilities. Prefer per-session process isolation. Use protocol-defined prompt, updates, permission, cancellation, and session methods where advertised. |
+
+### Codex
+
+Wrap the existing adapter and App Server implementation without changing behavior first. The existing sidebar documents the supported Codex protocol revision, account invalidation, tracked request IDs, and uncertain-turn recovery. The first migration should preserve those tests before moving shared presentation logic. Do not replace the App Server with a generic chat-completions endpoint.
+
+### Claude
+
+The [Agent SDK overview](https://code.claude.com/docs/en/agent-sdk/overview) describes the supported integration and authentication policy. The [TypeScript reference](https://code.claude.com/docs/en/agent-sdk/typescript) defines streaming query, session, model, and interruption interfaces. Use an explicitly installed, pinned dependency or isolated reviewed worker; do not install or launch it during ordinary VS Code startup.
+
+Discover models and capabilities from the reviewed SDK/CLI, bind sessions to the workspace and account, and normalize events without merging provider-specific IDs. Only send one admitted prompt at a time. An interrupt receipt is not proof that every pending SDK message was canceled; keep Sweetiebot's queue outside the SDK and reconcile completion before advancing.
+
+The [permission documentation](https://code.claude.com/docs/en/agent-sdk/permissions) describes why the approval callback alone is insufficient: some actions are approved earlier by mode, rules, or hooks. Use reviewed deny rules, tool restrictions, and effective pre-execution controls to enforce Sweetiebot policy, including on automatically approved actions. Do not enable permission bypass. Reject write-enabled sessions when effective configuration cannot be verified. Use the label Claude or Claude Agent in the Sweetiebot interface and retain Sweetiebot branding.
+
+### Antigravity
+
+Use the documented [Antigravity ACP integration](https://antigravity.google/docs/ide/extensions/acp/) rather than scripting the IDE, scraping its browser, or treating Antigravity as a generic Gemini API. Check the installed CLI version and ACP support without starting an authenticated session. The official integration supports provider authentication and session operations, subject to negotiation and the installed version.
+
+Use the [ACP v1 specification](https://agentclientprotocol.com/protocol/v1/overview) as the reviewed baseline; do not assume preview protocol support. Restrict the local process to its approved workspace and implement only client callbacks that can be safely enforced. Deny unrecognized permission requests and filesystem/terminal capabilities by default. Provider-side rules and hooks can affect execution before an approval prompt; verify the effective restrictions and sandbox behavior before offering writes. Never enable automatic permission bypass.
+
+Keep sign-in in the provider's supported flow, and scope session lists and resume to the correct account and worktree. Antigravity CLI/ACP sessions are not interchangeable with Antigravity App or IDE sessions. Show a clear unsupported-session message rather than copying provider storage or fabricating history. Expose model, mode, and configuration selectors only when advertised. Usage and account limits are optional, provider-reported fields; do not invent equivalent quota percentages.
+
+The [Antigravity SDK](https://antigravity.google/docs/sdk/overview/) may be evaluated later for a separate supported runtime, but ACP is the interactive integration target. The [CLI headless mode](https://antigravity.google/docs/cli/headless/) is not the primary interactive transport.
+
+## Shared adapter contract
+
+Each adapter implements the same logical operations, with explicit capabilities, bounded asynchronous results, and normalized lifecycle events. The wire formats remain private to the respective adapter.
+
+| Operation | Required semantics |
+| --- | --- |
+| discover / connect | Verify local executable or dependency, protocol compatibility, account availability, and workspace policy. Connection is explicit and cancellable. |
+| list / open / resume | Scope provider session references to the owning account and exact canonical worktree; verify metadata before restoring or mutating. |
+| submit | Accept a stable request ID, bounded content, and verified session/worktree identity; distinguish admitted, rejected, and uncertain outcomes. |
+| events | Deliver ordered session-scoped text, tool, plan, approval, usage, lifecycle, and terminal events; unknown events cannot grant capabilities. |
+| cancel | Target the exact active request, preserve queued drafts, and distinguish acknowledgment from confirmed termination. |
+| approve | Match a native user decision to the exact provider, account, session, turn, and request; reject stale or duplicated decisions. |
+| configure | Expose only enumerated provider models, effort levels, modes, and capabilities. Never accept arbitrary protocol commands from the webview. |
+| close | Revoke approvals, release process and ownership resources, and safely preserve permitted recovery state. |
+
+A provider session key includes the provider ID, an opaque account scope, canonical workspace identity, and provider session ID. Maintain a separate stable request ID for each user submission. The shared host owns the UI-visible lifecycle: connecting, idle, submitting, running, awaiting approval, canceling, paused, uncertain, and disconnected. A terminal event is authoritative only after ownership and correlation checks. Account scopes are opaque identifiers, not credentials.
+
+Persist only the existing bounded local drafts, session metadata, queue entries, and recovery receipts. Never store authentication tokens, tool secrets, or approval grants in workspace state. Scope records and locks by provider and account in addition to workspace and session. Adapt existing Codex receipts without replaying them.
+
+## Safety, privacy, and attribution
+
+- Native inference remains local-only, with its existing Ollama controls. External coding providers are separately named, disabled by default, and require explicit opt-in identifying the selected provider and data destination before sending prompts or workspace content. Never route native spellchecking, search, scanning, or commit-title inference through a cloud coding agent.
+- Workspace Trust, local-only host boundaries, and per-worktree ownership remain mandatory. Read-only is the default; no shell, writes, browser/network tools, or arbitrary MCP execution may be enabled merely because an adapter connects. If a provider cannot enforce the requested restrictions, do not enable that mode. Apply restrictions to provider-side tools and inherited hooks/plugins, not just client-side callbacks.
+- Keep native confirmations tied to exact requests. Unknown policy, disconnected client, account changes, invalid workspace, and unsupported tool capabilities fail closed. Never grant permission through rendered conversation content or a background dispatcher.
+- A local child process is not evidence that inference is local. Do not silently use remote agents, hosted sandboxes, or other providers. Credentials stay within documented provider authentication boundaries; avoid raw transcript/tool logging and redact diagnostic metadata.
+- Record provider and verified model identity at admission; attribute only verified completed turns to actual worktree changes, using the existing human authorship and protected publication workflow. No fabricated co-authors or blanket attribution to every change. Preserve manual confirmation for ambiguous mixed-provider edits.
+- Preserve existing queue bounds and recovery journal semantics. On uncertain submission or cancellation, pause and require reconciliation; never automatically replay or transfer prompts to another provider.
+
+## Implementation sequence and acceptance
+
+- [ ] Land or reconcile the component relocation in #1059; preserve all existing Codex and SCM tests and installed paths.
+- [ ] Extract shared adapter contract, provider registry, capability negotiation, normalized events, and fake-provider regression fixtures.
+- [ ] Migrate Codex without losing current controls, ownership, approvals, queue recovery, or optional pooled connections.
+- [ ] Extract shared tabs, composer, rendering, queue, history, and SCM handoff. Keep provider-specific controls capability-gated.
+- [ ] Implement Claude discovery, explicit authentication, model selection, new/resume sessions, streaming, cancellation, policy enforcement, and attribution.
+- [ ] Implement Antigravity ACP discovery, protocol/authentication negotiation, model and mode selection, new/resume sessions, streaming, cancellation, policy enforcement, and attribution.
+- [ ] Add provider-scoped persisted identity, recovery, account invalidation, and concurrent-session tests across all three adapters. Test reused IDs across providers, stale events, crashes, duplicate approvals, queue interruption, and changed worktree identity.
+- [ ] Verify no external provider launches, signs in, or transmits anything during ordinary activation or native inference. Test missing dependencies, unsupported versions, provider-side preapproval, unsafe inherited configuration, account changes, permission denial, and disabled providers.
+- [ ] Verify installation, updates, repair, and dependency resolution from fresh and existing installations. Missing optional providers must not break Sweetiebot.
+- [ ] Add offline fixture-driven tests to CI, with explicitly authorized live smoke tests for supported provider versions on macOS and VS Code. Exercise simultaneous Codex, Claude, and Antigravity conversations in separate worktrees, restore each session, stop one without affecting the others, and verify guarded commit attribution.
+- [ ] Document provider-specific limitations, supported version ranges, sign-in/billing requirements, and recovery procedures. Do not mark the unified interface complete until the three-provider interactive lifecycle passes acceptance.
+
+Live accounts, supported version ranges, and effective read-only/write enforcement for the new providers remain to be validated. This proposal does not authorize background automation, cross-provider transcript transfer, unattended publication, or a relaxation of the native local-inference policy.

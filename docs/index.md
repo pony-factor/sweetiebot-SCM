@@ -24,3 +24,7 @@ The [root README](../README.md) provides a short overview. These guides document
 Specialized guides: [AI review thread replies](ai-review-reply.md), [distinct GitHub App identities](distinct-github-apps.md), and [model residency and memory budgeting](model-residency.md).
 
 **Status:** Documentation describes features present in the audited revision, not unmerged proposals. Some functionality is opt-in or depends on Ollama, `gh`, separate local runners, GitHub permissions, supported VS Code/Codex patch anchors or macOS integration. A source file or test file is not proof of a passing live execution. Prefer current Magic Settings for effective configuration.
+
+## Proposals
+
+- [Multi-agent coding interface](multi-agent-interface.md) — planned shared sidebar for Codex, Claude, and Antigravity; not yet implemented.
