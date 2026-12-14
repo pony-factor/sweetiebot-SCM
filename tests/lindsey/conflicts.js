@@ -9,9 +9,52 @@ const { createHash } = require('node:crypto');
 const {
   lindseyScript, safeRelative, inspectPreview, applyPreview, generatePreview, offerConflictRecoveryOptions
 } = require('../../extension/merge/lindsey-conflicts');
-const { prepareChatGPTSyncPreview } = require('../../extension/merge/sync-chatgpt');
+const { prepareChatGPTSyncPreview, runSyncReviewPool } = require('../../extension/merge/sync-chatgpt');
+
+async function testSyncReviewPool() {
+  const runs = Array.from({ length: 7 }, (_, index) => index);
+  const turn = () => new Promise(resolve => setImmediate(resolve));
+  const gates = new Map(), started = [];
+  let active = 0, peak = 0, stopped = false;
+  const review = async (run, index) => {
+    assert.equal(run, index);
+    started.push(index);
+    peak = Math.max(peak, ++active);
+    try {
+      await new Promise(resolve => gates.set(index, resolve));
+      return 'review-' + index;
+    } finally { active--; }
+  };
+  const fail = error => { throw error; };
+  const pending = runSyncReviewPool(runs, review, () => stopped, fail);
+  assert.deepEqual(started, [0, 1, 2, 3], 'Four runs start without waiting for a review');
+  gates.get(2)();
+  await turn();
+  assert.deepEqual(started, [0, 1, 2, 3, 4], 'A completed review frees one slot');
+  gates.get(4)();
+  await turn();
+  assert.deepEqual(started, [0, 1, 2, 3, 4, 5]);
+  gates.get(5)();
+  await turn();
+  assert.deepEqual(started, runs);
+  for (const index of [6, 3, 1, 0]) gates.get(index)();
+  assert.deepEqual(await pending, runs.map(index => 'review-' + index), 'Keep original run order');
+  assert.equal(peak, 4);
+  assert.equal(active, 0);
+
+  started.length = 0;
+  gates.clear();
+  const cancelled = runSyncReviewPool(runs, review, () => stopped, fail);
+  assert.deepEqual(started, [0, 1, 2, 3]);
+  stopped = true;
+  for (const resolve of gates.values()) resolve();
+  await cancelled;
+  assert.deepEqual(started, [0, 1, 2, 3], 'Cancellation must not start queued reviews');
+  assert.equal(active, 0);
+}
 
 async function run() {
+  await testSyncReviewPool();
   for (const invalid of ['../../secret', '/tmp/abc', '.git/index', 'a//b', 'a\\b', '']) {
     assert.equal(safeRelative(invalid), false);
   }
