@@ -16,7 +16,7 @@ const { openSyncWorkflow } = require('./sync-layout');
 const { collectBranchEvidence, inventoryFromSnapshots, readSnapshot, verifyChangeInventory, validateChangeAudit } = require('./sync-audit');
 
 const exec = promisify(execFile);
-const timeout = 20 * 60 * 1000;
+const timeout = 30 * 60 * 1000;
 const maxFileBytes = 256 * 1024;
 const maxBlobBytes = 32 * 1024 * 1024;
 const isText = bytes => bytes.length <= maxFileBytes && isUtf8(bytes) && !bytes.includes(0);
