@@ -228,7 +228,8 @@
         "agents/registry.js",
         "agents/contract.js",
         "codex/experimental-sidebar-lifecycle.js",
-        "agents/view.js"
+        "agents/view.js",
+        "claude/adapter.js"
       ],
       "syntax": [
         "extension/codex/experimental-sidebar.js",
@@ -250,7 +251,9 @@
         "extension/codex/experimental-sidebar-lifecycle.js",
         "extension/agents/view.js",
         "extension/agents/composer.js",
-        "extension/agents/markdown.js"
+        "extension/agents/markdown.js",
+        "extension/claude/adapter.js",
+        "extension/claude/transport.js"
       ]
     },
     "codex": {

@@ -16,6 +16,7 @@ function createProviderRegistry({ workspace, pick, notify, openCodex }) {
     ...provider,
     available: provider.id === "codex",
     detail: provider.id === "codex" ? "Existing Codex conversation" :
+      provider.id === "claude" ? "Unavailable: SDK adapter exists; isolated runtime and live policy validation are pending." :
       "Unavailable: provider integration and effective permission checks are not implemented."
   }));
 
