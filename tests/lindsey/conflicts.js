@@ -441,6 +441,8 @@ async function run() {
     for (const name of names) fs.writeFileSync(path.join(root, name), untouched + diff3);
     const batches = [];
     let abortSecondRun = true;
+    let releaseFirst, firstReviewed = false, overlapObserved = false;
+    const activeReviews = [];
     const batchOutput = fs.mkdtempSync(path.join(folder, 'batches-'));
     webUI.commands.executeCommand = async (command, value) => {
       if (['vscode.setEditorLayout', 'workbench.action.focusLastEditorGroup'].includes(command)) return;
@@ -451,40 +453,72 @@ async function run() {
       const { prompt } = JSON.parse(raw);
       const { files, changeInventory } = JSON.parse(prompt.slice(prompt.lastIndexOf('\n\n') + 2));
       batches.push(files.map(file => file.path));
+      const runNumber = batches.length;
       assert.deepEqual(fs.readdirSync(batchOutput), [], 'Candidates wait for every run');
-      if (abortSecondRun && batches.length === 2) return cancel();
-      const result = {
-        headSha: base, baseSha: details.target,
-        resolutionHunks: files.map(file => ({ path: file.path, hunks: [{
-          index: 0, choice: file.missingSide ? file.missingSide : 'custom',
-          ...(file.missingSide ? { reason: 'Upstream replaced the generated document.' } : { resolved: 'Combined.\n' })
-        }] })),
-        changeAudit: changeInventory.files.flatMap(file => file.changes.map(change => ({
-          id: change.id, disposition: 'superseded',
-          reason: 'The generated fixture explicitly selects deletion of the superseded document.'
-        }))),
-        decisions: files.map((file, i) => ({ path: file.path, title: '🛠️ Reconcile docs',
-          description: 'Preserve the intended document changes.',
-          ...(i === 0 ? { groupDescription: 'Reconcile documents in run ' + batches.length + '.' } : {}) }))
-      };
-      const post = proposal => fetch(callback, {
-        method: 'POST', headers: { Origin: new URL(callback).origin, 'Content-Type': 'application/json' },
-        body: JSON.stringify({ version: 1, repository, results: [proposal] })
-      });
-      if (batches.length === 2) {
-        const hunks = result.resolutionHunks;
-        assert.equal((await post({ ...result, resolutionHunks: [
-          { ...hunks[0], path: batches[0][0] }, ...hunks.slice(1)
-        ] })).status, 400, 'A run cannot resolve paths assigned to another run');
+      if (runNumber === 2) {
+        assert.equal(firstReviewed, false, 'The second browser opens while the first review is pending');
+        overlapObserved = true;
+        if (abortSecondRun) { cancel(); releaseFirst?.(); return; }
       }
-      await secondPass(await post(result), result);
+      // Browser opening returns immediately; model callbacks happen later.
+      // Hold the first run until the second has independently completed.
+      const task = (async () => {
+        if (runNumber === 1) {
+          await new Promise(resolve => { releaseFirst = resolve; });
+          if (abortSecondRun) return;
+        }
+        const result = {
+          headSha: base, baseSha: details.target,
+          resolutionHunks: files.map(file => ({ path: file.path, hunks: [{
+            index: 0, choice: file.missingSide ? file.missingSide : 'custom',
+            ...(file.missingSide ? { reason: 'Upstream replaced the generated document.' } : { resolved: 'Combined.\n' })
+          }] })),
+          changeAudit: changeInventory.files.flatMap(file => file.changes.map(change => ({
+            id: change.id, disposition: 'superseded',
+            reason: 'The generated fixture explicitly selects deletion of the superseded document.'
+          }))),
+          decisions: files.map((file, i) => ({ path: file.path, title: '🛠️ Reconcile docs',
+            description: 'Preserve the intended document changes.',
+            ...(i === 0 ? { groupDescription: 'Reconcile documents in run ' + runNumber + '.' } : {}) }))
+        };
+        const post = proposal => fetch(callback, {
+          method: 'POST', headers: { Origin: new URL(callback).origin, 'Content-Type': 'application/json' },
+          body: JSON.stringify({ version: 1, repository, results: [proposal] })
+        });
+        if (runNumber === 2) {
+          const hunks = result.resolutionHunks;
+          assert.equal((await post({ ...result, resolutionHunks: [
+            { ...hunks[0], path: batches[0][0] }, ...hunks.slice(1)
+          ] })).status, 400, 'A run cannot resolve paths assigned to another run');
+        }
+        await secondPass(await post(result), result);
+        if (runNumber === 2) {
+          assert.deepEqual(fs.readdirSync(batchOutput), [], 'No candidate is written before the first review completes');
+          releaseFirst();
+        }
+        if (runNumber === 1) firstReviewed = true;
+      })();
+      activeReviews.push(task);
+      void task.catch(() => { cancel(); releaseFirst?.(); });
     };
-    const batchPreview = () => prepareChatGPTSyncPreview(webUI, repository, details, root, batchOutput);
+    const batchPreview = async () => {
+      // Fail promptly if launches regress to sequential review execution.
+      const timer = setTimeout(() => { cancel(); releaseFirst?.(); }, 5000);
+      try {
+        const proposal = await prepareChatGPTSyncPreview(webUI, repository, details, root, batchOutput);
+        await Promise.all(activeReviews.splice(0));
+        return proposal;
+      } finally { clearTimeout(timer); }
+    };
     assert.equal(await batchPreview(), undefined);
+    assert.equal(overlapObserved, true);
     assert.deepEqual(fs.readdirSync(batchOutput), []);
     abortSecondRun = false;
+    overlapObserved = false;
     batches.length = 0;
     const batched = await batchPreview();
+    assert.equal(overlapObserved, true);
+    assert.equal(firstReviewed, true);
     assert(batches.length > 1);
     const expected = [...names, ...deleteConflicts.map(({ name }) => name), ...generated].sort();
     assert.deepEqual(batches.flat().sort(), expected);
