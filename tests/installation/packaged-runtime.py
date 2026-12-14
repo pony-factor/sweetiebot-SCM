@@ -167,7 +167,7 @@ const path = require("node:path");
 const root = process.argv[1];
 const { componentPath } = require(path.join(root, "ui/component-path"));
 const componentRoot = componentPath();
-assert.equal(require(path.join(componentRoot, "companion")).companionRoot, root);
+assert.equal(require(path.join(componentRoot, "companion")).companionRoot, require("node:fs").realpathSync(root));
 assert.equal(typeof require(componentPath("codex", "sidebar")).registerExperimentalCodex, "function");
 assert.equal(typeof require(componentPath("codex", "scm")).repositorySnapshot, "function");
 assert.equal(typeof require(componentPath("scm", "pull-requests")).services, "function");
