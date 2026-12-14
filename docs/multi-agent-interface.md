@@ -136,6 +136,8 @@ Persist only the existing bounded local drafts, session metadata, queue entries,
 
 The cross-provider fixture exercises the existing Codex lifecycle bridge and both text-only adapters together with synthetic messages and an in-memory receipt store. It checks concurrent activity, reused identifiers, isolated cancellation, ownership revocation, receipt ordering, and replay prevention. It is not a live App Server or provider compatibility test.
 
+A separate filesystem fixture (`tests/agents/receipt-restart.js`) writes scoped receipts and reads them in a fresh Node process. It verifies that reserved deliveries remain uncertain, terminal receipts survive, replays are refused, changed accounts/worktrees are rejected, and credentials are not recorded. This sequential process restart fixture is not production storage, a power-loss durability test, a cross-process locking test, or provider conversation resumption.
+
 Live acceptance remains blocked on verified SDK/CLI versions, runtime isolation and permissions, stable account identity, exclusive cross-host ownership, durable storage, native consent, and host integration. Use disposable worktrees and synthetic prompts for the initial live acceptance, only with explicit owner consent. Record actual versions and outcomes without credentials or transcripts. No acceptance checkbox is completed solely on offline fixture results.
 
 ## Implementation sequence and acceptance

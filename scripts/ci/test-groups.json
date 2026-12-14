@@ -232,6 +232,7 @@
         "claude/adapter.js",
         "antigravity/adapter.js",
         "agents/receipts.js",
+        "agents/receipt-restart.js",
         "agents/runtime.js",
         "agents/integration.js",
         "agents/runtime-verification.js",
