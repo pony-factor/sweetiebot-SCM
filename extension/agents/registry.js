@@ -55,7 +55,7 @@ function createProviderRegistry({ workspace, pick, notify, openCodex, runtimeRoo
 // Each lease owns an exact account/worktree/session, durable receipts, and
 // independently verified text-only runtime isolation.
 const factories = Object.freeze({ claude: createClaudeAdapter, antigravity: createAntigravityAdapter });
-function createExternalConversations({ host, workspace, confirm, render, accepted, capacity = () => true }) {
+function createExternalConversations({ host, workspace, confirm, render, accepted, copy, capacity = () => true }) {
   const tabs = new Map();
   let generation = 0, opening = false;
   const available = id => {
@@ -68,6 +68,8 @@ function createExternalConversations({ host, workspace, confirm, render, accepte
     catch { return false; }
   };
   const release = tab => {
+    if (tab.released) return;
+    tab.released = true;
     tab.adapter?.close();
     try { void Promise.resolve(tab.lease.release()).catch(() => {}); } catch {}
   };
@@ -91,7 +93,7 @@ function createExternalConversations({ host, workspace, confirm, render, accepte
       tab = { key: "external:" + sessionId, provider: id, providerLabel: label, label: "Chat",
         cwd, identity, lease, busy: false, used: false, status: "Ready · text only", messages: [] };
       tab.adapter = factories[id]({
-        prepareRuntime: (...args) => lease.prepareRuntime(...args),
+        prepareRuntime: (...args) => tab.lease.prepareRuntime(...args),
         authorized: scope => sessionKey(scope) === sessionKey(identity) && authorized(tab),
         receipts: lease.receipts,
         onEvent(event) {
@@ -149,6 +151,11 @@ function createExternalConversations({ host, workspace, confirm, render, accepte
     if (!tab || !current(tab)) return;
     switch (message.type) {
       case "send": return submit(tab, message.text);
+      case "copyMessage":
+        if (typeof copy === "function" && typeof message.text === "string" && message.text &&
+            message.text.length <= 100000 && tab.messages.some(item => item.text.replace(/\r\n?/g, "\n").includes(message.text.replace(/\r\n?/g, "\n"))))
+          try { await copy(message.text); } catch {}
+        return;
       case "stop":
         if (tab.busy && authorized(tab) && tab.adapter.cancel(tab.identity, tab.requestId).status === "requested") {
           tab.status = "Stopping…"; tab.stopping = true; render();

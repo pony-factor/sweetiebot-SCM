@@ -107,6 +107,7 @@ async function main() {
   assert.equal(external.state()[0].messages.length, 2);
   external.stopAll();
   assert.equal(external.size(), 0);
+  assert.equal(releases, 2);
 }
 
 main().catch(error => { console.error(error); process.exitCode = 1; });

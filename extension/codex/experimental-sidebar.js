@@ -168,6 +168,7 @@ function registerExperimentalCodex(vscode, context, makeServer,
       { modal: true, detail: "Prompts go to " + label + ". No tools or workspace attachments are enabled. Workspace: " + cwd },
       "Continue") === "Continue",
     render: () => render(),
+    copy: text => vscode.env.clipboard.writeText(text),
     accepted: (key, text) => { void view?.webview.postMessage({ type: "accepted", key, text }); }
   });
   const providers = createProviderRegistry({
