@@ -115,6 +115,11 @@ function testRenderer() {
   assert.equal(el("draft").value, "Earlier prompt");
   el("promptNext").onclick();
   assert.equal(el("draft").value, "New draft");
+  receiveState([a, { ...b, provider: "claude", providerLabel: "Claude", messages: [{ role: "Assistant", text: "**Reply**", files: ["notes.txt"] }] }]);
+  assert.equal(el("draft").placeholder, "Ask Claude…");
+  assert.equal(el("messages").children[0].children[0].textContent, "Claude");
+  assert.equal(el("messages").children[0].children.length, 3);
+  receiveState([a, { ...b, messages: [{ role: "You", text: "Earlier prompt" }], attachments: ["notes.txt"] }]);
   el("attachmentItems").children[0].onclick();
   assert.deepEqual(posted.at(-1), { type: "removeAttachment", key: "b", index: 0, name: "notes.txt" });
   el("attachSelection").onclick();

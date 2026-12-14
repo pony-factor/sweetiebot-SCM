@@ -227,7 +227,8 @@
         "codex/experimental-sidebar-interactions.js",
         "agents/registry.js",
         "agents/contract.js",
-        "codex/experimental-sidebar-lifecycle.js"
+        "codex/experimental-sidebar-lifecycle.js",
+        "agents/view.js"
       ],
       "syntax": [
         "extension/codex/experimental-sidebar.js",
@@ -246,7 +247,10 @@
         "extension/codex/experimental-sidebar-interactions.js",
         "extension/agents/registry.js",
         "extension/agents/contract.js",
-        "extension/codex/experimental-sidebar-lifecycle.js"
+        "extension/codex/experimental-sidebar-lifecycle.js",
+        "extension/agents/view.js",
+        "extension/agents/composer.js",
+        "extension/agents/markdown.js"
       ]
     },
     "codex": {

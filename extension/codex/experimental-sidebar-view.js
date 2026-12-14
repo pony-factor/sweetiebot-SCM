@@ -2,6 +2,8 @@
 
 const { randomBytes } = require("node:crypto");
 const { renderConversationMarkdown } = require("./experimental-sidebar-markdown");
+const { createConversationRenderer } = require("../agents/view");
+const { createComposerState } = require("../agents/composer");
 
 function sidebarHtml() {
   const nonce = randomBytes(24).toString("hex");
@@ -18,9 +20,9 @@ function sidebarHtml() {
     '<input id="filter" type="search" aria-label="Filter sessions" placeholder="Filter sessions"><div id="tabs" role="group" aria-label="Chat sessions"></div></section>' +
     '<main class="conversation"><div class="heading chat-heading"><h2 id="chat-title">Conversation</h2><div class="actions"><button type="button" id="diff" title="Open turn patch in a native editor">Patch</button><button type="button" id="rename" title="Rename session">Rename</button><button type="button" id="close" title="Close idle session">Close</button></div></div>' +
     '<div id="thread-id" class="muted"></div><div id="worktree" class="muted"></div><div id="status" role="status" class="muted"></div><div id="elapsed" class="muted"></div><details id="usagePanel"><summary>Account and usage</summary><div id="accountInfo" class="muted"></div><div id="quotaInfo" class="muted"></div><div id="tokenInfo" class="muted"></div><div class="actions"><button type="button" id="refreshUsage">Refresh usage</button><button type="button" id="manageAccount">Manage account…</button></div></details><details id="integrationsPanel"><summary>Integrations and tools</summary><div class="actions"><button type="button" id="refreshIntegrations">Refresh</button><button type="button" id="reloadMcp">Reload MCP config</button><span id="integrationStatus" class="muted"></span></div><div class="integration-section"><h2>MCP servers</h2><div id="mcpServers"></div></div><div class="integration-section"><h2>Skills</h2><div id="skillsList"></div></div><div class="integration-section"><h2>Connected apps</h2><div id="appsList"></div></div><div class="integration-section"><h2>Plugins</h2><div id="pluginsList"></div></div><div class="integration-section"><h2>Loaded instructions</h2><div id="instructionSources"></div></div><div class="actions"><span id="integrationSelection" class="muted"></span><button type="button" id="clearSkill">Clear skill</button></div><p class="muted">Plugin discovery is read-only; installation, enabling, and removal are not exposed. Command and file changes require native per-request confirmation. MCP form requests and Codex user-input questions use native VS Code prompts. URL-based MCP requests open only after native confirmation. Permission-profile requests use native approvals with turn/session scope and optional strict auto review; unsupported elicitation modes remain on the official Codex pane. Completed subagent responses appear in the parent conversation after thread and workspace verification. Collaboration-mode switching and cloud task delegation are not enabled here.</p></details><div class="actions history-page"><button type="button" id="olderMessages">Older</button><span id="messagePage" class="muted"></span><button type="button" id="newerMessages">Newer</button></div><div id="messages" role="region" aria-label="Messages" tabindex="0"></div>' +
-    '<section id="queue-panel" hidden aria-label="Queued prompts"><div class="heading"><h2 id="queue-title">Queue</h2><div class="actions"><button type="button" id="queuePause">Pause</button><button type="button" id="queueResume">Resume</button></div></div><div id="queue-items"></div><div id="queue-editor" hidden><textarea id="queueEditText" aria-label="Edit queued prompt" rows="3"></textarea><div class="actions"><button type="button" id="queueEditCancel">Cancel</button><button type="button" id="queueEditSave">Save edit</button></div></div></section><form id="composer"><label class="sr-only" for="draft">Message</label><div class="actions"><button type="button" id="model">Model</button><button type="button" id="permissions">Read-only</button></div><div class="actions"><button type="button" id="attach">Attach…</button><button type="button" id="attachSelection">Attach selection</button><button type="button" id="clearAttachments">Clear</button><span class="muted" id="attachments"></span></div><div id="attachmentItems" class="actions"></div><textarea id="draft" rows="3" maxlength="100000" placeholder="Ask Codex…"></textarea><div class="actions"><button type="button" id="promptPrevious" title="Recall an earlier prompt">Previous prompt</button><button type="button" id="promptNext">Next prompt</button><button type="button" id="saveDraft" title="Save text locally in workspace state; do not save secrets">Save draft</button><span class="muted" id="draftStatus"></span></div>' +
+    '<section id="queue-panel" hidden aria-label="Queued prompts"><div class="heading"><h2 id="queue-title">Queue</h2><div class="actions"><button type="button" id="queuePause">Pause</button><button type="button" id="queueResume">Resume</button></div></div><div id="queue-items"></div><div id="queue-editor" hidden><textarea id="queueEditText" aria-label="Edit queued prompt" rows="3"></textarea><div class="actions"><button type="button" id="queueEditCancel">Cancel</button><button type="button" id="queueEditSave">Save edit</button></div></div></section><form id="composer"><label class="sr-only" for="draft">Message</label><div class="actions"><button type="button" id="model">Model</button><button type="button" id="permissions">Read-only</button></div><div class="actions"><button type="button" id="attach">Attach…</button><button type="button" id="attachSelection">Attach selection</button><button type="button" id="clearAttachments">Clear</button><span class="muted" id="attachments"></span></div><div id="attachmentItems" class="actions"></div><textarea id="draft" rows="3" maxlength="100000" placeholder="Ask a coding agent…"></textarea><div class="actions"><button type="button" id="promptPrevious" title="Recall an earlier prompt">Previous prompt</button><button type="button" id="promptNext">Next prompt</button><button type="button" id="saveDraft" title="Save text locally in workspace state; do not save secrets">Save draft</button><span class="muted" id="draftStatus"></span></div>' +
     '<div class="composer-actions"><span class="muted" id="hint">Ctrl/⌘ + Enter to send</span><button type="button" id="reconnect">Reconnect</button><button type="button" id="stop">Stop</button><button type="button" id="queue" title="Save an unsent read-only prompt locally in this workspace">Queue</button><button id="send" type="submit">Send</button></div></form></main>' +
-    '<script nonce="' + nonce + '">(' + webviewMain.toString() + ')(document,window,acquireVsCodeApi(),(' + renderConversationMarkdown.toString() + '));</script></body></html>';
+    '<script nonce="' + nonce + '">(' + webviewMain.toString() + ')(document,window,acquireVsCodeApi(),(' + renderConversationMarkdown.toString() + '),(' + createConversationRenderer.toString() + '),(' + createComposerState.toString() + '));</script></body></html>';
 }
 
 const styles = [
@@ -44,10 +46,10 @@ const styles = [
   '.sr-only{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}'
 ].join("");
 
-function webviewMain(document = globalThis.document, window = globalThis.window, vscode = acquireVsCodeApi(), markdown = renderConversationMarkdown) {
+function webviewMain(document = globalThis.document, window = globalThis.window, vscode = acquireVsCodeApi(), markdown = renderConversationMarkdown, makeRenderer = createConversationRenderer, makeComposer = createComposerState) {
   const byId = id => document.getElementById(id);
-  const drafts = new Map();
-  const promptPositions = new Map();
+  const composer = makeComposer();
+  const { drafts, promptPositions, promptHistory } = composer;
   let queueEdit = null;
   const scrollPositions = new Map();
   let tabs = [], selected, renderedKey;
@@ -270,99 +272,22 @@ function webviewMain(document = globalThis.document, window = globalThis.window,
     render();
   }
 
-  function renderSessions() {
-    const filter = byId("filter").value.trim().toLowerCase();
-    const list = byId("tabs");
-    const focused = document.activeElement?.dataset?.sessionKey;
-    const top = list.scrollTop;
-    const visible = tabs.filter(tab => [tab.providerLabel, tab.label].filter(Boolean).join(" ").toLowerCase().includes(filter));
-    list.replaceChildren(...visible.map(tab => {
-      const button = document.createElement("button");
-      button.type = "button";
-      button.className = "session";
-      button.dataset.sessionKey = tab.key;
-      button.setAttribute("aria-pressed", String(tab.key === selected));
-      const label = document.createElement("span");
-      label.className = "session-label";
-      label.textContent = tab.providerLabel ? tab.providerLabel + " · " + tab.label : tab.label;
-      label.title = label.textContent;
-      const status = document.createElement("span");
-      status.className = "session-state";
-      const completion = { completed: "Finished", failed: "Failed", interrupted: "Stopped" }[tab.completion?.status];
-      status.textContent = tab.busy || tab.starting ? "Working" : tab.reconnectable ? "Offline" : completion || (tab.canSend ? "Ready" : "Idle");
-      if (tab.approvalCount) status.textContent = "Request (" + tab.approvalCount + ")";
-      if (tab.queue?.length) status.textContent += " · " + tab.queue.length + (tab.queuePaused ? " paused" : " queued");
-      if (tab.recovery) status.textContent = "Review" + (tab.queue?.length ? " · " + tab.queue.length : "");
-      button.append(label, status);
-      button.onclick = () => select(tab.key);
-      return button;
-    }));
-    if (!visible.length) {
-      const empty = document.createElement("p");
-      empty.className = "muted";
-      empty.textContent = tabs.length ? "No matching sessions." : "No conversations yet.";
-      list.append(empty);
-    }
-    if (focused) [...list.children].find(el => el.dataset.sessionKey === focused)?.focus({ preventScroll: true });
-    list.scrollTop = top;
-  }
-
+  const renderer = makeRenderer(document, markdown);
+  const renderSessions = () => renderer.renderSessions(tabs, selected, select);
   function renderMessage(message, key, index, prior) {
-    const item = prior?.node || document.createElement("article");
-    item.className = message.role === "You" ? "message you" : message.role === "Tool" ? "message tool" : "message";
-    const actions = {
-      openFile: ref => { if (message.role === "Codex" && available && selected === key) vscode.postMessage({ type: "file", key, ref }); },
-      copy: text => { if (available && selected === key) vscode.postMessage({ type: "copyMessage", key, text }); }
+    const tab = tabs.find(t => t.key === key);
+    const active = () => available && selected === key;
+    const options = {
+      providerLabel: tab?.providerLabel,
+      copy: text => { if (active()) vscode.postMessage({ type: "copyMessage", key, text }); }
     };
-    const role = document.createElement("div");
-    role.className = "message-role";
-    role.textContent = message.role === "Tool" ? (message.kind === "reasoningSummary" ? "Reasoning summary" : message.kind === "turnPlan" ? "Plan" : message.kind || "Tool") + " · " + (message.status || "") : message.role;
-    const body = document.createElement(message.role === "Tool" && !["reasoningSummary","turnPlan"].includes(message.kind) ? "pre" : "div");
-    body.className = "message-text";
-    if (message.role === "Codex" || message.kind === "reasoningSummary") { body.className += " markdown"; markdown(document, body, message.text, actions); }
-    else if (message.kind === "turnPlan") {
-      if (message.text) { const p = document.createElement("p"); p.textContent = message.text; body.append(p); }
-      for (const step of message.steps || []) {
-        const row = document.createElement("div"); row.className = "plan-step";
-        const check = document.createElement("input"); check.type = "checkbox"; check.disabled = true; check.checked = step.status === "completed"; check.setAttribute("aria-label", step.status);
-        const label = document.createElement("span"); label.textContent = step.step + (step.status === "inProgress" ? " (in progress)" : "");
-        row.append(check, label); body.append(row);
-      }
-    } else body.textContent = message.text;
-    const copy = document.createElement("button"); copy.type = "button"; copy.textContent = "Copy"; copy.onclick = () => actions.copy(message.text);
-    const content = [role, body, copy];
-    for (const [agentIndex, agent] of (message.agents || []).entries()) {
-      const row = document.createElement("div"); row.className = "subagent-result";
-      const heading = document.createElement("strong");
-      heading.textContent = "Agent " + (agentIndex + 1) + " · " + (agent.status || "unknown");
-      const thread = document.createElement("span"); thread.className = "muted";
-      thread.textContent = "Thread " + agent.threadId;
-      const result = document.createElement("pre"); result.className = "message-text";
-      result.textContent = agent.loading ? "Loading subagent result…" : agent.result || agent.error || "Waiting for the agent to finish.";
-      row.append(heading, thread, result);
-      content.push(row);
+    // Existing Codex host alone implements and validates workspace file actions.
+    // Future providers must advertise and implement their own guarded handler.
+    if (!tab?.provider || tab.provider === "codex") {
+      options.openFile = ref => { if (active()) vscode.postMessage({ type: "file", key, ref }); };
+      options.openArtifact = (path, diff) => { if (active()) vscode.postMessage({ type: "file", key, path, diff }); };
     }
-    for (const path of message.files || []) {
-      const row = document.createElement("div"); row.className = "file-actions";
-      for (const diff of [false, true]) {
-        const button = document.createElement("button"); button.type = "button";
-        button.textContent = diff ? "Git diff" : "Open " + path;
-        button.onclick = () => { if (available && selected === key) vscode.postMessage({ type: "file", key, path, diff }); };
-        row.append(button);
-      }
-      content.push(row);
-    }
-    if (message.role === "Tool") {
-      const details = document.createElement("details"), summary = document.createElement("summary");
-      summary.textContent = role.textContent;
-      const stateKey = JSON.stringify([key, index, message.turnId, message.id]);
-      details.open = prior?.details?.open ?? expanded.get(stateKey) ?? (message.kind === "turnPlan" || message.status === "inProgress");
-      details.ontoggle = () => { expanded.set(stateKey, details.open); if (expanded.size > 1000) expanded.delete(expanded.keys().next().value); };
-      details.append(summary, ...content); item.replaceChildren(details);
-      return { node: item, details };
-    }
-    item.replaceChildren(...content);
-    return { node: item };
+    return renderer.renderMessage(message, key, index, prior, expanded, options);
   }
 
   function render() {
@@ -412,6 +337,7 @@ function webviewMain(document = globalThis.document, window = globalThis.window,
     else messages.scrollTop = previousTop;
     renderedKey = selected;
     byId("composer").hidden = !tab;
+    byId("draft").placeholder = tab?.providerLabel ? "Ask " + tab.providerLabel + "…" : "Ask a coding agent…";
     byId("send").disabled = !available || !tab?.canSend;
     byId("queue").disabled = !available || !tab?.canQueue;
     const queue = tab?.queue || [];
@@ -479,15 +405,10 @@ function webviewMain(document = globalThis.document, window = globalThis.window,
     render(); byId("messages").scrollTop = end === count ? byId("messages").scrollHeight : 0;
   };
   byId("filter").oninput = renderSessions;
-  function promptHistory(tab) { return (tab?.messages || []).filter(item => item.role === "You" && typeof item.text === "string" && !item.text.includes("[Attachment")).map(item => item.text).slice(-100); }
   function recall(direction) {
-    const history = promptHistory(current());
-    if (!history.length) return;
-    const previous = promptPositions.get(selected) || { index: history.length, original: byId("draft").value };
-    const index = Math.max(0, Math.min(history.length, previous.index + direction));
-    const text = index === history.length ? previous.original : history[index];
-    if (index === history.length) promptPositions.delete(selected); else promptPositions.set(selected, { ...previous, index });
-    byId("draft").value = text; drafts.set(selected, text); render(); byId("draft").focus();
+    const text = composer.recall(selected, current(), byId("draft").value, direction);
+    if (text === null) return;
+    byId("draft").value = text; render(); byId("draft").focus();
   }
   byId("promptPrevious").onclick = () => recall(-1);
   byId("promptNext").onclick = () => recall(1);
@@ -537,9 +458,7 @@ function webviewMain(document = globalThis.document, window = globalThis.window,
     if (event.data?.type === "draftSaved") { const { key, text } = event.data; if (!drafts.has(key)) drafts.set(key, text); return; }
     if (event.data?.type === "accepted") {
       const { key, text } = event.data;
-      promptPositions.delete(key);
-      if ((drafts.get(key) ?? tabs.find(t => t.key === key)?.savedDraft) === text) {
-        drafts.set(key, "");
+      if (composer.accept(key, text, tabs.find(t => t.key === key)?.savedDraft)) {
         if (key === selected && byId("draft").value === text) byId("draft").value = "";
       }
       return;
