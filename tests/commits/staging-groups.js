@@ -130,3 +130,20 @@ test('multi-selection advances just the selected files and never partly crosses 
   assert.deepEqual(stages(entries, moved), [1, 2, 3, 3]);
   assert.throws(() => shiftStage(entries, moved, ['a'], -1), /first stage/);
 });
+
+test('nested stage groups use folder-first numeric tree order for the stack anchor', () => {
+  const entries = stackEntries('a.txt', 'z/file10.js', 'z/file2.js',
+    'z/nested/a.js', 'a/file.js', 'z/a.txt');
+  const expected = ['a/file.js', 'z/nested/a.js', 'z/a.txt',
+    'z/file2.js', 'z/file10.js', 'a.txt'];
+  assert.deepEqual(orderedEntries(entries, new Map()).map(entry => entry.key), expected);
+  const next = shiftStage(entries, new Map(), ['a/file.js']);
+  assert.deepEqual(orderedEntries(entries, next).map(entry => entry.key), expected);
+  assert.equal(next.has('a/file.js'), false);
+  assert.equal(next.size, entries.length - 1);
+  assert.ok([...next.values()].every(stage => stage === 2));
+
+  const rename = { key: 'old.txt\0z/nested/new.txt', paths: ['old.txt', 'z/nested/new.txt'] };
+  const renamedEntries = [entries[0], rename];
+  assert.equal(orderedEntries(renamedEntries, new Map())[0], rename);
+});
