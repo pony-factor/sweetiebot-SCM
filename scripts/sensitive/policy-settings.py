@@ -17,7 +17,7 @@ def render_policy_settings(raw):
         invalid_attribute = ' data-invalid="true"'
     data = html.escape(json.dumps(current), quote=True)
     return (f'<div class="settings-group" id="sensitive-policies" data-policies="{data}"{invalid_attribute}>'
-            '<style>#sensitive-policies .setting[hidden]{display:none}</style>'
+            + _STYLE +
             '<h3>Publication policies</h3>'
             '<p>Set global defaults and override them for a host-qualified organization or repository. '
             'The public policy can only add checks or raise enforcement. It also applies when visibility is unknown.</p>'
@@ -27,10 +27,34 @@ def render_policy_settings(raw):
             + invalid +
             '<input type="hidden" name="sensitiveContentPolicies">'
             '<div id="sensitive-policy-rows"></div>'
-            '<button type="button" data-add-scope="organization">Add organization policy</button> '
+            '<div class="policy-actions">'
+            '<button type="button" data-add-scope="organization">Add organization policy</button>'
             '<button type="button" data-add-scope="repository">Add repository policy</button>'
+            '</div>'
             '<output role="status" id="sensitive-policy-validation"></output>'
             '</div>' + _SCRIPT)
+
+
+_STYLE = """
+<style>
+#sensitive-policies .setting[hidden]{display:none}
+#sensitive-policies .setting>strong,#sensitive-policies .model-row>label{flex:1;min-width:0;overflow-wrap:anywhere}
+#sensitive-policies .setting>[data-field],#sensitive-policies .setting>.model-picker{width:min(440px,52%);min-width:0;flex:none;margin-left:auto}
+#sensitive-policies [data-field]{padding:8px 10px;border:1px solid var(--line);border-radius:6px;background:var(--bg);color:var(--text);font:inherit}
+#sensitive-policies select[data-field]{cursor:pointer}
+#sensitive-policies textarea[data-field]{resize:vertical;font-family:ui-monospace,SFMono-Regular,Menlo,monospace}
+#sensitive-policies .model-picker input{width:100%;padding-right:36px}
+#sensitive-policies [data-field]:focus-visible,#sensitive-policies button:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+#sensitive-policies .policy-actions{display:flex;flex-wrap:wrap;justify-content:flex-end;gap:8px;margin-top:12px}
+#sensitive-policies .policy-remove{display:block;margin:8px 0 0 auto}
+#sensitive-policies :is(.policy-actions button,.policy-remove){background:var(--bg)}
+#sensitive-policies :is(.policy-actions button,.policy-remove):hover{border-color:var(--accent);background:color-mix(in srgb,var(--accent) 12%,var(--bg))}
+@media(max-width:460px){
+  #sensitive-policies .setting{flex-direction:column;align-items:stretch;gap:8px}
+  #sensitive-policies .setting>[data-field],#sensitive-policies .setting>.model-picker{width:100%;margin-left:0}
+}
+</style>
+"""
 
 
 _SCRIPT = """
@@ -187,6 +211,7 @@ _SCRIPT = """
     if (scope === 'organization' || scope === 'repository') {
       const remove = document.createElement('button');
       remove.type = 'button';
+      remove.className = 'policy-remove';
       remove.textContent = 'Remove policy';
       remove.addEventListener('click', () => { row.remove(); changed(); });
       row.append(remove);
