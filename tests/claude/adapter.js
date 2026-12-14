@@ -1,7 +1,10 @@
 "use strict";
 
 const assert = require("node:assert/strict");
-const { createClaudeAdapter } = require("../../extension/claude/adapter");
+const { createClaudeAdapter: createAdapter } = require("../../extension/claude/adapter");
+const { createReceiptStore } = require("../../extension/agents/receipts");
+const memory = () => { const values = new Map(); return { get: key => values.get(key), async update(key, value) { values.set(key, value); } }; };
+const createClaudeAdapter = (options = {}) => createAdapter({ receipts: createReceiptStore({ storage: memory(), authorized: () => true }), ...options });
 const { textOnlyOptions } = require("../../extension/claude/transport");
 
 const scope = { provider: "claude", accountScope: "opaque-account", cwd: "/work",
@@ -55,6 +58,16 @@ async function main() {
     assert.equal(events.some(e => e.type === "terminal"), false);
     assert.equal((await bad.submit(scope, id, "retry")).status, "not-admitted");
   }
+  const shared = createReceiptStore({ storage: memory(), authorized: () => true });
+  const durableOptions = { receipts: shared, prepareRuntime: runtime([init, delta]), authorized: () => true, onEvent() {} };
+  assert.equal((await createClaudeAdapter(durableOptions).submit(scope, id, "prompt")).status, "uncertain");
+  assert.equal(shared.read(scope).status, "uncertain");
+  const beforeReplay = calls;
+  assert.equal((await createClaudeAdapter(durableOptions).submit(scope, id, "replay")).status, "not-admitted");
+  assert.equal(calls, beforeReplay);
+  const noWrite = createReceiptStore({ storage: { get() {}, async update() { throw Error("disk"); } }, authorized: () => true });
+  assert.equal((await createClaudeAdapter({ ...durableOptions, receipts: noWrite }).submit(scope, id, "prompt")).status, "not-admitted");
+  assert.equal(calls, beforeReplay);
   let unblock, ready;
   const started = new Promise(resolve => { ready = resolve; });
   const hold = new Promise(resolve => { unblock = resolve; });

@@ -8,12 +8,13 @@ const { initializeParams, validSessionId, validInitialize, sessionParams,
 // isolated, text-only runtime, authenticated account scope, bounded transport
 // deadlines, and native opt-in. Client capability flags cannot prevent a CLI
 // from using its own tools or inherited configuration. No live loader exists.
-function createAntigravityAdapter({ prepareRuntime, authorized, onEvent } = {}) {
+function createAntigravityAdapter({ prepareRuntime, authorized, onEvent, receipts } = {}) {
   let active = null, closed = false;
   const capabilities = Object.freeze({ streamText: true, cancel: true, resume: false,
     models: false, effort: false, attachments: false, approvals: false, usage: false });
   const available = () => !closed && typeof prepareRuntime === "function" &&
-    typeof authorized === "function" && typeof onEvent === "function";
+    typeof authorized === "function" && typeof onEvent === "function" &&
+    typeof receipts?.read === "function" && typeof receipts?.reserve === "function" && typeof receipts?.complete === "function";
   const discover = () => ({ provider: "antigravity", available: false, capabilities,
     reason: "Isolated official ACP runtime, account, and effective policy remain unverified." });
 
@@ -23,6 +24,7 @@ function createAntigravityAdapter({ prepareRuntime, authorized, onEvent } = {}) 
         !validSessionId(requestId) || typeof text !== "string" ||
         !text.trim() || text.length > 100000 || authorized(identity) !== true)
       return { status: "not-admitted" };
+    if (receipts.read(identity).status !== "empty") return { status: "not-admitted" };
     const lifecycle = createSessionLifecycle(identity, capabilities);
     if (!lifecycle.reserve(requestId)) return { status: "not-admitted" };
     const entry = active = { identity, requestId, lifecycle, runtime: null,
@@ -77,6 +79,8 @@ function createAntigravityAdapter({ prepareRuntime, authorized, onEvent } = {}) 
       if (!validSessionId(session?.sessionId)) return { status: "not-admitted" };
       entry.serverSession = session.sessionId;
       if (lifecycle.admit(requestId, identity) === null) throw Error("ACP admission failed");
+      if (!await receipts.reserve(identity, requestId)) return { status: "not-admitted" };
+      ensureCurrent();
       entry.phase = "prompt";
       sent = true;
       const result = await runtime.request("session/prompt", promptParams(entry.serverSession, text));
@@ -87,6 +91,8 @@ function createAntigravityAdapter({ prepareRuntime, authorized, onEvent } = {}) 
       if (!status) throw Error("Unverified ACP terminal outcome");
       await runtime.dispose();
       runtime = null;
+      ensureCurrent();
+      if (!await receipts.complete(identity, requestId, status)) throw Error("ACP terminal receipt unavailable");
       ensureCurrent();
       emit("terminal", { status });
       closed = true; // No resume or reusable wire session in this stage.

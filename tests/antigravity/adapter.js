@@ -1,7 +1,10 @@
 "use strict";
 
 const assert = require("node:assert/strict");
-const { createAntigravityAdapter } = require("../../extension/antigravity/adapter");
+const { createAntigravityAdapter: createAdapter } = require("../../extension/antigravity/adapter");
+const { createReceiptStore } = require("../../extension/agents/receipts");
+const memory = () => { const values = new Map(); return { get: key => values.get(key), async update(key, value) { values.set(key, value); } }; };
+const createAntigravityAdapter = (options = {}) => createAdapter({ receipts: createReceiptStore({ storage: memory(), authorized: () => true }), ...options });
 const scope = { provider: "antigravity", accountScope: "opaque", cwd: "/work", sessionId: "host-session" };
 const wire = "agent-session", id = "request";
 const init = { protocolVersion: 1, agentInfo: { name: "antigravity-acp", version: "1.5.2" } };
@@ -11,7 +14,8 @@ const update = (sessionId = wire) => ({ sessionId, update: {
 
 async function main() {
   let events = [], calls = [], disposals = 0, allowed = true, prepared = 0;
-  const make = (run, initialization = init, runtimeScope = scope.accountScope) => createAntigravityAdapter({
+  const make = (run, initialization = init, runtimeScope = scope.accountScope, receipts = createReceiptStore({ storage: memory(), authorized: () => true })) => createAntigravityAdapter({
+    receipts,
     authorized: () => allowed, onEvent: e => events.push(e),
     prepareRuntime: async (identity, handlers) => {
       prepared++;
@@ -66,6 +70,12 @@ async function main() {
     assert.equal(events.some(e => e.type === "terminal"), false);
     assert.equal((await bad.submit(scope, id, "retry")).status, "not-admitted");
   }
+  const shared = createReceiptStore({ storage: memory(), authorized: () => true });
+  assert.equal((await make(() => { throw Error("lost"); }, init, scope.accountScope, shared).submit(scope, id, "prompt")).status, "uncertain");
+  assert.equal(shared.read(scope).status, "uncertain");
+  const beforeReplay = prepared;
+  assert.equal((await make(() => {}, init, scope.accountScope, shared).submit(scope, id, "replay")).status, "not-admitted");
+  assert.equal(prepared, beforeReplay);
   let ready, finish;
   const started = new Promise(resolve => { ready = resolve; });
   const hold = new Promise(resolve => { finish = resolve; });

@@ -12,10 +12,11 @@ const MAX_OUTPUT = 250000;
 // SDK option checks and init metadata cannot establish OS isolation or prove
 // that managed hooks did not run during startup. No production host registers
 // this adapter until that preflight is implemented and independently verified.
-function createClaudeAdapter({ prepareRuntime, authorized, onEvent, makeId = randomUUID } = {}) {
+function createClaudeAdapter({ prepareRuntime, authorized, onEvent, receipts, makeId = randomUUID } = {}) {
   let active = null, closed = false;
   const available = () => !closed && typeof prepareRuntime === "function" &&
-    typeof authorized === "function" && typeof onEvent === "function";
+    typeof authorized === "function" && typeof onEvent === "function" &&
+    typeof receipts?.read === "function" && typeof receipts?.reserve === "function" && typeof receipts?.complete === "function";
   const discover = () => ({
     provider: "claude", available: false,
     reason: "Live Claude SDK runtime, version, and isolation have not been verified.",
@@ -28,6 +29,7 @@ function createClaudeAdapter({ prepareRuntime, authorized, onEvent, makeId = ran
     if (!available() || active || identity?.provider !== "claude" || !UUID.test(identity.sessionId) ||
         typeof requestId !== "string" || !UUID.test(requestId) || typeof text !== "string" ||
         !text.trim() || text.length > 100000 || authorized(identity) !== true) return { status: "not-admitted" };
+    if (receipts.read(identity).status !== "empty") return { status: "not-admitted" };
     const lifecycle = createSessionLifecycle(identity, { streamText: true, cancel: true });
     if (!lifecycle.reserve(requestId)) return { status: "not-admitted" };
     const entry = active = { identity, requestId, lifecycle, controller: new AbortController() };
@@ -54,6 +56,8 @@ function createClaudeAdapter({ prepareRuntime, authorized, onEvent, makeId = ran
       }
       // Reserve one query and one input message. Never forward a raw SDK
       // option object, provider transcript, command, or attachment from UI.
+      if (!await receipts.reserve(identity, requestId) || !current() || entry.controller.signal.aborted)
+        return { status: "not-admitted" };
       started = true;
       stream = runtime.query({ prompt: singlePrompt(text, requestId),
         options: textOnlyOptions(runtime, identity.sessionId, entry.controller) });
@@ -103,8 +107,10 @@ function createClaudeAdapter({ prepareRuntime, authorized, onEvent, makeId = ran
       if (!terminal || !current()) throw Error("Claude terminal state unavailable");
       await runtime.dispose();
       runtime = null;
+      if (!current() || !await receipts.complete(identity, requestId, terminal) || !current())
+        throw Error("Claude terminal receipt unavailable");
       emit("terminal", { status: terminal });
-      closed = true; // No disk persistence or resume in this first adapter.
+      closed = true; // No transcript persistence or resume in this adapter.
       return { status: "completed", requestId };
     } catch {
       entry.controller.abort();
