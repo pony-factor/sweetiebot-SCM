@@ -2,6 +2,10 @@
 
 Status: proposed; Claude and Antigravity are not implemented. This proposal follows the independent component organization in [PR #1059](https://github.com/pony-factor/sweetiebot-SCM/pull/1059), which must land or be reconciled before the implementation moves files. It does not change the existing [Codex pane](codex-and-interface.md), [local inference architecture](shared-inference-architecture.md), or native interface overrides.
 
+## Initial implementation
+
+The existing Codex sidebar now opens new conversations through a host-owned provider picker. Codex remains the only runnable provider; Claude and Antigravity are listed as unavailable and cannot launch or fall back to Codex. The initial provider registry lives under `extension/agents/` so the current installer includes it before the component relocation is reconciled. Regression coverage exercises selection, cancellation, workspace changes, and unavailable providers. This is not the shared session/adapter lifecycle or three-provider acceptance milestone.
+
 ## Goals
 
 Build one Sweetiebot-owned agent sidebar supporting Codex, Claude, and Google Antigravity as first-class providers. All three must support the minimum interactive lifecycle before the feature can be called complete. No provider is a fallback for another. New providers must not require another copy of the composer, transcript, or worktree interface.

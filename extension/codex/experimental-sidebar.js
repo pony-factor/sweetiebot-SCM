@@ -1,6 +1,7 @@
 "use strict";
 
 const { spawn } = require("node:child_process");
+const { createProviderRegistry } = require("../agents/registry");
 const { createInterface } = require("node:readline");
 const { sidebarHtml } = require("./experimental-sidebar-view");
 const { projectAccount, projectLimits, projectTokenUsage, createTurnKeepAwake } = require("./experimental-sidebar-usage");
@@ -153,6 +154,12 @@ function registerExperimentalCodex(vscode, context, makeServer,
     const folders = vscode.workspace.workspaceFolders || [];
     return enabled() && folders.length === 1 && folders[0].uri.scheme === "file" && !vscode.env.remoteName ? folders[0].uri.fsPath : null;
   };
+  const providers = createProviderRegistry({
+    workspace: workspaceCwd,
+    pick: entries => vscode.window.showQuickPick(entries, { title: "Choose a coding provider", placeHolder: "Start a new conversation", ignoreFocusOut: true }),
+    notify: message => void vscode.window.showWarningMessage(message),
+    openCodex: () => createTab()
+  });
   const stateKey = cwd => SAVED_TABS + ":" + cwd;
   let saving = Promise.resolve();
   const persist = () => {
@@ -186,7 +193,7 @@ function registerExperimentalCodex(vscode, context, makeServer,
     updateWake();
     if (!view) return;
     void view.webview.postMessage({ type: "state", available: Boolean(workspaceCwd()), tabs: [...tabs.values()].map(t => ({
-      key: t.key, threadId: t.verified ? t.threadId : null, label: t.label, status: t.status, background: Boolean(t.background), completion: t.lastCompletion || null, busy: t.busy, starting: Boolean(t.starting),
+      key: t.key, provider: "codex", providerLabel: "Codex", threadId: t.verified ? t.threadId : null, label: t.label, status: t.status, background: Boolean(t.background), completion: t.lastCompletion || null, busy: t.busy, starting: Boolean(t.starting),
       approvalCount: t.approvals?.size || 0,
       account: t.account || null, limits: t.limits || null, tokenUsage: t.tokenUsage || null, usageLoading: Boolean(t.usageLoading), usageError: t.usageError || "",
       canRefreshUsage: Boolean(t.verified && !t.connecting && t.server && !t.server.closed && !t.usageLoading),
@@ -1543,7 +1550,7 @@ function registerExperimentalCodex(vscode, context, makeServer,
           if (choice === "Open experimental pane setting") await vscode.commands.executeCommand("workbench.action.openSettings", "sweetiebot.experimentalCodexSidebar");
           return;
         }
-        if (message.type === "new") return createTab();
+        if (message.type === "new") return providers.openNew();
         if (message.type === "history") return browseHistory();
         if (message.type === "resumeId") return resumeById();
         if (message.type === "scm") return scmAction(message.action, message.key);

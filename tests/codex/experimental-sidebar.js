@@ -332,7 +332,7 @@ async function testSharedHost() {
       onDidChangeWorkspaceFolders: dispose
     },
     commands: { registerCommand(name, fn) { handlers.set(name, fn); return dispose(); } },
-    window: { registerWebviewViewProvider(_id, value) { provider = value; return dispose(); }, async showWarningMessage(_message, _options, action) { return action === "Enable for this chat" ? action : undefined; } }
+    window: { registerWebviewViewProvider(_id, value) { provider = value; return dispose(); }, async showQuickPick(items) { return items[0]; }, async showWarningMessage(_message, _options, action) { return action === "Enable for this chat" ? action : undefined; } }
   };
   const context = { subscriptions: [], workspaceState: { get: key => state.get(key), update: async (key, value) => state.set(key, value) } };
   const factory = (directory, notify, exit) => {
@@ -503,6 +503,7 @@ async function main() {
   let failSave = false;
   let allowWritePolicy = false;
   let signedIn = true;
+  let selectedProvider = "codex";
   let fallbackShown = false;
   const responses = [];
   const promptInputs = [];
@@ -546,6 +547,7 @@ async function main() {
         return options?.modal && confirmCommit ? "Continue" : undefined;
       },
       async showQuickPick(items, options = {}) {
+        if (options.title === "Choose a coding provider") return items.find(item => item.id === selectedProvider);
         if (options.title === "Review Codex permission request") return items.find(item => item.value === permissionChoice);
         return items[0];
       },
@@ -636,10 +638,17 @@ async function main() {
   await receive({ type: "fallback" });
   assert.equal(fallbackShown, true);
   assert.deepEqual(commands.pop(), ["workbench.action.openSettings", "sweetiebot.experimentalCodexSidebar"]);
+  for (const unavailable of ["claude", "antigravity", "cancelled"]) {
+    selectedProvider = unavailable;
+    await receive({ type: "new" });
+    assert.equal(servers.length, 0);
+  }
+  selectedProvider = "codex";
   await receive({ type: "new" });
   await receive({ type: "new" });
   assert.equal(servers.length, 2);
   assert.equal(latest().length, 2);
+  assert.ok(latest().every(tab => tab.provider === "codex" && tab.providerLabel === "Codex"));
   for (const s of servers) {
     assert.deepEqual(s.calls[0], { method: "account/read", params: { refreshToken: false } });
     assert.equal(s.calls[1].params.sandbox, "read-only");

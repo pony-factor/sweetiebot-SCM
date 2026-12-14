@@ -275,7 +275,7 @@ function webviewMain(document = globalThis.document, window = globalThis.window,
     const list = byId("tabs");
     const focused = document.activeElement?.dataset?.sessionKey;
     const top = list.scrollTop;
-    const visible = tabs.filter(tab => tab.label.toLowerCase().includes(filter));
+    const visible = tabs.filter(tab => [tab.providerLabel, tab.label].filter(Boolean).join(" ").toLowerCase().includes(filter));
     list.replaceChildren(...visible.map(tab => {
       const button = document.createElement("button");
       button.type = "button";
@@ -284,8 +284,8 @@ function webviewMain(document = globalThis.document, window = globalThis.window,
       button.setAttribute("aria-pressed", String(tab.key === selected));
       const label = document.createElement("span");
       label.className = "session-label";
-      label.textContent = tab.label;
-      label.title = tab.label;
+      label.textContent = tab.providerLabel ? tab.providerLabel + " · " + tab.label : tab.label;
+      label.title = label.textContent;
       const status = document.createElement("span");
       status.className = "session-state";
       const completion = { completed: "Finished", failed: "Failed", interrupted: "Stopped" }[tab.completion?.status];
