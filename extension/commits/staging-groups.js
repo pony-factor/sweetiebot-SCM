@@ -146,10 +146,27 @@ function compactAssignments(entries, assignments) {
   return compacted;
 }
 
+// Match the native SCM tree's folder-first, numeric filename ordering.
+const treeNameCollator = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' });
+
+function compareTreePaths(left, right) {
+  const a = left.split('/');
+  const b = right.split('/');
+  for (let i = 0; i < Math.min(a.length, b.length); i++) {
+    const aFolder = i < a.length - 1;
+    const bFolder = i < b.length - 1;
+    if (aFolder !== bFolder) return aFolder ? -1 : 1;
+    const result = treeNameCollator.compare(a[i], b[i]) ||
+      (a[i] < b[i] ? -1 : a[i] > b[i] ? 1 : 0);
+    if (result) return result;
+  }
+  return a.length - b.length;
+}
+
 function orderedEntries(entries, assignments) {
   return [...entries].sort((a, b) =>
     stageNumber(assignments, a.key) - stageNumber(assignments, b.key) ||
-    a.paths.at(-1).localeCompare(b.paths.at(-1), undefined, { numeric: true }) ||
+    compareTreePaths(a.paths.at(-1), b.paths.at(-1)) ||
     a.key.localeCompare(b.key));
 }
 
@@ -195,6 +212,18 @@ async function registerStagingGroups(vscode, context) {
   const api = (await extension.activate()).getAPI(1);
   const repositories = new Map();
   let disposed = false;
+  let treeModeRequest;
+  const treeModeKey = 'sweetiebot.stagingGroups.treeModeInitialized.v1';
+
+  function initializeTreeMode() {
+    if (treeModeRequest || context.workspaceState.get(treeModeKey, false)) return;
+    // The SCM view owns the presentation; keep the real resource URIs intact.
+    // Initialize once per workspace, then respect subsequent manual view changes.
+    treeModeRequest = Promise.resolve()
+      .then(() => vscode.commands.executeCommand('workbench.scm.action.setTreeViewMode'))
+      .then(() => context.workspaceState.update(treeModeKey, true))
+      .catch(error => console.warn('Sweetiebot could not initialize the SCM tree view:', error.message));
+  }
 
   const keyFor = state => 'sweetiebot.stagingGroups.v1:' +
     JSON.stringify([state.repo.rootUri.fsPath, state.snapshot.branch]);
@@ -259,6 +288,7 @@ async function registerStagingGroups(vscode, context) {
       state.provider = vscode.scm.createSourceControl(providerId,
         'Sweetiebot Staging Groups (native Git commits all)', state.repo.rootUri);
       state.provider.inputBox.visible = false;
+      initializeTreeMode();
       state.groups = [1, 2, 3].map(number => {
         const group = state.provider.createResourceGroup('stage' + number, 'Staged Changes ' + number);
         group.hideWhenEmpty = true;
