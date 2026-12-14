@@ -6,6 +6,7 @@ const { createHash, randomUUID } = require('node:crypto');
 
 const windowPolicies = new WeakMap();
 const globalStates = new WeakMap();
+const defaultPolicies = new WeakMap();
 const LAST_PUSH_AFTER_COMMIT = 'sweetiebot.lastPushAfterCommit';
 
 function pushPolicyDirectory(vscode, context) {
@@ -17,6 +18,11 @@ function pushPolicyDirectory(vscode, context) {
   const directory = path.join(context.globalStorageUri.fsPath, 'push-checkbox', key);
   windowPolicies.set(vscode, directory);
   globalStates.set(vscode, context.globalState);
+  defaultPolicies.set(vscode, path.join(path.dirname(directory), 'ever-enabled.json'));
+  // Migrate any surviving evidence of an earlier opt-in to a sticky default.
+  if (getDefaultPushAfterCommit(vscode)) {
+    try { rememberPushEnabled(vscode); } catch { /* Legacy evidence remains readable. */ }
+  }
   return directory;
 }
 
@@ -50,13 +56,37 @@ function getLastPushAfterCommit(vscode) {
   return typeof value === 'boolean' ? value : undefined;
 }
 
-function getDefaultPushAfterCommit(vscode, root) {
-  return getRepositoryPushAfterCommit(vscode, root) ?? getLastPushAfterCommit(vscode) ?? true;
+function hasRememberedPushEnabled(vscode) {
+  const target = defaultPolicies.get(vscode);
+  if (!target) return false;
+  try { return JSON.parse(fs.readFileSync(target, 'utf8')).enabled === true; }
+  catch { return false; }
+}
+
+function rememberPushEnabled(vscode) {
+  const target = defaultPolicies.get(vscode);
+  if (target && !hasRememberedPushEnabled(vscode)) writePushPolicy(target, true);
+}
+
+function getDefaultPushAfterCommit(vscode) {
+  if (hasRememberedPushEnabled(vscode) || getLastPushAfterCommit(vscode) === true) return true;
+  const preferences = vscode.workspace?.getConfiguration?.('sweetiebot')
+    ?.get('repositoryPushPreferences', {});
+  return Object.values(preferences ?? {}).some(enabled => enabled === true);
 }
 
 function getPushAfterCommit(vscode, root) {
   if (!root?.fsPath) return false;
-  return getWindowPushAfterCommit(vscode, root) ?? getDefaultPushAfterCommit(vscode, root);
+  const saved = getWindowPushAfterCommit(vscode, root);
+  if (saved !== undefined) return saved;
+  const enabled = getDefaultPushAfterCommit(vscode);
+  const target = windowPushPolicyPath(vscode, root);
+  // Initialize each window once; another window's opt-in must never change
+  // an existing local-only choice or release its pending jobs.
+  if (target) {
+    try { writePushPolicy(target, enabled); } catch { return false; }
+  }
+  return enabled;
 }
 
 function writePushPolicy(target, enabled) {
@@ -70,5 +100,5 @@ function writePushPolicy(target, enabled) {
   }
 }
 
-module.exports = { getPushAfterCommit, getDefaultPushAfterCommit, getLastPushAfterCommit, getRepositoryPushAfterCommit,
+module.exports = { getPushAfterCommit, getDefaultPushAfterCommit, rememberPushEnabled, getLastPushAfterCommit, getRepositoryPushAfterCommit,
   getWindowPushAfterCommit, windowPushPolicyPath, pushPolicyDirectory, writePushPolicy };

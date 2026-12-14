@@ -8,7 +8,7 @@ const path = require('node:path');
 const { createHash } = require('node:crypto');
 const { resolvePythonExecutable, pythonLaunchError } = require('../ui/python-runtime');
 const { warnMergedBranch } = require('../branches/merged-branch');
-const { getPushAfterCommit, getDefaultPushAfterCommit, getWindowPushAfterCommit, windowPushPolicyPath, pushPolicyDirectory, writePushPolicy } = require('./push-preference');
+const { getPushAfterCommit, getDefaultPushAfterCommit, rememberPushEnabled, getWindowPushAfterCommit, windowPushPolicyPath, pushPolicyDirectory, writePushPolicy } = require('./push-preference');
 
 function enqueue(script, cwd, request, action = '--enqueue') {
   return new Promise((resolve, reject) => {
@@ -137,9 +137,13 @@ function registerBackgroundCommit(vscode, context, showSensitiveReview) {
       if (typeof enabled === 'boolean') {
         const configuration = vscode.workspace.getConfiguration('sweetiebot');
         const preferences = configuration.get('repositoryPushPreferences', {}) ?? {};
+        // Latch the default before replacing any legacy evidence of an opt-in.
+        if (enabled || getDefaultPushAfterCommit(vscode)) {
+          rememberPushEnabled(vscode);
+          await context.globalState?.update?.('sweetiebot.lastPushAfterCommit', true);
+        }
         await configuration.update('repositoryPushPreferences', { ...preferences, [root.fsPath]: enabled }, true);
         writePushPolicy(windowPushPolicyPath(vscode, root), enabled);
-        await context.globalState?.update?.('sweetiebot.lastPushAfterCommit', enabled);
         for (const policyRoot of policyRoots.values()) refreshPushPolicy(policyRoot);
         await vscode.commands.executeCommand('setContext', 'sweetiebot.pushAfterCommit', { root: root.fsPath, enabled });
       }
@@ -153,7 +157,7 @@ function registerBackgroundCommit(vscode, context, showSensitiveReview) {
     const target = path.join(directory, name);
     policyRoots.set(root.fsPath, root);
     try {
-      writePushPolicy(target, getDefaultPushAfterCommit(vscode, root));
+      writePushPolicy(target, getPushAfterCommit(vscode, root));
     } catch (error) {
       // Do not retain a stale affirmative permission after a failed update.
       try { fs.unlinkSync(target); } catch {}
