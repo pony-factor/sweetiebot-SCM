@@ -23,6 +23,26 @@ const isText = bytes => bytes.length <= maxFileBytes && isUtf8(bytes) && !bytes.
 // Leave room for model reasoning, complete replies, and structural evidence.
 const targetPromptBytes = 96 * 1024 - 8 * 1024;
 const targetFilesPerRun = 16;
+const maxConcurrentSyncRuns = 4;
+
+// A worker owns its slot through both passes. Only completed reviews free
+// capacity, and queued runs never allocate handoffs or start their timers.
+async function runSyncReviewPool(runs, review, isStopped, onError) {
+  const results = new Array(runs.length);
+  let nextIndex = 0;
+  await Promise.all(Array.from({ length: Math.min(maxConcurrentSyncRuns, runs.length) }, async () => {
+    while (!isStopped() && nextIndex < runs.length) {
+      const index = nextIndex++;
+      try {
+        results[index] = await review(runs[index], index);
+      } catch (error) {
+        onError(error);
+        return;
+      }
+    }
+  }));
+  return results;
+}
 
 function conflictText(bytes) {
   if (bytes.length > maxFileBytes || !isUtf8(bytes) || bytes.includes(0)) {
@@ -413,7 +433,11 @@ async function prepareChatGPTSyncPreview(vscode, repository, { branch, head, tar
     return { candidates, decisions, changeAudit: validateChangeAudit(result.changeAudit) };
   };
   const bridges = [];
-  let bridge, closeBrowser, originalPrompt;
+  const browsers = [];
+  const closeBrowsers = async () => {
+    await Promise.allSettled(browsers.splice(0).map(close => Promise.resolve().then(close)));
+  };
+  let receiptOwned = false;
   const disposeBridges = () => { for (const item of bridges.splice(0)) item.dispose(); };
   const reviewIds = changeInventory.files.flatMap(file => file.changes.map(change => change.id)).sort();
   const candidateSnapshot = proposal => new Map(proposal.candidates.map(file => {
@@ -427,16 +451,40 @@ async function prepareChatGPTSyncPreview(vscode, repository, { branch, head, tar
       location: vscode.ProgressLocation.Notification, title: 'Lindsey · Resolve and independently re-review conflicts', cancellable: true
     }, async (progress, token) => {
       let cancelled = token.isCancellationRequested;
-      let cancelRun;
+      let stopped = cancelled;
+      const cancelRuns = new Set();
+      const stopRuns = () => {
+        stopped = true;
+        for (const cancelRun of cancelRuns) cancelRun();
+      };
       const cancel = token.onCancellationRequested(() => {
         cancelled = true;
-        cancelRun?.();
+        stopRuns();
       });
+      // Opening a tab changes editor focus and discovers the new tab by
+      // difference. Queue only that UI operation, not the model reviews.
+      let launchTail = Promise.resolve();
+      const launch = url => {
+        const next = launchTail.then(async () => {
+          if (stopped) return;
+          browsers.push(await openSyncWorkflow(vscode, url));
+        });
+        launchTail = next.catch(() => {});
+        return next;
+      };
       const candidates = [], decisions = [], changeAudit = [];
+      let completed = 0, failure, auditFailure;
       try {
-        for (const [index, run] of runs.entries()) {
-          if (cancelled) return undefined;
-          if (runs.length > 1) progress.report?.({ message: 'Run ' + (index + 1) + ' of ' + runs.length });
+        if (runs.length > 1) progress.report?.({ message: 'Reviewing ' + runs.length + ' runs (up to ' +
+          Math.min(maxConcurrentSyncRuns, runs.length) + ' in parallel)' });
+        const failRun = error => {
+          if (!stopped) {
+            failure = error;
+            stopRuns();
+          }
+        };
+        const results = await runSyncReviewPool(runs, async (run, index) => {
+          if (stopped) return undefined;
           const names = new Set(run.names);
           const runIds = new Set(run.inventory.files.flatMap(file => file.changes.map(change => change.id)));
           const ids = reviewIds.filter(id => runIds.has(id));
@@ -451,16 +499,17 @@ async function prepareChatGPTSyncPreview(vscode, repository, { branch, head, tar
           const result = new Promise((resolve, fail) => { receive = resolve; reject = fail; });
           // The browser can fail to open while the cancellation or expiry is already queued.
           void result.catch(() => {});
-          cancelRun = () => receive(undefined);
+          const cancelRun = () => receive(undefined);
+          cancelRuns.add(cancelRun);
           timer = setTimeout(() => reject(Error('ChatGPT conflict review timed out.')), timeout);
           timer.unref();
           try {
-            originalPrompt = run.prompt;
-            bridge = await createHandoff(undefined, {
+            const originalPrompt = run.prompt;
+            const bridge = await createHandoff(undefined, {
               validate, syncPreview: true,
               async execute(input) {
                 try {
-                  if (cancelled || finished) throw Error('This conflict review run has ended.');
+                  if (stopped || finished) throw Error('This conflict review run has ended.');
                   const first = validate(input);
                   let auditFindings = [];
                   try {
@@ -491,12 +540,12 @@ async function prepareChatGPTSyncPreview(vscode, repository, { branch, head, tar
                   if (promptBytes(secondPrompt) > MAX_PROMPT_BYTES) {
                     throw Error('Independent review exceeds the ChatGPT transport limit: ' + run.names.join(', '));
                   }
-                  if (cancelled || finished) throw Error('This conflict review run has ended.');
+                  if (stopped || finished) throw Error('This conflict review run has ended.');
                   const second = await createHandoff(undefined, {
                     validate: validateReview, syncPreview: true,
                     async execute(reviewed) {
                       try {
-                        if (cancelled || finished) throw Error('This conflict review run has ended.');
+                        if (stopped || finished) throw Error('This conflict review run has ended.');
                         const proposal = validateReview(reviewed);
                         // Cross-run evidence can only be verified against the
                         // complete candidate after all runs have returned.
@@ -504,7 +553,7 @@ async function prepareChatGPTSyncPreview(vscode, repository, { branch, head, tar
                           try {
                             await verifyChangeInventory(root, run.inventory, candidateSnapshot(proposal), proposal.changeAudit);
                           } catch (error) {
-                            if (error.auditFindings && !cancelled && !finished) {
+                            if (error.auditFindings && !stopped && !finished) {
                               receive({ ...proposal, auditFailure: {
                                 stage: runs.length === 1 ? 'Independent review' :
                                   'Independent review (run ' + (index + 1) + ' of ' + runs.length + ')',
@@ -514,7 +563,7 @@ async function prepareChatGPTSyncPreview(vscode, repository, { branch, head, tar
                             throw error;
                           }
                         }
-                        if (cancelled || finished) throw Error('This conflict review run has ended.');
+                        if (stopped || finished) throw Error('This conflict review run has ended.');
                         receive(proposal);
                         return { syncPreview: true };
                       } catch (error) {
@@ -523,7 +572,7 @@ async function prepareChatGPTSyncPreview(vscode, repository, { branch, head, tar
                       }
                     }
                   });
-                  if (cancelled || finished) {
+                  if (stopped || finished) {
                     second.dispose();
                     throw Error('This conflict review run has ended.');
                   }
@@ -541,32 +590,47 @@ async function prepareChatGPTSyncPreview(vscode, repository, { branch, head, tar
               }
             });
             bridges.push(bridge);
-            if (cancelled) return undefined;
+            if (stopped) return undefined;
             bridge.setPrompt(originalPrompt);
             const url = new URL(chatgptMergeUrl('', project));
             url.hash = new URLSearchParams({
               sweetiebot_merge: '1', sweetiebot_sync_preview: '1', return_to: bridge.url
             }).toString();
-            const previousBrowser = closeBrowser;
-            closeBrowser = await openSyncWorkflow(vscode, url.href);
-            await previousBrowser?.().catch(() => {});
-            const batch = await result;
-            if (!batch || cancelled) return undefined;
-            if (batch.auditFailure) return batch;
-            candidates.push(...batch.candidates);
-            decisions.push(...batch.decisions);
-            changeAudit.push(...batch.changeAudit);
+            // Observe expiry or cancellation even while the tab is queued.
+            const opened = launch(url.href);
+            const batch = await Promise.race([result, opened.then(() => result)]);
+            if (!stopped) await opened;
+            if (stopped || !batch) return undefined;
+            if (batch.auditFailure) {
+              auditFailure = batch;
+              stopRuns();
+              return undefined;
+            }
+            completed++;
+            if (runs.length > 1) progress.report?.({ message: completed + ' of ' + runs.length + ' runs reviewed' });
+            return batch;
+          } catch (error) {
+            failRun(error);
+            return undefined;
           } finally {
             finished = true;
             clearTimeout(timer);
-            cancelRun = undefined;
+            cancelRuns.delete(cancelRun);
           }
-          if (index < runs.length - 1) {
-            disposeBridges();
-            bridge = undefined;
-          }
-        }
+        }, () => stopped, failRun);
+        // A queued/in-flight tab open must finish before receipts are
+        // transferred or cleaned up, even if its result settled first.
+        await launchTail;
         if (cancelled) return undefined;
+        if (failure) throw failure;
+        if (auditFailure) return auditFailure;
+        // The pool retains the original run order regardless of completion.
+        for (const batch of results) {
+          if (!batch) throw Error('A conflict review run ended without a proposal.');
+          candidates.push(...batch.candidates);
+          decisions.push(...batch.decisions);
+          changeAudit.push(...batch.changeAudit);
+        }
         if (candidates.length !== files.size || new Set(candidates.map(file => file.path)).size !== files.size ||
             candidates.some(file => !files.has(file.path))) {
           throw Error('Combined conflict review must resolve every candidate file exactly once.');
@@ -601,12 +665,15 @@ async function prepareChatGPTSyncPreview(vscode, repository, { branch, head, tar
     }
     if (setReceipt) {
       const owned = bridges.splice(0);
-      setReceipt({ closeBrowser, dispose: () => { for (const item of owned) item.dispose(); } });
-      bridge = undefined; // The local review now owns both browser receipts.
+      setReceipt({ closeBrowser: closeBrowsers, dispose: () => { for (const item of owned) item.dispose(); } });
+      receiptOwned = true; // The local review now owns every run's receipts.
     }
     return { version: 1, branch, head, files: candidates, decisions: proposal.decisions,
       nonVerbatim: proposal.nonVerbatim, auditFailure: proposal.auditFailure };
-  } finally { disposeBridges(); }
+  } finally {
+    disposeBridges();
+    if (!receiptOwned) await closeBrowsers();
+  }
 }
 
-module.exports = { prepareChatGPTSyncPreview };
+module.exports = { prepareChatGPTSyncPreview, runSyncReviewPool };

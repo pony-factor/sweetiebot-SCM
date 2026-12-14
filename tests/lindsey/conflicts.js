@@ -9,9 +9,52 @@ const { createHash } = require('node:crypto');
 const {
   lindseyScript, safeRelative, inspectPreview, applyPreview, generatePreview, offerConflictRecoveryOptions
 } = require('../../extension/merge/lindsey-conflicts');
-const { prepareChatGPTSyncPreview } = require('../../extension/merge/sync-chatgpt');
+const { prepareChatGPTSyncPreview, runSyncReviewPool } = require('../../extension/merge/sync-chatgpt');
+
+async function testSyncReviewPool() {
+  const runs = Array.from({ length: 7 }, (_, index) => index);
+  const turn = () => new Promise(resolve => setImmediate(resolve));
+  const gates = new Map(), started = [];
+  let active = 0, peak = 0, stopped = false;
+  const review = async (run, index) => {
+    assert.equal(run, index);
+    started.push(index);
+    peak = Math.max(peak, ++active);
+    try {
+      await new Promise(resolve => gates.set(index, resolve));
+      return 'review-' + index;
+    } finally { active--; }
+  };
+  const fail = error => { throw error; };
+  const pending = runSyncReviewPool(runs, review, () => stopped, fail);
+  assert.deepEqual(started, [0, 1, 2, 3], 'Four runs start without waiting for a review');
+  gates.get(2)();
+  await turn();
+  assert.deepEqual(started, [0, 1, 2, 3, 4], 'A completed review frees one slot');
+  gates.get(4)();
+  await turn();
+  assert.deepEqual(started, [0, 1, 2, 3, 4, 5]);
+  gates.get(5)();
+  await turn();
+  assert.deepEqual(started, runs);
+  for (const index of [6, 3, 1, 0]) gates.get(index)();
+  assert.deepEqual(await pending, runs.map(index => 'review-' + index), 'Keep original run order');
+  assert.equal(peak, 4);
+  assert.equal(active, 0);
+
+  started.length = 0;
+  gates.clear();
+  const cancelled = runSyncReviewPool(runs, review, () => stopped, fail);
+  assert.deepEqual(started, [0, 1, 2, 3]);
+  stopped = true;
+  for (const resolve of gates.values()) resolve();
+  await cancelled;
+  assert.deepEqual(started, [0, 1, 2, 3], 'Cancellation must not start queued reviews');
+  assert.equal(active, 0);
+}
 
 async function run() {
+  await testSyncReviewPool();
   for (const invalid of ['../../secret', '/tmp/abc', '.git/index', 'a//b', 'a\\b', '']) {
     assert.equal(safeRelative(invalid), false);
   }
@@ -441,6 +484,8 @@ async function run() {
     for (const name of names) fs.writeFileSync(path.join(root, name), untouched + diff3);
     const batches = [];
     let abortSecondRun = true;
+    let releaseFirst, firstReviewed = false, overlapObserved = false;
+    const activeReviews = [];
     const batchOutput = fs.mkdtempSync(path.join(folder, 'batches-'));
     webUI.commands.executeCommand = async (command, value) => {
       if (['vscode.setEditorLayout', 'workbench.action.focusLastEditorGroup'].includes(command)) return;
@@ -451,40 +496,72 @@ async function run() {
       const { prompt } = JSON.parse(raw);
       const { files, changeInventory } = JSON.parse(prompt.slice(prompt.lastIndexOf('\n\n') + 2));
       batches.push(files.map(file => file.path));
+      const runNumber = batches.length;
       assert.deepEqual(fs.readdirSync(batchOutput), [], 'Candidates wait for every run');
-      if (abortSecondRun && batches.length === 2) return cancel();
-      const result = {
-        headSha: base, baseSha: details.target,
-        resolutionHunks: files.map(file => ({ path: file.path, hunks: [{
-          index: 0, choice: file.missingSide ? file.missingSide : 'custom',
-          ...(file.missingSide ? { reason: 'Upstream replaced the generated document.' } : { resolved: 'Combined.\n' })
-        }] })),
-        changeAudit: changeInventory.files.flatMap(file => file.changes.map(change => ({
-          id: change.id, disposition: 'superseded',
-          reason: 'The generated fixture explicitly selects deletion of the superseded document.'
-        }))),
-        decisions: files.map((file, i) => ({ path: file.path, title: '🛠️ Reconcile docs',
-          description: 'Preserve the intended document changes.',
-          ...(i === 0 ? { groupDescription: 'Reconcile documents in run ' + batches.length + '.' } : {}) }))
-      };
-      const post = proposal => fetch(callback, {
-        method: 'POST', headers: { Origin: new URL(callback).origin, 'Content-Type': 'application/json' },
-        body: JSON.stringify({ version: 1, repository, results: [proposal] })
-      });
-      if (batches.length === 2) {
-        const hunks = result.resolutionHunks;
-        assert.equal((await post({ ...result, resolutionHunks: [
-          { ...hunks[0], path: batches[0][0] }, ...hunks.slice(1)
-        ] })).status, 400, 'A run cannot resolve paths assigned to another run');
+      if (runNumber === 2) {
+        assert.equal(firstReviewed, false, 'The second browser opens while the first review is pending');
+        overlapObserved = true;
+        if (abortSecondRun) { cancel(); releaseFirst?.(); return; }
       }
-      await secondPass(await post(result), result);
+      // Browser opening returns immediately; model callbacks happen later.
+      // Hold the first run until the second has independently completed.
+      const task = (async () => {
+        if (runNumber === 1) {
+          await new Promise(resolve => { releaseFirst = resolve; });
+          if (abortSecondRun) return;
+        }
+        const result = {
+          headSha: base, baseSha: details.target,
+          resolutionHunks: files.map(file => ({ path: file.path, hunks: [{
+            index: 0, choice: file.missingSide ? file.missingSide : 'custom',
+            ...(file.missingSide ? { reason: 'Upstream replaced the generated document.' } : { resolved: 'Combined.\n' })
+          }] })),
+          changeAudit: changeInventory.files.flatMap(file => file.changes.map(change => ({
+            id: change.id, disposition: 'superseded',
+            reason: 'The generated fixture explicitly selects deletion of the superseded document.'
+          }))),
+          decisions: files.map((file, i) => ({ path: file.path, title: '🛠️ Reconcile docs',
+            description: 'Preserve the intended document changes.',
+            ...(i === 0 ? { groupDescription: 'Reconcile documents in run ' + runNumber + '.' } : {}) }))
+        };
+        const post = proposal => fetch(callback, {
+          method: 'POST', headers: { Origin: new URL(callback).origin, 'Content-Type': 'application/json' },
+          body: JSON.stringify({ version: 1, repository, results: [proposal] })
+        });
+        if (runNumber === 2) {
+          const hunks = result.resolutionHunks;
+          assert.equal((await post({ ...result, resolutionHunks: [
+            { ...hunks[0], path: batches[0][0] }, ...hunks.slice(1)
+          ] })).status, 400, 'A run cannot resolve paths assigned to another run');
+        }
+        await secondPass(await post(result), result);
+        if (runNumber === 2) {
+          assert.deepEqual(fs.readdirSync(batchOutput), [], 'No candidate is written before the first review completes');
+          releaseFirst();
+        }
+        if (runNumber === 1) firstReviewed = true;
+      })();
+      activeReviews.push(task);
+      void task.catch(() => { cancel(); releaseFirst?.(); });
     };
-    const batchPreview = () => prepareChatGPTSyncPreview(webUI, repository, details, root, batchOutput);
+    const batchPreview = async () => {
+      // Fail promptly if launches regress to sequential review execution.
+      const timer = setTimeout(() => { cancel(); releaseFirst?.(); }, 5000);
+      try {
+        const proposal = await prepareChatGPTSyncPreview(webUI, repository, details, root, batchOutput);
+        await Promise.all(activeReviews.splice(0));
+        return proposal;
+      } finally { clearTimeout(timer); }
+    };
     assert.equal(await batchPreview(), undefined);
+    assert.equal(overlapObserved, true);
     assert.deepEqual(fs.readdirSync(batchOutput), []);
     abortSecondRun = false;
+    overlapObserved = false;
     batches.length = 0;
     const batched = await batchPreview();
+    assert.equal(overlapObserved, true);
+    assert.equal(firstReviewed, true);
     assert(batches.length > 1);
     const expected = [...names, ...deleteConflicts.map(({ name }) => name), ...generated].sort();
     assert.deepEqual(batches.flat().sort(), expected);
