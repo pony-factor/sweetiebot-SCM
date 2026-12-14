@@ -401,6 +401,9 @@ RULES = (
 )
 PUBLIC_LABEL = rx(r'(?i)\b(?:public|support|office|business)[ _-]?(?:email|phone|address|contact)'
                   r'["\x27]?\s*[:=][ \t]*["\x27]?$')
+GITHUB_REPOSITORY_PATH = rx(r'`*[a-z0-9]+(?:-[a-z0-9]+)*/[a-z0-9_.-]+(?:/[a-z0-9_.-]+)*', re.I)
+GITHUB_USES = rx(r'[ \t]*(?:-[ \t]+)?uses:[ \t]*["\x27]?')
+VERSION_PRERELEASE = rx(r'(?:v\d+(?:\.\d+){0,2}|\d+\.\d+\.\d+)-[a-z0-9-]+(?:\.[a-z0-9-]+)*', re.I)
 ENCODED = rx(r'(?<![A-Za-z0-9_+/-])(?:[A-Za-z0-9_+/-]{20,262144}={0,2})(?![A-Za-z0-9_+/-])')
 ESCAPED = rx(r'\\(?:[nrt/"\\]|x[0-9a-fA-F]{2}|u[0-9a-fA-F]{4})')
 PERCENT = rx(r'%[0-9a-fA-F]{2}')
@@ -411,6 +414,12 @@ WORD_PART = rx(r'[a-z]{3,8}', re.I)
 def rule_matches(rule, value, prefix, *, trust_public_labels=True):
     if rule.ignore_placeholders and placeholder(value):
         return False
+    if rule.id == 'private-email':
+        path, _, ref = value.rpartition('@')
+        # Slash is also legal in an email local part. Require a workflow field or a prerelease tag.
+        if GITHUB_REPOSITORY_PATH.fullmatch(path) and (
+                GITHUB_USES.fullmatch(prefix) or VERSION_PRERELEASE.fullmatch(ref)):
+            return False
     if trust_public_labels and rule.category == 'pii' and rule.id in {
             'private-email', 'obfuscated-email', 'telephone', 'international-telephone', 'residential-address'}:
         if PUBLIC_LABEL.search(prefix):
