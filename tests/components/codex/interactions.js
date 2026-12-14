@@ -1,7 +1,7 @@
 "use strict";
 
 const assert = require("node:assert/strict");
-const { normalizeUserInputQuestions, normalizeMcpElicitation, normalizeMcpElicitationUrl, normalizeRequestedPermissions, projectSubagentResult } = require("../../extension/codex/experimental-sidebar-interactions");
+const { normalizeUserInputQuestions, normalizeMcpElicitation, normalizeMcpElicitationUrl, normalizeRequestedPermissions, projectSubagentResult } = require("../../../components/codex/interactions");
 
 function testUserInputQuestions() {
   const questions = normalizeUserInputQuestions({ questions: [

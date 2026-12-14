@@ -265,7 +265,8 @@ Most model inference stays on local Ollama. Operational diagnostics are designed
 | Path | Purpose |
 | --- | --- |
 | [`scripts/`](scripts/README.md) | Installer, configurator, branch names, local Git/AI helpers, CI tooling |
-| [`extension/`](extension/README.md) | Complete Sweetiebot VS Code extension, including commits, GitHub, branches, UI, and search |
+| [`extension/`](extension/README.md) | Sweetiebot companion extension, including commits, GitHub, branches, UI, and search |
+| [`components/`](components/README.md) | Independent SCM and Codex interfaces |
 | `assets/workbench/` | Injected workbench JavaScript and CSS |
 | `assets/codex/` | Supported Codex patch components |
 | `assets/imgs/` | Bundled images and attribution |

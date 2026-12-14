@@ -1,7 +1,7 @@
 "use strict";
 const assert = require("node:assert/strict");
-const { renderConversationMarkdown } = require("../../extension/codex/experimental-sidebar-markdown");
-const { sidebarHtml } = require("../../extension/codex/experimental-sidebar-view");
+const { renderConversationMarkdown } = require("../../../components/codex/markdown");
+const { sidebarHtml } = require("../../../components/codex/view");
 
 class Element {
   constructor(tag) { this.tag = tag; this.children = []; this.attributes = {}; this.textContent = ""; }

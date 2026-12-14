@@ -131,21 +131,51 @@ class PackagedRuntimeTests(unittest.TestCase):
             set(runtime),
         )
 
-    def test_standalone_scm_runtime_is_packaged_for_install_and_repair(self):
+    def test_components_are_packaged_for_install_and_repair(self):
         import build_installer_app
+        import extension_assets
 
-        root = workspace_search.SOURCE / "standalone-scm"
+        root = workspace_search.SOURCE.parent / "components"
+        runtime = extension_assets.runtime_files(root)
         signed = build_installer_app.source_files()
         repaired = workspace_search.source_files()
-        for name in ("extension.js", "generate-title.py", "git.js", "history-panel.js",
-                     "history-view.js", "history.css", "history.js", "pull-requests.js",
-                     "scm.svg", "view.css", "view.js", "worktrees.js"):
-            path = Path("standalone-scm") / name
-            self.assertEqual(signed[Path("extension") / path], root / name)
-            self.assertEqual(repaired[path], root / name)
-            self.assertEqual(repaired[Path("codex-customizations/extension") / path], root / name)
-        self.assertNotIn(Path("standalone-scm/package.json"), repaired)
-        self.assertNotIn(Path("standalone-scm/git.test.js"), repaired)
+        for name in ("companion.js", "scm/extension.js", "scm/generate-title.py",
+                     "scm/history-view.js", "scm/history.css", "scm/view.css",
+                     "codex/sidebar.js", "codex/view.js", "codex/adapter.js"):
+            self.assertIn(Path(name), runtime)
+        for relative, source in runtime.items():
+            path = Path("components") / relative
+            self.assertEqual(signed[path], source)
+            self.assertEqual(repaired[path], source)
+            self.assertEqual(repaired[Path("codex-customizations") / path], source)
+        self.assertNotIn(Path("standalone-scm/extension.js"), repaired)
+        self.assertNotIn(Path("codex/experimental-sidebar.js"), repaired)
+        self.assertNotIn(Path("components/scm/package.json"), repaired)
+
+    def test_component_paths_resolve_in_checkout_and_installed_extension(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            for relative, source in workspace_search.source_files().items():
+                if relative.parts[0] == "codex-customizations":
+                    continue
+                target = root / relative
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_bytes(workspace_search.expected_bytes(relative, source, dict(toolkit_settings.DEFAULT_SETTINGS)))
+            script = r'''
+const assert = require("node:assert/strict");
+const path = require("node:path");
+const root = process.argv[1];
+const { componentPath } = require(path.join(root, "ui/component-path"));
+const componentRoot = componentPath();
+assert.equal(require(path.join(componentRoot, "companion")).companionRoot, root);
+assert.equal(typeof require(componentPath("codex", "sidebar")).registerExperimentalCodex, "function");
+assert.equal(typeof require(componentPath("codex", "scm")).repositorySnapshot, "function");
+assert.equal(typeof require(componentPath("scm", "pull-requests")).services, "function");
+'''
+            for layout in (workspace_search.SOURCE, root):
+                result = subprocess.run(["node", "-e", script, str(layout)],
+                                        capture_output=True, text=True)
+                self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_unknown_formats_are_packaged_and_temporary_files_excluded(self):
         import build_installer_app

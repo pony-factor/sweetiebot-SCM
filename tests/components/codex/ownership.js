@@ -6,11 +6,11 @@ const { once } = require("node:events");
 const fs = require("node:fs/promises");
 const os = require("node:os");
 const path = require("node:path");
-const { claimThread } = require("../../extension/codex/experimental-sidebar-ownership");
+const { claimThread } = require("../../../components/codex/ownership");
 
 async function tryOtherProcess(storage, threadId) {
   const program = 'const { claimThread } = require(process.argv[1]); claimThread(process.argv[2], process.argv[3]).then(async release => { await release(); console.log("claimed"); }, error => { console.log(error.message); process.exitCode = 2; });';
-  const child = spawn(process.execPath, ["-e", program, require.resolve("../../extension/codex/experimental-sidebar-ownership"), storage, threadId], { stdio: ["ignore", "pipe", "pipe"] });
+  const child = spawn(process.execPath, ["-e", program, require.resolve("../../../components/codex/ownership"), storage, threadId], { stdio: ["ignore", "pipe", "pipe"] });
   let output = "", errors = "";
   child.stdout.on("data", chunk => output += chunk);
   child.stderr.on("data", chunk => errors += chunk);

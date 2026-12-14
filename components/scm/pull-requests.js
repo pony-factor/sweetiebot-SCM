@@ -3,7 +3,8 @@
 // These existing services do not require vscode.git when passed a repository
 // URL and filesystem root. Load them only for explicit PR actions.
 const path = require("node:path");
-function services(companionRoot = path.join(__dirname, "..")) {
+const { companionRoot: defaultCompanionRoot } = require("../companion");
+function services(companionRoot = defaultCompanionRoot) {
   return {
     ...require(path.join(companionRoot, "github/pull-request")),
     ...require(path.join(companionRoot, "github/fork-pr-target")),

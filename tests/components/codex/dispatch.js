@@ -1,7 +1,7 @@
 "use strict";
 
 const assert = require("node:assert/strict");
-const { createDispatchLedger } = require("../../extension/codex/experimental-sidebar-dispatch");
+const { createDispatchLedger } = require("../../../components/codex/dispatch");
 
 async function main() {
   const data = new Map(), sent = [];

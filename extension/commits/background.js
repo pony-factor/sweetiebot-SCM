@@ -418,7 +418,7 @@ function registerBackgroundCommit(vscode, context, showSensitiveReview) {
     }
     const assertStandaloneCheckout = () => {
       if (!options.expectedHead && options.expectedPaths === undefined) return;
-      const snapshot = require('../codex/experimental-sidebar-scm').repositorySnapshot(repository, root.fsPath);
+      const snapshot = require(require('../ui/component-path').componentPath('codex', 'scm')).repositorySnapshot(repository, root.fsPath);
       if (!snapshot || snapshot.head !== options.expectedHead || snapshot.branch !== expectedBranch) {
         throw new Error('The standalone checkout changed; review before committing.');
       }

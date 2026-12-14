@@ -464,12 +464,12 @@ async function activate(context) {
     throw error;
   }
   require('./privacy-audit').registerPrivacyAudit(vscode, context);
-  require('./codex/experimental-sidebar').registerExperimentalCodex(vscode, context);
-  // The canonical runtime is bundled in the companion's extension subtree.
-  const standaloneScm = path.join(__dirname, 'standalone-scm');
+  const { componentPath } = require('./ui/component-path');
+  require(componentPath('codex', 'sidebar')).registerExperimentalCodex(vscode, context);
+  const standaloneScm = componentPath('scm');
   const enabled = key => () => vscode.workspace.isTrusted && !vscode.env.remoteName &&
     vscode.workspace.getConfiguration('sweetiebot').inspect?.(key)?.globalValue === true;
-  require('./standalone-scm/extension').activate(context, {
+  require(componentPath('scm', 'extension')).activate(context, {
     assetUri: vscode.Uri.file(standaloneScm),
     companionRoot: __dirname,
     viewId: 'sweetiebot.standaloneScm',

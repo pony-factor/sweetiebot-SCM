@@ -3,11 +3,11 @@
 const assert = require("node:assert/strict");
 const { EventEmitter } = require("node:events");
 const { PassThrough } = require("node:stream");
-const { AppServer, registerExperimentalCodex, sidebarHtml, checkAccount, permitsWorkspaceWrite } = require("../../extension/codex/experimental-sidebar");
+const { AppServer, registerExperimentalCodex, sidebarHtml, checkAccount, permitsWorkspaceWrite } = require("../../../components/codex/sidebar");
 
-const { webviewMain } = require("../../extension/codex/experimental-sidebar-view");
-const { registerConversationAdapter } = require("../../extension/codex/experimental-sidebar-adapter");
-const { normalizeModels, projectItem, projectPlan, workspaceFile, attachmentFor, parseFileReference } = require("../../extension/codex/experimental-sidebar-features");
+const { webviewMain } = require("../../../components/codex/view");
+const { registerConversationAdapter } = require("../../../components/codex/adapter");
+const { normalizeModels, projectItem, projectPlan, workspaceFile, attachmentFor, parseFileReference } = require("../../../components/codex/features");
 
 function testRenderer() {
   const posted = [];

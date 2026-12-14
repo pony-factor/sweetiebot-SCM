@@ -1,7 +1,7 @@
 "use strict";
 
 const assert = require("node:assert/strict");
-const { modelSnapshot, relativePath, repositorySnapshot, completedReceipt, eligibleAutomatic } = require("../../extension/codex/experimental-sidebar-scm");
+const { modelSnapshot, relativePath, repositorySnapshot, completedReceipt, eligibleAutomatic } = require("../../../components/codex/scm");
 
 const cwd = "/work";
 const repository = { rootUri: { scheme: "file", fsPath: cwd }, state: {

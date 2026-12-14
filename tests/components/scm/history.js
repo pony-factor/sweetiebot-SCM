@@ -1,7 +1,7 @@
 "use strict";
 const test = require("node:test");
 const assert = require("node:assert/strict");
-const { parseLog, parseFiles, layout, createHistory } = require("./history");
+const { parseLog, parseFiles, layout, createHistory } = require("../../../components/scm/history");
 const ids = ["a", "b", "c", "d", "e"].map(value => value.repeat(40));
 const [a, b, c, d, e] = ids;
 function record(sha, parents = [], subject = "subject") {

@@ -1,7 +1,7 @@
 "use strict";
 
 const { randomBytes } = require("node:crypto");
-const { renderConversationMarkdown } = require("./experimental-sidebar-markdown");
+const { renderConversationMarkdown } = require("./markdown");
 
 function sidebarHtml() {
   const nonce = randomBytes(24).toString("hex");
