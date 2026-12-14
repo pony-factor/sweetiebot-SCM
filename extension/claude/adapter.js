@@ -24,11 +24,13 @@ function createClaudeAdapter({ prepareRuntime, authorized, onEvent, receipts, ma
       effort: false, attachments: false, approvals: false, usage: false }
   });
 
-  async function submit(scope, requestId, text) {
+  async function submit(scope, requestId, text, model) {
     const identity = sessionIdentity(scope);
     if (!available() || active || identity?.provider !== "claude" || !UUID.test(identity.sessionId) ||
         typeof requestId !== "string" || !UUID.test(requestId) || typeof text !== "string" ||
         !text.trim() || text.length > 100000 || authorized(identity) !== true) return { status: "not-admitted" };
+    if (model !== undefined && (typeof model !== "string" || !/^[A-Za-z0-9][A-Za-z0-9._:+/-]{0,255}$/.test(model)))
+      return { status: "not-admitted" };
     if (receipts.read(identity).status !== "empty") return { status: "not-admitted" };
     const lifecycle = createSessionLifecycle(identity, { streamText: true, cancel: true });
     if (!lifecycle.reserve(requestId)) return { status: "not-admitted" };
@@ -54,18 +56,25 @@ function createClaudeAdapter({ prepareRuntime, authorized, onEvent, receipts, ma
         lifecycle.reject(requestId, identity);
         return { status: "not-admitted" };
       }
+      // The reviewed host supplies account-scoped SDK model discovery.
+      if (model !== undefined) {
+        if (typeof runtime.supportedModels !== "function") return { status: "not-admitted" };
+        const models = await runtime.supportedModels();
+        if (!current() || entry.controller.signal.aborted || !Array.isArray(models) || models.length > 256 ||
+            models.filter(item => item?.value === model).length !== 1) return { status: "not-admitted" };
+      }
       // Reserve one query and one input message. Never forward a raw SDK
       // option object, provider transcript, command, or attachment from UI.
       if (!await receipts.reserve(identity, requestId) || !current() || entry.controller.signal.aborted)
         return { status: "not-admitted" };
       started = true;
       stream = runtime.query({ prompt: singlePrompt(text, requestId),
-        options: textOnlyOptions(runtime, identity.sessionId, entry.controller) });
+        options: textOnlyOptions(runtime, identity.sessionId, entry.controller, model) });
       for await (const message of stream) {
         if (!current()) throw Error("Claude ownership changed");
         if (terminal) throw Error("Unexpected message after Claude result");
         if (!initialized) {
-          if (!validInit(message, runtime, identity.sessionId)) throw Error("Unverified Claude initialization");
+          if (!validInit(message, runtime, identity.sessionId, model)) throw Error("Unverified Claude initialization");
           initialized = true;
           if (lifecycle.admit(requestId, identity) === null) throw Error("Claude admission failed");
           continue;

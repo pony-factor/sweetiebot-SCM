@@ -33,6 +33,42 @@ async function main() {
     }
   });
   assert.equal((await createAntigravityAdapter().submit(scope, id, "prompt")).status, "not-admitted");
+  const option = currentValue => ({ configOptions: [{ id: "model", category: "model", type: "select",
+    currentValue, options: [{ value: "default" }, { value: "selected" }] }] });
+  const select = (response, authRequired = false) => {
+    const methods = [];
+    const adapter = createAntigravityAdapter({ authorized: () => true, onEvent() {},
+      prepareRuntime: async () => ({ cwd: "/isolated", accountScope: scope.accountScope, agentVersion: "1.5.2",
+        async request(method, params) {
+          methods.push(method);
+          if (method === "initialize") return init;
+          if (method === "session/new") {
+            if (authRequired) throw Object.assign(Error("authentication required"), { code: -32000 });
+            return { sessionId: wire, ...option("default") };
+          }
+          if (method === "session/set_config_option") {
+            assert.deepEqual(params, { sessionId: wire, configId: "model", value: "selected" });
+            return response;
+          }
+          if (method === "session/prompt") return { stopReason: "end_turn" };
+          throw Error("Unexpected method");
+        }, notify() {}, async dispose() {}
+      })
+    });
+    return { adapter, methods };
+  };
+  const selected = select(option("selected"));
+  assert.equal((await selected.adapter.submit(scope, id, "prompt", "selected")).status, "completed");
+  assert.deepEqual(selected.methods, ["initialize", "session/new", "session/set_config_option", "session/prompt"]);
+  const unconfirmed = select(option("default"));
+  assert.equal((await unconfirmed.adapter.submit(scope, id, "prompt", "selected")).status, "not-admitted");
+  assert.equal(unconfirmed.methods.includes("session/prompt"), false);
+  const missing = select(option("selected"));
+  assert.equal((await missing.adapter.submit(scope, id, "prompt", "unknown")).status, "not-admitted");
+  assert.deepEqual(missing.methods, ["initialize", "session/new"]);
+  const unauthenticated = select(null, true);
+  assert.equal((await unauthenticated.adapter.submit(scope, id, "prompt")).status, "authentication-required");
+  assert.deepEqual(unauthenticated.methods, ["initialize", "session/new"]);
   const good = make(h => { h.notification("session/update", update()); return { stopReason: "end_turn" }; });
   assert.equal(good.discover().available, false);
   assert.equal(prepared, 0);

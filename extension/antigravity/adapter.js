@@ -2,7 +2,7 @@
 
 const { createSessionLifecycle, sessionIdentity, sessionKey } = require("../agents/contract");
 const { initializeParams, validSessionId, validInitialize, sessionParams,
-  promptParams, deniedPermission, textUpdate } = require("./transport");
+  promptParams, modelOption, deniedPermission, textUpdate } = require("./transport");
 
 // Offline-testable ACP v1 bridge. A production host must supply a verified
 // isolated, text-only runtime, authenticated account scope, bounded transport
@@ -18,11 +18,13 @@ function createAntigravityAdapter({ prepareRuntime, authorized, onEvent, receipt
   const discover = () => ({ provider: "antigravity", available: false, capabilities,
     reason: "Isolated official ACP runtime, account, and effective policy remain unverified." });
 
-  async function submit(scope, requestId, text) {
+  async function submit(scope, requestId, text, model) {
     const identity = sessionIdentity(scope);
     if (!available() || active || identity?.provider !== "antigravity" ||
         !validSessionId(requestId) || typeof text !== "string" ||
         !text.trim() || text.length > 100000 || authorized(identity) !== true)
+      return { status: "not-admitted" };
+    if (model !== undefined && (typeof model !== "string" || !/^[A-Za-z0-9][A-Za-z0-9._:+/-]{0,255}$/.test(model)))
       return { status: "not-admitted" };
     if (receipts.read(identity).status !== "empty") return { status: "not-admitted" };
     const lifecycle = createSessionLifecycle(identity, capabilities);
@@ -74,10 +76,29 @@ function createAntigravityAdapter({ prepareRuntime, authorized, onEvent, receipt
       const initialized = await runtime.request("initialize", initializeParams());
       ensureCurrent();
       if (!validInitialize(initialized, runtime)) return { status: "not-admitted" };
-      const session = await runtime.request("session/new", sessionParams(runtime.cwd));
+      let session;
+      try { session = await runtime.request("session/new", sessionParams(runtime.cwd)); }
+      catch (error) {
+        ensureCurrent();
+        // Explicit native sign-in is a separate operation; never auto-retry.
+        if (error?.code === -32000) return { status: "authentication-required" };
+        throw error;
+      }
       ensureCurrent();
       if (!validSessionId(session?.sessionId)) return { status: "not-admitted" };
       entry.serverSession = session.sessionId;
+      if (model !== undefined) {
+        const option = modelOption(session, model);
+        if (!option) return { status: "not-admitted" };
+        if (option.current !== model) {
+          const configured = await runtime.request("session/set_config_option", {
+            sessionId: entry.serverSession, configId: option.id, value: model
+          });
+          ensureCurrent();
+          const confirmed = modelOption(configured, model);
+          if (!confirmed || confirmed.id !== option.id || confirmed.current !== model) return { status: "not-admitted" };
+        }
+      }
       if (lifecycle.admit(requestId, identity) === null) throw Error("ACP admission failed");
       if (!await receipts.reserve(identity, requestId)) return { status: "not-admitted" };
       ensureCurrent();

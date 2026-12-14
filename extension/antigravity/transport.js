@@ -13,6 +13,19 @@ const validInitialize = (response, runtime) => response?.protocolVersion === 1 &
   response.agentInfo?.version === runtime.agentVersion;
 const sessionParams = cwd => ({ cwd, mcpServers: [] });
 const promptParams = (sessionId, text) => ({ sessionId, prompt: [{ type: "text", text }] });
+// Only use an unambiguous advertised model selector.
+function modelOption(response, value) {
+  if (typeof value !== "string" || !/^[A-Za-z0-9][A-Za-z0-9._:+/-]{0,255}$/.test(value) ||
+      !Array.isArray(response?.configOptions) || response.configOptions.length > 256) return null;
+  const models = response.configOptions.filter(item => item?.category === "model");
+  if (models.length !== 1) return null;
+  const option = models[0];
+  if (option.type !== "select" || !validSessionId(option.id) ||
+      response.configOptions.filter(item => item?.id === option.id).length !== 1 ||
+      !Array.isArray(option.options) || option.options.length > 256 ||
+      option.options.filter(item => item?.value === value).length !== 1) return null;
+  return { id: option.id, current: option.currentValue };
+}
 const deniedPermission = () => ({ outcome: { outcome: "cancelled" } });
 
 function textUpdate(params, sessionId) {
@@ -28,4 +41,4 @@ function textUpdate(params, sessionId) {
 }
 
 module.exports = { initializeParams, validSessionId, validInitialize, sessionParams,
-  promptParams, deniedPermission, textUpdate };
+  promptParams, modelOption, deniedPermission, textUpdate };

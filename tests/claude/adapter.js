@@ -30,6 +30,16 @@ async function main() {
     },
     async dispose() { disposals++; }
   });
+  const selectedRuntime = async () => ({ ...await runtime([init, delta, result])(),
+    supportedModels: async () => [{ value: "fixture-model" }] });
+  const selected = createClaudeAdapter({ prepareRuntime: selectedRuntime, authorized: () => true, onEvent() {} });
+  assert.equal((await selected.submit(scope, id, "prompt", "fixture-model")).status, "completed");
+  assert.equal(seenOptions.model, "fixture-model");
+  const rejected = createClaudeAdapter({ prepareRuntime: selectedRuntime, authorized: () => true, onEvent() {} });
+  const beforeRejected = calls;
+  assert.equal((await rejected.submit(scope, id, "prompt", "unknown")).status, "not-admitted");
+  assert.equal(calls, beforeRejected);
+  calls = 0; disposals = 0;
   const adapter = createClaudeAdapter({ prepareRuntime: runtime([init, delta, result]), authorized: () => allowed, onEvent: event => events.push(event) });
   assert.equal(adapter.discover().available, false);
   assert.equal(calls, 0);
