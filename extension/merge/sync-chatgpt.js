@@ -501,7 +501,18 @@ async function prepareChatGPTSyncPreview(vscode, repository, { branch, head, tar
                         // Cross-run evidence can only be verified against the
                         // complete candidate after all runs have returned.
                         if (!proposal.changeAudit.some(item => item.evidencePath && !names.has(item.evidencePath))) {
-                          await verifyChangeInventory(root, run.inventory, candidateSnapshot(proposal), proposal.changeAudit);
+                          try {
+                            await verifyChangeInventory(root, run.inventory, candidateSnapshot(proposal), proposal.changeAudit);
+                          } catch (error) {
+                            if (error.auditFindings && !cancelled && !finished) {
+                              receive({ ...proposal, auditFailure: {
+                                stage: runs.length === 1 ? 'Independent review' :
+                                  'Independent review (run ' + (index + 1) + ' of ' + runs.length + ')',
+                                findings: error.auditFindings
+                              } });
+                            }
+                            throw error;
+                          }
                         }
                         if (cancelled || finished) throw Error('This conflict review run has ended.');
                         receive(proposal);
@@ -541,6 +552,7 @@ async function prepareChatGPTSyncPreview(vscode, repository, { branch, head, tar
             await previousBrowser?.().catch(() => {});
             const batch = await result;
             if (!batch || cancelled) return undefined;
+            if (batch.auditFailure) return batch;
             candidates.push(...batch.candidates);
             decisions.push(...batch.decisions);
             changeAudit.push(...batch.changeAudit);
@@ -561,10 +573,16 @@ async function prepareChatGPTSyncPreview(vscode, repository, { branch, head, tar
         }
         const combined = { candidates, decisions: runs.length === 1 ? decisions : combineRunDecisions(decisions),
           changeAudit: validateChangeAudit(changeAudit) };
-        const { nonVerbatim } = await verifyChangeInventory(root, changeInventory,
-          candidateSnapshot(combined), combined.changeAudit);
-        if (cancelled) return undefined;
-        return { ...combined, nonVerbatim };
+        try {
+          const { nonVerbatim } = await verifyChangeInventory(root, changeInventory,
+            candidateSnapshot(combined), combined.changeAudit);
+          return cancelled ? undefined : { ...combined, nonVerbatim };
+        } catch (error) {
+          if (!error.auditFindings) throw error;
+          return cancelled ? undefined : { ...combined, auditFailure: {
+            stage: 'Final integration audit', findings: error.auditFindings
+          } };
+        }
       } finally { cancel.dispose(); }
     });
     if (!proposal) return undefined;
@@ -587,7 +605,7 @@ async function prepareChatGPTSyncPreview(vscode, repository, { branch, head, tar
       bridge = undefined; // The local review now owns both browser receipts.
     }
     return { version: 1, branch, head, files: candidates, decisions: proposal.decisions,
-      nonVerbatim: proposal.nonVerbatim };
+      nonVerbatim: proposal.nonVerbatim, auditFailure: proposal.auditFailure };
   } finally { disposeBridges(); }
 }
 
