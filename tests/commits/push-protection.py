@@ -13,8 +13,9 @@ sys.path[:0] = [str(ROOT / 'scripts'), str(ROOT)]
 import importaliases
 importaliases.install()
 
-from push_protection import BLOCK_PREFIX, navigate_review, read_review, review_action, review_path, run_git_push
-from sensitive_policy import FILE_POLICY_LIMITS, POLICY_KEY
+from push_protection import (BLOCK_PREFIX, SELF_TEST_SCOPES, assess, navigate_review, publication_environment,
+                             read_review, review_action, review_path, run_git_push)
+from sensitive_policy import FILE_POLICY_LIMITS, POLICY_KEY, destination_scopes
 import background_commit as worker
 from tests.fixtures.background_commit_support import BackgroundCommitFixture
 
@@ -29,6 +30,39 @@ class PublicationTests(BackgroundCommitFixture):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn(BLOCK_PREFIX, result.stderr)
         self.assertNotIn(SYNTHETIC, result.stderr)
+
+    def test_self_test_fixture_exempts_only_registered_blob_at_own_destination(self):
+        fixture = self.repo / 'fixture.txt'
+        fixture.write_text('Synthetic test data\npassword=' + SYNTHETIC + '\n')
+        self.git('add', fixture.name)
+        self.git('commit', '-qm', 'Add synthetic test fixture')
+        approved_commit = self.git('rev-parse', 'HEAD').encode()
+        approved_blob = self.git('rev-parse', 'HEAD:' + fixture.name).encode()
+        _, env = publication_environment()
+
+        with patch('push_protection.SELF_TEST_BLOBS', frozenset({approved_blob})):
+            own = assess('/usr/bin/git', (approved_commit,), (), env, SELF_TEST_SCOPES)
+            self.assertEqual([], own['findings'])
+            self.assertEqual([], own['issues'])
+            other_scope = destination_scopes('https://github.com/fixture/other.git')
+            other = assess('/usr/bin/git', (approved_commit,), (), env, other_scope)
+            self.assertIn('password', {item['rule'] for item in other['findings']})
+
+            fixture.write_text(fixture.read_text() + '\n# Changed fixture\n')
+            self.git('add', fixture.name)
+            self.git('commit', '-qm', 'Edit synthetic test fixture')
+            changed = self.git('rev-parse', 'HEAD').encode()
+            findings = assess('/usr/bin/git', (changed,), (), env, SELF_TEST_SCOPES)['findings']
+            self.assertEqual(['password'], [item['rule'] for item in findings])
+            self.assertNotEqual(approved_blob.decode(), findings[0]['target']['oid'])
+
+            with patch.dict(os.environ, {'GIT_CONFIG_GLOBAL': str(self.root / 'global-git-config')}):
+                self.git('config', '--global', POLICY_KEY, json.dumps({'global': {'customPatterns': [
+                    {'id': 'fixture-password', 'regex': 'password='}
+                ]}}))
+                _, custom_env = publication_environment()
+                findings = assess('/usr/bin/git', (approved_commit,), (), custom_env, SELF_TEST_SCOPES)['findings']
+            self.assertEqual(['custom.fixture-password'], [item['rule'] for item in findings])
 
     def test_history_keeps_secret_deleted_at_tip_and_no_verify_does_not_bypass(self):
         self.git('commit', '-qm', 'Public initial commit')

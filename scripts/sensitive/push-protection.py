@@ -48,6 +48,10 @@ OID = re.compile(rb'(?:[0-9a-f]{40}|[0-9a-f]{64})\Z')
 IDENTITY = re.compile(rb'^(?:author|committer|tagger) [^<>\n]* <[^<>\n]+> \d+ [+-]\d{4}$')
 ATTRIBUTION_TRAILER = re.compile(rb'^(?i:co-authored-by|signed-off-by): [^<>\n]* <[^<>\n]+>$')
 GIT_TRAILER = re.compile(rb'^[a-zA-Z][a-zA-Z0-9-]*: .+$')
+# Exact synthetic test vectors from tests/commits/sensitive-scan.py. A new blob
+# must be reviewed before it can be added, regardless of its path or comments.
+SELF_TEST_SCOPES = destination_scopes('https://github.com/pony-factor/sweetiebot-SCM.git')
+SELF_TEST_BLOBS = frozenset({b'8fad661fc081f3fcfc61502613fb2be00cf11f47'})
 
 
 class ProtectionIncomplete(RuntimeError):
@@ -330,7 +334,8 @@ def review_targets(objects):
     return targets, path_targets
 
 
-def scan_graph(objects, *, scanner, policy, endpoint, cache, targets, path_targets, fingerprints):
+def scan_graph(objects, *, scanner, policy, endpoint, cache, targets, path_targets, fingerprints,
+               fixture_blobs=()):
     report = Report(accept=policy.accepts)
     paths, media, documents = {}, [], []
     object_locations = {}
@@ -368,6 +373,8 @@ def scan_graph(objects, *, scanner, policy, endpoint, cache, targets, path_targe
                 if '' not in formats and not binary_key(data) and (text_content(data) is None or len(data) > MAX_BYTES):
                     continue
         result = scanner.scan(data, index, fingerprints[oid])
+        if kind == b'blob' and oid in fixture_blobs:
+            result.findings[:] = [finding for finding in result.findings if finding.rule.startswith('custom.')]
         if kind in (b'commit', b'tag') and not policy.strict_public:
             attributed = attribution_lines(data)
             result.findings[:] = [finding for finding in result.findings
@@ -435,12 +442,13 @@ def assess(real_git, roots, excluded, env, scopes=(), *, refresh=False):
     home = commit_jobs_directory()
     endpoint = configured_ollama_endpoint()
     fingerprints = {oid: object_fingerprint(oid, data) for oid, _, data in objects}
+    fixture_blobs = SELF_TEST_BLOBS.intersection(fingerprints) if tuple(scopes) == SELF_TEST_SCOPES else ()
     with ScanCache(home / 'sensitive-cache', refresh=refresh) as cache:
         scanner = ObjectScanner(policy.scanner(rules), policy, cache)
 
         def collect():
             report, locations = scan_outgoing(roots, excluded, env, objects, scanner, policy,
-                                              endpoint, home / 'media-runtime', fingerprints, binary)
+                                              endpoint, home / 'media-runtime', fingerprints, binary, fixture_blobs)
             rows = []
             for finding in report.findings:
                 row = asdict(finding)
@@ -451,19 +459,20 @@ def assess(real_git, roots, excluded, env, scopes=(), *, refresh=False):
         if binary and policy.credentials:
             evidence = collect()
         else:
-            signature = [policy.fingerprint, scanner.signature, [fingerprint.decode('ascii')
-                                                                 for fingerprint in fingerprints.values()]]
+            signature = [policy.fingerprint, scanner.signature, sorted(oid.decode('ascii') for oid in fixture_blobs),
+                         [fingerprint.decode('ascii') for fingerprint in fingerprints.values()]]
             evidence = cache.reuse_plan('push', signature, collect, (policy.textModel, policy.visionModel), endpoint)
     return {'inventory': inventory, **evidence, **details}
 
 
-def scan_outgoing(roots, excluded, env, objects, scanner, policy, endpoint, media_cache, fingerprints, binary):
+def scan_outgoing(roots, excluded, env, objects, scanner, policy, endpoint, media_cache, fingerprints, binary,
+                  fixture_blobs):
     from ai_commit import git_config_string
 
     targets, path_targets = review_targets(objects)
     report, locations = scan_graph(objects, scanner=scanner, policy=policy, endpoint=endpoint,
                                    cache=media_cache, targets=targets, path_targets=path_targets,
-                                   fingerprints=fingerprints)
+                                   fingerprints=fingerprints, fixture_blobs=fixture_blobs)
     if binary and policy.credentials:
         tree_by_commit = {oid: data.split(b'\n', 1)[0][5:] for oid, kind, data in objects
                           if kind == b'commit' and data.startswith(b'tree ')}
