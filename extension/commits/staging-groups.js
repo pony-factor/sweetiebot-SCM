@@ -212,18 +212,6 @@ async function registerStagingGroups(vscode, context) {
   const api = (await extension.activate()).getAPI(1);
   const repositories = new Map();
   let disposed = false;
-  let treeModeRequest;
-  const treeModeKey = 'sweetiebot.stagingGroups.treeModeInitialized.v1';
-
-  function initializeTreeMode() {
-    if (treeModeRequest || context.workspaceState.get(treeModeKey, false)) return;
-    // The SCM view owns the presentation; keep the real resource URIs intact.
-    // Initialize once per workspace, then respect subsequent manual view changes.
-    treeModeRequest = Promise.resolve()
-      .then(() => vscode.commands.executeCommand('workbench.scm.action.setTreeViewMode'))
-      .then(() => context.workspaceState.update(treeModeKey, true))
-      .catch(error => console.warn('Sweetiebot could not initialize the SCM tree view:', error.message));
-  }
 
   const keyFor = state => 'sweetiebot.stagingGroups.v1:' +
     JSON.stringify([state.repo.rootUri.fsPath, state.snapshot.branch]);
@@ -288,7 +276,6 @@ async function registerStagingGroups(vscode, context) {
       state.provider = vscode.scm.createSourceControl(providerId,
         'Sweetiebot Staging Groups (native Git commits all)', state.repo.rootUri);
       state.provider.inputBox.visible = false;
-      initializeTreeMode();
       state.groups = [1, 2, 3].map(number => {
         const group = state.provider.createResourceGroup('stage' + number, 'Staged Changes ' + number);
         group.hideWhenEmpty = true;
