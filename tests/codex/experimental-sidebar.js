@@ -33,7 +33,7 @@ function testRenderer() {
     focus() { document.activeElement = this; }
     requestSubmit() { this.onsubmit({ preventDefault() {} }); }
   }
-  for (const id of ["tabs", "filter", "messages", "chat-title", "status", "composer", "draft", "send", "stop", "reconnect", "rename", "close", "new", "scm", "commit", "commitAttributed", "settings", "history", "model", "permissions", "attach", "attachSelection", "clearAttachments", "attachments", "attachmentItems", "saveDraft", "draftStatus", "promptPrevious", "promptNext", "diff", "fallback", "resumeId", "thread-id", "worktree", "elapsed", "usagePanel", "accountInfo", "quotaInfo", "tokenInfo", "refreshUsage", "manageAccount", "olderMessages", "newerMessages", "messagePage", "queue-panel", "queue-title", "queue-items", "queue", "queuePause", "queueResume", "queue-editor", "queueEditText", "queueEditCancel", "queueEditSave", "refreshIntegrations", "reloadMcp", "integrationStatus", "mcpServers", "skillsList", "appsList", "pluginsList", "instructionSources", "integrationSelection", "clearSkill"]) {
+  for (const id of ["tabs", "filter", "messages", "chat-title", "status", "composer", "draft", "send", "stop", "reconnect", "rename", "close", "new", "scm", "commit", "commitAttributed", "settings", "history", "model", "permissions", "attach", "attachSelection", "clearAttachments", "attachments", "attachmentItems", "saveDraft", "draftStatus", "promptPrevious", "promptNext", "diff", "fallback", "resumeId", "thread-id", "worktree", "elapsed", "usagePanel", "integrationsPanel", "accountInfo", "quotaInfo", "tokenInfo", "refreshUsage", "manageAccount", "olderMessages", "newerMessages", "messagePage", "queue-panel", "queue-title", "queue-items", "queue", "queuePause", "queueResume", "queue-editor", "queueEditText", "queueEditCancel", "queueEditSave", "refreshIntegrations", "reloadMcp", "integrationStatus", "mcpServers", "skillsList", "appsList", "pluginsList", "instructionSources", "integrationSelection", "clearSkill"]) {
     elements.set(id, new Element());
   }
   const el = id => elements.get(id);
@@ -115,6 +115,17 @@ function testRenderer() {
   assert.equal(el("draft").value, "Earlier prompt");
   el("promptNext").onclick();
   assert.equal(el("draft").value, "New draft");
+  receiveState([a, { ...b, provider: "claude", providerLabel: "Claude", messages: [{ role: "Assistant", text: "**Reply**", files: ["notes.txt"] }] }]);
+  assert.equal(el("draft").placeholder, "Ask Claude…");
+  assert.equal(el("usagePanel").hidden, true);
+  assert.equal(el("integrationsPanel").hidden, true);
+  assert.equal(el("permissions").disabled, true);
+  assert.equal(el("attach").disabled, true);
+  assert.equal(el("messages").children[0].children[0].textContent, "Claude");
+  assert.equal(el("messages").children[0].children.length, 3);
+  receiveState([a, { ...b, messages: [{ role: "You", text: "Earlier prompt" }], attachments: ["notes.txt"] }]);
+  assert.equal(el("usagePanel").hidden, false);
+  assert.equal(el("integrationsPanel").hidden, false);
   el("attachmentItems").children[0].onclick();
   assert.deepEqual(posted.at(-1), { type: "removeAttachment", key: "b", index: 0, name: "notes.txt" });
   el("attachSelection").onclick();
@@ -332,7 +343,7 @@ async function testSharedHost() {
       onDidChangeWorkspaceFolders: dispose
     },
     commands: { registerCommand(name, fn) { handlers.set(name, fn); return dispose(); } },
-    window: { registerWebviewViewProvider(_id, value) { provider = value; return dispose(); }, async showWarningMessage(_message, _options, action) { return action === "Enable for this chat" ? action : undefined; } }
+    window: { registerWebviewViewProvider(_id, value) { provider = value; return dispose(); }, async showQuickPick(items) { return items[0]; }, async showWarningMessage(_message, _options, action) { return action === "Enable for this chat" ? action : undefined; } }
   };
   const context = { subscriptions: [], workspaceState: { get: key => state.get(key), update: async (key, value) => state.set(key, value) } };
   const factory = (directory, notify, exit) => {
@@ -503,6 +514,7 @@ async function main() {
   let failSave = false;
   let allowWritePolicy = false;
   let signedIn = true;
+  let selectedProvider = "codex";
   let fallbackShown = false;
   const responses = [];
   const promptInputs = [];
@@ -546,6 +558,7 @@ async function main() {
         return options?.modal && confirmCommit ? "Continue" : undefined;
       },
       async showQuickPick(items, options = {}) {
+        if (options.title === "Choose a coding provider") return items.find(item => item.id === selectedProvider);
         if (options.title === "Review Codex permission request") return items.find(item => item.value === permissionChoice);
         return items[0];
       },
@@ -636,10 +649,17 @@ async function main() {
   await receive({ type: "fallback" });
   assert.equal(fallbackShown, true);
   assert.deepEqual(commands.pop(), ["workbench.action.openSettings", "sweetiebot.experimentalCodexSidebar"]);
+  for (const unavailable of ["claude", "antigravity", "cancelled"]) {
+    selectedProvider = unavailable;
+    await receive({ type: "new" });
+    assert.equal(servers.length, 0);
+  }
+  selectedProvider = "codex";
   await receive({ type: "new" });
   await receive({ type: "new" });
   assert.equal(servers.length, 2);
   assert.equal(latest().length, 2);
+  assert.ok(latest().every(tab => tab.provider === "codex" && tab.providerLabel === "Codex"));
   for (const s of servers) {
     assert.deepEqual(s.calls[0], { method: "account/read", params: { refreshToken: false } });
     assert.equal(s.calls[1].params.sandbox, "read-only");
