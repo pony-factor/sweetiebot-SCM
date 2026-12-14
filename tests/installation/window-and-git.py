@@ -631,13 +631,22 @@ repository.exec = async (args, {env}) => {
         script = """
 const assert = require('node:assert/strict');
 const requests=[];
+const preferenceRequests=[];
+let pushDefault = false;
+let preferenceFailure = false;
 let hasCompanion = true;
 let result = {queued: true};
 const api = {
     Uri: {file: path => path},
     extensions: {getExtension: id => hasCompanion && id === 'pony-factor.sweetiebot-scm'},
-    workspace: {isTrusted: true, getConfiguration: section => section === 'sweetiebot' ? {get: () => ({'/test': true})} : undefined},
+    workspace: {isTrusted: true, getConfiguration: () => undefined},
     commands: {async executeCommand(id, root, options) {
+        if (id === 'sweetiebot.pushAfterCommit') {
+            preferenceRequests.push(root);
+            if (preferenceFailure) throw new Error('Push preference unavailable');
+            return root === '/test' || pushDefault;
+        }
+        assert.equal(id, 'sweetiebot.queueCommit');
         requests.push(options);
         return result;
     }}
@@ -675,12 +684,22 @@ assert.equal(repo.nativePostCommitCommand, null);
 result = {queued: false, pushAfterCommit: true};
 assert.equal(await repo.commit('Push fallback',{postCommitCommand:null}), 'native');
 assert.equal(repo.nativePostCommitCommand, 'git.push');
+assert.deepEqual(preferenceRequests, [], 'explicit queue results bypass preference lookup');
 result = {queued: false};
 assert.equal(await repo.commit('Remembered checkout', {postCommitCommand:'push'}), 'native');
 assert.equal(repo.nativePostCommitCommand, 'git.push');
 repo.root = '/new-checkout';
 assert.equal(await repo.commit('Unchecked checkout', {postCommitCommand:'push'}), 'native');
 assert.equal(repo.nativePostCommitCommand, null);
+pushDefault = true;
+assert.equal(await repo.commit('Inherited opt-in', {postCommitCommand:'push'}), 'native');
+assert.equal(repo.nativePostCommitCommand, 'git.push');
+assert.equal(await repo.commit('Explicit local fallback', {postCommitCommand:null}), 'native');
+assert.equal(repo.nativePostCommitCommand, null);
+preferenceFailure = true;
+assert.equal(await repo.commit('Preference lookup failed', {postCommitCommand:'push'}), 'native');
+assert.equal(repo.nativePostCommitCommand, null);
+assert.deepEqual(preferenceRequests, ['/test', '/new-checkout', '/new-checkout', '/new-checkout']);
 })().catch(e=>{console.error(e);process.exitCode=1});
 """.replace('SOURCE', installed)
         subprocess.run(['node', '-e', script], check=True, capture_output=True)
