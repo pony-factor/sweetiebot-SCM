@@ -50,7 +50,8 @@ _SCRIPT = """
     background: 'Advisory scans after local commits'
   };
   const modelKeys = ['textModel', 'visionModel'];
-  const listKeys = ['publicEmails', 'contributorIdentities', 'prohibitedExtensions', 'prohibitedDirectories'];
+  const listKeys = ['publicEmails', 'contributorIdentities', 'prohibitedExtensions', 'prohibitedDirectories',
+    'syntheticFixtureDigests'];
   const fileLimits = {maxFileBytes: ['Maximum file size (bytes)', 12582912],
     maxPathBytes: ['Maximum path length (bytes)', 260]};
 
@@ -170,7 +171,9 @@ _SCRIPT = """
       ['publicEmails', 'Public email addresses (one per line)', 'support@your-company.com'],
       ['contributorIdentities', 'Approved contributor identities (one per line)', 'Name <contributor@your-company.com>'],
       ['prohibitedExtensions', 'Additional prohibited extensions (one per line)', '.backup'],
-      ['prohibitedDirectories', 'Additional prohibited directories (one per line)', 'private-exports']
+      ['prohibitedDirectories', 'Additional prohibited directories (one per line)', 'private-exports'],
+      ...(scope === 'repository' ? [['syntheticFixtureDigests',
+        'Approved synthetic fixture SHA-256 digests (one per line)', 'SHA-256 of the reviewed Git blob']] : [])
     ]) {
       const input = document.createElement('textarea');
       input.rows = 2;

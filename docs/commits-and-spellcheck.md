@@ -51,6 +51,8 @@ Use the **Public and unknown visibility** policy to enable additional detectors 
 
 Add exact public email addresses or exact `Name <email>` contributor identities at the narrowest applicable scope. Entries inherit from broader scopes. A contributor entry matches the exact name and address together. These allowlists apply to the built-in email detector. Credential rules, custom patterns, and contextual classifiers can still report the surrounding content.
 
+To exclude built-in push findings for a synthetic fixture, put `# sweetiebot: synthetic-fixture` at the top of the file and add the reviewed Git blob’s SHA-256 digest to **Approved synthetic fixture SHA-256 digests** in that destination’s repository policy. Use `//` for JavaScript or `<!-- sweetiebot: synthetic-fixture -->` for Markdown. Compute the digest of a committed version with `git cat-file blob HEAD:path/to/fixture | shasum -a 256` and copy the first column. The marker requires an exact digest approval. An edit changes the digest, so review the revised fixture before adding it. Custom rules, configured classifiers, incomplete-scan checks, and file restrictions still apply.
+
 ### File restrictions
 
 Every Sweetiebot push checks the paths introduced or changed in outgoing history. This includes merges, renames, copies, and files removed in a later commit. These restrictions block publication even in audit mode, and one-time authorization cannot bypass them.

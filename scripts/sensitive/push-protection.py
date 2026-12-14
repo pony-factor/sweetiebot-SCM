@@ -52,6 +52,11 @@ GIT_TRAILER = re.compile(rb'^[a-zA-Z][a-zA-Z0-9-]*: .+$')
 # must be reviewed before it can be added, regardless of its path or comments.
 SELF_TEST_SCOPES = destination_scopes('https://github.com/pony-factor/sweetiebot-SCM.git')
 SELF_TEST_BLOBS = frozenset({b'8fad661fc081f3fcfc61502613fb2be00cf11f47'})
+FIXTURE_HEADER = re.compile(rb'(?:\xef\xbb\xbf)?(?:\#![^\r\n]*\r?\n)?'
+                            rb'(?:(?:\#|//|--)[ \t]*sweetiebot: synthetic-fixture'
+                            rb'|/\*[ \t]*sweetiebot: synthetic-fixture[ \t]*\*/'
+                            rb'|<!--[ \t]*sweetiebot: synthetic-fixture[ \t]*-->'
+                            rb'|sweetiebot: synthetic-fixture)[ \t]*(?:\r?\n|\Z)')
 
 
 class ProtectionIncomplete(RuntimeError):
@@ -442,7 +447,12 @@ def assess(real_git, roots, excluded, env, scopes=(), *, refresh=False):
     home = commit_jobs_directory()
     endpoint = configured_ollama_endpoint()
     fingerprints = {oid: object_fingerprint(oid, data) for oid, _, data in objects}
-    fixture_blobs = SELF_TEST_BLOBS.intersection(fingerprints) if tuple(scopes) == SELF_TEST_SCOPES else ()
+    fixture_blobs = set()
+    if tuple(scopes) == SELF_TEST_SCOPES:
+        fixture_blobs.update(SELF_TEST_BLOBS.intersection(fingerprints))
+    if policy.fixture_digests:
+        fixture_blobs.update(oid for oid, kind, data in objects if kind == b'blob' and FIXTURE_HEADER.match(data)
+                             and fingerprints[oid].partition(b':')[2] in policy.fixture_digests)
     with ScanCache(home / 'sensitive-cache', refresh=refresh) as cache:
         scanner = ObjectScanner(policy.scanner(rules), policy, cache)
 
