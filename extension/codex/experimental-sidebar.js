@@ -2,6 +2,7 @@
 
 const { spawn } = require("node:child_process");
 const { createProviderRegistry } = require("../agents/registry");
+const { createCodexLifecycle } = require("./experimental-sidebar-lifecycle");
 const { createInterface } = require("node:readline");
 const { sidebarHtml } = require("./experimental-sidebar-view");
 const { projectAccount, projectLimits, projectTokenUsage, createTurnKeepAwake } = require("./experimental-sidebar-usage");
@@ -737,12 +738,20 @@ function registerExperimentalCodex(vscode, context, makeServer,
         item = { role: "Codex", id: params.itemId, turnId: tab.turnId, text: "" };
         tab.messages.push(item);
       }
+      if (method === "item/agentMessage/delta" && !tab.turnLifecycle?.text(tab.turnId, params.delta)) {
+        server.close("Could not correlate Codex text; reconnect before retrying");
+        return;
+      }
       item.text = bounded(item.text + params.delta);
     } else if (method === "turn/diff/updated" && tab.turnId && params.turnId === tab.turnId) {
       tab.diff = bounded(params.diff, MAX_DIFF);
     } else if (method === "error" && (!params.turnId || params.turnId === tab.turnId)) {
       tab.status = (params.willRetry ? "Retrying: " : "Error: ") + bounded(params.error?.message, 1000);
     } else if (method === "turn/completed" && tab.turnId && params.turn?.id === tab.turnId) {
+      if (!tab.turnLifecycle?.complete(tab.turnId, params.turn.status)) {
+        server.close("Unverified Codex completion; reconnect before retrying");
+        return;
+      }
       tab.busy = false;
       tab.turnDurationMs = Number.isFinite(tab.turnStartedAt) ? Math.max(0, Date.now() - tab.turnStartedAt) : null;
       tab.turnStartedAt = null;
@@ -786,6 +795,7 @@ function registerExperimentalCodex(vscode, context, makeServer,
     try {
       const connection = {};
       tab.connection = connection;
+      tab.turnLifecycle = null;
       tab.approvalIds = new Set();
       tab.subagentLoads = new Set();
       tab.seenTurns = new Set([tab.completedTurnId, tab.lastCompletion?.turnId].filter(Boolean));
@@ -808,6 +818,7 @@ function registerExperimentalCodex(vscode, context, makeServer,
       }, reason => {
         releaseAfterExit();
         if (tab.connection !== connection) return;
+        tab.turnLifecycle?.disconnect();
         adapterLifecycle?.revoke(tab.threadId);
         tab.status = reason;
         tab.busy = false;
@@ -866,6 +877,7 @@ function registerExperimentalCodex(vscode, context, makeServer,
       if ([...tabs.values()].some(other => other !== tab && other.threadId === thread.id)) throw Error("Duplicate conversation identity");
       if (!resuming && !await acquire(thread.id)) return;
       tab.threadId = thread.id;
+      tab.turnLifecycle = createCodexLifecycle(tab.cwd, thread.id);
       tab.instructionSources = normalizeInstructionSources(result.instructionSources || thread.instructionSources);
       tab.serverModel = modelSnapshot(result.model, result.reasoningEffort);
       tab.verified = true;
@@ -998,13 +1010,13 @@ function registerExperimentalCodex(vscode, context, makeServer,
     tab.status = "Saving turn receipt…";
     render();
     const durable = await persist();
-    if (!durable || !live(tab) || tab.server !== server || server.closed || tab.recovery !== journal) {
+    if (!durable || !live(tab) || tab.server !== server || server.closed || tab.recovery !== journal || !tab.turnLifecycle?.reserve()) {
       if (live(tab) && tab.recovery === journal) {
         if (entry) tab.queue.unshift(entry);
         if (source === "composer" && oldDraft === text) tab.savedDraft = oldDraft;
         tab.recovery = null;
         tab.queuePaused = true;
-        tab.status = "Could not journal the turn; nothing sent";
+        tab.status = "Could not reserve or journal the turn; nothing sent";
         void persist();
       }
       tab.busy = false;
@@ -1029,6 +1041,7 @@ function registerExperimentalCodex(vscode, context, makeServer,
       const result = await tab.server.request("turn/start", { threadId: tab.threadId, input: turnInput, cwd: tab.cwd, ...options, ...(tab.model ? { model: tab.model.model } : {}), ...(tab.effort ? { effort: tab.effort } : {}) });
       const id = result?.turn?.id;
       if (!live(tab) || tab.server !== server || server.closed || tab.recovery !== journal || typeof id !== "string" || !id || tab.seenTurns.has(id)) throw new Error("Unexpected turn identity; reconnect before retrying");
+      if (!tab.turnLifecycle?.admit(id)) throw Error("Could not correlate the Codex request; reconnect before retrying");
       tab.turnId = id;
       journal.turnId = id;
       void persist();
@@ -1436,17 +1449,18 @@ function registerExperimentalCodex(vscode, context, makeServer,
 
   async function interrupt(tab, expectedTurnId) {
     if (!live(tab) || !tab.busy || !tab.turnId || tab.turnId !== expectedTurnId || tab.interrupting || !tab.server || tab.server.closed) return { status: "not-admitted" };
+    if (!tab.turnLifecycle?.cancel(expectedTurnId)) return { status: "not-admitted" };
+    const server = tab.server;
     tab.interrupting = true;
     tab.queuePaused = true;
     try {
       cancelPendingRequests(tab, expectedTurnId);
       render();
-      await tab.server.request("turn/interrupt", { threadId: tab.threadId, turnId: expectedTurnId });
+      await server.request("turn/interrupt", { threadId: tab.threadId, turnId: expectedTurnId });
       return { status: "requested", threadId: tab.threadId, turnId: expectedTurnId };
     } catch (error) {
-      tab.server.close();
-      tab.status = error.message;
-      render();
+      server.close();
+      if (tab.server === server) { tab.status = error.message; render(); }
       return { status: "uncertain", reason: "Reconnect and inspect the thread before retrying." };
     }
   }
