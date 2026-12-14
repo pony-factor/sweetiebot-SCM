@@ -71,7 +71,7 @@ assert.throws(() => guardRemotePublication('repos/owner/repo/contents/fixture.tx
   };
   const plan = await inspectGitPublicationPlan(fakeRun, options);
   assert.equal(inspected[0].args[1], '--inspect-plan');
-  assert.equal(inspected[0].args.at(-2), options.localRef);
+  assert.equal(inspected[0].args.at(-3), options.localRef);
   await withInspectablePublicationPlan(plan, async () => {
     guardRemotePublication(options.endpoint, options.method, body);
   });
@@ -158,6 +158,33 @@ assert.throws(() => guardRemotePublication('repos/owner/repo/contents/fixture.tx
   assert.doesNotMatch(panel.webview.html, /Authorize this push once/);
   dispose();
   assert.deepEqual(blockedDecisions, [false], 'Closing the review only cancels the pending operation');
+  const size = { ...row, rule: 'maximum-file-size', category: 'file-policy', origin: 'file-policy',
+    actualBytes: 12 * 1024 * 1024 + 1, limitBytes: 12 * 1024 * 1024 };
+  const sizeRecord = { ...record, findings: [size] };
+  for (const findings of [[size, row], [size, { ...size, rule: 'prohibited-directory' }]]) {
+    assert.doesNotMatch(reportHtml({ ...sizeRecord, findings, enforcement: 'block' }, '', true), /Publish anyway/);
+  }
+  assert.doesNotMatch(reportHtml({ ...sizeRecord, issues: ['unsupported-binary'] }, '', true), /Publish anyway/);
+  assert.doesNotMatch(reportHtml(sizeRecord), /Publish anyway/);
+  const approvedSizes = [];
+  const sizeRoot = { fsPath: '/disposable/size' };
+  await show(sizeRoot, sizeRecord, (...decision) => approvedSizes.push(decision));
+  assert.match(panel.webview.html, /File size policy review/);
+  assert.match(panel.webview.html, /Publish anyway/);
+  assert.doesNotMatch(panel.webview.html, /Authorize this push once|Open snapshot/);
+  choice = undefined;
+  await receive({ action: 'authorize' });
+  assert.deepEqual(actions, []);
+  assert.deepEqual(approvedSizes, []);
+  dispose();
+  assert.deepEqual(approvedSizes, [[false]]);
+  await show(sizeRoot, sizeRecord, (...decision) => approvedSizes.push(decision));
+  choice = 'Publish anyway';
+  await receive({ action: 'authorize' });
+  assert.deepEqual(actions.pop(), ['authorized', sizeRoot.fsPath, sizeRecord.id]);
+  assert.deepEqual(approvedSizes, [[false], [true, sizeRecord.id]]);
+  dispose();
+  choice = 'Authorize and retry push';
   const pushArgs = ['push', 'origin', commit + ':refs/heads/topic'];
   const invocations = [];
   let matcherId = record.id;

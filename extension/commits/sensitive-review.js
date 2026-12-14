@@ -43,12 +43,19 @@ function groupRows(rows) {
   return commits;
 }
 
+function hasOnlySizeFindings(record) {
+  return Boolean(record?.findings.length) && record.findings.every(finding =>
+    finding.origin === 'file-policy' && finding.rule === 'maximum-file-size');
+}
+
 function reportHtml(record, message = '', canRetry = false) {
   const nonce = randomBytes(16).toString('hex');
   const groups = groupRows(record?.findings || []);
   const complete = record && !record.issues.length;
   const audited = complete && record.enforcement === 'audit';
   const canAuthorize = canRetry && complete && record.findings.length && record.enforcement === 'review';
+  const sizeOnly = hasOnlySizeFindings(record);
+  const title = sizeOnly ? 'File size policy review' : 'Publication security review';
   const commitCount = [...groups.keys()].filter(Boolean).length;
   const objectCount = [...groups.values()].reduce((count, files) => count + files.size, 0);
   const findingCount = record?.findings.length || 0;
@@ -66,18 +73,21 @@ function reportHtml(record, message = '', canRetry = false) {
               if (origin !== 'file-policy' && Number.isSafeInteger(location.line) && location.line > 0) parts.push(`Line ${location.line}`);
               if (origin !== 'file-policy' && LABEL.test(confidence || '')) parts.push(`${confidence} confidence`);
               if (Number.isSafeInteger(actualBytes) && Number.isSafeInteger(limitBytes)) parts.push(`${actualBytes} bytes · Limit ${limitBytes}`);
+              const canOpenSnapshot = target && target.kind !== 'directory' && HEX_ID.test(target.oid || '') &&
+                !(rule === 'maximum-file-size' && actualBytes > 12 * 1024 * 1024);
+              if (rule === 'maximum-file-size' && HEX_ID.test(target?.oid || '')) parts.push('Blob ' + target.oid.slice(0, 12));
               const label = ({ 'prohibited-file-extension': 'Prohibited file extension',
                 'prohibited-directory': 'Prohibited directory', 'maximum-file-size': 'File exceeds size limit',
                 'maximum-file-path-length': 'Path exceeds length limit' })[rule];
               return `<li><div class="finding-label"><strong>${escape(label || (LABEL.test(rule || '') ? rule : 'Sensitive finding'))}</strong>
                   <span class="metadata">${escape([method, ...parts].join(' · '))}</span></div><div class="finding-actions">
-                  ${target && target.kind !== 'directory' && HEX_ID.test(target.oid || '') ? `<button data-action="open" data-index="${index}">Open snapshot</button>` : ''}
+                  ${canOpenSnapshot ? `<button data-action="open" data-index="${index}">Open snapshot</button>` : ''}
                   ${target?.pathId && target.kind !== 'directory' ? `<button data-action="edit" data-index="${index}">Open working file</button>` : ''}</div></li>`;
             }).join('')}</ul>`).join('')}</section>`).join('')}</details>`).join('')}</details>`).join('');
   return `<!doctype html><html lang="en"><meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'nonce-${nonce}'">
-  <title>Sensitive content review</title>
+  <title>${title}</title>
   <style>
   body { margin: 0; padding: 12px 16px; color: var(--vscode-editor-foreground);
     background: var(--vscode-editor-background); font: 13px/1.45 var(--vscode-font-family); }
@@ -103,21 +113,22 @@ function reportHtml(record, message = '', canRetry = false) {
   [role=status] { margin: 6px 0; } [role=status]:empty { margin: 0; }
   </style>
   <main>
-    <h1>Sensitive content review</h1>
+    <h1>${title}</h1>
     <p>${complete && !record.findings.length ? 'This snapshot has a clean scan.'
       : audited ? 'The audit policy logged these findings and allowed publication.'
       : 'Sweetiebot paused publication for review.'}</p>
     ${record ? `<p class="overview">${escape(summary)}</p>` : ''}
-    ${record ? '<p>Remediate the findings in unpublished history, then retry the push to scan the updated revisions.</p>' :
-      '<p>An inspectable local Git publication plan is required.</p>'}
+    ${sizeOnly ? '<p>The files shown exceed the publication size policy.</p>'
+      : record?.findings.length ? '<p>Resolve the findings and retry to scan the updated revisions.</p>'
+      : !record ? '<p>An inspectable local Git publication plan is required.</p>' : ''}
     ${record?.issues.length ? `<h2>Incomplete coverage</h2><ul>${record.issues.map(issue =>
       `<li>${escape(LABEL.test(issue) ? issue : 'Required scanning could not complete')}</li>`).join('')}</ul>` : ''}
     <div class="toolbar">${record ? '<button data-action="rescan">Rescan snapshot</button>' : ''}
-    ${canAuthorize ? '<button data-action="authorize">Authorize this push once</button>' : ''}</div>
+    ${canAuthorize ? `<button data-action="authorize">${sizeOnly ? 'Publish anyway' : 'Authorize this push once'}</button>` : ''}</div>
     ${canAuthorize ? '<p>Authorization applies to one push with the same destination, outgoing objects, and findings.</p>' : ''}
     ${complete && record.enforcement === 'block' && record.findings.length ? '<p>The active policy requires remediation before publishing.</p>' : ''}
     ${!canRetry && !message && complete && record.enforcement === 'review' && record.findings.length
-      ? '<p>Start the original push again to authorize and retry it here.</p>' : ''}
+      ? '<p>Start the original publication again to review and retry it here.</p>' : ''}
     <p role="status">${escape(message)}</p>
     ${findings ? `<div class="tree">${findings}</div>` : ''}
   </main>
@@ -168,7 +179,7 @@ function registerSensitiveReview(vscode, context, access) {
       return;
     }
     prior?.panel.dispose();
-    const panel = vscode.window.createWebviewPanel('sweetiebot.sensitiveReview', 'Sensitive content review',
+    const panel = vscode.window.createWebviewPanel('sweetiebot.sensitiveReview', 'Publication security review',
       vscode.ViewColumn.Active, { enableScripts: true, localResourceRoots: [] });
     let current = record, busy = false, closed = false;
     const entries = new Set();
@@ -203,10 +214,14 @@ function registerSensitiveReview(vscode, context, access) {
           render('Rescan complete.');
         } else if (action === 'authorize' && retry && !current.issues.length && current.findings.length
                    && current.enforcement === 'review') {
-          const choice = await vscode.window.showWarningMessage('Authorize publication of the reviewed sensitive Git objects?',
+          const sizeOnly = hasOnlySizeFindings(current);
+          const confirmLabel = sizeOnly ? 'Publish anyway' : 'Authorize and retry push';
+          const choice = await vscode.window.showWarningMessage(
+            sizeOnly ? 'Publish this snapshot with files above the size policy?'
+              : 'Authorize publication of the reviewed sensitive Git objects?',
             { modal: true, detail: 'Sweetiebot will retry the original push once if the destination, objects, and findings still match.' },
-            'Authorize and retry push');
-          if (!closed && retry && choice === 'Authorize and retry push') {
+            confirmLabel);
+          if (!closed && retry && choice === confirmLabel) {
             await access.authorize(root, current.id);
             if (closed || !retry) return;
             await retry(true, current.id);

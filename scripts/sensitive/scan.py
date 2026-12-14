@@ -567,9 +567,9 @@ class Scanner:
         self.allow_email = allow_email
         self.trust_public_labels = trust_public_labels
 
-    def scan(self, content: bytes, source: int = 0) -> Report:
+    def scan(self, content: bytes, source: int = 0, *, max_bytes=MAX_BYTES) -> Report:
         report = Report()
-        if len(content) > MAX_BYTES:
+        if len(content) > max_bytes:
             report.issues.add('file-size-limit')
         elif binary_key(content):
             if self.credentials:

@@ -141,7 +141,8 @@ async function inspectGitPublicationPlan(run, options, git = defaultGit()) {
   environment.GIT_CONFIG_COUNT = '1';
   environment.GIT_CONFIG_KEY_0 = 'credential.helper';
   environment.GIT_CONFIG_VALUE_0 = '!' + gh + ' auth git-credential';
-  const args = [scanner(), '--inspect-plan', git, url, localSha, remoteSha, localRef, remoteRef];
+  const fingerprint = publicationFingerprint(route, verb, body);
+  const args = [scanner(), '--inspect-plan', git, url, localSha, remoteSha, localRef, remoteRef, fingerprint];
   const execute = expectedReview => run(pythonExecutable(), args, {
     cwd: root, timeout: 540000, maxBuffer: 2 * 1024 * 1024,
     env: expectedReview ? { ...environment, SWEETIEBOT_EXPECTED_PUSH_REVIEW: expectedReview } : environment
@@ -151,13 +152,16 @@ async function inspectGitPublicationPlan(run, options, git = defaultGit()) {
     await execute();
     passed = true;
   } catch (error) {
-    const detail = String(error.stderr || '').split(/\r?\n/).find(line => line.startsWith(blockPrefix));
+    const stderr = String(error.stderr || '');
+    const detail = stderr.split(/\r?\n/).find(line => line.startsWith(blockPrefix));
+    const reviewId = /^Sweetiebot push review: ([a-f0-9]{64})\r?$/m.exec(stderr)?.[1];
     if (!detail) throw error;
     const access = createReviewAccess(run, git);
     const review = await access.read(root).catch(() => null);
     const blocked = Object.assign(new Error(detail),
       { code: 'SWEETIEBOT_SENSITIVE_CONTENT', reviewRoot: review ? root : undefined });
-    if (showBlocked && beforeReviewRetry && review?.findings?.length && !review.issues?.length &&
+    if (showBlocked && beforeReviewRetry && reviewId && review?.id === reviewId &&
+        review.findings.length && !review.issues.length &&
         review.enforcement === 'review') {
       const authorizedId = await waitForReview(root, review);
       if (!authorizedId) throw blocked;
@@ -180,7 +184,7 @@ async function inspectGitPublicationPlan(run, options, git = defaultGit()) {
   }
   if (!passed) throw Error('The local Git publication plan was not inspected.');
   const plan = Object.freeze({ endpoint: route, method: verb,
-    fingerprint: publicationFingerprint(route, verb, body), treeSha, baseSha, headSha });
+    fingerprint, treeSha, baseSha, headSha });
   verifiedPublicationPlans.add(plan);
   return plan;
 }
