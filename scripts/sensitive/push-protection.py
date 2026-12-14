@@ -241,11 +241,12 @@ def file_policy_findings(real_git, roots, inventory, env, policy):
     extensions = tuple(extension.encode('ascii') for extension in policy.prohibitedExtensions)
     directories = {directory.encode('ascii') for directory in policy.prohibitedDirectories}
     rows = []
-    issues = []
+    truncated = False
 
     def add(rule, oid, *, path=b'', revision=b'', directory=False, actual=None, limit=None):
+        nonlocal truncated
         if len(rows) == MAX_FINDINGS:
-            issues[:] = ['file-policy-finding-limit']
+            truncated = True
             return
         row = asdict(Finding(rule, 'file-policy', 'high', Location(len(rows) + 1, 1, 1, 'path'), 'file-policy'))
         row['target'] = {'commit': revision.decode('ascii'), 'oid': oid.decode('ascii'),
@@ -278,7 +279,7 @@ def file_policy_findings(real_git, roots, inventory, env, policy):
     for oid, kind, size in inventory:
         if kind == b'blob' and size > policy.maxFileBytes and oid not in located_sizes:
             add('maximum-file-size', oid, actual=size, limit=policy.maxFileBytes)
-    return rows, issues
+    return rows, ['file-policy-finding-limit'] if truncated else []
 
 
 def size_findings_only(findings):

@@ -76,18 +76,29 @@ function boundedLaunch(makePrompt, makeUrl, evidence, { shortenContext } = {}) {
   }
 }
 
-async function openWorkflow(vscode, url, { openToSide = false } = {}) {
+async function openWorkflow(vscode, url, { openToSide = false, viewColumn } = {}) {
+  const { randomUUID } = require('node:crypto');
   const destination = new URL(url);
   const flags = new URLSearchParams(destination.hash.slice(1));
   if (destination.origin === 'https://chatgpt.com' && (flags.get('sweetiebot_merge') === '1' || flags.get('sweetiebot_pr') === '1')) {
-    destination.searchParams.set('sweetiebot_launch', require('node:crypto').randomUUID());
+    destination.searchParams.set('sweetiebot_launch', randomUUID());
     url = destination.href;
   }
   const before = new Set(vscode.window.tabGroups?.all.flatMap(group => group.tabs) || []);
   // VS Code's URL reuse ignores fragments, so PR/profile launches must always
   // get distinct tabs and a fresh preload rather than reusing a project chat.
-  await vscode.commands.executeCommand('workbench.action.browser.open', { url, openToSide });
-  const tab = vscode.window.tabGroups?.all.flatMap(group => group.tabs).find(candidate => !before.has(candidate));
+  if (viewColumn === undefined) {
+    await vscode.commands.executeCommand('workbench.action.browser.open', { url, openToSide });
+  } else {
+    // The browser command uses the window's browser placement preference.
+    // Open a fresh browser editor resource directly when a workflow owns a group.
+    const resource = vscode.Uri.from({ scheme: 'vscode-browser', path: '/' + randomUUID() });
+    await vscode.commands.executeCommand('_workbench.open', resource, [viewColumn - 1, { viewState: { url } }]);
+  }
+  const tab = vscode.window.tabGroups?.all
+    .filter(group => viewColumn === undefined || group.viewColumn === viewColumn)
+    .flatMap(group => group.tabs).find(candidate => !before.has(candidate));
+  if (viewColumn !== undefined && !tab) throw Error('The browser could not open in its assigned editor group.');
   const close = async () => {
     if (tab && vscode.window.tabGroups.all.some(group => group.tabs.includes(tab))) {
       await vscode.window.tabGroups.close(tab, true);

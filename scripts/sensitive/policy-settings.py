@@ -22,8 +22,9 @@ def render_policy_settings(raw):
             '<p>Set global defaults and override them for a host-qualified organization or repository. '
             'The public policy can only add checks or raise enforcement. It also applies when visibility is unknown.</p>'
             '<p>Use exact public addresses and contributor identities. These allowlists apply to built-in email findings.</p>'
-            '<p>File restrictions block publication. Policies can add prohibited extensions and directories or lower the '
-            'default limits of 12 MiB per file and 260 bytes per repository-relative path.</p>'
+            '<p>Policies can add prohibited extensions and directories or lower the default limits of 12 MiB per file '
+            'and 260 bytes per repository-relative path. A complete publication review can offer Publish anyway '
+            'when file size is the sole finding and enforcement allows approval.</p>'
             + invalid +
             '<input type="hidden" name="sensitiveContentPolicies">'
             '<div id="sensitive-policy-rows"></div>'
@@ -296,7 +297,7 @@ _SCRIPT = """
       picker.value = '';
       if (!file) return;
       if (file.size > fileLimits.maxFileBytes[1]) {
-        result.textContent = 'Choose a file within the 12 MiB publication limit.';
+        result.textContent = 'Choose a fixture of 12 MiB or less to register its digest.';
         return;
       }
       button.disabled = true;
