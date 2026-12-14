@@ -5,6 +5,7 @@ import json
 import os
 import subprocess
 import sys
+import time
 import unittest
 from unittest.mock import patch
 
@@ -322,9 +323,17 @@ class PublicationTests(BackgroundCommitFixture):
         with self.assertRaisesRegex(RuntimeError, 'authorization no longer matches'):
             worker.control('retry-reviewed-push', job['id'], 'a' * 64)
         self.assertEqual(self.job(directory)['phase'], 'blocked')
-        self.assertEqual(worker.control('retry-reviewed-push', job['id'], review['id']), directory)
-        worker.work(directory)
+        command = [sys.executable, str(ROOT / 'scripts' / 'commits' / 'background.py')]
+        queued_status = json.loads(subprocess.check_output([*command, '--status'], text=True, timeout=10))
+        self.assertEqual(queued_status['sensitivePushReviewJob'], job['id'])
+        self.assertEqual(queued_status['sensitivePushReview'], review['id'])
+        subprocess.run([*command, '--retry-reviewed-push', job['id'], review['id']], check=True, timeout=10)
+
+        deadline = time.monotonic() + 10
+        while self.job(directory)['phase'] not in ('done', 'blocked') and time.monotonic() < deadline:
+            time.sleep(0.05)
         self.assertEqual(self.job(directory)['phase'], 'done')
+        self.assertFalse(review_path('/usr/bin/git').exists())
         self.assertEqual(self.git('ls-remote', 'origin', 'refs/heads/main').split()[0], job['sha'])
 
 
