@@ -15,7 +15,7 @@
   "capabilities": {
     "untrustedWorkspaces": {
       "supported": "limited",
-      "description": "Only the workspace trust guide is available in Restricted Mode. Git operations, indexing, and background services require workspace trust."
+      "description": "The workspace trust guide and read-only workspace safety inventory are available in Restricted Mode. Git operations, indexing, and background services require workspace trust."
     }
   },
   "activationEvents": [
@@ -39,6 +39,7 @@
     "onCommand:sweetiebot.openExperimentWorkspace",
     "onCommand:sweetiebot.isTrialWorkspace",
     "onCommand:sweetiebot.configureIndependentWorkspaceTrust",
+    "onCommand:sweetiebot.scanWorkspaceSafety",
     "onCommand:sweetiebot.closeAllEditors",
     "onCommand:sweetiebot.copyTerminalContents",
     "onCommand:sweetiebot.commit",
@@ -149,6 +150,10 @@
       ]
     },
     "commands": [
+      {
+        "command": "sweetiebot.scanWorkspaceSafety",
+        "title": "Sweetiebot: Run Workspace Safety Scan"
+      },
       {
         "command": "sweetiebot.auditRepositoryPrivacy",
         "title": "Audit Repository Privacy",
