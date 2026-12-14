@@ -59,10 +59,13 @@ async function main() {
       const authorized = scope => scope.provider === provider && scope.cwd === cwd && scope.sessionId === sessionId && scope.accountScope === "fixture";
       return {
         accountScope: "fixture", authorized,
+        async listModels() { return ["fixture", "other"]; },
         receipts: createReceiptStore({ authorized, storage: { get: key => storage.get(key), async update(key, value) { storage.set(key, value); } } }),
         async prepareRuntime(_identity, handlers) {
           if (provider === "claude") return { cwd: "/isolated", cliVersion: "fixture", accountScope: "fixture", env: { ANTHROPIC_API_KEY: "fixture-only" },
-            async *query() {
+            async supportedModels() { return [{ value: "fixture" }]; },
+            async *query({ options }) {
+              assert.equal(options.model, "fixture");
               yield { type: "system", subtype: "init", session_id: sessionId, cwd: "/isolated", apiKeySource: "ANTHROPIC_API_KEY",
                 permissionMode: "dontAsk", claude_code_version: "fixture", model: "fixture", tools: [], mcp_servers: [], plugins: [], skills: [] };
               yield { type: "result", session_id: sessionId, subtype: "success", is_error: false, permission_denials: [], result: "Claude reply" };
@@ -70,7 +73,7 @@ async function main() {
           return { cwd: "/isolated", agentVersion: "fixture", accountScope: "fixture",
             async request(method) {
               if (method === "initialize") return { protocolVersion: 1, agentInfo: { name: "antigravity-acp", version: "fixture" } };
-              if (method === "session/new") return { sessionId: "wire" };
+              if (method === "session/new") return { sessionId: "wire", configOptions: [{ id: "model", category: "model", type: "select", currentValue: "fixture", options: [{ value: "fixture" }] }] };
               if (method === "session/prompt") {
                 handlers.notification("session/update", { sessionId: "wire", update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Antigravity reply" } } });
                 return { stopReason: "end_turn" };
@@ -83,7 +86,8 @@ async function main() {
     }
   };
   const external = createExternalConversations({ host, workspace: () => cwd, confirm: async () => allow,
-    render() {}, accepted: (key, text) => accepted.push([key, text]) });
+    render() {}, pickModel: async (_label, choices) => choices.find(item => item.value === "fixture"),
+    accepted: (key, text) => accepted.push([key, text]) });
   const disabled = createExternalConversations({ workspace: () => cwd, confirm: async () => true, render() {}, accepted() {} });
   assert.equal(disabled.available("claude"), false);
   assert.equal(await disabled.open("claude", cwd), undefined);
@@ -98,6 +102,10 @@ async function main() {
   const ag = await picker.openNew();
   assert.equal(calls, 2);
   assert.deepEqual(external.state().map(t => [t.provider, t.canSend]), [["claude", true], ["antigravity", true]]);
+  assert.equal(external.state().every(t => t.canSelectModel), true);
+  await external.handle({ type: "model", key: cl, value: "untrusted" });
+  await external.handle({ type: "model", key: ag });
+  assert.deepEqual(external.state().map(t => t.model), ["fixture", "fixture"]);
   await Promise.all([external.handle({ type: "send", key: cl, text: "one" }), external.handle({ type: "send", key: ag, text: "two" })]);
   assert.deepEqual(external.state().map(t => [t.provider, t.messages.map(m => m.text), t.canSend]), [
     ["claude", ["one", "Claude reply"], false], ["antigravity", ["two", "Antigravity reply"], false]]);

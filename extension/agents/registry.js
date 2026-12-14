@@ -55,7 +55,7 @@ function createProviderRegistry({ workspace, pick, notify, openCodex, runtimeRoo
 // Each lease owns an exact account/worktree/session, durable receipts, and
 // independently verified text-only runtime isolation.
 const factories = Object.freeze({ claude: createClaudeAdapter, antigravity: createAntigravityAdapter });
-function createExternalConversations({ host, workspace, confirm, render, accepted, copy, capacity = () => true }) {
+function createExternalConversations({ host, workspace, confirm, render, accepted, copy, pickModel, capacity = () => true }) {
   const tabs = new Map();
   let generation = 0, opening = false;
   const available = id => {
@@ -117,8 +117,32 @@ function createExternalConversations({ host, workspace, confirm, render, accepte
       opening = false;
     }
   }
+  const canSelectModel = tab => !tab.used && !tab.busy && !tab.configuring &&
+    authorized(tab) && typeof pickModel === "function" && typeof tab.lease.listModels === "function";
+  async function selectModel(tab) {
+    if (!canSelectModel(tab)) return;
+    tab.configuring = true;
+    render();
+    try {
+      // The lease supplies an account-scoped capability snapshot. Never
+      // accept a model string or a capability assertion from the webview.
+      const models = await tab.lease.listModels(tab.identity);
+      if (!authorized(tab) || !Array.isArray(models) || models.length > 256) return;
+      const values = [...new Set(models.filter(value => typeof value === "string" &&
+        /^[A-Za-z0-9][A-Za-z0-9._:+/-]{0,255}$/.test(value)))];
+      if (!values.length) return;
+      const choices = [{ label: "Provider default", value: null },
+        ...values.map(value => ({ label: value, value }))];
+      const choice = await pickModel(tab.providerLabel, choices);
+      if (!authorized(tab) || !choice || !choices.some(item => item.value === choice.value)) return;
+      tab.model = choice.value ?? undefined;
+    } catch { /* Preserve the prior selection on discovery failure. */ }
+    finally {
+      if (current(tab)) { tab.configuring = false; render(); }
+    }
+  }
   async function submit(tab, text) {
-    if (!authorized(tab) || tab.busy || tab.used || typeof text !== "string" ||
+    if (!authorized(tab) || tab.busy || tab.used || tab.configuring || typeof text !== "string" ||
         !text.trim() || text.length > 100000) return;
     tab.busy = true;
     tab.used = true;
@@ -128,7 +152,7 @@ function createExternalConversations({ host, workspace, confirm, render, accepte
     tab.messages.push({ role: "You", text });
     render();
     let result;
-    try { result = await tab.adapter.submit(tab.identity, tab.requestId, text); }
+    try { result = await tab.adapter.submit(tab.identity, tab.requestId, text, tab.model); }
     catch { result = { status: "uncertain" }; }
     if (!current(tab)) return;
     tab.busy = false;
@@ -151,6 +175,7 @@ function createExternalConversations({ host, workspace, confirm, render, accepte
     if (!tab || !current(tab)) return;
     switch (message.type) {
       case "send": return submit(tab, message.text);
+      case "model": return selectModel(tab);
       case "copyMessage":
         if (typeof copy === "function" && typeof message.text === "string" && message.text &&
             message.text.length <= 100000 && tab.messages.some(item => item.text.replace(/\r\n?/g, "\n").includes(message.text.replace(/\r\n?/g, "\n"))))
@@ -162,7 +187,7 @@ function createExternalConversations({ host, workspace, confirm, render, accepte
         }
         return;
       case "close":
-        if (!tab.busy) { tabs.delete(tab.key); release(tab); render(); }
+        if (!tab.busy && !tab.configuring) { tabs.delete(tab.key); release(tab); render(); }
         return;
       // No Codex commands, automatic queues, file actions, or SCM attribution.
     }
@@ -176,7 +201,8 @@ function createExternalConversations({ host, workspace, confirm, render, accepte
       key: tab.key, provider: tab.provider, providerLabel: tab.providerLabel, label: tab.label,
       cwd: tab.cwd, status: tab.status, busy: tab.busy, completion: tab.completion || null,
       startedAt: tab.busy ? tab.startedAt : null,
-      canSend: !tab.used && !tab.busy && authorized(tab), cancellable: tab.busy && !tab.stopping && authorized(tab),
+      model: tab.model || "Provider default model", configuring: Boolean(tab.configuring), canSelectModel: canSelectModel(tab),
+      canSend: !tab.used && !tab.busy && !tab.configuring && authorized(tab), cancellable: tab.busy && !tab.stopping && authorized(tab),
       messages: tab.messages.map(message => ({ ...message })), queue: [], attachments: []
     })),
     stopAll() {

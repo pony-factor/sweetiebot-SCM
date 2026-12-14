@@ -372,7 +372,7 @@ function webviewMain(document = globalThis.document, window = globalThis.window,
     byId("new").disabled = !available || tabs.length >= 8;
     byId("history").disabled = byId("new").disabled;
     byId("resumeId").disabled = !available;
-    byId("model").textContent = external ? "Provider default model" : (tab?.model || "Current model") + " · " + (tab?.effort || "Current effort");
+    byId("model").textContent = external ? (tab?.model || "Provider default model") : (tab?.model || "Current model") + " · " + (tab?.effort || "Current effort");
     byId("permissions").textContent = external ? "Text only" : tab?.writeMode ? "Workspace write" : "Read-only";
     byId("attachments").textContent = (tab?.attachments || []).length ? (tab.attachments.length + " attached") : "";
     byId("attachmentItems").replaceChildren(...(tab?.attachments || []).map((name, index) => {
@@ -385,6 +385,7 @@ function webviewMain(document = globalThis.document, window = globalThis.window,
     byId("promptPrevious").disabled = !tab || !history.length;
     byId("promptNext").disabled = !promptPositions.has(selected);
     for (const id of ["model", "permissions", "attach", "clearAttachments"]) byId(id).disabled = !available || !tab?.canSend || external;
+    if (external) byId("model").disabled = !available || !tab.canSelectModel;
     byId("clearAttachments").hidden = !(tab?.attachments || []).length;
     byId("diff").disabled = !available || !tab?.hasDiff;
     byId("close").disabled ||= Boolean(tab?.configuring || tab?.queueSaving || queue.length || tab?.recovery);

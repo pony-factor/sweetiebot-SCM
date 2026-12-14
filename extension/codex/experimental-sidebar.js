@@ -169,6 +169,7 @@ function registerExperimentalCodex(vscode, context, makeServer,
       "Continue") === "Continue",
     render: () => render(),
     copy: text => vscode.env.clipboard.writeText(text),
+    pickModel: (label, choices) => vscode.window.showQuickPick(choices, { title: "Choose " + label + " model", ignoreFocusOut: true }),
     accepted: (key, text) => { void view?.webview.postMessage({ type: "accepted", key, text }); }
   });
   const providers = createProviderRegistry({
