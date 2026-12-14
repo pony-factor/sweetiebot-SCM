@@ -149,12 +149,15 @@ assert.throws(() => guardRemotePublication('repos/owner/repo/contents/fixture.tx
   assert.match(panel.webview.html, /retry the original push/);
   dispose();
   assert.deepEqual(resume, [true, record.id]);
+  const blockedDecisions = [];
   await show({ fsPath: '/disposable/blocked' }, { ...record, enforcement: 'block' },
-    () => assert.fail('Blocking policy must never authorize a push'));
+    decision => blockedDecisions.push(decision));
   await receive({ action: 'authorize' });
   assert.deepEqual(actions, []);
+  assert.deepEqual(blockedDecisions, [], 'Blocking policy must never authorize a push');
   assert.doesNotMatch(panel.webview.html, /Authorize this push once/);
   dispose();
+  assert.deepEqual(blockedDecisions, [false], 'Closing the review only cancels the pending operation');
   const pushArgs = ['push', 'origin', commit + ':refs/heads/topic'];
   const invocations = [];
   let matcherId = record.id;
