@@ -1,6 +1,9 @@
 "use strict";
 
-const { PROVIDER_IDS } = require("./contract");
+const { randomUUID } = require("node:crypto");
+const { PROVIDER_IDS, sessionIdentity, sessionKey } = require("./contract");
+const { createClaudeAdapter } = require("../claude/adapter");
+const { createAntigravityAdapter } = require("../antigravity/adapter");
 const { inspectRuntime, runtimeDetail } = require("./runtime");
 
 // Extension-host provider selection. No provider is launched by registration,
@@ -11,12 +14,13 @@ const PROVIDERS = Object.freeze([
   Object.freeze({ id: "antigravity", label: "Antigravity", description: "Google ACP" })
 ]);
 
-function createProviderRegistry({ workspace, pick, notify, openCodex, runtimeRoot, inspect = inspectRuntime, reviewRuntime }) {
+function createProviderRegistry({ workspace, pick, notify, openCodex, runtimeRoot, inspect = inspectRuntime, reviewRuntime, external }) {
   let selecting = false;
   const entries = () => PROVIDERS.map(provider => Object.freeze({
     ...provider,
-    available: provider.id === "codex",
+    available: provider.id === "codex" || external?.available(provider.id) === true,
     detail: provider.id === "codex" ? "Existing Codex conversation" :
+      external?.available(provider.id) === true ? "Verified text-only conversation" :
       runtimeDetail(provider.id, inspect(provider.id, runtimeRoot))
   }));
 
@@ -36,7 +40,8 @@ function createProviderRegistry({ workspace, pick, notify, openCodex, runtimeRoo
         notify(entry.label + " is not available in this build. No provider was started.");
         return;
       }
-      return await openCodex();
+      if (entry.id === "codex") return await openCodex();
+      if (external?.available(entry.id) === true) return await external.open(entry.id, cwd);
     } finally {
       selecting = false;
     }
@@ -45,4 +50,135 @@ function createProviderRegistry({ workspace, pick, notify, openCodex, runtimeRoo
   return Object.freeze({ openNew });
 }
 
-module.exports = { createProviderRegistry };
+// Only an independently reviewed native host can supply a provider lease.
+// No default host, credentials, subprocess, network, or discovery at startup.
+// Each lease owns an exact account/worktree/session, durable receipts, and
+// independently verified text-only runtime isolation.
+const factories = Object.freeze({ claude: createClaudeAdapter, antigravity: createAntigravityAdapter });
+function createExternalConversations({ host, workspace, confirm, render, accepted, capacity = () => true }) {
+  const tabs = new Map();
+  let generation = 0, opening = false;
+  const available = id => {
+    try { return Object.hasOwn(factories, id) && host?.available(id) === true; }
+    catch { return false; }
+  };
+  const current = tab => tabs.get(tab.key) === tab && workspace() === tab.cwd;
+  const authorized = tab => {
+    try { return current(tab) && available(tab.provider) && tab.lease.authorized(tab.identity) === true; }
+    catch { return false; }
+  };
+  const release = tab => {
+    tab.adapter?.close();
+    try { void Promise.resolve(tab.lease.release()).catch(() => {}); } catch {}
+  };
+  async function open(id, cwd) {
+    if (opening || !available(id) || !cwd || workspace() !== cwd || !capacity()) return;
+    opening = true;
+    const epoch = generation;
+    let lease, tab;
+    try {
+      const label = PROVIDERS.find(p => p.id === id).label;
+      if (await confirm(label, cwd) !== true || generation !== epoch || workspace() !== cwd ||
+          !available(id) || !capacity()) return;
+      const sessionId = randomUUID();
+      lease = await host.open(id, cwd, sessionId);
+      const identity = sessionIdentity({ provider: id, cwd, sessionId, accountScope: lease?.accountScope });
+      if (!identity || generation !== epoch || workspace() !== cwd || !available(id) || !capacity() ||
+          typeof lease.prepareRuntime !== "function" || typeof lease.authorized !== "function" ||
+          typeof lease.release !== "function" || lease.authorized(identity) !== true ||
+          !lease.receipts || typeof lease.receipts.read !== "function" ||
+          typeof lease.receipts.reserve !== "function" || typeof lease.receipts.complete !== "function") return;
+      tab = { key: "external:" + sessionId, provider: id, providerLabel: label, label: "Chat",
+        cwd, identity, lease, busy: false, used: false, status: "Ready · text only", messages: [] };
+      tab.adapter = factories[id]({
+        prepareRuntime: (...args) => lease.prepareRuntime(...args),
+        authorized: scope => sessionKey(scope) === sessionKey(identity) && authorized(tab),
+        receipts: lease.receipts,
+        onEvent(event) {
+          if (!authorized(tab) || event.requestId !== tab.requestId ||
+              sessionKey(event.identity) !== sessionKey(identity)) return;
+          if (event.type === "text") {
+            const last = tab.messages.at(-1);
+            if (last?.role === "Assistant") last.text += event.text;
+            else tab.messages.push({ role: "Assistant", text: event.text });
+          }
+          render();
+        }
+      });
+      tabs.set(tab.key, tab);
+      lease = null;
+      render();
+      return tab.key;
+    } catch { return undefined; }
+    finally {
+      if (lease) try { await lease.release?.(); } catch {}
+      opening = false;
+    }
+  }
+  async function submit(tab, text) {
+    if (!authorized(tab) || tab.busy || tab.used || typeof text !== "string" ||
+        !text.trim() || text.length > 100000) return;
+    tab.busy = true;
+    tab.used = true;
+    tab.requestId = randomUUID();
+    tab.status = "Working";
+    tab.startedAt = Date.now();
+    tab.messages.push({ role: "You", text });
+    render();
+    let result;
+    try { result = await tab.adapter.submit(tab.identity, tab.requestId, text); }
+    catch { result = { status: "uncertain" }; }
+    if (!current(tab)) return;
+    tab.busy = false;
+    const status = result?.status;
+    if (status === "completed" || status === "interrupted") {
+      tab.completion = { status };
+      tab.status = status === "completed" ? "Finished · start a new chat to continue" : "Stopped";
+      accepted(tab.key, text);
+    } else {
+      tab.status = status === "authentication-required" ? "Sign-in required" :
+        status === "not-admitted" ? "Not admitted · start a new chat to retry" :
+        "Delivery uncertain · do not replay";
+      // Keep the draft and never reuse an uncertain or single-use session.
+    }
+    release(tab);
+    render();
+  }
+  async function handle(message) {
+    const tab = tabs.get(message.key);
+    if (!tab || !current(tab)) return;
+    switch (message.type) {
+      case "send": return submit(tab, message.text);
+      case "stop":
+        if (tab.busy && authorized(tab) && tab.adapter.cancel(tab.identity, tab.requestId).status === "requested") {
+          tab.status = "Stopping…"; tab.stopping = true; render();
+        }
+        return;
+      case "close":
+        if (!tab.busy) { tabs.delete(tab.key); release(tab); render(); }
+        return;
+      // No Codex commands, automatic queues, file actions, or SCM attribution.
+    }
+  }
+  return Object.freeze({
+    available, open, handle,
+    has: key => tabs.has(key),
+    size: () => tabs.size,
+    busy: () => [...tabs.values()].some(tab => tab.busy),
+    state: () => [...tabs.values()].map(tab => ({
+      key: tab.key, provider: tab.provider, providerLabel: tab.providerLabel, label: tab.label,
+      cwd: tab.cwd, status: tab.status, busy: tab.busy, completion: tab.completion || null,
+      startedAt: tab.busy ? tab.startedAt : null,
+      canSend: !tab.used && !tab.busy && authorized(tab), cancellable: tab.busy && !tab.stopping && authorized(tab),
+      messages: tab.messages.map(message => ({ ...message })), queue: [], attachments: []
+    })),
+    stopAll() {
+      generation++;
+      const old = [...tabs.values()];
+      tabs.clear();
+      for (const tab of old) release(tab);
+    }
+  });
+}
+
+module.exports = { createProviderRegistry, createExternalConversations };

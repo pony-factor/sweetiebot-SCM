@@ -1,7 +1,8 @@
 "use strict";
 
 const assert = require("node:assert/strict");
-const { createProviderRegistry } = require("../../extension/agents/registry");
+const { createProviderRegistry, createExternalConversations } = require("../../extension/agents/registry");
+const { createReceiptStore } = require("../../extension/agents/receipts");
 
 async function main() {
   let cwd = "/trusted/worktree", selection, launches = 0, notices = [], picks = 0;
@@ -49,6 +50,63 @@ async function main() {
   selection = "codex";
   assert.equal(await registry.openNew(), 1);
   assert.equal(launches, 1);
+  let allow = false, calls = 0, releases = 0, accepted = [];
+  const storage = new Map();
+  const host = {
+    available: id => ["claude", "antigravity"].includes(id),
+    async open(provider, cwd, sessionId) {
+      calls++;
+      const authorized = scope => scope.provider === provider && scope.cwd === cwd && scope.sessionId === sessionId && scope.accountScope === "fixture";
+      return {
+        accountScope: "fixture", authorized,
+        receipts: createReceiptStore({ authorized, storage: { get: key => storage.get(key), async update(key, value) { storage.set(key, value); } } }),
+        async prepareRuntime(_identity, handlers) {
+          if (provider === "claude") return { cwd: "/isolated", cliVersion: "fixture", accountScope: "fixture", env: { ANTHROPIC_API_KEY: "fixture-only" },
+            async *query() {
+              yield { type: "system", subtype: "init", session_id: sessionId, cwd: "/isolated", apiKeySource: "ANTHROPIC_API_KEY",
+                permissionMode: "dontAsk", claude_code_version: "fixture", model: "fixture", tools: [], mcp_servers: [], plugins: [], skills: [] };
+              yield { type: "result", session_id: sessionId, subtype: "success", is_error: false, permission_denials: [], result: "Claude reply" };
+            }, async dispose() {} };
+          return { cwd: "/isolated", agentVersion: "fixture", accountScope: "fixture",
+            async request(method) {
+              if (method === "initialize") return { protocolVersion: 1, agentInfo: { name: "antigravity-acp", version: "fixture" } };
+              if (method === "session/new") return { sessionId: "wire" };
+              if (method === "session/prompt") {
+                handlers.notification("session/update", { sessionId: "wire", update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Antigravity reply" } } });
+                return { stopReason: "end_turn" };
+              }
+              throw Error("unexpected");
+            }, notify() {}, async dispose() {} };
+        },
+        release() { releases++; }
+      };
+    }
+  };
+  const external = createExternalConversations({ host, workspace: () => cwd, confirm: async () => allow,
+    render() {}, accepted: (key, text) => accepted.push([key, text]) });
+  const disabled = createExternalConversations({ workspace: () => cwd, confirm: async () => true, render() {}, accepted() {} });
+  assert.equal(disabled.available("claude"), false);
+  assert.equal(await disabled.open("claude", cwd), undefined);
+  assert.equal(await external.open("claude", cwd), undefined);
+  assert.equal(calls, 0);
+  allow = true;
+  const picker = createProviderRegistry({ workspace: () => cwd, external, pick: async entries => entries.find(e => e.id === selection),
+    notify() {}, openCodex: () => { throw Error("wrong provider"); } });
+  selection = "claude";
+  const cl = await picker.openNew();
+  selection = "antigravity";
+  const ag = await picker.openNew();
+  assert.equal(calls, 2);
+  assert.deepEqual(external.state().map(t => [t.provider, t.canSend]), [["claude", true], ["antigravity", true]]);
+  await Promise.all([external.handle({ type: "send", key: cl, text: "one" }), external.handle({ type: "send", key: ag, text: "two" })]);
+  assert.deepEqual(external.state().map(t => [t.provider, t.messages.map(m => m.text), t.canSend]), [
+    ["claude", ["one", "Claude reply"], false], ["antigravity", ["two", "Antigravity reply"], false]]);
+  assert.equal(accepted.length, 2);
+  assert.equal(releases, 2);
+  await external.handle({ type: "send", key: cl, text: "replay" });
+  assert.equal(external.state()[0].messages.length, 2);
+  external.stopAll();
+  assert.equal(external.size(), 0);
 }
 
 main().catch(error => { console.error(error); process.exitCode = 1; });

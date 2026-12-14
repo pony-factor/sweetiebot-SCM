@@ -63,7 +63,7 @@ function webviewMain(document = globalThis.document, window = globalThis.window,
   function updateUsage() {
     const tab = current(), account = tab?.account, limits = tab?.limits, tokens = tab?.tokenUsage;
     const provider = { chatgpt: "ChatGPT", apiKey: "API key", amazonBedrock: "Amazon Bedrock", gcp: "Google Cloud" };
-    byId("accountInfo").textContent = account ? [provider[account.type] || (account.requiresAuth ? "Sign-in required" : "External / unspecified provider"), account.plan, account.workspace].filter(Boolean).join(" · ") : "Account information unavailable; reconnect or use official Codex.";
+    byId("accountInfo").textContent = account ? [provider[account.type] || (account.requiresAuth ? "Sign-in required" : "External / unspecified provider"), account.plan, account.workspace].filter(Boolean).join(" · ") : tab?.provider && tab.provider !== "codex" ? "Account verified by provider host; details unavailable." : "Account information unavailable; reconnect or use official Codex.";
     const lines = [];
     if (tab?.usageLoading) lines.push("Refreshing usage…");
     if (tab?.usageError) lines.push(tab.usageError);
@@ -93,7 +93,7 @@ function webviewMain(document = globalThis.document, window = globalThis.window,
       tokens.last === null ? "" : "Last reported tokens: " + tokens.last.toLocaleString(),
       tokens.total === null ? "" : "Thread total: " + tokens.total.toLocaleString(),
       tokens.contextWindow === null ? "" : "Model context window: " + tokens.contextWindow.toLocaleString()
-    ].filter(Boolean).join(" · ") : "Token usage unavailable until reported by Codex.";
+    ].filter(Boolean).join(" · ") : "Token usage unavailable until reported by the provider.";
     byId("refreshUsage").disabled = !available || !tab?.canRefreshUsage;
   }
   function updateElapsed() {
@@ -366,24 +366,25 @@ function webviewMain(document = globalThis.document, window = globalThis.window,
     byId("stop").disabled = !available || !tab?.cancellable;
     byId("reconnect").hidden = !tab?.reconnectable;
     byId("reconnect").disabled = !available;
-    byId("rename").disabled = !available || !tab;
+    const external = Boolean(tab?.provider && tab.provider !== "codex");
+    byId("rename").disabled = !available || !tab || external;
     byId("close").disabled = !available || !tab || tab.busy || tab.starting;
     byId("new").disabled = !available || tabs.length >= 8;
     byId("history").disabled = byId("new").disabled;
     byId("resumeId").disabled = !available;
-    byId("model").textContent = (tab?.model || "Current model") + " · " + (tab?.effort || "Current effort");
-    byId("permissions").textContent = tab?.writeMode ? "Workspace write" : "Read-only";
+    byId("model").textContent = external ? "Provider default model" : (tab?.model || "Current model") + " · " + (tab?.effort || "Current effort");
+    byId("permissions").textContent = external ? "Text only" : tab?.writeMode ? "Workspace write" : "Read-only";
     byId("attachments").textContent = (tab?.attachments || []).length ? (tab.attachments.length + " attached") : "";
     byId("attachmentItems").replaceChildren(...(tab?.attachments || []).map((name, index) => {
       const item = document.createElement("button"); item.type = "button"; item.textContent = name + " ×"; item.title = "Remove " + name; item.disabled = !available || !tab?.canSend; item.onclick = () => send("removeAttachment", { index, name }); return item;
     }));
-    byId("attachSelection").disabled = !available || !tab?.canSend;
+    byId("attachSelection").disabled = !available || !tab?.canSend || external;
     byId("saveDraft").disabled = !available || !tab?.threadId || Boolean(tab?.queueSaving || tab?.starting);
     byId("draftStatus").textContent = tab?.savedDraft ? "Draft saved locally" : "";
     const history = promptHistory(tab);
     byId("promptPrevious").disabled = !tab || !history.length;
     byId("promptNext").disabled = !promptPositions.has(selected);
-    for (const id of ["model", "permissions", "attach", "clearAttachments"]) byId(id).disabled = !available || !tab?.canSend;
+    for (const id of ["model", "permissions", "attach", "clearAttachments"]) byId(id).disabled = !available || !tab?.canSend || external;
     byId("clearAttachments").hidden = !(tab?.attachments || []).length;
     byId("diff").disabled = !available || !tab?.hasDiff;
     byId("close").disabled ||= Boolean(tab?.configuring || tab?.queueSaving || queue.length || tab?.recovery);

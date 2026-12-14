@@ -1,7 +1,7 @@
 "use strict";
 
 const { spawn } = require("node:child_process");
-const { createProviderRegistry } = require("../agents/registry");
+const { createProviderRegistry, createExternalConversations } = require("../agents/registry");
 const { createRuntimeSetup } = require("../agents/runtime-setup");
 const { createCodexLifecycle } = require("./experimental-sidebar-lifecycle");
 const { createInterface } = require("node:readline");
@@ -141,7 +141,7 @@ class AppServer {
 }
 
 function registerExperimentalCodex(vscode, context, makeServer,
-  claim = id => claimThread(context.globalStorageUri?.scheme === "file" ? context.globalStorageUri.fsPath : null, id)) {
+  claim = id => claimThread(context.globalStorageUri?.scheme === "file" ? context.globalStorageUri.fsPath : null, id), externalHost) {
   const enabled = () => vscode.workspace.isTrusted &&
     vscode.workspace.getConfiguration("sweetiebot").get(SETTING, false);
   const launch = makeServer || ((...args) => new AppServer(...args));
@@ -160,10 +160,21 @@ function registerExperimentalCodex(vscode, context, makeServer,
   const reviewRuntime = createRuntimeSetup({ workspace: workspaceCwd, root: runtimeRoot,
     confirm: (...args) => vscode.window.showWarningMessage(...args),
     report: (...args) => vscode.window.showInformationMessage(...args) });
+  const external = createExternalConversations({
+    host: externalHost, workspace: workspaceCwd,
+    capacity: () => tabs.size + external.size() < 8,
+    confirm: async (label, cwd) => await vscode.window.showWarningMessage(
+      "Start a text-only " + label + " conversation?",
+      { modal: true, detail: "Prompts go to " + label + ". No tools or workspace attachments are enabled. Workspace: " + cwd },
+      "Continue") === "Continue",
+    render: () => render(),
+    accepted: (key, text) => { void view?.webview.postMessage({ type: "accepted", key, text }); }
+  });
   const providers = createProviderRegistry({
     workspace: workspaceCwd,
     runtimeRoot,
     reviewRuntime,
+    external,
     pick: entries => vscode.window.showQuickPick(entries, { title: "Choose a coding provider", placeHolder: "Start a new conversation", ignoreFocusOut: true }),
     notify: message => void vscode.window.showWarningMessage(message),
     openCodex: () => createTab()
@@ -200,7 +211,7 @@ function registerExperimentalCodex(vscode, context, makeServer,
   const render = () => {
     updateWake();
     if (!view) return;
-    void view.webview.postMessage({ type: "state", available: Boolean(workspaceCwd()), tabs: [...tabs.values()].map(t => ({
+    void view.webview.postMessage({ type: "state", available: Boolean(workspaceCwd()), tabs: [...[...tabs.values()].map(t => ({
       key: t.key, provider: "codex", providerLabel: "Codex", threadId: t.verified ? t.threadId : null, label: t.label, status: t.status, background: Boolean(t.background), completion: t.lastCompletion || null, busy: t.busy, starting: Boolean(t.starting),
       approvalCount: t.approvals?.size || 0,
       account: t.account || null, limits: t.limits || null, tokenUsage: t.tokenUsage || null, usageLoading: Boolean(t.usageLoading), usageError: t.usageError || "",
@@ -217,7 +228,7 @@ function registerExperimentalCodex(vscode, context, makeServer,
       scmAttributed: Boolean(t.scmReceipt && !t.scmReceipt.consumed),
       model: t.model?.label || "Current model", effort: t.effort || "Current effort", writeMode: Boolean(t.writeMode),
       attachments: (t.attachments || []).map(a => a.name), hasDiff: Boolean(t.diff), configuring: Boolean(t.configuring)
-    })) });
+    })), ...external.state()] });
   };
 
   const stopAll = () => {
@@ -225,6 +236,7 @@ function registerExperimentalCodex(vscode, context, makeServer,
     adapterLifecycle?.revokeAll();
     if (autoClaim) { autoClaim = null; scmPending = false; }
     pool.closeAll();
+    external.stopAll();
     for (const tab of tabs.values()) tab.server?.close();
     tabs.clear();
     render();
@@ -937,7 +949,7 @@ function registerExperimentalCodex(vscode, context, makeServer,
       const known = [...tabs.values()].find(t => t.threadId === existing.id && live(t));
       if (known) return known;
     }
-    if (tabs.size >= 8) return;
+    if (tabs.size + external.size() >= 8) return;
     const tab = { key: String(++count), label: normalizeLabel(existing?.name || existing?.preview) || "Chat " + count, cwd, background, busy: false, status: "Connecting…", messages: [], queue: [], queuePaused: false, recovery: null, mcpStartup: {}, instructionSources: [], ...(existing ? { threadId: existing.id } : {}) };
     tabs.set(tab.key, tab);
     await connect(tab);
@@ -1575,6 +1587,7 @@ function registerExperimentalCodex(vscode, context, makeServer,
         if (message.type === "history") return browseHistory();
         if (message.type === "resumeId") return resumeById();
         if (message.type === "scm") return scmAction(message.action, message.key);
+        if (external.has(message.key)) return external.handle(message);
         const tab = tabs.get(message.key);
         if (!tab) return;
         if (message.type === "copyMessage") {
