@@ -12,6 +12,10 @@ The companion extension ships the adapter source only. The optional reviewed run
 
 A maintenance-only inventory verifier is available in `extension/agents/runtime-verification.js`. A reviewed host policy must specify the exact provider, platform, architecture, version, and complete relative-file inventory with sizes and SHA-256 digests. It rejects unknown files, malformed paths, symlinks, multiply linked files, missing files, and mismatched digests. It never reads a staged manifest as its trust root. No reviewed production inventory is shipped yet; the verifier is not invoked by the picker and has no installation or execution authority. Verification is a point-in-time check, not a guarantee against subsequent modification. An isolated, immutable runtime and independently established provenance and effective policy remain prerequisites.
 
+### Runtime setup review
+
+Selecting an unavailable provider offers a native **Review runtime setup** action. It reports the fixed staging location, local presence, and inventory status only after confirmation in the same trusted local worktree. Release candidates for compatibility review are [Claude Agent SDK 0.3.346](https://github.com/anthropics/claude-agent-sdk-typescript/releases) and [Antigravity CLI 1.5.30](https://antigravity.google/docs/changelog/). These published versions are not approved runtime pins: the production inventory list is deliberately empty until exact artifacts, platform-specific dependencies, and provenance are independently reviewed. Setup does not download, install, execute, or sign in to either provider. An inventory match never changes availability.
+
 ## Goals
 
 Build one Sweetiebot-owned agent sidebar supporting Codex, Claude, and Google Antigravity as first-class providers. All three must support the minimum interactive lifecycle before the feature can be called complete. No provider is a fallback for another. New providers must not require another copy of the composer, transcript, or worktree interface.

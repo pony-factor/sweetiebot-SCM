@@ -11,7 +11,7 @@ const PROVIDERS = Object.freeze([
   Object.freeze({ id: "antigravity", label: "Antigravity", description: "Google ACP" })
 ]);
 
-function createProviderRegistry({ workspace, pick, notify, openCodex, runtimeRoot, inspect = inspectRuntime }) {
+function createProviderRegistry({ workspace, pick, notify, openCodex, runtimeRoot, inspect = inspectRuntime, reviewRuntime }) {
   let selecting = false;
   const entries = () => PROVIDERS.map(provider => Object.freeze({
     ...provider,
@@ -32,6 +32,7 @@ function createProviderRegistry({ workspace, pick, notify, openCodex, runtimeRoo
       const entry = candidates.find(candidate => candidate.id === choice.id);
       if (!entry) return;
       if (!entry.available) {
+        if (typeof reviewRuntime === "function") return await reviewRuntime(entry.id);
         notify(entry.label + " is not available in this build. No provider was started.");
         return;
       }

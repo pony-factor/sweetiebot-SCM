@@ -139,7 +139,7 @@ class PackagedRuntimeTests(unittest.TestCase):
         repaired = workspace_search.source_files()
         for name in (
                 "agents/contract.js", "agents/registry.js", "agents/runtime.js",
-                "agents/runtime-verification.js",
+                "agents/runtime-verification.js", "agents/runtime-setup.js",
                 "agents/receipts.js", "agents/view.js", "agents/composer.js",
                 "agents/markdown.js", "claude/adapter.js", "claude/transport.js",
                 "antigravity/adapter.js", "antigravity/transport.js"):

@@ -2,6 +2,7 @@
 
 const { spawn } = require("node:child_process");
 const { createProviderRegistry } = require("../agents/registry");
+const { createRuntimeSetup } = require("../agents/runtime-setup");
 const { createCodexLifecycle } = require("./experimental-sidebar-lifecycle");
 const { createInterface } = require("node:readline");
 const { sidebarHtml } = require("./experimental-sidebar-view");
@@ -155,9 +156,14 @@ function registerExperimentalCodex(vscode, context, makeServer,
     const folders = vscode.workspace.workspaceFolders || [];
     return enabled() && folders.length === 1 && folders[0].uri.scheme === "file" && !vscode.env.remoteName ? folders[0].uri.fsPath : null;
   };
+  const runtimeRoot = context.globalStorageUri?.scheme === "file" ? context.globalStorageUri.fsPath : undefined;
+  const reviewRuntime = createRuntimeSetup({ workspace: workspaceCwd, root: runtimeRoot,
+    confirm: (...args) => vscode.window.showWarningMessage(...args),
+    report: (...args) => vscode.window.showInformationMessage(...args) });
   const providers = createProviderRegistry({
     workspace: workspaceCwd,
-    runtimeRoot: context.globalStorageUri?.scheme === "file" ? context.globalStorageUri.fsPath : undefined,
+    runtimeRoot,
+    reviewRuntime,
     pick: entries => vscode.window.showQuickPick(entries, { title: "Choose a coding provider", placeHolder: "Start a new conversation", ignoreFocusOut: true }),
     notify: message => void vscode.window.showWarningMessage(message),
     openCodex: () => createTab()
