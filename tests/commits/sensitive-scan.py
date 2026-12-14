@@ -184,6 +184,26 @@ class ScannerTests(unittest.TestCase):
         self.assertFalse(self.scan('123456+fixture@users.noreply.github.com').findings)
         self.assert_rules('noreply@mailbox.dev', 'private-email')
 
+    def test_obfuscated_email_does_not_join_prose_or_match_decimals(self):
+        for text in (
+            'We met at noon. Please send the draft.',
+            'Please send the draft by email at noon.\nThanks again.',
+            'We met at\nnoon.\nPlease send the draft.',
+            'The total came in at 12.50 today.',
+        ):
+            with self.subTest(text=text):
+                self.assertNotIn('obfuscated-email', {finding.rule for finding in self.scan(text).findings})
+
+        for text in (
+            'fictional at mailbox.dev',
+            'fictional at mailbox dot dev',
+            'fictional (at) team.mailbox (dot) dev',
+            'fiktional [at] büro [dot] 公司',
+            'fictional [at] mailbox.xn--p1ai',
+        ):
+            with self.subTest(text=text):
+                self.assert_rules(text, 'obfuscated-email')
+
     def test_international_postal_addresses(self):
         for address in ('123 Fictional Ave.', '12 rue Fictionnelle', 'Musterstraße 12',
                         'PO Box 123', 'address_line_1: 123 Fictional Building'):

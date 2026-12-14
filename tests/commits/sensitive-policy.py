@@ -1,5 +1,6 @@
 """Scoped policy, settings, and publication regressions with fictional data."""
 
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -14,7 +15,7 @@ import unittest
 from unittest.mock import patch
 
 import configurator
-from push_protection import read_review, review_action, review_path, run_git_push
+from push_protection import assess, publication_environment, read_review, review_action, review_path, run_git_push
 from sensitive_policy import POLICY_KEY, destination_scopes, parse_policies, resolve_policy
 from sensitive_policy_settings import render_policy_settings
 from tests.fixtures.background_commit_support import BackgroundCommitFixture
@@ -30,6 +31,23 @@ REPO = 'github.com/fictional/office'
 class PolicyTests(unittest.TestCase):
     def resolve(self, config, url='git@github.com:Fictional/Office.git', **defaults):
         return resolve_policy(json.dumps(config), destination_scopes(url), **defaults)
+
+    def test_fixture_digests_require_repository_scope_and_exact_sha256(self):
+        digest = 'a' * 64
+        for scope in ('global', 'public', 'organization'):
+            layer = {'syntheticFixtureDigests': [digest]}
+            if scope == 'organization':
+                layer = {'github.com/fictional': layer}
+            with self.subTest(scope=scope), self.assertRaises(ValueError):
+                self.resolve({scope: layer})
+        with self.assertRaises(ValueError):
+            self.resolve({'repository': {REPO: {'syntheticFixtureDigests': ['a' * 40]}}})
+        self.assertEqual({digest.encode()}, self.resolve({
+            'repository': {REPO: {'syntheticFixtureDigests': [digest]}}
+        }).fixture_digests)
+        settings = render_policy_settings({})
+        self.assertIn('Approved synthetic fixture SHA-256 digests', settings)
+        self.assertIn('Add digest from file', settings)
 
     def test_priority_public_floor_and_a_separate_private_destination(self):
         config = {
@@ -135,6 +153,44 @@ class PolicyPublicationTests(BackgroundCommitFixture):
         (self.repo / 'fixture.txt').write_text('password=' + PASSWORD + '\n' + ADDRESS)
         self.git('add', 'fixture.txt')
         self.git('commit', '-qm', 'Fictional policy fixture')
+
+    def test_fixture_header_requires_approved_contents_and_destination(self):
+        marker = b'# sweetiebot/artificial-stable\n'
+        approved = marker + f'password={PASSWORD}\n'.encode()
+        unmarked = f'password={PASSWORD}\n'.encode()
+        old_marker = b'# sweetiebot: synthetic-fixture\n' + unmarked
+        scopes = destination_scopes('git@github.com:fictional/office.git')
+        _, env = publication_environment()
+        fixture = self.repo / 'fixture.py'
+        fixture.write_bytes(approved)
+        self.git('add', fixture.name)
+        self.git('commit', '-qm', 'Marked synthetic fixture')
+        original = self.git('rev-parse', 'HEAD').encode()
+
+        def scan(commit, destination=scopes, excluded=()):
+            return assess('/usr/bin/git', (commit,), excluded, env, destination)
+
+        self.assertEqual(['password'], [row['rule'] for row in scan(original)['findings']])
+        self.policy({'repository': {REPO: {'syntheticFixtureDigests': [
+            hashlib.sha256(content).hexdigest() for content in (approved, unmarked, old_marker)
+        ]}}})
+        self.assertEqual([], scan(original)['findings'])
+        other = destination_scopes('git@github.com:fictional/elsewhere.git')
+        self.assertEqual(['password'], [row['rule'] for row in scan(original, other)['findings']])
+
+        for content in (approved + b'# An edit changes the approved digest.\n', unmarked, old_marker):
+            fixture.write_bytes(content)
+            self.git('add', fixture.name)
+            self.git('commit', '-qm', 'Change fixture bytes')
+            revision = self.git('rev-parse', 'HEAD').encode()
+            self.assertTrue(scan(revision, excluded=(original,))['findings'])
+            original = revision
+
+        (self.repo / '.env').write_bytes(approved)
+        self.git('add', '.env')
+        self.git('commit', '-qm', 'Exercise file policy with approved fixture bytes')
+        revision = self.git('rev-parse', 'HEAD').encode()
+        self.assertEqual('block', scan(revision, excluded=(original,))['enforcement'])
 
     def test_audit_allows_findings_but_rejects_incomplete_coverage(self):
         self.policy({'global': {'enforcement': 'audit', 'publicEmails': [ADDRESS]}})

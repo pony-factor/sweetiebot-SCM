@@ -50,7 +50,8 @@ _SCRIPT = """
     background: 'Advisory scans after local commits'
   };
   const modelKeys = ['textModel', 'visionModel'];
-  const listKeys = ['publicEmails', 'contributorIdentities', 'prohibitedExtensions', 'prohibitedDirectories'];
+  const listKeys = ['publicEmails', 'contributorIdentities', 'prohibitedExtensions', 'prohibitedDirectories',
+    'syntheticFixtureDigests'];
   const fileLimits = {maxFileBytes: ['Maximum file size (bytes)', 12582912],
     maxPathBytes: ['Maximum path length (bytes)', 260]};
 
@@ -170,7 +171,9 @@ _SCRIPT = """
       ['publicEmails', 'Public email addresses (one per line)', 'support@your-company.com'],
       ['contributorIdentities', 'Approved contributor identities (one per line)', 'Name <contributor@your-company.com>'],
       ['prohibitedExtensions', 'Additional prohibited extensions (one per line)', '.backup'],
-      ['prohibitedDirectories', 'Additional prohibited directories (one per line)', 'private-exports']
+      ['prohibitedDirectories', 'Additional prohibited directories (one per line)', 'private-exports'],
+      ...(scope === 'repository' ? [['syntheticFixtureDigests',
+        'Approved synthetic fixture SHA-256 digests (one per line)', 'SHA-256 of the reviewed Git blob']] : [])
     ]) {
       const input = document.createElement('textarea');
       input.rows = 2;
@@ -179,6 +182,7 @@ _SCRIPT = """
         ? (policy[name]?.length ? JSON.stringify(policy[name], null, 2) : '')
         : (policy[name] || []).join('\\n');
       field(row, name, label, input);
+      if (name === 'syntheticFixtureDigests') addFixturePicker(row, input);
     }
     if (scope === 'organization' || scope === 'repository') {
       const remove = document.createElement('button');
@@ -248,6 +252,48 @@ _SCRIPT = """
   function changed() {
     update(true);
     hidden.dispatchEvent(new Event('change', { bubbles: true }));
+  }
+
+  function addFixturePicker(row, digests) {
+    const picker = document.createElement('input');
+    picker.type = 'file';
+    picker.hidden = true;
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.textContent = 'Add digest from file';
+    const result = document.createElement('output');
+    result.setAttribute('role', 'status');
+    row.append(picker, button, result);
+    button.addEventListener('click', () => picker.click());
+    picker.addEventListener('change', async event => {
+      event.stopPropagation();
+      const file = picker.files[0];
+      picker.value = '';
+      if (!file) return;
+      if (file.size > fileLimits.maxFileBytes[1]) {
+        result.textContent = 'Choose a file within the 12 MiB publication limit.';
+        return;
+      }
+      button.disabled = true;
+      try {
+        const hash = await crypto.subtle.digest('SHA-256', await file.arrayBuffer());
+        const digest = Array.from(new Uint8Array(hash), byte => byte.toString(16).padStart(2, '0')).join('');
+        const entries = digests.value.split(/\\r?\\n/).map(line => line.trim()).filter(Boolean);
+        if (entries.includes(digest)) {
+          result.textContent = 'This digest is already listed.';
+        } else if (entries.length >= 64) {
+          result.textContent = 'This repository policy already lists 64 digests.';
+        } else {
+          digests.value = [...entries, digest].join('\\n');
+          changed();
+          result.textContent = 'Digest added. Save the policy to approve it.';
+        }
+      } catch {
+        result.textContent = 'The file digest could not be calculated.';
+      } finally {
+        button.disabled = false;
+      }
+    });
   }
 
   addPolicy('global', '', initial.global);
