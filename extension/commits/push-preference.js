@@ -50,9 +50,13 @@ function getLastPushAfterCommit(vscode) {
   return typeof value === 'boolean' ? value : undefined;
 }
 
+function getDefaultPushAfterCommit(vscode, root) {
+  return getRepositoryPushAfterCommit(vscode, root) ?? getLastPushAfterCommit(vscode) ?? true;
+}
+
 function getPushAfterCommit(vscode, root) {
-  return getWindowPushAfterCommit(vscode, root) ?? getRepositoryPushAfterCommit(vscode, root)
-    ?? getLastPushAfterCommit(vscode) ?? false;
+  if (!root?.fsPath) return false;
+  return getWindowPushAfterCommit(vscode, root) ?? getDefaultPushAfterCommit(vscode, root);
 }
 
 function writePushPolicy(target, enabled) {
@@ -66,5 +70,5 @@ function writePushPolicy(target, enabled) {
   }
 }
 
-module.exports = { getPushAfterCommit, getLastPushAfterCommit, getRepositoryPushAfterCommit,
+module.exports = { getPushAfterCommit, getDefaultPushAfterCommit, getLastPushAfterCommit, getRepositoryPushAfterCommit,
   getWindowPushAfterCommit, windowPushPolicyPath, pushPolicyDirectory, writePushPolicy };

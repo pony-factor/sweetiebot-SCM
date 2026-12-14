@@ -203,6 +203,12 @@ async function run() {
     pushReviews.push({ uri, retry, reviewId: options?.expectedId, retryKey: options?.retryKey });
   });
   await new Promise(setImmediate);
+  const freshRoot = { scheme: 'file', fsPath: '/fresh-checkout' };
+  const preference = commands.get('sweetiebot.pushAfterCommit');
+  assert.equal(await preference(freshRoot), true, 'a checkout without a saved choice defaults to Push');
+  assert.equal(policyModule.exports.getDefaultPushAfterCommit(vscode, freshRoot), true,
+    'the background worker inherits the same default');
+  assert.equal(await preference(root), false, 'an explicitly disabled checkout remains disabled');
   status = { ollamaWarning: 'Ollama is not installed. Install Ollama to generate commit titles.' };
   poll();
   await new Promise(setImmediate);
@@ -476,6 +482,8 @@ async function run() {
   assert.equal(await firstPreference(otherRoot), true, 'a new checkout inherits the last push choice');
   await firstPreference(otherRoot, true);
   await secondPreference(root, false);
+  assert.equal(await secondPreference({ scheme: 'file', fsPath: '/another-new-checkout' }), false,
+    'a new checkout respects an explicitly disabled last choice');
   assert.equal(await secondPreference(otherRoot), true, 'a new window inherits the remembered checkout choice');
   assert.equal(await firstPreference(otherRoot), true, 'changing another checkout does not change its choice');
   assert.equal(await firstPreference(root), true);

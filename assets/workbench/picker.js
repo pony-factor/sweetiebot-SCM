@@ -851,7 +851,7 @@ function scmToolkitGuardCommit(repository, commands, configuration, notification
                 return;
             }
             const pushOverride = queued?.pushAfterCommit ?? await commands.executeCommand(
-                'sweetiebot.pushAfterCommit', repository.rootUri, 'override'
+                'sweetiebot.pushAfterCommit', repository.rootUri
             ).catch(() => undefined);
             const shouldReleasePush = canReleasePush && (pushOverride ?? configuredPush);
             const selectedBranch = repository.HEAD?.name;
