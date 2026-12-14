@@ -1,3 +1,5 @@
 "use strict";
 
-module.exports = require("../agents/markdown");
+const path = require("node:path");
+const { companionRoot } = require("../companion");
+module.exports = require(path.join(companionRoot, "agents/markdown"));

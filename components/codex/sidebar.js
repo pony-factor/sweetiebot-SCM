@@ -1,9 +1,11 @@
 "use strict";
 
 const { spawn } = require("node:child_process");
-const { createProviderRegistry, createExternalConversations } = require("../agents/registry");
-const { createRuntimeSetup } = require("../agents/runtime-setup");
-const { createCodexLifecycle } = require("./experimental-sidebar-lifecycle");
+const path = require("node:path");
+const { companionRoot } = require("../companion");
+const { createProviderRegistry, createExternalConversations } = require(path.join(companionRoot, "agents/registry"));
+const { createRuntimeSetup } = require(path.join(companionRoot, "agents/runtime-setup"));
+const { createCodexLifecycle } = require(path.join(companionRoot, "codex/experimental-sidebar-lifecycle"));
 const { createInterface } = require("node:readline");
 const { sidebarHtml } = require("./view");
 const { projectAccount, projectLimits, projectTokenUsage, createTurnKeepAwake } = require("./usage");
