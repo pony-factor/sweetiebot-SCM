@@ -239,7 +239,19 @@
         "components/codex/markdown.js",
         "components/codex/usage.js",
         "components/codex/integrations.js",
-        "components/codex/interactions.js"
+        "components/codex/interactions.js",
+        "agents/registry.js",
+        "agents/contract.js",
+        "codex/experimental-sidebar-lifecycle.js",
+        "agents/view.js",
+        "claude/adapter.js",
+        "antigravity/adapter.js",
+        "agents/receipts.js",
+        "agents/receipt-restart.js",
+        "agents/runtime.js",
+        "agents/integration.js",
+        "agents/runtime-verification.js",
+        "agents/runtime-setup.js"
       ],
       "syntax": [
         "components/codex/sidebar.js",
@@ -255,7 +267,21 @@
         "components/codex/markdown.js",
         "components/codex/usage.js",
         "components/codex/integrations.js",
-        "components/codex/interactions.js"
+        "components/codex/interactions.js",
+        "extension/agents/registry.js",
+        "extension/agents/contract.js",
+        "extension/codex/experimental-sidebar-lifecycle.js",
+        "extension/agents/view.js",
+        "extension/agents/composer.js",
+        "extension/agents/markdown.js",
+        "extension/claude/adapter.js",
+        "extension/claude/transport.js",
+        "extension/antigravity/adapter.js",
+        "extension/antigravity/transport.js",
+        "extension/agents/receipts.js",
+        "extension/agents/runtime.js",
+        "extension/agents/runtime-verification.js",
+        "extension/agents/runtime-setup.js"
       ]
     },
     "codex": {
