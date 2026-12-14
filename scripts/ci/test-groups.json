@@ -233,7 +233,8 @@
         "antigravity/adapter.js",
         "agents/receipts.js",
         "agents/runtime.js",
-        "agents/integration.js"
+        "agents/integration.js",
+        "agents/runtime-verification.js"
       ],
       "syntax": [
         "extension/codex/experimental-sidebar.js",
@@ -261,7 +262,8 @@
         "extension/antigravity/adapter.js",
         "extension/antigravity/transport.js",
         "extension/agents/receipts.js",
-        "extension/agents/runtime.js"
+        "extension/agents/runtime.js",
+        "extension/agents/runtime-verification.js"
       ]
     },
     "codex": {
