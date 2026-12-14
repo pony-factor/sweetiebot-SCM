@@ -63,7 +63,7 @@ function webviewMain(document = globalThis.document, window = globalThis.window,
   function updateUsage() {
     const tab = current(), account = tab?.account, limits = tab?.limits, tokens = tab?.tokenUsage;
     const provider = { chatgpt: "ChatGPT", apiKey: "API key", amazonBedrock: "Amazon Bedrock", gcp: "Google Cloud" };
-    byId("accountInfo").textContent = account ? [provider[account.type] || (account.requiresAuth ? "Sign-in required" : "External / unspecified provider"), account.plan, account.workspace].filter(Boolean).join(" · ") : tab?.provider && tab.provider !== "codex" ? "Account verified by provider host; details unavailable." : "Account information unavailable; reconnect or use official Codex.";
+    byId("accountInfo").textContent = account ? [provider[account.type] || (account.requiresAuth ? "Sign-in required" : "External / unspecified provider"), account.plan, account.workspace].filter(Boolean).join(" · ") : tab?.provider && tab.provider !== "codex" ? "Account details unavailable for this provider." : "Account information unavailable; reconnect or use official Codex.";
     const lines = [];
     if (tab?.usageLoading) lines.push("Refreshing usage…");
     if (tab?.usageError) lines.push(tab.usageError);
@@ -367,6 +367,9 @@ function webviewMain(document = globalThis.document, window = globalThis.window,
     byId("reconnect").hidden = !tab?.reconnectable;
     byId("reconnect").disabled = !available;
     const external = Boolean(tab?.provider && tab.provider !== "codex");
+    // External text-only adapters have no native account or integration controls.
+    byId("usagePanel").hidden = external;
+    byId("integrationsPanel").hidden = external;
     byId("rename").disabled = !available || !tab || external;
     byId("close").disabled = !available || !tab || tab.busy || tab.starting;
     byId("new").disabled = !available || tabs.length >= 8;

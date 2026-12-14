@@ -33,7 +33,7 @@ function testRenderer() {
     focus() { document.activeElement = this; }
     requestSubmit() { this.onsubmit({ preventDefault() {} }); }
   }
-  for (const id of ["tabs", "filter", "messages", "chat-title", "status", "composer", "draft", "send", "stop", "reconnect", "rename", "close", "new", "scm", "commit", "commitAttributed", "settings", "history", "model", "permissions", "attach", "attachSelection", "clearAttachments", "attachments", "attachmentItems", "saveDraft", "draftStatus", "promptPrevious", "promptNext", "diff", "fallback", "resumeId", "thread-id", "worktree", "elapsed", "usagePanel", "accountInfo", "quotaInfo", "tokenInfo", "refreshUsage", "manageAccount", "olderMessages", "newerMessages", "messagePage", "queue-panel", "queue-title", "queue-items", "queue", "queuePause", "queueResume", "queue-editor", "queueEditText", "queueEditCancel", "queueEditSave", "refreshIntegrations", "reloadMcp", "integrationStatus", "mcpServers", "skillsList", "appsList", "pluginsList", "instructionSources", "integrationSelection", "clearSkill"]) {
+  for (const id of ["tabs", "filter", "messages", "chat-title", "status", "composer", "draft", "send", "stop", "reconnect", "rename", "close", "new", "scm", "commit", "commitAttributed", "settings", "history", "model", "permissions", "attach", "attachSelection", "clearAttachments", "attachments", "attachmentItems", "saveDraft", "draftStatus", "promptPrevious", "promptNext", "diff", "fallback", "resumeId", "thread-id", "worktree", "elapsed", "usagePanel", "integrationsPanel", "accountInfo", "quotaInfo", "tokenInfo", "refreshUsage", "manageAccount", "olderMessages", "newerMessages", "messagePage", "queue-panel", "queue-title", "queue-items", "queue", "queuePause", "queueResume", "queue-editor", "queueEditText", "queueEditCancel", "queueEditSave", "refreshIntegrations", "reloadMcp", "integrationStatus", "mcpServers", "skillsList", "appsList", "pluginsList", "instructionSources", "integrationSelection", "clearSkill"]) {
     elements.set(id, new Element());
   }
   const el = id => elements.get(id);
@@ -117,9 +117,15 @@ function testRenderer() {
   assert.equal(el("draft").value, "New draft");
   receiveState([a, { ...b, provider: "claude", providerLabel: "Claude", messages: [{ role: "Assistant", text: "**Reply**", files: ["notes.txt"] }] }]);
   assert.equal(el("draft").placeholder, "Ask Claude…");
+  assert.equal(el("usagePanel").hidden, true);
+  assert.equal(el("integrationsPanel").hidden, true);
+  assert.equal(el("permissions").disabled, true);
+  assert.equal(el("attach").disabled, true);
   assert.equal(el("messages").children[0].children[0].textContent, "Claude");
   assert.equal(el("messages").children[0].children.length, 3);
   receiveState([a, { ...b, messages: [{ role: "You", text: "Earlier prompt" }], attachments: ["notes.txt"] }]);
+  assert.equal(el("usagePanel").hidden, false);
+  assert.equal(el("integrationsPanel").hidden, false);
   el("attachmentItems").children[0].onclick();
   assert.deepEqual(posted.at(-1), { type: "removeAttachment", key: "b", index: 0, name: "notes.txt" });
   el("attachSelection").onclick();
