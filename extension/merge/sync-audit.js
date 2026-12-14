@@ -193,6 +193,7 @@ async function verifyChangeInventory(root, inventory, final, audit = []) {
     const comparable = file.textual && typeof text(candidate) === 'string';
     const baseDelta = comparable ? await tokenEdits(text(file.base), text(candidate)) : [];
     const differences = new Map();
+    const sourceLines = new Map();
     if (comparable) for (const side of ['topic', 'incoming']) {
       differences.set(side, await tokenEdits(text(file[side]), text(candidate)));
     }
@@ -220,7 +221,21 @@ async function verifyChangeInventory(root, inventory, final, audit = []) {
         nonVerbatim.push({ ...change, path: file.path, ...disposition });
         continue;
       }
-      findings.push({ path: file.path, ...change,
+      let line;
+      if (change.kind === 'text') {
+        if (!sourceLines.has(change.side)) {
+          let currentLine = 1;
+          const lines = tokens(text(file[change.side])).map(token => {
+            const startLine = currentLine;
+            if (token === '\n' || token === '\r\n' || token === '\r') currentLine++;
+            return startLine;
+          });
+          lines.push(currentLine);
+          sourceLines.set(change.side, lines);
+        }
+        line = sourceLines.get(change.side)[change.newStart];
+      }
+      findings.push({ path: file.path, ...change, ...(line === undefined ? {} : { line }),
         reason: stale ? 'Independent edit was omitted; the ancestor tokens remain unchanged.'
           : 'Change is not retained verbatim and needs a specific, verified disposition.' });
     }

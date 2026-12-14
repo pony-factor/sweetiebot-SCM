@@ -11,18 +11,23 @@ const escapeHtml = value => value.replace(/[&<>]/g, char => ({ '&': '&amp;', '<'
 // An adapted edit retains intent; a superseded edit is explicitly discarded.
 const editValue = value => value === null ? '(absent)' : JSON.stringify(value);
 const sourceLabel = side => side === 'incoming' ? 'Incoming branch' : 'Topic branch';
-const auditLine = item => sourceLabel(item.side) + ' · ' + item.path + ': ' +
+const auditLine = item => sourceLabel(item.side) + ' · ' + item.path +
+  (item.line ? ':' + item.line : '') + ': ' +
   editValue(item.before) + ' → ' + editValue(item.after) + '\n  Why: ' + item.reason +
   (item.evidence ? '\n  Retained in ' + (item.evidencePath || item.path) + ': ' + editValue(item.evidence) : '');
-function auditSummary(nonVerbatim) {
+function auditSummary(nonVerbatim, auditFindings) {
+  const list = items => '<ul class="audit-list">' + items.map(item =>
+    '<li>' + escapeHtml(auditLine(item)) + '</li>').join('') + '</ul>';
+  if (auditFindings) return {
+    html: '<section class="audit"><h2>Unaccounted changes</h2>' + list(auditFindings) + '</section>',
+    notes: 'Unaccounted changes\n' + auditFindings.map(item => '- ' + auditLine(item)).join('\n')
+  };
   if (!Array.isArray(nonVerbatim)) return {
     html: '<section class="audit"><h2>Discarded changes</h2><p>Change audit unavailable. This proposal has not established that no changes were discarded.</p></section>',
     notes: 'Discarded changes\nChange audit unavailable.'
   };
   const adapted = nonVerbatim.filter(item => item.disposition === 'adapted');
   const discarded = nonVerbatim.filter(item => item.disposition === 'superseded');
-  const list = items => '<ul class="audit-list">' + items.map(item =>
-    '<li>' + escapeHtml(auditLine(item)) + '</li>').join('') + '</ul>';
   const empty = 'No source changes were discarded.';
   return {
     html: '<section class="audit">' + (adapted.length ? '<h2>Adapted changes</h2>' + list(adapted) : '') +
@@ -32,11 +37,12 @@ function auditSummary(nonVerbatim) {
   };
 }
 
-function syncConfirmation(vscode, column, files, decisions, nonVerbatim) {
-  const panel = vscode.window.createWebviewPanel('sweetiebot.syncConfirmation', 'Confirm branch sync', column,
+function syncConfirmation(vscode, column, files, decisions, nonVerbatim, auditFindings) {
+  const title = auditFindings ? 'Review failed integration audit' : 'Confirm branch sync';
+  const panel = vscode.window.createWebviewPanel('sweetiebot.syncConfirmation', title, column,
     { enableScripts: true, localResourceRoots: [] });
   const nonce = randomBytes(16).toString('hex');
-  const audit = auditSummary(nonVerbatim);
+  const audit = auditSummary(nonVerbatim, auditFindings);
   const decisionNotes = decisions?.map(({ path, title, description }) => [path, title, description].join('\n\n')).join('\n\n---\n\n');
   const notes = [decisionNotes, audit.notes].filter(Boolean).join('\n\n---\n\n');
   const changes = files.map((file, index) => {
@@ -48,7 +54,7 @@ function syncConfirmation(vscode, column, files, decisions, nonVerbatim) {
   panel.webview.html = `<!doctype html>
 <html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'nonce-${nonce}';">
-<title>Confirm branch sync</title>
+<title>${title}</title>
 <style>
 ${readFileSync(join(__dirname, 'header.css'), 'utf8')}
 *{box-sizing:border-box}
@@ -74,15 +80,18 @@ strong{display:block;margin-top:6px}li p{margin:8px 0 0;white-space:pre-wrap}
 }
 </style>
 <header class="merge-header">
-  <div class="dashboard-brand"><span class="owner-logo handoff-mark" aria-hidden="true">⇄</span><h1>Lindsey · Confirm branch sync</h1></div>
+  <div class="dashboard-brand"><span class="owner-logo handoff-mark" aria-hidden="true">⇄</span><h1>Lindsey · ${title}</h1></div>
 </header>
 <main class="merge-content">
   <div class="merge-card">
-    <p class="guidance muted">Review the proposed changes. Applying commits the resolutions and pushes the branch to its publishing remote.</p>
-    <div class="actions"><button class="merge-button" id="apply" type="button">Apply and sync with Lindsey</button>
-    <button class="merge-button" id="cancel" type="button">Cancel</button>${notes ? '<button class="merge-button" id="download" type="button">Download patch notes</button>' : ''}</div>
+    <p class="guidance muted">${auditFindings
+      ? 'The integration audit rejected this proposal. Review the findings and file diffs before retrying.'
+      : 'Review the proposed changes. Applying commits the resolutions and pushes the branch to its publishing remote.'}</p>
+    <div class="actions"><button class="merge-button" id="apply" type="button"${auditFindings ? ' disabled' : ''}>Apply and sync with Lindsey</button>
+    <button class="merge-button" id="cancel" type="button">${auditFindings ? 'Close' : 'Cancel'}</button>${notes ? '<button class="merge-button" id="download" type="button">Download patch notes</button>' : ''}</div>
+    ${auditFindings ? audit.html : ''}
     <ul aria-label="Proposed file changes">${changes}</ul>
-    ${audit.html}
+    ${auditFindings ? '' : audit.html}
   </div>
 </main>
 <script nonce="${nonce}">
@@ -95,8 +104,8 @@ document.addEventListener('click', event => {
   return { panel, notes };
 }
 
-async function confirmSync(vscode, column, files, decisions, showDiff, closeBrowser, nonVerbatim) {
-  const { panel, notes } = syncConfirmation(vscode, column, files, decisions, nonVerbatim);
+async function confirmSync(vscode, column, files, decisions, showDiff, closeBrowser, nonVerbatim, auditFindings) {
+  const { panel, notes } = syncConfirmation(vscode, column, files, decisions, nonVerbatim, auditFindings);
   let messages, disposal, finish, saving = false, closed = false;
   try {
     const approval = new Promise(resolve => {
@@ -107,7 +116,7 @@ async function confirmSync(vscode, column, files, decisions, showDiff, closeBrow
       disposal = panel.onDidDispose(() => finish(false));
       messages = panel.webview.onDidReceiveMessage(async message => {
         if (closed) return;
-        if (message?.action === 'apply' || message?.action === 'cancel') {
+        if ((message?.action === 'apply' && !auditFindings) || message?.action === 'cancel') {
           finish(message.action === 'apply');
         } else if (message?.action === 'diff' && Number.isInteger(message.index) && files[message.index]) {
           try { await showDiff(files[message.index]); }
@@ -131,8 +140,9 @@ async function confirmSync(vscode, column, files, decisions, showDiff, closeBrow
         }
       });
     });
-    await showDiff(files[0]);
-    if (closeBrowser) {
+    const firstFile = files.find(file => file.path === auditFindings?.[0]?.path) || files[0];
+    await showDiff(firstFile);
+    if (closeBrowser && !auditFindings) {
       // Keep the confirmation usable if VS Code has already closed the browser.
       await closeBrowser().catch(() => {});
     }

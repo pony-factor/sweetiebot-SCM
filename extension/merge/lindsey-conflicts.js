@@ -226,7 +226,7 @@ async function generatePreview(vscode, repository, { sync = false, lindsey, run 
       const { left, right } = await prepareSyncLayout(vscode);
       if (!await confirmSync(vscode, right, files, decisions,
         file => showDiff(file, { viewColumn: left, preserveFocus: true, preview: true }), receipt?.closeBrowser,
-        manifest.nonVerbatim)) return undefined;
+        manifest.nonVerbatim, manifest.auditFindings) || manifest.auditFindings) return undefined;
     } else {
       for (const file of files) await showDiff(file);
       const action = 'Apply proposed resolutions';
