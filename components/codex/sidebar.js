@@ -1,20 +1,22 @@
 "use strict";
 
 const { spawn } = require("node:child_process");
-const { createProviderRegistry, createExternalConversations } = require("../agents/registry");
-const { createRuntimeSetup } = require("../agents/runtime-setup");
-const { createCodexLifecycle } = require("./experimental-sidebar-lifecycle");
+const path = require("node:path");
+const { companionRoot } = require("../companion");
+const { createProviderRegistry, createExternalConversations } = require(path.join(companionRoot, "agents/registry"));
+const { createRuntimeSetup } = require(path.join(companionRoot, "agents/runtime-setup"));
+const { createCodexLifecycle } = require(path.join(companionRoot, "codex/experimental-sidebar-lifecycle"));
 const { createInterface } = require("node:readline");
-const { sidebarHtml } = require("./experimental-sidebar-view");
-const { projectAccount, projectLimits, projectTokenUsage, createTurnKeepAwake } = require("./experimental-sidebar-usage");
-const { modelSnapshot, readRepository, sameCheckout, completedReceipt, eligibleAutomatic } = require("./experimental-sidebar-scm");
-const { createWorkspacePool } = require("./experimental-sidebar-pool");
-const { claimThread } = require("./experimental-sidebar-ownership");
-const { restoreQueue, restoreRecovery, restoreCompletion, canEnqueue, editQueue, moveQueue, restoreDraft, snapshot } = require("./experimental-sidebar-queue");
-const { registerConversationAdapter, validThreadId } = require("./experimental-sidebar-adapter");
-const { MAX_DIFF, MAX_ATTACHMENTS, bounded, normalizeModels, projectItem, projectPlan, upsertItem, workspaceFile, attachmentFor, parseFileReference } = require("./experimental-sidebar-features");
-const { normalizeIntegrations, publicIntegrations, normalizeInstructionSources, requiresMcpAuthentication, safeAuthorizationUrl, buildTurnInput } = require("./experimental-sidebar-integrations");
-const { normalizeUserInputQuestions, normalizeMcpElicitation, normalizeMcpElicitationUrl, normalizeRequestedPermissions, projectSubagentResult } = require("./experimental-sidebar-interactions");
+const { sidebarHtml } = require("./view");
+const { projectAccount, projectLimits, projectTokenUsage, createTurnKeepAwake } = require("./usage");
+const { modelSnapshot, readRepository, sameCheckout, completedReceipt, eligibleAutomatic } = require("./scm");
+const { createWorkspacePool } = require("./pool");
+const { claimThread } = require("./ownership");
+const { restoreQueue, restoreRecovery, restoreCompletion, canEnqueue, editQueue, moveQueue, restoreDraft, snapshot } = require("./queue");
+const { registerConversationAdapter, validThreadId } = require("./adapter");
+const { MAX_DIFF, MAX_ATTACHMENTS, bounded, normalizeModels, projectItem, projectPlan, upsertItem, workspaceFile, attachmentFor, parseFileReference } = require("./features");
+const { normalizeIntegrations, publicIntegrations, normalizeInstructionSources, requiresMcpAuthentication, safeAuthorizationUrl, buildTurnInput } = require("./integrations");
+const { normalizeUserInputQuestions, normalizeMcpElicitation, normalizeMcpElicitationUrl, normalizeRequestedPermissions, projectSubagentResult } = require("./interactions");
 
 const VIEW = "sweetiebot.experimentalCodex";
 const SETTING = "experimentalCodexSidebar";

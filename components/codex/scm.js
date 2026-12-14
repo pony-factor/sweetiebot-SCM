@@ -1,7 +1,8 @@
 "use strict";
 
 const path = require("node:path");
-const { modelQualifier } = require("./attribution");
+const { companionRoot } = require("../companion");
+const { modelQualifier } = require(path.join(companionRoot, "codex/attribution"));
 const hash = value => typeof value === "string" && /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(value);
 
 function modelSnapshot(name, effort) {

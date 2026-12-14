@@ -1,9 +1,11 @@
 "use strict";
 
 const { randomBytes } = require("node:crypto");
-const { renderConversationMarkdown } = require("./experimental-sidebar-markdown");
-const { createConversationRenderer } = require("../agents/view");
-const { createComposerState } = require("../agents/composer");
+const path = require("node:path");
+const { companionRoot } = require("../companion");
+const { renderConversationMarkdown } = require("./markdown");
+const { createConversationRenderer } = require(path.join(companionRoot, "agents/view"));
+const { createComposerState } = require(path.join(companionRoot, "agents/composer"));
 
 function sidebarHtml() {
   const nonce = randomBytes(24).toString("hex");

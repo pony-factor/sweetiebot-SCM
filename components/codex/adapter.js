@@ -2,8 +2,8 @@
 
 // Local extension-host boundary. Do not forward arbitrary RPC methods, command
 // names, transcripts, credentials, or permission overrides from callers.
-const { createRoute, routeRequest } = require("./experimental-sidebar-routing");
-const { createDispatchLedger } = require("./experimental-sidebar-dispatch");
+const { createRoute, routeRequest } = require("./routing");
+const { createDispatchLedger } = require("./dispatch");
 const PREFIX = "sweetiebot.celestai.";
 const validThreadId = id => typeof id === "string" && /^[A-Za-z0-9_-]{1,256}$/.test(id);
 

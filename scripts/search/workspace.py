@@ -178,6 +178,13 @@ def source_files(root: Path | None = None) -> dict[Path, Path]:
     here = root / "scripts" if root is not None else HERE
     source_root = root / "extension" if root is not None else SOURCE
     files = runtime_files(source_root, allow_missing=root is not None)
+    component_root = here.parent / "components"
+    components = runtime_files(component_root, allow_missing=root is not None)
+    if root is None and not all(Path(name) in components for name in ("companion.js", "scm/extension.js", "codex/sidebar.js")):
+        raise ValueError("Incomplete component sources; rebuild from the full Sweetiebot installer or checkout.")
+    for relative, source in components.items():
+        files[Path("components") / relative] = source
+        files[Path("codex-customizations/components") / relative] = source
     image_root = here.parent / "assets/imgs"
     for icon_name, asset_path in IMAGE_SOURCES.items():
         files[Path("media") / icon_name] = image_root / asset_path

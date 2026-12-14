@@ -35,6 +35,7 @@ SHARED_PROFILE_MARKER = 'SHARED_BROWSER_PROFILE = 7'
 FORMATS = {
     "scripts": None,  # Tracked resources may have any format.
     "extension": None,  # Archive the complete extension subtree; filter with the shared predicate.
+    "components": None,  # Canonical independent component sources.
     "assets/workbench": {".js", ".css"},
     "assets/codex": {".js", ".css"},
     "assets/imgs": {".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg", ".avif", ".ico"},
@@ -60,7 +61,7 @@ def extract_sources(archive, destination):
                     include_script_relative(relative.relative_to(folder))
                     if folder == "scripts" else
                     include_runtime_relative(relative.relative_to(folder))
-                    if folder == "extension" else relative.suffix.lower() in suffixes)
+                    if folder in {"extension", "components"} else relative.suffix.lower() in suffixes)
                     for folder, suffixes in FORMATS.items()):
                 continue
             target = destination / relative

@@ -1,7 +1,7 @@
 "use strict";
 const test = require("node:test");
 const assert = require("node:assert/strict");
-const { create } = require("./pull-requests");
+const { create } = require("../../../components/scm/pull-requests");
 const sha = "a".repeat(40);
 function fixture() {
   let writes = 0;

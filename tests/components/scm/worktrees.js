@@ -1,7 +1,7 @@
 "use strict";
 const test = require("node:test");
 const assert = require("node:assert/strict");
-const { parseWorktrees, managedAction } = require("./worktrees");
+const { parseWorktrees, managedAction } = require("../../../components/scm/worktrees");
 test("worktree registry preserves paths and distinguishes locked and stale entries", () => {
   const trees = parseWorktrees("worktree /repo with spaces\0HEAD abc\0branch refs/heads/main\0\0worktree /tmp/topic\nname\0HEAD def\0branch refs/heads/topic\0locked reason\0\0worktree /tmp/old\0prunable reason\0detached\0\0");
   assert.equal(trees[0].directory, "/repo with spaces");

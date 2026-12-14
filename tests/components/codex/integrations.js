@@ -4,9 +4,9 @@ const assert = require("node:assert/strict");
 const {
   normalizeMcpServers, normalizeSkills, normalizeApps, normalizePlugins, normalizeIntegrations,
   publicIntegrations, requiresMcpAuthentication, safeAuthorizationUrl, buildTurnInput
-} = require("../../extension/codex/experimental-sidebar-integrations");
-const { projectItem } = require("../../extension/codex/experimental-sidebar-features");
-const { createWorkspacePool } = require("../../extension/codex/experimental-sidebar-pool");
+} = require("../../../components/codex/integrations");
+const { projectItem } = require("../../../components/codex/features");
+const { createWorkspacePool } = require("../../../components/codex/pool");
 
 function testMcpProjection() {
   const servers = normalizeMcpServers({ data: [{

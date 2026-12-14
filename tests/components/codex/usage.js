@@ -1,6 +1,6 @@
 "use strict";
 const assert = require("node:assert/strict");
-const { projectAccount, projectLimits, projectTokenUsage, createTurnKeepAwake } = require("../../extension/codex/experimental-sidebar-usage");
+const { projectAccount, projectLimits, projectTokenUsage, createTurnKeepAwake } = require("../../../components/codex/usage");
 
 assert.deepEqual(projectAccount({ account: { type: "chatgpt", planType: "plus", workspaceName: "Personal", email: "private@example.invalid" }, userId: "secret", requiresOpenaiAuth: true }), { type: "chatgpt", plan: "plus", workspace: "Personal", requiresAuth: true });
 assert.deepEqual(projectAccount({ account: { type: "apiKey", key: "secret" }, requiresOpenaiAuth: false }), { type: "apiKey", plan: "", workspace: "", requiresAuth: false });

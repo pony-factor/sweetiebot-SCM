@@ -1,14 +1,10 @@
-# Sweetiebot standalone SCM (experimental)
+# SCM component (experimental)
 
-This development extension provides an independent activity-bar container using public VS Code webview APIs. It does not patch the workbench. Its ordinary Git actions do not call native SCM commands or the built-in Git extension API. During the parallel migration, managed worktree actions delegate to the existing Sweetiebot companion extension, which still uses the native Git API internally.
+This component provides an independent activity-bar container using public VS Code webview APIs. It does not patch the workbench. Its ordinary Git actions do not call native SCM commands or the built-in Git extension API. During the parallel migration, managed worktree actions delegate to the existing Sweetiebot companion extension, which still uses the native Git API internally.
 
 In a normal Sweetiebot installation, open Magic Settings → Source control and enable Standalone Source Control and/or Standalone History Graph (both experimental). Each is off by default and leaves native VS Code views unchanged. The graph can be opened from the Command Palette or Source Control title bar independently of the sidebar. Settings are application-wide; only trusted local workspaces are supported.
 
-For separate development testing from the repository root:
-
-    code --new-window --extensionDevelopmentPath="$PWD/standalone-scm" .
-
-Open Sweetiebot SCM in the activity bar. The native SCM view remains installed and unchanged. Keep the existing Sweetiebot and native Git extensions enabled for managed worktree actions. Both sidebars remain available. Basic standalone operations can still be tested with the companion disabled.
+For development, install or launch the Sweetiebot companion and enable the experimental features. The native views remain available. The component uses the companion's existing services when required.
 
 The first phase discovers Git roots from local workspace folders, lists staged and unstaged files, supports individual stage/unstage, and offers explicit commit, push, and commit-and-push actions. Commit drafts are retained per repository in the webview state. External edits appear on refresh or the visible-only poll.
 
@@ -18,7 +14,7 @@ Phase two adds local branch listing, clean-checkout switching and creation from 
 
 Generate AI message calls the installed Sweetiebot commit engine through Python, using its configured models, instructions, and fallback policy. It produces a reviewable draft, not a commit; changes to the index or HEAD invalidate the result. Requires Python 3 and the complete installed wrapper.
 
-Find PR and Create PR reuse the existing GitHub/Kefania services in the sibling extension source tree, including fork and stack targeting. They require the existing Sweetiebot authentication and Kefania setup. Creation requires a published local HEAD and explicit confirmation; existing PRs are opened instead of duplicated. There are no merge or PR editing controls.
+Find PR and Create PR reuse the existing GitHub/Kefania services in the companion extension, including fork and stack targeting. They require the existing Sweetiebot authentication and Kefania setup. Creation requires a published local HEAD and explicit confirmation; existing PRs are opened instead of duplicated. There are no merge or PR editing controls.
 
 Phase four adds a separate History editor tab, opened from the standalone SCM branch bar, view title, or Sweetiebot: Open History Graph command. The graph reads local Git history directly; it is independent of both SCM sidebars and does not fetch or mutate refs. Select all local refs or current-branch history, load up to 5,000 commits in 100-commit increments, search loaded rows without breaking topology, inspect commit metadata and a read-only first-parent patch, select any merge parent for changed-file comparison, open individual UTF-8 file diffs in the native read-only diff editor, and copy the full SHA or subject. Selection is restored after refresh when still visible. The existing privacy audit is available through the companion when installed; binary and files exceeding 1 MiB are rejected for text diffs. Reopening focuses the existing tab for that checkout. The Open in New Window button uses VS Code's editor-window action when available; the tab can also be moved using the native editor controls. Refresh reloads the local snapshot. History does not require the companion extension or Git wrapper.
 
@@ -26,6 +22,6 @@ This is not a full replacement yet: full native graph action parity, fully indep
 
 Run unit tests from the repository root:
 
-    cd standalone-scm && npm test
+    node --test tests/components/scm/*.js
 
 Live macOS/VS Code testing is still required.

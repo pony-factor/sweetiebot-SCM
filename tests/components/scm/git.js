@@ -1,7 +1,7 @@
 "use strict";
 const test = require("node:test");
 const assert = require("node:assert/strict");
-const { createGit, parseStatus, environment, literal } = require("./git");
+const { createGit, parseStatus, environment, literal } = require("../../../components/scm/git");
 test("porcelain preserves paths and separates index, worktree, and conflicts", () => {
   const [mixed, untracked, conflict, removed] = parseStatus("MM a b\nc\0?? --file\0UU conflict\0D  removed\0");
   assert.equal(mixed.file, "a b\nc");

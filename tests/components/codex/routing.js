@@ -4,11 +4,11 @@ const assert = require("node:assert/strict");
 const { spawn } = require("node:child_process");
 const { once } = require("node:events");
 const fs = require("node:fs/promises");
-const { createRoute, routeRequest } = require("../../extension/codex/experimental-sidebar-routing");
+const { createRoute, routeRequest } = require("../../../components/codex/routing");
 
 async function sendFromOtherProcess(route, text, type = "send", requestId) {
   const program = 'let input = ""; process.stdin.setEncoding("utf8"); process.stdin.on("data", chunk => input += chunk); process.stdin.on("end", async () => { const { route, text, type, requestId } = JSON.parse(input); console.log(JSON.stringify(await require(process.argv[1]).routeRequest(route, type, text, requestId))); });';
-  const child = spawn(process.execPath, ["-e", program, require.resolve("../../extension/codex/experimental-sidebar-routing")], { stdio: ["pipe", "pipe", "pipe"] });
+  const child = spawn(process.execPath, ["-e", program, require.resolve("../../../components/codex/routing")], { stdio: ["pipe", "pipe", "pipe"] });
   let output = "", errors = "";
   child.stdout.on("data", chunk => output += chunk);
   child.stderr.on("data", chunk => errors += chunk);

@@ -1,7 +1,7 @@
 "use strict";
 
 const assert = require("node:assert/strict");
-const { createWorkspacePool, supported } = require("../../extension/codex/experimental-sidebar-pool");
+const { createWorkspacePool, supported } = require("../../../components/codex/pool");
 
 const metadata = { userAgent: "codex_cli_rs/0.177.3 (test)", platformFamily: "unix", platformOs: "linux" };
 const flush = async () => { for (let i = 0; i < 20; i++) await Promise.resolve(); };

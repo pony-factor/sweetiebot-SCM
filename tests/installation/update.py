@@ -301,6 +301,25 @@ class UpdateTests(unittest.TestCase):
             bundled = update.source_files(root)
             self.assertEqual(bundled[Path('codex-customizations') / asset], root / asset)
 
+    def test_extract_and_package_component_sources(self):
+        entries = {
+            "components/codex/sidebar.js": "module.exports = {};",
+            "components/scm/view.css": "body {}",
+            "components/scm/.env": "excluded",
+            "components/scm/.git/config": "excluded",
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            update.extract_sources(archive(entries), root)
+            bundled = update.source_files(root)
+            for name in ("components/codex/sidebar.js", "components/scm/view.css"):
+                relative = Path(name)
+                self.assertEqual((root / relative).read_text(), entries[name])
+                self.assertEqual(bundled[relative], root / relative)
+                self.assertEqual(bundled[Path("codex-customizations") / relative], root / relative)
+            self.assertFalse((root / "components/scm/.env").exists())
+            self.assertFalse((root / "components/scm/.git/config").exists())
+
     def test_extract_only_distribution_sources(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
