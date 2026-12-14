@@ -32,7 +32,7 @@ const protectedLocalBase = reason => [
 // branch protections and merge-queue requirements.
 async function squashMergePullRequest(url, execute = executeGh, confirmNonMain = async () => false,
   { wait = ms => new Promise(resolve => setTimeout(resolve, ms)), pollAttempts = 12, pollIntervalMs = 1000,
-    humanMerge = humanSquashMerge, readAPI, preferLocalGit = false, confirmLocalPublication } = {}) {
+    humanMerge = humanSquashMerge, readAPI, preferLocalGit = false, preferNativeGit = false, confirmLocalPublication } = {}) {
   const match = String(url || '').match(/^https:\/\/github\.com\/([\w.-]+)\/([\w.-]+)\/pull\/([1-9]\d*)$/);
   if (!match) throw new Error('Could not identify the pull request. Refresh the GitHub Pull Requests view and use the merge button on its PR row.');
   const repo = `${match[1]}/${match[2]}`;
@@ -101,6 +101,13 @@ async function squashMergePullRequest(url, execute = executeGh, confirmNonMain =
   // Verify the opener before choosing the GitHub merge and attribution path.
   if (!metadata?.user?.login || !['Bot', 'User'].includes(metadata.user.type)) {
     throw new Error('Cannot verify PR opener identity; refusing a possibly bot-authored squash.');
+  }
+  if (preferNativeGit) {
+    const landed = await localMerge({ allowHistoryRewrite: false, localGitMerge: true,
+      expected: { headSha: pr.headRefOid, head: pr.headRefName, base: pr.baseRefName, title: pr.title } });
+    if (landed.status === 'waiting') return { merged: false, pending: true, repo, number, base: pr.baseRefName };
+    if (!landed.merged) throw Error(landed.reason || 'GitHub has not confirmed the squash merge.');
+    return verifyLocalCompletion(landed);
   }
   if (preferLocalGit) {
     if (pr.isCrossRepository) {
@@ -413,16 +420,7 @@ function registerGitHubPullRequestActions(vscode, context, merge = squashMergePu
           (endpoint, { method, ...(method === 'GET' ? {} : { body }) });
       };
       const result = await merge(url, execute, confirmNonMain, {
-        readAPI: appRead, preferLocalGit: true,
-        confirmLocalPublication: async ({ repo, number, base }) => {
-          const action = `Squash and push to ${base}`;
-          const choice = await vscode.window.showWarningMessage(
-            `Squash ${repo} #${number} and push directly to ${base}?`,
-            { modal: true, detail: 'Sweetiebot scans the local squash before pushing. GitHub may leave the pull request open afterward.' },
-            action
-          );
-          return choice === action;
-        },
+        readAPI: appRead, preferNativeGit: true,
         // The sidebar merge button must never authorize history rewrites, even if a
         // future caller accidentally requests one. Explicit author-handoff is separate.
         humanMerge: (repo, number, options) => humanSquashMerge(repo, number,
