@@ -231,7 +231,8 @@
         "agents/view.js",
         "claude/adapter.js",
         "antigravity/adapter.js",
-        "agents/receipts.js"
+        "agents/receipts.js",
+        "agents/runtime.js"
       ],
       "syntax": [
         "extension/codex/experimental-sidebar.js",
@@ -258,7 +259,8 @@
         "extension/claude/transport.js",
         "extension/antigravity/adapter.js",
         "extension/antigravity/transport.js",
-        "extension/agents/receipts.js"
+        "extension/agents/receipts.js",
+        "extension/agents/runtime.js"
       ]
     },
     "codex": {

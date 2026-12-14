@@ -131,6 +131,29 @@ class PackagedRuntimeTests(unittest.TestCase):
             set(runtime),
         )
 
+    def test_agent_adapters_are_packaged_without_local_provider_runtimes(self):
+        import build_installer_app
+        import extension_assets
+
+        signed = build_installer_app.source_files()
+        repaired = workspace_search.source_files()
+        for name in (
+                "agents/contract.js", "agents/registry.js", "agents/runtime.js",
+                "agents/receipts.js", "agents/view.js", "agents/composer.js",
+                "agents/markdown.js", "claude/adapter.js", "claude/transport.js",
+                "antigravity/adapter.js", "antigravity/transport.js"):
+            relative = Path(name)
+            self.assertEqual(signed[Path("extension") / relative], repaired[relative])
+            self.assertEqual(repaired[Path("codex-customizations/extension") / relative],
+                             repaired[relative])
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            staged = root / "agents/agent-runtimes/claude"
+            staged.mkdir(parents=True)
+            (staged / "private-config.json").write_text("{}")
+            (root / "adapter.js").write_text("module.exports = {};")
+            self.assertEqual(set(extension_assets.runtime_files(root)), {Path("adapter.js")})
+
     def test_standalone_scm_runtime_is_packaged_for_install_and_repair(self):
         import build_installer_app
 

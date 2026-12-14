@@ -157,6 +157,7 @@ function registerExperimentalCodex(vscode, context, makeServer,
   };
   const providers = createProviderRegistry({
     workspace: workspaceCwd,
+    runtimeRoot: context.globalStorageUri?.scheme === "file" ? context.globalStorageUri.fsPath : undefined,
     pick: entries => vscode.window.showQuickPick(entries, { title: "Choose a coding provider", placeHolder: "Start a new conversation", ignoreFocusOut: true }),
     notify: message => void vscode.window.showWarningMessage(message),
     openCodex: () => createTab()

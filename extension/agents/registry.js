@@ -1,6 +1,7 @@
 "use strict";
 
 const { PROVIDER_IDS } = require("./contract");
+const { inspectRuntime, runtimeDetail } = require("./runtime");
 
 // Extension-host provider selection. No provider is launched by registration,
 // rendering, an unavailable selection, or cancellation of the native picker.
@@ -10,14 +11,13 @@ const PROVIDERS = Object.freeze([
   Object.freeze({ id: "antigravity", label: "Antigravity", description: "Google ACP" })
 ]);
 
-function createProviderRegistry({ workspace, pick, notify, openCodex }) {
+function createProviderRegistry({ workspace, pick, notify, openCodex, runtimeRoot, inspect = inspectRuntime }) {
   let selecting = false;
-  const entries = PROVIDERS.map(provider => Object.freeze({
+  const entries = () => PROVIDERS.map(provider => Object.freeze({
     ...provider,
     available: provider.id === "codex",
     detail: provider.id === "codex" ? "Existing Codex conversation" :
-      provider.id === "claude" ? "Unavailable: SDK adapter exists; isolated runtime and live policy validation are pending." :
-      "Unavailable: ACP adapter exists; isolated runtime and live policy validation are pending."
+      runtimeDetail(provider.id, inspect(provider.id, runtimeRoot))
   }));
 
   async function openNew() {
@@ -25,10 +25,11 @@ function createProviderRegistry({ workspace, pick, notify, openCodex }) {
     if (!cwd || selecting) return;
     selecting = true;
     try {
-      const choice = await pick(entries.map(entry => ({ ...entry })));
+      const candidates = entries();
+      const choice = await pick(candidates.map(entry => ({ ...entry })));
       if (workspace() !== cwd || !choice) return;
       if (!PROVIDER_IDS.includes(choice.id)) return;
-      const entry = entries.find(candidate => candidate.id === choice.id);
+      const entry = candidates.find(candidate => candidate.id === choice.id);
       if (!entry) return;
       if (!entry.available) {
         notify(entry.label + " is not available in this build. No provider was started.");
