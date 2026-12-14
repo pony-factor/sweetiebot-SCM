@@ -37,14 +37,14 @@ Workspace Search
 | Backend adapters | Talk to the fixed local Ollama service or to the manager-owned Core ML process. |
 | Residency registry and diagnostics | Distinguish observed running models from installed tags and record privacy-limited lifecycle metadata. |
 
-The main implementation entry points are the [Python IPC client](../scripts/inference/ipc.py),
-[JavaScript IPC client](../extension/search/inference-ipc.js),
-[inference manager](../scripts/inference/manager.py),
-[Python scheduler](../scripts/ollama/scheduler.py),
-[Workspace Search scheduler adapter](../extension/search/ollama-scheduler.js),
-[Workspace Search Ollama adapter](../extension/search/ollama.js),
-[Core ML adapter](../scripts/inference/coreml-backend.py), and
-[model residency registry](../scripts/models/residency.py).
+The main implementation entry points are the [Python IPC client](../../scripts/inference/ipc.py),
+[JavaScript IPC client](../../extension/search/inference-ipc.js),
+[inference manager](../../scripts/inference/manager.py),
+[Python scheduler](../../scripts/ollama/scheduler.py),
+[Workspace Search scheduler adapter](../../extension/search/ollama-scheduler.js),
+[Workspace Search Ollama adapter](../../extension/search/ollama.js),
+[Core ML adapter](../../scripts/inference/coreml-backend.py), and
+[model residency registry](../../scripts/models/residency.py).
 
 ### Manager IPC is not the scheduler
 
@@ -56,7 +56,7 @@ backends and the manager's supported inventory, metadata, and generation endpoin
 non-streaming. Although the generic IPC framing code has a bounded streaming mode,
 that does not make provider streaming part of the current manager generation API.
 
-The common [request schema](inference-request-schema.md) documents the shared envelope
+The common [request schema](request-schema.md) documents the shared envelope
 and the feature boundary. The manager validates its narrower live request shape before
 dispatch. It does not parse JSON embedded in provider text, decide whether a feature's
 answer is correct, or replace feature-specific validation.
@@ -67,8 +67,8 @@ The scheduler state lives below the current OS account's
 **Library/Application Support/Sweetiebot/ollama-scheduler** directory, not in a
 repository, job, or individual VS Code window. Python manager requests and the
 Workspace Search Node adapter both acquire leases through
-[ollama-scheduler.py](../scripts/ollama/scheduler.py). The Node adapter's
-[withOllamaLease implementation](../extension/search/ollama-scheduler.js)
+[ollama-scheduler.py](../../scripts/ollama/scheduler.py). The Node adapter's
+[withOllamaLease implementation](../../extension/search/ollama-scheduler.js)
 starts the helper and holds its lease for the corresponding local HTTP request.
 This is why the transports can remain distinct while still participating in shared
 admission.
@@ -150,7 +150,7 @@ A confirmed **Restart manager** action asks the current manager to stop acceptin
 work and drain already accepted handlers. Its acknowledgement means the restart was
 accepted, not that the replacement is ready. The existing supervisor starts the
 replacement. This action does not restart Ollama, kill arbitrary PIDs, or replay
-requests. See [Local inference IPC](local-inference-ipc.md) for the detailed protocol,
+requests. See [Local inference IPC](ipc.md) for the detailed protocol,
 authorization, recovery, and restart contracts.
 
 ## Backend and model lifecycle
@@ -171,7 +171,7 @@ Workspace Search still owns its documented Node transport for chat and embedding
 it does not bypass scheduling, because it holds the account-wide scheduler lease.
 New feature modules must not copy that legacy transport or add direct provider
 connections. The source-policy check in
-[check-inference-interface.py](../scripts/ci/check-inference-interface.py) keeps
+[check-inference-interface.py](../../scripts/ci/check-inference-interface.py) keeps
 new direct local inference transports, Ollama SDK calls, and direct Core ML runner
 imports out of feature code while retaining documented infrastructure exceptions.
 
@@ -201,7 +201,7 @@ For Ollama, alias compatibility requires the same complete manifest SHA-256
 digest from current local `/api/tags` metadata. Missing, malformed, remote, or
 conflicting metadata remains unresolved; do not infer equivalence from model
 names, families, sizes, or quantization. Core ML registered names do not yet
-provide immutable artifact digests. The [runner identity guide](inference-runner-identity.md)
+provide immutable artifact digests. The [runner identity guide](runner-identity.md)
 documents the strict artifact and configuration comparison.
 
 The compatibility fingerprint combines the resolved backend, artifact digest,
@@ -249,7 +249,7 @@ not become a second request-content store.
 Native local inference remains distinct from explicit ChatGPT/Codex workflows and
 online GitHub publication. The local-only guarantee depends on trusted installed
 Ollama, Core ML, and supported adapters; it is not an operating-system network
-sandbox. See the [README privacy and local inference section](../README.md).
+sandbox. See the [README privacy and local inference section](../../README.md).
 
 ## Verification
 
@@ -273,9 +273,9 @@ structure, not live model quality, hardware throughput, or every third-party run
 
 ## Related guides
 
-- [Common inference request schema](inference-request-schema.md)
-- [Local inference IPC](local-inference-ipc.md)
-- [Inference runner identity](inference-runner-identity.md)
+- [Common inference request schema](request-schema.md)
+- [Local inference IPC](ipc.md)
+- [Inference runner identity](runner-identity.md)
 - [Model residency registry](model-residency.md)
-- [Historical local inference inventory](local-inference-inventory.md)
-- [Development and testing](development-and-testing.md)
+- [Historical local inference inventory](inventory.md)
+- [Development and testing](../development/testing.md)

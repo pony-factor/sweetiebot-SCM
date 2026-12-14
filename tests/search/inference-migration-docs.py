@@ -5,7 +5,7 @@ import re
 import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
-GUIDE = ROOT / "docs" / "shared-inference-migration.md"
+GUIDE = ROOT / "docs" / "inference" / "migration.md"
 INDEX = ROOT / "docs" / "index.md"
 TROUBLESHOOTING = ROOT / "docs" / "troubleshooting.md"
 
@@ -14,14 +14,14 @@ class InferenceMigrationDocsTests(unittest.TestCase):
     def test_guide_is_linked_from_the_documentation_index(self):
         index = INDEX.read_text(encoding="utf-8")
         self.assertIn(
-            "[Shared inference migration and recovery](shared-inference-migration.md)",
+            "[Shared inference migration and recovery](inference/migration.md)",
             index,
         )
 
     def test_troubleshooting_points_to_the_detailed_runbook(self):
         content = TROUBLESHOOTING.read_text(encoding="utf-8")
         self.assertIn(
-            "[Shared inference migration and recovery](shared-inference-migration.md)",
+            "[Shared inference migration and recovery](inference/migration.md)",
             content,
         )
         for symptom in (

@@ -201,4 +201,4 @@ References:
 - https://github.com/pony-factor/kefania/blob/main/src/github.js
 - https://github.com/pony-factor/lindsey-sync/blob/main/README.md
 
-See [PR workflows](pull-requests-and-merges.md) and [the audit](functionality-audit.md). These local instructions do not establish that independently hosted services are deployed.
+See [PR workflows](pull-requests-and-merges.md) and [the audit](../development/functionality-audit.md). These local instructions do not establish that independently hosted services are deployed.

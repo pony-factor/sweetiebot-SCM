@@ -1,7 +1,7 @@
 # Model residency registry
 
 The manager owns one in-memory `ModelResidencyRegistry` (the shared Python
-instance is `REGISTRY` in [model-residency.py](../scripts/models/residency.py)).
+instance is `REGISTRY` in [model-residency.py](../../scripts/models/residency.py)).
 It distinguishes installed model names from observed running models and
 does not infer residency from a request, an installation, or a keep-alive
 setting.
@@ -36,7 +36,7 @@ necessary.
 ## Keep-alive policy
 
 The Python and extension Ollama schedulers read the same packaged
-[`model-keep-alive.json`](../scripts/models/keep-alive.json) policy. Its
+[`model-keep-alive.json`](../../scripts/models/keep-alive.json) policy. Its
 30-minute default applies to generation, chat, and both embedding endpoints.
 Explicit lifetimes (including immediate unload, indefinite retention, and
 shorter durations) are preserved; metadata requests are not modified. Model

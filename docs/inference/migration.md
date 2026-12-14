@@ -5,11 +5,11 @@ shared inference boundary, and safely diagnosing the resulting manager,
 scheduler, and backend lifecycle. It is about migrating consumers, not
 retiring the former dedicated Ollama LaunchAgent. That separate macOS service
 migration and its rollback procedure remain in
-[Installation, compatibility, and repair](installation-and-repair.md#retiring-the-dedicated-ollama-worker).
+[Installation, compatibility, and repair](../installation-and-repair.md#retiring-the-dedicated-ollama-worker).
 
 ## Current migration boundary
 
-The [local inference inventory](local-inference-inventory.md) is explicitly a
+The [local inference inventory](inventory.md) is explicitly a
 pre-migration source inventory. Use it to find historical consumers and
 settings, then reconcile every entry with the current source before changing
 a caller. It is not proof that every listed consumer still uses its original
@@ -74,7 +74,7 @@ Use this sequence for one feature at a time.
    acquiring a runner. Prompts, messages, images, output length, sampling
    options, response format, and other per-request values are not runner
    identity. Use the canonical identity helper and the documented
-   [runner identity contract](inference-runner-identity.md); do not hash
+   [runner identity contract](runner-identity.md); do not hash
    the full request payload or a mutable model alias.
 
 5. **Preserve feature behavior and privacy.** Keep prompt construction and
@@ -143,7 +143,7 @@ startup recovery or automatic replay.
 Managed generation requires affirmative evidence that Ollama cloud features
 are disabled. Enabled, unknown, or unreachable cloud status fails closed
 before generation input is sent. Check the configured local endpoint and
-follow [Mandatory local Ollama configuration](installation-and-repair.md#mandatory-local-ollama-configuration)
+follow [Mandatory local Ollama configuration](../installation-and-repair.md#mandatory-local-ollama-configuration)
 using the service's normal owner. Do not start a second ollama serve process
 or change an externally managed service without its owner's approval.
 
@@ -167,7 +167,7 @@ unknown observation appear healthy.
 
 If installation reports that retirement of the former port-11435 LaunchAgent
 was deferred, follow the dedicated-worker migration and recovery procedure
-in [Installation, compatibility, and repair](installation-and-repair.md#retiring-the-dedicated-ollama-worker).
+in [Installation, compatibility, and repair](../installation-and-repair.md#retiring-the-dedicated-ollama-worker).
 That procedure verifies ownership, shared model visibility, and idle legacy
 state before retrying. Preserve the LaunchAgent, settings, and shared model
 directory until those checks pass. Do not confuse this service retirement
@@ -209,11 +209,11 @@ best-effort operational evidence, not an audit log or proof of answer quality.
 
 ## Related guides
 
-- [Local inference inventory](local-inference-inventory.md)
-- [Local inference IPC](local-inference-ipc.md)
-- [Inference runner identity](inference-runner-identity.md)
+- [Local inference inventory](inventory.md)
+- [Local inference IPC](ipc.md)
+- [Inference runner identity](runner-identity.md)
 - [Model residency](model-residency.md)
-- [Installation and repair](installation-and-repair.md)
-- [Troubleshooting](troubleshooting.md)
-- [Inference interface policy check](../scripts/ci/check-inference-interface.py)
-- [CI test inventory](../scripts/ci/test-groups.json)
+- [Installation and repair](../installation-and-repair.md)
+- [Troubleshooting](../troubleshooting.md)
+- [Inference interface policy check](../../scripts/ci/check-inference-interface.py)
+- [CI test inventory](../../scripts/ci/test-groups.json)

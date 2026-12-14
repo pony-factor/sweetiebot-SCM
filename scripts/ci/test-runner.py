@@ -30,7 +30,7 @@ ROOT = Path(__file__).resolve().parents[2]
 CONFIG = Path(__file__).resolve().with_name("test-groups.json")
 EXECUTION_UNAVAILABLE = 125  # Distinguish a failed spawn from a failed test.
 
-# Explicit regression contract for the consumers in docs/local-inference-inventory.md.
+# Explicit regression contract for the consumers in docs/inference/inventory.md.
 # Keep the suites in their existing exclusive CI groups; this is not a second run.
 INFERENCE_REGRESSIONS = {
     "Commit generation (foreground, background, async, and Codex context)": (

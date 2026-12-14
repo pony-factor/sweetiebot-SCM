@@ -1,8 +1,8 @@
 # Development and verification
 
-The [scripts guide](../scripts/README.md) explains installed Python tools. The entry points are [extension activation](../extension/extension.js), [independent components](../components/README.md), [installer](../scripts/install.py), [configurator](../scripts/settings/ui.py), [workbench assets](../assets/workbench/), [Codex assets](../assets/codex/), and [browser assets](../assets/browser/).
+The [scripts guide](../../scripts/README.md) explains installed Python tools. The entry points are [extension activation](../../extension/extension.js), [independent components](../../components/README.md), [installer](../../scripts/install.py), [configurator](../../scripts/settings/ui.py), [workbench assets](../../assets/workbench), [Codex assets](../../assets/codex), and [browser assets](../../assets/browser).
 
-The [CI workflow](../.github/workflows/check.yml) groups tests into **commit**, **branches**, **branch-names**, **github-pr**, **codex**, **kefania**, **lindsey**, **browser-ui**, **efs-search**, **installation** and **security**, with additional browser/App checks. [Test inventory](../scripts/ci/test-groups.json) owns assignments; adding a test may require updating that inventory.
+The [CI workflow](../../.github/workflows/check.yml) groups tests into **commit**, **branches**, **branch-names**, **github-pr**, **codex**, **kefania**, **lindsey**, **browser-ui**, **efs-search**, **installation** and **security**, with additional browser/App checks. [Test inventory](../../scripts/ci/test-groups.json) owns assignments; adding a test may require updating that inventory.
 
 From the repo root:
 
@@ -19,7 +19,7 @@ Node and browser jobs may require additional dependencies and Playwright/Chromiu
 ## Documentation maintenance
 
 - Keep **all documentation filenames lowercase kebab-case** and update incoming links in the same change.
-- Use [the index](index.md) to navigate; keep user workflows in their topic guide, with a concise root README.
+- Use [the index](../index.md) to navigate; keep user workflows in their topic guide, with a concise root README.
 - Verify sources, defaults, opt-ins, failure paths, and security boundaries before documenting a feature as shipped.
 - Link to repo files **relatively**; don't point to renamed uppercase files.
 - Update [the audit matrix](functionality-audit.md) and manual verification checklist when significant functionality changes.

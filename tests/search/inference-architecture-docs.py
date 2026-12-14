@@ -4,16 +4,16 @@ import re
 import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
-DOC = ROOT / "docs/shared-inference-architecture.md"
+DOC = ROOT / "docs/inference/architecture.md"
 INDEX = ROOT / "docs/index.md"
-IDENTITY = ROOT / "docs/inference-runner-identity.md"
-RESIDENCY = ROOT / "docs/model-residency.md"
+IDENTITY = ROOT / "docs/inference/runner-identity.md"
+RESIDENCY = ROOT / "docs/inference/model-residency.md"
 
 
 class SharedInferenceArchitectureDocsTests(unittest.TestCase):
     def test_guide_is_linked_from_the_documentation_index(self):
         index = INDEX.read_text(encoding="utf-8")
-        self.assertIn("[Shared inference architecture](shared-inference-architecture.md)", index)
+        self.assertIn("[Shared inference architecture](inference/architecture.md)", index)
 
     def test_guide_covers_the_current_architecture_and_lifecycle(self):
         content = " ".join(DOC.read_text(encoding="utf-8").lower().split())

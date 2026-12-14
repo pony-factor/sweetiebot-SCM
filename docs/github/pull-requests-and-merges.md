@@ -11,7 +11,7 @@ For a fork, New PR prefers the verified parent repository and its default branch
 
 After opening an upstream or personal PR yourself, use **Sweetiebot: Post Change Summary to Existing Pull Request** from the Command Palette, or **Post change summary** beside an open PR in Lindsey. Paste the exact upstream PR URL when prompted. The editable Markdown form uses verified commit subjects and changed paths as a starting draft; it does not claim an AI code review. After you confirm, Sweetiebot re-reads the open PR head and posts a new top-level Conversation comment through your locally authenticated `gh` CLI. This works for public upstream contributions without a Kefania or Lindsey App installation, provided your GitHub account can comment. A same-author, same-head marker prevents duplicates. No PR title, description, branch, or commit is modified.
 
-PR opener, Git commit author/committer, co-author trailer and review commenter may be different identities. See [distinct GitHub App setup](distinct-github-apps.md).
+PR opener, Git commit author/committer, co-author trailer and review commenter may be different identities. See [distinct GitHub App setup](distinct-apps.md).
 
 ## Merging and blockers
 
@@ -27,7 +27,7 @@ The sync-commit filter normally omits routine `Sync brach/branch to main` entrie
 
 Right-click the Sync Branch control and choose **Sync all open PRs with Lindsey…** to synchronize the current repository's eligible PR branches. The selection starts with every eligible ready-for-review, same-repository PR checked; confirm or deselect individual PRs. Fork heads, native stacks, shared heads, and unsupported branches are excluded. Each PR keeps its own base, selected ancestors synchronize first, and Lindsey resolves compatible conflicts with its existing branch-only runner. Explicit bulk sync also incorporates clean incoming changes when the resulting tree differs, while already-current or identical trees remain unchanged. This action never merges, closes, retargets, or force-pushes a PR; unrelated CI repair remains separate.
 
-The optional external Lindsey runner is discovered by [`extension/lindsey-bulk-merge.js`](../extension/merge/lindsey-bulk-merge.js). **There is no local `scripts/bulk-merge.js` in Sweetiebot.** Its remote script and deployment must be managed separately.
+The optional external Lindsey runner is discovered by [`extension/lindsey-bulk-merge.js`](../../extension/merge/lindsey-bulk-merge.js). **There is no local `scripts/bulk-merge.js` in Sweetiebot.** Its remote script and deployment must be managed separately.
 
 Local squash publication receipts prevent duplicate publication after a lost push acknowledgement. On macOS they live in `~/Library/Application Support/Sweetiebot/local-squash-receipts/`; other platforms use `~/.config/sweetiebot/local-squash-receipts/`. Complete or reconcile any pending local squash before upgrading to the new location. Previous receipts are not migrated or removed.
 
@@ -45,6 +45,6 @@ Complete text patches remain supported when a compact hunk is unsuitable. Resour
 
 **Respond to AI Code Review** selects one unresolved inline thread, waits for a published relevant single-commit change, asks a local model to assess the exact diff, posts a bounded explanation in the **original thread**, then resolves it if substantiated. See [full procedure and safeguards](ai-review-reply.md). A general PR conversation comment is not the same operation.
 
-In optional separate-App mode, Lindsey may read PRs/checks/diffs via a repository-scoped installation token; write operations, merges, pushes and reactions still require appropriately authorized accounts. Missing credentials **fail closed** without impersonation. See [App identity configuration](distinct-github-apps.md).
+In optional separate-App mode, Lindsey may read PRs/checks/diffs via a repository-scoped installation token; write operations, merges, pushes and reactions still require appropriately authorized accounts. Missing credentials **fail closed** without impersonation. See [App identity configuration](distinct-apps.md).
 
-Source: [PR flow](../extension/github/pull-request.js), [Kefania runner](../extension/codex/kefania/runner.js), [merge batch](../extension/merge/batch.js), [dashboard](../extension/merge/dashboard.js), [review reply](../extension/codex/ai-review-reply.js). See [troubleshooting](troubleshooting.md).
+Source: [PR flow](../../extension/github/pull-request.js), [Kefania runner](../../extension/codex/kefania/runner.js), [merge batch](../../extension/merge/batch.js), [dashboard](../../extension/merge/dashboard.js), [review reply](../../extension/codex/ai-review-reply.js). See [troubleshooting](../troubleshooting.md).

@@ -39,4 +39,4 @@ Tell Codex to use this command for AI-authored PR reviews and comments, not the 
 
 If a review requires changes in files other than its commented file, respond manually on GitHub instead of falsely treating unrelated changes as proof. VS Code must be running to post the reply after a detached background push; the selected task resumes on restart. Ollama runs locally; no GitHub AI service receives the patch.
 
-See also [commit workflows](commits-and-spellcheck.md) and [PR review and merge](pull-requests-and-merges.md). This guarded feature does not promise that every review issue can be substantiated or resolved by an AI assessment.
+See also [commit workflows](../scm/commits-and-spellcheck.md) and [PR review and merge](pull-requests-and-merges.md). This guarded feature does not promise that every review issue can be substantiated or resolved by an AI assessment.
