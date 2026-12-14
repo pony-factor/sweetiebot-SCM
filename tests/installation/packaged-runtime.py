@@ -238,6 +238,17 @@ function walk(directory) {
   }
 }
 walk(process.argv[1]);
+// The public merge proof belongs to the full extension, not the flat wrapper.
+const root = process.argv[1];
+for (const name of ['squash-attribution', 'human-squash-merge']) {
+  try {createRequire(path.join(root, 'commits', 'push-protection.js')).resolve('../merge/' + name);}
+  catch {failures.push('commits/push-protection.js -> ../merge/' + name);}
+}
+const standalone = require(path.join(root, 'push-protection.js'));
+globalThis.fetch = async () => {console.error('Standalone wrapper must not fetch public evidence'); process.exitCode=1; throw Error('Unexpected fetch');};
+standalone.inspectPublicSquashPlan('owner/repo', 1, {headSha:'a'.repeat(40), baseSha:'b'.repeat(40)})
+  .then(plan => {if (plan !== null) {console.error('Standalone wrapper issued a public plan'); process.exitCode=1;}})
+  .catch(error => {console.error(error); process.exitCode=1;});
 if(failures.length) {console.error(failures.join('\n')); process.exitCode=1;}
 '''
             result = subprocess.run(['node', '-e', script, str(root)], capture_output=True, text=True)

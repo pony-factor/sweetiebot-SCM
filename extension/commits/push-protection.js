@@ -177,6 +177,11 @@ async function inspectGitPublicationPlan(run, options, git = defaultGit()) {
 // Read it without credentials, and derive the request only from public PR data.
 // Never grant this optimization for private, stale, custom, or unverified content.
 async function inspectPublicSquashPlan(repository, number, selected, { graphql = false } = {}) {
+  // The standalone Git wrapper also installs this file at its runtime root.
+  // Public PR evidence is an extension-only operation; never load merge modules
+  // or attempt to authorize a public merge from the flattened wrapper copy.
+  if (path.basename(__dirname) !== 'commits') return null;
+  const mergeDirectory = path.join(__dirname, '..', 'merge');
   const oid = value => /^[a-f0-9]{40}$/i.test(value || '');
   if (!/^[\w.-]+\/[\w.-]+$/.test(repository) || !Number.isSafeInteger(number) ||
       number < 1 || !oid(selected?.headSha) || !oid(selected?.baseSha)) return null;
@@ -202,7 +207,7 @@ async function inspectPublicSquashPlan(repository, number, selected, { graphql =
         pr.base.ref !== selected.base || pr.title !== selected.title ||
         !oid(pr.merge_commit_sha) || !pr.user?.login ||
         !['User', 'Bot'].includes(pr.user.type)) return null;
-    const { readCommits, squashMessage } = require('../merge/squash-attribution');
+    const { readCommits, squashMessage } = require(path.join(mergeDirectory, 'squash-attribution'));
     const [preview, baseCommit, commits] = await Promise.all([
       read(root + '/commits/' + pr.merge_commit_sha),
       read(root + '/commits/' + selected.baseSha),
@@ -215,7 +220,7 @@ async function inspectPublicSquashPlan(repository, number, selected, { graphql =
         !oid(baseCommit?.commit?.tree?.sha) || treeSha === baseCommit.commit.tree.sha ||
         !commits.length || commits.at(-1)?.sha !== selected.headSha ||
         commits.some(commit => !oid(commit.sha))) return null;
-    const author = require('../merge/human-squash-merge').verifiedHumanAuthor(commits);
+    const author = require(path.join(mergeDirectory, 'human-squash-merge')).verifiedHumanAuthor(commits);
     const openerIsAuthor = pr.user.type === 'User' &&
       pr.user.login.toLowerCase() === author.login.toLowerCase();
     const prepared = squashMessage(pr.title, number, commits, {
