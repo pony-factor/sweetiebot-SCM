@@ -203,6 +203,12 @@ async function run() {
     pushReviews.push({ uri, retry, reviewId: options?.expectedId, retryKey: options?.retryKey });
   });
   await new Promise(setImmediate);
+  const freshRoot = { scheme: 'file', fsPath: '/fresh-checkout' };
+  const preference = commands.get('sweetiebot.pushAfterCommit');
+  assert.equal(await preference(freshRoot), false, 'a fresh installation starts with Push off');
+  assert.equal(policyModule.exports.getDefaultPushAfterCommit(vscode), false,
+    'the initial default is off before the first opt-in');
+  assert.equal(await preference(root), false, 'an explicitly disabled checkout remains disabled');
   status = { ollamaWarning: 'Ollama is not installed. Install Ollama to generate commit titles.' };
   poll();
   await new Promise(setImmediate);
@@ -289,12 +295,15 @@ async function run() {
     'preparation reuses the verified Git state');
   const policy = jobs[0].pushPolicy;
   assert.equal(JSON.parse(policyFiles.get(policy)).enabled, false);
+  await preference(root, true);
+  assert.equal(JSON.parse(policyFiles.get(policy)).enabled, true, 'enabling Push updates an already queued job');
+  assert.equal(await preference(freshRoot), false, 'the first opt-in does not turn on an already initialized checkout');
+  await preference(root, false);
+  assert.equal(JSON.parse(policyFiles.get(policy)).enabled, false, 'disabling Push updates an already queued job');
   pushEnabled = true;
   configurationChanged({ affectsConfiguration: key => key === 'sweetiebot.repositoryPushPreferences' });
-  assert.equal(JSON.parse(policyFiles.get(policy)).enabled, true, 'enabling Push updates an already queued job');
+  assert.equal(JSON.parse(policyFiles.get(policy)).enabled, false, 'configuration changes do not override a window choice');
   pushEnabled = false;
-  configurationChanged({ affectsConfiguration: key => key === 'sweetiebot.repositoryPushPreferences' });
-  assert.equal(JSON.parse(policyFiles.get(policy)).enabled, false, 'disabling Push updates an already queued job');
   assert.equal(jobs[0].expectedTree, 'a'.repeat(40),
     'the approved staged tree must reach the Python commit worker');
   assert.deepEqual(jobs[0].validatedSnapshot, snapshotFor('a'.repeat(40)),
@@ -473,9 +482,18 @@ async function run() {
   const secondPreference = otherCommands.get('sweetiebot.pushAfterCommit');
   await firstPreference(root, true);
   const otherRoot = { scheme: 'file', fsPath: '/other-repo' };
-  assert.equal(await firstPreference(otherRoot), true, 'a new checkout inherits the last push choice');
+  assert.equal(await firstPreference(otherRoot), true, 'a new checkout inherits the sticky opt-in');
   await firstPreference(otherRoot, true);
   await secondPreference(root, false);
+  assert.equal(await secondPreference({ scheme: 'file', fsPath: '/another-new-checkout' }), true,
+    'disabling one window does not reset the default for new checkouts');
+  const thirdVscode = { ...vscode };
+  policyModule.exports.pushPolicyDirectory(thirdVscode, {
+    ...context, storageUri: { fsPath: '/workspace-storage/third' },
+    globalState: { get: () => false }
+  });
+  assert.equal(policyModule.exports.getPushAfterCommit(thirdVscode, root), true,
+    'a new window of the same checkout defaults on despite a peer opting out and stale global state');
   assert.equal(await secondPreference(otherRoot), true, 'a new window inherits the remembered checkout choice');
   assert.equal(await firstPreference(otherRoot), true, 'changing another checkout does not change its choice');
   assert.equal(await firstPreference(root), true);
@@ -497,7 +515,14 @@ async function run() {
   assert.equal(await commands.get('sweetiebot.pushAfterCommit')(otherRoot), true, 'each checkout choice survives reload');
   assert.equal(preferences['/repo'], false);
   assert.equal(preferences['/other-repo'], true);
-  assert.equal(globalState.get('sweetiebot.lastPushAfterCommit'), false, 'the last push choice survives as the default');
+  assert.equal(globalState.get('sweetiebot.lastPushAfterCommit'), true, 'the first opt-in remains the default');
+  const legacyVscode = { ...vscode, workspace: { getConfiguration: () => ({ get: () => ({ '/legacy': true }) }) } };
+  const legacyContext = { ...context, globalStorageUri: { fsPath: '/legacy-storage' },
+    globalState: { get: () => false } };
+  policyModule.exports.pushPolicyDirectory(legacyVscode, legacyContext);
+  legacyVscode.workspace.getConfiguration = () => ({ get: () => ({ '/legacy': false }) });
+  assert.equal(policyModule.exports.getDefaultPushAfterCommit(legacyVscode), true,
+    'legacy enabled preferences migrate to a permanent default even after the old setting becomes false');
   console.log('Background smart commit and notification lifecycle checks passed.');
 }
 run().catch(error => { console.error(error); process.exitCode = 1; });
