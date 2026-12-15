@@ -175,7 +175,11 @@ class ServerTests(unittest.TestCase):
             with self.subTest(restart_required=restart_required):
                 self.check_rebuild_endpoint(restart_required)
 
-    def check_rebuild_endpoint(self, restart_required):
+    @patch("configurator.fetch_ollama_models", return_value=([], "Ollama offline"))
+    def test_rejected_update_keeps_settings_open_with_the_error(self, _models):
+        self.check_rebuild_endpoint(False, failure="The update package did not pass installer preflight.")
+
+    def check_rebuild_endpoint(self, restart_required, *, failure=None):
         opened = threading.Event()
         release = threading.Event()
         captured = {}
@@ -185,7 +189,10 @@ class ServerTests(unittest.TestCase):
             return True
         def rebuild():
             release.wait(5)
-            return {"message": "Fully quit VS Code." if restart_required else "Rebuild complete. Reload VS Code.",
+            if failure:
+                raise RuntimeError(failure)
+            return {"message": "Fully quit VS Code." if restart_required else "Rebuilt Sweetiebot 2a080719. Reload VS Code.",
+                    "summary": "Rebuilt Sweetiebot 2a080719.",
                     "restartRequired": restart_required}
         with patch("configurator.webbrowser.open", side_effect=open_browser), \
              patch("configurator._manual_rebuild", side_effect=rebuild) as installer, \
@@ -215,11 +222,15 @@ class ServerTests(unittest.TestCase):
                     break
                 threading.Event().wait(0.05)
             self.assertTrue(status["finished"])
-            self.assertFalse(status["error"])
+            self.assertEqual(status["error"], bool(failure))
             self.assertEqual(status["restartRequired"], restart_required)
-            self.assertIn("Fully quit VS Code" if restart_required else "Reloading this VS Code window", status["message"])
+            if failure:
+                self.assertIn(failure, status["message"])
+                self.assertFalse(any('"rebuildComplete"' in str(call) for call in protocol.call_args_list))
+            else:
+                self.assertIn("Fully quit VS Code" if restart_required else "Reloading this VS Code window", status["message"])
+                protocol.assert_any_call(json.dumps({"rebuildComplete": True, "restartRequired": restart_required}), flush=True)
             installer.assert_called_once()
-            protocol.assert_any_call(json.dumps({"rebuildComplete": True, "restartRequired": restart_required}), flush=True)
             urllib.request.urlopen(urllib.request.Request(endpoint("/save"), data=b"action=cancel", method="POST")).close()
             thread.join(5)
             self.assertFalse(thread.is_alive())

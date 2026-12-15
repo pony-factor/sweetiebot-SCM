@@ -21,7 +21,7 @@ import subprocess
 import tarfile
 import time
 from pathlib import Path
-from update import prepare_update
+from update import ReleaseRejected, prepare_update
 
 RETRY_LATER = 75
 # All VS Code windows for this user share the update lock and successful check time.
@@ -55,7 +55,8 @@ def restore_core(arguments):
                            '--core-only', *core_arguments], check=False)
 
 
-def repair(arguments, *, install=False):
+def repair(arguments, *, install=False, rebuild=False):
+    install = install or rebuild
     lock_dir = Path.home() / 'Library/Caches/dev.ponyfactor.sweetiebot'
     lock_dir.mkdir(parents=True, exist_ok=True)
     with (lock_dir / 'repair.lock').open('a') as lock:
@@ -78,16 +79,30 @@ def repair(arguments, *, install=False):
         checked_remote = False
         if check_remote:
             try:
-                update = prepare_update(lock_dir, force=True) if install else prepare_update(lock_dir)
+                if rebuild:
+                    update = prepare_update(lock_dir, force=True, require_release=True)
+                else:
+                    update = prepare_update(lock_dir, force=True) if install else prepare_update(lock_dir)
                 checked_remote = True
-            except (OSError, subprocess.SubprocessError, ValueError, tarfile.TarError) as error:
-                print(f"Toolkit update check unavailable ({type(error).__name__}); repairing installed sources.", flush=True)
+            except ReleaseRejected as error:
                 mark(failed)
+                print(error, file=sys.stderr, flush=True)
+                return 1
+            except (OSError, subprocess.SubprocessError, ValueError, tarfile.TarError) as error:
+                mark(failed)
+                if rebuild:
+                    print(f"Could not prepare the published Sweetiebot update ({type(error).__name__}).",
+                          file=sys.stderr, flush=True)
+                    return 1
+                print(f"Toolkit update check unavailable ({type(error).__name__}); repairing installed sources.", flush=True)
                 update = None
         else:
             # Keep repairing VS Code/Codex from installed sources; skip only the
             # redundant GitHub fetch when another workspace checked recently.
             update = None
+        if rebuild and update is None:
+            print("No published Sweetiebot update package was available.", file=sys.stderr, flush=True)
+            return 1
         for attempt in range(3):
             if not update:
                 break
@@ -96,7 +111,12 @@ def repair(arguments, *, install=False):
             if result.returncode == 0:
                 (lock_dir / 'installed-revision').write_text(revision + '\n')
                 try:
-                    update = prepare_update(lock_dir)
+                    update = (prepare_update(lock_dir, require_release=True)
+                              if rebuild else prepare_update(lock_dir))
+                except ReleaseRejected as error:
+                    mark(failed)
+                    print(f"Installed Sweetiebot {revision[:8]}. {error}", file=sys.stderr, flush=True)
+                    return 1
                 except (OSError, subprocess.SubprocessError, ValueError, tarfile.TarError):
                     mark(failed)
                     return 0
@@ -126,4 +146,7 @@ if __name__ == '__main__':
     install = '--install' in arguments
     if install:
         arguments.remove('--install')
-    raise SystemExit(repair(arguments, install=install))
+    rebuild = '--rebuild' in arguments
+    if rebuild:
+        arguments.remove('--rebuild')
+    raise SystemExit(repair(arguments, install=install, rebuild=rebuild))

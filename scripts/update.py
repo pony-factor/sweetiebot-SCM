@@ -44,6 +44,10 @@ FORMATS = {
 }
 
 
+class ReleaseRejected(Exception):
+    """The published sources cannot be installed by this updater."""
+
+
 def git(repository, *arguments):
     return subprocess.run(
         ["git", "-c", "core.hooksPath=/dev/null", "-C", str(repository), *arguments],
@@ -164,7 +168,7 @@ def fetch_release(repository):
     return metadata, git(repository, "archive", revision, *FORMATS)
 
 
-def prepare_update(cache, extensions_dir=None, *, force=False):
+def prepare_update(cache, extensions_dir=None, *, force=False, require_release=False):
     repository = cache / "upstream.git"
     if not repository.exists():
         repository.mkdir(parents=True)
@@ -184,6 +188,13 @@ def prepare_update(cache, extensions_dir=None, *, force=False):
             git(recovery, "init", "--bare")
             metadata, sources = fetch_release(recovery)
     revision, _, committed_at = metadata.partition("\n")
+
+    def reject(reason):
+        message = f"Cannot install published Sweetiebot {revision[:8]}: {reason}"
+        if require_release:
+            raise ReleaseRejected(message)
+        print(message, flush=True)
+
     marker = cache / "installed-revision"
     candidate = cache / "candidate"
     if candidate.exists():
@@ -198,25 +209,25 @@ def prepare_update(cache, extensions_dir=None, *, force=False):
     # Do not downgrade the bootstrap to a release that cannot update itself.
     if not all((candidate / "scripts" / name).is_file()
                for name in ("update.py", "repair.py", "install.py")):
-        return None
+        return reject("the update package is missing installer scripts.")
     # Older releases load this HTML during extension activation but omit it
     # from update archives and bundled repair sources. Do not replace a working
     # bootstrap with one that will remove the asset on its next repair.
     if (candidate / "extension/codex/draft-handoff.js").is_file():
         if (not (candidate / "extension/ui/draft-confirmation.html").is_file()
                 or not release_retains_extension_html(candidate)):
-            print('Published release omits PR HTML from automatic repair; keeping the installed sources.', flush=True)
-            return None
+            return reject("the update package is missing required pull request HTML.")
     # A locally installed PR preview can be ahead of published main. Retain
     # its pre-Send thinking guard until the release contains that capability;
     # an explicit installer update may still replace the preview.
-    if (not force and (Path(__file__).resolve().parent.parent / THINKING_ASSET).is_file()
+    preserve_preview = not (force or require_release)
+    if (preserve_preview and (Path(__file__).resolve().parent.parent / THINKING_ASSET).is_file()
             and not (candidate / THINKING_ASSET).is_file()):
         print('Published release predates maximum thinking; keeping the installed preview.', flush=True)
         return None
     local_profile = importaliases.source_path(Path(__file__).resolve().parent, 'browser-pr.py')
     published_profile = importaliases.source_path(candidate / 'scripts', 'browser-pr.py')
-    if (not force and local_profile.is_file()
+    if (preserve_preview and local_profile.is_file()
             and SHARED_PROFILE_MARKER in local_profile.read_text()
             and (not published_profile.is_file()
                  or SHARED_PROFILE_MARKER not in published_profile.read_text())):
@@ -224,13 +235,12 @@ def prepare_update(cache, extensions_dir=None, *, force=False):
         return None
     local_repair = Path(__file__).with_name('repair.py')
     published_repair = candidate / 'scripts/repair.py'
-    if (not force and '--core-only' in local_repair.read_text()
+    if (preserve_preview and '--core-only' in local_repair.read_text()
             and '--core-only' not in published_repair.read_text()):
         print('Published release predates local-first app recovery; keeping the installed preview.', flush=True)
         return None
     if not installer_imports(candidate):
-        print('Published installer cannot load with this Python; keeping the installed sources.', flush=True)
-        return None
+        return reject("the update package did not pass installer preflight.")
     if (not force and marker.exists() and marker.read_text().strip() == revision
             and installed_sources_match(candidate, extensions_dir or default_extensions_dir())):
         return None

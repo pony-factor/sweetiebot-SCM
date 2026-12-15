@@ -187,9 +187,12 @@ class UpdateTests(unittest.TestCase):
             (root / 'upstream.git').mkdir()
             payload = {'scripts/install.py': 'installer', 'scripts/update.py': 'updater',
                        'scripts/repair.py': 'repair --core-only'}
-            with patch.object(update, 'git', side_effect=[b'', b'abc\n', archive(payload)]), \
-                    patch.object(update, 'installer_imports', return_value=False):
-                self.assertIsNone(update.prepare_update(root, force=True))
+            with patch.object(update, 'installer_imports', return_value=False):
+                with patch.object(update, 'git', side_effect=[b'', b'abc\n', archive(payload)]):
+                    self.assertIsNone(update.prepare_update(root, force=True))
+                with patch.object(update, 'git', side_effect=[b'', b'abc\n', archive(payload)]), \
+                        self.assertRaisesRegex(update.ReleaseRejected, 'Sweetiebot abc: .*installer preflight'):
+                    update.prepare_update(root, force=True, require_release=True)
 
     def test_updater_preserves_arbitrary_extension_runtime_formats(self):
         entries = {

@@ -2256,7 +2256,7 @@ def _manual_rebuild() -> dict:
         raise RuntimeError("The bundled repair installer is missing.")
     try:
         result = subprocess.run(
-            [sys.executable, str(script), "--install"],
+            [sys.executable, str(script), "--rebuild"],
             cwd=Path.home(), capture_output=True, text=True, timeout=900, check=False,
         )
     except subprocess.TimeoutExpired as error:
@@ -2268,12 +2268,14 @@ def _manual_rebuild() -> dict:
         detail = lines[-1][:240] if lines else "Check the installer output."
         raise RuntimeError(f"Installer exited with status {result.returncode}: {detail}")
     restart_required = "Browser session changes require a full VS Code quit and restart" in result.stdout
-    message = (
-        "Rebuild complete. Fully quit VS Code (Cmd+Q), then reopen it to apply browser session changes. Reload Window is not sufficient."
+    revision = read_build_revision()
+    summary = f"Rebuilt Sweetiebot {revision[:8]}." if revision else "Rebuild complete."
+    action = (
+        "Fully quit VS Code (Cmd+Q), then reopen it to apply browser session changes. Reload Window is not sufficient."
         if restart_required else
-        "Rebuild complete. Run Developer: Reload Window in VS Code to apply it."
+        "Run Developer: Reload Window in VS Code to apply it."
     )
-    return {"message": message, "restartRequired": restart_required}
+    return {"message": f"{summary} {action}", "summary": summary, "restartRequired": restart_required}
 
 
 def run_configurator(
@@ -2308,7 +2310,7 @@ def run_configurator(
             failed = True
         with rebuild_lock:
             if not failed and not restart_required and parent_pid is not None:
-                message = "Rebuild complete. Reloading this VS Code window…"
+                message = f"{result['summary']} Reloading this VS Code window…"
             rebuild_status.update(running=False, finished=True, error=failed, message=message,
                                   restartRequired=restart_required)
         if not failed and parent_pid is not None:

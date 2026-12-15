@@ -16,7 +16,7 @@ import os
 from pathlib import Path
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import call, patch
 
 import install
 import repair
@@ -218,6 +218,36 @@ class RepairTests(unittest.TestCase):
             repair.repair(['--app', '/Custom/Code.app'], install=True)
             self.assertNotIn('--repair', execute.call_args.args[1])
             self.assertEqual(execute.call_args.args[1][-2:], ['--app', '/Custom/Code.app'])
+
+    def test_settings_rebuild_reports_update_failure_without_running_the_bundled_installer(self):
+        for error in (OSError('offline'), repair.ReleaseRejected('Installer preflight failed')):
+            with self.subTest(error=error), tempfile.TemporaryDirectory() as directory, \
+                    patch.object(Path, 'home', return_value=Path(directory)), \
+                    patch.object(repair, 'prepare_update', side_effect=error) as prepare, \
+                    patch.object(repair.subprocess, 'run') as run, patch.object(repair.os, 'execv') as execute:
+                cache = Path(directory) / 'Library/Caches/dev.ponyfactor.sweetiebot'
+                self.assertEqual(repair.repair([], rebuild=True), 1)
+                prepare.assert_called_once_with(cache, force=True, require_release=True)
+                self.assertTrue((cache / 'last-remote-failure').is_file())
+                self.assertFalse((cache / 'last-remote-check').exists())
+                run.assert_not_called()
+                execute.assert_not_called()
+
+    def test_settings_rebuild_installs_the_published_package(self):
+        installer = Path('/candidate/scripts/install.py')
+        with tempfile.TemporaryDirectory() as directory, patch.object(Path, 'home', return_value=Path(directory)), \
+                patch.object(repair, 'prepare_update', side_effect=[(installer, 'abc'), None]) as prepare, \
+                patch.object(repair.subprocess, 'run') as run, patch.object(repair.os, 'execv') as execute:
+            cache = Path(directory) / 'Library/Caches/dev.ponyfactor.sweetiebot'
+            run.return_value.returncode = 0
+            self.assertEqual(repair.repair([], rebuild=True), 0)
+            self.assertEqual(prepare.call_args_list, [
+                call(cache, force=True, require_release=True),
+                call(cache, require_release=True),
+            ])
+            run.assert_called_once_with([repair.sys.executable, str(installer)])
+            self.assertEqual((cache / 'installed-revision').read_text(), 'abc\n')
+            execute.assert_not_called()
 
     def test_manifest_cache_is_cleared_without_touching_other_cache_files(self):
         with tempfile.TemporaryDirectory() as directory, patch.object(Path, 'home', return_value=Path(directory)):
