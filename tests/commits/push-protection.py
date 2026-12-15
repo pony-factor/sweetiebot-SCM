@@ -160,6 +160,96 @@ class PublicationTests(BackgroundCommitFixture):
                 review_action('/usr/bin/git', 'authorize', review['id'])
         self.assertEqual(self.git('ls-remote', 'origin', 'refs/heads/main').split()[0], baseline)
 
+    def commit_oversized_fixture(self, *, tail=b'', fill=b'.'):
+        demo = self.repo / 'large-fixture.txt'
+        demo.write_bytes(fill * (FILE_POLICY_LIMITS['maxFileBytes'] + 1) + b'\n' + tail)
+        self.git('add', demo.name)
+        self.git('commit', '-qm', 'Add oversized synthetic fixture')
+        return self.git('rev-parse', 'HEAD')
+
+    def test_complete_size_only_review_publishes_original_history_once(self):
+        original = self.commit_oversized_fixture()
+        self.git('rm', '-q', 'large-fixture.txt')
+        self.git('commit', '-qm', 'Remove oversized fixture from the tip')
+        tip = self.git('rev-parse', 'HEAD')
+        blocked = self.push('origin', 'main')
+        self.assert_blocked(blocked)
+        self.assertIn('file-size policy violation', blocked.stderr)
+        self.assertNotIn('sensitive-content finding', blocked.stderr)
+        storage = review_path('/usr/bin/git')
+        review = read_review(storage)
+        self.assertEqual((review['enforcement'], review['issues']), ('review', []))
+        self.assertEqual([row['rule'] for row in review['findings']], ['maximum-file-size'])
+        self.assertEqual(review['findings'][0]['target']['commit'], original)
+        self.assertIn(f"Sweetiebot push review: {review['id']}\n", blocked.stderr)
+        self.assertFalse(self.git('ls-remote', 'origin', 'refs/heads/main'))
+        with patch.dict(os.environ, SWEETIEBOT_EXPECTED_PUSH_REVIEW=review['id']):
+            self.assert_blocked(self.push('origin', 'main'))  # A review ID alone is insufficient.
+        review_action('/usr/bin/git', 'authorize', review['id'])
+        with patch.dict(os.environ, SWEETIEBOT_EXPECTED_PUSH_REVIEW=review['id']):
+            allowed = self.push('origin', 'main')
+        self.assertEqual(allowed.returncode, 0, allowed.stderr)
+        self.assertFalse(storage.exists())
+        self.assertEqual(self.git('ls-remote', 'origin', 'refs/heads/main').split()[0], tip)
+
+    def test_size_approval_is_invalidated_when_snapshot_changes(self):
+        original = self.commit_oversized_fixture()
+        self.assert_blocked(self.push('origin', 'main'))
+        storage = review_path('/usr/bin/git')
+        review = read_review(storage)
+        review_action('/usr/bin/git', 'authorize', review['id'])
+        self.git('commit', '--allow-empty', '-qm', 'Change outgoing snapshot without changing the large blob')
+        with patch.dict(os.environ, SWEETIEBOT_EXPECTED_PUSH_REVIEW=review['id']):
+            self.assert_blocked(self.push('origin', 'main'))
+            self.assertNotEqual(read_review(storage)['id'], review['id'])
+            self.assertNotIn('authorizedUntil', read_review(storage))
+            self.assert_blocked(self.push('origin', original + ':refs/heads/main'))
+        self.assertFalse(self.git('ls-remote', 'origin', 'refs/heads/main'))
+
+    def test_oversized_blob_with_sensitive_content_cannot_be_authorized(self):
+        self.commit_oversized_fixture(tail=b'password=' + SYNTHETIC.encode() + b'\n')
+        result = self.push('origin', 'main')
+        self.assert_blocked(result)
+        self.assertIn('file-size policy violation', result.stderr)
+        self.assertIn('sensitive-content finding', result.stderr)
+        review = read_review(review_path('/usr/bin/git'))
+        self.assertEqual(review['enforcement'], 'block')
+        self.assertEqual({row['rule'] for row in review['findings']}, {'maximum-file-size', 'password'})
+        with self.assertRaisesRegex(RuntimeError, 'can be authorized'):
+            review_action('/usr/bin/git', 'authorize', review['id'])
+
+    def test_oversized_blob_with_incomplete_scan_cannot_be_authorized(self):
+        self.commit_oversized_fixture(fill=b'\0')
+        self.assert_blocked(self.push('origin', 'main'))
+        review = read_review(review_path('/usr/bin/git'))
+        self.assertIn('unsupported-binary', review['issues'])
+        self.assertEqual([row['rule'] for row in review['findings']], ['maximum-file-size'])
+        with self.assertRaisesRegex(RuntimeError, 'only complete scans'):
+            review_action('/usr/bin/git', 'authorize', review['id'])
+
+    def test_size_review_respects_strict_policy_and_scope(self):
+        (self.repo / 'fixture.txt').write_text('Fictional document exceeding the scoped limit.\n')
+        self.git('add', 'fixture.txt')
+        self.git('commit', '-qm', 'Add fictional document')
+        with patch.dict(os.environ, {'GIT_CONFIG_GLOBAL': str(self.root / 'size-policy')}):
+            for enforcement, expected in [('block', 'block'), ('audit', 'review')]:
+                self.git('config', '--global', POLICY_KEY, json.dumps({'global': {
+                    'maxFileBytes': 32, 'enforcement': enforcement
+                }}))
+                result = self.push('origin', 'main')
+                self.assert_blocked(result)
+                review = read_review(review_path('/usr/bin/git'))
+                self.assertEqual((review['enforcement'], review['issues']), (expected, []))
+                self.assertEqual([row['rule'] for row in review['findings']], ['maximum-file-size'])
+                if enforcement == 'block':
+                    with self.assertRaisesRegex(RuntimeError, 'can be authorized'):
+                        review_action('/usr/bin/git', 'authorize', review['id'])
+                else:
+                    review_action('/usr/bin/git', 'authorize', review['id'])
+                    # Without the exact pending retry ID, even the same push needs fresh approval.
+                    self.assert_blocked(self.push('origin', 'main'))
+                    self.assertNotIn('authorizedUntil', read_review(review_path('/usr/bin/git')))
+
     def test_default_blocks_env_files_and_templates_at_any_depth(self):
         names = {'.env', '.env.example', 'config/.env', 'config/nested/.env.production',
                  'config/.env.sample', 'config/.env.template', 'config/.env.dist'}
@@ -322,6 +412,29 @@ class PublicationTests(BackgroundCommitFixture):
         self.assertFalse(storage.exists(), 'The exact inspected plan consumes its review authorization')
         self.assertEqual(self.git('ls-remote', 'origin', 'refs/heads/main').split()[0], base,
                          'Inspection never publishes the proposed commit')
+
+    def test_size_approval_for_inspected_plan_binds_to_publication_request(self):
+        self.git('commit', '-qm', 'Public baseline')
+        self.assertEqual(self.push('origin', 'main').returncode, 0)
+        base = self.git('rev-parse', 'HEAD')
+        (self.repo / 'fixture.txt').write_text('Fictional document exceeding the scoped limit.\n')
+        self.git('add', 'fixture.txt')
+        self.git('commit', '-qm', 'Add fictional document')
+        tip = self.git('rev-parse', 'HEAD')
+        command = [sys.executable, str(ROOT / 'scripts' / 'sensitive' / 'push-protection.py'),
+                   '--inspect-plan', '/usr/bin/git', self.git('remote', 'get-url', 'origin'), tip, base,
+                   f'refs/sweetiebot/merge-plan/pr-12/{tip}', 'refs/heads/main']
+        with patch.dict(os.environ, {'GIT_CONFIG_GLOBAL': str(self.root / 'size-policy')}):
+            self.git('config', '--global', POLICY_KEY, json.dumps({'global': {'maxFileBytes': 32}}))
+            self.assert_blocked(subprocess.run([*command, 'a' * 64], capture_output=True, text=True))
+            storage = review_path('/usr/bin/git')
+            review = read_review(storage)
+            self.assertEqual([row['rule'] for row in review['findings']], ['maximum-file-size'])
+            review_action('/usr/bin/git', 'authorize', review['id'])
+            with patch.dict(os.environ, SWEETIEBOT_EXPECTED_PUSH_REVIEW=review['id']):
+                self.assert_blocked(subprocess.run([*command, 'b' * 64], capture_output=True, text=True))
+                self.assertNotEqual(read_review(storage)['id'], review['id'])
+                self.assert_blocked(subprocess.run([*command, 'a' * 64], capture_output=True, text=True))
 
     def test_incomplete_review_cannot_be_authorized(self):
         (self.repo / 'unknown.bin').write_bytes(b'\0opaque synthetic input')

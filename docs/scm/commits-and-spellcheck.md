@@ -55,7 +55,7 @@ To exclude built-in push findings for a synthetic fixture, put `# sweetiebot/art
 
 ### File restrictions
 
-Every Sweetiebot push checks the paths introduced or changed in outgoing history. This includes merges, renames, copies, and files removed in a later commit. These restrictions block publication even in audit mode, and one-time authorization cannot bypass them.
+Every Sweetiebot push checks the paths introduced or changed in outgoing history. This includes merges, renames, copies, and files removed in a later commit. These restrictions block publication even in audit mode. If file size is the only finding and every required check completes, **Publish anyway** asks for explicit confirmation and retries the exact reviewed snapshot once. An outgoing snapshot change invalidates approval. **Block without bypass** requires remediation, as do prohibited paths and mixed findings. The independent GitHub warning above 50 MiB and hard limit above 100 MiB still apply.
 
 | Rule | Built-in restriction |
 | --- | --- |

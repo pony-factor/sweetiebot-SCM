@@ -10,15 +10,17 @@ const {
   lindseyScript, safeRelative, inspectPreview, applyPreview, generatePreview, offerConflictRecoveryOptions
 } = require('../../extension/merge/lindsey-conflicts');
 const { prepareChatGPTSyncPreview, runSyncReviewPool } = require('../../extension/merge/sync-chatgpt');
+const { syncWorkerLayout } = require('../../extension/merge/sync-layout');
 
 async function testSyncReviewPool() {
   const runs = Array.from({ length: 7 }, (_, index) => index);
   const turn = () => new Promise(resolve => setImmediate(resolve));
-  const gates = new Map(), started = [];
+  const gates = new Map(), started = [], slots = [];
   let active = 0, peak = 0, stopped = false;
-  const review = async (run, index) => {
+  const review = async (run, index, slot) => {
     assert.equal(run, index);
     started.push(index);
+    slots.push(slot);
     peak = Math.max(peak, ++active);
     try {
       await new Promise(resolve => gates.set(index, resolve));
@@ -37,6 +39,7 @@ async function testSyncReviewPool() {
   gates.get(5)();
   await turn();
   assert.deepEqual(started, runs);
+  assert.deepEqual(slots, [0, 1, 2, 3, 2, 2, 2], 'Queued runs reuse the slot that finished its review');
   for (const index of [6, 3, 1, 0]) gates.get(index)();
   assert.deepEqual(await pending, runs.map(index => 'review-' + index), 'Keep original run order');
   assert.equal(peak, 4);
@@ -55,6 +58,10 @@ async function testSyncReviewPool() {
 
 async function run() {
   await testSyncReviewPool();
+  assert.deepEqual(syncWorkerLayout(4), { orientation: 0, groups: [
+    { size: 500, groups: [{ size: 500 }, { size: 500 }] },
+    { size: 500, groups: [{ size: 500 }, { size: 500 }] }
+  ] });
   for (const invalid of ['../../secret', '/tmp/abc', '.git/index', 'a//b', 'a\\b', '']) {
     assert.equal(safeRelative(invalid), false);
   }
@@ -116,7 +123,7 @@ async function run() {
     const layout = { orientation: 0, groups: [{ size: 800 }, { size: 200 }] };
     const syncUI = {
       ViewColumn: { One: 1, Two: 2 },
-      Uri: { file: value => value, joinPath: path.join },
+      Uri: { file: value => value, joinPath: path.join, from: value => value },
       workspace: {
         getConfiguration: () => ({ get: key => {
           assert.equal(key, 'chatgptProjectUrl');
@@ -487,10 +494,32 @@ async function run() {
     let releaseFirst, firstReviewed = false, overlapObserved = false;
     const activeReviews = [];
     const batchOutput = fs.mkdtempSync(path.join(folder, 'batches-'));
-    webUI.commands.executeCommand = async (command, value) => {
-      if (['vscode.setEditorLayout', 'workbench.action.focusLastEditorGroup'].includes(command)) return;
-      assert.equal(command, 'workbench.action.browser.open');
-      const callback = new URLSearchParams(new URL(value.url).hash.slice(1)).get('return_to');
+    const priorLayout = { orientation: 0, groups: [{ size: 1000 }] };
+    let currentLayout = priorLayout, receipt;
+    const previousTabGroups = webUI.window.tabGroups;
+    webUI.window.tabGroups = {
+      all: Array.from({ length: 4 }, (_, slot) => ({ viewColumn: slot + 1, tabs: [] })),
+      async close(tab) {
+        const group = this.all[tab.slot];
+        group.tabs = group.tabs.filter(candidate => candidate !== tab);
+      }
+    };
+    webUI.commands.executeCommand = async (command, value, editor) => {
+      if (command === 'vscode.getEditorLayout') return currentLayout;
+      if (command === 'vscode.setEditorLayout') {
+        if (value === priorLayout || value.groups[0].size === 800) {
+          assert(webUI.window.tabGroups.all.every(group => !group.tabs.length), 'Close worker views before leaving the worker layout');
+        }
+        currentLayout = value;
+        return;
+      }
+      assert.equal(command, '_workbench.open');
+      assert.equal(value.scheme, 'vscode-browser');
+      assert.notEqual(currentLayout.groups[0].size, 800, 'Worker panes use the full editor area');
+      const [slot, { viewState: { url } }] = editor;
+      const group = webUI.window.tabGroups.all[slot];
+      group.tabs.push({ slot });
+      const callback = new URLSearchParams(new URL(url).hash.slice(1)).get('return_to');
       const raw = await (await fetch(callback + '/prompt')).text();
       assert(Buffer.byteLength(raw) <= 96 * 1024);
       const { prompt } = JSON.parse(raw);
@@ -500,6 +529,8 @@ async function run() {
       assert.deepEqual(fs.readdirSync(batchOutput), [], 'Candidates wait for every run');
       if (runNumber === 2) {
         assert.equal(firstReviewed, false, 'The second browser opens while the first review is pending');
+        assert.deepEqual(webUI.window.tabGroups.all.slice(0, 2).map(group => group.tabs.length), [1, 1],
+          'Concurrent reviews open in separate editor groups');
         overlapObserved = true;
         if (abortSecondRun) { cancel(); releaseFirst?.(); return; }
       }
@@ -548,18 +579,25 @@ async function run() {
       // Fail promptly if launches regress to sequential review execution.
       const timer = setTimeout(() => { cancel(); releaseFirst?.(); }, 5000);
       try {
-        const proposal = await prepareChatGPTSyncPreview(webUI, repository, details, root, batchOutput);
+        const proposal = await prepareChatGPTSyncPreview(webUI, repository, details, root, batchOutput,
+          value => { receipt = value; });
         await Promise.all(activeReviews.splice(0));
         return proposal;
       } finally { clearTimeout(timer); }
     };
     assert.equal(await batchPreview(), undefined);
+    assert.equal(currentLayout, priorLayout, 'Cancellation restores the previous editor layout');
     assert.equal(overlapObserved, true);
     assert.deepEqual(fs.readdirSync(batchOutput), []);
     abortSecondRun = false;
     overlapObserved = false;
     batches.length = 0;
     const batched = await batchPreview();
+    assert.notEqual(currentLayout.groups[0].size, 800);
+    assert.deepEqual(await receipt.prepareResults(), { left: 1, right: 2 });
+    assert.deepEqual(currentLayout, layout, 'The combined review uses the 80/20 editor split');
+    await receipt.dispose();
+    webUI.window.tabGroups = previousTabGroups;
     assert.equal(overlapObserved, true);
     assert.equal(firstReviewed, true);
     assert(batches.length > 1);

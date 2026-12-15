@@ -136,7 +136,7 @@ def outgoing_inventory(real_git, roots, exclusions, env):
 
 
 def outgoing_objects(real_git, inventory, env):
-    if any(size > MEDIA_BYTES for _, _, size in inventory):
+    if any(size > MEDIA_BYTES for _, kind, size in inventory if kind != b'blob'):
         raise ProtectionIncomplete('an outgoing object exceeds the per-object scan limit')
     if sum(size for _, _, size in inventory) > MAX_BYTES_TOTAL:
         raise ProtectionIncomplete('the outgoing object data exceeds the scan limit')
@@ -241,9 +241,12 @@ def file_policy_findings(real_git, roots, inventory, env, policy):
     extensions = tuple(extension.encode('ascii') for extension in policy.prohibitedExtensions)
     directories = {directory.encode('ascii') for directory in policy.prohibitedDirectories}
     rows = []
+    truncated = False
 
     def add(rule, oid, *, path=b'', revision=b'', directory=False, actual=None, limit=None):
+        nonlocal truncated
         if len(rows) == MAX_FINDINGS:
+            truncated = True
             return
         row = asdict(Finding(rule, 'file-policy', 'high', Location(len(rows) + 1, 1, 1, 'path'), 'file-policy'))
         row['target'] = {'commit': revision.decode('ascii'), 'oid': oid.decode('ascii'),
@@ -276,7 +279,12 @@ def file_policy_findings(real_git, roots, inventory, env, policy):
     for oid, kind, size in inventory:
         if kind == b'blob' and size > policy.maxFileBytes and oid not in located_sizes:
             add('maximum-file-size', oid, actual=size, limit=policy.maxFileBytes)
-    return rows
+    return rows, ['file-policy-finding-limit'] if truncated else []
+
+
+def size_findings_only(findings):
+    return bool(findings) and all(row['origin'] == 'file-policy' and row['rule'] == 'maximum-file-size'
+                                  for row in findings)
 
 
 def tree_entries(oid, data):
@@ -340,7 +348,7 @@ def review_targets(objects):
 
 
 def scan_graph(objects, *, scanner, policy, endpoint, cache, targets, path_targets, fingerprints,
-               fixture_blobs=()):
+               fixture_blobs=(), oversized_blobs=()):
     report = Report(accept=policy.accepts)
     paths, media, documents = {}, [], []
     object_locations = {}
@@ -365,6 +373,7 @@ def scan_graph(objects, *, scanner, policy, endpoint, cache, targets, path_targe
     for index, (oid, kind, data) in enumerate(objects, 1):
         if kind == b'tree':
             continue
+        max_bytes = max(MAX_BYTES, len(data)) if oid in oversized_blobs else MAX_BYTES
         if kind == b'blob':
             if data.startswith(b'version https://git-lfs.github.com/spec/v1\n'):
                 report.issues.add('unsupported-lfs')
@@ -375,9 +384,9 @@ def scan_graph(objects, *, scanner, policy, endpoint, cache, targets, path_targe
             if formats - {''}:
                 for media_type in sorted(kind for kind in formats if kind and policy.scans_media(kind)):
                     media.append((index, media_type, data, fingerprints[oid]))
-                if '' not in formats and not binary_key(data) and (text_content(data) is None or len(data) > MAX_BYTES):
+                if '' not in formats and not binary_key(data) and (text_content(data) is None or len(data) > max_bytes):
                     continue
-        result = scanner.scan(data, index, fingerprints[oid])
+        result = scanner.scan(data, index, fingerprints[oid], max_bytes=max_bytes)
         if kind == b'blob' and oid in fixture_blobs:
             result.findings[:] = [finding for finding in result.findings if finding.rule.startswith('custom.')]
         if kind in (b'commit', b'tag') and not policy.strict_public:
@@ -437,11 +446,17 @@ def assess(real_git, roots, excluded, env, scopes=(), *, refresh=False):
     policy = publication_policy(scopes)
     details = {'enforcement': policy.enforcement, 'policy': policy.fingerprint}
     inventory = hashlib.sha256(b'\n'.join(sorted(oid for oid, _, _ in inventory_rows))).hexdigest()
-    forbidden = file_policy_findings(real_git, roots, inventory_rows, env, policy)
-    if forbidden:
-        return {'inventory': inventory, 'policy': policy.fingerprint, 'findings': forbidden,
-                'issues': [], 'enforcement': 'block'}
-    objects = list(outgoing_objects(real_git, inventory_rows, env))
+    file_findings, file_issues = file_policy_findings(real_git, roots, inventory_rows, env, policy)
+    if file_issues or (file_findings and not size_findings_only(file_findings)):
+        return {'inventory': inventory, **details, 'findings': file_findings,
+                'issues': file_issues, 'enforcement': 'block'}
+    oversized_blobs = {oid for oid, kind, size in inventory_rows
+                       if kind == b'blob' and size > policy.maxFileBytes}
+    try:
+        objects = list(outgoing_objects(real_git, inventory_rows, env))
+    except ProtectionIncomplete as error:
+        return {'inventory': inventory, **details, 'findings': file_findings,
+                'issues': [str(error)], 'enforcement': 'block'}
     rules = read_rules(git_config_string('sweetiebot.sensitive-scan-rules', ''))
     binary = git_config_string('sweetiebot.sensitive-scan-gitleaks', '')
     home = commit_jobs_directory()
@@ -458,7 +473,8 @@ def assess(real_git, roots, excluded, env, scopes=(), *, refresh=False):
 
         def collect():
             report, locations = scan_outgoing(roots, excluded, env, objects, scanner, policy,
-                                              endpoint, home / 'media-runtime', fingerprints, binary, fixture_blobs)
+                                              endpoint, home / 'media-runtime', fingerprints, binary, fixture_blobs,
+                                              oversized_blobs)
             rows = []
             for finding in report.findings:
                 row = asdict(finding)
@@ -472,18 +488,27 @@ def assess(real_git, roots, excluded, env, scopes=(), *, refresh=False):
             signature = [policy.fingerprint, scanner.signature, sorted(oid.decode('ascii') for oid in fixture_blobs),
                          [fingerprint.decode('ascii') for fingerprint in fingerprints.values()]]
             evidence = cache.reuse_plan('push', signature, collect, (policy.textModel, policy.visionModel), endpoint)
+    if file_findings:
+        # File size still blocks under audit. Mixed findings and strict policy
+        # cannot use either kind of publication approval.
+        details['enforcement'] = ('block' if evidence['findings'] or evidence['issues']
+                                  or policy.enforcement == 'block' else 'review')
+        evidence = {**evidence, 'findings': file_findings + evidence['findings']}
     return {'inventory': inventory, **evidence, **details}
 
 
 def scan_outgoing(roots, excluded, env, objects, scanner, policy, endpoint, media_cache, fingerprints, binary,
-                  fixture_blobs):
+                  fixture_blobs, oversized_blobs):
     from ai_commit import git_config_string
 
     targets, path_targets = review_targets(objects)
     report, locations = scan_graph(objects, scanner=scanner, policy=policy, endpoint=endpoint,
                                    cache=media_cache, targets=targets, path_targets=path_targets,
-                                   fingerprints=fingerprints, fixture_blobs=fixture_blobs)
+                                   fingerprints=fingerprints, fixture_blobs=fixture_blobs,
+                                   oversized_blobs=oversized_blobs)
     if binary and policy.credentials:
+        if any(oid in oversized_blobs and len(data) >= 2_000_000 for oid, _, data in objects):
+            report.issues.add('gitleaks-file-size-limit')
         tree_by_commit = {oid: data.split(b'\n', 1)[0][5:] for oid, kind, data in objects
                           if kind == b'commit' and data.startswith(b'tree ')}
         trees = {}
@@ -569,17 +594,22 @@ def public_review(record):
             'enforcement': record.get('enforcement', 'review')}
 
 
-def verify_outgoing(real_git, url, payload, *, expected_review=None):
+def verify_outgoing(real_git, url, payload, *, expected_review=None, request_fingerprint=None):
     updates = parse_updates(payload)
-    if not updates:
+    if not updates and not expected_review:
         return
     path = review_path(real_git)
     env, local_env = publication_environment()
-    plan = hashlib.sha256(os.fsencode(url) + b'\x00' + payload).hexdigest()
+    plan_bytes = os.fsencode(url) + b'\x00' + payload
+    if request_fingerprint:
+        plan_bytes += b'\x00' + request_fingerprint.encode('ascii')
+    plan = hashlib.sha256(plan_bytes).hexdigest()
     scopes = destination_scopes(url)
     roots = tuple(local for local, _ in updates)
     excluded = ()
     try:
+        if not updates:
+            raise ProtectionIncomplete('the authorized review no longer matches this push')
         shallow = git_read(real_git, ['rev-parse', '--is-shallow-repository'], local_env).strip()
         if shallow != b'false':
             raise ProtectionIncomplete('a shallow or unverifiable repository cannot provide complete history')
@@ -592,10 +622,15 @@ def verify_outgoing(real_git, url, payload, *, expected_review=None):
     record = review_record(plan, roots, excluded, result, scopes)
     with review_lock(path):
         previous = read_review(path)
+        size_only = size_findings_only(result['findings'])
         authorized = (result.get('enforcement') == 'review' and result['findings'] and not result['issues']
+                      and (not size_only or expected_review == record['id'])
                       and previous and previous.get('id') == record['id']
                       and previous.get('authorizedUntil', 0) > time.time())
         if expected_review and (expected_review != record['id'] or not authorized):
+            if (previous and previous.get('id') == expected_review and expected_review != record['id']
+                    and size_findings_only(previous['findings'])):
+                write_review(path, record)
             raise ProtectionIncomplete('the authorized review no longer matches this push')
         if not result['findings'] and not result['issues']:
             if previous and previous.get('plan') == plan:
@@ -610,11 +645,15 @@ def verify_outgoing(real_git, url, payload, *, expected_review=None):
     if result['enforcement'] == 'audit':
         return
     review_id = record['id'] if result['enforcement'] == 'review' else None
-    if any(finding['origin'] == 'file-policy' for finding in result['findings']):
-        raise ProtectionIncomplete(f"{len(result['findings'])} file policy violation(s) in outgoing Git history",
-                                   review_id)
-    raise ProtectionIncomplete(f"{len(result['findings'])} sensitive-content finding(s) in outgoing Git objects",
-                               review_id)
+    file_findings = [finding for finding in result['findings'] if finding['origin'] == 'file-policy']
+    sensitive_count = len(result['findings']) - len(file_findings)
+    messages = []
+    if file_findings:
+        label = 'file-size policy' if size_findings_only(file_findings) else 'file policy'
+        messages.append(f'{len(file_findings)} {label} violation(s) in outgoing Git history')
+    if sensitive_count:
+        messages.append(f'{sensitive_count} sensitive-content finding(s) in outgoing Git objects')
+    raise ProtectionIncomplete(' and '.join(messages), review_id)
 
 
 def review_action(real_git, action, identifier):
@@ -789,7 +828,9 @@ def hook(real_git, directory, original_policy, remote, url):
 
 
 
-def inspect_plan(real_git, url, local, remote, local_ref, remote_ref):
+def inspect_plan(real_git, url, local, remote, local_ref, remote_ref, request_fingerprint=None):
+    if request_fingerprint is not None and not REVIEW_ID.fullmatch(request_fingerprint):
+        raise ProtectionIncomplete('the local publication request is invalid')
     github_url = re.fullmatch(r'https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+\.git', url, re.IGNORECASE)
     if not (github_url or os.path.isabs(url) or url.startswith('file://')):
         raise ProtectionIncomplete('the inspection destination is not a GitHub repository')
@@ -803,7 +844,8 @@ def inspect_plan(real_git, url, local, remote, local_ref, remote_ref):
     git_read(real_git, ['check-ref-format', remote_ref], local_env)
     payload = f'{local_ref} {local} {remote_ref} {remote}\n'.encode('utf-8')
     verify_outgoing(real_git, url, payload,
-                    expected_review=os.environ.get('SWEETIEBOT_EXPECTED_PUSH_REVIEW'))
+                    expected_review=os.environ.get('SWEETIEBOT_EXPECTED_PUSH_REVIEW'),
+                    request_fingerprint=request_fingerprint)
 
 
 def main():
@@ -812,7 +854,7 @@ def main():
     if sys.argv[1:2] == ['--prepare'] and len(sys.argv) >= 5:
         print(json.dumps(protected_arguments(sys.argv[2], sys.argv[4:], sys.argv[3], os.environ)))
         return 0
-    if sys.argv[1:2] == ['--inspect-plan'] and len(sys.argv) == 8:
+    if sys.argv[1:2] == ['--inspect-plan'] and len(sys.argv) in (8, 9):
         inspect_plan(*sys.argv[2:])
         return 0
     if sys.argv[1:2] == ['--push'] and len(sys.argv) >= 4:

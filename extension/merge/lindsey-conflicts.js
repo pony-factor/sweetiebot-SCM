@@ -223,7 +223,7 @@ async function generatePreview(vscode, repository, { sync = false, lindsey, run 
         (file.deleted ? 'Lindsey proposes deleting: ' : 'Lindsey proposal: ') + file.path, options);
     };
     if (sync) {
-      const { left, right } = await prepareSyncLayout(vscode);
+      const { left, right } = await (receipt?.prepareResults ? receipt.prepareResults() : prepareSyncLayout(vscode));
       if (!await confirmSync(vscode, right, files, decisions,
         file => showDiff(file, { viewColumn: left, preserveFocus: true, preview: true }), receipt?.closeBrowser,
         manifest.nonVerbatim, manifest.auditFailure) || manifest.auditFailure) return undefined;
@@ -242,8 +242,8 @@ async function generatePreview(vscode, repository, { sync = false, lindsey, run 
       'Applied Lindsey proposals to ' + applied + ' file(s). Review, stage and commit the results yourself.');
     return undefined;
   } finally {
-    receipt?.dispose();
-    await fs.rm(temporary, { recursive: true, force: true });
+    try { await receipt?.dispose(); }
+    finally { await fs.rm(temporary, { recursive: true, force: true }); }
   }
 }
 

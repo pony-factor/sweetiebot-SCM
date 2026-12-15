@@ -12,7 +12,7 @@ const { createHandoff, promptBytes, MAX_PROMPT_BYTES } = require('./handoff');
 const { safePatchPath } = require('./patch');
 const { migrationReviewPaths, keyedMigrationEvidence, applyKeyedJsonEdits } = require('./semantic-sync');
 const { validateDecisions } = require('./resolution-commits');
-const { openSyncWorkflow } = require('./sync-layout');
+const { openSyncWorkflow, prepareSyncLayout, syncWorkerLayout } = require('./sync-layout');
 const { collectBranchEvidence, inventoryFromSnapshots, readSnapshot, verifyChangeInventory, validateChangeAudit } = require('./sync-audit');
 
 const exec = promisify(execFile);
@@ -30,11 +30,11 @@ const maxConcurrentSyncRuns = 4;
 async function runSyncReviewPool(runs, review, isStopped, onError) {
   const results = new Array(runs.length);
   let nextIndex = 0;
-  await Promise.all(Array.from({ length: Math.min(maxConcurrentSyncRuns, runs.length) }, async () => {
+  await Promise.all(Array.from({ length: Math.min(maxConcurrentSyncRuns, runs.length) }, async (_, slot) => {
     while (!isStopped() && nextIndex < runs.length) {
       const index = nextIndex++;
       try {
-        results[index] = await review(runs[index], index);
+        results[index] = await review(runs[index], index, slot);
       } catch (error) {
         onError(error);
         return;
@@ -433,9 +433,18 @@ async function prepareChatGPTSyncPreview(vscode, repository, { branch, head, tar
     return { candidates, decisions, changeAudit: validateChangeAudit(result.changeAudit) };
   };
   const bridges = [];
-  const browsers = [];
+  const workerCount = Math.min(maxConcurrentSyncRuns, runs.length);
+  const parallel = workerCount > 1;
+  const browsers = new Map();
+  let previousLayout;
   const closeBrowsers = async () => {
-    await Promise.allSettled(browsers.splice(0).map(close => Promise.resolve().then(close)));
+    const active = [...browsers.values()];
+    browsers.clear();
+    await Promise.allSettled(active.map(close => Promise.resolve().then(close)));
+  };
+  const closeWorkerViews = async () => {
+    await closeBrowsers();
+    if (previousLayout) await vscode.commands.executeCommand('vscode.setEditorLayout', previousLayout);
   };
   let receiptOwned = false;
   const disposeBridges = () => { for (const item of bridges.splice(0)) item.dispose(); };
@@ -464,10 +473,14 @@ async function prepareChatGPTSyncPreview(vscode, repository, { branch, head, tar
       // Opening a tab changes editor focus and discovers the new tab by
       // difference. Queue only that UI operation, not the model reviews.
       let launchTail = Promise.resolve();
-      const launch = url => {
+      const launch = (url, slot) => {
         const next = launchTail.then(async () => {
           if (stopped) return;
-          browsers.push(await openSyncWorkflow(vscode, url));
+          const previous = browsers.get(slot);
+          const close = await openSyncWorkflow(vscode, url, parallel ? slot : undefined);
+          browsers.set(slot, close);
+          // Replace the view before closing it so the editor group stays open.
+          await previous?.();
         });
         launchTail = next.catch(() => {});
         return next;
@@ -475,15 +488,18 @@ async function prepareChatGPTSyncPreview(vscode, repository, { branch, head, tar
       const candidates = [], decisions = [], changeAudit = [];
       let completed = 0, failure, auditFailure;
       try {
-        if (runs.length > 1) progress.report?.({ message: 'Reviewing ' + runs.length + ' runs (up to ' +
-          Math.min(maxConcurrentSyncRuns, runs.length) + ' in parallel)' });
+        if (parallel && !stopped) {
+          progress.report?.({ message: 'Reviewing ' + runs.length + ' runs (up to ' + workerCount + ' in parallel)' });
+          previousLayout = await vscode.commands.executeCommand('vscode.getEditorLayout');
+          if (!stopped) await vscode.commands.executeCommand('vscode.setEditorLayout', syncWorkerLayout(workerCount));
+        }
         const failRun = error => {
           if (!stopped) {
             failure = error;
             stopRuns();
           }
         };
-        const results = await runSyncReviewPool(runs, async (run, index) => {
+        const results = await runSyncReviewPool(runs, async (run, index, slot) => {
           if (stopped) return undefined;
           const names = new Set(run.names);
           const runIds = new Set(run.inventory.files.flatMap(file => file.changes.map(change => change.id)));
@@ -597,7 +613,7 @@ async function prepareChatGPTSyncPreview(vscode, repository, { branch, head, tar
               sweetiebot_merge: '1', sweetiebot_sync_preview: '1', return_to: bridge.url
             }).toString();
             // Observe expiry or cancellation even while the tab is queued.
-            const opened = launch(url.href);
+            const opened = launch(url.href, slot);
             const batch = await Promise.race([result, opened.then(() => result)]);
             if (!stopped) await opened;
             if (stopped || !batch) return undefined;
@@ -665,14 +681,26 @@ async function prepareChatGPTSyncPreview(vscode, repository, { branch, head, tar
     }
     if (setReceipt) {
       const owned = bridges.splice(0);
-      setReceipt({ closeBrowser: closeBrowsers, dispose: () => { for (const item of owned) item.dispose(); } });
+      setReceipt({
+        closeBrowser: closeBrowsers,
+        ...(parallel && { async prepareResults() {
+          await closeBrowsers();
+          const columns = await prepareSyncLayout(vscode, { preserveGroups: false });
+          previousLayout = undefined;
+          return columns;
+        } }),
+        async dispose() {
+          for (const item of owned) item.dispose();
+          if (parallel) await closeWorkerViews();
+        }
+      });
       receiptOwned = true; // The local review now owns every run's receipts.
     }
     return { version: 1, branch, head, files: candidates, decisions: proposal.decisions,
       nonVerbatim: proposal.nonVerbatim, auditFailure: proposal.auditFailure };
   } finally {
     disposeBridges();
-    if (!receiptOwned) await closeBrowsers();
+    if (!receiptOwned) await closeWorkerViews();
   }
 }
 
