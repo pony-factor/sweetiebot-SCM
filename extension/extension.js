@@ -31,6 +31,7 @@ const { registerEditorWorkspaceHandoff } = require('./branches/editor-handoff');
 const { registerCodexWorkspaceHandoff } = require('./codex/workspace-handoff');
 const { registerTerminalActions } = require('./ui/terminal-actions');
 const { registerGitHubPullRequestActions } = require('./github/pr-actions');
+const { registerPonyReview } = require('./github/pony-review');
 const { registerOpenFileOnGitHub } = require('./github/file');
 const { registerBranchMaintenance } = require('./branches/maintenance');
 const { registerCloudRepoSync } = require('./branches/cloud-repo-sync');
@@ -521,6 +522,7 @@ async function activate(context) {
   registerPullRequestBatchCommand(vscode, context);
   registerChangeSummaryCommand(vscode, context);
   registerGitHubPullRequestActions(vscode, context);
+  registerPonyReview(vscode, context);
   registerLegacyCommandAliases(vscode, context);
   registerNewWorkspaceCommand(vscode, context);
   registerExperimentWorkspaceCommand(vscode, context);
