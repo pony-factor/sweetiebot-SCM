@@ -215,7 +215,8 @@ function registerBackgroundCommit(vscode, context, showSensitiveReview) {
   };
   if (showSensitiveReview) {
     context.subscriptions.push(vscode.commands.registerCommand('sweetiebot.reviewSensitivePush',
-      async uri => {
+      async (uri, options) => {
+        if (options?.unavailable) return;
         const repositories = gitApi?.repositories || [];
         const selected = repositories.filter(repository => repository.ui?.selected);
         const root = uri ? vscode.Uri.from(uri.rootUri || uri) :
@@ -368,7 +369,7 @@ function registerBackgroundCommit(vscode, context, showSensitiveReview) {
         const reports = status.sensitiveScans ?? [];
         const knownReports = sensitiveReports.get(root);
         sensitiveReports.set(root, new Set(reports.map(report => report.id)));
-        for (const report of knownReports ? reports.filter(item => !knownReports.has(item.id)) : reports.slice(-1)) {
+        for (const report of knownReports ? reports.filter(item => !knownReports.has(item.id)) : []) {
           const count = report.findings.length;
           const summary = count
             ? `Sweetiebot reported ${count} sensitive-content finding${count === 1 ? '' : 's'} in the local commit.`

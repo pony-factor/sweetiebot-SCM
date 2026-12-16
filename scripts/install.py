@@ -1590,11 +1590,12 @@ def transform_git_background(source, remove=False):
         argv = native_push[1]
         execution = f'await this.exec({argv},{{env:{{GIT_HTTP_USER_AGENT:this.git.userAgent}}}})'
         begin = ('/* sweetiebot-protected-push:start */'
-                 'let sweetiebotExpectedReview;'
+                 'let sweetiebotExpectedReview,sweetiebotAttempt;'
                  'for(;;){'
                  f'const sweetiebotLease=await {vscode}.commands.executeCommand("sweetiebot.prepareProtectedPush",'
                  f'{vscode}.Uri.file(this.root),{argv},this.git.path);'
                  'if(!sweetiebotLease?.args)throw new Error("Sensitive content protection is unavailable.");'
+                 'sweetiebotAttempt??=sweetiebotLease.attempt;'
                  'let sweetiebotReviewId,sweetiebotBlocked;try{'
                  f'const {{args:{argv}}}=sweetiebotLease;'
                  '/* sweetiebot-protected-push:end */')
@@ -1607,23 +1608,21 @@ def transform_git_background(source, remove=False):
                'sweetiebotBlocked=new Error("Sweetiebot sensitive content protection blocked publication.");}'
                f'finally{{await {vscode}.commands.executeCommand("sweetiebot.releaseProtectedPush",'
                'sweetiebotLease.directory).then(()=>{},()=>{})}'
-               'if(sweetiebotExpectedReview||!sweetiebotReviewId){'
-               f'await {vscode}.commands.executeCommand("sweetiebot.reviewSensitivePush",{vscode}.Uri.file(this.root)).then(()=>{{}},()=>{{}});'
-               'throw sweetiebotBlocked;}'
+               'if(sweetiebotExpectedReview||!sweetiebotReviewId||!sweetiebotAttempt)throw sweetiebotBlocked;'
                f'sweetiebotExpectedReview=await {vscode}.commands.executeCommand("sweetiebot.confirmProtectedPushRetry",'
-               f'{vscode}.Uri.file(this.root),this.git.path,sweetiebotReviewId);'
+               f'{vscode}.Uri.file(this.root),this.git.path,sweetiebotReviewId,sweetiebotAttempt);'
                'if(!sweetiebotExpectedReview)throw sweetiebotBlocked;}'
                '/* sweetiebot-protected-push-finally:end */')
         offset = native_push.end()
         guarded_execution = execution.replace('this.git.userAgent',
             'this.git.userAgent/* sweetiebot-protected-push-env:start */'
             ',SWEETIEBOT_EXPECTED_PUSH_REVIEW:sweetiebotExpectedReview??""'
+            ',SWEETIEBOT_NATIVE_PUSH_ATTEMPT:sweetiebotAttempt??""'
             '/* sweetiebot-protected-push-env:end */', 1)
         source = source[:offset] + begin + guarded_execution + end + source[offset + len(execution):]
     elif push:
         offset = source.index('/* sweetiebot-background-push:end */', push.end()) + len('/* sweetiebot-background-push:end */')
         fallback = ('/* sweetiebot-protected-push-fallback:start */'
-                    f'await {vscode}.commands.executeCommand("sweetiebot.reviewSensitivePush",{vscode}.Uri.file(this.root),{{unavailable:true}}).then(()=>{{}},()=>{{}});'
                     'throw new Error("Sensitive content protection is unavailable for this native Git push.");'
                     '/* sweetiebot-protected-push-fallback:end */')
         source = source[:offset] + fallback + source[offset:]

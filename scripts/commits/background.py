@@ -1986,6 +1986,7 @@ def control(action, expected_id=None, expected_review=None):
         if action == 'retry-reviewed-push':
             review = current_review(core.REAL_GIT, read_review(marker.with_name(REVIEW_NAME)))
             if (not review_matches_blocked_push(job, review) or review.get('id') != expected_review
+                    or review.get('authorizedAttempt', job.get('push_attempt')) != job.get('push_attempt')
                     or review.get('authorizedUntil', 0) <= time.time()):
                 raise RuntimeError('The authorization no longer matches the queued push.')
             job['expected_push_review'] = expected_review

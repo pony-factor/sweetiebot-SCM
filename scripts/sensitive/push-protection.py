@@ -658,7 +658,8 @@ def save_scan_review(path, record):
         history.mkdir(mode=0o700, exist_ok=True)
         if not history.is_symlink():
             write_review(history / (record['id'] + '.json'),
-                         {key: value for key, value in record.items() if key != 'authorizedUntil'})
+                         {key: value for key, value in record.items()
+                          if key not in ('authorizedUntil', 'authorizedAttempt')})
     except OSError:
         pass
 
@@ -747,6 +748,8 @@ def verify_outgoing(real_git, url, payload, *, expected_review=None, request_fin
         authorized = (result.get('enforcement') == 'review' and result['findings'] and not result['issues']
                       and (not size_only or expected_review == record['id'])
                       and previous and previous.get('id') == record['id']
+                      and (not previous.get('authorizedAttempt') or
+                           (previous['authorizedAttempt'] == attempt and expected_review == record['id']))
                       and previous.get('authorizedUntil', 0) > time.time())
         if expected_review and (expected_review != record['id'] or not authorized):
             if (previous and previous.get('id') == expected_review and expected_review != record['id']
@@ -792,6 +795,8 @@ def review_action(real_git, action, identifier, attempt=None):
             if record.get('enforcement', 'review') != 'review' or record['issues'] or not record['findings']:
                 raise ProtectionIncomplete('only complete scans with findings can be authorized')
             record['authorizedUntil'] = int(time.time()) + REVIEW_TTL
+            if attempt is not None:
+                record['authorizedAttempt'] = attempt
             write_review(path, record)
             return public_review(record)
 

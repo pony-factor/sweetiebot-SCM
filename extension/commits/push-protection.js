@@ -372,18 +372,18 @@ function registerNativePushProtection(vscode, context, run, launch) {
           [scanner(), '--prepare', git || defaultGit(), directory, ...args], { cwd: root.fsPath });
         const protectedArgs = JSON.parse(result.stdout);
         leases.set(directory, true);
-        return { directory, args: protectedArgs };
+        return { directory, args: protectedArgs, attempt: randomBytes(16).toString('hex') };
       } catch (error) {
         await remove(directory);
         throw error;
       }
     }));
   context.subscriptions.push(vscode.commands.registerCommand('sweetiebot.confirmProtectedPushRetry',
-    async (uri, git, expectedId) => {
+    async (uri, git, expectedId, expectedAttempt) => {
       const root = vscode.Uri.from(uri);
-      if (root.scheme !== 'file' || !root.fsPath) return undefined;
+      if (root.scheme !== 'file' || !root.fsPath || !expectedAttempt) return undefined;
       const review = await createReviewAccess(run, git).read(root.fsPath).catch(() => null);
-      if (!review || review.id !== expectedId) return undefined;
+      if (!review || review.id !== expectedId || review.presentation?.attempt !== expectedAttempt) return undefined;
       if (review.issues.length || !review.findings.length || review.enforcement !== 'review') {
         await show(root, review, undefined, { automatic: true });
         return undefined;
