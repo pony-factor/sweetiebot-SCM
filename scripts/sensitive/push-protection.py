@@ -584,7 +584,12 @@ def write_review(path, record):
 
 
 def review_record(plan, roots, excluded, assessment, scopes=()):
-    identity = hashlib.sha256(json.dumps([plan, assessment], sort_keys=True).encode()).hexdigest()
+    # Preview geometry is derived from evidence already pinned by the inventory.
+    # Adding it to existing reports must not invalidate their authorization IDs.
+    findings = [{**row, 'location': {key: value for key, value in row['location'].items() if key != 'length'}}
+                for row in assessment['findings']]
+    identity = hashlib.sha256(json.dumps([plan, {**assessment, 'findings': findings}],
+                                         sort_keys=True).encode()).hexdigest()
     return {'id': identity, 'plan': plan, 'roots': [oid.decode('ascii') for oid in roots],
             'excluded': [oid.decode('ascii') for oid in excluded], 'scannedAt': int(time.time()), 'scopes': scopes,
             **assessment}

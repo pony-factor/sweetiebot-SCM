@@ -7,8 +7,8 @@ const path = require('node:path');
 const HEX_ID = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/;
 const REVIEW_ID = /^[a-f0-9]{64}$/;
 const LABEL = /^[a-z0-9][a-z0-9.+ -]{0,120}$/i;
-const escape = value => String(value).replace(/[&<>"']/g, character => ({
-  '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
+const escape = value => String(value).replace(/[&<>"'\r]/g, character => ({
+  '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;', '\r': '&#13;'
 }[character]));
 
 function groupRows(rows, previews, redacted = false) {
@@ -97,13 +97,15 @@ function reportHtml(record, message = '', canRetry = false, previews = null, red
               const preview = previews?.findings[index];
               const line = preview?.line ?? location.line;
               const column = preview?.column ?? location.column;
-              if (origin !== 'file-policy' && target?.kind !== 'path' &&
+              if (origin !== 'file-policy' && !['directory', 'path'].includes(target?.kind) &&
+                  preview?.reason !== 'binary' &&
                   !/path|vision|metadata|barcode/.test(location.encoding || '') &&
                   Number.isSafeInteger(line) && line > 0) {
                 parts.push(`Line ${line}`);
                 if (origin !== 'contextual' && Number.isSafeInteger(column) && column > 0) parts.push(`Column ${column}`);
               }
               if (origin !== 'file-policy' && LABEL.test(confidence || '')) parts.push(`${confidence} confidence`);
+              if (Number.isSafeInteger(preview?.lineId) && !preview.span) parts.push('Exact match location unavailable');
               if (Number.isSafeInteger(actualBytes) && Number.isSafeInteger(limitBytes)) parts.push(`${actualBytes} bytes · Limit ${limitBytes}`);
               const canOpenSnapshot = target && target.kind !== 'directory' && HEX_ID.test(target.oid || '') &&
                 !(rule === 'maximum-file-size' && actualBytes > 12 * 1024 * 1024);

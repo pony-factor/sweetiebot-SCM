@@ -315,9 +315,16 @@ class PublicationTests(BackgroundCommitFixture):
         self.git('commit', '-qm', 'Clean initial commit')
         self.assertEqual(self.push('origin', 'main').returncode, 0)
         self.git('tag', '-a', 'fixture-tag', '-m', 'password=' + SYNTHETIC)
-        self.assert_blocked(self.push('origin', 'refs/tags/fixture-tag'))
         self.git('commit', '--allow-empty', '-qm', 'password=' + SYNTHETIC)
-        self.assert_blocked(self.push('origin', 'main'))
+        for ref, kind in [('refs/tags/fixture-tag', 'tag'), ('main', 'commit')]:
+            self.assert_blocked(self.push('origin', ref))
+            review = read_review(review_path('/usr/bin/git'))
+            index = next(i for i, row in enumerate(review['findings'])
+                         if row['rule'] == 'password' and row['target']['kind'] == kind)
+            previews = review_previews('/usr/bin/git', review['id'])
+            preview = previews['findings'][index]
+            self.assertEqual(previews['lines'][preview['lineId']], 'password=' + SYNTHETIC)
+            self.assertEqual(preview['span'], [len('password='), len('password=' + SYNTHETIC)])
 
     def test_preserves_repository_hook_for_clean_push_and_can_skip_only_repository_hook(self):
         hook = self.repo / '.git' / 'hooks' / 'pre-push'
@@ -380,6 +387,11 @@ class PublicationTests(BackgroundCommitFixture):
             self.assertEqual(line, context)
             self.assertEqual(line[first:last], SYNTHETIC)
         self.assertEqual(storage.read_text(), raw)
+        command = [sys.executable, str(ROOT / 'scripts/sensitive/push-protection.py'), '--review-previews',
+                   '/usr/bin/git', review['id']]
+        result = subprocess.run(command, cwd=self.repo, capture_output=True, check=True, text=True)
+        self.assertEqual(result.stderr, '')
+        self.assertEqual(json.loads(result.stdout), previews)
         with self.assertRaisesRegex(RuntimeError, 'review no longer matches'):
             review_previews('/usr/bin/git', 'f' * 64)
         rescanned = review_action('/usr/bin/git', 'rescan', review['id'])
