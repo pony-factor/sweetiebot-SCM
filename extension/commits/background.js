@@ -74,9 +74,10 @@ async function inspectGroup(vscode, root, tree) {
   }
 }
 
-function readStatus(script, cwd, branch) {
+function readStatus(script, cwd, branch, publicationOnly = false) {
   return new Promise(resolve => {
-    const args = branch === undefined ? ['--status'] : ['--pr-status', branch];
+    const args = publicationOnly ? ['--publication-review-status'] :
+      branch === undefined ? ['--status'] : ['--pr-status', branch];
     execFile(resolvePythonExecutable(), [script, ...args], { cwd, timeout: 10000 },
       (error, stdout) => {
         try { resolve(error ? null : JSON.parse(stdout)); } catch { resolve(null); }
@@ -202,7 +203,7 @@ function registerBackgroundCommit(vscode, context, showSensitiveReview) {
     return showSensitiveReview(uri, undefined, retry, {
       automatic, expectedId: status.sensitivePushReview, attempt: status.sensitivePushReviewAttempt, cancel,
       validate: async (id, attempt) => {
-        const current = await readStatus(script, uri.fsPath);
+        const current = await readStatus(script, uri.fsPath, undefined, true);
         const active = gitApi?.repositories?.find(repository => repository.rootUri.fsPath === uri.fsPath);
         if (origin && !active) return false;
         if (automatic && gitApi?.repositories.some(repository => repository.ui?.selected) && !active?.ui?.selected) {
@@ -224,7 +225,7 @@ function registerBackgroundCommit(vscode, context, showSensitiveReview) {
             repositories.length === 1 ? repositories[0].rootUri :
               vscode.workspace.workspaceFolders?.length === 1 ? vscode.workspace.workspaceFolders[0].uri : undefined);
         if (root?.scheme !== 'file') return;
-        const status = await readStatus(script, root.fsPath);
+        const status = await readStatus(script, root.fsPath, undefined, true);
         if (!status?.sensitivePushReview) {
           void vscode.window.showInformationMessage('No sensitive-content review applies to this checkout.');
           return;

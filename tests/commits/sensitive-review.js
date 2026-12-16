@@ -287,9 +287,8 @@ async function checkPanelLifecycle() {
   await show(root, record, (decision, id) => {
     assert.deepEqual(actions.pop(), ['authorized', root.fsPath, record.id]);
     resume = [decision, id];
-  }, { retryKey: 'job' });
-  await show(root, record, () => assert.fail('Reopening the same job must preserve its pending review'),
-    { retryKey: 'job' });
+  });
+  await show(root, record, () => assert.fail('Reopening the same job must preserve its pending review'));
   await show(root);
   assert.match(panel.webview.html, /Authorize this push once/);
   await receive({ action: 'authorize' });

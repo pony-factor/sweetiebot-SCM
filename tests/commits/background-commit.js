@@ -92,7 +92,7 @@ async function run() {
               return;
             }
           } else {
-            assert(args.includes('--status'));
+            assert(args.includes('--status') || args.includes('--publication-review-status'));
           }
           callback(null, JSON.stringify(_options.cwd === root.fsPath ? status : {}));
         }

@@ -1968,6 +1968,14 @@ def publication_review_status(job, review):
     return result
 
 
+def pending_review_status(marker, job):
+    status = {}
+    if job and job.get('phase') == 'blocked' and job.get('error', '').startswith(BLOCK_PREFIX):
+        status.update(id=job['id'], sensitivePushBlocked=True, sensitivePushBlockedAttempt=job.get('push_attempt'))
+    status.update(publication_review_status(job, read_review(marker.with_name(REVIEW_NAME))))
+    return status
+
+
 def control(action, expected_id=None, expected_review=None):
     marker = Path(git('rev-parse', '--absolute-git-dir')) / MARKER
     entries = queue_entries(marker)
@@ -2447,6 +2455,12 @@ if __name__ == '__main__':
                 resume()
         elif len(sys.argv) == 3 and sys.argv[1] == '--cancel':
             control('cancel', sys.argv[2])
+        elif sys.argv[1:] == ['--publication-review-status']:
+            # Panel checks require the local journal and Git context only.
+            marker = Path(git('rev-parse', '--absolute-git-dir')) / MARKER
+            entries = queue_entries(marker)
+            job = read_journal(Path(entries[0]['directory']) / 'job.json') if entries else None
+            print(json.dumps(pending_review_status(marker, job)))
         elif sys.argv[1:] == ['--status']:
             marker = Path(git('rev-parse', '--absolute-git-dir')) / MARKER
             reconcile_published_jobs(marker.parent)
@@ -2456,10 +2470,7 @@ if __name__ == '__main__':
             recoverable = status.get('recoverable', False)
             status['titleJobs'] = []
             status['sensitiveScans'] = (read_journal(marker.with_name(REPORT_FILE)) or {}).get('reports', [])
-            if job and job.get('phase') == 'blocked' and job.get('error', '').startswith(BLOCK_PREFIX):
-                status['sensitivePushBlocked'] = True
-                status['sensitivePushBlockedAttempt'] = job.get('push_attempt')
-            status.update(publication_review_status(job, read_review(marker.with_name(REVIEW_NAME))))
+            status.update(pending_review_status(marker, job))
             warning = read_journal(marker.with_name(OLLAMA_WARNING))
             if warning and time.time() - warning.get('time', 0) < 60:
                 status['ollamaWarning'] = warning.get('message')
