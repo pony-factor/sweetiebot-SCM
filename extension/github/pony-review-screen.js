@@ -70,12 +70,18 @@ async function scanText(binary, text, signal, { launch = spawn } = {}) {
 // Scan both immutable readable revisions, including related unchanged code.
 // This is NOT a full-snapshot Gitleaks attestation: the index excludes
 // protected, non-regular, oversized and binary files.
-async function screenCheckout(index, binary, signal, scan = scanText) {
+async function screenCheckout(index, binary, signal, scan = scanText, onProgress = () => {}) {
   const seen = new Set();
-  let files = 0, bytes = 0, batch = "", batchBytes = 0;
+  let files = 0, bytes = 0, batch = "", batchBytes = 0, batchFiles = 0;
+  let screenedFiles = 0, screenedBytes = 0;
   const flush = async () => {
-    if (batchBytes) await scan(binary, batch, signal);
-    batch = ""; batchBytes = 0;
+    if (batchBytes) {
+      await scan(binary, batch, signal);
+      signal?.throwIfAborted();
+      screenedFiles += batchFiles; screenedBytes += batchBytes;
+      onProgress({ files: screenedFiles, bytes: screenedBytes });
+    }
+    batch = ""; batchBytes = 0; batchFiles = 0;
   };
   for (const [version, manifest] of [["head", index.manifest], ["base", index.baseManifest]]) {
     if (!Array.isArray(manifest)) throw Error("Review source inventory unavailable.");
@@ -97,7 +103,7 @@ async function screenCheckout(index, binary, signal, scan = scanText) {
       if (bytes > MAX_SOURCE_BYTES || size > BATCH_BYTES)
         throw Error("Review source screening exceeds its safety budget.");
       if (batchBytes + size > BATCH_BYTES) await flush();
-      batch += input; batchBytes += size;
+      batch += input; batchBytes += size; batchFiles++;
       seen.add(entry.sha);
     }
   }
