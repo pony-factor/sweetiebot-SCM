@@ -76,7 +76,7 @@ function createReviewPanel(vscode, target, controller, options) {
       running: canCancel && !["ready", "confirming"].includes(state.phase) || state.phase === "sending" })).catch(() => {});
   }
   function update(patch) {
-    if (disposed) return;
+    if (disposed || TERMINAL.has(state.phase)) return;
     state = { ...state, ...patch, revision: state.revision + 1 };
     send();
   }
@@ -93,14 +93,18 @@ function createReviewPanel(vscode, target, controller, options) {
   const messages = panel.webview.onDidReceiveMessage(message => {
     if (disposed || !message || typeof message.action !== "string") return;
     if (message.action === "ready") { send(); return; }
-    if (message.revision !== state.revision) { send(); return; }
+    // Cancel and close apply to this exact panel even when a progress update
+    // raced the click. A publish request must match the current preview.
     if (message.action === "close") { panel.dispose(); return; }
     if (message.action === "cancel" && CANCELLABLE.has(state.phase)) {
       controller.abort(); return;
     }
+    if (message.revision !== state.revision) { send(); return; }
     if (message.action === "publish" && state.phase === "ready" && waiter && !controller.signal.aborted) {
+      const resolve = waiter;
+      waiter = undefined;
       update({ phase: "confirming", message: "Confirm publication in VS Code." });
-      finishWait(true);
+      resolve(true);
     }
   });
   const visibility = panel.onDidChangeViewState(() => { if (panel.visible) send(); });
