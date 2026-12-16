@@ -9,6 +9,7 @@ const { promisify } = require('node:util');
 const { chatgptMergeUrl } = require('../codex/chatgpt-project');
 const { applyResolutionHunks, describeConflictHunks, validateResolutionHunks, UNRESOLVED } = require('./conflict-hunks');
 const { createHandoff, promptBytes, MAX_PROMPT_BYTES } = require('./handoff');
+const { createLocalApiEvidence } = require('./local-api-evidence');
 const { safePatchPath } = require('./patch');
 const { migrationReviewPaths, keyedMigrationEvidence, applyKeyedJsonEdits } = require('./semantic-sync');
 const { validateDecisions } = require('./resolution-commits');
@@ -21,7 +22,8 @@ const maxFileBytes = 256 * 1024;
 const maxBlobBytes = 32 * 1024 * 1024;
 const isText = bytes => bytes.length <= maxFileBytes && isUtf8(bytes) && !bytes.includes(0);
 // Leave room for model reasoning, complete replies, and structural evidence.
-const targetPromptBytes = 96 * 1024 - 8 * 1024;
+// Reserve space for the first proposal, reconstructed candidate, and audit findings.
+const targetPromptBytes = Math.floor(MAX_PROMPT_BYTES / 2);
 const targetFilesPerRun = 16;
 const maxConcurrentSyncRuns = 4;
 
@@ -242,9 +244,8 @@ function planRuns(repository, details, files, keyedMigrations) {
       runs.push(current);
       next = describe(names);
     }
-    if (promptBytes(next.prompt) > MAX_PROMPT_BYTES) {
-      throw Error('A conflict file or related migration exceeds the ChatGPT transport limit: ' + names.join(', '));
-    }
+    // This preliminary plan still contains raw local evidence. Enforce the hard
+    // ceiling only after the final run has been compacted and serialized.
     current = next;
   }
   if (current) runs.push(current);
@@ -278,6 +279,7 @@ async function prepareChatGPTSyncPreview(vscode, repository, { branch, head, tar
   const buildRun = async names => {
     const selected = new Set(names);
     const inventory = { ...changeInventory, files: changeInventory.files.filter(file => selected.has(file.path)) };
+    const localApi = createLocalApiEvidence(inventory);
     const standard = syncPrompt(repository, details, {
       migrations: migrations.filter(migration => [migration.config, migration.source, migration.destination]
         .some(name => selected.has(name))),
@@ -291,7 +293,9 @@ async function prepareChatGPTSyncPreview(vscode, repository, { branch, head, tar
       'For a stageOids entry, base, ours, and theirs are Git blob IDs, not text; null means that side has no file at this path. Choose exactly ours or theirs for the one hunk. Review related paths together for renames and directory moves, inspect exact revisions when needed, and explain retention or deletion and any non-retained blob changes in changeAudit. Return decisions only for paths assigned to this run. Never return custom binary text, concatenate blobs, or invent new paths. A stage-1-only path must be deleted. The local executor reads and verifies the selected object.',
       'Exhaustively inspect the ancestor-to-topic and ancestor-to-incoming changes, full source snapshots, and token-level changes in changeInventory. Review every change ID assigned to this run individually, including formatting, URLs, deletions, and changes outside conflict regions. Git preserves unedited clean files; inspect their dependencies in the available branch evidence. Do not stop at conflict markers or summarize away small edits. If the evidence is scoped to this run, do not assume omitted patches are absent from the integration. If a required dependency cannot be verified or resolved within this preview, stop rather than silently discard behavior.',
       'After drafting the candidate, perform a separate review against both original branches. The local executor independently reconstructs and audits every original token edit. Include a changeAudit array on the result for every change not preserved verbatim: {id,disposition:"adapted",reason:"specific rationale",evidence:"exact excerpt of the final candidate",evidencePath:"optional other audited path"} or {id,disposition:"superseded",reason:"specific competing behavior and why it must replace this change"}. Copy IDs exactly from this run’s changeInventory. Do not explain away a compatible edit that remains unchanged from the ancestor. Include intentional tradeoffs in the file decisions; use an empty array only when every edit is retained verbatim.',
-      JSON.stringify({ ...evidence, branchEvidence: patches, changeInventory: inventory })
+      'For localApiMetadata, each [[LINDSEY_API:...]] reference stands for one exact compressed OpenAPI JSON scalar retained locally. Compare topicChanges and incomingChanges (decoded JSON changes relative to base, with paths as arrays); unchanged decoded values are omitted. References are exact byte identities, not editable source. Use an existing reference verbatim in custom source text or audit evidence; Lindsey restores the original bytes before validation. Never invent a reference or claim to have inspected omitted unchanged values. If distinct competing encoded changes need a new combined scalar, stop rather than discard either change or fabricate compressed data.',
+      JSON.stringify({ ...localApi.compact({ ...evidence, branchEvidence: patches, changeInventory: inventory }),
+        localApiMetadata: localApi.metadata })
     ].join('\n\n');
     let prompt = makePrompt(branchEvidence);
     if (promptBytes(prompt) > targetPromptBytes) {
@@ -307,7 +311,18 @@ async function prepareChatGPTSyncPreview(vscode, repository, { branch, head, tar
         ancestorToHead: await scopedDiff(head, branchEvidence.ancestorToHead),
         ancestorToIncoming: await scopedDiff(target, branchEvidence.ancestorToIncoming) });
     }
-    return { names, inventory, prompt };
+    // Scoped patches still duplicate the exact snapshots and token changes in
+    // the selected inventory. Keep their path manifest locally when needed.
+    if (promptBytes(prompt) > targetPromptBytes) {
+      const manifest = original => ({ paths: original.paths, excludedPathCount: original.excludedPathCount,
+        includedPatchPaths: [], scoped: true, text: '',
+        note: 'Raw patches retained locally; selected files have complete source snapshots and change inventories in this run.' });
+      const compactPrompt = makePrompt({ ancestor: branchEvidence.ancestor,
+        ancestorToHead: manifest(branchEvidence.ancestorToHead),
+        ancestorToIncoming: manifest(branchEvidence.ancestorToIncoming) });
+      if (promptBytes(compactPrompt) < promptBytes(prompt)) prompt = compactPrompt;
+    }
+    return { names, inventory, prompt, localApi };
   };
   // Account for the additional audit evidence when sizing runs, without
   // separating the files participating in a connected semantic migration.
@@ -339,7 +354,7 @@ async function prepareChatGPTSyncPreview(vscode, repository, { branch, head, tar
         next = await buildRun(names);
       }
       if (promptBytes(next.prompt) > MAX_PROMPT_BYTES) {
-        throw Error('Audited conflict evidence exceeds the ChatGPT transport limit: ' + names.join(', '));
+        throw Error('Audited conflict evidence still exceeds the 88 KiB ChatGPT prompt limit after local compaction. Resolve or split this related group locally: ' + names.join(', '));
       }
       current = next;
     }
@@ -505,7 +520,7 @@ async function prepareChatGPTSyncPreview(vscode, repository, { branch, head, tar
           const runIds = new Set(run.inventory.files.flatMap(file => file.changes.map(change => change.id)));
           const ids = reviewIds.filter(id => runIds.has(id));
           const validate = input => {
-            const proposal = validateRun(input, names);
+            const proposal = validateRun(run.localApi.restoreProposal(input), names);
             if (proposal.changeAudit.some(item => !runIds.has(item.id))) {
               throw Error('Integration audit refers to a change outside this review run.');
             }
@@ -550,11 +565,11 @@ async function prepareChatGPTSyncPreview(vscode, repository, { branch, head, tar
                     'INDEPENDENT SECOND PASS — challenge the first resolution, do not trust its conclusions. This is a new review of the original ancestor, both branches and the exact proposed output. Find every omitted or changed edit, even tiny URL, punctuation, whitespace, or metadata changes. Check every justification for discarding a change, cross-file dependencies, and newly introduced regressions. Correct the candidate rather than merely approving it. Reconstruct and compare the complete revised candidate again before returning it.',
                     originalPrompt,
                     'Return the same complete versioned resolution JSON, including changeAudit, with two additional fields on the result: reviewOf (the exact digest below) and reviewedChangeIds (every original change ID assigned to this run, exactly once, after individually checking it). The local executor will independently audit the combined final candidate. Never omit or invent an ID. Do not apply anything yourself.',
-                    JSON.stringify({ reviewOf, reviewedChangeIds: ids, firstProposal: input.results[0],
-                      firstCandidate: first.candidates, firstPassAuditFindings: auditFindings })
+                    JSON.stringify(run.localApi.compact({ reviewOf, reviewedChangeIds: ids, firstProposal: input.results[0],
+                      firstCandidate: first.candidates, firstPassAuditFindings: auditFindings }))
                   ].join('\n\n');
                   if (promptBytes(secondPrompt) > MAX_PROMPT_BYTES) {
-                    throw Error('Independent review exceeds the ChatGPT transport limit: ' + run.names.join(', '));
+                    throw Error('Independent review exceeds the 88 KiB ChatGPT prompt limit after local compaction; nothing was applied: ' + run.names.join(', '));
                   }
                   if (stopped || finished) throw Error('This conflict review run has ended.');
                   const second = await createHandoff(undefined, {

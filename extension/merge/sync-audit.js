@@ -7,6 +7,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { promisify } = require('node:util');
 const { safePatchPath } = require('./patch');
+const { auditTokens } = require('./local-api-evidence');
 
 const exec = promisify(execFile);
 const maxBuffer = 64 * 1024 * 1024;
@@ -37,7 +38,7 @@ async function readSnapshot(root, revision, name) {
 
 // Include whitespace, punctuation, line endings and every Unicode character.
 // Token-level edits distinguish a URL/version change from a nearby prose rewrite.
-const tokens = text => text.match(/\r\n|[\p{L}\p{N}_]+|[ \t]+|[\s\S]/gu) || [];
+const tokens = text => auditTokens(text, part => part.match(/\r\n|[\p{L}\p{N}_]+|[ \t]+|[\s\S]/gu) || []);
 const tokenFile = values => values.map(value => JSON.stringify(value) + '\n').join('');
 
 async function tokenEdits(before, after) {
