@@ -34,7 +34,7 @@ async function pendingPRCommits(vscode, context, root, branch, dependencies = {}
     title: 'Waiting for commit naming and push before preparing the PR', cancellable: false,
   }, async () => {
     while (current.id) {
-      if (current.phase === 'blocked' && !current.recoverable) {
+      if (current.phase === 'blocked' && !current.recoverable && current.sensitivePushReviewJob !== current.id) {
         throw new Error('Commit naming or push is paused: ' + (current.error || 'Retry the background commit before creating the PR.'));
       }
       await pause();
