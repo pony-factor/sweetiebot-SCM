@@ -75,6 +75,7 @@
     "onCommand:sweetiebot.squashMergeSelectedPullRequest",
     "onCommand:sweetiebot.squashMergePullRequest",
     "onCommand:sweetiebot.squashMergeTreePullRequest",
+    "onCommand:sweetiebot.reviewWithCodexPony",
     "onUri",
     "onCommand:sweetiebot.openFileOnGitHub",
     "onCommand:scmToolkit.returnHome",
@@ -271,6 +272,12 @@
         "icon": "$(git-merge)"
       },
       {
+        "command": "sweetiebot.reviewWithCodexPony",
+        "title": "Review with Codex Pony",
+        "category": "Sweetiebot",
+        "icon": "$(comment-discussion)"
+      },
+      {
         "command": "sweetiebot.openPullRequestBatchChat",
         "title": "Squash Selected Pull Requests with ChatGPT",
         "icon": {
@@ -370,6 +377,11 @@
       ],
       "view/item/context": [
         {
+          "command": "sweetiebot.reviewWithCodexPony",
+          "when": "view == pr:github && viewItem =~ /^(?!.*sweetiebotMergeBusy).*pullrequest/ && isWorkspaceTrusted && !isWeb && !remoteName",
+          "group": "inline@3"
+        },
+        {
           "command": "sweetiebot.squashMergeTreePullRequest",
           "when": "view == pr:github && viewItem =~ /^(?!.*sweetiebotMergeBusy).*pullrequest/ && config.sweetiebot.pullRequestQuickMerge && !isWeb",
           "group": "inline@2"
@@ -465,6 +477,10 @@
         }
       ],
       "commandPalette": [
+        {
+          "command": "sweetiebot.reviewWithCodexPony",
+          "when": "isWorkspaceTrusted && !isWeb && !remoteName"
+        },
         {
           "command": "sweetiebot.openStandaloneHistory",
           "when": "config.sweetiebot.experimentalStandaloneHistory && isWorkspaceTrusted && !isWeb && !remoteName"
