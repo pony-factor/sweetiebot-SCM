@@ -351,7 +351,11 @@ function registerBackgroundCommit(vscode, context, showSensitiveReview) {
         const revision = generationRevision.get(root);
         const status = await readStatus(script, root);
         if (disposed) return;
-        if (!status || reviewMonitors.get(root) !== monitor) continue;
+        if (reviewMonitors.get(root) !== monitor) continue;
+        if (!status) {
+          showSensitiveReview?.reconcile?.(root);
+          continue;
+        }
         const attempt = status.sensitivePushReviewAttempt;
         const blocked = status.sensitivePushBlockedAttempt;
         // Seed each checkout from its current queue state, including blocked

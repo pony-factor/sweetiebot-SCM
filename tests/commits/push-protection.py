@@ -540,6 +540,23 @@ class PublicationTests(BackgroundCommitFixture):
         self.assertNotIn('authorizedUntil', read_review(storage))
         self.assertFalse(worker.review_matches_blocked_push({**job, 'push_attempt': 'a' * 32}, review))
 
+    def test_native_attempt_keeps_its_checkout_when_git_negotiation_outlives_a_branch_switch(self):
+        self.git('commit', '-qm', 'Public initial commit')
+        self.assertEqual(self.push('origin', 'main').returncode, 0)
+        (self.repo / 'story.txt').write_text('password=' + SYNTHETIC + '\n')
+        self.git('commit', '-qam', 'Synthetic review')
+        directory = self.root / 'prepared-hook'
+        directory.mkdir()
+        scanner = ROOT / 'scripts/sensitive/push-protection.py'
+        args = json.loads(subprocess.check_output([sys.executable, str(scanner), '--prepare', '/usr/bin/git',
+                                                  str(directory), 'push', 'origin', 'main'], text=True))
+        self.git('switch', '-qc', 'different-branch')
+        self.assert_blocked(subprocess.run(['/usr/bin/git', *args], capture_output=True, text=True))
+        review = read_review(review_path('/usr/bin/git'))
+        self.assertIsNone(current_review('/usr/bin/git', review))
+        self.git('switch', '-q', 'main')
+        self.assertEqual(current_review('/usr/bin/git', review), review)
+
     def test_inspected_merge_plan_scans_and_consumes_review_without_publishing(self):
         self.git('commit', '-qm', 'Public initial commit')
         self.assertEqual(self.push('origin', 'main').returncode, 0)
