@@ -14,6 +14,8 @@ const { openWorkflow } = require("./pr-workflows");
 const { chatgptMergeUrl, resolveChatgptReviewProjectUrl } = require("../codex/chatgpt-project");
 const { resolveKefaniaFile } = require("../codex/kefania/paths");
 const { findScanner, screenCheckout, screenPrompt } = require("./pony-review-screen");
+const { createReviewPanel } = require("./pony-review-panel");
+const { reviewSettings, settingsDescription, createEvidenceReader } = require("./pony-review-settings");
 
 const run = promisify(execFile);
 const COMMAND = "sweetiebot.reviewWithCodexPony";
@@ -61,7 +63,7 @@ function verifyPR(target, pr, expected) {
 
 // Bind the actual engine evidence to the independently screened revisions.
 function verifyTurnRevision(turn, index) {
-  if (!["understand", "review", "summary"].includes(turn?.kind) || typeof turn.prompt !== "string")
+  if (!["understand", "review", "summary", "verify"].includes(turn?.kind) || typeof turn.prompt !== "string")
     throw problem("Unexpected reviewer turn type.");
   let evidence;
   try { evidence = JSON.parse(turn.prompt.slice(turn.prompt.lastIndexOf("\n") + 1)); }
@@ -70,7 +72,8 @@ function verifyTurnRevision(turn, index) {
       (evidence.base !== undefined && evidence.base !== index.base) ||
       (evidence.ancestor !== undefined && evidence.ancestor !== index.ancestor) ||
       (turn.kind === "understand" && evidence.ancestor !== index.ancestor) ||
-      (turn.kind === "summary" && evidence.base !== index.base))
+      (["summary", "verify"].includes(turn.kind) && evidence.base !== index.base) ||
+      (turn.kind === "verify" && evidence.ancestor !== index.ancestor))
     throw problem("The reviewer is using different Git revisions. Nothing further was shared.");
 }
 
@@ -206,18 +209,9 @@ function reportText(review) {
   return lines.join("\n");
 }
 
-function showReport(vscode, target, review) {
-  const panel = vscode.window.createWebviewPanel("sweetiebot.ponyReview", "Codex Pony — #" + target.number,
-    vscode.ViewColumn.Beside, { enableScripts: false, localResourceRoots: [] });
-  const escape = value => String(value).replace(/[&<>]/g, char => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" }[char]));
-  panel.webview.html = '<!doctype html><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src \'none\'; style-src \'unsafe-inline\'"><style>body{padding:16px}pre{white-space:pre-wrap;overflow-wrap:anywhere;font-family:var(--vscode-font-family);line-height:1.6}</style><pre>' +
-    escape(reportText(review)) + "</pre>";
-  return panel;
-}
-
 // Only the exact PR's read routes and a single nonblocking COMMENT can
 // reach the verified App. Recheck the live PR after the last scan.
-function createReviewRequest(request, target, pr, signal, scan) {
+function createReviewRequest(request, target, pr, signal, scan, onSubmit = () => {}) {
   const route = "repos/" + target.repository + "/pulls/" + target.number;
   const reviews = route + "/reviews";
   let posted = false;
@@ -236,90 +230,153 @@ function createReviewRequest(request, target, pr, signal, scan) {
       signal.throwIfAborted();
       verifyPR(target, await request(route), pr);
       signal.throwIfAborted();
+      onSubmit();
       return request(endpoint, { method: "POST", body });
     }
     throw problem("Unexpected Codex Pony publication operation blocked.");
   };
 }
 
-async function runReview(vscode, context, target, pr, directory, reviewer, readPR, progress, signal) {
-  const project = resolveChatgptReviewProjectUrl(vscode.workspace.getConfiguration("sweetiebot"));
-  const approved = await vscode.window.showWarningMessage("Review " + target.repository + " #" + target.number + " with GPT?",
-    { modal: true, detail: "Destination: " + (project || "Regular ChatGPT chats") + "\n\nSend screened tracked source from the exact PR head and common ancestor, related code, and prior review responses. Sweetiebot cannot verify project privacy, and chats may remain in your account history. No tracked files will be changed, no tests will run, and no GitHub review will be posted without a separate confirmation." },
-    "Start review");
-  if (approved !== "Start review") return;
+async function runReview(vscode, context, target, pr, directory, reviewer, readPR, panel, controller, settings, project) {
+  const signal = controller.signal;
   signal.throwIfAborted();
   let scannerPath;
   try { scannerPath = await git(context.extensionPath, "config", "--global", "--get", "sweetiebot.sensitive-scan-gitleaks"); } catch {}
+  signal.throwIfAborted();
   const binary = await findScanner(scannerPath);
   const index = await reviewer.openCheckout(directory, pr.base.sha);
   if (index.head !== pr.head.sha || index.base !== pr.base.sha) throw problem("The selected PR checkout changed.");
-  progress.report({ message: "Screening tracked review source…" });
+  panel.update({ phase: "screening", message: "Screening readable tracked source in both revisions…" });
   await screenCheckout(index, binary, signal);
   verifyPR(target, await readPR(), pr);
   signal.throwIfAborted();
+
+  let evidenceRequest;
+  if (settings.remoteChecks || settings.linkedContext || settings.feedback) {
+    panel.update({ phase: "preparing", message: "Connecting optional GitHub evidence…" });
+    try { evidenceRequest = createEvidenceReader(await verifiedApp(directory), target, pr.head.sha, settings, signal); }
+    catch { /* Harshwhinny explicitly reports optional unavailable evidence. */ }
+    signal.throwIfAborted();
+  }
+
   const blocked = new AbortController();
   const reviewSignal = AbortSignal.any([signal, blocked.signal]);
-  const adapter = reviewer.createSessionAdapter({
-    vscode, repository: target.repository, project, createHandoff, openWorkflow, chatgptMergeUrl,
-    async approvePrompt({ prompt, signal: turnSignal }) {
-      try {
-        reviewSignal.throwIfAborted();
-        turnSignal?.throwIfAborted();
-        await index.assertCurrent();
-        await screenPrompt(binary, prompt, turnSignal || reviewSignal);
-        reviewSignal.throwIfAborted();
-        turnSignal?.throwIfAborted();
-        return true;
-      } catch (error) {
-        // The engine normally records a failed file and continues. A failed
-        // source-sharing gate must instead terminate the entire review.
-        blocked.abort(error);
-        throw error;
+  let turns = 0;
+  function makeAdapter(label) {
+    const adapter = reviewer.createSessionAdapter({
+      vscode, repository: target.repository, project, createHandoff, openWorkflow, chatgptMergeUrl,
+      async approvePrompt({ prompt, signal: turnSignal }) {
+        try {
+          reviewSignal.throwIfAborted();
+          turnSignal?.throwIfAborted();
+          await index.assertCurrent();
+          await screenPrompt(binary, prompt, turnSignal || reviewSignal);
+          reviewSignal.throwIfAborted();
+          turnSignal?.throwIfAborted();
+          return true;
+        } catch (error) {
+          // A source gate failure must abort the entire review, not one file.
+          blocked.abort(error);
+          throw error;
+        }
       }
-    }
-  });
+    });
+    return { dispose: () => adapter.dispose(), async run(turn) {
+      try { verifyTurnRevision(turn, index); }
+      catch (error) { blocked.abort(error); throw error; }
+      reviewSignal.throwIfAborted();
+      turns++;
+      panel.update({ turns, phase: turn.kind === "verify" ? "verifying" : turn.kind === "summary" ? "synthesizing" : "reviewing",
+        message: label + " · " + ({ understand: "Understanding source", review: "Reviewing changes",
+          verify: "Verifying findings", summary: "Synthesizing review" }[turn.kind] || "Reviewing") });
+      return adapter.runSession(turn);
+    } };
+  }
+  const adapters = [];
+  const addAdapter = label => { const adapter = makeAdapter(label); adapters.push(adapter); return adapter; };
   let review;
   try {
+    const primary = addAdapter("Primary reviewer");
+    const council = settings.council ? addAdapter("Independent council") : undefined;
+    const verifier = settings.verify ? addAdapter("Independent verifier") : undefined;
+    panel.update({ phase: "preparing", message: "Preparing review context…" });
     review = await reviewer.reviewCheckout({
-      directory, baseRef: pr.base.sha, signal: reviewSignal,
-      async runSession(turn) {
-        try { verifyTurnRevision(turn, index); }
-        catch (error) { blocked.abort(error); throw error; }
-        return adapter.runSession(turn);
-      },
+      directory, baseRef: pr.base.sha, signal: reviewSignal, runSession: primary.run,
+      ...(council ? { runCouncil: council.run } : {}),
+      ...(verifier ? { runVerifier: verifier.run } : {}),
+      reviewBudget: { maxTurns: settings.maxTurns, deadlineMs: settings.deadlineMinutes * 60000 },
+      ...(settings.remoteChecks ? { githubChecks: { repository: target.repository, request: evidenceRequest } } : {}),
+      ...(settings.linkedContext ? { githubPullRequest: { repository: target.repository, number: target.number, request: evidenceRequest } } : {}),
+      ...(settings.feedback ? { githubHistory: { repository: target.repository, request: evidenceRequest } } : {}),
       generateCodeReviewGraph: false,
-      onProgress: ({ completed, total }) => progress.report({ message: "Reviewed " + completed + " of " + total + " files" })
+      onProgress: ({ completed, total }) => {
+        if (!reviewSignal.aborted) panel.update({ completed, total });
+      }
     });
   } catch (error) {
     if (blocked.signal.aborted) throw blocked.signal.reason;
     throw error;
-  } finally { adapter.dispose(); }
+  } finally { for (const adapter of adapters) adapter.dispose(); }
   reviewSignal.throwIfAborted();
   if (review.head !== pr.head.sha || review.base !== pr.base.sha || review.ancestor !== index.ancestor)
     throw problem("The review does not match the selected PR revisions.");
   await index.assertCurrent();
-  const panel = showReport(vscode, target, review);
+  signal.throwIfAborted();
+  const report = reportText(review);
+  panel.update({ report, completed: review.reviewed, total: review.total });
   if (!review.complete || review.omitted?.length || review.reviewed !== review.total) {
-    void vscode.window.showWarningMessage("The Codex Pony review is incomplete. Nothing was published.");
-    return { review, panel, published: false };
+    panel.update({ phase: "incomplete", message: "Incomplete review. Publication disabled." });
+    return;
   }
-  // A model can introduce sensitive text even when its input was clean.
-  await screenPrompt(binary, JSON.stringify({ summary: review.summary, findings: review.findings }), signal);
-  const choice = await vscode.window.showWarningMessage("Publish this review as codex-pony[bot]?",
-    { modal: true, detail: review.findings.length + " inline finding(s). Inspect the local report first. The review is a nonblocking GitHub comment, not an approval or merge." },
-    "Publish review");
-  if (choice !== "Publish review") return { review, panel, published: false };
-  signal.throwIfAborted();
-  await index.assertCurrent();
-  verifyPR(target, await readPR(), pr);
-  const request = await verifiedApp(directory);
-  signal.throwIfAborted();
-  // The engine rechecks live revisions and duplicate bot reviews before POST.
-  const guardedRequest = createReviewRequest(request, target, pr, signal, body => screenPrompt(binary, body, signal));
-  const result = await reviewer.publishReview({ request: guardedRequest, repository: target.repository, number: target.number, review });
-  void vscode.window.showInformationMessage(result?.existing ? "Codex Pony already reviewed these PR revisions." : "Codex Pony review published.");
-  return { review, panel, published: !result?.existing };
+  if (settings.publication === "preview") {
+    panel.update({ phase: "preview", message: "Review complete. Preview-only mode; nothing was published." });
+    return;
+  }
+
+  // Keep the revision lock until the user explicitly publishes, cancels or
+  // closes this panel. Declining the confirmation returns to the preview.
+  while (await panel.waitForPublish(report)) {
+    signal.throwIfAborted();
+    const choice = await vscode.window.showWarningMessage("Publish this review as codex-pony[bot]?",
+      { modal: true, detail: review.findings.length + " inline finding(s). This posts a nonblocking GitHub review comment, not an approval or merge." },
+      "Publish review");
+    if (signal.aborted || panel.disposed) return;
+    if (choice !== "Publish review") continue;
+    panel.update({ phase: "publishing", message: "Rechecking revisions and screening the review…" });
+    await screenPrompt(binary, JSON.stringify({ summary: review.summary, findings: review.findings }), signal);
+    signal.throwIfAborted();
+    await index.assertCurrent();
+    verifyPR(target, await readPR(), pr);
+    const request = await verifiedApp(directory);
+    signal.throwIfAborted();
+    let submitted = false;
+    const guardedRequest = createReviewRequest(request, target, pr, signal,
+      body => screenPrompt(binary, body, signal), () => {
+        submitted = true;
+        panel.update({ phase: "sending", message: "Submitting GitHub review. This request cannot be recalled." });
+      });
+    let result;
+    try {
+      result = await reviewer.publishReview({ request: guardedRequest, repository: target.repository, number: target.number, review });
+    } catch (error) {
+      if (submitted) {
+        panel.update({ phase: "uncertain", message: "GitHub publication outcome is unconfirmed. Check the PR before retrying." });
+        void vscode.window.showWarningMessage("Codex Pony publication outcome is unconfirmed. Check the PR before retrying.");
+        return;
+      }
+      throw error;
+    }
+    const message = result?.existing ? "Codex Pony already reviewed these PR revisions." : "Codex Pony review published.";
+    panel.update({ phase: result?.existing ? "existing" : "published", message });
+    void vscode.window.showInformationMessage(message);
+    return;
+  }
+}
+
+function safeReviewError(error) {
+  if (error?.name === "ReviewBudgetError") return "Review budget exhausted. No review was published; adjust Magic Settings and retry.";
+  return error?.publicReviewMessage || (/^(?:Source sharing blocked:|Review source screening|Install Gitleaks locally)/.test(error?.message || "") ? error.message :
+    "Review could not finish. Verify the local reviewer, exact checkout, Gitleaks, and App setup.");
 }
 
 function registerPonyReview(vscode, context) {
@@ -344,28 +401,32 @@ function registerPonyReview(vscode, context) {
       const pr = verifyPR(target, await readPR());
       const directory = await selectCheckout(vscode, pr);
       if (!directory) return;
+      const configuration = vscode.workspace.getConfiguration("sweetiebot");
+      const settings = reviewSettings(configuration);
+      const project = resolveChatgptReviewProjectUrl(configuration);
       await withReviewLock(context.globalStorageUri.fsPath, target, async () => {
         const reviewer = await selectReviewer(vscode, context, directory);
         if (!reviewer) return;
-        await vscode.window.withProgress({ location: vscode.ProgressLocation.Notification,
-          title: "Review with Codex Pony — #" + target.number, cancellable: true }, async (progress, token) => {
-          const controller = new AbortController();
-          controllers.add(controller);
-          const cancel = token.onCancellationRequested(() => controller.abort());
-          if (token.isCancellationRequested) controller.abort();
-          try {
-            return await runReview(vscode, context, target, pr, directory, reviewer, readPR, progress, controller.signal);
-          } catch (error) {
-            if (!controller.signal.aborted) throw error;
-          } finally {
-            cancel.dispose(); controllers.delete(controller);
-          }
-        });
+        const approved = await vscode.window.showWarningMessage("Review " + target.repository + " #" + target.number + " with GPT?",
+          { modal: true, detail: "Destination: " + (project || "Regular ChatGPT chats") + "\n" + settingsDescription(settings) +
+            "\n\nSend screened tracked source from the PR head and common ancestor, related code, prior review responses, and selected optional GitHub evidence to ChatGPT. Sweetiebot cannot verify project privacy, and chats may remain in account history. No tests or repository code will run, and GitHub publication requires a separate confirmation." },
+          "Start review");
+        if (approved !== "Start review") return;
+        const controller = new AbortController();
+        controllers.add(controller);
+        let panel;
+        try {
+          panel = createReviewPanel(vscode, target, controller, settingsDescription(settings));
+          await runReview(vscode, context, target, pr, directory, reviewer, readPR, panel, controller, settings, project);
+        } catch (error) {
+          if (controller.signal.aborted) return;
+          const message = safeReviewError(error);
+          panel?.update({ phase: "failed", message });
+          void vscode.window.showErrorMessage("Codex Pony: " + message);
+        } finally { controllers.delete(controller); }
       });
     } catch (error) {
-      const safe = error.publicReviewMessage || (/^(?:Source sharing blocked:|Review source screening|Install Gitleaks locally)/.test(error.message || "") ? error.message :
-        "Review could not finish. Verify the local reviewer, exact checkout, Gitleaks, and App setup.");
-      void vscode.window.showErrorMessage("Codex Pony: " + safe);
+      void vscode.window.showErrorMessage("Codex Pony: " + safeReviewError(error));
     }
   }));
 }
