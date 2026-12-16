@@ -8,6 +8,7 @@ const { PassThrough } = require('node:stream');
 async function run() {
   const commands = new Map(), preparations = [], jobs = [], events = [];
   let poll, configurationChanged;
+  let now = 100;
   let pushEnabled = false, preferences = {};
   const globalState = new Map();
   const policyFiles = new Map();
@@ -49,6 +50,7 @@ async function run() {
   };
   const sandbox = vm.createContext({
     module: { exports: {} },
+    Date: class extends Date { static now() { return now; } },
     setTimeout(callback, delay) {
       if (delay !== 1000) return setTimeout(callback, delay);
       const timer = { callback, cancelled: false };
@@ -200,7 +202,8 @@ async function run() {
     }
   };
   sandbox.module.exports.registerBackgroundCommit(vscode, context, async (uri, _record, retry, options) => {
-    pushReviews.push({ uri, retry, reviewId: options?.expectedId, retryKey: options?.retryKey });
+    pushReviews.push({ uri, retry, reviewId: options?.expectedId, attempt: options?.attempt,
+      automatic: options?.automatic, validate: options?.validate });
   });
   await new Promise(setImmediate);
   const freshRoot = { scheme: 'file', fsPath: '/fresh-checkout' };
@@ -455,29 +458,53 @@ async function run() {
   assert.equal(noticeTimers[1].cancelled, true, 'early completion cancels the one-second timer');
 
   status = { id: 'reviewed-job', phase: 'blocked', sensitivePushReview: 'b'.repeat(64),
-    sensitivePushReviewJob: 'reviewed-job', hasLocalCommit: true };
+    sensitivePushReviewJob: 'reviewed-job', hasLocalCommit: true, sensitivePushBlocked: true,
+    sensitivePushReviewAttempt: 'a'.repeat(32), sensitivePushReviewBlockedAt: ++now };
   poll();
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(pushReviews.length, 1);
   await commands.get('sweetiebot.reviewSensitivePush')(root);
   const review = pushReviews[1];
   assert.equal(review.uri, root);
-  assert.equal(review.retryKey, pushReviews[0].retryKey);
+  assert.equal(review.attempt, pushReviews[0].attempt);
+  assert.equal(pushReviews[0].automatic, true);
+  assert.equal(review.automatic, false);
   assert.equal(review.reviewId, status.sensitivePushReview);
+  assert.equal(await review.validate(review.reviewId, review.attempt), true);
   await review.retry(false);
   assert.deepEqual(reviewedRetries, [], 'Closing the review does not start a push');
   await review.retry(true, review.reviewId);
   assert.deepEqual(reviewedRetries, [{ root: '/repo', jobId: 'reviewed-job', reviewId: review.reviewId }]);
 
-  // Independent windows can both show the exact same repository.
-  status = {};
+  // Opening or reloading a window while the attempt is already blocked offers
+  // only the explicit action in that window, even if it missed every earlier poll.
   const otherCommands = new Map();
   const otherVscode = { ...vscode, commands: { ...vscode.commands,
     registerCommand(id, handler) { otherCommands.set(id, handler); return { dispose() {} }; }
   } };
+  const otherReviews = [];
+  now++;
   sandbox.module.exports.registerBackgroundCommit(otherVscode, {
     ...context, storageUri: { fsPath: '/workspace-storage/second' }, subscriptions: []
-  });
+  }, async (_uri, _record, _retry, options) => otherReviews.push(options));
+  await new Promise(setImmediate);
+  assert.equal(otherReviews.length, 0, 'a persisted blocked attempt does not open in a new host');
+  await otherCommands.get('sweetiebot.reviewSensitivePush')(root);
+  assert.equal(otherReviews[0].automatic, false);
+  const secondPoll = poll;
+  status = { ...status, sensitivePushReviewAttempt: 'c'.repeat(32), sensitivePushReviewBlockedAt: ++now };
+  secondPoll();
+  await new Promise(setImmediate);
+  assert.equal(otherReviews[1].automatic, true, 'a genuinely new attempt is offered');
+  secondPoll();
+  await new Promise(setImmediate);
+  assert.equal(otherReviews.length, 2, 'polling does not repeat an attempt');
+  assert.equal(await review.validate(review.reviewId, review.attempt), false, 'superseded attempts lose their callback');
+  status = { sensitivePushReview: 'b'.repeat(64) }; // Legacy status containing only a persisted report.
+  secondPoll();
+  await new Promise(setImmediate);
+  assert.equal(otherReviews.length, 2);
+  status = {};
   const firstPreference = commands.get('sweetiebot.pushAfterCommit');
   const secondPreference = otherCommands.get('sweetiebot.pushAfterCommit');
   await firstPreference(root, true);

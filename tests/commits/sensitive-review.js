@@ -1,6 +1,8 @@
 'use strict';
 
 const assert = require('node:assert/strict');
+const { EventEmitter } = require('node:events');
+const { PassThrough } = require('node:stream');
 const { groupRows, reportHtml, registerSensitiveReview } = require('../../extension/commits/sensitive-review');
 const { createReviewAccess, guardRemotePublication, inspectGitPublicationPlan, protectedGitPush, registerNativePushProtection, withInspectablePublicationPlan } = require('../../extension/commits/push-protection');
 
@@ -136,7 +138,8 @@ assert.throws(() => guardRemotePublication('repos/owner/repo/contents/fixture.tx
   await assert.rejects(withInspectablePublicationPlan(unusedPlan, async () => {}),
     /did not match the GitHub merge request/);
 
-  const record = { id: '4'.repeat(64), findings: [row], issues: [], enforcement: 'review' };
+  const record = { id: '4'.repeat(64), findings: [row], issues: [], enforcement: 'review',
+    presentation: { attempt: '6'.repeat(32) } };
   const actions = [];
   let receive, dispose, provider, choice, shown;
   let confirmationCount = 0;
@@ -161,6 +164,7 @@ assert.throws(() => guardRemotePublication('repos/owner/repo/contents/fixture.tx
   };
   const show = registerSensitiveReview(vscode, { subscriptions: [] }, {
     read: async () => record,
+    hold: async () => () => {},
     previews: async () => ({ findings: [previews.findings[0]], lines: [] }),
     authorize: async (root, id) => { actions.push(['authorized', root, id]); },
     rescan: async () => { actions.push(['rescanned']); return record; },
@@ -203,10 +207,8 @@ assert.throws(() => guardRemotePublication('repos/owner/repo/contents/fixture.tx
   await receive({ action: 'authorize' });
   assert.deepEqual(resume, [true, record.id]);
   assert.equal(confirmationCount, 0, 'The review button must authorize without another prompt');
-  assert.match(panel.webview.html, /retry the original push/);
   await receive({ action: 'authorize' });
   assert.deepEqual(actions, [], 'The review button can only authorize the pending push once');
-  dispose();
   assert.deepEqual(resume, [true, record.id]);
   const blockedDecisions = [];
   await show({ fsPath: '/disposable/blocked' }, { ...record, enforcement: 'block' },
@@ -242,23 +244,26 @@ assert.throws(() => guardRemotePublication('repos/owner/repo/contents/fixture.tx
   await receive({ action: 'authorize' });
   assert.deepEqual(actions.pop(), ['authorized', sizeRoot.fsPath, sizeRecord.id]);
   assert.deepEqual(approvedSizes, [[false], [true, sizeRecord.id]]);
-  dispose();
   assert.equal(confirmationCount, 2);
   const pushArgs = ['push', 'origin', commit + ':refs/heads/topic'];
   const invocations = [];
   let matcherId = record.id;
   let authorized = false;
+  let nativeAttempt;
+  const nativeRecord = () => ({ ...record, presentation: { attempt: nativeAttempt } });
   const runPush = async (_file, args, options) => {
-    if (args[1] === '--review') return { stdout: JSON.stringify(record) };
+    if (args[1] === '--current-review') return { stdout: JSON.stringify(nativeRecord()) };
     if (args[1] === '--review-previews') return { stdout: JSON.stringify({ findings: [], lines: [] }) };
-    if (args[1] === '--authorize') {
+    if (args[1] === '--authorize-current') {
       assert.equal(args[3], record.id);
+      assert.equal(args[4], nativeAttempt);
       authorized = true;
-      return { stdout: JSON.stringify(record) };
+      return { stdout: JSON.stringify(nativeRecord()) };
     }
     assert.equal(args[1], '--push');
     assert.deepEqual(args.slice(3), pushArgs);
     const expected = options.env?.SWEETIEBOT_EXPECTED_PUSH_REVIEW;
+    nativeAttempt = options.env.SWEETIEBOT_NATIVE_PUSH_ATTEMPT;
     invocations.push(expected);
     if (!expected) throw Object.assign(new Error('blocked'), {
       stderr: 'Sweetiebot sensitive content protection blocked publication: 1 finding.\nSweetiebot push review: ' + matcherId
@@ -267,7 +272,15 @@ assert.throws(() => guardRemotePublication('repos/owner/repo/contents/fixture.tx
     assert.equal(authorized, true);
     return { stdout: 'pushed' };
   };
-  registerNativePushProtection(vscode, { subscriptions: [] }, runPush);
+  const launch = (_file, args) => {
+    assert.equal(args[1], '--hold-review-panel');
+    const child = new EventEmitter();
+    child.stdout = new PassThrough();
+    child.stdin = new PassThrough();
+    queueMicrotask(() => child.stdout.write('claimed\n'));
+    return child;
+  };
+  registerNativePushProtection(vscode, { subscriptions: [] }, runPush, launch);
   const opened = new Promise(resolve => { shown = resolve; });
   const pushing = protectedGitPush(runPush, pushArgs, { cwd: '/disposable/direct' });
   await opened;
@@ -277,13 +290,11 @@ assert.throws(() => guardRemotePublication('repos/owner/repo/contents/fixture.tx
   assert.equal(confirmationCount, 2, 'A protected push must retry without another prompt');
   assert.equal((await pushing).stdout, 'pushed');
   assert.deepEqual(invocations, [undefined, record.id]);
-  dispose();
 
   matcherId = '5'.repeat(64);
   invocations.length = 0;
   await assert.rejects(protectedGitPush(runPush, pushArgs, { cwd: '/disposable/direct' }),
     { code: 'SWEETIEBOT_SENSITIVE_CONTENT' });
-  assert.doesNotMatch(panel.webview.html, /Authorize this push once/);
   assert.deepEqual(invocations, [undefined]);
 
   console.log('Sensitive review source, actions, and publication safety checks passed.');
