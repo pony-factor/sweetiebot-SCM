@@ -24,7 +24,7 @@ assert.match(html, /<details class="file" open>/);
 assert.match(html, /<span class="metadata">Local vision model · Page or image 3/);
 assert.doesNotMatch(html, /class="finding-source"/);
 assert.doesNotMatch(html, /<h4>|max-width: 860px/);
-const textFinding = { ...secondSignal, rule: 'credential-assignment', category: 'secret',
+const textFinding = { ...secondSignal, rule: 'credential-assignment', category: 'secret', origin: 'deterministic',
   location: { source: 3, line: 12, column: 8, encoding: 'plain', text: 'synthetic-sensitive-source-text' } };
 const prefix = '\t label: ';
 const value = '</script><img src=x onerror="test()"> & \'fixture\'';
@@ -39,7 +39,7 @@ const previews = {
 const multiple = reportHtml({ findings: [row, textFinding], issues: [] }, '', false, previews);
 assert.match(multiple, /1 commit · 1 affected object · 2 findings/);
 assert.equal([...multiple.matchAll(/<li class="finding-card">/g)].length, 2);
-assert.match(multiple, /<span class="metadata">Gitleaks · Line 12 · Column 8 · medium confidence<\/span>/);
+assert.match(multiple, /<span class="metadata">Deterministic rules · Line 12 · Column 8 · medium confidence<\/span>/);
 assert.match(multiple, /<summary>fixture\/&lt;photo&gt;\.jpg<\/summary>/);
 assert.match(multiple, /This finding comes from extracted media/);
 assert.equal(/<pre class="finding-source"[^>]*><code>(.*?)<\/code><\/pre>/s.exec(multiple)[1],
@@ -48,7 +48,7 @@ assert.match(multiple, /overflow-x: auto; white-space: pre; user-select: text/);
 assert.match(multiple, /data-action="toggle-source">Redact source text/);
 assert.doesNotMatch(multiple, /<img|\[Source text redacted\]/);
 assert.equal([...multiple.matchAll(/<\/script>/g)].length, 1);
-const lineOnly = reportHtml({ findings: [textFinding], issues: [] }, '', false, {
+const lineOnly = reportHtml({ findings: [{ ...textFinding, origin: 'gitleaks' }], issues: [] }, '', false, {
   findings: [{ lineId: 0 }], lines: ['  entire legacy source line  ']
 });
 assert.match(lineOnly, /Exact match location unavailable/);
