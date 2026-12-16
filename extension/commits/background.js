@@ -189,28 +189,78 @@ function registerBackgroundCommit(vscode, context, showSensitiveReview) {
     });
     child.unref();
   };
-  const reviewPush = (uri, status) => {
-    if (!status?.sensitivePushReviewJob) return showSensitiveReview(uri);
-    return showSensitiveReview(uri, undefined, async (approved, reviewId) => {
-      if (!approved) return;
-      await promisify(execFile)(resolvePythonExecutable(),
-        [script, '--retry-reviewed-push', status.sensitivePushReviewJob, reviewId],
-        { cwd: uri.fsPath, timeout: 10000 });
-    }, { expectedId: status.sensitivePushReview, retryKey: status.sensitivePushReviewJob });
+  const reviewPush = (uri, status, automatic = false) => {
+    if (!status?.sensitivePushReview || !status.sensitivePushReviewAttempt) return false;
+    const runControl = (action, job, value) => promisify(execFile)(resolvePythonExecutable(),
+      [script, action, job, value], { cwd: uri.fsPath, timeout: 10000 });
+    const retry = status.sensitivePushReviewJob ? async (approved, id) => {
+      if (approved) await runControl('--retry-reviewed-push', status.sensitivePushReviewJob, id);
+    } : undefined;
+    const cancel = status.sensitivePushReviewBlockedAt ? () =>
+      runControl('--cancel-reviewed-push', status.id, status.sensitivePushReviewAttempt) : undefined;
+    return showSensitiveReview(uri, undefined, retry, {
+      automatic, expectedId: status.sensitivePushReview, attempt: status.sensitivePushReviewAttempt, cancel,
+      validate: async (id, attempt) => {
+        const current = await readStatus(script, uri.fsPath);
+        return current?.sensitivePushReview === id && current.sensitivePushReviewAttempt === attempt &&
+          current.sensitivePushReviewJob === status.sensitivePushReviewJob;
+      }
+    });
   };
   if (showSensitiveReview) {
     context.subscriptions.push(vscode.commands.registerCommand('sweetiebot.reviewSensitivePush',
-      async (uri, supplied) => {
-        const root = uri ? vscode.Uri.from(uri) : vscode.workspace.workspaceFolders?.[0]?.uri;
-        if (supplied?.unavailable || root?.scheme !== 'file') return showSensitiveReview(root, supplied);
-        return reviewPush(root, await readStatus(script, root.fsPath));
+      async uri => {
+        const repositories = gitApi?.repositories || [];
+        const selected = repositories.filter(repository => repository.ui?.selected);
+        const root = uri ? vscode.Uri.from(uri.rootUri || uri) :
+          (selected.length === 1 ? selected[0].rootUri :
+            repositories.length === 1 ? repositories[0].rootUri :
+              vscode.workspace.workspaceFolders?.length === 1 ? vscode.workspace.workspaceFolders[0].uri : undefined);
+        if (root?.scheme !== 'file') return;
+        const status = await readStatus(script, root.fsPath);
+        if (!status?.sensitivePushReview) {
+          void vscode.window.showInformationMessage('No sensitive-content review applies to this checkout.');
+          return;
+        }
+        await reviewPush(root, status);
       }));
   }
   let scanning = false;
   const seen = new Map();
   const ollamaWarnings = new Map();
   const sensitiveReports = new Map();
-  const pushReviews = new Map();
+  const reviewMonitors = new Map();
+  const monitorStarted = Date.now();
+  let gitApi;
+  const attachReviewMonitor = repository => {
+    const root = repository.rootUri.fsPath;
+    if (reviewMonitors.has(root)) return;
+    const monitor = {
+      branch: repository.state.HEAD?.name, commit: repository.state.HEAD?.commit,
+      since: Date.now(), seen: new Set(), selected: repository.ui?.selected
+    };
+    const update = () => {
+      const branch = repository.state.HEAD?.name;
+      const commit = repository.state.HEAD?.commit;
+      const selected = repository.ui?.selected;
+      if (monitor.branch !== branch || (monitor.selected && !selected &&
+          gitApi.repositories.some(other => other !== repository && other.ui?.selected))) {
+        monitor.since = Date.now();
+        showSensitiveReview?.invalidate?.(root);
+      }
+      const changed = monitor.branch !== branch || monitor.commit !== commit || monitor.selected !== selected;
+      Object.assign(monitor, { branch, commit, selected });
+      if (changed) void scan().catch(() => {});
+    };
+    monitor.update = update;
+    monitor.listeners = [repository.state.onDidChange?.(update), repository.ui?.onDidChange?.(update)];
+    reviewMonitors.set(root, monitor);
+  };
+  const detachReviewMonitor = root => {
+    for (const listener of reviewMonitors.get(root)?.listeners ?? []) listener?.dispose();
+    reviewMonitors.delete(root);
+    showSensitiveReview?.invalidate?.(root);
+  };
   let output;
   let scanOutput;
   const generation = new Map();
@@ -251,8 +301,21 @@ function registerBackgroundCommit(vscode, context, showSensitiveReview) {
     try {
       const extension = vscode.extensions.getExtension('vscode.git');
       if (!extension) return;
-      const git = await extension.activate();
-      const repositories = git.getAPI(1).repositories || [];
+      if (!gitApi) {
+        const git = await extension.activate();
+        gitApi = git.getAPI(1);
+        for (const repository of gitApi.repositories || []) {
+          attachReviewMonitor(repository);
+          reviewMonitors.get(repository.rootUri.fsPath).since = monitorStarted;
+        }
+        if (gitApi.onDidOpenRepository) context.subscriptions.push(gitApi.onDidOpenRepository(repository => {
+          attachReviewMonitor(repository);
+          void scan().catch(() => {});
+        }));
+        if (gitApi.onDidCloseRepository) context.subscriptions.push(gitApi.onDidCloseRepository(repository =>
+          detachReviewMonitor(repository.rootUri.fsPath)));
+      }
+      const repositories = gitApi.repositories || [];
       const roots = new Set(repositories.map(repository => repository.rootUri.fsPath));
       for (const root of pendingPushes) {
         if (!roots.has(root)) await setPushPending(root, false);
@@ -263,21 +326,26 @@ function registerBackgroundCommit(vscode, context, showSensitiveReview) {
       for (const root of sensitiveReports.keys()) {
         if (!roots.has(root)) sensitiveReports.delete(root);
       }
-      for (const root of pushReviews.keys()) {
-        if (!roots.has(root)) pushReviews.delete(root);
+      for (const root of reviewMonitors.keys()) {
+        if (!roots.has(root)) detachReviewMonitor(root);
       }
       for (const repository of repositories) {
         const root = repository.rootUri.fsPath;
+        attachReviewMonitor(repository);
+        const monitor = reviewMonitors.get(root);
+        monitor.update();
         if (!policyRoots.has(root)) refreshPushPolicy(repository.rootUri);
         const revision = generationRevision.get(root);
         const status = await readStatus(script, root);
-        if (!status) continue;
-        const reviewKey = JSON.stringify([status.sensitivePushReview, status.sensitivePushReviewJob]);
-        if (showSensitiveReview && status.sensitivePushReview && pushReviews.get(root) !== reviewKey) {
-          pushReviews.set(root, reviewKey);
-          void reviewPush(repository.rootUri, status).catch(() => {});
-        } else if (!status.sensitivePushReview) {
-          pushReviews.delete(root);
+        if (!status || reviewMonitors.get(root) !== monitor) continue;
+        const attempt = status.sensitivePushReviewAttempt;
+        showSensitiveReview?.reconcile?.(root, status.sensitivePushReview, attempt);
+        if (showSensitiveReview && attempt && status.sensitivePushReviewBlockedAt > monitor.since &&
+            !monitor.seen.has(attempt)) {
+          monitor.seen.add(attempt);
+          if (!repositories.some(other => other.ui?.selected) || repository.ui?.selected) {
+            void reviewPush(repository.rootUri, status, true).catch(() => {});
+          }
         }
         const reports = status.sensitiveScans ?? [];
         const knownReports = sensitiveReports.get(root);
@@ -330,6 +398,7 @@ function registerBackgroundCommit(vscode, context, showSensitiveReview) {
           if (!previous?.recoverable || previous.id !== status.id) resume();
         } else if (status.phase === 'blocked'
             && (previous?.phase !== 'blocked' || previous?.recoverable || previous?.id !== status.id)) {
+          if (status.sensitivePushBlocked) continue;
           if (status.mergedBranch) {
             void warnMergedBranch(vscode, repository, status.mergedBranch).then(branch => {
               // Dismiss this specific old-branch push only after a new local
@@ -342,10 +411,6 @@ function registerBackgroundCommit(vscode, context, showSensitiveReview) {
           void vscode.window.showErrorMessage(notice.message,
             notice.action, notice.retryAction, notice.stopAction).then(choice => {
               if (choice === notice.action) {
-                if (showSensitiveReview && status.sensitivePushReview) {
-                  void reviewPush(repository.rootUri, status).catch(() => {});
-                  return;
-                }
                 if (!output) {
                   output = vscode.window.createOutputChannel('Commit & Push problems');
                   context.subscriptions.push(output);
@@ -354,11 +419,10 @@ function registerBackgroundCommit(vscode, context, showSensitiveReview) {
                 output.show(true);
               }
               if (choice === notice.retryAction) {
-                if (showSensitiveReview && status.sensitivePushReviewJob) void reviewPush(repository.rootUri, status).catch(() => {});
-                else if (status.diffWarnings?.length) control(root, 'approve-diff', status.id);
+                if (status.diffWarnings?.length) control(root, 'approve-diff', status.id);
                 else control(root, 'retry');
               }
-              if (choice === notice.stopAction) control(root, 'cancel');
+              if (choice === notice.stopAction) control(root, 'cancel', status.id);
             });
         } else if (previous?.id && !status.id) {
           await repository.status();
@@ -369,6 +433,7 @@ function registerBackgroundCommit(vscode, context, showSensitiveReview) {
   const timer = setInterval(() => { void scan().catch(() => {}); }, 10000);
   context.subscriptions.push({ dispose() {
     clearInterval(timer);
+    for (const root of reviewMonitors.keys()) detachReviewMonitor(root);
     for (const root of generation.keys()) closeGeneration(root);
     pendingPushes.clear();
     void vscode.commands.executeCommand('setContext', 'sweetiebot.pushPending', false);
