@@ -12,6 +12,7 @@ import json
 import os
 from pathlib import Path
 import re
+import secrets
 import selectors
 import shlex
 import shutil
@@ -46,6 +47,7 @@ MAX_PATH_RECORDS = 24000
 REVIEW_NAME = "sweetiebot-push-review.json"
 REVIEW_TTL = 15 * 60
 REVIEW_ID = re.compile(r"[0-9a-f]{64}\Z")
+REVIEW_ATTEMPT = re.compile(r"[0-9a-f]{32}\Z")
 OID = re.compile(rb'(?:[0-9a-f]{40}|[0-9a-f]{64})\Z')
 IDENTITY = re.compile(rb'^(?:author|committer|tagger) [^<>\n]* <[^<>\n]+> \d+ [+-]\d{4}$')
 ATTRIBUTION_TRAILER = re.compile(rb'^(?i:co-authored-by|signed-off-by): [^<>\n]* <[^<>\n]+>$')
@@ -600,10 +602,86 @@ def public_review(record):
     if not record:
         return None
     return {**{key: record[key] for key in ('id', 'findings', 'issues', 'scannedAt')},
+            'presentation': record.get('presentation'),
             'enforcement': record.get('enforcement', 'review')}
 
 
-def verify_outgoing(real_git, url, payload, *, expected_review=None, request_fingerprint=None):
+def checkout_identity(real_git):
+    _, env = publication_environment()
+    # HEAD's symbolic ref distinguishes branches pointing at the same object.
+    commands = (['rev-parse', '--verify', 'HEAD'], ['rev-parse', '--symbolic-full-name', 'HEAD'])
+    return [os.fsdecode(git_read(real_git, command, env).rstrip(b'\n')) for command in commands]
+
+
+def destination_digest(value):
+    return hashlib.sha256(os.fsencode(value)).hexdigest()
+
+
+def push_urls(real_git, remote):
+    _, env = publication_environment()
+    return [destination_digest(os.fsdecode(url)) for url in
+            git_read(real_git, ['remote', 'get-url', '--push', '--all', '--', remote], env).splitlines()]
+
+
+def current_review(real_git, record):
+    presentation = (record or {}).get('presentation')
+    if not presentation:
+        return None
+    try:
+        if checkout_identity(real_git) != presentation['checkout']:
+            return None
+        remote = presentation.get('remote')
+        if remote and presentation['destination'] not in push_urls(real_git, remote):
+            return None
+    except (ProtectionIncomplete, OSError, subprocess.SubprocessError):
+        return None
+    return record
+
+
+def save_scan_review(path, record):
+    write_review(path, record)
+    # Retain scan evidence separately from the active, consumable authorization.
+    try:
+        history = path.parent / 'sweetiebot-push-review-history'
+        history.mkdir(mode=0o700, exist_ok=True)
+        if not history.is_symlink():
+            write_review(history / (record['id'] + '.json'),
+                         {key: value for key, value in record.items() if key != 'authorizedUntil'})
+    except OSError:
+        pass
+
+
+def hold_review_panel(real_git, identifier, attempt, mode):
+    if not REVIEW_ID.fullmatch(identifier) or not REVIEW_ATTEMPT.fullmatch(attempt) or mode not in ('auto', 'explicit'):
+        return
+    path = review_path(real_git)
+    ui = path.with_name('sweetiebot-push-review-ui')
+    ui.mkdir(mode=0o700, exist_ok=True)
+    if ui.is_symlink():
+        return
+    fd = os.open(ui / 'panel.lock', os.O_CREAT | os.O_RDWR | getattr(os, 'O_NOFOLLOW', 0), 0o600)
+    with os.fdopen(fd, 'r+b') as lease:
+        try:
+            fcntl.flock(lease, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return
+        record = current_review(real_git, read_review(path))
+        if not record or record['id'] != identifier or record['presentation']['attempt'] != attempt:
+            return
+        # Claim before presentation. Closing a tab or losing its host never
+        # refunds the automatic presentation for this publication attempt.
+        try:
+            marker = os.open(ui / attempt, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+        except FileExistsError:
+            if mode == 'auto':
+                return
+        else:
+            os.close(marker)
+        print('claimed', flush=True)
+        sys.stdin.buffer.read(1)  # EOF releases the lease even if the host exits unexpectedly.
+
+
+def verify_outgoing(real_git, url, payload, *, expected_review=None, request_fingerprint=None, remote=None):
     updates = parse_updates(payload)
     if not updates and not expected_review:
         return
@@ -615,6 +693,12 @@ def verify_outgoing(real_git, url, payload, *, expected_review=None, request_fin
     plan = hashlib.sha256(plan_bytes).hexdigest()
     scopes = destination_scopes(url)
     roots = tuple(local for local, _ in updates)
+    # Capture the originating checkout before a slow scan, not whichever branch
+    # happens to be checked out when its findings become available.
+    try:
+        checkout = checkout_identity(real_git)
+    except (ProtectionIncomplete, OSError, subprocess.SubprocessError):
+        checkout = None
     excluded = ()
     try:
         if not updates:
@@ -629,6 +713,19 @@ def verify_outgoing(real_git, url, payload, *, expected_review=None, request_fin
         result = {'inventory': '', 'findings': [], 'issues': [issue]}
 
     record = review_record(plan, roots, excluded, result, scopes)
+    background = os.environ.get('SWEETIEBOT_BACKGROUND_PUSH_ATTEMPT', '')
+    native = os.environ.get('SWEETIEBOT_NATIVE_PUSH_ATTEMPT', '')
+    attempt = next((value for value in (background, native) if REVIEW_ATTEMPT.fullmatch(value)), None)
+    if checkout:
+        record['presentation'] = {
+            'attempt': attempt or secrets.token_hex(16), 'checkout': checkout,
+            'background': bool(REVIEW_ATTEMPT.fullmatch(background)), 'destination': destination_digest(url),
+            'refs': [destination_digest(fields[2]) for line in payload.splitlines()
+                     if len(fields := line.split()) == 4 and fields[1] != fields[3] and fields[1].strip(b'0')]
+        }
+        # Git passes the URL as the remote argument for an explicit URL push.
+        if remote and remote != url and re.fullmatch(r'[A-Za-z0-9_.\-/]+', remote):
+            record['presentation']['remote'] = remote
     with review_lock(path):
         previous = read_review(path)
         size_only = size_findings_only(result['findings'])
@@ -639,7 +736,7 @@ def verify_outgoing(real_git, url, payload, *, expected_review=None, request_fin
         if expected_review and (expected_review != record['id'] or not authorized):
             if (previous and previous.get('id') == expected_review and expected_review != record['id']
                     and size_findings_only(previous['findings'])):
-                write_review(path, record)
+                save_scan_review(path, record)
             raise ProtectionIncomplete('the authorized review no longer matches this push')
         if not result['findings'] and not result['issues']:
             if previous and previous.get('plan') == plan:
@@ -648,12 +745,12 @@ def verify_outgoing(real_git, url, payload, *, expected_review=None, request_fin
         if authorized:
             path.unlink(missing_ok=True)  # Consume before Git can send objects.
             return
-        write_review(path, record)
+        save_scan_review(path, record)
     if result['issues']:
-        raise ProtectionIncomplete('required scanning could not complete (' + ', '.join(result['issues']) + ')')
+        raise ProtectionIncomplete('required scanning could not complete (' + ', '.join(result['issues']) + ')',
+                                   record['id'])
     if result['enforcement'] == 'audit':
         return
-    review_id = record['id'] if result['enforcement'] == 'review' else None
     file_findings = [finding for finding in result['findings'] if finding['origin'] == 'file-policy']
     sensitive_count = len(result['findings']) - len(file_findings)
     messages = []
@@ -662,7 +759,7 @@ def verify_outgoing(real_git, url, payload, *, expected_review=None, request_fin
         messages.append(f'{len(file_findings)} {label} violation(s) in outgoing Git history')
     if sensitive_count:
         messages.append(f'{sensitive_count} sensitive-content finding(s) in outgoing Git objects')
-    raise ProtectionIncomplete(' and '.join(messages), review_id)
+    raise ProtectionIncomplete(' and '.join(messages), record['id'])
 
 
 def review_action(real_git, action, identifier):
@@ -692,11 +789,13 @@ def review_action(real_git, action, identifier):
         issue = str(error) if isinstance(error, ProtectionIncomplete) else 'required scanning could not complete'
         result = {'inventory': '', 'findings': [], 'issues': [issue]}
     updated = review_record(record['plan'], roots, excluded, result, scopes)
+    if 'presentation' in record:
+        updated['presentation'] = record['presentation']
     with review_lock(path):
         current = read_review(path)
         if not current or current.get('id') != identifier:
             raise ProtectionIncomplete('the review no longer matches this push')
-        write_review(path, updated)
+        save_scan_review(path, updated)
     return public_review(updated)
 
 
@@ -966,7 +1065,8 @@ def hook(real_git, directory, original_policy, remote, url):
     payload = sys.stdin.buffer.read(128 * 1024 + 1)
     if len(payload) > 128 * 1024:
         raise ProtectionIncomplete('the publication plan exceeds the scan limit')
-    verify_outgoing(real_git, url, payload, expected_review=os.environ.get('SWEETIEBOT_EXPECTED_PUSH_REVIEW'))
+    verify_outgoing(real_git, url, payload, expected_review=os.environ.get('SWEETIEBOT_EXPECTED_PUSH_REVIEW'),
+                    remote=remote)
     if original_policy == 'run':
         # Git exports command-scope config to the hook and appends our
         # temporary hooksPath last. Preserve the preceding effective value.
@@ -1030,6 +1130,12 @@ def main():
         return run_git_push(sys.argv[2], sys.argv[3:]).returncode
     if sys.argv[1:2] == ['--review'] and len(sys.argv) == 3:
         print(json.dumps(public_review(read_review(review_path(sys.argv[2])))))
+        return 0
+    if sys.argv[1:2] == ['--current-review'] and len(sys.argv) == 3:
+        print(json.dumps(public_review(current_review(sys.argv[2], read_review(review_path(sys.argv[2]))))))
+        return 0
+    if sys.argv[1:2] == ['--hold-review-panel'] and len(sys.argv) == 6:
+        hold_review_panel(*sys.argv[2:])
         return 0
     if sys.argv[1:2] in (['--authorize'], ['--rescan']) and len(sys.argv) == 4:
         print(json.dumps(review_action(sys.argv[2], sys.argv[1][2:], sys.argv[3])))
