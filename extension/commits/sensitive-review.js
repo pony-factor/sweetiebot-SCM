@@ -231,10 +231,24 @@ function registerSensitiveReview(vscode, context, access) {
     const panel = vscode.window.createWebviewPanel('sweetiebot.sensitiveReview', 'Publication security review',
       vscode.ViewColumn.Active, { enableScripts: true, localResourceRoots: [] });
     let current = record, busy = false, closed = false;
+    let previews = null, redacted = false, loading = Boolean(root && record?.findings.length), status = '';
     const entries = new Set();
     panels.set(key, { panel, id: current?.id, retryKey });
-    const render = (message = '') => {
-      if (!closed) panel.webview.html = reportHtml(current, message, Boolean(retry));
+    const render = (message = status) => {
+      status = message;
+      if (!closed) panel.webview.html = reportHtml(current, status, Boolean(retry), previews, redacted, loading);
+    };
+    const loadPreviews = async () => {
+      if (!loading || closed) return;
+      const reviewed = current;
+      let result;
+      try {
+        result = await access.previews(root, reviewed.id);
+      } catch {}
+      if (closed || current !== reviewed) return;
+      previews = result || null;
+      loading = false;
+      render();
     };
     const expire = () => {
       retry = undefined;
@@ -253,14 +267,24 @@ function registerSensitiveReview(vscode, context, access) {
       render();
     }
     panel.webview.onDidReceiveMessage(async ({ action, index } = {}) => {
-      if (busy || closed || !root || !REVIEW_ID.test(current?.id || '')) return;
+      if (closed || !root || !REVIEW_ID.test(current?.id || '')) return;
+      if (action === 'toggle-source') {
+        redacted = !redacted;
+        render();
+        return;
+      }
+      if (busy) return;
       busy = true;
       try {
         if (action === 'rescan') {
           render('Scanning the recorded Git objects…');
           current = await access.rescan(root, current.id);
-          if (!closed) panels.get(key).id = current.id;
+          if (closed) return;
+          panels.get(key).id = current.id;
+          previews = null;
+          loading = Boolean(current.findings.length);
           render('Rescan complete.');
+          await loadPreviews();
         } else if (action === 'authorize' && retry && !current.issues.length && current.findings.length
                    && current.enforcement === 'review') {
           if (hasOnlySizeFindings(current)) {
@@ -300,7 +324,7 @@ function registerSensitiveReview(vscode, context, access) {
             entries.add(name);
             destination = vscode.Uri.from({ scheme: 'sweetiebot-review-content', path: name });
           }
-          const line = current.findings[index].location.line || 1;
+          const line = previews?.findings[index]?.line ?? (current.findings[index].location.line || 1);
           const selection = new vscode.Range(line - 1, 0, line - 1, 0);
           await vscode.commands.executeCommand('vscode.open', destination, { preview: true, selection });
         }
@@ -308,6 +332,7 @@ function registerSensitiveReview(vscode, context, access) {
         render('The requested action could not complete. Retry from the current review or original push.');
       } finally { busy = false; }
     });
+    await loadPreviews();
   };
   return show;
 }
