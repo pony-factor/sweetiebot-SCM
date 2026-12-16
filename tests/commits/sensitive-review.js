@@ -90,6 +90,7 @@ assert.throws(() => guardRemotePublication('repos/owner/repo/contents/fixture.tx
   const record = { id: '4'.repeat(64), findings: [row], issues: [], enforcement: 'review' };
   const actions = [];
   let receive, dispose, provider, choice, shown;
+  let confirmationCount = 0;
   const panel = { reveal() {}, dispose() { dispose(); }, onDidDispose: listener => { dispose = listener; },
     webview: { onDidReceiveMessage: listener => { receive = listener; } } };
   const vscode = {
@@ -100,8 +101,10 @@ assert.throws(() => guardRemotePublication('repos/owner/repo/contents/fixture.tx
     FileSystemError: { FileNotFound() { return new Error('missing'); } },
     workspace: { registerFileSystemProvider: (scheme, fs) => { provider = fs; } },
     window: { createWebviewPanel: () => { shown?.(); return panel; },
-      showWarningMessage: async (_, options) => {
+      showWarningMessage: async (_, options, label) => {
+        confirmationCount++;
         assert.equal(options.modal, true);
+        assert.equal(label, 'Publish anyway');
         return choice;
       } },
     commands: { registerCommand() {},
@@ -116,9 +119,6 @@ assert.throws(() => guardRemotePublication('repos/owner/repo/contents/fixture.tx
     content: async () => { actions.push(['read']); return Buffer.from([1]); }
   });
   await show({ fsPath: '/disposable/fixture' });
-  await receive({ action: 'authorize' });
-  assert.deepEqual(actions, []);
-  choice = 'Authorize and retry push';
   await receive({ action: 'authorize' });
   assert.deepEqual(actions, [], 'A standalone report cannot grant authorization without an operation to retry');
   assert.doesNotMatch(panel.webview.html, /Authorize this push once/);
@@ -146,7 +146,10 @@ assert.throws(() => guardRemotePublication('repos/owner/repo/contents/fixture.tx
   assert.match(panel.webview.html, /Authorize this push once/);
   await receive({ action: 'authorize' });
   assert.deepEqual(resume, [true, record.id]);
+  assert.equal(confirmationCount, 0, 'The review button must authorize without another prompt');
   assert.match(panel.webview.html, /retry the original push/);
+  await receive({ action: 'authorize' });
+  assert.deepEqual(actions, [], 'The review button can only authorize the pending push once');
   dispose();
   assert.deepEqual(resume, [true, record.id]);
   const blockedDecisions = [];
@@ -184,7 +187,7 @@ assert.throws(() => guardRemotePublication('repos/owner/repo/contents/fixture.tx
   assert.deepEqual(actions.pop(), ['authorized', sizeRoot.fsPath, sizeRecord.id]);
   assert.deepEqual(approvedSizes, [[false], [true, sizeRecord.id]]);
   dispose();
-  choice = 'Authorize and retry push';
+  assert.equal(confirmationCount, 2);
   const pushArgs = ['push', 'origin', commit + ':refs/heads/topic'];
   const invocations = [];
   let matcherId = record.id;
@@ -212,7 +215,9 @@ assert.throws(() => guardRemotePublication('repos/owner/repo/contents/fixture.tx
   const pushing = protectedGitPush(runPush, pushArgs, { cwd: '/disposable/direct' });
   await opened;
   assert.deepEqual(invocations, [undefined]);
+  choice = undefined;
   await receive({ action: 'authorize' });
+  assert.equal(confirmationCount, 2, 'A protected push must retry without another prompt');
   assert.equal((await pushing).stdout, 'pushed');
   assert.deepEqual(invocations, [undefined, record.id]);
   dispose();

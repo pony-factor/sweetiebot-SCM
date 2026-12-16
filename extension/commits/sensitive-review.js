@@ -214,21 +214,19 @@ function registerSensitiveReview(vscode, context, access) {
           render('Rescan complete.');
         } else if (action === 'authorize' && retry && !current.issues.length && current.findings.length
                    && current.enforcement === 'review') {
-          const sizeOnly = hasOnlySizeFindings(current);
-          const confirmLabel = sizeOnly ? 'Publish anyway' : 'Authorize and retry push';
-          const choice = await vscode.window.showWarningMessage(
-            sizeOnly ? 'Publish this snapshot with files above the size policy?'
-              : 'Authorize publication of the reviewed sensitive Git objects?',
-            { modal: true, detail: 'Sweetiebot will retry the original push once if the destination, objects, and findings still match.' },
-            confirmLabel);
-          if (!closed && retry && choice === confirmLabel) {
-            await access.authorize(root, current.id);
-            if (closed || !retry) return;
-            await retry(true, current.id);
-            retry = undefined;
-            signal?.removeEventListener('abort', expire);
-            render('Sweetiebot will recheck and retry the original push.');
+          if (hasOnlySizeFindings(current)) {
+            const choice = await vscode.window.showWarningMessage(
+              'Publish this snapshot with files above the size policy?',
+              { modal: true, detail: 'Sweetiebot will retry the original push once if the destination, objects, and findings still match.' },
+              'Publish anyway');
+            if (closed || !retry || choice !== 'Publish anyway') return;
           }
+          await access.authorize(root, current.id);
+          if (closed || !retry) return;
+          await retry(true, current.id);
+          retry = undefined;
+          signal?.removeEventListener('abort', expire);
+          render('Sweetiebot will recheck and retry the original push.');
         } else if ((action === 'open' || action === 'edit') && Number.isSafeInteger(index)
                    && index >= 0 && index < current.findings.length) {
           const target = await access.navigate(root, current.id, index);
