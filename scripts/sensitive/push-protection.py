@@ -749,7 +749,7 @@ def review_source_kind(finding):
     encoding = finding['location'].get('encoding', 'plain')
     if 'metadata' in encoding:
         return 'metadata'
-    if any(signal in encoding for signal in ('vision', 'ocr', 'barcode', 'pdf', 'office', 'embedded')):
+    if any(signal in encoding for signal in ('vision', 'ocr', 'barcode', 'pdf', 'document-text', 'embedded')):
         return 'media'
     if finding['origin'] == 'file-policy' or 'path' in encoding or target.get('kind') in ('directory', 'path'):
         return 'path'
@@ -780,10 +780,11 @@ def review_source_span(line, location):
     if end <= start:
         return None
     # The webview slices JavaScript strings using UTF-16 code units.
+    column = start + 1
     if not line.isascii():
         start, end = (len(line[:offset].encode('utf-16-le', errors='surrogatepass')) // 2
                       for offset in (start, end))
-    return [start, end]
+    return [start, end], column
 
 
 def review_previews(real_git, identifier):
@@ -853,8 +854,10 @@ def review_previews(real_git, identifier):
                     if line_number not in line_ids:
                         line_ids[line_number] = len(lines)
                         lines.append(source_lines[line_number - 1].removesuffix('\r'))
-                    preview.update(line=line_number, lineId=line_ids[line_number],
-                                   span=review_source_span(lines[line_ids[line_number]], location))
+                    preview.update(line=line_number, lineId=line_ids[line_number])
+                    span = review_source_span(lines[line_ids[line_number]], location)
+                    if span is not None:
+                        preview['span'], preview['column'] = span
                     del preview['reason']
     except (ProtectionIncomplete, OSError, subprocess.SubprocessError):
         pass  # Retain any filenames and previews already resolved.

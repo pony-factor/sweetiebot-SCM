@@ -2,7 +2,7 @@
 
 const assert = require('node:assert/strict');
 const { groupRows, reportHtml, registerSensitiveReview } = require('../../extension/commits/sensitive-review');
-const { guardRemotePublication, inspectGitPublicationPlan, protectedGitPush, registerNativePushProtection, withInspectablePublicationPlan } = require('../../extension/commits/push-protection');
+const { createReviewAccess, guardRemotePublication, inspectGitPublicationPlan, protectedGitPush, registerNativePushProtection, withInspectablePublicationPlan } = require('../../extension/commits/push-protection');
 
 const commit = '1'.repeat(40);
 const row = {
@@ -13,7 +13,7 @@ const row = {
 };
 
 const groups = groupRows([row]);
-assert.equal(groups.get(commit).get('File 2').get('Personal information').get('Local vision model')[0].index, 0);
+assert.equal(groups.get(commit).get(row.target.pathId).categories.get('Personal information').get('Local vision model')[0].index, 0);
 const secondSignal = { ...row, origin: 'gitleaks', location: { ...row.location, source: 3 } };
 assert.equal(groupRows([row, secondSignal]).get(commit).size, 1);
 const html = reportHtml({ findings: [row], issues: [], enforcement: 'review' }, '', true);
@@ -22,16 +22,49 @@ assert.match(html, /1 commit · 1 affected object · 1 finding/);
 assert.match(html, /<details class="commit" open>/);
 assert.match(html, /<details class="file" open>/);
 assert.match(html, /<span class="metadata">Local vision model · Page or image 3/);
-assert.doesNotMatch(html, /class="finding-line"/, 'Vision findings identify the image instead of a source line');
+assert.doesNotMatch(html, /class="finding-source"/);
 assert.doesNotMatch(html, /<h4>|max-width: 860px/);
 const textFinding = { ...secondSignal, rule: 'credential-assignment', category: 'secret',
   location: { source: 3, line: 12, column: 8, encoding: 'plain', text: 'synthetic-sensitive-source-text' } };
-const multiple = reportHtml({ findings: [row, textFinding], issues: [] });
+const prefix = '\t label: ';
+const value = '<img src=x onerror="test()"> & \'fixture\'';
+const suffix = '  '.repeat(2000) + 'complete line ending';
+const previews = {
+  findings: [
+    { path: 'fixture/<photo>.jpg', reason: 'media' },
+    { path: 'fixture/<photo>.jpg', line: 12, lineId: 0, span: [prefix.length, prefix.length + value.length] }
+  ],
+  lines: [prefix + value + suffix]
+};
+const multiple = reportHtml({ findings: [row, textFinding], issues: [] }, '', false, previews);
 assert.match(multiple, /1 commit · 1 affected object · 2 findings/);
 assert.equal([...multiple.matchAll(/<li class="finding-card">/g)].length, 2);
-assert.match(multiple, /<div class="finding-line"><span>Line 12 · Column 8<\/span>\s*<code>\[Source text redacted\]<\/code>/);
+assert.match(multiple, /<span class="metadata">Gitleaks · Line 12 · Column 8 · medium confidence<\/span>/);
+assert.match(multiple, /<summary>fixture\/&lt;photo&gt;\.jpg<\/summary>/);
+assert.match(multiple, /This finding comes from extracted media/);
+assert.equal(/<pre class="finding-source"[^>]*><code>(.*?)<\/code><\/pre>/s.exec(multiple)[1],
+  prefix + '<mark>&lt;img src=x onerror=&quot;test()&quot;&gt; &amp; &#39;fixture&#39;</mark>' + suffix);
+assert.match(multiple, /overflow-x: auto; white-space: pre; user-select: text/);
+assert.match(multiple, /data-action="toggle-source">Redact source text/);
+assert.doesNotMatch(multiple, /<img|\[Source text redacted\]/);
 assert.match(multiple, /data-action="open" data-index="1"/);
 assert.doesNotMatch(multiple, /untrusted-fixture-photo|redacted-fixture-value|synthetic-sensitive-source-text/);
+const redacted = reportHtml({ findings: [row, textFinding], issues: [] }, '', false, previews, true);
+assert.match(redacted, /data-action="toggle-source">Reveal source text/);
+assert.doesNotMatch(redacted, /complete line ending|&lt;photo&gt;|<code>/);
+for (const [reason, message] of [
+  ['snapshot', 'Source text could not be read'],
+  ['line', 'The reported line could not be found'],
+  ['binary', 'This binary finding has no source line'],
+  ['metadata', 'This finding comes from embedded metadata'],
+  ['path', 'This finding applies to the file path or file size']
+]) {
+  const unavailable = reportHtml({ findings: [textFinding], issues: [] }, '', false, {
+    findings: [{ reason }], lines: []
+  });
+  assert.ok(unavailable.includes(message));
+  assert.doesNotMatch(unavailable, /<code>/);
+}
 assert.match(html, /<header class="review-header">[\s\S]*?<div class="toolbar">[\s\S]*?Authorize this push once[\s\S]*?<\/header>/);
 assert.match(html, /Authorize this push once/);
 assert.match(html, /Authorization applies to one push with the same destination, outgoing objects, and findings/);
@@ -45,7 +78,7 @@ const filePolicy = reportHtml({ enforcement: 'block', issues: [], findings: [{
 assert.match(filePolicy, /File restrictions/);
 assert.match(filePolicy, /Path exceeds length limit/);
 assert.match(filePolicy, /278 bytes · Limit 260/);
-assert.doesNotMatch(filePolicy, /Authorize this push once|untrusted-fixture-photo|class="finding-line"/);
+assert.doesNotMatch(filePolicy, /Authorize this push once|untrusted-fixture-photo|class="finding-source"/);
 assert.throws(() => guardRemotePublication('repos/owner/repo/pulls/1/merge-async', 'PUT'),
   { code: 'SWEETIEBOT_SENSITIVE_CONTENT' });
 assert.throws(() => guardRemotePublication('graphql', 'POST', { query: 'mutation { mergePullRequest }' }),
@@ -56,6 +89,11 @@ assert.throws(() => guardRemotePublication('repos/owner/repo/contents/fixture.tx
   { code: 'SWEETIEBOT_SENSITIVE_CONTENT' });
 
 (async () => {
+  const brokenAccess = createReviewAccess(async (_file, args) => {
+    assert.equal(args[1], '--review-previews');
+    throw Object.assign(new Error('child process failed'), { stdout: previews.lines[0] });
+  });
+  assert.equal(await brokenAccess.previews('/disposable/fixture', '4'.repeat(64)), null);
   const inspected = [];
   const headSha = 'a'.repeat(40);
   const baseSha = 'b'.repeat(40);
@@ -117,6 +155,7 @@ assert.throws(() => guardRemotePublication('repos/owner/repo/contents/fixture.tx
   };
   const show = registerSensitiveReview(vscode, { subscriptions: [] }, {
     read: async () => record,
+    previews: async () => ({ findings: [previews.findings[0]], lines: [] }),
     authorize: async (root, id) => { actions.push(['authorized', root, id]); },
     rescan: async () => { actions.push(['rescanned']); return record; },
     navigate: async () => ({ ...row.target, path: 'synthetic-id.jpg' }),
@@ -124,11 +163,17 @@ assert.throws(() => guardRemotePublication('repos/owner/repo/contents/fixture.tx
     content: async () => { actions.push(['read']); return Buffer.from([1]); }
   });
   await show({ fsPath: '/disposable/fixture' });
+  assert.match(panel.webview.html, /&lt;photo&gt;/);
+  await receive({ action: 'toggle-source' });
+  assert.doesNotMatch(panel.webview.html, /&lt;photo&gt;/);
   await receive({ action: 'authorize' });
   assert.deepEqual(actions, [], 'A standalone report cannot grant authorization without an operation to retry');
   assert.doesNotMatch(panel.webview.html, /Authorize this push once/);
   await receive({ action: 'rescan' });
   assert.deepEqual(actions.pop(), ['rescanned']);
+  assert.match(panel.webview.html, /Reveal source text/);
+  await receive({ action: 'toggle-source' });
+  assert.match(panel.webview.html, /&lt;photo&gt;/);
   await receive({ action: 'open', index: 0 });
   const [command, uri] = actions.pop();
   assert.equal(command, 'vscode.open');
@@ -199,6 +244,7 @@ assert.throws(() => guardRemotePublication('repos/owner/repo/contents/fixture.tx
   let authorized = false;
   const runPush = async (_file, args, options) => {
     if (args[1] === '--review') return { stdout: JSON.stringify(record) };
+    if (args[1] === '--review-previews') return { stdout: JSON.stringify({ findings: [], lines: [] }) };
     if (args[1] === '--authorize') {
       assert.equal(args[3], record.id);
       authorized = true;
@@ -234,5 +280,5 @@ assert.throws(() => guardRemotePublication('repos/owner/repo/contents/fixture.tx
   assert.doesNotMatch(panel.webview.html, /Authorize this push once/);
   assert.deepEqual(invocations, [undefined]);
 
-  console.log('Sensitive review actions, redaction, and publication safety checks passed.');
+  console.log('Sensitive review source, actions, and publication safety checks passed.');
 })().catch(error => { console.error(error); process.exitCode = 1; });
