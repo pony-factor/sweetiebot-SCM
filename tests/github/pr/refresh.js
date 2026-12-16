@@ -418,8 +418,14 @@ async function main() {
     for (const subscription of folderSubscriptions) subscription.dispose();
     for (const subscription of rowSubscriptions) subscription.dispose();
     const manifest = require('../../../extension/package.json');
-    assert.equal(manifest.contributes.menus['view/item/context'][0].command,
-      'sweetiebot.squashMergeTreePullRequest');
+    const rowMenus = manifest.contributes.menus['view/item/context'];
+    const squashMenu = rowMenus.filter(item => item.command === 'sweetiebot.squashMergeTreePullRequest');
+    assert.equal(squashMenu.length, 1);
+    assert.equal(squashMenu[0].group, 'inline@2');
+    assert.match(squashMenu[0].when, /view == pr:github/);
+    const ponyMenu = rowMenus.filter(item => item.command === 'sweetiebot.reviewWithCodexPony');
+    assert.equal(ponyMenu.length, 1);
+    assert.equal(ponyMenu[0].group, 'inline@3');
     await Promise.resolve();
     assert.equal(calls, 0);
     assert.equal(timers.size, 0);
