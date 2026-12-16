@@ -26,13 +26,14 @@ async function main() {
 
   const index = { head, base, ancestor };
   for (const [kind, evidence] of [["understand", { head, ancestor }], ["review", { head, base, ancestor }],
-    ["review", { head }], ["summary", { head, base }]]) {
+    ["review", { head }], ["summary", { head, base }], ["verify", { head, base, ancestor }]]) {
     assert.doesNotThrow(() => verifyTurnRevision({ kind, prompt: "Instruction\n" + JSON.stringify(evidence) }, index));
     assert.throws(() => verifyTurnRevision({ kind, prompt: "Instruction\n" + JSON.stringify({ ...evidence, head: base }) }, index), /different Git revisions/);
   }
   assert.throws(() => verifyTurnRevision({ kind: "understand", prompt: "Instruction\n" + JSON.stringify({ head }) }, index), /different Git revisions/);
   assert.throws(() => verifyTurnRevision({ kind: "summary", prompt: "Instruction\n" + JSON.stringify({ head, base: ancestor }) }, index), /different Git revisions/);
   assert.throws(() => verifyTurnRevision({ kind: "review", prompt: "Not JSON" }, index), /bind/);
+  assert.throws(() => verifyTurnRevision({ kind: "verify", prompt: "Instruction\n" + JSON.stringify({ head, base }) }, index), /different Git revisions/);
   assert.throws(() => verifyTurnRevision({ kind: "reproduce", prompt: "{}" }, index), /turn type/);
 
   const tmp = await fs.mkdtemp(path.join(os.tmpdir(), "sweetiebot-pony-review-test-"));
@@ -105,7 +106,7 @@ async function main() {
 
   // Review inputs include both immutable versions and unchanged context;
   // protected/binary files never enter the scanner's source batch.
-  const reads = [], batches = [];
+  const reads = [], batches = [], screened = [];
   const manifest = [
     { name: "code.js", sha: head, readable: true },
     { name: "hidden.env", sha: base, readable: false },
@@ -118,7 +119,8 @@ async function main() {
     return name === "image.png" ? { omitted: "Binary file" } : { text: "source " + name };
   }, async assertCurrent() { reads.push("checked"); } };
   const signal = new AbortController().signal;
-  await screenCheckout(mockIndex, "/trusted/gitleaks", signal, async (_binary, data) => batches.push(data));
+  await screenCheckout(mockIndex, "/trusted/gitleaks", signal, async (_binary, data) => batches.push(data), value => screened.push(value));
+  assert.deepEqual(screened, [{ files: 2, bytes: Buffer.byteLength(batches.join("")) }]);
   assert.deepEqual(reads, [["code.js", "head"], ["image.png", "head"], ["removed.js", "base"], "checked"]);
   assert.match(batches.join(""), /source code\.js/);
   assert.match(batches.join(""), /source removed\.js/);
