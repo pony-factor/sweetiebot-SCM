@@ -504,6 +504,18 @@ class PublicationTests(BackgroundCommitFixture):
         history = storage.parent / 'sweetiebot-push-review-history'
         self.assertTrue((history / (first['id'] + '.json')).is_file())
         self.assertNotIn('authorizedUntil', read_review(history / (latest['id'] + '.json')))
+        with self.assertRaisesRegex(RuntimeError, 'publication attempt is no longer current'):
+            review_action('/usr/bin/git', 'authorize', latest['id'], first['presentation']['attempt'])
+        attempt = latest['presentation']['attempt']
+        review_action('/usr/bin/git', 'authorize', latest['id'], attempt)
+        with patch.dict(os.environ, SWEETIEBOT_EXPECTED_PUSH_REVIEW=latest['id'],
+                        SWEETIEBOT_NATIVE_PUSH_ATTEMPT=first['presentation']['attempt']):
+            self.assert_blocked(self.push('origin', 'main'))
+        with patch.dict(os.environ, SWEETIEBOT_EXPECTED_PUSH_REVIEW=latest['id'],
+                        SWEETIEBOT_NATIVE_PUSH_ATTEMPT=attempt):
+            self.assertEqual(self.push('origin', 'main').returncode, 0)
+        self.assertFalse(storage.exists())
+        self.assertTrue((history / (latest['id'] + '.json')).is_file())
 
     def test_cancelled_background_review_cannot_reappear_from_its_saved_scan(self):
         self.git('commit', '-qm', 'Public initial commit')
@@ -624,7 +636,7 @@ class PublicationTests(BackgroundCommitFixture):
                 self.assertNotIn('sensitivePushReviewJob', worker.pr_commit_status('main'))
         with self.assertRaisesRegex(RuntimeError, 'authorization no longer matches'):
             worker.control('retry-reviewed-push', job['id'], review['id'])
-        review_action('/usr/bin/git', 'authorize', review['id'])
+        review_action('/usr/bin/git', 'authorize', review['id'], review['presentation']['attempt'])
         with self.assertRaisesRegex(RuntimeError, 'queued job changed'):
             worker.control('retry-reviewed-push', 'different-job', review['id'])
         with self.assertRaisesRegex(RuntimeError, 'authorization no longer matches'):
