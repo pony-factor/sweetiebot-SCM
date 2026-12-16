@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from bisect import bisect_left, bisect_right
 from collections import defaultdict
 from contextlib import contextmanager
 from dataclasses import asdict, replace
@@ -779,11 +778,22 @@ def review_source_span(line, location):
     end = min(start + length, len(normalized))
     if normalized != line:
         # Expand boundaries inside a compatibility character to include its original spelling.
-        prefixes = range(len(line) + 1)
-        prefix_length = lambda index: len(unicodedata.normalize('NFKC', line[:index]))
-        start = bisect_right(prefixes, start, key=prefix_length) - 1
-        exact_end = bisect_right(prefixes, end, key=prefix_length) - 1
-        end = exact_end if prefix_length(exact_end) == end else bisect_left(prefixes, end, key=prefix_length)
+        def prefix_length(index):
+            return len(unicodedata.normalize('NFKC', line[:index]))
+
+        def preceding_boundary(offset):
+            low, high = 0, len(line) + 1
+            while low < high:
+                middle = (low + high) // 2
+                if prefix_length(middle) <= offset:
+                    low = middle + 1
+                else:
+                    high = middle
+            return low - 1
+
+        start = preceding_boundary(start)
+        boundary = preceding_boundary(end)
+        end = boundary if prefix_length(boundary) == end else boundary + 1
     if end <= start:
         return None
     # The webview slices JavaScript strings using UTF-16 code units.
