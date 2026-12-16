@@ -762,12 +762,15 @@ def verify_outgoing(real_git, url, payload, *, expected_review=None, request_fin
     raise ProtectionIncomplete(' and '.join(messages), record['id'])
 
 
-def review_action(real_git, action, identifier):
+def review_action(real_git, action, identifier, attempt=None):
     if not REVIEW_ID.fullmatch(identifier):
         raise ProtectionIncomplete('the review no longer matches this push')
     path = review_path(real_git)
     with review_lock(path):
         record = read_review(path)
+        if attempt is not None and (not current_review(real_git, record)
+                                    or record['presentation']['attempt'] != attempt):
+            raise ProtectionIncomplete('the publication attempt is no longer current')
         if not record or record.get('id') != identifier:
             raise ProtectionIncomplete('the review no longer matches this push')
         if action == 'authorize':
@@ -793,7 +796,8 @@ def review_action(real_git, action, identifier):
         updated['presentation'] = record['presentation']
     with review_lock(path):
         current = read_review(path)
-        if not current or current.get('id') != identifier:
+        if not current or current.get('id') != identifier or (attempt is not None and
+                (not current_review(real_git, current) or current['presentation']['attempt'] != attempt)):
             raise ProtectionIncomplete('the review no longer matches this push')
         save_scan_review(path, updated)
     return public_review(updated)
@@ -1139,6 +1143,9 @@ def main():
         return 0
     if sys.argv[1:2] in (['--authorize'], ['--rescan']) and len(sys.argv) == 4:
         print(json.dumps(review_action(sys.argv[2], sys.argv[1][2:], sys.argv[3])))
+        return 0
+    if sys.argv[1:2] in (['--authorize-current'], ['--rescan-current']) and len(sys.argv) == 5:
+        print(json.dumps(review_action(sys.argv[2], sys.argv[1][2:].removesuffix('-current'), *sys.argv[3:])))
         return 0
     if sys.argv[1:2] == ['--navigate'] and len(sys.argv) == 5:
         print(json.dumps(navigate_review(sys.argv[2], sys.argv[3], int(sys.argv[4]))))
