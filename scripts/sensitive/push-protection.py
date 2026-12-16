@@ -631,9 +631,16 @@ def current_review(real_git, record):
     try:
         if checkout_identity(real_git) != presentation['checkout']:
             return None
+        _, env = publication_environment()
+        local_refs = presentation.get('localRefs', {})
+        if local_refs:
+            refs = git_read(real_git, ['for-each-ref', '--format=%(refname) %(objectname)'], env)
+            actual = {destination_digest(ref): oid.decode('ascii') for ref, _, oid in
+                      (line.partition(b' ') for line in refs.splitlines())}
+            if any(actual.get(ref) != oid for ref, oid in local_refs.items()):
+                return None
         remote = presentation.get('remote')
         if remote:
-            _, env = publication_environment()
             remotes = git_read(real_git, ['remote'], env).splitlines()
             name = next((os.fsdecode(name) for name in remotes if destination_digest(name) == remote), None)
             if not name or presentation['destination'] not in push_urls(real_git, name):
@@ -722,11 +729,14 @@ def verify_outgoing(real_git, url, payload, *, expected_review=None, request_fin
     native = os.environ.get('SWEETIEBOT_NATIVE_PUSH_ATTEMPT', '')
     attempt = next((value for value in (background, native) if REVIEW_ATTEMPT.fullmatch(value)), None)
     if checkout:
+        transfers = [fields for line in payload.splitlines()
+                     if len(fields := line.split()) == 4 and fields[1] != fields[3] and fields[1].strip(b'0')]
         record['presentation'] = {
             'attempt': attempt or secrets.token_hex(16), 'checkout': checkout,
             'background': bool(REVIEW_ATTEMPT.fullmatch(background)), 'destination': destination_digest(url),
-            'refs': [destination_digest(fields[2]) for line in payload.splitlines()
-                     if len(fields := line.split()) == 4 and fields[1] != fields[3] and fields[1].strip(b'0')]
+            'refs': [destination_digest(fields[2]) for fields in transfers],
+            'localRefs': {destination_digest(ref): oid.decode('ascii') for ref, oid, _, _ in transfers
+                          if ref.startswith(b'refs/') and destination_digest(ref) != checkout[1]}
         }
         # Git passes the URL as the remote argument for an explicit URL push.
         if remote and remote != url and re.fullmatch(r'[A-Za-z0-9_.\-/]+', remote):
