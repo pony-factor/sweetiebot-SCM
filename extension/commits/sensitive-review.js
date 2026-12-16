@@ -300,16 +300,14 @@ function registerSensitiveReview(vscode, context, access) {
     }
     panel.webview.onDidReceiveMessage(async ({ action, index } = {}) => {
       if (closed || !root || !REVIEW_ID.test(current?.id || '')) return;
-      if (action === 'toggle-source') {
-        redacted = !redacted;
-        render();
-        return;
-      }
       if (busy) return;
       busy = true;
       try {
         if (!await check()) return;
-        if (action === 'cancel' && cancel) {
+        if (action === 'toggle-source') {
+          redacted = !redacted;
+          render();
+        } else if (action === 'cancel' && cancel) {
           await cancel();
           panel.dispose();
         } else if (action === 'rescan') {

@@ -191,6 +191,7 @@ function registerBackgroundCommit(vscode, context, showSensitiveReview) {
   };
   const reviewPush = (uri, status, automatic = false) => {
     if (!status?.sensitivePushReview || !status.sensitivePushReviewAttempt) return false;
+    const origin = gitApi?.repositories?.find(repository => repository.rootUri.fsPath === uri.fsPath);
     const runControl = (action, job, value) => promisify(execFile)(resolvePythonExecutable(),
       [script, action, job, value], { cwd: uri.fsPath, timeout: 10000 });
     const retry = status.sensitivePushReviewJob ? async (approved, id) => {
@@ -202,6 +203,10 @@ function registerBackgroundCommit(vscode, context, showSensitiveReview) {
       automatic, expectedId: status.sensitivePushReview, attempt: status.sensitivePushReviewAttempt, cancel,
       validate: async (id, attempt) => {
         const current = await readStatus(script, uri.fsPath);
+        if (origin && !gitApi.repositories.includes(origin)) return false;
+        if (automatic && gitApi?.repositories.some(repository => repository.ui?.selected) && !origin?.ui?.selected) {
+          return false;
+        }
         return current?.sensitivePushReview === id && current.sensitivePushReviewAttempt === attempt &&
           current.sensitivePushReviewJob === status.sensitivePushReviewJob;
       }
@@ -247,6 +252,8 @@ function registerBackgroundCommit(vscode, context, showSensitiveReview) {
           gitApi.repositories.some(other => other !== repository && other.ui?.selected))) {
         monitor.since = Date.now();
         showSensitiveReview?.invalidate?.(root);
+      } else if (monitor.commit !== commit) {
+        showSensitiveReview?.reconcile?.(root);
       }
       const changed = monitor.branch !== branch || monitor.commit !== commit || monitor.selected !== selected;
       Object.assign(monitor, { branch, commit, selected });

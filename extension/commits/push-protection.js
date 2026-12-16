@@ -44,7 +44,10 @@ function publicationFingerprint(endpoint, method, body) {
 async function waitForReview(root, review, signal) {
   const controller = new AbortController();
   const id = await new Promise(resolve => {
-    const cancel = () => controller.abort();
+    const cancel = () => {
+      controller.abort();
+      finish(false);
+    };
     const finish = (approved, id) => {
       clearTimeout(timer);
       signal?.removeEventListener('abort', cancel);
@@ -375,9 +378,7 @@ function registerNativePushProtection(vscode, context, run, launch) {
         await show(root, review, undefined, { automatic: true });
         return undefined;
       }
-      return new Promise((resolve, reject) => {
-        void waitForReview(root.fsPath, review).then(resolve, reject);
-      });
+      return waitForReview(root.fsPath, review);
     }));
   context.subscriptions.push(vscode.commands.registerCommand('sweetiebot.releaseProtectedPush', async directory => {
     if (leases.delete(directory)) await remove(directory);
