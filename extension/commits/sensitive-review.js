@@ -196,6 +196,8 @@ function reportHtml(record, message = '', canRetry = false, previews = null, red
 function registerSensitiveReview(vscode, context, access) {
   const panels = new Map();
   const documents = new Map();
+  const opening = new Map();
+  let disposed = false;
   const changes = new vscode.EventEmitter();
   context.subscriptions.push(changes);
   context.subscriptions.push(vscode.workspace.registerFileSystemProvider('sweetiebot-review-content', {
@@ -218,24 +220,53 @@ function registerSensitiveReview(vscode, context, access) {
     rename() { throw vscode.FileSystemError.NoPermissions(); }
   }, { isReadonly: true }));
 
-  const show = async (uri, supplied, retry, { expectedId, retryKey = retry, signal } = {}) => {
-    const root = uri?.fsPath || vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
-    const publicationUnavailable = supplied?.unavailable === true;
-    const record = publicationUnavailable ? null : supplied ?? (root ? await access.read(root) : null);
-    if (expectedId && record?.id !== expectedId) throw new Error('The review no longer matches this push.');
-    const key = publicationUnavailable ? 'unavailable' : root || 'unavailable';
-    const prior = panels.get(key);
-    if (prior && prior.id === record?.id && (!retry || prior.retryKey === retryKey)) {
-      prior.panel.reveal();
-      return;
+  const show = async (uri, supplied, retry, { expectedId, attempt: expectedAttempt, automatic = false,
+    validate, signal } = {}) => {
+    const root = uri?.fsPath;
+    if (!root || disposed || signal?.aborted || supplied?.unavailable) return false;
+    const record = supplied ?? await access.read(root);
+    const attempt = record?.presentation?.attempt;
+    if (!attempt || (expectedId && record.id !== expectedId) || (expectedAttempt && attempt !== expectedAttempt)) return false;
+    if (validate && !await validate(record.id, attempt)) return false;
+    const prior = panels.get(root);
+    if (prior?.attempt === attempt && prior.id === record.id) {
+      if (!automatic) prior.panel.reveal();
+      // A passive panel cannot resume a new caller's suspended publication.
+      return !retry;
     }
+    if (opening.has(root)) return false;
+    const token = {};
+    opening.set(root, token);
     prior?.panel.dispose();
-    const panel = vscode.window.createWebviewPanel('sweetiebot.sensitiveReview', 'Publication security review',
-      vscode.ViewColumn.Active, { enableScripts: true, localResourceRoots: [] });
+    let release, panel;
+    try {
+      release = await access.hold(root, record.id, attempt, automatic);
+      if (!release || disposed || signal?.aborted || opening.get(root) !== token ||
+          (validate && !await validate(record.id, attempt))) {
+        release?.();
+        return false;
+      }
+      panel = vscode.window.createWebviewPanel('sweetiebot.sensitiveReview', 'Publication security review',
+        { viewColumn: vscode.ViewColumn.Active, preserveFocus: automatic },
+        { enableScripts: true, localResourceRoots: [] });
+    } catch (error) {
+      release?.();
+      throw error;
+    } finally {
+      if (opening.get(root) === token) opening.delete(root);
+    }
     let current = record, busy = false, closed = false;
-    let previews = null, redacted = false, loading = Boolean(root && record?.findings.length), status = '';
+    let previews = null, redacted = false, loading = Boolean(record.findings.length), status = '';
     const entries = new Set();
-    panels.set(key, { panel, id: current?.id, retryKey });
+    const check = async () => {
+      const id = current.id;
+      const checked = await (validate ? validate(id, attempt) : access.read(root).then(active =>
+        active?.id === id && active?.presentation?.attempt === attempt)).catch(() => false);
+      if (!closed && current.id === id && !checked) panel.dispose();
+      return checked && !closed;
+    };
+    const entry = { panel, id: record.id, attempt, check };
+    panels.set(root, entry);
     const render = (message = status) => {
       status = message;
       if (!closed) panel.webview.html = reportHtml(current, status, Boolean(retry), previews, redacted, loading);
@@ -252,15 +283,13 @@ function registerSensitiveReview(vscode, context, access) {
       loading = false;
       render();
     };
-    const expire = () => {
-      retry = undefined;
-      render('This push is no longer waiting for review. Start the original push again.');
-    };
+    const expire = () => panel.dispose();
     panel.onDidDispose(() => {
       closed = true;
+      release();
       signal?.removeEventListener('abort', expire);
       retry?.(false);
-      if (panels.get(key)?.panel === panel) panels.delete(key);
+      if (panels.get(root) === entry) panels.delete(root);
       for (const name of entries) documents.delete(name);
     });
     if (signal?.aborted) expire();
@@ -278,11 +307,12 @@ function registerSensitiveReview(vscode, context, access) {
       if (busy) return;
       busy = true;
       try {
+        if (!await check()) return;
         if (action === 'rescan') {
           render('Scanning the recorded Git objects…');
-          current = await access.rescan(root, current.id);
+          current = await access.rescan(root, current.id, attempt);
           if (closed) return;
-          panels.get(key).id = current.id;
+          entry.id = current.id;
           previews = null;
           loading = Boolean(current.findings.length);
           render('Rescan complete.');
@@ -295,13 +325,13 @@ function registerSensitiveReview(vscode, context, access) {
               { modal: true, detail: 'Sweetiebot will retry the original push once if the destination, objects, and findings still match.' },
               'Publish anyway');
             if (closed || !retry || choice !== 'Publish anyway') return;
+            if (!await check()) return;
           }
-          await access.authorize(root, current.id);
+          await access.authorize(root, current.id, attempt);
           if (closed || !retry) return;
           await retry(true, current.id);
           retry = undefined;
-          signal?.removeEventListener('abort', expire);
-          render('Sweetiebot will recheck and retry the original push.');
+          panel.dispose();
         } else if ((action === 'open' || action === 'edit') && Number.isSafeInteger(index)
                    && index >= 0 && index < current.findings.length) {
           const target = await access.navigate(root, current.id, index);
@@ -335,7 +365,21 @@ function registerSensitiveReview(vscode, context, access) {
       } finally { busy = false; }
     });
     await loadPreviews();
+    return true;
   };
+  show.invalidate = root => {
+    opening.delete(root);
+    panels.get(root)?.panel.dispose();
+  };
+  show.reconcile = (root, id, attempt) => {
+    const entry = panels.get(root);
+    if (entry && (entry.id !== id || entry.attempt !== attempt)) void entry.check();
+  };
+  context.subscriptions.push({ dispose() {
+    disposed = true;
+    opening.clear();
+    for (const root of panels.keys()) show.invalidate(root);
+  } });
   return show;
 }
 
