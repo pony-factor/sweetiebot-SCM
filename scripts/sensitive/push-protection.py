@@ -782,7 +782,7 @@ def verify_outgoing(real_git, url, payload, *, expected_review=None, request_fin
                       and previous and previous.get('id') == record['id']
                       and (not previous.get('authorizedAttempt') or
                            (previous['authorizedAttempt'] == attempt and expected_review == record['id']
-                            and current_review(real_git, previous)))
+                            and current_review(real_git, previous) and checkout == previous['presentation']['checkout']))
                       and previous.get('authorizedUntil', 0) > time.time())
         if expected_review and (expected_review != record['id'] or not authorized):
             if (previous and previous.get('id') == expected_review and expected_review != record['id']
