@@ -2327,6 +2327,9 @@ def pr_commit_status(branch):
         status = commit_status(job, record['directory']) if record['kind'] == 'background' else {}
         status.setdefault('id', 'pending')
         if status.get('phase') == 'blocked':
+            review = read_review(record['directory'] / REVIEW_NAME)
+            if review_matches_blocked_push(job, review):
+                status['sensitivePushReviewJob'] = job['id']
             return status
         if not pending:
             pending = status

@@ -17,7 +17,8 @@ import importaliases
 importaliases.install()
 
 import background_commit as worker
-from push_protection import ProtectionIncomplete, read_review, review_path, verify_outgoing
+from push_protection import (ProtectionIncomplete, assess, publication_environment, read_review, review_path,
+                             verify_outgoing)
 from sensitive_commit_scan import MAX_FILES, scan_snapshot, scan_in_subprocess
 from sensitive_media import NativeMedia, Visual, scan_media, scan_visuals
 from sensitive_scan import Finding, Location, Report, Scanner
@@ -43,6 +44,39 @@ def vision_reply(labels):
 
 
 class MediaTests(BackgroundCommitFixture):
+    def test_pdf_encoded_stream_is_excluded_without_skipping_document_content(self):
+        # ASCII85-encoded zlib data containing an accidental email-shaped match.
+        stream = rb'GaoF(W3#i@2JT.Mn!A55R1[KBXuBLc\T$XKs0cgEZgWLr!>0emR/~>'
+        offset = b'0000000019 00000 n \n'
+        self.assertEqual([item.rule for item in Scanner().scan(stream).findings], ['private-email'])
+        self.assertEqual([item.rule for item in Scanner().scan(offset).findings], ['payment-card'])
+        payload = (
+            b'%%PDF-1.4\n1 0 obj\n<< /Filter [/ASCII85Decode /FlateDecode] /Length %d >>\nstream\n'
+            % len(stream)
+            + stream + b'\nendstream\nendobj\nxref\n1 1\n' + offset + b'trailer << /Size 2 >>\n%%EOF\n'
+        )
+        (self.repo / 'record.pdf').write_bytes(payload)
+        self.git('add', 'record.pdf')
+        self.git('commit', '-qm', 'Capture synthetic compressed PDF')
+        sha = self.git('rev-parse', 'HEAD')
+        _, env = publication_environment()
+        extraction = {'pages': [{'number': 1, 'text': 'records@fictional-office.org',
+                                 'ocr': 'billing@fictional-office.org'}]}
+        with patch('sensitive_media.NativeMedia.extract', return_value=extraction) as extract:
+            snapshot = scan_snapshot('/usr/bin/git', sha, '')
+            publication = assess('/usr/bin/git', (sha.encode(),), (), env)
+        self.assertEqual([call.args for call in extract.call_args_list], [('pdf', payload)] * 2)
+        for report in (snapshot, publication):
+            self.assertEqual(report['issues'], [])
+            self.assertEqual([(item['rule'], item['location']['page'], item['location']['encoding'])
+                              for item in report['findings']],
+                             [('private-email', 1, 'pdf-text'), ('private-email', 1, 'ocr')])
+
+        trailing_text = payload + b'notes@fictional-office.org\n'
+        finding, = Scanner().scan(trailing_text).findings
+        self.assertEqual((finding.rule, finding.location.line, finding.location.column),
+                         ('private-email', payload.count(b'\n') + 1, 1))
+
     def test_native_batches_scan_late_pages_and_stream_all_previews(self):
         responses = []
         for offset in range(0, 17, 4):

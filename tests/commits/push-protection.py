@@ -462,6 +462,12 @@ class PublicationTests(BackgroundCommitFixture):
 
         review = read_review(review_path('/usr/bin/git'))
         self.assertTrue(worker.review_matches_blocked_push(job, review))
+        pr_status = worker.pr_commit_status('main')
+        self.assertEqual(pr_status['phase'], 'blocked')
+        self.assertEqual(pr_status['sensitivePushReviewJob'], job['id'])
+        for changes in ({'issues': ['decode-limit']}, {'enforcement': 'block'}, {'roots': ['a' * 40]}):
+            with self.subTest(changes=changes), patch.object(worker, 'read_review', return_value={**review, **changes}):
+                self.assertNotIn('sensitivePushReviewJob', worker.pr_commit_status('main'))
         with self.assertRaisesRegex(RuntimeError, 'authorization no longer matches'):
             worker.control('retry-reviewed-push', job['id'], review['id'])
         review_action('/usr/bin/git', 'authorize', review['id'])
@@ -482,6 +488,7 @@ class PublicationTests(BackgroundCommitFixture):
         self.assertEqual(self.job(directory)['phase'], 'done')
         self.assertFalse(review_path('/usr/bin/git').exists())
         self.assertEqual(self.git('ls-remote', 'origin', 'refs/heads/main').split()[0], job['sha'])
+        self.assertEqual(worker.pr_commit_status('main'), {})
 
 
 if __name__ == '__main__':

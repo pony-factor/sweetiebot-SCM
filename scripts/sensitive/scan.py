@@ -23,6 +23,16 @@ MAX_FINDINGS = 200
 RULE_ID = re.compile(r'[a-z][a-z0-9.-]{0,79}', re.ASCII)
 ALPHABET = '123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz'
 BASE58 = {char: index for index, char in enumerate(ALPHABET)}
+PDF_HEADER = re.compile(rb'\s*%PDF-\d\.\d')
+PDF_STREAM = re.compile(rb'(?m)^\d{1,10}[ \t]+\d{1,5}[ \t]+obj\s*<<([^<>%()]*)>>\s*stream(?:\r\n|[\r\n])')
+PDF_STREAM_LENGTH = re.compile(rb'/Length\s+(\d{1,10})\s*(?=/|$)')
+PDF_ASCII85_FLATE = re.compile(rb'/Filter\s*\[\s*/ASCII85Decode\s*/FlateDecode\s*\]')
+PDF_ASCII85_DATA = re.compile(rb'[\t\n\f\r !-uz]*~>[\t\n\f\r ]*')
+PDF_STREAM_END = re.compile(rb'[\t\n\f\r ]*endstream\b')
+PDF_XREF_TABLE = re.compile(rb'(?m)^xref[ \t]*\r?\n'
+                            rb'(?:\d{1,10} \d{1,10}[ \t]*\r?\n(?:\d{10} \d{5} [nf][ \t]*\r?\n)+)+'
+                            rb'(?=trailer[\s<])')
+PDF_SYNTAX_WHITESPACE = bytes(value if value in (10, 13) else 32 for value in range(256))
 
 
 @dataclass(frozen=True)
@@ -456,6 +466,31 @@ def custom_rules(config):
     return tuple(result)
 
 
+def pdf_scan_text(raw):
+    # The native PDF detector receives the original bytes. In the generic text
+    # pass, blank ASCII85-wrapped compressed data and cross-reference offsets.
+    # Preserve line breaks and columns so findings in surrounding text still map.
+    pieces = []
+    cursor = 0
+    for stream in PDF_STREAM.finditer(raw):
+        if stream.start() < cursor:
+            continue
+        dictionary = stream[1]
+        length = PDF_STREAM_LENGTH.search(dictionary)
+        if not length or not PDF_ASCII85_FLATE.search(dictionary):
+            continue
+        start = stream.end()
+        end = start + int(length[1])
+        if not PDF_STREAM_END.match(raw, end) or not PDF_ASCII85_DATA.fullmatch(raw, start, end):
+            continue
+        pieces.extend((raw[cursor:start], raw[start:end].translate(PDF_SYNTAX_WHITESPACE)))
+        cursor = end
+    if pieces:
+        pieces.append(raw[cursor:])
+        raw = b''.join(pieces)
+    return PDF_XREF_TABLE.sub(lambda table: table[0].translate(PDF_SYNTAX_WHITESPACE), raw)
+
+
 def text_content(raw):
     if raw.startswith((b'\xff\xfe', b'\xfe\xff')):
         try:
@@ -464,6 +499,8 @@ def text_content(raw):
             return None
     if b'\x00' in raw or sum(byte < 32 and byte not in (9, 10, 13) for byte in raw[:8192]) > 4:
         return None
+    if PDF_HEADER.match(raw, 0, 1024):
+        raw = pdf_scan_text(raw)
     return raw.decode('utf-8-sig', errors='replace')
 
 
