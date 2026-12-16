@@ -3,6 +3,7 @@
 from pathlib import Path
 import json
 import os
+import select
 import subprocess
 import sys
 import time
@@ -15,7 +16,7 @@ import importaliases
 importaliases.install()
 
 from push_protection import (BLOCK_PREFIX, SELF_TEST_SCOPES, assess, navigate_review, publication_environment,
-                             read_review, review_action, review_path, review_previews, run_git_push)
+                             current_review, read_review, review_action, review_path, review_previews, run_git_push)
 from sensitive_policy import FILE_POLICY_LIMITS, POLICY_KEY, destination_scopes
 import background_commit as worker
 from tests.fixtures.background_commit_support import BackgroundCommitFixture
@@ -436,6 +437,96 @@ class PublicationTests(BackgroundCommitFixture):
         self.assertEqual(first['span'], [context.index(SYNTHETIC) + 1, context.index(SYNTHETIC) + 1 + len(SYNTHETIC)])
         self.assertEqual([preview['reason'] for preview in unavailable],
                          ['line', 'metadata', 'media', 'binary', 'snapshot'])
+
+    def test_panel_claim_survives_close_and_host_exit_and_is_scoped_to_the_worktree(self):
+        self.git('commit', '-qm', 'Public initial commit')
+        self.assertEqual(self.push('origin', 'main').returncode, 0)
+        (self.repo / 'story.txt').write_text('password=' + SYNTHETIC + '\n')
+        self.git('commit', '-qam', 'Synthetic review')
+        self.assert_blocked(self.push('origin', 'main'))
+        storage = review_path('/usr/bin/git')
+        first = read_review(storage)
+        command = [sys.executable, str(ROOT / 'scripts/sensitive/push-protection.py')]
+
+        def args(record, mode):
+            return [*command, '--hold-review-panel', '/usr/bin/git',
+                    record['id'], record['presentation']['attempt'], mode]
+
+        def claim(record, mode, cwd=self.repo):
+            process = subprocess.Popen(args(record, mode), cwd=cwd, stdin=subprocess.PIPE,
+                                       stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+            self.addCleanup(process.wait, timeout=10)
+            self.addCleanup(lambda: process.kill() if process.poll() is None else None)
+            self.assertTrue(select.select([process.stdout], [], [], 10)[0], 'Timed out waiting for the panel lease')
+            self.assertEqual(process.stdout.readline(), 'claimed\n')
+            return process
+
+        def denied(record, mode='auto', cwd=self.repo):
+            result = subprocess.run(args(record, mode), input='', cwd=cwd, capture_output=True, text=True, timeout=10)
+            self.assertEqual((result.returncode, result.stdout), (0, ''))
+
+        owner = claim(first, 'auto')
+        denied(first, 'auto')
+        denied(first, 'explicit')
+        worktree = self.root / 'linked'
+        self.git('worktree', 'add', '-qb', 'linked', str(worktree))
+        denied(first, 'explicit', cwd=worktree)
+        with patch.dict(os.environ, SWEETIEBOT_NATIVE_PUSH_ATTEMPT=first['presentation']['attempt']):
+            linked = run_git_push('/usr/bin/git', ['push', 'origin', 'linked'], cwd=worktree,
+                                  capture_output=True, text=True)
+        self.assert_blocked(linked)
+        linked_record = read_review(Path(self.git('rev-parse', '--absolute-git-dir', cwd=worktree)) / storage.name)
+        peer = claim(linked_record, 'auto', cwd=worktree)
+        peer.communicate('', timeout=10)
+        owner.communicate('', timeout=10)  # Closing an editor releases ownership.
+        denied(first)  # A new host cannot claim the same attempt automatically.
+        reopened = claim(first, 'explicit')
+        reopened.kill()  # An extension host can also disappear without disposing its panels.
+        reopened.communicate(timeout=10)
+        denied(first)
+        self.assertEqual(read_review(storage), first)
+        self.assertNotIn('authorizedUntil', first)
+
+        self.git('switch', '-qc', 'different-branch')  # Same commit, different branch identity.
+        denied(first, 'explicit')
+        self.git('switch', '-q', 'main')
+        self.git('remote', 'set-url', '--push', 'origin', str(self.root / 'other-destination'))
+        denied(first, 'explicit')
+        self.git('config', '--unset', 'remote.origin.pushurl')
+        self.git('commit', '--allow-empty', '-qm', 'Supersede the checkout tip')
+        denied(first, 'explicit')
+        self.assert_blocked(self.push('origin', 'main'))
+        latest = read_review(storage)
+        self.assertNotEqual(latest['presentation']['attempt'], first['presentation']['attempt'])
+        denied(first, 'explicit')
+        replacement = claim(latest, 'auto')
+        replacement.communicate('', timeout=10)
+        history = storage.parent / 'sweetiebot-push-review-history'
+        self.assertTrue((history / (first['id'] + '.json')).is_file())
+        self.assertNotIn('authorizedUntil', read_review(history / (latest['id'] + '.json')))
+
+    def test_cancelled_background_review_cannot_reappear_from_its_saved_scan(self):
+        self.git('commit', '-qm', 'Public initial commit')
+        self.assertEqual(self.push('origin', 'main').returncode, 0)
+        (self.repo / 'story.txt').write_text('password=' + SYNTHETIC + '\n')
+        self.git('add', 'story.txt')
+        directory = self.queue(push=True)
+        worker.work(directory)
+        job = self.job(directory)
+        storage = review_path('/usr/bin/git')
+        review = read_review(storage)
+        self.assertEqual(worker.publication_review_status(job, review)['sensitivePushReviewJob'], job['id'])
+        self.git('switch', '-qc', 'other-branch')
+        self.assertEqual(worker.publication_review_status(job, review), {})
+        self.git('switch', '-q', 'main')
+        with self.assertRaisesRegex(RuntimeError, 'attempt changed'):
+            worker.control('cancel-reviewed-push', job['id'], 'a' * 32)
+        worker.control('cancel-reviewed-push', job['id'], review['presentation']['attempt'])
+        self.assertEqual(self.job(directory)['phase'], 'cancelled')
+        self.assertEqual(worker.publication_review_status(self.job(directory), read_review(storage)), {})
+        self.assertIsNotNone(current_review('/usr/bin/git', read_review(storage)))
+        self.assertNotIn('authorizedUntil', read_review(storage))
+        self.assertFalse(worker.review_matches_blocked_push({**job, 'push_attempt': 'a' * 32}, review))
 
     def test_inspected_merge_plan_scans_and_consumes_review_without_publishing(self):
         self.git('commit', '-qm', 'Public initial commit')
