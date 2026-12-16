@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from bisect import bisect_left, bisect_right
+from collections import defaultdict
 from contextlib import contextmanager
 from dataclasses import asdict, replace
 import fcntl
@@ -18,6 +20,7 @@ import subprocess
 import sys
 import time
 import tempfile
+import unicodedata
 
 _script_dir = Path(__file__).resolve().parent
 if _script_dir.name == 'sensitive' and (_script_dir.parent / 'importaliases.py').is_file():
@@ -30,7 +33,7 @@ from sensitive_commit_scan import SAFE_ENV, read_rules, scan_gitleaks
 from sensitive_cache import ObjectScanner, ScanCache, object_fingerprint
 from sensitive_context import classify
 from sensitive_media import MEDIA_BYTES, media_kind, scan_media, scan_visuals
-from sensitive_scan import Finding, Location, MAX_BYTES, MAX_FINDINGS, Report, binary_key, text_content
+from sensitive_scan import Finding, Location, MAX_BYTES, MAX_FINDINGS, Report, binary_key, source_text, text_content
 from sensitive_policy import configured_policy, destination_scopes
 
 
@@ -691,25 +694,171 @@ def review_action(real_git, action, identifier):
     return public_review(updated)
 
 
-def navigate_review(real_git, identifier, index):
+def matching_review(real_git, identifier):
     record = read_review(review_path(real_git))
-    if (not record or record['id'] != identifier or not 0 <= index < len(record['findings'])):
+    if not REVIEW_ID.fullmatch(identifier) or not record or record['id'] != identifier:
+        raise ProtectionIncomplete('the review no longer matches this push')
+    return record
+
+
+def review_paths(real_git, env, targets):
+    wanted = defaultdict(set)
+    for target in targets:
+        if target and target.get('pathId') and OID.fullmatch(target['commit'].encode('ascii')):
+            wanted[target['commit']].add((target['oid'], target['pathId']))
+
+    paths = {}
+    for revision, entries in wanted.items():
+        try:
+            tree = git_paths(real_git, ['ls-tree', '-r', '-t', '-z', '--full-tree', revision], env)
+        except (ProtectionIncomplete, OSError, subprocess.SubprocessError):
+            continue
+        oids = {oid.encode('ascii') for oid, _ in entries}
+        for entry in tree:
+            header, separator, name = entry.partition(b'\t')
+            fields = header.split()
+            if not separator or len(fields) != 3 or fields[2] not in oids:
+                continue
+            key = (fields[2].decode('ascii'), hashlib.sha256(name).hexdigest())
+            if key in entries:
+                paths[(revision, *key)] = os.fsdecode(name)
+                entries.remove(key)
+                if not entries:
+                    break
+    return paths
+
+
+def review_path_key(target):
+    return target['commit'], target['oid'], target['pathId']
+
+
+def navigate_review(real_git, identifier, index):
+    record = matching_review(real_git, identifier)
+    if not 0 <= index < len(record['findings']):
         raise ProtectionIncomplete('the review no longer matches this push')
     target = record['findings'][index]['target']
-    if not target:
-        return None
-    if not target['pathId']:
+    if not target or not target['pathId']:
         return target
     _, env = publication_environment()
-    revision = target['commit'].encode('ascii')
-    if not OID.fullmatch(revision):
-        return None
-    entries = git_read(real_git, ['ls-tree', '-r', '-t', '-z', '--full-tree', revision.decode('ascii')], env)
-    for entry in entries.split(b'\x00'):
-        _, separator, name = entry.partition(b'\t')
-        if separator and hashlib.sha256(name).hexdigest() == target['pathId']:
-            return {**target, 'path': os.fsdecode(name)}
+    name = review_paths(real_git, env, [target]).get(review_path_key(target))
+    return {**target, 'path': name} if name is not None else target
+
+
+def review_source_kind(finding):
+    target = finding.get('target') or {}
+    encoding = finding['location'].get('encoding', 'plain')
+    if 'metadata' in encoding:
+        return 'metadata'
+    if any(signal in encoding for signal in ('vision', 'ocr', 'barcode', 'pdf', 'office', 'embedded')):
+        return 'media'
+    if finding['origin'] == 'file-policy' or 'path' in encoding or target.get('kind') in ('directory', 'path'):
+        return 'path'
+    if finding['rule'] == 'binary-private-key' and encoding == 'plain':
+        return 'binary'
+    if target.get('kind') not in ('blob', 'commit', 'tag'):
+        return 'snapshot'
     return None
+
+
+def review_source_span(line, location):
+    length = location.get('length')
+    column = location.get('column')
+    if type(length) is not int or length <= 0 or type(column) is not int or column <= 0:
+        return None
+    start = column - 1
+    normalized = unicodedata.normalize('NFKC', line)
+    if start >= len(normalized):
+        return None
+    end = min(start + length, len(normalized))
+    if normalized != line:
+        # Expand boundaries inside a compatibility character to include its original spelling.
+        prefixes = range(len(line) + 1)
+        prefix_length = lambda index: len(unicodedata.normalize('NFKC', line[:index]))
+        start = bisect_right(prefixes, start, key=prefix_length) - 1
+        exact_end = bisect_right(prefixes, end, key=prefix_length) - 1
+        end = exact_end if prefix_length(exact_end) == end else bisect_left(prefixes, end, key=prefix_length)
+    if end <= start:
+        return None
+    # The webview slices JavaScript strings using UTF-16 code units.
+    if not line.isascii():
+        start, end = (len(line[:offset].encode('utf-16-le', errors='surrogatepass')) // 2
+                      for offset in (start, end))
+    return [start, end]
+
+
+def review_previews(real_git, identifier):
+    """Transient local IPC for the review panel. Keep source out of review records and scan caches."""
+    record = matching_review(real_git, identifier)
+    _, env = publication_environment()
+    findings = record['findings']
+    paths = review_paths(real_git, env, [finding.get('target') for finding in findings])
+    objects = defaultdict(list)
+    previews, lines = [], []
+    for index, finding in enumerate(findings):
+        target = finding.get('target')
+        reason = review_source_kind(finding)
+        preview = {'reason': reason or 'snapshot'}
+        if target:
+            name = paths.get(review_path_key(target))
+            if name is not None:
+                preview['path'] = name
+        previews.append(preview)
+        if reason is None:
+            oid = target['oid'].encode('ascii')
+            if OID.fullmatch(oid):
+                objects[oid].append(index)
+
+    if not objects:
+        return {'findings': previews, 'lines': lines}
+
+    try:
+        metadata = git_read(real_git, ['cat-file', '--batch-check'], env,
+                            input=b'\n'.join(objects) + b'\n').splitlines()
+        inventory = []
+        for oid, row in zip(objects, metadata):
+            fields = row.split()
+            expected = findings[objects[oid][0]]['target']['kind'].encode('ascii')
+            if len(fields) != 3 or fields[:2] != [oid, expected]:
+                continue
+            size = int(fields[2])
+            if size <= MEDIA_BYTES:
+                inventory.append((oid, expected, size))
+            else:
+                for index in objects[oid]:
+                    previews[index]['reason'] = 'size'
+
+        if inventory:
+            for oid, kind, data in outgoing_objects(real_git, inventory, env):
+                raw = source_text(data)
+                if raw is None or binary_key(data):
+                    for index in objects[oid]:
+                        previews[index]['reason'] = 'binary'
+                    continue
+                source_lines = raw.split('\n')
+                header, separator, _ = raw.partition('\n\n') if kind != b'blob' else ('', '', '')
+                message_offset = header.count('\n') + 2 if separator else 0
+                line_ids = {}
+                for index in objects[oid]:
+                    finding = findings[index]
+                    location = finding['location']
+                    line_number = location['line']
+                    if finding['origin'] == 'contextual' and kind != b'blob':
+                        if not message_offset:
+                            continue
+                        line_number += message_offset
+                    preview = previews[index]
+                    preview['reason'] = 'line'
+                    if not 1 <= line_number <= len(source_lines):
+                        continue
+                    if line_number not in line_ids:
+                        line_ids[line_number] = len(lines)
+                        lines.append(source_lines[line_number - 1].removesuffix('\r'))
+                    preview.update(line=line_number, lineId=line_ids[line_number],
+                                   span=review_source_span(lines[line_ids[line_number]], location))
+                    del preview['reason']
+    except (ProtectionIncomplete, OSError, subprocess.SubprocessError):
+        pass  # Retain any filenames and previews already resolved.
+    return {'findings': previews, 'lines': lines}
 
 
 def protected_arguments(real_git, args, directory, env, cwd=None):
@@ -867,6 +1016,9 @@ def main():
         return 0
     if sys.argv[1:2] == ['--navigate'] and len(sys.argv) == 5:
         print(json.dumps(navigate_review(sys.argv[2], sys.argv[3], int(sys.argv[4]))))
+        return 0
+    if sys.argv[1:2] == ['--review-previews'] and len(sys.argv) == 4:
+        print(json.dumps(review_previews(sys.argv[2], sys.argv[3])))
         return 0
     if sys.argv[1:2] == ['--git'] and len(sys.argv) >= 3:
         from ai_commit import git_command_index

@@ -302,6 +302,17 @@ function createReviewAccess(run, git = defaultGit()) {
   };
   return {
     read: root => call(root, '--review'),
+    previews: async (root, id) => {
+      try {
+        // This response is for the local panel only. Never propagate process errors
+        // from this command, since execFile can attach captured source to them.
+        const { stdout } = await run(pythonExecutable(), [scanner(), '--review-previews', git, id],
+          { cwd: root, timeout: 120000, maxBuffer: 256 * 1024 * 1024 });
+        const result = JSON.parse(stdout);
+        if (Array.isArray(result?.findings) && Array.isArray(result.lines)) return result;
+      } catch {}
+      return null;
+    },
     rescan: (root, id) => call(root, '--rescan', id),
     authorize: (root, id) => call(root, '--authorize', id),
     navigate: (root, id, index) => call(root, '--navigate', id, index),
