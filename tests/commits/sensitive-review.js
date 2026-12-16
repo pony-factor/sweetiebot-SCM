@@ -21,13 +21,18 @@ assert.match(html, /Commit 111111111111/);
 assert.match(html, /1 commit · 1 affected object · 1 finding/);
 assert.match(html, /<details class="commit" open>/);
 assert.match(html, /<details class="file" open>/);
-assert.match(html, /<span class="metadata">Local vision model · Page or image 3 · Line 5/);
+assert.match(html, /<span class="metadata">Local vision model · Page or image 3/);
+assert.doesNotMatch(html, /class="finding-line"/, 'Vision findings identify the image instead of a source line');
 assert.doesNotMatch(html, /<h4>|max-width: 860px/);
-const multiple = reportHtml({ findings: [row, secondSignal], issues: [] });
+const textFinding = { ...secondSignal, rule: 'credential-assignment', category: 'secret',
+  location: { source: 3, line: 12, column: 8, encoding: 'plain', text: 'synthetic-sensitive-source-text' } };
+const multiple = reportHtml({ findings: [row, textFinding], issues: [] });
 assert.match(multiple, /1 commit · 1 affected object · 2 findings/);
+assert.equal([...multiple.matchAll(/<li class="finding-card">/g)].length, 2);
+assert.match(multiple, /<div class="finding-line"><span>Line 12 · Column 8<\/span>\s*<code>\[Source text redacted\]<\/code>/);
 assert.match(multiple, /data-action="open" data-index="1"/);
-assert.doesNotMatch(multiple, /untrusted-fixture-photo|redacted-fixture-value/);
-assert.match(html, /Page or image 3 · Line 5/);
+assert.doesNotMatch(multiple, /untrusted-fixture-photo|redacted-fixture-value|synthetic-sensitive-source-text/);
+assert.match(html, /<header class="review-header">[\s\S]*?<div class="toolbar">[\s\S]*?Authorize this push once[\s\S]*?<\/header>/);
 assert.match(html, /Authorize this push once/);
 assert.match(html, /Authorization applies to one push with the same destination, outgoing objects, and findings/);
 assert.match(html, /Open working file/);
@@ -40,7 +45,7 @@ const filePolicy = reportHtml({ enforcement: 'block', issues: [], findings: [{
 assert.match(filePolicy, /File restrictions/);
 assert.match(filePolicy, /Path exceeds length limit/);
 assert.match(filePolicy, /278 bytes · Limit 260/);
-assert.doesNotMatch(filePolicy, /Authorize this push once|untrusted-fixture-photo/);
+assert.doesNotMatch(filePolicy, /Authorize this push once|untrusted-fixture-photo|class="finding-line"/);
 assert.throws(() => guardRemotePublication('repos/owner/repo/pulls/1/merge-async', 'PUT'),
   { code: 'SWEETIEBOT_SENSITIVE_CONTENT' });
 assert.throws(() => guardRemotePublication('graphql', 'POST', { query: 'mutation { mergePullRequest }' }),
