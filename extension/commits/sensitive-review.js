@@ -70,7 +70,12 @@ function reportHtml(record, message = '', canRetry = false) {
             rows.map(({ index, target, location, rule, confidence, actualBytes, limitBytes, origin }) => {
               const parts = [];
               if (Number.isSafeInteger(location.page) && location.page > 0) parts.push(`Page or image ${location.page}`);
-              if (origin !== 'file-policy' && Number.isSafeInteger(location.line) && location.line > 0) parts.push(`Line ${location.line}`);
+              const line = [];
+              if (origin !== 'file-policy' && !/path|vision|metadata|barcode/.test(location.encoding || '') &&
+                  Number.isSafeInteger(location.line) && location.line > 0) {
+                line.push(`Line ${location.line}`);
+                if (Number.isSafeInteger(location.column) && location.column > 0) line.push(`Column ${location.column}`);
+              }
               if (origin !== 'file-policy' && LABEL.test(confidence || '')) parts.push(`${confidence} confidence`);
               if (Number.isSafeInteger(actualBytes) && Number.isSafeInteger(limitBytes)) parts.push(`${actualBytes} bytes · Limit ${limitBytes}`);
               const canOpenSnapshot = target && target.kind !== 'directory' && HEX_ID.test(target.oid || '') &&
@@ -79,10 +84,14 @@ function reportHtml(record, message = '', canRetry = false) {
               const label = ({ 'prohibited-file-extension': 'Prohibited file extension',
                 'prohibited-directory': 'Prohibited directory', 'maximum-file-size': 'File exceeds size limit',
                 'maximum-file-path-length': 'Path exceeds length limit' })[rule];
-              return `<li><div class="finding-label"><strong>${escape(label || (LABEL.test(rule || '') ? rule : 'Sensitive finding'))}</strong>
-                  <span class="metadata">${escape([method, ...parts].join(' · '))}</span></div><div class="finding-actions">
-                  ${canOpenSnapshot ? `<button data-action="open" data-index="${index}">Open snapshot</button>` : ''}
-                  ${target?.pathId && target.kind !== 'directory' ? `<button data-action="edit" data-index="${index}">Open working file</button>` : ''}</div></li>`;
+              const actions = `${canOpenSnapshot ? `<button data-action="open" data-index="${index}">Open snapshot</button>` : ''}
+                  ${target?.pathId && target.kind !== 'directory' ? `<button data-action="edit" data-index="${index}">Open working file</button>` : ''}`;
+              return `<li class="finding-card"><div class="finding-header"><div class="finding-label">
+                  <strong>${escape(label || (LABEL.test(rule || '') ? rule : 'Sensitive finding'))}</strong>
+                  <span class="metadata">${escape([method, ...parts].join(' · '))}</span></div>
+                  ${actions.trim() ? `<div class="finding-actions">${actions}</div>` : ''}</div>
+                  ${line.length ? `<div class="finding-line"><span>${line.join(' · ')}</span>
+                    <code>[Source text redacted]</code></div>` : ''}</li>`;
             }).join('')}</ul>`).join('')}</section>`).join('')}</details>`).join('')}</details>`).join('');
   return `<!doctype html><html lang="en"><meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -91,29 +100,41 @@ function reportHtml(record, message = '', canRetry = false) {
   <style>
   body { margin: 0; padding: 12px 16px; color: var(--vscode-editor-foreground);
     background: var(--vscode-editor-background); font: 13px/1.45 var(--vscode-font-family); }
-  h1 { margin: 0 0 4px; font-size: 18px; } h2 { font-size: 14px; } p { margin: 0 0 6px; }
+  h1 { margin: 0; font-size: 18px; } h2 { font-size: 14px; } p { margin: 0 0 6px; }
   .overview, .metadata { color: var(--vscode-descriptionForeground); }
-  .toolbar { display: flex; flex-wrap: wrap; gap: 6px; margin: 10px 0; }
+  .review-header, .finding-header { display: flex; flex-wrap: wrap; align-items: center;
+    justify-content: space-between; gap: 8px 12px; }
+  .review-header { margin-bottom: 10px; }
+  .toolbar, .finding-actions { display: flex; flex-wrap: wrap; gap: 6px; }
   .tree { border-top: 1px solid var(--vscode-widget-border); padding-top: 6px; }
   details { margin: 0; padding: 0; }
   summary { cursor: pointer; font-weight: 600; padding: 4px 0; overflow-wrap: anywhere; }
   .file, .category { margin-inline-start: 16px; }
   .category h3 { font-size: inherit; margin: 4px 0 2px; }
-  .method { list-style: none; margin: 0; padding: 0 0 0 16px; }
-  .method li { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
-    gap: 4px 12px; padding: 3px 0; }
-  .finding-label { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 8px;
-    min-width: 0; overflow-wrap: anywhere; }
-  .finding-actions { display: flex; flex-wrap: wrap; gap: 4px; }
-  button { border: 1px solid var(--vscode-button-border, transparent); border-radius: 3px; padding: 2px 6px;
+  .method { list-style: none; margin: 0; padding: 0; }
+  .finding-card { margin: 6px 0; padding: 10px 12px; border-radius: 8px;
+    border: 1px solid var(--vscode-widget-border, var(--vscode-panel-border));
+    background: var(--vscode-editorWidget-background, var(--vscode-editor-background)); }
+  .finding-label { display: grid; gap: 2px; min-width: 0; overflow-wrap: anywhere; }
+  .finding-line { display: flex; flex-wrap: wrap; gap: 4px 12px; margin-top: 8px; padding: 6px 8px;
+    border-radius: 6px; background: var(--vscode-textCodeBlock-background, var(--vscode-editor-background)); }
+  .finding-line span { color: var(--vscode-descriptionForeground); }
+  .finding-line code { font-family: var(--vscode-editor-font-family, monospace); }
+  button { border: 1px solid var(--vscode-button-border, transparent); border-radius: 6px; padding: 4px 8px;
     font: inherit; cursor: pointer; color: var(--vscode-button-secondaryForeground);
     background: var(--vscode-button-secondaryBackground); }
   button:hover { background: var(--vscode-button-secondaryHoverBackground); }
+  .toolbar button[data-action="authorize"] { color: var(--vscode-button-foreground);
+    background: var(--vscode-button-background); }
+  .toolbar button[data-action="authorize"]:hover { background: var(--vscode-button-hoverBackground); }
   button:focus-visible, summary:focus-visible { outline: 2px solid var(--vscode-focusBorder); }
   [role=status] { margin: 6px 0; } [role=status]:empty { margin: 0; }
   </style>
   <main>
-    <h1>${title}</h1>
+    <header class="review-header"><h1>${title}</h1>
+      ${record ? `<div class="toolbar"><button data-action="rescan">Rescan snapshot</button>
+        ${canAuthorize ? `<button data-action="authorize">${sizeOnly ? 'Publish anyway' : 'Authorize this push once'}</button>` : ''}</div>` : ''}
+    </header>
     <p>${complete && !record.findings.length ? 'This snapshot has a clean scan.'
       : audited ? 'The audit policy logged these findings and allowed publication.'
       : 'Sweetiebot paused publication for review.'}</p>
@@ -123,8 +144,6 @@ function reportHtml(record, message = '', canRetry = false) {
       : !record ? '<p>An inspectable local Git publication plan is required.</p>' : ''}
     ${record?.issues.length ? `<h2>Incomplete coverage</h2><ul>${record.issues.map(issue =>
       `<li>${escape(LABEL.test(issue) ? issue : 'Required scanning could not complete')}</li>`).join('')}</ul>` : ''}
-    <div class="toolbar">${record ? '<button data-action="rescan">Rescan snapshot</button>' : ''}
-    ${canAuthorize ? `<button data-action="authorize">${sizeOnly ? 'Publish anyway' : 'Authorize this push once'}</button>` : ''}</div>
     ${canAuthorize ? '<p>Authorization applies to one push with the same destination, outgoing objects, and findings.</p>' : ''}
     ${complete && record.enforcement === 'block' && record.findings.length ? '<p>The active policy requires remediation before publishing.</p>' : ''}
     ${!canRetry && !message && complete && record.enforcement === 'review' && record.findings.length
@@ -214,21 +233,19 @@ function registerSensitiveReview(vscode, context, access) {
           render('Rescan complete.');
         } else if (action === 'authorize' && retry && !current.issues.length && current.findings.length
                    && current.enforcement === 'review') {
-          const sizeOnly = hasOnlySizeFindings(current);
-          const confirmLabel = sizeOnly ? 'Publish anyway' : 'Authorize and retry push';
-          const choice = await vscode.window.showWarningMessage(
-            sizeOnly ? 'Publish this snapshot with files above the size policy?'
-              : 'Authorize publication of the reviewed sensitive Git objects?',
-            { modal: true, detail: 'Sweetiebot will retry the original push once if the destination, objects, and findings still match.' },
-            confirmLabel);
-          if (!closed && retry && choice === confirmLabel) {
-            await access.authorize(root, current.id);
-            if (closed || !retry) return;
-            await retry(true, current.id);
-            retry = undefined;
-            signal?.removeEventListener('abort', expire);
-            render('Sweetiebot will recheck and retry the original push.');
+          if (hasOnlySizeFindings(current)) {
+            const choice = await vscode.window.showWarningMessage(
+              'Publish this snapshot with files above the size policy?',
+              { modal: true, detail: 'Sweetiebot will retry the original push once if the destination, objects, and findings still match.' },
+              'Publish anyway');
+            if (closed || !retry || choice !== 'Publish anyway') return;
           }
+          await access.authorize(root, current.id);
+          if (closed || !retry) return;
+          await retry(true, current.id);
+          retry = undefined;
+          signal?.removeEventListener('abort', expire);
+          render('Sweetiebot will recheck and retry the original push.');
         } else if ((action === 'open' || action === 'edit') && Number.isSafeInteger(index)
                    && index >= 0 && index < current.findings.length) {
           const target = await access.navigate(root, current.id, index);
