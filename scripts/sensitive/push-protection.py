@@ -609,8 +609,9 @@ def public_review(record):
 def checkout_identity(real_git):
     _, env = publication_environment()
     # HEAD's symbolic ref distinguishes branches pointing at the same object.
-    commands = (['rev-parse', '--verify', 'HEAD'], ['rev-parse', '--symbolic-full-name', 'HEAD'])
-    return [os.fsdecode(git_read(real_git, command, env).rstrip(b'\n')) for command in commands]
+    head = git_read(real_git, ['rev-parse', '--verify', 'HEAD'], env).strip()
+    ref = git_read(real_git, ['rev-parse', '--symbolic-full-name', 'HEAD'], env).rstrip(b'\n')
+    return [head.decode('ascii'), destination_digest(ref)]
 
 
 def destination_digest(value):
@@ -631,8 +632,12 @@ def current_review(real_git, record):
         if checkout_identity(real_git) != presentation['checkout']:
             return None
         remote = presentation.get('remote')
-        if remote and presentation['destination'] not in push_urls(real_git, remote):
-            return None
+        if remote:
+            _, env = publication_environment()
+            remotes = git_read(real_git, ['remote'], env).splitlines()
+            name = next((os.fsdecode(name) for name in remotes if destination_digest(name) == remote), None)
+            if not name or presentation['destination'] not in push_urls(real_git, name):
+                return None
     except (ProtectionIncomplete, OSError, subprocess.SubprocessError):
         return None
     return record
@@ -725,7 +730,7 @@ def verify_outgoing(real_git, url, payload, *, expected_review=None, request_fin
         }
         # Git passes the URL as the remote argument for an explicit URL push.
         if remote and remote != url and re.fullmatch(r'[A-Za-z0-9_.\-/]+', remote):
-            record['presentation']['remote'] = remote
+            record['presentation']['remote'] = destination_digest(remote)
     with review_lock(path):
         previous = read_review(path)
         size_only = size_findings_only(result['findings'])

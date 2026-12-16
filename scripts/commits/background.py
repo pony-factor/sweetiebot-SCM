@@ -1944,8 +1944,8 @@ def blocked_publication_matches(job, review):
                 and job.get('error', '').startswith(BLOCK_PREFIX)
                 and presentation.get('background') and job.get('push_attempt')
                 and presentation.get('attempt') == job['push_attempt']
-                and presentation['checkout'][1] == job['branch']
-                and presentation.get('remote') == job['remote']
+                and presentation['checkout'][1] == destination_digest(job['branch'])
+                and presentation.get('remote') == destination_digest(job['remote'])
                 and presentation['refs'] == [destination_digest(job['destination'])]
                 and review.get('roots') == [job.get('publish_sha', job['sha'])])
 
