@@ -1954,16 +1954,17 @@ def review_matches_blocked_push(job, review):
 
 
 def publication_review_status(job, review):
-    review = current_review(core.REAL_GIT, review)
     if not review or not (review.get('issues') or
                           (review.get('findings') and review.get('enforcement') != 'audit')):
         return {}
+    presentation = review.get('presentation')
+    if not presentation or (presentation['background'] and not blocked_publication_matches(job, review)):
+        return {}
+    if not current_review(core.REAL_GIT, review):
+        return {}
     result = {'sensitivePushReview': review['id'], 'sensitivePushReviewAttempt': review['presentation']['attempt']}
-    if review['presentation']['background']:
-        if not blocked_publication_matches(job, review):
-            return {}
-        if review_matches_blocked_push(job, review):
-            result['sensitivePushReviewJob'] = job['id']
+    if review_matches_blocked_push(job, review):
+        result['sensitivePushReviewJob'] = job['id']
     return result
 
 

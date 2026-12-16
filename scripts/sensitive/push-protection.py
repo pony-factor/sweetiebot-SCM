@@ -71,8 +71,8 @@ class ProtectionIncomplete(RuntimeError):
         self.review_id = review_id
 
 
-def git_read(real_git, args, env, *, input=None, timeout=15):
-    result = subprocess.run([real_git, *args], env=env, input=input, stdout=subprocess.PIPE,
+def git_read(real_git, args, env, *, input=None, timeout=15, cwd=None):
+    result = subprocess.run([real_git, *args], env=env, cwd=cwd, input=input, stdout=subprocess.PIPE,
                             stderr=subprocess.DEVNULL, check=False, timeout=timeout)
     if result.returncode:
         raise ProtectionIncomplete('could not read the outgoing Git objects')
@@ -606,11 +606,11 @@ def public_review(record):
             'enforcement': record.get('enforcement', 'review')}
 
 
-def checkout_identity(real_git):
-    _, env = publication_environment()
+def checkout_identity(real_git, *, options=(), cwd=None, env=None):
+    local_env = {**(os.environ if env is None else env), **SAFE_ENV, 'GIT_GRAFT_FILE': os.devnull}
     # HEAD's symbolic ref distinguishes branches pointing at the same object.
-    head = git_read(real_git, ['rev-parse', '--verify', 'HEAD'], env).strip()
-    ref = git_read(real_git, ['rev-parse', '--symbolic-full-name', 'HEAD'], env).rstrip(b'\n')
+    head = git_read(real_git, [*options, 'rev-parse', '--verify', 'HEAD'], local_env, cwd=cwd).strip()
+    ref = git_read(real_git, [*options, 'rev-parse', '--symbolic-full-name', 'HEAD'], local_env, cwd=cwd).rstrip(b'\n')
     return [head.decode('ascii'), destination_digest(ref)]
 
 
@@ -672,7 +672,7 @@ def hold_review_panel(real_git, identifier, attempt, mode):
     ui.mkdir(mode=0o700, exist_ok=True)
     if ui.is_symlink():
         return
-    fd = os.open(ui / (attempt + '.lock'), os.O_CREAT | os.O_RDWR | getattr(os, 'O_NOFOLLOW', 0), 0o600)
+    fd = os.open(ui / attempt, os.O_CREAT | os.O_RDWR | getattr(os, 'O_NOFOLLOW', 0), 0o600)
     with os.fdopen(fd, 'r+b') as lease:
         try:
             fcntl.flock(lease, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -683,18 +683,17 @@ def hold_review_panel(real_git, identifier, attempt, mode):
             return
         # Claim before presentation. Closing a tab or losing its host never
         # refunds the automatic presentation for this publication attempt.
-        try:
-            marker = os.open(ui / attempt, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
-        except FileExistsError:
-            if mode == 'auto':
-                return
-        else:
-            os.close(marker)
+        if mode == 'auto' and lease.read(1):
+            return
+        lease.seek(0)
+        lease.write(b'1')
+        lease.flush()
         print('claimed', flush=True)
         sys.stdin.buffer.read(1)  # EOF releases the lease even if the host exits unexpectedly.
 
 
-def verify_outgoing(real_git, url, payload, *, expected_review=None, request_fingerprint=None, remote=None):
+def verify_outgoing(real_git, url, payload, *, expected_review=None, request_fingerprint=None, remote=None,
+                    originating_checkout=None):
     updates = parse_updates(payload)
     if not updates and not expected_review:
         return
@@ -706,12 +705,12 @@ def verify_outgoing(real_git, url, payload, *, expected_review=None, request_fin
     plan = hashlib.sha256(plan_bytes).hexdigest()
     scopes = destination_scopes(url)
     roots = tuple(local for local, _ in updates)
-    # Capture the originating checkout before a slow scan, not whichever branch
-    # happens to be checked out when its findings become available.
-    try:
-        checkout = checkout_identity(real_git)
-    except (ProtectionIncomplete, OSError, subprocess.SubprocessError):
-        checkout = None
+    checkout = originating_checkout
+    if checkout is None:
+        try:
+            checkout = checkout_identity(real_git)
+        except (ProtectionIncomplete, OSError, subprocess.SubprocessError):
+            checkout = None
     excluded = ()
     try:
         if not updates:
@@ -740,8 +739,12 @@ def verify_outgoing(real_git, url, payload, *, expected_review=None, request_fin
                           if ref.startswith(b'refs/') and destination_digest(ref) != checkout[1]}
         }
         # Git passes the URL as the remote argument for an explicit URL push.
-        if remote and remote != url and re.fullmatch(r'[A-Za-z0-9_.\-/]+', remote):
-            record['presentation']['remote'] = destination_digest(remote)
+        if remote and remote != url:
+            try:
+                if record['presentation']['destination'] in push_urls(real_git, remote):
+                    record['presentation']['remote'] = destination_digest(remote)
+            except (ProtectionIncomplete, OSError, subprocess.SubprocessError):
+                pass
     with review_lock(path):
         previous = read_review(path)
         size_only = size_findings_only(result['findings'])
@@ -749,7 +752,8 @@ def verify_outgoing(real_git, url, payload, *, expected_review=None, request_fin
                       and (not size_only or expected_review == record['id'])
                       and previous and previous.get('id') == record['id']
                       and (not previous.get('authorizedAttempt') or
-                           (previous['authorizedAttempt'] == attempt and expected_review == record['id']))
+                           (previous['authorizedAttempt'] == attempt and expected_review == record['id']
+                            and current_review(real_git, previous)))
                       and previous.get('authorizedUntil', 0) > time.time())
         if expected_review and (expected_review != record['id'] or not authorized):
             if (previous and previous.get('id') == expected_review and expected_review != record['id']
@@ -1057,8 +1061,15 @@ def protected_arguments(real_git, args, directory, env, cwd=None):
             raise ProtectionIncomplete('recursive submodule publication requires separate protected pushes')
     directory = Path(directory)
     hook = directory / 'pre-push'
+    # Pin the checkout at dispatch, even if the user switches branches before
+    # Git finishes negotiating and invokes the hook.
+    try:
+        checkout = checkout_identity(real_git, options=args[:index], cwd=cwd, env=env)
+    except (ProtectionIncomplete, OSError, subprocess.SubprocessError):
+        checkout = []
     launcher = ' '.join(shlex.quote(str(value)) for value in
-                        (sys.executable, Path(__file__).resolve(), '--hook', real_git, str(directory), 'skip' if skip else 'run'))
+                        (sys.executable, Path(__file__).resolve(), '--hook', real_git, str(directory),
+                         'skip' if skip else 'run', json.dumps(checkout)))
     hook.write_text(f'{HOOK_HEADER}exec {launcher} "$@"\n', encoding='utf-8')
     hook.chmod(0o700)
     # On-demand pushes can publish submodules before the superproject hook.
@@ -1085,12 +1096,12 @@ def git_adapter(real_git):
         yield executable
 
 
-def hook(real_git, directory, original_policy, remote, url):
+def hook(real_git, directory, original_policy, remote, url, originating_checkout=None):
     payload = sys.stdin.buffer.read(128 * 1024 + 1)
     if len(payload) > 128 * 1024:
         raise ProtectionIncomplete('the publication plan exceeds the scan limit')
     verify_outgoing(real_git, url, payload, expected_review=os.environ.get('SWEETIEBOT_EXPECTED_PUSH_REVIEW'),
-                    remote=remote)
+                    remote=remote, originating_checkout=originating_checkout)
     if original_policy == 'run':
         # Git exports command-scope config to the hook and appends our
         # temporary hooksPath last. Preserve the preceding effective value.
@@ -1144,6 +1155,9 @@ def inspect_plan(real_git, url, local, remote, local_ref, remote_ref, request_fi
 def main():
     if sys.argv[1:2] == ['--hook'] and len(sys.argv) == 7:
         return hook(*sys.argv[2:])
+    if sys.argv[1:2] == ['--hook'] and len(sys.argv) == 8:
+        real_git, directory, policy, checkout, remote, url = sys.argv[2:]
+        return hook(real_git, directory, policy, remote, url, json.loads(checkout))
     if sys.argv[1:2] == ['--prepare'] and len(sys.argv) >= 5:
         print(json.dumps(protected_arguments(sys.argv[2], sys.argv[4:], sys.argv[3], os.environ)))
         return 0
