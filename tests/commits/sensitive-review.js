@@ -27,7 +27,7 @@ assert.doesNotMatch(html, /<h4>|max-width: 860px/);
 const textFinding = { ...secondSignal, rule: 'credential-assignment', category: 'secret',
   location: { source: 3, line: 12, column: 8, encoding: 'plain', text: 'synthetic-sensitive-source-text' } };
 const prefix = '\t label: ';
-const value = '<img src=x onerror="test()"> & \'fixture\'';
+const value = '</script><img src=x onerror="test()"> & \'fixture\'';
 const suffix = '  '.repeat(2000) + 'complete line ending';
 const previews = {
   findings: [
@@ -43,10 +43,16 @@ assert.match(multiple, /<span class="metadata">Gitleaks · Line 12 · Column 8 �
 assert.match(multiple, /<summary>fixture\/&lt;photo&gt;\.jpg<\/summary>/);
 assert.match(multiple, /This finding comes from extracted media/);
 assert.equal(/<pre class="finding-source"[^>]*><code>(.*?)<\/code><\/pre>/s.exec(multiple)[1],
-  prefix + '<mark>&lt;img src=x onerror=&quot;test()&quot;&gt; &amp; &#39;fixture&#39;</mark>' + suffix);
+  prefix + '<mark>&lt;/script&gt;&lt;img src=x onerror=&quot;test()&quot;&gt; &amp; &#39;fixture&#39;</mark>' + suffix);
 assert.match(multiple, /overflow-x: auto; white-space: pre; user-select: text/);
 assert.match(multiple, /data-action="toggle-source">Redact source text/);
 assert.doesNotMatch(multiple, /<img|\[Source text redacted\]/);
+assert.equal([...multiple.matchAll(/<\/script>/g)].length, 1);
+const lineOnly = reportHtml({ findings: [textFinding], issues: [] }, '', false, {
+  findings: [{ lineId: 0 }], lines: ['  entire legacy source line  ']
+});
+assert.match(lineOnly, /Exact match location unavailable/);
+assert.match(lineOnly, /<code>  entire legacy source line  <\/code>/);
 assert.match(multiple, /data-action="open" data-index="1"/);
 assert.doesNotMatch(multiple, /untrusted-fixture-photo|redacted-fixture-value|synthetic-sensitive-source-text/);
 const redacted = reportHtml({ findings: [row, textFinding], issues: [] }, '', false, previews, true);

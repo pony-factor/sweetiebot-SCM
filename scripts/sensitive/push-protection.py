@@ -481,6 +481,8 @@ def assess(real_git, roots, excluded, env, scopes=(), *, refresh=False):
             rows = []
             for finding in report.findings:
                 row = asdict(finding)
+                if finding.location.length is None:
+                    del row['location']['length']
                 row['target'] = locations.get(finding.location.source)
                 rows.append(row)
             return {'findings': rows, 'issues': sorted(report.issues)}
