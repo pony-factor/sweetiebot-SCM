@@ -493,6 +493,7 @@ class PublicationTests(BackgroundCommitFixture):
         self.git('remote', 'set-url', '--push', 'origin', str(self.root / 'other-destination'))
         denied(first, 'explicit')
         self.git('config', '--unset', 'remote.origin.pushurl')
+        superseded = claim(first, 'explicit')
         self.git('commit', '--allow-empty', '-qm', 'Supersede the checkout tip')
         denied(first, 'explicit')
         self.assert_blocked(self.push('origin', 'main'))
@@ -500,6 +501,8 @@ class PublicationTests(BackgroundCommitFixture):
         self.assertNotEqual(latest['presentation']['attempt'], first['presentation']['attempt'])
         denied(first, 'explicit')
         replacement = claim(latest, 'auto')
+        self.assertEqual(superseded.wait(timeout=10), 0, 'The old host released the worktree before presenting the replacement')
+        superseded.communicate()
         replacement.communicate('', timeout=10)
         history = storage.parent / 'sweetiebot-push-review-history'
         self.assertTrue((history / (first['id'] + '.json')).is_file())

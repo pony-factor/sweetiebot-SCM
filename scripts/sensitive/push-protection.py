@@ -672,24 +672,48 @@ def hold_review_panel(real_git, identifier, attempt, mode):
     ui.mkdir(mode=0o700, exist_ok=True)
     if ui.is_symlink():
         return
-    fd = os.open(ui / attempt, os.O_CREAT | os.O_RDWR | getattr(os, 'O_NOFOLLOW', 0), 0o600)
-    with os.fdopen(fd, 'r+b') as lease:
-        try:
-            fcntl.flock(lease, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
-            return
+    fd = os.open(ui / 'panel.lock', os.O_CREAT | os.O_RDWR | getattr(os, 'O_NOFOLLOW', 0), 0o600)
+    token = attempt.encode('ascii')
+
+    def is_active():
+        record = read_review(path) or {}
+        return (record.get('presentation') or {}).get('attempt') == attempt
+
+    with os.fdopen(fd, 'r+b') as lease, selectors.DefaultSelector() as host:
+        host.register(sys.stdin.buffer, selectors.EVENT_READ)
+        while True:
+            try:
+                fcntl.flock(lease, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if os.pread(fd, len(token), 0) == token or host.select(0.1) or not is_active():
+                    return
         record = current_review(real_git, read_review(path))
         if not record or record['id'] != identifier or record['presentation']['attempt'] != attempt:
             return
+        os.pwrite(fd, token, 0)
         # Claim before presentation. Closing a tab or losing its host never
         # refunds the automatic presentation for this publication attempt.
-        if mode == 'auto' and lease.read(1):
-            return
-        lease.seek(0)
-        lease.write(b'1')
-        lease.flush()
+        try:
+            marker = os.open(ui / attempt, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+        except FileExistsError:
+            if mode == 'auto':
+                return
+        else:
+            os.close(marker)
         print('claimed', flush=True)
-        sys.stdin.buffer.read(1)  # EOF releases the lease even if the host exits unexpectedly.
+        stamp = path.stat().st_ino
+        while not host.select(0.5):
+            # The report is atomically replaced when another attempt takes over.
+            # Release before a second window can render the replacement.
+            try:
+                updated = path.stat().st_ino
+            except FileNotFoundError:
+                return
+            if updated != stamp:
+                if not is_active():
+                    return
+                stamp = updated
 
 
 def verify_outgoing(real_git, url, payload, *, expected_review=None, request_fingerprint=None, remote=None,
