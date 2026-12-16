@@ -15,7 +15,7 @@ import importaliases
 importaliases.install()
 
 from push_protection import (BLOCK_PREFIX, SELF_TEST_SCOPES, assess, navigate_review, publication_environment,
-                             read_review, review_action, review_path, run_git_push)
+                             read_review, review_action, review_path, review_previews, run_git_push)
 from sensitive_policy import FILE_POLICY_LIMITS, POLICY_KEY, destination_scopes
 import background_commit as worker
 from tests.fixtures.background_commit_support import BackgroundCommitFixture
@@ -342,13 +342,15 @@ class PublicationTests(BackgroundCommitFixture):
         self.git('commit', '-qm', 'Public initial commit')
         self.assertEqual(self.push('origin', 'main').returncode, 0)
         demo = self.repo / 'fixture-review.txt'
-        demo.write_text('password=' + SYNTHETIC + '\n')
+        context = 'password="' + SYNTHETIC + '" # <script>synthetic context</script>'
+        demo.write_text('\n'.join([context] * 36) + '\n')
         self.git('add', demo.name)
         self.git('commit', '-qm', 'Synthetic sensitive change')
         introduced = self.git('rev-parse', 'HEAD')
         demo.unlink()
         self.git('add', '-u')
         self.git('commit', '-qm', 'Remove synthetic change')
+        demo.write_text('Unrelated working copy')
         blocked = self.push('origin', 'main')
         self.assert_blocked(blocked)
         storage = review_path('/usr/bin/git')
@@ -362,6 +364,24 @@ class PublicationTests(BackgroundCommitFixture):
         index = next(i for i, item in enumerate(review['findings']) if item['rule'] == 'password')
         target = navigate_review('/usr/bin/git', review['id'], index)
         self.assertEqual((target['commit'], target['path']), (introduced, demo.name))
+        replacement = self.git('hash-object', '-w', demo.name)
+        self.git('replace', target['oid'], replacement)
+        with patch('push_protection.git_read', wraps=sys.modules['push_protection'].git_read) as read:
+            previews = review_previews('/usr/bin/git', review['id'])
+        reads = [call.args[1] for call in read.call_args_list]
+        self.assertEqual(sum(args[:2] == ['cat-file', '--batch'] for args in reads), 1)
+        matches = [previews['findings'][i] for i, finding in enumerate(review['findings'])
+                   if finding['rule'] == 'password']
+        self.assertEqual(len(matches), 36)
+        self.assertTrue(all(preview['path'] == demo.name for preview in matches))
+        for preview in matches:
+            line = previews['lines'][preview['lineId']]
+            first, last = preview['span']
+            self.assertEqual(line, context)
+            self.assertEqual(line[first:last], SYNTHETIC)
+        self.assertEqual(storage.read_text(), raw)
+        with self.assertRaisesRegex(RuntimeError, 'review no longer matches'):
+            review_previews('/usr/bin/git', 'f' * 64)
         rescanned = review_action('/usr/bin/git', 'rescan', review['id'])
         self.assertEqual(rescanned['id'], review['id'])
         review_action('/usr/bin/git', 'authorize', review['id'])
@@ -373,6 +393,37 @@ class PublicationTests(BackgroundCommitFixture):
         self.git('init', '--bare', '-q', str(self.root / 'different-remote'))
         self.git('remote', 'add', 'other', str(self.root / 'different-remote'))
         self.assert_blocked(self.push('other', 'main'))
+
+    def test_review_preview_unavailable_sources_and_unicode_locations(self):
+        demo = self.repo / 'unicode-fixture.txt'
+        context = '  ﬃ 😀 password="' + SYNTHETIC + '"  '
+        demo.write_bytes(('header\r\n' + context + '\r\n').encode('utf-16'))
+        binary = self.repo / 'binary-fixture.dat'
+        binary.write_bytes(b'\x00\xff\x01')
+        self.git('add', demo.name, binary.name)
+        self.git('commit', '-qm', 'Synthetic encoding fixtures')
+        self.assert_blocked(self.push('origin', 'main'))
+        review = read_review(review_path('/usr/bin/git'))
+        text_finding = next(row for row in review['findings'] if row['rule'] == 'password')
+        binary_target = {**text_finding['target'], 'oid': self.git('rev-parse', 'HEAD:' + binary.name), 'pathId': ''}
+
+        def variant(location=None, **target):
+            return {**text_finding, 'target': {**text_finding['target'], **target},
+                    'location': {**text_finding['location'], **(location or {})}}
+
+        record = {**review, 'findings': [text_finding, text_finding, variant({'line': 999}),
+                                       variant({'encoding': 'embedded-metadata'}),
+                                       variant({'encoding': 'pdf-text'}), variant(**binary_target),
+                                       variant(oid='f' * 40)]}
+        with patch('push_protection.read_review', return_value=record):
+            previews = review_previews('/usr/bin/git', review['id'])
+        self.assertEqual(previews['lines'], [context])
+        first, duplicate, *unavailable = previews['findings']
+        self.assertEqual(first, duplicate)
+        self.assertEqual(first['column'], context.index(SYNTHETIC) + 1)
+        self.assertEqual(first['span'], [context.index(SYNTHETIC) + 1, context.index(SYNTHETIC) + 1 + len(SYNTHETIC)])
+        self.assertEqual([preview['reason'] for preview in unavailable],
+                         ['line', 'metadata', 'media', 'binary', 'snapshot'])
 
     def test_inspected_merge_plan_scans_and_consumes_review_without_publishing(self):
         self.git('commit', '-qm', 'Public initial commit')
