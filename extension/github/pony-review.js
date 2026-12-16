@@ -1,0 +1,310 @@
+"use strict";
+
+const { execFile } = require("node:child_process");
+const { promisify } = require("node:util");
+const { createHash } = require("node:crypto");
+const fs = require("node:fs/promises");
+const path = require("node:path");
+const { pathToFileURL } = require("node:url");
+const { resolveMergeTarget } = require("./pr-actions");
+const { githubSession } = require("./session");
+const { githubUserAPI } = require("./user-api");
+const { createHandoff } = require("../merge/handoff");
+const { openWorkflow } = require("./pr-workflows");
+const { chatgptMergeUrl, resolveChatgptReviewProjectUrl } = require("../codex/chatgpt-project");
+const { resolveKefaniaFile } = require("../codex/kefania/paths");
+const { findScanner, screenCheckout, screenPrompt } = require("./pony-review-screen");
+
+const run = promisify(execFile);
+const COMMAND = "sweetiebot.reviewWithCodexPony";
+const SHA = /^[a-f0-9]{40}$/i;
+const REVIEWER_ORIGIN = /^https:\/\/github\.com\/pony-factor\/harshwhinny-review(?:\.git)?\/?$|^(?:git@github\.com:|ssh:\/\/git@github\.com\/)pony-factor\/harshwhinny-review(?:\.git)?\/?$/i;
+const loaded = new Map();
+
+function problem(message) {
+  return Object.assign(Error(message), { publicReviewMessage: message });
+}
+
+async function git(directory, ...args) {
+  const env = { ...process.env };
+  for (const key of Object.keys(env)) if (key.startsWith("GIT_")) delete env[key];
+  try {
+    return (await run("git", ["--no-optional-locks", "-C", directory, ...args], {
+      timeout: 30000, maxBuffer: 2 * 1024 * 1024,
+      env: { ...env, GIT_TERMINAL_PROMPT: "0", GIT_OPTIONAL_LOCKS: "0" }
+    })).stdout.trim();
+  } catch {
+    throw problem("Git could not verify the local checkout. Fetch the PR revisions and retry.");
+  }
+}
+
+function parseTarget(url) {
+  const match = /^https:\/\/github\.com\/([\w.-]+)\/([\w.-]+)\/pull\/([1-9]\d*)\/?$/i.exec(String(url || ""));
+  if (!match || !Number.isSafeInteger(Number(match[3])))
+    throw problem("Choose a pull request or enter its exact GitHub URL.");
+  const repository = match[1] + "/" + match[2], number = Number(match[3]);
+  return { repository, number, url: "https://github.com/" + repository + "/pull/" + number };
+}
+
+function verifyPR(target, pr, expected) {
+  if (pr?.state !== "open" || pr.number !== target.number ||
+      String(pr.html_url).toLowerCase() !== target.url.toLowerCase() ||
+      String(pr.base?.repo?.full_name).toLowerCase() !== target.repository.toLowerCase() ||
+      !SHA.test(pr.head?.sha || "") || !SHA.test(pr.base?.sha || "") ||
+      !/^[\w.-]+\/[\w.-]+$/.test(pr.head?.repo?.full_name || "") || !pr.head?.ref)
+    throw problem("GitHub could not confirm this open PR and its exact head and base.");
+  if (expected && (pr.head.sha !== expected.head.sha || pr.base.sha !== expected.base.sha ||
+      pr.head.ref !== expected.head.ref || pr.head.repo.full_name !== expected.head.repo.full_name))
+    throw problem("The PR revisions changed. Start a new review.");
+  return pr;
+}
+
+function remoteRepository(url) {
+  const match = /^(?:https:\/\/github\.com\/|git@github\.com:|ssh:\/\/git@github\.com\/)([\w.-]+)\/([\w.-]+?)(?:\.git)?\/?$/i.exec(url || "");
+  return match ? (match[1] + "/" + match[2]).toLowerCase() : "";
+}
+
+async function checkoutMatches(directory, pr, read = git) {
+  try {
+    if (await fs.realpath(await read(directory, "rev-parse", "--show-toplevel")) !== await fs.realpath(directory)) return false;
+    if (await read(directory, "rev-parse", "HEAD") !== pr.head.sha ||
+        await read(directory, "symbolic-ref", "--quiet", "--short", "HEAD") !== pr.head.ref ||
+        await read(directory, "status", "--porcelain=v1", "--untracked-files=all")) return false;
+    const names = (await read(directory, "remote")).split(/\s+/).filter(Boolean);
+    for (const name of names) {
+      if (remoteRepository(await read(directory, "remote", "get-url", name)) === pr.head.repo.full_name.toLowerCase()) {
+        return await read(directory, "rev-parse", "--verify", pr.base.sha + "^{commit}") === pr.base.sha;
+      }
+    }
+  } catch {}
+  return false;
+}
+
+async function selectCheckout(vscode, pr) {
+  const extension = vscode.extensions.getExtension("vscode.git");
+  if (!extension) throw problem("VS Code Git is unavailable.");
+  const api = (await extension.activate()).getAPI(1);
+  const matches = [];
+  for (const repository of api.repositories || []) {
+    if (repository.rootUri.scheme !== "file") continue;
+    const directory = repository.rootUri.fsPath;
+    if (await checkoutMatches(directory, pr)) matches.push(directory);
+  }
+  if (!matches.length)
+    throw problem("Open a clean local checkout of the exact published PR head, with its base commit fetched, and retry.");
+  if (matches.length === 1) return matches[0];
+  return (await vscode.window.showQuickPick(matches.map(directory => ({
+    label: path.basename(directory), description: directory, directory
+  })), { title: "Choose the verified PR checkout" }))?.directory;
+}
+
+function overlaps(left, right) {
+  const inside = (parent, child) => {
+    const relative = path.relative(parent, child);
+    return relative === "" || (!path.isAbsolute(relative) && relative !== ".." && !relative.startsWith(".." + path.sep));
+  };
+  return inside(left, right) || inside(right, left);
+}
+
+async function selectReviewer(vscode, context, directory) {
+  const previous = context.globalState.get("sweetiebot.ponyReviewInstallation");
+  const options = { canSelectFolders: true, canSelectFiles: false, canSelectMany: false,
+    openLabel: "Select trusted Harshwhinny installation" };
+  if (typeof previous === "string" && path.isAbsolute(previous)) options.defaultUri = vscode.Uri.file(previous);
+  const selected = (await vscode.window.showOpenDialog(options))?.[0];
+  if (!selected) return;
+  if (selected.scheme !== "file") throw problem("Choose a local Harshwhinny installation.");
+  const root = await fs.realpath(selected.fsPath);
+  if (overlaps(await fs.realpath(directory), root))
+    throw problem("Use a separate trusted Harshwhinny checkout, outside the repository being reviewed.");
+  if (await fs.realpath(await git(root, "rev-parse", "--show-toplevel")) !== root ||
+      !REVIEWER_ORIGIN.test(await git(root, "remote", "get-url", "origin")) ||
+      await git(root, "status", "--porcelain=v1", "--untracked-files=all"))
+    throw problem("Select a clean checkout of pony-factor/harshwhinny-review with its dependencies installed.");
+  const head = await git(root, "rev-parse", "HEAD");
+  if (!SHA.test(head) || (loaded.has(root) && loaded.get(root) !== head))
+    throw problem("Reload VS Code after updating the trusted Harshwhinny installation.");
+  const consent = await vscode.window.showWarningMessage(
+    "Load the selected local Harshwhinny reviewer?",
+    { modal: true, detail: root + "\nRevision: " + head + "\nThis executes the selected checkout's installed JavaScript and dependencies in the extension host. Only select code you trust." },
+    "Load reviewer"
+  );
+  if (consent !== "Load reviewer") return;
+  if (await git(root, "rev-parse", "HEAD") !== head ||
+      await git(root, "status", "--porcelain=v1", "--untracked-files=all"))
+    throw problem("The reviewer installation changed. Retry after checking it.");
+  const modulePath = file => path.join(root, "src", file);
+  try {
+    const engine = require(modulePath("index.js"));
+    const { createSessionAdapter } = require(modulePath("sweetiebot.js"));
+    const { publishReview } = require(modulePath("publish.js"));
+    if (![engine.openCheckout, engine.reviewCheckout, createSessionAdapter, publishReview].every(fn => typeof fn === "function"))
+      throw Error("Incompatible reviewer");
+    loaded.set(root, head);
+    await context.globalState.update("sweetiebot.ponyReviewInstallation", root);
+    return { ...engine, createSessionAdapter, publishReview };
+  } catch {
+    throw problem("Harshwhinny could not load. Install its dependencies explicitly in the trusted checkout and reload VS Code.");
+  }
+}
+
+async function verifiedApp(directory) {
+  try {
+    const filename = await resolveKefaniaFile(directory, path.join("src", "github.js"));
+    const { createGithubRequest } = await import(pathToFileURL(filename).href);
+    const request = createGithubRequest({ env: { ...process.env, KEFANIA_GITHUB_AUTH: "app" } });
+    const status = await request.status();
+    if (status.githubLogin !== "codex-pony[bot]" || status.githubAuth !== "app") throw Error("Wrong App");
+    return request;
+  } catch {
+    throw problem("Codex Pony's GitHub App could not be verified. No review was published.");
+  }
+}
+
+// The lock spans windows sharing this extension's global storage. Never
+// auto-steal a lock: the other window might be confirming a publication.
+async function withReviewLock(storage, target, work) {
+  const key = createHash("sha256").update(target.repository.toLowerCase() + "#" + target.number).digest("hex");
+  const parent = path.join(storage, "pony-review-locks");
+  await fs.mkdir(parent, { recursive: true, mode: 0o700 });
+  const lock = path.join(parent, key);
+  try { await fs.mkdir(lock, { mode: 0o700 }); }
+  catch (error) {
+    if (error.code === "EEXIST") throw problem("A Codex Pony review is already running for this PR. Close or cancel it before retrying.");
+    throw error;
+  }
+  try { return await work(); }
+  finally { await fs.rmdir(lock); }
+}
+
+function reportText(review) {
+  const lines = [review.summary || "No overall summary.", "", "Reviewed " + review.reviewed + " of " + review.total + " changed files.",
+    review.complete ? "Complete review." : "Incomplete: publication disabled.", ""];
+  for (const finding of review.findings || []) {
+    lines.push((finding.severity || "Finding") + " — " + finding.path + ":" + finding.line + " (" + finding.side + ")",
+      finding.body, ...(finding.suggestion ? ["Suggested replacement:", finding.suggestion] : []), "");
+  }
+  for (const item of review.omitted || []) lines.push("Omitted: " + item.name + " — " + item.reason);
+  for (const item of review.findingQuality?.deferred || [])
+    lines.push("Deferred local finding: " + item.path + ":" + item.line, item.body, "");
+  return lines.join("\n");
+}
+
+function showReport(vscode, target, review) {
+  const panel = vscode.window.createWebviewPanel("sweetiebot.ponyReview", "Codex Pony — #" + target.number,
+    vscode.ViewColumn.Beside, { enableScripts: false, localResourceRoots: [] });
+  const escape = value => String(value).replace(/[&<>]/g, char => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" }[char]));
+  panel.webview.html = '<!doctype html><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src \'none\'; style-src \'unsafe-inline\'"><style>body{padding:16px}pre{white-space:pre-wrap;overflow-wrap:anywhere;font-family:var(--vscode-font-family);line-height:1.6}</style><pre>' +
+    escape(reportText(review)) + "</pre>";
+  return panel;
+}
+
+async function runReview(vscode, context, target, pr, directory, reviewer, readPR, progress, signal) {
+  const { screenCheckout: screen, screenPrompt: promptScan } = { screenCheckout, screenPrompt };
+  const project = resolveChatgptReviewProjectUrl(vscode.workspace.getConfiguration("sweetiebot"));
+  const approved = await vscode.window.showWarningMessage("Review " + target.repository + " #" + target.number + " with GPT?",
+    { modal: true, detail: "Send screened tracked source from the exact PR head and common ancestor, related code, and prior review responses to ChatGPT in the configured review project (or regular chats). Chats may remain in your account history. No files will be changed, no tests will run, and no GitHub review will be posted without a separate confirmation." },
+    "Start review");
+  if (approved !== "Start review") return;
+  signal.throwIfAborted();
+  let scannerPath;
+  try { scannerPath = await git(context.extensionPath, "config", "--global", "--get", "sweetiebot.sensitive-scan-gitleaks"); } catch {}
+  const binary = await findScanner(scannerPath);
+  const index = await reviewer.openCheckout(directory, pr.base.sha);
+  if (index.head !== pr.head.sha || index.base !== pr.base.sha) throw problem("The selected PR checkout changed.");
+  progress.report({ message: "Screening tracked review source…" });
+  await screen(index, binary, signal);
+  verifyPR(target, await readPR(), pr);
+  signal.throwIfAborted();
+  const adapter = reviewer.createSessionAdapter({
+    vscode, repository: target.repository, project, createHandoff, openWorkflow, chatgptMergeUrl,
+    async approvePrompt({ prompt, signal: turnSignal }) {
+      signal.throwIfAborted();
+      turnSignal?.throwIfAborted();
+      await index.assertCurrent();
+      await promptScan(binary, prompt, signal);
+      signal.throwIfAborted();
+      return true;
+    }
+  });
+  let review;
+  try {
+    review = await reviewer.reviewCheckout({
+      directory, baseRef: pr.base.sha, signal, runSession: adapter.runSession,
+      generateCodeReviewGraph: false,
+      onProgress: ({ completed, total }) => progress.report({ message: "Reviewed " + completed + " of " + total + " files" })
+    });
+  } finally { adapter.dispose(); }
+  signal.throwIfAborted();
+  if (review.head !== pr.head.sha || review.base !== pr.base.sha || review.ancestor !== index.ancestor)
+    throw problem("The review does not match the selected PR revisions.");
+  await index.assertCurrent();
+  const panel = showReport(vscode, target, review);
+  if (!review.complete || review.omitted?.length || review.reviewed !== review.total) {
+    void vscode.window.showWarningMessage("The Codex Pony review is incomplete. Nothing was published.");
+    return { review, panel, published: false };
+  }
+  const choice = await vscode.window.showWarningMessage("Publish this review as codex-pony[bot]?",
+    { modal: true, detail: review.findings.length + " inline finding(s). Inspect the local report first. The review is a nonblocking GitHub comment, not an approval or merge." },
+    "Publish review");
+  if (choice !== "Publish review") return { review, panel, published: false };
+  signal.throwIfAborted();
+  await index.assertCurrent();
+  verifyPR(target, await readPR(), pr);
+  const request = await verifiedApp(directory);
+  signal.throwIfAborted();
+  // The engine rechecks live revisions and duplicate bot reviews before POST.
+  const result = await reviewer.publishReview({ request, repository: target.repository, number: target.number, review });
+  void vscode.window.showInformationMessage(result?.existing ? "Codex Pony already reviewed these PR revisions." : "Codex Pony review published.");
+  return { review, panel, published: !result?.existing };
+}
+
+function registerPonyReview(vscode, context) {
+  const controllers = new Set();
+  context.subscriptions.push({ dispose() {
+    for (const controller of controllers) controller.abort();
+  } });
+  context.subscriptions.push(vscode.commands.registerCommand(COMMAND, async node => {
+    if (!vscode.workspace.isTrusted || vscode.env.remoteName) {
+      void vscode.window.showWarningMessage("Codex Pony review requires a trusted local VS Code workspace.");
+      return;
+    }
+    try {
+      const url = node ? (await resolveMergeTarget(vscode, node)).url :
+        await vscode.window.showInputBox({ title: "Review with Codex Pony", prompt: "Exact GitHub pull request URL" });
+      if (url === undefined && !node) return;
+      const target = parseTarget(url);
+      const session = await githubSession(vscode);
+      if (!session?.accessToken) return;
+      const api = githubUserAPI(session.accessToken);
+      const readPR = () => api("repos/" + target.repository + "/pulls/" + target.number);
+      const pr = verifyPR(target, await readPR());
+      const directory = await selectCheckout(vscode, pr);
+      if (!directory) return;
+      await withReviewLock(context.globalStorageUri.fsPath, target, async () => {
+        const reviewer = await selectReviewer(vscode, context, directory);
+        if (!reviewer) return;
+        await vscode.window.withProgress({ location: vscode.ProgressLocation.Notification,
+          title: "Review with Codex Pony — #" + target.number, cancellable: true }, async (progress, token) => {
+          const controller = new AbortController();
+          controllers.add(controller);
+          const cancel = token.onCancellationRequested(() => controller.abort());
+          if (token.isCancellationRequested) controller.abort();
+          try {
+            return await runReview(vscode, context, target, pr, directory, reviewer, readPR, progress, controller.signal);
+          } catch (error) {
+            if (!controller.signal.aborted) throw error;
+          } finally {
+            cancel.dispose(); controllers.delete(controller);
+          }
+        });
+      });
+    } catch (error) {
+      const safe = error.publicReviewMessage || (/^(?:Source sharing blocked:|Review source screening|Install Gitleaks locally)/.test(error.message || "") ? error.message :
+        "Review could not finish. Verify the local reviewer, exact checkout, Gitleaks, and App setup.");
+      void vscode.window.showErrorMessage("Codex Pony: " + safe);
+    }
+  }));
+}
+
+module.exports = { COMMAND, parseTarget, verifyPR, checkoutMatches, overlaps, withReviewLock, reportText, registerPonyReview };
