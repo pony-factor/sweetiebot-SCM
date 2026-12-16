@@ -10,6 +10,43 @@ const {
   lindseyScript, safeRelative, inspectPreview, applyPreview, generatePreview, offerConflictRecoveryOptions
 } = require('../../extension/merge/lindsey-conflicts');
 const { prepareChatGPTSyncPreview, runSyncReviewPool } = require('../../extension/merge/sync-chatgpt');
+
+{
+  const { deflateSync } = require('node:zlib');
+  const { createHash } = require('node:crypto');
+  const { auditTokens, createLocalApiEvidence } = require('../../extension/merge/local-api-evidence');
+  const { MAX_PROMPT_BYTES, promptBytes } = require('../../extension/merge/handoff');
+  // High-entropy generated metadata, not a repeated-character toy fixture.
+  const data = Array.from({ length: 1500 }, (_, i) => createHash('sha256').update(String(i)).digest('hex'));
+  const encode = description => deflateSync(JSON.stringify({ description, data })).toString('base64');
+  const base = encode('base'), topic = encode('topic');
+  const source = value => '---\napi: ' + value + '\n---\n';
+  const inventory = { files: [{ path: 'generated.api.mdx',
+    base: { text: source(base) }, topic: { text: source(topic) }, incoming: { text: source(base) },
+    changes: [{ before: base, after: topic }] }] };
+  const local = createLocalApiEvidence(inventory);
+  assert.equal(MAX_PROMPT_BYTES, 88 * 1024);
+  assert(promptBytes(JSON.stringify(inventory)) > MAX_PROMPT_BYTES);
+  const compact = local.compact(inventory);
+  assert(promptBytes(JSON.stringify({ compact, metadata: local.metadata })) < MAX_PROMPT_BYTES);
+  assert.deepEqual(local.metadata[0].topicChanges, [{ path: ['description'], before: 'base', after: 'topic' }]);
+  assert.deepEqual(local.metadata[0].incomingChanges, []);
+  const reference = local.metadata[0].ours;
+  assert(compact.files[0].topic.text.includes(reference));
+  assert(!JSON.stringify(compact).includes(topic));
+  const tokenize = text => [...text];
+  assert.deepEqual(auditTokens(source(topic), tokenize), [...'---\napi: ', topic, ...'\n---\n']);
+  const proposal = { results: [{ resolutionHunks: [{ path: 'generated.api.mdx',
+    hunks: [{ index: 0, choice: 'custom', resolved: source(reference) }] }],
+    changeAudit: [{ evidence: reference }] }] };
+  const restored = local.restoreProposal(proposal);
+  assert.equal(restored.results[0].resolutionHunks[0].hunks[0].resolved, source(topic));
+  assert.equal(restored.results[0].changeAudit[0].evidence, topic);
+  assert.equal(proposal.results[0].resolutionHunks[0].hunks[0].resolved, source(reference));
+  const invented = '[[LINDSEY_API:' + '0'.repeat(64) + ']]';
+  assert.throws(() => local.restoreProposal({ results: [{ changeAudit: [{ evidence: invented }] }] }), /Unknown local API reference/);
+}
+
 const { syncWorkerLayout } = require('../../extension/merge/sync-layout');
 
 async function testSyncReviewPool() {
@@ -521,7 +558,7 @@ async function run() {
       group.tabs.push({ slot });
       const callback = new URLSearchParams(new URL(url).hash.slice(1)).get('return_to');
       const raw = await (await fetch(callback + '/prompt')).text();
-      assert(Buffer.byteLength(raw) <= 96 * 1024);
+      assert(Buffer.byteLength(raw) <= 88 * 1024);
       const { prompt } = JSON.parse(raw);
       const { files, changeInventory } = JSON.parse(prompt.slice(prompt.lastIndexOf('\n\n') + 2));
       batches.push(files.map(file => file.path));

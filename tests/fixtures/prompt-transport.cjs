@@ -7,7 +7,7 @@ const os = require('node:os');
 const path = require('node:path');
 const assert = require('node:assert/strict');
 const root = path.resolve(__dirname, '../..');
-const {createMergeHandoff} = require(path.join(root, 'extension/merge/handoff'));
+const {createMergeHandoff, promptBytes, MAX_PROMPT_BYTES} = require(path.join(root, 'extension/merge/handoff'));
 const temporary = fs.mkdtempSync(path.join(os.tmpdir(), 'sweetiebot-electron-transport-'));
 app.setPath('userData', path.join(temporary, 'profile'));
 let bridge, win, executions = 0;
@@ -31,7 +31,12 @@ function finish(error) {
   app.exit(error ? 1 : 0);
 }
 app.whenReady().then(async () => {
-  const prompt = 'Inspect this selected fake batch. 🪄\n'.repeat(9000);
+  // Exercise the full serialized budget, including multibyte text and JSON escapes.
+  const line = 'Inspect this selected fake batch. 🪄\n';
+  const overhead = promptBytes('');
+  let prompt = line.repeat(Math.floor((MAX_PROMPT_BYTES - overhead) / (promptBytes(line) - overhead)));
+  prompt += 'x'.repeat(MAX_PROMPT_BYTES - promptBytes(prompt));
+  assert.equal(promptBytes(prompt), MAX_PROMPT_BYTES);
   bridge = await createMergeHandoff({repository:'test/fixture',pullRequests:[{
     number:1,title:'Fixture',head:'topic',base:'main',headSha:'a'.repeat(40),url:'https://github.com/test/fixture/pull/1'
   }]}, {confirmPrompt:true,validate(input){assert.equal(input.repository,'test/fixture');assert.deepEqual(input.results,[]);},
@@ -47,7 +52,7 @@ app.whenReady().then(async () => {
         catch(error){finish(error);}
       },500);
     }});
-  assert.throws(() => bridge.setPrompt('x'.repeat(512 * 1024)), /transport budget/);
+  assert.throws(() => bridge.setPrompt(prompt + 'x'), /transport budget/);
   bridge.setPrompt(prompt);
   const preload = path.join(temporary, 'preload.cjs');
   fs.writeFileSync(preload, 'globalThis.sweetiebotEnsureMaximumThinking=()=>true;\n'

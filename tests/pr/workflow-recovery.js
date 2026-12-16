@@ -3,7 +3,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const vm = require('node:vm');
 const path = require('node:path');
-const { createMergeHandoff } = require('../../extension/merge/handoff');
+const { createMergeHandoff, promptBytes, MAX_PROMPT_BYTES } = require('../../extension/merge/handoff');
 const root = path.join(__dirname, '../..');
 const helpers = vm.createContext({ Date });
 // The standalone helpers are tested without enabling automatic continuation.
@@ -104,7 +104,12 @@ assert.equal(helpers.scmToolkitActivityMinutes('Ordinary user text 6m'), null);
 (async () => {
   const bridge = await createMergeHandoff({ repository: 'owner/repo', pullRequests: [{number:1,title:'Test',head:'topic',base:'main',headSha:'a'.repeat(40),url:'https://github.com/owner/repo/pull/1'}] }, {confirmPrompt:true});
   try {
-    const prompt = 'Complete selected review. 🪄\n'.repeat(11000);
+    // Exercise the full serialized budget, including multibyte text and JSON escapes.
+    const line = 'Complete selected review. 🪄\n';
+    const overhead = promptBytes('');
+    let prompt = line.repeat(Math.floor((MAX_PROMPT_BYTES - overhead) / (promptBytes(line) - overhead)));
+    prompt += 'x'.repeat(MAX_PROMPT_BYTES - promptBytes(prompt));
+    assert.equal(promptBytes(prompt), MAX_PROMPT_BYTES);
     bridge.setPrompt(prompt);
     const address = 'https://chatgpt.com/#' + new URLSearchParams({sweetiebot_merge:'1',return_to:bridge.url});
     assert(address.length < 250);
@@ -150,7 +155,7 @@ assert.equal(helpers.scmToolkitActivityMinutes('Ordinary user text 6m'), null);
 
     assert.equal((await fetch(bridge.url + '/prompt',{headers:{Origin:'https://evil.invalid'}})).status,403);
     assert.equal((await (await fetch(bridge.url+'/status')).json()).phase,'ready','Reading a prompt never executes a merge');
-    assert.throws(()=>bridge.setPrompt('x'.repeat(512 * 1024)),/transport budget/);
+    assert.throws(() => bridge.setPrompt(prompt + 'x'), /transport budget/);
     const loader = fs.readFileSync(path.join(root,'assets/browser/pull-request-submit.js'),'utf8').split('// Keep prompt bodies out of navigation URLs and browser-generated metadata.')[1];
     let received;
     const window = {location:new URL(address)};window.top=window;

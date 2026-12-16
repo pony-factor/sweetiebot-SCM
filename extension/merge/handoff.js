@@ -7,7 +7,8 @@ const { readFileSync } = require('node:fs');
 const path = require('node:path');
 const { validateSelection } = require('./dashboard');
 const { validateResolution, executeResolution } = require('./resolution');
-const MAX_PROMPT_BYTES = 512 * 1024;
+// This is the serialized browser prompt ceiling, not the local resolution-body limit.
+const MAX_PROMPT_BYTES = 88 * 1024;
 const promptBytes = prompt => Buffer.byteLength(JSON.stringify({ prompt }));
 
 async function createMergeHandoff(rawSelection, options) {
