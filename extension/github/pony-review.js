@@ -199,6 +199,13 @@ async function withReviewLock(storage, target, work) {
 function reportText(review) {
   const lines = [review.summary || "No overall summary.", "", "Reviewed " + review.reviewed + " of " + review.total + " changed files.",
     review.complete ? "Complete review." : "Incomplete: publication disabled.", ""];
+  if (review.reviewUsage) lines.push("Logical GPT turns: " + review.reviewUsage.attempted + " attempted, " + review.reviewUsage.returned + " returned", "");
+  if (review.remoteCI) lines.push("GitHub CI evidence: " + review.remoteCI.status);
+  if (review.pullRequestContext) lines.push("Linked PR context: " + review.pullRequestContext.status);
+  if (review.githubFeedback) lines.push("GitHub feedback: " + review.githubFeedback.status);
+  if (review.verification) lines.push("Independent verification: " + review.verification.verified.length + " retained, " + review.verification.rejected.length + " rejected");
+  if (review.council?.counts) lines.push("Second reviewer: " + review.council.counts.completed + " files completed; " + review.council.counts.omitted + " omitted");
+  lines.push("");
   for (const finding of review.findings || []) {
     lines.push((finding.severity || "Finding") + " — " + finding.path + ":" + finding.line + " (" + finding.side + ")",
       finding.body, ...(finding.suggestion ? ["Suggested replacement:", finding.suggestion] : []), "");
@@ -247,7 +254,9 @@ async function runReview(vscode, context, target, pr, directory, reviewer, readP
   const index = await reviewer.openCheckout(directory, pr.base.sha);
   if (index.head !== pr.head.sha || index.base !== pr.base.sha) throw problem("The selected PR checkout changed.");
   panel.update({ phase: "screening", message: "Screening readable tracked source in both revisions…" });
-  await screenCheckout(index, binary, signal);
+  await screenCheckout(index, binary, signal, undefined, ({ files, bytes }) => {
+    panel.update({ message: "Screened " + files + " unique text blobs (" + (bytes / 1048576).toFixed(1) + " MiB)…" });
+  });
   verifyPR(target, await readPR(), pr);
   signal.throwIfAborted();
 
@@ -365,6 +374,12 @@ async function runReview(vscode, context, target, pr, directory, reviewer, readP
         return;
       }
       throw error;
+    }
+    if (result?.existing !== true && (!submitted || !Number.isSafeInteger(result?.id) || result.id < 1 ||
+        result.state !== "COMMENTED" || result.commit_id !== pr.head.sha || result.user?.login !== "codex-pony[bot]")) {
+      panel.update({ phase: "uncertain", message: "GitHub did not confirm the exact bot review. Check the PR before retrying." });
+      void vscode.window.showWarningMessage("Codex Pony could not verify the published review. Check the PR before retrying.");
+      return;
     }
     const message = result?.existing ? "Codex Pony already reviewed these PR revisions." : "Codex Pony review published.";
     panel.update({ phase: result?.existing ? "existing" : "published", message });
