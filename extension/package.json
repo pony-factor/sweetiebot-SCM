@@ -406,6 +406,11 @@
       ],
       "scm/title": [
         {
+          "command": "sweetiebot.reviewSensitivePush",
+          "when": "scmProvider == git && !isWeb",
+          "group": "sweetiebot"
+        },
+        {
           "command": "sweetiebot.launchDevelopment",
           "when": "!isWeb && isWorkspaceTrusted",
           "group": "navigation@74"

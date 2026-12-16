@@ -659,7 +659,7 @@ def hold_review_panel(real_git, identifier, attempt, mode):
     ui.mkdir(mode=0o700, exist_ok=True)
     if ui.is_symlink():
         return
-    fd = os.open(ui / 'panel.lock', os.O_CREAT | os.O_RDWR | getattr(os, 'O_NOFOLLOW', 0), 0o600)
+    fd = os.open(ui / (attempt + '.lock'), os.O_CREAT | os.O_RDWR | getattr(os, 'O_NOFOLLOW', 0), 0o600)
     with os.fdopen(fd, 'r+b') as lease:
         try:
             fcntl.flock(lease, fcntl.LOCK_EX | fcntl.LOCK_NB)
