@@ -688,6 +688,11 @@ def hold_review_panel(real_git, identifier, attempt, mode):
             except BlockingIOError:
                 if os.pread(fd, len(token), 0) == token or host.select(0.1) or not is_active():
                     return
+        try:
+            info = path.stat()
+        except FileNotFoundError:
+            return
+        stamp = (info.st_ino, info.st_mtime_ns)
         record = current_review(real_git, read_review(path))
         if not record or record['id'] != identifier or record['presentation']['attempt'] != attempt:
             return
@@ -701,8 +706,6 @@ def hold_review_panel(real_git, identifier, attempt, mode):
                 return
         else:
             os.close(marker)
-        info = path.stat()
-        stamp = (info.st_ino, info.st_mtime_ns)
         print('claimed', flush=True)
         while not host.select(0.5):
             # The report is atomically replaced when another attempt takes over.

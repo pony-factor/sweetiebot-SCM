@@ -539,10 +539,15 @@ class PublicationTests(BackgroundCommitFixture):
         worker.work(directory)
         new_review = read_review(storage)
         self.assertNotEqual(new_review['presentation']['attempt'], review['presentation']['attempt'])
+        status_command = [sys.executable, str(ROOT / 'scripts/commits/background.py'), '--publication-review-status']
+        status = json.loads(subprocess.check_output(status_command, text=True, timeout=10))
+        self.assertEqual(status['sensitivePushBlockedAttempt'], new_review['presentation']['attempt'])
+        self.assertEqual(status['sensitivePushReviewJob'], job['id'])
         with self.assertRaisesRegex(RuntimeError, 'attempt changed'):
             worker.control('cancel-reviewed-push', job['id'], review['presentation']['attempt'])
         worker.control('cancel-reviewed-push', job['id'], new_review['presentation']['attempt'])
         self.assertEqual(self.job(directory)['phase'], 'cancelled')
+        self.assertEqual(json.loads(subprocess.check_output(status_command, text=True, timeout=10)), {})
         self.assertEqual(worker.publication_review_status(self.job(directory), read_review(storage)), {})
         self.assertIsNotNone(current_review('/usr/bin/git', read_review(storage)))
         self.assertNotIn('authorizedUntil', read_review(storage))
