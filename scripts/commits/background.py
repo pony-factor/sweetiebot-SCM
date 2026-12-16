@@ -36,7 +36,7 @@ from sweetiebot_async_commit import (write_journal as _write_journal, read_journ
 from sweetiebot_diagnostics import log_event
 from wrapper_dependencies import runtime_sources
 from sensitive_commit_scan import REPORT_FILE, scan_in_subprocess, scan_snapshot
-from push_protection import (BLOCK_PREFIX, REVIEW_NAME, ProtectionIncomplete, current_review, destination_digest,
+from push_protection import (BLOCK_PREFIX, REVIEW_ATTEMPT, REVIEW_NAME, ProtectionIncomplete, current_review, destination_digest,
                              git_adapter, read_review, run_git_push)
 from sensitive_policy import configured_policy, destination_scopes
 
@@ -1972,6 +1972,8 @@ def pending_review_status(marker, job):
     status = {}
     if job and job.get('phase') == 'blocked' and job.get('error', '').startswith(BLOCK_PREFIX):
         status.update(id=job['id'], sensitivePushBlocked=True, sensitivePushBlockedAttempt=job.get('push_attempt'))
+        if job.get('push_review_request'):
+            status['sensitivePushRequest'] = job['push_review_request']
     status.update(publication_review_status(job, read_review(marker.with_name(REVIEW_NAME))))
     return status
 
@@ -2039,6 +2041,7 @@ def control(action, expected_id=None, expected_review=None):
             if action != 'retry-reviewed-push':
                 job.pop('expected_push_review', None)
                 job.pop('push_attempt', None)
+                job.pop('push_review_request', None)
             job['phase'] = ('finalizing' if job.get('replacement_sha') else
                             'committed' if job.get('sha') else 'committing' if job['message'] else 'queued')
             job.pop('error', None)
@@ -2213,6 +2216,10 @@ def request_push(request, start=True):
         remote = request.get('remote')
         if remote and any(job['remote'] != remote for job in jobs):
             raise RuntimeError('Pending commit messages use a different push remote.')
+        review_request = request.get('reviewRequest')
+        if not isinstance(review_request, str) or not REVIEW_ATTEMPT.fullmatch(review_request):
+            review_request = None
+        review_retry = False
         for entry, job in zip(entries, jobs):
             if job['phase'] in ('done', 'cancelled'):
                 continue
@@ -2223,14 +2230,19 @@ def request_push(request, start=True):
                 # A user explicitly trying again starts a new scan. A saved
                 # review, including a legacy one, cannot authorize this attempt.
                 job['phase'] = 'committed'
-                for key in ('error', 'expected_push_review', 'push_attempt'):
+                review_retry = True
+                for key in ('error', 'expected_push_review', 'push_attempt', 'push_review_request'):
                     job.pop(key, None)
+                if review_request:
+                    # UI correlation only; the worker still creates a fresh
+                    # independently scoped publication attempt at dispatch.
+                    job['push_review_request'] = review_request
             write_journal(Path(entry['directory']) / 'job.json', job)
     if start:
         subprocess.Popen([sys.executable, str(Path(__file__).resolve()), '--resume'],
                          stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                          stderr=subprocess.DEVNULL, start_new_session=True, close_fds=True)
-    return {'queued': True}
+    return {'queued': True, **({'reviewRetry': True} if review_retry else {})}
 
 
 def queue_plain_push(args, global_args=()):
