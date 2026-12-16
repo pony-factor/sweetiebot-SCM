@@ -31,6 +31,7 @@ const { registerEditorWorkspaceHandoff } = require('./branches/editor-handoff');
 const { registerCodexWorkspaceHandoff } = require('./codex/workspace-handoff');
 const { registerTerminalActions } = require('./ui/terminal-actions');
 const { registerGitHubPullRequestActions } = require('./github/pr-actions');
+const { registerPonyReview } = require('./github/pony-review');
 const { registerOpenFileOnGitHub } = require('./github/file');
 const { registerBranchMaintenance } = require('./branches/maintenance');
 const { registerCloudRepoSync } = require('./branches/cloud-repo-sync');
@@ -171,6 +172,14 @@ async function ensureSettingsServer(context, openBrowserWhenReady = false, welco
       kefaniaAutoShareCodexChat: scm.get('kefaniaAutoShareCodexChat', false),
       kefaniaUseThemeColors: scm.get('kefaniaUseThemeColors', true),
       chatgptReviewProjectUrl: scm.get('chatgptReviewProjectUrl', ""),
+      ponyReviewVerify: scm.get('ponyReviewVerify', false),
+      ponyReviewCouncil: scm.get('ponyReviewCouncil', false),
+      ponyReviewRemoteChecks: scm.get('ponyReviewRemoteChecks', false),
+      ponyReviewLinkedContext: scm.get('ponyReviewLinkedContext', false),
+      ponyReviewFeedback: scm.get('ponyReviewFeedback', false),
+      ponyReviewMaxTurns: scm.get('ponyReviewMaxTurns', 300),
+      ponyReviewDeadlineMinutes: scm.get('ponyReviewDeadlineMinutes', 120),
+      ponyReviewPublication: scm.get('ponyReviewPublication', 'confirm'),
       spellcheckDateFormat: scm.get('spellcheckDateFormat', "preserve"),
       aiReviewModel: scm.get('aiReviewModel', 'qwen2.5-coder:7b'),
       durableBackgroundCommits: scm.get('durableBackgroundCommits', false),
@@ -521,6 +530,7 @@ async function activate(context) {
   registerPullRequestBatchCommand(vscode, context);
   registerChangeSummaryCommand(vscode, context);
   registerGitHubPullRequestActions(vscode, context);
+  registerPonyReview(vscode, context);
   registerLegacyCommandAliases(vscode, context);
   registerNewWorkspaceCommand(vscode, context);
   registerExperimentWorkspaceCommand(vscode, context);

@@ -215,6 +215,8 @@
         "pr/pull-request.js",
         "merge/squash-attribution.js",
         "pr/ai-review-reply.js",
+        "github/pr/pony-review.js",
+        "github/pr/pony-review-controls.js",
         "pr/workflow-recovery.js"
       ],
       "syntax": [
@@ -224,7 +226,11 @@
         "extension/github/user-api.js",
         "extension/merge/human-squash-merge.js",
         "extension/merge/pull-request.js",
-        "extension/codex/ai-review-reply.js"
+        "extension/codex/ai-review-reply.js",
+        "extension/github/pony-review.js",
+        "extension/github/pony-review-screen.js",
+        "extension/github/pony-review-panel.js",
+        "extension/github/pony-review-settings.js"
       ]
     },
     "codex-app-server": {
