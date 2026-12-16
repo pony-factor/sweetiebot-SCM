@@ -200,7 +200,6 @@ function showReport(vscode, target, review) {
 }
 
 async function runReview(vscode, context, target, pr, directory, reviewer, readPR, progress, signal) {
-  const { screenCheckout: screen, screenPrompt: promptScan } = { screenCheckout, screenPrompt };
   const project = resolveChatgptReviewProjectUrl(vscode.workspace.getConfiguration("sweetiebot"));
   const approved = await vscode.window.showWarningMessage("Review " + target.repository + " #" + target.number + " with GPT?",
     { modal: true, detail: "Send screened tracked source from the exact PR head and common ancestor, related code, and prior review responses to ChatGPT in the configured review project (or regular chats). Chats may remain in your account history. No files will be changed, no tests will run, and no GitHub review will be posted without a separate confirmation." },
@@ -213,29 +212,42 @@ async function runReview(vscode, context, target, pr, directory, reviewer, readP
   const index = await reviewer.openCheckout(directory, pr.base.sha);
   if (index.head !== pr.head.sha || index.base !== pr.base.sha) throw problem("The selected PR checkout changed.");
   progress.report({ message: "Screening tracked review source…" });
-  await screen(index, binary, signal);
+  await screenCheckout(index, binary, signal);
   verifyPR(target, await readPR(), pr);
   signal.throwIfAborted();
+  const blocked = new AbortController();
+  const reviewSignal = AbortSignal.any([signal, blocked.signal]);
   const adapter = reviewer.createSessionAdapter({
     vscode, repository: target.repository, project, createHandoff, openWorkflow, chatgptMergeUrl,
     async approvePrompt({ prompt, signal: turnSignal }) {
-      signal.throwIfAborted();
-      turnSignal?.throwIfAborted();
-      await index.assertCurrent();
-      await promptScan(binary, prompt, signal);
-      signal.throwIfAborted();
-      return true;
+      try {
+        reviewSignal.throwIfAborted();
+        turnSignal?.throwIfAborted();
+        await index.assertCurrent();
+        await screenPrompt(binary, prompt, turnSignal || reviewSignal);
+        reviewSignal.throwIfAborted();
+        turnSignal?.throwIfAborted();
+        return true;
+      } catch (error) {
+        // The engine normally records a failed file and continues. A failed
+        // source-sharing gate must instead terminate the entire review.
+        blocked.abort(error);
+        throw error;
+      }
     }
   });
   let review;
   try {
     review = await reviewer.reviewCheckout({
-      directory, baseRef: pr.base.sha, signal, runSession: adapter.runSession,
+      directory, baseRef: pr.base.sha, signal: reviewSignal, runSession: adapter.runSession,
       generateCodeReviewGraph: false,
       onProgress: ({ completed, total }) => progress.report({ message: "Reviewed " + completed + " of " + total + " files" })
     });
+  } catch (error) {
+    if (blocked.signal.aborted) throw blocked.signal.reason;
+    throw error;
   } finally { adapter.dispose(); }
-  signal.throwIfAborted();
+  reviewSignal.throwIfAborted();
   if (review.head !== pr.head.sha || review.base !== pr.base.sha || review.ancestor !== index.ancestor)
     throw problem("The review does not match the selected PR revisions.");
   await index.assertCurrent();
@@ -244,6 +256,8 @@ async function runReview(vscode, context, target, pr, directory, reviewer, readP
     void vscode.window.showWarningMessage("The Codex Pony review is incomplete. Nothing was published.");
     return { review, panel, published: false };
   }
+  // A model can introduce sensitive text even when its input was clean.
+  await screenPrompt(binary, JSON.stringify({ summary: review.summary, findings: review.findings }), signal);
   const choice = await vscode.window.showWarningMessage("Publish this review as codex-pony[bot]?",
     { modal: true, detail: review.findings.length + " inline finding(s). Inspect the local report first. The review is a nonblocking GitHub comment, not an approval or merge." },
     "Publish review");
@@ -254,7 +268,25 @@ async function runReview(vscode, context, target, pr, directory, reviewer, readP
   const request = await verifiedApp(directory);
   signal.throwIfAborted();
   // The engine rechecks live revisions and duplicate bot reviews before POST.
-  const result = await reviewer.publishReview({ request, repository: target.repository, number: target.number, review });
+  // Permit only the engine's expected read routes and a single COMMENT
+  // submission; check cancellation immediately before the write.
+  const route = "repos/" + target.repository + "/pulls/" + target.number;
+  let posted = false;
+  const guardedRequest = async (endpoint, options = {}) => {
+    signal.throwIfAborted();
+    const method = options.method || "GET";
+    if (method === "GET" && (endpoint === route || /^\?per_page=100&page=\d+$/.test(endpoint.slice((route + "/reviews").length)) && endpoint.startsWith(route + "/reviews?")))
+      return request(endpoint, options);
+    if (!posted && method === "POST" && endpoint === route + "/reviews" &&
+        options.body?.event === "COMMENT" && options.body?.commit_id === pr.head.sha) {
+      await screenPrompt(binary, JSON.stringify(options.body), signal);
+      signal.throwIfAborted();
+      posted = true;
+      return request(endpoint, options);
+    }
+    throw problem("Unexpected Codex Pony publication operation blocked.");
+  };
+  const result = await reviewer.publishReview({ request: guardedRequest, repository: target.repository, number: target.number, review });
   void vscode.window.showInformationMessage(result?.existing ? "Codex Pony already reviewed these PR revisions." : "Codex Pony review published.");
   return { review, panel, published: !result?.existing };
 }
