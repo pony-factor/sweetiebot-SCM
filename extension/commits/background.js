@@ -197,7 +197,7 @@ function registerBackgroundCommit(vscode, context, showSensitiveReview) {
     const retry = status.sensitivePushReviewJob ? async (approved, id) => {
       if (approved) await runControl('--retry-reviewed-push', status.sensitivePushReviewJob, id);
     } : undefined;
-    const cancel = status.sensitivePushReviewBlockedAt ? () =>
+    const cancel = status.sensitivePushBlockedAttempt === status.sensitivePushReviewAttempt ? () =>
       runControl('--cancel-reviewed-push', status.id, status.sensitivePushReviewAttempt) : undefined;
     return showSensitiveReview(uri, undefined, retry, {
       automatic, expectedId: status.sensitivePushReview, attempt: status.sensitivePushReviewAttempt, cancel,
@@ -238,28 +238,26 @@ function registerBackgroundCommit(vscode, context, showSensitiveReview) {
   const ollamaWarnings = new Map();
   const sensitiveReports = new Map();
   const reviewMonitors = new Map();
-  const monitorStarted = Date.now();
   let gitApi;
   const attachReviewMonitor = repository => {
     const root = repository.rootUri.fsPath;
     if (reviewMonitors.has(root)) return;
     const monitor = {
       branch: repository.state.HEAD?.name, commit: repository.state.HEAD?.commit,
-      since: Date.now(), seen: new Set(), selected: repository.ui?.selected
+      ready: false, seen: new Set(), selected: repository.ui?.selected
     };
     const update = () => {
       const branch = repository.state.HEAD?.name;
       const commit = repository.state.HEAD?.commit;
       const selected = repository.ui?.selected;
       if (selected && !monitor.selected) {
-        monitor.since = Date.now();
         for (const other of gitApi.repositories) {
           if (!other.ui?.selected) showSensitiveReview?.invalidate?.(other.rootUri.fsPath);
         }
       }
       if (monitor.branch !== branch || (monitor.selected && !selected &&
           gitApi.repositories.some(other => other !== repository && other.ui?.selected))) {
-        monitor.since = Date.now();
+        monitor.ready = false;
         showSensitiveReview?.invalidate?.(root);
       } else if (monitor.commit !== commit) {
         showSensitiveReview?.reconcile?.(root);
@@ -321,10 +319,7 @@ function registerBackgroundCommit(vscode, context, showSensitiveReview) {
         const git = await extension.activate();
         if (disposed) return;
         gitApi = git.getAPI(1);
-        for (const repository of gitApi.repositories || []) {
-          attachReviewMonitor(repository);
-          reviewMonitors.get(repository.rootUri.fsPath).since = monitorStarted;
-        }
+        for (const repository of gitApi.repositories || []) attachReviewMonitor(repository);
         if (gitApi.onDidOpenRepository) context.subscriptions.push(gitApi.onDidOpenRepository(repository => {
           attachReviewMonitor(repository);
           void scan().catch(() => {});
@@ -357,10 +352,15 @@ function registerBackgroundCommit(vscode, context, showSensitiveReview) {
         if (disposed) return;
         if (!status || reviewMonitors.get(root) !== monitor) continue;
         const attempt = status.sensitivePushReviewAttempt;
+        const blocked = status.sensitivePushBlockedAttempt;
+        // Seed each checkout from its current queue state, including blocked
+        // attempts whose reports are currently irrelevant. Polling only offers
+        // a subsequent transition, and the durable panel claim arbitrates hosts.
+        const newlyBlocked = monitor.ready && blocked && !monitor.seen.has(blocked);
+        monitor.ready = true;
+        if (blocked) monitor.seen.add(blocked);
         showSensitiveReview?.reconcile?.(root, status.sensitivePushReview, attempt);
-        if (showSensitiveReview && attempt && status.sensitivePushReviewBlockedAt > monitor.since &&
-            !monitor.seen.has(attempt)) {
-          monitor.seen.add(attempt);
+        if (showSensitiveReview && newlyBlocked && attempt === blocked) {
           if (!repositories.some(other => other.ui?.selected) || repository.ui?.selected) {
             void reviewPush(repository.rootUri, status, true).catch(() => {});
           }

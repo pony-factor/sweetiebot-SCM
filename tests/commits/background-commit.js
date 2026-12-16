@@ -8,7 +8,6 @@ const { PassThrough } = require('node:stream');
 async function run() {
   const commands = new Map(), preparations = [], jobs = [], events = [];
   let poll, configurationChanged;
-  let now = 100;
   let pushEnabled = false, preferences = {};
   const globalState = new Map();
   const policyFiles = new Map();
@@ -50,7 +49,6 @@ async function run() {
   };
   const sandbox = vm.createContext({
     module: { exports: {} },
-    Date: class extends Date { static now() { return now; } },
     setTimeout(callback, delay) {
       if (delay !== 1000) return setTimeout(callback, delay);
       const timer = { callback, cancelled: false };
@@ -459,7 +457,7 @@ async function run() {
 
   status = { id: 'reviewed-job', phase: 'blocked', sensitivePushReview: 'b'.repeat(64),
     sensitivePushReviewJob: 'reviewed-job', hasLocalCommit: true, sensitivePushBlocked: true,
-    sensitivePushReviewAttempt: 'a'.repeat(32), sensitivePushReviewBlockedAt: ++now };
+    sensitivePushReviewAttempt: 'a'.repeat(32), sensitivePushBlockedAttempt: 'a'.repeat(32) };
   poll();
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(pushReviews.length, 1);
@@ -483,7 +481,6 @@ async function run() {
     registerCommand(id, handler) { otherCommands.set(id, handler); return { dispose() {} }; }
   } };
   const otherReviews = [];
-  now++;
   sandbox.module.exports.registerBackgroundCommit(otherVscode, {
     ...context, storageUri: { fsPath: '/workspace-storage/second' }, subscriptions: []
   }, async (_uri, _record, _retry, options) => otherReviews.push(options));
@@ -492,7 +489,7 @@ async function run() {
   await otherCommands.get('sweetiebot.reviewSensitivePush')(root);
   assert.equal(otherReviews[0].automatic, false);
   const secondPoll = poll;
-  status = { ...status, sensitivePushReviewAttempt: 'c'.repeat(32), sensitivePushReviewBlockedAt: ++now };
+  status = { ...status, sensitivePushReviewAttempt: 'c'.repeat(32), sensitivePushBlockedAttempt: 'c'.repeat(32) };
   secondPoll();
   await new Promise(setImmediate);
   assert.equal(otherReviews[1].automatic, true, 'a genuinely new attempt is offered');

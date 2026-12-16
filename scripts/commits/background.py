@@ -1890,8 +1890,6 @@ def work(directory, commit_only=False):
                 if current['phase'] == 'cancelled':
                     return
                 current.update(phase='blocked', error=str(exc), context='')
-                if current['error'].startswith(BLOCK_PREFIX):
-                    current['review_blocked_at'] = time.time_ns() // 1_000_000
                 current.pop('conflictPaths', None)
                 if isinstance(exc, SyncConflicts):
                     current['conflictPaths'] = exc.paths
@@ -1964,7 +1962,6 @@ def publication_review_status(job, review):
     if review['presentation']['background']:
         if not blocked_publication_matches(job, review):
             return {}
-        result['sensitivePushReviewBlockedAt'] = job.get('review_blocked_at')
         if review_matches_blocked_push(job, review):
             result['sensitivePushReviewJob'] = job['id']
     return result
@@ -2032,7 +2029,6 @@ def control(action, expected_id=None, expected_review=None):
             if action != 'retry-reviewed-push':
                 job.pop('expected_push_review', None)
                 job.pop('push_attempt', None)
-            job.pop('review_blocked_at', None)
             job['phase'] = ('finalizing' if job.get('replacement_sha') else
                             'committed' if job.get('sha') else 'committing' if job['message'] else 'queued')
             job.pop('error', None)
@@ -2453,6 +2449,7 @@ if __name__ == '__main__':
             status['sensitiveScans'] = (read_journal(marker.with_name(REPORT_FILE)) or {}).get('reports', [])
             if job and job.get('phase') == 'blocked' and job.get('error', '').startswith(BLOCK_PREFIX):
                 status['sensitivePushBlocked'] = True
+                status['sensitivePushBlockedAttempt'] = job.get('push_attempt')
             status.update(publication_review_status(job, read_review(marker.with_name(REVIEW_NAME))))
             warning = read_journal(marker.with_name(OLLAMA_WARNING))
             if warning and time.time() - warning.get('time', 0) < 60:
