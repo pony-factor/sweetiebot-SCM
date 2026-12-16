@@ -1992,6 +1992,10 @@ def control(action, expected_id=None, expected_review=None):
                     or review.get('authorizedUntil', 0) <= time.time()):
                 raise RuntimeError('The authorization no longer matches the queued push.')
             job['expected_push_review'] = expected_review
+        elif action == 'cancel-reviewed-push':
+            if job.get('phase') != 'blocked' or job.get('push_attempt') != expected_review:
+                raise RuntimeError('The queued publication attempt changed.')
+            action = 'cancel'
         elif action == 'approve-diff':
             if job['phase'] != 'blocked' or not job.get('diffWarnings') or not job.get('sha'):
                 raise RuntimeError('There is no pending diff warning for this commit.')
@@ -2430,6 +2434,8 @@ if __name__ == '__main__':
         elif len(sys.argv) == 4 and sys.argv[1] == '--retry-reviewed-push':
             directory = control('retry-reviewed-push', sys.argv[2], sys.argv[3])
             launch_job(directory)
+        elif len(sys.argv) == 4 and sys.argv[1] == '--cancel-reviewed-push':
+            control('cancel-reviewed-push', sys.argv[2], sys.argv[3])
         elif sys.argv[1:] in (['--retry'], ['--cancel']):
             control(sys.argv[1][2:])
             if sys.argv[1] == '--retry':
@@ -2445,6 +2451,8 @@ if __name__ == '__main__':
             recoverable = status.get('recoverable', False)
             status['titleJobs'] = []
             status['sensitiveScans'] = (read_journal(marker.with_name(REPORT_FILE)) or {}).get('reports', [])
+            if job and job.get('phase') == 'blocked' and job.get('error', '').startswith(BLOCK_PREFIX):
+                status['sensitivePushBlocked'] = True
             status.update(publication_review_status(job, read_review(marker.with_name(REVIEW_NAME))))
             warning = read_journal(marker.with_name(OLLAMA_WARNING))
             if warning and time.time() - warning.get('time', 0) < 60:

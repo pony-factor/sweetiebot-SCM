@@ -72,7 +72,7 @@ function sourceHtml(previews, index, redacted, loading) {
   return `<pre class="finding-source" tabindex="0" aria-label="Source line"><code>${code}</code></pre>`;
 }
 
-function reportHtml(record, message = '', canRetry = false, previews = null, redacted = false, loading = false) {
+function reportHtml(record, message = '', canRetry = false, previews = null, redacted = false, loading = false, canCancel = false) {
   const nonce = randomBytes(16).toString('hex');
   const groups = groupRows(record?.findings || [], previews, redacted);
   const complete = record && !record.issues.length;
@@ -165,6 +165,7 @@ function reportHtml(record, message = '', canRetry = false, previews = null, red
     <header class="review-header"><h1>${title}</h1>
       ${record ? `<div class="toolbar"><button data-action="rescan">Rescan snapshot</button>
         ${findingCount ? `<button data-action="toggle-source">${redacted ? 'Reveal source text' : 'Redact source text'}</button>` : ''}
+        ${canCancel ? '<button data-action="cancel">Stop background push</button>' : ''}
         ${canAuthorize ? `<button data-action="authorize">${sizeOnly ? 'Publish anyway' : 'Authorize this push once'}</button>` : ''}</div>` : ''}
     </header>
     <p>${complete && !record.findings.length ? 'This snapshot has a clean scan.'
@@ -221,7 +222,7 @@ function registerSensitiveReview(vscode, context, access) {
   }, { isReadonly: true }));
 
   const show = async (uri, supplied, retry, { expectedId, attempt: expectedAttempt, automatic = false,
-    validate, signal } = {}) => {
+    validate, cancel, signal } = {}) => {
     const root = uri?.fsPath;
     if (!root || disposed || signal?.aborted || supplied?.unavailable) return false;
     const record = supplied ?? await access.read(root);
@@ -232,7 +233,7 @@ function registerSensitiveReview(vscode, context, access) {
     if (prior?.attempt === attempt && prior.id === record.id) {
       if (!automatic) prior.panel.reveal();
       // A passive panel cannot resume a new caller's suspended publication.
-      return !retry;
+      return !retry || Boolean(validate);
     }
     if (opening.has(root)) return false;
     const token = {};
@@ -241,8 +242,8 @@ function registerSensitiveReview(vscode, context, access) {
     let release, panel;
     try {
       release = await access.hold(root, record.id, attempt, automatic);
-      if (!release || disposed || signal?.aborted || opening.get(root) !== token ||
-          (validate && !await validate(record.id, attempt))) {
+      const valid = release && (!validate || await validate(record.id, attempt));
+      if (!valid || disposed || signal?.aborted || opening.get(root) !== token) {
         release?.();
         return false;
       }
@@ -269,7 +270,7 @@ function registerSensitiveReview(vscode, context, access) {
     panels.set(root, entry);
     const render = (message = status) => {
       status = message;
-      if (!closed) panel.webview.html = reportHtml(current, status, Boolean(retry), previews, redacted, loading);
+      if (!closed) panel.webview.html = reportHtml(current, status, Boolean(retry), previews, redacted, loading, Boolean(cancel));
     };
     const loadPreviews = async () => {
       if (!loading || closed) return;
@@ -308,7 +309,10 @@ function registerSensitiveReview(vscode, context, access) {
       busy = true;
       try {
         if (!await check()) return;
-        if (action === 'rescan') {
+        if (action === 'cancel' && cancel) {
+          await cancel();
+          panel.dispose();
+        } else if (action === 'rescan') {
           render('Scanning the recorded Git objects…');
           current = await access.rescan(root, current.id, attempt);
           if (closed) return;
