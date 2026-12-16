@@ -2210,6 +2210,13 @@ def request_push(request, start=True):
                 continue
             job['push'] = True
             job.pop('push_policy', None)  # Explicit Push overrides the checkbox.
+            if (job['phase'] == 'blocked' and not job.get('provisional') and job.get('sha')
+                    and job.get('error', '').startswith(BLOCK_PREFIX)):
+                # A user explicitly trying again starts a new scan. A saved
+                # review, including a legacy one, cannot authorize this attempt.
+                job['phase'] = 'committed'
+                for key in ('error', 'expected_push_review', 'push_attempt'):
+                    job.pop(key, None)
             write_journal(Path(entry['directory']) / 'job.json', job)
     if start:
         subprocess.Popen([sys.executable, str(Path(__file__).resolve()), '--resume'],
