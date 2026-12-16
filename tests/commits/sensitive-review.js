@@ -385,5 +385,18 @@ async function checkPanelLifecycle() {
     { code: 'SWEETIEBOT_SENSITIVE_CONTENT' });
   assert.deepEqual(invocations, [undefined]);
 
+  matcherId = record.id;
+  invocations.length = 0;
+  authorized = false;
+  const controller = new AbortController();
+  const waiting = new Promise(resolve => { shown = resolve; });
+  const cancelled = protectedGitPush(runPush, pushArgs, { cwd: '/disposable/direct', signal: controller.signal });
+  await waiting;
+  controller.abort();
+  await assert.rejects(cancelled, { code: 'SWEETIEBOT_SENSITIVE_CONTENT' });
+  await receive({ action: 'authorize' });
+  assert.equal(authorized, false);
+  assert.deepEqual(invocations, [undefined]);
+
   console.log('Sensitive review source, actions, and publication safety checks passed.');
 })().catch(error => { console.error(error); process.exitCode = 1; });

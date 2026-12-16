@@ -47,6 +47,12 @@ async function run() {
     state: { HEAD: { name: 'topic' }, indexChanges: [], mergeChanges: [] },
     async status() { statusCalls++; },
   };
+  const repositories = [repository];
+  const gitEvents = new EventEmitter();
+  const gitApi = { repositories, getRepository: () => repository,
+    onDidOpenRepository(listener) { gitEvents.on('open', listener); return { dispose: () => gitEvents.off('open', listener) }; },
+    onDidCloseRepository(listener) { gitEvents.on('close', listener); return { dispose: () => gitEvents.off('close', listener) }; }
+  };
   const sandbox = vm.createContext({
     module: { exports: {} },
     setTimeout(callback, delay) {
@@ -88,7 +94,7 @@ async function run() {
           } else {
             assert(args.includes('--status'));
           }
-          callback(null, JSON.stringify(status));
+          callback(null, JSON.stringify(_options.cwd === root.fsPath ? status : {}));
         }
       }, spawn(_exe, args) {
         if (args.includes('--resume')) resumes++;
@@ -133,7 +139,7 @@ async function run() {
   vm.runInContext(fs.readFileSync(require.resolve('../../extension/commits/background'), 'utf8'), sandbox);
   const vscode = {
     Uri: { from: uri => uri, joinPath: (_uri, name) => ({ fsPath: '/extension/' + name }) },
-    extensions: { getExtension: () => ({ async activate() { return { getAPI: () => ({ repositories: [repository], getRepository: () => repository }) }; } }) },
+    extensions: { getExtension: () => ({ async activate() { return { getAPI: () => gitApi }; } }) },
     workspace: {
       getConfiguration: () => ({
         get: (key, fallback) => key === 'repositoryPushPreferences' ? { '/repo': pushEnabled, ...preferences } : fallback,
@@ -481,12 +487,15 @@ async function run() {
     registerCommand(id, handler) { otherCommands.set(id, handler); return { dispose() {} }; }
   } };
   const otherReviews = [];
+  const invalidated = [];
+  const otherShow = async (_uri, _record, _retry, options) => otherReviews.push(options);
+  otherShow.invalidate = root => invalidated.push(root);
   sandbox.module.exports.registerBackgroundCommit(otherVscode, {
     ...context, storageUri: { fsPath: '/workspace-storage/second' }, subscriptions: []
-  }, async (_uri, _record, _retry, options) => otherReviews.push(options));
+  }, otherShow);
   await new Promise(setImmediate);
   assert.equal(otherReviews.length, 0, 'a persisted blocked attempt does not open in a new host');
-  await otherCommands.get('sweetiebot.reviewSensitivePush')(root);
+  await otherCommands.get('sweetiebot.reviewSensitivePush')({ rootUri: root });
   assert.equal(otherReviews[0].automatic, false);
   const secondPoll = poll;
   status = { ...status, sensitivePushReviewAttempt: 'c'.repeat(32), sensitivePushBlockedAttempt: 'c'.repeat(32) };
@@ -497,6 +506,34 @@ async function run() {
   await new Promise(setImmediate);
   assert.equal(otherReviews.length, 2, 'polling does not repeat an attempt');
   assert.equal(await review.validate(review.reviewId, review.attempt), false, 'superseded attempts lose their callback');
+  const temporarilyIrrelevant = { ...status, sensitivePushBlockedAttempt: 'd'.repeat(32) };
+  status = { id: 'reviewed-job', phase: 'blocked', sensitivePushBlocked: true,
+    sensitivePushBlockedAttempt: temporarilyIrrelevant.sensitivePushBlockedAttempt };
+  secondPoll();
+  await new Promise(setImmediate);
+  status = { ...temporarilyIrrelevant, sensitivePushReviewAttempt: temporarilyIrrelevant.sensitivePushBlockedAttempt };
+  secondPoll();
+  await new Promise(setImmediate);
+  assert.equal(otherReviews.length, 2, 'an older blocked attempt becoming relevant cannot reopen itself');
+  repository.state.HEAD.name = 'different-branch';
+  secondPoll();
+  await new Promise(setImmediate);
+  assert.deepEqual(invalidated, ['/repo']);
+  repository.state.HEAD.name = 'topic';
+  secondPoll();
+  await new Promise(setImmediate);
+  assert.equal(otherReviews.length, 2, 'returning to the original branch does not reopen the old review');
+  const peer = { rootUri: { scheme: 'file', fsPath: '/linked' }, state: { HEAD: { name: 'topic' } }, ui: { selected: true } };
+  repositories.push(peer);
+  gitEvents.emit('open', peer);
+  await new Promise(setImmediate);
+  repositories.splice(repositories.indexOf(repository), 1);
+  gitEvents.emit('close', repository);
+  assert.equal(invalidated.at(-1), '/repo', 'removing a repository invalidates its local panels');
+  repositories.splice(0, 1, repository);
+  gitEvents.emit('close', peer);
+  gitEvents.emit('open', repository);
+  await new Promise(setImmediate);
   status = { sensitivePushReview: 'b'.repeat(64) }; // Legacy status containing only a persisted report.
   secondPoll();
   await new Promise(setImmediate);
