@@ -343,6 +343,7 @@ function registerBackgroundCommit(vscode, context, showSensitiveReview) {
       for (const root of reviewMonitors.keys()) {
         if (!roots.has(root)) detachReviewMonitor(root);
       }
+      showSensitiveReview?.reconcileUntracked?.(roots);
       for (const repository of repositories) {
         const root = repository.rootUri.fsPath;
         attachReviewMonitor(repository);

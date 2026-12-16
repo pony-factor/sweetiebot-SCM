@@ -701,13 +701,15 @@ def hold_review_panel(real_git, identifier, attempt, mode):
                 return
         else:
             os.close(marker)
+        info = path.stat()
+        stamp = (info.st_ino, info.st_mtime_ns)
         print('claimed', flush=True)
-        stamp = path.stat().st_ino
         while not host.select(0.5):
             # The report is atomically replaced when another attempt takes over.
             # Release before a second window can render the replacement.
             try:
-                updated = path.stat().st_ino
+                info = path.stat()
+                updated = (info.st_ino, info.st_mtime_ns)
             except FileNotFoundError:
                 return
             if updated != stamp:

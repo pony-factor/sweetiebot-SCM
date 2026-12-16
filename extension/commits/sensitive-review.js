@@ -380,6 +380,11 @@ function registerSensitiveReview(vscode, context, access) {
     const entry = panels.get(root);
     if (entry && (entry.id !== id || entry.attempt !== attempt)) void entry.check();
   };
+  show.reconcileUntracked = roots => {
+    for (const [root, entry] of panels) {
+      if (!roots.has(root)) void entry.check();
+    }
+  };
   context.subscriptions.push({ dispose() {
     disposed = true;
     opening.clear();
