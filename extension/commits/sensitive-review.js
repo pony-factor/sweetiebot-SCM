@@ -241,7 +241,10 @@ function registerSensitiveReview(vscode, context, access) {
     prior?.panel.dispose();
     let release, panel;
     try {
-      release = await access.hold(root, record.id, attempt, automatic);
+      release = await access.hold(root, record.id, attempt, automatic, () => {
+        if (opening.get(root) === token) opening.delete(root);
+        panel?.dispose();
+      });
       const valid = release && (!validate || await validate(record.id, attempt));
       if (!valid || disposed || signal?.aborted || opening.get(root) !== token) {
         release?.();

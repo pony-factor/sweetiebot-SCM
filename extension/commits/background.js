@@ -203,8 +203,9 @@ function registerBackgroundCommit(vscode, context, showSensitiveReview) {
       automatic, expectedId: status.sensitivePushReview, attempt: status.sensitivePushReviewAttempt, cancel,
       validate: async (id, attempt) => {
         const current = await readStatus(script, uri.fsPath);
-        if (origin && !gitApi.repositories.includes(origin)) return false;
-        if (automatic && gitApi?.repositories.some(repository => repository.ui?.selected) && !origin?.ui?.selected) {
+        const active = gitApi?.repositories?.find(repository => repository.rootUri.fsPath === uri.fsPath);
+        if (origin && !active) return false;
+        if (automatic && gitApi?.repositories.some(repository => repository.ui?.selected) && !active?.ui?.selected) {
           return false;
         }
         return current?.sensitivePushReview === id && current.sensitivePushReviewAttempt === attempt &&
@@ -227,10 +228,12 @@ function registerBackgroundCommit(vscode, context, showSensitiveReview) {
           void vscode.window.showInformationMessage('No sensitive-content review applies to this checkout.');
           return;
         }
-        await reviewPush(root, status);
+        if (await reviewPush(root, status) === false) {
+          void vscode.window.showInformationMessage('The review changed or is open in another window.');
+        }
       }));
   }
-  let scanning = false;
+  let scanning = false, disposed = false;
   const seen = new Map();
   const ollamaWarnings = new Map();
   const sensitiveReports = new Map();
@@ -248,6 +251,12 @@ function registerBackgroundCommit(vscode, context, showSensitiveReview) {
       const branch = repository.state.HEAD?.name;
       const commit = repository.state.HEAD?.commit;
       const selected = repository.ui?.selected;
+      if (selected && !monitor.selected) {
+        monitor.since = Date.now();
+        for (const other of gitApi.repositories) {
+          if (!other.ui?.selected) showSensitiveReview?.invalidate?.(other.rootUri.fsPath);
+        }
+      }
       if (monitor.branch !== branch || (monitor.selected && !selected &&
           gitApi.repositories.some(other => other !== repository && other.ui?.selected))) {
         monitor.since = Date.now();
@@ -303,13 +312,14 @@ function registerBackgroundCommit(vscode, context, showSensitiveReview) {
     generation.delete(root);
   };
   const scan = async () => {
-    if (scanning) return;
+    if (scanning || disposed) return;
     scanning = true;
     try {
       const extension = vscode.extensions.getExtension('vscode.git');
       if (!extension) return;
       if (!gitApi) {
         const git = await extension.activate();
+        if (disposed) return;
         gitApi = git.getAPI(1);
         for (const repository of gitApi.repositories || []) {
           attachReviewMonitor(repository);
@@ -344,6 +354,7 @@ function registerBackgroundCommit(vscode, context, showSensitiveReview) {
         if (!policyRoots.has(root)) refreshPushPolicy(repository.rootUri);
         const revision = generationRevision.get(root);
         const status = await readStatus(script, root);
+        if (disposed) return;
         if (!status || reviewMonitors.get(root) !== monitor) continue;
         const attempt = status.sensitivePushReviewAttempt;
         showSensitiveReview?.reconcile?.(root, status.sensitivePushReview, attempt);
@@ -439,6 +450,7 @@ function registerBackgroundCommit(vscode, context, showSensitiveReview) {
   };
   const timer = setInterval(() => { void scan().catch(() => {}); }, 10000);
   context.subscriptions.push({ dispose() {
+    disposed = true;
     clearInterval(timer);
     for (const root of reviewMonitors.keys()) detachReviewMonitor(root);
     for (const root of generation.keys()) closeGeneration(root);

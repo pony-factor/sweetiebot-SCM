@@ -311,18 +311,28 @@ function createReviewAccess(run, git = defaultGit(), launch = spawn) {
   };
   return {
     read: root => call(root, '--current-review'),
-    hold: (root, id, attempt, automatic) => new Promise(resolve => {
+    hold: (root, id, attempt, automatic, lost) => new Promise(resolve => {
       const child = launch(pythonExecutable(), [scanner(), '--hold-review-panel', git, id, attempt,
         automatic ? 'auto' : 'explicit'], { cwd: root, stdio: ['pipe', 'pipe', 'ignore'] });
-      const release = () => child.stdin.end();
+      let claimed = false;
+      const release = () => {
+        claimed = false;
+        child.stdin.end();
+      };
       child.stdin.on('error', () => resolve(null));
       child.on('error', () => resolve(null));
-      child.on('close', () => resolve(null));
+      child.on('close', () => {
+        if (claimed) lost();
+        resolve(null);
+      });
       child.stdout.setEncoding('utf8');
       let received = '';
       child.stdout.on('data', chunk => {
         received += chunk;
-        if (received.includes('\n')) resolve(received === 'claimed\n' ? release : null);
+        if (!received.includes('\n')) return;
+        claimed = received === 'claimed\n';
+        if (!claimed) release();
+        resolve(claimed ? release : null);
       });
     }),
     previews: async (root, id) => {
