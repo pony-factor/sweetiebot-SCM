@@ -59,6 +59,21 @@ function verifyPR(target, pr, expected) {
   return pr;
 }
 
+// Bind the actual engine evidence to the independently screened revisions.
+function verifyTurnRevision(turn, index) {
+  if (!["understand", "review", "summary"].includes(turn?.kind) || typeof turn.prompt !== "string")
+    throw problem("Unexpected reviewer turn type.");
+  let evidence;
+  try { evidence = JSON.parse(turn.prompt.slice(turn.prompt.lastIndexOf("\n") + 1)); }
+  catch { throw problem("Could not bind the reviewer prompt to the selected PR."); }
+  if (evidence?.head !== index.head ||
+      (evidence.base !== undefined && evidence.base !== index.base) ||
+      (evidence.ancestor !== undefined && evidence.ancestor !== index.ancestor) ||
+      (turn.kind === "understand" && evidence.ancestor !== index.ancestor) ||
+      (turn.kind === "summary" && evidence.base !== index.base))
+    throw problem("The reviewer is using different Git revisions. Nothing further was shared.");
+}
+
 function remoteRepository(url) {
   const match = /^(?:https:\/\/github\.com\/|git@github\.com:|ssh:\/\/git@github\.com\/)([\w.-]+)\/([\w.-]+?)(?:\.git)?\/?$/i.exec(url || "");
   return match ? (match[1] + "/" + match[2]).toLowerCase() : "";
@@ -69,7 +84,8 @@ async function checkoutMatches(directory, pr, read = git) {
     if (await fs.realpath(await read(directory, "rev-parse", "--show-toplevel")) !== await fs.realpath(directory)) return false;
     if (await read(directory, "rev-parse", "HEAD") !== pr.head.sha ||
         await read(directory, "symbolic-ref", "--quiet", "--short", "HEAD") !== pr.head.ref ||
-        await read(directory, "status", "--porcelain=v1", "--untracked-files=all")) return false;
+        await read(directory, "status", "--porcelain=v1", "--untracked-files=all") ||
+        await read(directory, "for-each-ref", "--format=%(refname)", "refs/replace")) return false;
     const names = (await read(directory, "remote")).split(/\s+/).filter(Boolean);
     for (const name of names) {
       if (remoteRepository(await read(directory, "remote", "get-url", name)) === pr.head.repo.full_name.toLowerCase()) {
@@ -199,10 +215,37 @@ function showReport(vscode, target, review) {
   return panel;
 }
 
+// Only the exact PR's read routes and a single nonblocking COMMENT can
+// reach the verified App. Recheck the live PR after the last scan.
+function createReviewRequest(request, target, pr, signal, scan) {
+  const route = "repos/" + target.repository + "/pulls/" + target.number;
+  const reviews = route + "/reviews";
+  let posted = false;
+  return async (endpoint, options = {}) => {
+    signal.throwIfAborted();
+    const method = options.method || "GET";
+    if (method === "GET" && (endpoint === route ||
+        (endpoint.startsWith(reviews + "?") && /^\?per_page=100&page=[1-9]\d*$/.test(endpoint.slice(reviews.length)))))
+      return request(endpoint, options);
+    if (!posted && method === "POST" && endpoint === reviews &&
+        options.body?.event === "COMMENT" && options.body?.commit_id === pr.head.sha) {
+      // Reserve before awaiting screening so concurrent writes cannot race.
+      posted = true;
+      const body = JSON.parse(JSON.stringify(options.body));
+      await scan(JSON.stringify(body));
+      signal.throwIfAborted();
+      verifyPR(target, await request(route), pr);
+      signal.throwIfAborted();
+      return request(endpoint, { method: "POST", body });
+    }
+    throw problem("Unexpected Codex Pony publication operation blocked.");
+  };
+}
+
 async function runReview(vscode, context, target, pr, directory, reviewer, readPR, progress, signal) {
   const project = resolveChatgptReviewProjectUrl(vscode.workspace.getConfiguration("sweetiebot"));
   const approved = await vscode.window.showWarningMessage("Review " + target.repository + " #" + target.number + " with GPT?",
-    { modal: true, detail: "Send screened tracked source from the exact PR head and common ancestor, related code, and prior review responses to ChatGPT in the configured review project (or regular chats). Chats may remain in your account history. No files will be changed, no tests will run, and no GitHub review will be posted without a separate confirmation." },
+    { modal: true, detail: "Destination: " + (project || "Regular ChatGPT chats") + "\n\nSend screened tracked source from the exact PR head and common ancestor, related code, and prior review responses. Sweetiebot cannot verify project privacy, and chats may remain in your account history. No tracked files will be changed, no tests will run, and no GitHub review will be posted without a separate confirmation." },
     "Start review");
   if (approved !== "Start review") return;
   signal.throwIfAborted();
@@ -239,7 +282,12 @@ async function runReview(vscode, context, target, pr, directory, reviewer, readP
   let review;
   try {
     review = await reviewer.reviewCheckout({
-      directory, baseRef: pr.base.sha, signal: reviewSignal, runSession: adapter.runSession,
+      directory, baseRef: pr.base.sha, signal: reviewSignal,
+      async runSession(turn) {
+        try { verifyTurnRevision(turn, index); }
+        catch (error) { blocked.abort(error); throw error; }
+        return adapter.runSession(turn);
+      },
       generateCodeReviewGraph: false,
       onProgress: ({ completed, total }) => progress.report({ message: "Reviewed " + completed + " of " + total + " files" })
     });
@@ -268,24 +316,7 @@ async function runReview(vscode, context, target, pr, directory, reviewer, readP
   const request = await verifiedApp(directory);
   signal.throwIfAborted();
   // The engine rechecks live revisions and duplicate bot reviews before POST.
-  // Permit only the engine's expected read routes and a single COMMENT
-  // submission; check cancellation immediately before the write.
-  const route = "repos/" + target.repository + "/pulls/" + target.number;
-  let posted = false;
-  const guardedRequest = async (endpoint, options = {}) => {
-    signal.throwIfAborted();
-    const method = options.method || "GET";
-    if (method === "GET" && (endpoint === route || /^\?per_page=100&page=\d+$/.test(endpoint.slice((route + "/reviews").length)) && endpoint.startsWith(route + "/reviews?")))
-      return request(endpoint, options);
-    if (!posted && method === "POST" && endpoint === route + "/reviews" &&
-        options.body?.event === "COMMENT" && options.body?.commit_id === pr.head.sha) {
-      await screenPrompt(binary, JSON.stringify(options.body), signal);
-      signal.throwIfAborted();
-      posted = true;
-      return request(endpoint, options);
-    }
-    throw problem("Unexpected Codex Pony publication operation blocked.");
-  };
+  const guardedRequest = createReviewRequest(request, target, pr, signal, body => screenPrompt(binary, body, signal));
   const result = await reviewer.publishReview({ request: guardedRequest, repository: target.repository, number: target.number, review });
   void vscode.window.showInformationMessage(result?.existing ? "Codex Pony already reviewed these PR revisions." : "Codex Pony review published.");
   return { review, panel, published: !result?.existing };
@@ -339,4 +370,4 @@ function registerPonyReview(vscode, context) {
   }));
 }
 
-module.exports = { COMMAND, parseTarget, verifyPR, checkoutMatches, overlaps, withReviewLock, reportText, registerPonyReview };
+module.exports = { COMMAND, parseTarget, verifyPR, verifyTurnRevision, checkoutMatches, overlaps, withReviewLock, reportText, createReviewRequest, registerPonyReview };
