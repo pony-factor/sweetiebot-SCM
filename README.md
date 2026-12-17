@@ -14,7 +14,7 @@ The bulk-merge completion page displays the full cannon illustration by [Cerberu
 > [!IMPORTANT]
 > Sweetiebot patches installed VS Code workbench files and certain supported extensions. VS Code updates may replace patches, unsupported versions may be refused, and VS Code can show an installation-integrity warning. Review changes before installing, and only trust repositories and workspace roots you control.
 
-Browse the [documentation index](docs/index.md) for installation, settings, commits, worktrees, PR workflows, Workspace Search, Codex/UI, troubleshooting, and development. The [functionality audit](docs/functionality-audit.md) links implemented behavior to source and tests and distinguishes code inspection from live macOS verification.
+Browse the [documentation index](docs/index.md) for installation, settings, commits, worktrees, PR workflows, Workspace Search, Codex/UI, troubleshooting, and development. The [functionality audit](docs/development/functionality-audit.md) links implemented behavior to source and tests and distinguishes code inspection from live macOS verification.
 
 ## Experimental Codex Chats
 
@@ -24,7 +24,7 @@ Start or resume workspace conversations, stream a safe Markdown subset, inspect 
 
 Authentication stays with the installed Codex CLI: the pane checks account availability without requesting tokens or altering sign-in. Account-change notifications disconnect experimental sessions, clear their in-memory transcripts and attachments, and revoke write opt-ins. Use the **Official Codex** button for fallback instructions and access to the experimental setting; the native Activity Bar pane remains available, and no conversations are transferred automatically.
 
-The prototype does not provide full parity. Recent history and catalog loading are bounded; approvals, attachment transport, CLI protocol behavior, and native VS Code integration need live verification. No external SDK dependency is introduced. See [Codex and interface](docs/codex-and-interface.md) for the checklist and limitations.
+The prototype does not provide full parity. Recent history and catalog loading are bounded; approvals, attachment transport, CLI protocol behavior, and native VS Code integration need live verification. No external SDK dependency is introduced. See [Codex and interface](docs/codex/interface.md) for the checklist and limitations.
 
 ## Installation
 
@@ -198,7 +198,7 @@ The layers action creates a stacked branch from the current topic branch, wherea
 
 Sweetiebot's New PR button starts a dedicated **Pull Request workspace** and a ChatGPT research/drafting session. Local **Kefania** supplies the published branch diff, verified head/base information, and the bot publication flow. Review the proposed title and body; the confirmation link hands them back to Kefania for publication as **codex-pony** after rechecking the head. Opening the chat alone does not publish a PR.
 
-The GitHub App, GitHub CLI, local Kefania service, VS Code, and ChatGPT account can have distinct permissions and sessions. A local service can be registered as `codex-drafter`; no public Kefania domain is required for that workflow. See [separate GitHub App identities](docs/distinct-github-apps.md) for setup and keep secrets in an appropriate credential store, never in repository files.
+The GitHub App, GitHub CLI, local Kefania service, VS Code, and ChatGPT account can have distinct permissions and sessions. A local service can be registered as `codex-drafter`; no public Kefania domain is required for that workflow. See [separate GitHub App identities](docs/github/distinct-apps.md) for setup and keep secrets in an appropriate credential store, never in repository files.
 
 A **ChatGPT project for PR and pony research** is optional. When a branch name identifies a pony, local pony info or independent research can open separately without inserting character notes into the PR description. Keep the dedicated PR workspace open until the session completes.
 
@@ -265,7 +265,8 @@ Most model inference stays on local Ollama. Operational diagnostics are designed
 | Path | Purpose |
 | --- | --- |
 | [`scripts/`](scripts/README.md) | Installer, configurator, branch names, local Git/AI helpers, CI tooling |
-| [`extension/`](extension/README.md) | Complete Sweetiebot VS Code extension, including commits, GitHub, branches, UI, and search |
+| [`extension/`](extension/README.md) | Sweetiebot companion extension, including commits, GitHub, branches, UI, and search |
+| [`components/`](components/README.md) | Independent SCM and Codex interfaces |
 | `assets/workbench/` | Injected workbench JavaScript and CSS |
 | `assets/codex/` | Supported Codex patch components |
 | `assets/imgs/` | Bundled images and attribution |

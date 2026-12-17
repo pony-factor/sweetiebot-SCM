@@ -408,6 +408,18 @@ f=fixture({url:collectLaunch,text:'',resultLinks:[malformedReturn],assistantCode
 f.tick(2500);f.tick(2500);
 assert.deepEqual(f.navigations,[profileReturn],'The structured profile recovers a malformed model-generated link');
 assert.equal(new URLSearchParams(new URL(f.navigations[0]).hash.slice(1)).get('profile'),profileMarkdown);
+const wrappedCallback = `[${callback}](${callback})`;
+const otherCallback = callback.replace('11111111-', '99999999-');
+for (const [reportedCallback, expected] of [
+  [wrappedCallback, [profileReturn]],
+  [`[${otherCallback}](${otherCallback})`, []],
+  [`[${callback}](${otherCallback})`, []],
+]) {
+  const payload = JSON.stringify({type:'sweetiebot-pony-profile-v1',callback:reportedCallback,profile:profileMarkdown});
+  f=fixture({url:collectLaunch,text:'',assistantCodes:[payload]});
+  f.tick(2500);
+  assert.deepEqual(f.navigations,expected,'Normalize only the Markdown self-link for this exact workflow');
+}
 const malformedPayload = JSON.stringify({type:'sweetiebot-pony-profile-v1',callback,profile:malformedProfile});
 f=fixture({url:collectLaunch,text:'',assistantCodes:[malformedPayload]});
 f.tick(2500);f.tick(2500);
@@ -423,6 +435,8 @@ assert.deepEqual(f.navigations,[artworkReturn],'Generate a valid artwork callbac
 assert.equal(new URLSearchParams(new URL(f.navigations[0]).hash.slice(1)).get('profile'),artwork);
 f=fixture({url:artworkLaunch,text:'',resultLinks:[callback+'#profile=broken'],modernAssistantCodes:[artworkPayload]});
 f.tick(2500);assert.deepEqual(f.navigations,[artworkReturn],'Recover from an invalid model-generated artwork link');
+f=fixture({url:artworkLaunch,text:'',assistantCodes:[JSON.stringify({type:'sweetiebot-pony-artwork-v1',callback:wrappedCallback,profile:artwork})]});
+f.tick(2500);assert.deepEqual(f.navigations,[artworkReturn],'Artwork returns through the same Markdown self-link recovery');
 const noArt='No additional verified fan art found';
 f=fixture({url:artworkLaunch,text:'',conversationCodes:[JSON.stringify({type:'sweetiebot-pony-artwork-v1',callback,profile:noArt})]});
 f.tick(2500);assert.deepEqual(f.navigations,[callback+'#profile='+encodeURIComponent(noArt)],'A zero-result search completes normally');

@@ -38,6 +38,23 @@ const {
   assert(status.warnings.some(value => value.includes('50 MiB')));
 }
 {
+  for (const [size, warning, blocked] of [
+    [12 * MIB + 1, false, false],
+    [50 * MIB, false, false],
+    [50 * MIB + 1, true, false],
+    [100 * MIB, true, false],
+    [100 * MIB + 1, false, true]
+  ]) {
+    const status = evaluateCommitLimits({
+      files: ['fixture.txt'],
+      blobs: [{ path: 'fixture.txt', size }],
+      rawDiff: Buffer.alloc(0)
+    });
+    assert.equal(status.warnings.some(value => value.includes('50 MiB')), warning);
+    assert.equal(status.hardErrors.some(value => value.includes('100 MiB')), blocked);
+  }
+}
+{
   const files = Array.from({ length: 301 }, (_, index) => `file-${index}.txt`);
   const rawDiff = Buffer.from('diff --git a/a b/a\n' + 'x\n'.repeat(20_001));
   const status = evaluateCommitLimits({

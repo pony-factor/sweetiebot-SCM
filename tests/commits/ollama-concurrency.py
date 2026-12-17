@@ -2294,7 +2294,7 @@ withOllamaLease('interactive', () => new Promise(resolve => {
 class SchedulingPolicyDocumentationTests(unittest.TestCase):
     def test_priority_and_pending_queue_policy_is_documented(self):
         root = Path(__file__).resolve().parents[2]
-        document = (root / "docs/local-inference-inventory.md").read_text(encoding="utf-8")
+        document = (root / "docs/inference/inventory.md").read_text(encoding="utf-8")
         heading = "### Scheduling priorities and queue capacity"
         self.assertIn(heading, document)
         section = document.split(heading, 1)[1].split("\n### ", 1)[0]
@@ -2322,7 +2322,7 @@ class SchedulingPolicyDocumentationTests(unittest.TestCase):
 
     def test_interactive_reservation_documentation_matches_scheduler(self):
         root = Path(__file__).resolve().parents[2]
-        document = (root / "docs/local-inference-inventory.md").read_text(encoding="utf-8")
+        document = (root / "docs/inference/inventory.md").read_text(encoding="utf-8")
         heading = "### Interactive admission reserve"
         self.assertIn(heading, document)
         section = document.split(heading, 1)[1].split("\n### ", 1)[0]

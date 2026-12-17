@@ -2,10 +2,12 @@
 
 const vscode = require('vscode');
 const { registerIndependentWorkspaceTrustCommand, promptForIndependentWorkspaceTrust } = require('./branches/workspace/trust');
+const { registerWorkspaceSafetyScan, promptForWorkspaceSafetyScan } = require('./workspace-safety');
 let trustedExtension;
 
 async function activate(context) {
   registerIndependentWorkspaceTrustCommand(vscode, context);
+  registerWorkspaceSafetyScan(vscode, context);
   let startup;
   const startTrusted = () => {
     if (!vscode.workspace.isTrusted) return;
@@ -21,8 +23,10 @@ async function activate(context) {
   // Do not load Git, indexing, or background services before trust is granted.
   await startTrusted();
   setImmediate(() => {
-    void promptForIndependentWorkspaceTrust(vscode, context).catch(error =>
-      console.warn('Sweetiebot independent workspace trust onboarding:', error.message));
+    void (async () => {
+      await promptForWorkspaceSafetyScan(vscode);
+      await promptForIndependentWorkspaceTrust(vscode, context);
+    })().catch(error => console.warn('Sweetiebot workspace trust onboarding:', error.message));
   });
 }
 

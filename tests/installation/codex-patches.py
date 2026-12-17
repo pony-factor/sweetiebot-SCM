@@ -103,22 +103,29 @@ class RegisteredCodexExtensionTests(unittest.TestCase):
             chunks = webview / "assets/async"
             chunks.mkdir(parents=True)
             index = webview / "index.html"
-            index.write_text("<head></head>")
+            index.write_text('<head><script type="module" src="./assets/boot.js"></script>'
+                             '<script type="module" src="./assets/entry.js"></script></head>')
+            boot = chunks.parent / 'boot.js'
+            boot.write_text('const boot = true;')
+            (chunks.parent / 'entry.js').write_text('const entry = true;')
             composer = chunks / "123.abc.js"
-            composer.write_text(
+            native_composer = (
                 'const attrs={"data-composer-navigation-target":"reasoning","data-selected-reasoning-effort":"medium"};'
                 'function followUp(intl){return intl.formatMessage({id:"composer.placeholder.localFollowUp.locally",'
                 'defaultMessage:"Ask for changes",description:"Follow up"})}'
             )
+            composer.write_text(install.ui_customizations.promotions(native_composer, True))
             translation = chunks / "456.def.js"
             translation.write_text('const messages={"composer.placeholder.localFollowUp.locally":"Ask for changes"};')
             args = types.SimpleNamespace(codex_extension=extension, uninstall=False, codex_only=True)
             settings = dict(toolkit_settings.DEFAULT_SETTINGS, codexShortModelLabels=True,
                             codexFollowUpPlaceholder="Soar", codexFlatComposer=True,
-                            codexInlineQueuedEditing=False)
+                            codexInlineQueuedEditing=False, codexHidePromotions=True)
             paths, old, new = install.plan_codex_patches(args, settings)
             planned = dict(zip(paths, new))
-            self.assertEqual(set(planned), {index, composer})
+            self.assertEqual(set(planned), {index, composer, boot})
+            self.assertIn(install.CODEX_PROMOTIONS_START, planned[boot])
+            self.assertNotIn(install.CODEX_PROMOTIONS_START, planned[composer])
             self.assertIn(install.codex_colors.INLINE_START, planned[index])
             self.assertIn(install.CODEX_LABELS_START, planned[composer])
             self.assertIn('("Soar"/* scm-toolkit:codexFollowUpPlaceholder */)', planned[composer])
@@ -128,8 +135,9 @@ class RegisteredCodexExtensionTests(unittest.TestCase):
             _, before, after = install.plan_codex_patches(args, settings)
             self.assertEqual(before, after)
             args.uninstall = True
-            _, _, restored = install.plan_codex_patches(args, settings)
-            self.assertEqual(restored, old)
+            restored_paths, _, restored = install.plan_codex_patches(args, settings)
+            self.assertEqual(dict(zip(restored_paths, restored)),
+                             {**dict(zip(paths, old)), composer: native_composer})
 
 
 class CodexCountdownTests(unittest.TestCase):

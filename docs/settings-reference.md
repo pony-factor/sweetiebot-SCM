@@ -13,7 +13,7 @@ three exact installed local Ollama generation model tags (one per line, in
 order). An empty list disables startup prewarming. Magic Settings saves the
 application-level `sweetiebot.prewarmModels` array; repository or workspace
 settings cannot opt in. Changes apply on subsequent trusted-window startup,
-not immediately on save. See [model residency](model-residency.md#optional-startup-prewarming)
+not immediately on save. See [model residency](inference/model-residency.md#optional-startup-prewarming)
 for the scheduler's memory and activity safeguards. Use the running app's
 Magic Settings or the application-level VS Code user setting to activate this
 preference; a standalone Git settings mirror does not enable prewarming.
@@ -36,12 +36,12 @@ Remove `max-active` to restore the default. An invalid or unreadable setting con
 Optional per-model ceilings use a private `model-limits.json` file in the same scheduler directory. For example, `{"qwen3:latest": 1, "nomic-embed-text": 2}` limits those models to one and two simultaneous requests respectively, across priorities, processes, and inference endpoints. Use integers from 1–64. Model names are case-insensitive and a missing tag means `:latest`; other explicit tags remain separate. Unlisted models retain the global ceiling. Missing configuration restores the default; malformed or unreadable configuration conservatively serializes requests per model. Write the file atomically with mode 0600, as with `max-active`. Lowering a limit does not cancel active work. Saturated models do not prevent eligible queued models from using remaining capacity. Global, reserved interactive, memory, and exclusive constraints remain independent. Update all installed scheduler helpers together.
 
 
-Optional model residency preferences use a private `model-residency-preferences.json` in the same scheduler directory. Set an optional default idle lifetime and per-model overrides in seconds (0–86400, or -1 for indefinite retention). For the format, precedence, and limitations, see [account-wide residency preferences](model-residency.md#account-wide-residency-preferences).
+Optional model residency preferences use a private `model-residency-preferences.json` in the same scheduler directory. Set an optional default idle lifetime and per-model overrides in seconds (0–86400, or -1 for indefinite retention). For the format, precedence, and limitations, see [account-wide residency preferences](inference/model-residency.md#account-wide-residency-preferences).
 
 | Section | What it changes |
 | --- | --- |
 | Message bar, Source control | Commit buttons/hotkeys, Codex co-author icon upload/reset, push toggle, branch strip, sync counts/arrows, labels, whitespace |
-| Commits | Provisional commit prefix and opt-in [sensitive content scanning](commits-and-spellcheck.md#sensitive-content-scanning) |
+| Commits | Provisional commit prefix and opt-in [sensitive content scanning](scm/commits-and-spellcheck.md#sensitive-content-scanning) |
 | Local Inference | Shared Ollama service, system memory reserve, startup prewarming, commit-title backends and models, spellcheck, search, review, and fallback sensitive-scan models |
 | AI | Commit-title behavior, instructions, generation budgets, and fallback preferences |
 | Spellchecker | Draft-title suggestions, filename proposals, post-commit Markdown, manual Spellcheck Only and its saved date-format preference |
@@ -139,8 +139,8 @@ Use the live settings page for remaining settings and effective values; a manual
 
 ### AI GitHub account
 
-Open **Magic Settings → AI GitHub Account**, enter the username, and click **Set up account** to start GitHub CLI sign-in. **Test connection** verifies a saved CLI login. The account is used for automatic AI review replies, the explicit Codex review command, and upstream PR publication when Kefania lacks App access. See [AI review replies](ai-review-reply.md) for authentication and usage.
+Open **Magic Settings → AI GitHub Account**, enter the username, and click **Set up account** to start GitHub CLI sign-in. **Test connection** verifies a saved CLI login. The account is used for automatic AI review replies, the explicit Codex review command, and upstream PR publication when Kefania lacks App access. See [AI review replies](github/ai-review-reply.md) for authentication and usage.
 
 ### Experimental Source Control
 
-In Magic Settings → Source control, enable **Standalone Source Control (experimental)** to display the independent SCM sidebar, or **Standalone History Graph (experimental)** to enable its separate read-only editor. Both are application-level opt-ins and default to off. The graph is available from the native Source Control title bar and the Sweetiebot: Open History Graph command even with the standalone sidebar disabled. Native Source Control and its graph remain available. The regular installer includes the runtime; no development launch is necessary. Use trusted local workspaces. See [the prototype guide](../standalone-scm/README.md) for limitations.
+In Magic Settings → Source control, enable **Standalone Source Control (experimental)** to display the independent SCM sidebar, or **Standalone History Graph (experimental)** to enable its separate read-only editor. Both are application-level opt-ins and default to off. The graph is available from the native Source Control title bar and the Sweetiebot: Open History Graph command even with the standalone sidebar disabled. Native Source Control and its graph remain available. The regular installer includes the runtime; no development launch is necessary. Use trusted local workspaces. See [the prototype guide](../components/scm/README.md) for limitations.

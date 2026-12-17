@@ -393,6 +393,7 @@ function createBulkRepairRuntime(vscode, context, root, selection, api, execute)
         try {
           batch=await require('../merge/batch').createMergeBatch(repairSelection,{
             branchOnly:true,persistentHandoffs:true,confirmPrompt,api,execute,destination:new URL(url).origin+new URL(url).pathname,
+            allowHeadAdvance:!confirmPrompt,
             makePrompt:()=>initialPrompt+'\n\n'+require('../merge/review-policy').statusUpdateInstructions(
               vscode.workspace?.getConfiguration?.('sweetiebot')?.get('mergePostStatusUpdates',false)===true),
             onResult:async result=>mergeDashboardController?.recordLocalResult?.(result),
@@ -413,6 +414,7 @@ function createBulkRepairRuntime(vscode, context, root, selection, api, execute)
             throw Error(state.rateLimit?.message || state.deferred[0]?.reason ||
               'Lindsey could not prepare the PR repair.');
           }
+          const baseSha = batch.state().pullRequests[0].baseSha;
           close=await layout.openInlineRepairRunner(vscode,batch.url,'repair:'+selection.repository+'#'+number);
           if (!close.tab) throw Error('VS Code did not open the PR repair tab.');
           mergeWorkerTabs.set(slot,close.tab);
@@ -428,7 +430,7 @@ function createBulkRepairRuntime(vscode, context, root, selection, api, execute)
             mergeDashboardController?.recordRepairWorker?.(slot,{label:'Repair #'+number,phase:'Resolving',
               numbers:[number],merged:0,total:1});
           }
-          return {done,tab:close.tab,dispose:finish};
+          return {done,tab:close.tab,dispose:finish,baseSha};
         } catch (error) {finish();await done.catch(()=>{});throw error;}
       });
     },

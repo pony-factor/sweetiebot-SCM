@@ -7,6 +7,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { promisify } = require('node:util');
 const { safePatchPath } = require('./patch');
+const { auditTokens } = require('./local-api-evidence');
 
 const exec = promisify(execFile);
 const maxBuffer = 64 * 1024 * 1024;
@@ -37,7 +38,7 @@ async function readSnapshot(root, revision, name) {
 
 // Include whitespace, punctuation, line endings and every Unicode character.
 // Token-level edits distinguish a URL/version change from a nearby prose rewrite.
-const tokens = text => text.match(/\r\n|[\p{L}\p{N}_]+|[ \t]+|[\s\S]/gu) || [];
+const tokens = text => auditTokens(text, part => part.match(/\r\n|[\p{L}\p{N}_]+|[ \t]+|[\s\S]/gu) || []);
 const tokenFile = values => values.map(value => JSON.stringify(value) + '\n').join('');
 
 async function tokenEdits(before, after) {
@@ -193,6 +194,7 @@ async function verifyChangeInventory(root, inventory, final, audit = []) {
     const comparable = file.textual && typeof text(candidate) === 'string';
     const baseDelta = comparable ? await tokenEdits(text(file.base), text(candidate)) : [];
     const differences = new Map();
+    const sourceLines = new Map();
     if (comparable) for (const side of ['topic', 'incoming']) {
       differences.set(side, await tokenEdits(text(file[side]), text(candidate)));
     }
@@ -220,9 +222,26 @@ async function verifyChangeInventory(root, inventory, final, audit = []) {
         nonVerbatim.push({ ...change, path: file.path, ...disposition });
         continue;
       }
-      findings.push({ path: file.path, ...change,
-        reason: stale ? 'Independent edit was omitted; the ancestor tokens remain unchanged.'
-          : 'Change is not retained verbatim and needs a specific, verified disposition.' });
+      let line;
+      if (change.kind === 'text') {
+        if (!sourceLines.has(change.side)) {
+          let currentLine = 1;
+          const lines = tokens(text(file[change.side])).map(token => {
+            const startLine = currentLine;
+            if (token === '\n' || token === '\r\n' || token === '\r') currentLine++;
+            return startLine;
+          });
+          lines.push(currentLine);
+          sourceLines.set(change.side, lines);
+        }
+        line = sourceLines.get(change.side)[change.newStart];
+      }
+      let reason = 'The proposal changed or dropped this edit without explaining how it was handled.';
+      if (stale) reason = 'Independent edit was omitted. The proposal still contains the common ancestor’s text at this location.';
+      else if (disposition) {
+        reason = 'The proposal’s evidence for this edit did not match the proposed contents of ' + evidencePath + '.';
+      }
+      findings.push({ path: file.path, ...change, ...(line === undefined ? {} : { line }), reason });
     }
   }
   if (findings.length) {

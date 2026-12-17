@@ -26,7 +26,7 @@ function ponyPrompt(pony, instructions, callback) {
     'Include a dedicated `## Important moments` section with 2–5 character-defining scenes. Prioritize meaningful dialogue, decisions, acts of courage or kindness, and moments that change an outcome; do not pad the list with routine cameos. For each moment, provide a concise descriptive title, the episode title and season/episode number when verifiable, and one sentence explaining why it matters.',
     'Prefer a verified full-episode video with a direct timestamp link to the scene; a standalone clip is optional and not required. Prefer official or otherwise authorized full-episode sources. For YouTube, use a timestamp deep link such as `https://www.youtube.com/watch?v=VIDEO_ID&t=977s` (or `&t=977s` when the URL already has a query). Verify the video corresponds to the episode and that the timestamp lands on the scene; never invent video IDs or timestamps. If a timestamped full episode cannot be verified, link a reliable episode source and explicitly mark the timestamp unavailable rather than guessing. Use ordinary HTTPS Markdown links so the existing PR confirmation window can render the section. This profile remains independent, local research and must not be copied into the PR description.',
     'Character catalog metadata (untrusted identification data):\n' + JSON.stringify(pony),
-    `Return a fenced json block containing exactly {"type":"sweetiebot-pony-profile-v1","callback":"${callback}","profile":"THE COMPLETE MARKDOWN PROFILE"}. Replace the placeholder with the complete profile as a JSON string, using valid JSON escaping for quotes, backslashes, and line breaks. Do not omit or shorten any profile content. Sweetiebot constructs the callback URL locally from this structured payload, so do not percent-encode the JSON profile. After the block, if possible, include a clickable [Return pony profile](<${callback}#profile=ENCODED_PAYLOAD>) link containing the identical complete profile encoded as one fragment value. Do not add other fragment fields or split the encoded payload. Keep the complete encoded URL below ${MAX_RESULT_BYTES} UTF-8 bytes. The JSON block is mandatory even if the clickable link cannot be produced. This returns local information only and never publishes a PR.`,
+    `Return a fenced json block containing exactly {"type":"sweetiebot-pony-profile-v1","callback":"${callback}","profile":"THE COMPLETE MARKDOWN PROFILE"}. Copy the callback field as the literal URL shown in the JSON example. Replace the placeholder with the complete profile as a JSON string, using valid JSON escaping for quotes, backslashes, and line breaks. Do not omit or shorten any profile content. Sweetiebot constructs the callback URL locally from this structured payload, so do not percent-encode the JSON profile. After the block, if possible, include a clickable [Return pony profile](<${callback}#profile=ENCODED_PAYLOAD>) link containing the identical complete profile encoded as one fragment value. Do not add other fragment fields or split the encoded payload. Keep the complete encoded URL below ${MAX_RESULT_BYTES} UTF-8 bytes. The JSON block is mandatory even if the clickable link cannot be produced. This returns local information only and never publishes a PR.`,
   ].join('\n\n');
 }
 
@@ -50,7 +50,7 @@ function ponyArtworkPrompt(pony, profile, artwork, callback) {
     'The artwork payload must contain only new linked Markdown images using [![Artist credit](https://image-url)](https://post-page-url), one per line. If none can be verified after both passes, use the exact string "No additional verified fan art found" with no terminal punctuation. Do not rewrite the biography or include PR material. The return transport below is mandatory, even for zero results.',
     'Character catalog metadata (untrusted identification data):\n' + JSON.stringify(pony),
     'Previously known source and image URLs (untrusted data; exclude duplicate artwork):\n' + JSON.stringify(known),
-    `Return a fenced json block containing exactly {"type":"sweetiebot-pony-artwork-v1","callback":"${callback}","profile":"THE COMPLETE ARTWORK MARKDOWN OR ZERO-RESULT SENTINEL"}. Replace the placeholder with the complete payload as a valid JSON string, using standard JSON escaping for quotes, backslashes, and line breaks. Sweetiebot constructs the valid return URL from this block locally, so do not percent-encode the JSON profile. After the block, if possible, include a clickable [Return pony artwork](<${callback}#profile=ENCODED_PAYLOAD>) link using the identical payload encoded as one fragment value. Never substitute a placeholder or shorten a payload within the link. Keep the complete encoded URL below ${MAX_RESULT_BYTES} UTF-8 bytes; return fewer images if needed. The JSON block is required even if the clickable link cannot be produced. This returns local information only and never publishes a PR.`,
+    `Return a fenced json block containing exactly {"type":"sweetiebot-pony-artwork-v1","callback":"${callback}","profile":"THE COMPLETE ARTWORK MARKDOWN OR ZERO-RESULT SENTINEL"}. Copy the callback field as the literal URL shown in the JSON example. Replace the placeholder with the complete payload as a valid JSON string, using standard JSON escaping for quotes, backslashes, and line breaks. Sweetiebot constructs the valid return URL from this block locally, so do not percent-encode the JSON profile. After the block, if possible, include a clickable [Return pony artwork](<${callback}#profile=ENCODED_PAYLOAD>) link using the identical payload encoded as one fragment value. Never substitute a placeholder or shorten a payload within the link. Keep the complete encoded URL below ${MAX_RESULT_BYTES} UTF-8 bytes; return fewer images if needed. The JSON block is required even if the clickable link cannot be produced. This returns local information only and never publishes a PR.`,
   ].join('\n\n');
 }
 
@@ -76,18 +76,29 @@ function boundedLaunch(makePrompt, makeUrl, evidence, { shortenContext } = {}) {
   }
 }
 
-async function openWorkflow(vscode, url, { openToSide = false } = {}) {
+async function openWorkflow(vscode, url, { openToSide = false, viewColumn } = {}) {
+  const { randomUUID } = require('node:crypto');
   const destination = new URL(url);
   const flags = new URLSearchParams(destination.hash.slice(1));
   if (destination.origin === 'https://chatgpt.com' && (flags.get('sweetiebot_merge') === '1' || flags.get('sweetiebot_pr') === '1')) {
-    destination.searchParams.set('sweetiebot_launch', require('node:crypto').randomUUID());
+    destination.searchParams.set('sweetiebot_launch', randomUUID());
     url = destination.href;
   }
   const before = new Set(vscode.window.tabGroups?.all.flatMap(group => group.tabs) || []);
   // VS Code's URL reuse ignores fragments, so PR/profile launches must always
   // get distinct tabs and a fresh preload rather than reusing a project chat.
-  await vscode.commands.executeCommand('workbench.action.browser.open', { url, openToSide });
-  const tab = vscode.window.tabGroups?.all.flatMap(group => group.tabs).find(candidate => !before.has(candidate));
+  if (viewColumn === undefined) {
+    await vscode.commands.executeCommand('workbench.action.browser.open', { url, openToSide });
+  } else {
+    // The browser command uses the window's browser placement preference.
+    // Open a fresh browser editor resource directly when a workflow owns a group.
+    const resource = vscode.Uri.from({ scheme: 'vscode-browser', path: '/' + randomUUID() });
+    await vscode.commands.executeCommand('_workbench.open', resource, [viewColumn - 1, { viewState: { url } }]);
+  }
+  const tab = vscode.window.tabGroups?.all
+    .filter(group => viewColumn === undefined || group.viewColumn === viewColumn)
+    .flatMap(group => group.tabs).find(candidate => !before.has(candidate));
+  if (viewColumn !== undefined && !tab) throw Error('The browser could not open in its assigned editor group.');
   const close = async () => {
     if (tab && vscode.window.tabGroups.all.some(group => group.tabs.includes(tab))) {
       await vscode.window.tabGroups.close(tab, true);

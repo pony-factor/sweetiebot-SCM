@@ -611,8 +611,13 @@ function startMergeDashboard(vscode, rawSelection, token, { fetchImpl = globalTh
     }
     activeRefresh = (async () => {
     if (working || disposed || Date.now() < rateLimitedUntil ||
-        require('../github/rate-limit').activeRateLimit(vscode) ||
-        (!force && !isActive())) return;
+        require('../github/rate-limit').activeRateLimit(vscode)) return;
+    if (!force && !isActive()) {
+      // A background tab does not need a full dashboard refresh, but an
+      // authorized batch still needs to retry deferred repair launches.
+      if (config()?.get('mergeAutoRefresh', true) !== false) queueAutomaticRepair(latestBatchState);
+      return;
+    }
     working = true;
     cycle++;
     error = '';
@@ -697,14 +702,13 @@ function startMergeDashboard(vscode, rawSelection, token, { fetchImpl = globalTh
       const ci = config?.get('mergeAutoFixCi', true) === true && deferredCiRepairCandidate(state, pr);
       const conflict = config?.get('mergeAutoFixConflicts', false) === true && deferredConflictRepairCandidate(state, pr);
       const candidate = ci || conflict;
-      if (!candidate || pr.review || launchingActions.has(pr.number)) continue;
+      if (!candidate || pr.review || launchingActions.has(pr.number) ||
+          [...repairWorkers.values()].some(worker => worker.numbers.includes(pr.number))) continue;
       const kind = ci ? 'CI' : 'conflict';
       const preference = ci ? 'mergeAutoFixCi' : 'mergeAutoFixConflicts';
-      const key = kind + ':' + pr.number + ':' + candidate.headSha + (ci ? '' : ':' + candidate.baseSha);
-      if (autoRepairAttempts.has(key)) continue;
-      autoRepairAttempts.add(key);
+      const headKey = kind + ':' + pr.number + ':' + candidate.headSha;
+      if (autoRepairAttempts.has(headKey)) continue;
       launchingActions.add(pr.number);
-      let openedSuccessfully = false;
       publish();
       void (async () => {
         const fresh = await githubGet(readFetch, token, selection.repository, '/pulls/' + pr.number);
@@ -724,6 +728,8 @@ function startMergeDashboard(vscode, rawSelection, token, { fetchImpl = globalTh
         // No repair patch exists yet. Use the current base for the new task and
         // verify any CI failures on the exact selected PR head below.
         const repairCandidate = { ...candidate, baseSha: baseTip.commit.sha };
+        const key = ci ? headKey : headKey + ':' + repairCandidate.baseSha;
+        if (autoRepairAttempts.has(key)) return;
         const checkApi = endpoint => {
           const prefix = 'repos/' + selection.repository;
           if (!endpoint.startsWith(prefix + '/')) throw Error('Unexpected GitHub checks endpoint.');
@@ -744,7 +750,7 @@ function startMergeDashboard(vscode, rawSelection, token, { fetchImpl = globalTh
             }
             if (capacity.runIds.length)
               capacityRetries.set(pr.number, { head: candidate.headSha, runIds: capacity.runIds, key });
-            openedSuccessfully = true;
+            autoRepairAttempts.add(key);
             addEvent(pr, 'action', capacity.runIds.length
               ? 'Retried CI jobs after GitHub could not assign a hosted runner'
               : 'GitHub hosted runner capacity failure · automatic retry already used');
@@ -772,20 +778,21 @@ function startMergeDashboard(vscode, rawSelection, token, { fetchImpl = globalTh
         if (!option) return;
         const opened = await launchAction(vscode, context, rootUri, selection.repository, snapshot,
           {...option,automatic:true},method);
-        openedSuccessfully = opened !== false;
+        if (opened !== false) {
+          // An inline worker may get its slot after another lane advances main.
+          autoRepairAttempts.add(ci ? key : headKey + ':' + (opened?.baseSha || repairCandidate.baseSha));
+        }
         addEvent(pr, opened === false ? 'updated' : 'action',
           opened === false ? 'Automatic ' + kind + ' repair was not opened'
             : 'Automatic ' + kind + (method === 'codex' ? ' repair opened with Codex' : ' repair prompt sent to ChatGPT') +
               ' · merge remains blocked until checks pass',
           ci ? checks.names.join(', ').slice(0, 1000) : 'Resolve compatible intentions from the PR and current base.');
       })().catch(failure => {
-        if (failure.code === 'SWEETIEBOT_REPAIR_PROMPT_UNCONFIRMED') openedSuccessfully = true;
+        // The draft may already have been submitted. Leave it available for inspection.
+        if (failure.code === 'SWEETIEBOT_REPAIR_PROMPT_UNCONFIRMED') autoRepairAttempts.add(headKey);
         if (!disposed) addEvent(pr, 'error', 'Automatic ' + kind + ' repair could not start',
           String(failure.message || failure).slice(0, 1000));
       }).finally(() => {
-        // Failed validation or a canceled/failed launch did not start a repair.
-        // A later status refresh must be able to try again.
-        if (!openedSuccessfully) autoRepairAttempts.delete(key);
         launchingActions.delete(pr.number);
         publish();
       });
@@ -1032,7 +1039,7 @@ function startMergeDashboard(vscode, rawSelection, token, { fetchImpl = globalTh
     if (event.stage === 'pushed' || event.stage === 'checks-passed') void refresh();
   }, recordBatchState(state, { restored = false } = {}) {
     if (state?.repository !== selection.repository || !Array.isArray(state.deferred)) return;
-    latestBatchState = state;
+    latestBatchState = restored ? null : state;
     for (const [number, item] of Object.entries(state.activities || {})) {
       const pr = byNumber.get(Number(number));
       if (!pr || typeof item?.phase !== 'string' || typeof item.message !== 'string') continue;
@@ -1098,9 +1105,9 @@ function startMergeDashboard(vscode, rawSelection, token, { fetchImpl = globalTh
       addEvent(pr, 'blocked', 'Deferred for this batch · other selected PRs can continue', String(item.reason || '').slice(0, 4000));
     }
     publish();
-    queueAutomaticRepair(state);
+    queueAutomaticRepair(latestBatchState);
   }, recordRepairWorker(id, worker) {
-    if (!Number.isInteger(id) || id < 4 || id > 6) return;
+    if (!Number.isInteger(id) || id < 4 || id > 9) return;
     if (worker) repairWorkers.set(id,{...worker,id,kind:'repair'});
     else repairWorkers.delete(id);
     publish();

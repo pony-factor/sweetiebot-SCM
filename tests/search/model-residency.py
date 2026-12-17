@@ -282,7 +282,7 @@ class StartupPrewarmTests(unittest.TestCase):
 
 class ResidencyDocumentationTests(unittest.TestCase):
     def test_admission_budget_matches_scheduler_defaults_and_contract(self):
-        documentation = (ROOT / "docs/model-residency.md").read_text(encoding="utf-8")
+        documentation = (ROOT / "docs/inference/model-residency.md").read_text(encoding="utf-8")
         normalized = " ".join(documentation.split())
         scheduler = (ROOT / "scripts/ollama/scheduler.py").read_text(encoding="utf-8")
 
@@ -312,9 +312,9 @@ class ResidencyDocumentationTests(unittest.TestCase):
                 self.assertIn(phrase, normalized)
 
     def test_residency_policy_is_discoverable_and_documented(self):
-        documentation = (ROOT / "docs/model-residency.md").read_text(encoding="utf-8").lower()
+        documentation = (ROOT / "docs/inference/model-residency.md").read_text(encoding="utf-8").lower()
         index = (ROOT / "docs/index.md").read_text(encoding="utf-8").lower()
-        self.assertIn("[model residency and memory budgeting](model-residency.md)", index)
+        self.assertIn("[model residency and memory budgeting](inference/model-residency.md)", index)
         for phrase in (
             "ten seconds",
             "30-minute default",

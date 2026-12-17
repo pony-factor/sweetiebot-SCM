@@ -21,6 +21,7 @@ import os
 from pathlib import Path
 import plistlib
 import re
+import secrets
 import subprocess
 import sys
 import tempfile
@@ -35,7 +36,8 @@ from sweetiebot_async_commit import (write_journal as _write_journal, read_journ
 from sweetiebot_diagnostics import log_event
 from wrapper_dependencies import runtime_sources
 from sensitive_commit_scan import REPORT_FILE, scan_in_subprocess, scan_snapshot
-from push_protection import BLOCK_PREFIX, REVIEW_NAME, ProtectionIncomplete, git_adapter, read_review, run_git_push
+from push_protection import (BLOCK_PREFIX, REVIEW_NAME, ProtectionIncomplete, current_review, destination_digest,
+                             git_adapter, read_review, run_git_push)
 from sensitive_policy import configured_policy, destination_scopes
 
 MARKER = 'sweetiebot-background-commit.json'
@@ -1811,9 +1813,12 @@ def work(directory, commit_only=False):
                         # Freeze only at dispatch. Subsequent retries belong to an
                         # already authorized push, not to a new interactive commit.
                         job.pop('push_policy', None)
+                        if pushed and not job.get('push_attempt'):
+                            job['push_attempt'] = secrets.token_hex(16)
                         write_journal(file, job)
             if pushed:
                 env = commit_hook_environment()
+                env['SWEETIEBOT_BACKGROUND_PUSH_ATTEMPT'] = job['push_attempt']
                 env.setdefault('GIT_SSH_COMMAND', 'ssh -oBatchMode=yes')
                 publish_sha = job.get('publish_sha', job['sha'])
                 if job.get('expected_push_review'):
@@ -1930,12 +1935,45 @@ def dismiss_merged_push(job_id):
     return True
 
 
-def review_matches_blocked_push(job, review):
+def blocked_publication_matches(job, review):
+    presentation = (review or {}).get('presentation') or {}
     return bool(job and review and job.get('phase') == 'blocked'
                 and job.get('sha') and not job.get('provisional') and requested_push(job)
                 and job.get('error', '').startswith(BLOCK_PREFIX)
-                and review.get('enforcement') == 'review' and review.get('findings') and not review.get('issues')
+                and presentation.get('background') and job.get('push_attempt')
+                and presentation.get('attempt') == job['push_attempt']
+                and presentation['checkout'][1] == destination_digest(job['branch'])
+                and presentation.get('remote') == destination_digest(job['remote'])
+                and presentation['refs'] == [destination_digest(job['destination'])]
                 and review.get('roots') == [job.get('publish_sha', job['sha'])])
+
+
+def review_matches_blocked_push(job, review):
+    return bool(blocked_publication_matches(job, review) and
+                review.get('enforcement') == 'review' and review.get('findings') and not review.get('issues'))
+
+
+def publication_review_status(job, review):
+    if not review or not (review.get('issues') or
+                          (review.get('findings') and review.get('enforcement') != 'audit')):
+        return {}
+    presentation = review.get('presentation')
+    if not presentation or (presentation['background'] and not blocked_publication_matches(job, review)):
+        return {}
+    if not current_review(core.REAL_GIT, review):
+        return {}
+    result = {'sensitivePushReview': review['id'], 'sensitivePushReviewAttempt': review['presentation']['attempt']}
+    if review_matches_blocked_push(job, review):
+        result['sensitivePushReviewJob'] = job['id']
+    return result
+
+
+def pending_review_status(marker, job):
+    status = {}
+    if job and job.get('phase') == 'blocked' and job.get('error', '').startswith(BLOCK_PREFIX):
+        status.update(id=job['id'], sensitivePushBlocked=True, sensitivePushBlockedAttempt=job.get('push_attempt'))
+    status.update(publication_review_status(job, read_review(marker.with_name(REVIEW_NAME))))
+    return status
 
 
 def control(action, expected_id=None, expected_review=None):
@@ -1955,11 +1993,16 @@ def control(action, expected_id=None, expected_review=None):
         if expected_id is not None and (not job or job['id'] != expected_id):
             raise RuntimeError('The queued job changed. Review the current warning.')
         if action == 'retry-reviewed-push':
-            review = read_review(marker.with_name(REVIEW_NAME))
+            review = current_review(core.REAL_GIT, read_review(marker.with_name(REVIEW_NAME)))
             if (not review_matches_blocked_push(job, review) or review.get('id') != expected_review
+                    or review.get('authorizedAttempt', job.get('push_attempt')) != job.get('push_attempt')
                     or review.get('authorizedUntil', 0) <= time.time()):
                 raise RuntimeError('The authorization no longer matches the queued push.')
             job['expected_push_review'] = expected_review
+        elif action == 'cancel-reviewed-push':
+            if job.get('phase') != 'blocked' or job.get('push_attempt') != expected_review:
+                raise RuntimeError('The queued publication attempt changed.')
+            action = 'cancel'
         elif action == 'approve-diff':
             if job['phase'] != 'blocked' or not job.get('diffWarnings') or not job.get('sha'):
                 raise RuntimeError('There is no pending diff warning for this commit.')
@@ -1995,6 +2038,7 @@ def control(action, expected_id=None, expected_review=None):
         elif job['phase'] == 'blocked':
             if action != 'retry-reviewed-push':
                 job.pop('expected_push_review', None)
+                job.pop('push_attempt', None)
             job['phase'] = ('finalizing' if job.get('replacement_sha') else
                             'committed' if job.get('sha') else 'committing' if job['message'] else 'queued')
             job.pop('error', None)
@@ -2174,6 +2218,13 @@ def request_push(request, start=True):
                 continue
             job['push'] = True
             job.pop('push_policy', None)  # Explicit Push overrides the checkbox.
+            if (job['phase'] == 'blocked' and not job.get('provisional') and job.get('sha')
+                    and job.get('error', '').startswith(BLOCK_PREFIX)):
+                # A user explicitly trying again starts a new scan. A saved
+                # review, including a legacy one, cannot authorize this attempt.
+                job['phase'] = 'committed'
+                for key in ('error', 'expected_push_review', 'push_attempt'):
+                    job.pop(key, None)
             write_journal(Path(entry['directory']) / 'job.json', job)
     if start:
         subprocess.Popen([sys.executable, str(Path(__file__).resolve()), '--resume'],
@@ -2327,6 +2378,9 @@ def pr_commit_status(branch):
         status = commit_status(job, record['directory']) if record['kind'] == 'background' else {}
         status.setdefault('id', 'pending')
         if status.get('phase') == 'blocked':
+            review = read_review(record['directory'] / REVIEW_NAME)
+            if review_matches_blocked_push(job, review):
+                status['sensitivePushReviewJob'] = job['id']
             return status
         if not pending:
             pending = status
@@ -2393,10 +2447,20 @@ if __name__ == '__main__':
         elif len(sys.argv) == 4 and sys.argv[1] == '--retry-reviewed-push':
             directory = control('retry-reviewed-push', sys.argv[2], sys.argv[3])
             launch_job(directory)
+        elif len(sys.argv) == 4 and sys.argv[1] == '--cancel-reviewed-push':
+            control('cancel-reviewed-push', sys.argv[2], sys.argv[3])
         elif sys.argv[1:] in (['--retry'], ['--cancel']):
             control(sys.argv[1][2:])
             if sys.argv[1] == '--retry':
                 resume()
+        elif len(sys.argv) == 3 and sys.argv[1] == '--cancel':
+            control('cancel', sys.argv[2])
+        elif sys.argv[1:] == ['--publication-review-status']:
+            # Panel checks require the local journal and Git context only.
+            marker = Path(git('rev-parse', '--absolute-git-dir')) / MARKER
+            entries = queue_entries(marker)
+            job = read_journal(Path(entries[0]['directory']) / 'job.json') if entries else None
+            print(json.dumps(pending_review_status(marker, job)))
         elif sys.argv[1:] == ['--status']:
             marker = Path(git('rev-parse', '--absolute-git-dir')) / MARKER
             reconcile_published_jobs(marker.parent)
@@ -2406,12 +2470,7 @@ if __name__ == '__main__':
             recoverable = status.get('recoverable', False)
             status['titleJobs'] = []
             status['sensitiveScans'] = (read_journal(marker.with_name(REPORT_FILE)) or {}).get('reports', [])
-            push_review = read_review(marker.with_name(REVIEW_NAME))
-            if push_review and (push_review.get('issues') or
-                                (push_review.get('findings') and push_review.get('enforcement') != 'audit')):
-                status['sensitivePushReview'] = push_review.get('id')
-                if review_matches_blocked_push(job, push_review):
-                    status['sensitivePushReviewJob'] = job['id']
+            status.update(pending_review_status(marker, job))
             warning = read_journal(marker.with_name(OLLAMA_WARNING))
             if warning and time.time() - warning.get('time', 0) < 60:
                 status['ollamaWarning'] = warning.get('message')

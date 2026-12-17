@@ -9,20 +9,42 @@ const { promisify } = require('node:util');
 const { chatgptMergeUrl } = require('../codex/chatgpt-project');
 const { applyResolutionHunks, describeConflictHunks, validateResolutionHunks, UNRESOLVED } = require('./conflict-hunks');
 const { createHandoff, promptBytes, MAX_PROMPT_BYTES } = require('./handoff');
+const { createLocalApiEvidence } = require('./local-api-evidence');
 const { safePatchPath } = require('./patch');
 const { migrationReviewPaths, keyedMigrationEvidence, applyKeyedJsonEdits } = require('./semantic-sync');
 const { validateDecisions } = require('./resolution-commits');
-const { openSyncWorkflow } = require('./sync-layout');
+const { openSyncWorkflow, prepareSyncLayout, syncWorkerLayout } = require('./sync-layout');
 const { collectBranchEvidence, inventoryFromSnapshots, readSnapshot, verifyChangeInventory, validateChangeAudit } = require('./sync-audit');
 
 const exec = promisify(execFile);
-const timeout = 20 * 60 * 1000;
+const timeout = 2 * 60 * 60 * 1000;
 const maxFileBytes = 256 * 1024;
 const maxBlobBytes = 32 * 1024 * 1024;
 const isText = bytes => bytes.length <= maxFileBytes && isUtf8(bytes) && !bytes.includes(0);
 // Leave room for model reasoning, complete replies, and structural evidence.
-const targetPromptBytes = 96 * 1024 - 8 * 1024;
+// Reserve space for the first proposal, reconstructed candidate, and audit findings.
+const targetPromptBytes = Math.floor(MAX_PROMPT_BYTES / 2);
 const targetFilesPerRun = 16;
+const maxConcurrentSyncRuns = 4;
+
+// A worker owns its slot through both passes. Only completed reviews free
+// capacity, and queued runs never allocate handoffs or start their timers.
+async function runSyncReviewPool(runs, review, isStopped, onError) {
+  const results = new Array(runs.length);
+  let nextIndex = 0;
+  await Promise.all(Array.from({ length: Math.min(maxConcurrentSyncRuns, runs.length) }, async (_, slot) => {
+    while (!isStopped() && nextIndex < runs.length) {
+      const index = nextIndex++;
+      try {
+        results[index] = await review(runs[index], index, slot);
+      } catch (error) {
+        onError(error);
+        return;
+      }
+    }
+  }));
+  return results;
+}
 
 function conflictText(bytes) {
   if (bytes.length > maxFileBytes || !isUtf8(bytes) || bytes.includes(0)) {
@@ -222,9 +244,8 @@ function planRuns(repository, details, files, keyedMigrations) {
       runs.push(current);
       next = describe(names);
     }
-    if (promptBytes(next.prompt) > MAX_PROMPT_BYTES) {
-      throw Error('A conflict file or related migration exceeds the ChatGPT transport limit: ' + names.join(', '));
-    }
+    // This preliminary plan still contains raw local evidence. Enforce the hard
+    // ceiling only after the final run has been compacted and serialized.
     current = next;
   }
   if (current) runs.push(current);
@@ -258,6 +279,7 @@ async function prepareChatGPTSyncPreview(vscode, repository, { branch, head, tar
   const buildRun = async names => {
     const selected = new Set(names);
     const inventory = { ...changeInventory, files: changeInventory.files.filter(file => selected.has(file.path)) };
+    const localApi = createLocalApiEvidence(inventory);
     const standard = syncPrompt(repository, details, {
       migrations: migrations.filter(migration => [migration.config, migration.source, migration.destination]
         .some(name => selected.has(name))),
@@ -271,7 +293,9 @@ async function prepareChatGPTSyncPreview(vscode, repository, { branch, head, tar
       'For a stageOids entry, base, ours, and theirs are Git blob IDs, not text; null means that side has no file at this path. Choose exactly ours or theirs for the one hunk. Review related paths together for renames and directory moves, inspect exact revisions when needed, and explain retention or deletion and any non-retained blob changes in changeAudit. Return decisions only for paths assigned to this run. Never return custom binary text, concatenate blobs, or invent new paths. A stage-1-only path must be deleted. The local executor reads and verifies the selected object.',
       'Exhaustively inspect the ancestor-to-topic and ancestor-to-incoming changes, full source snapshots, and token-level changes in changeInventory. Review every change ID assigned to this run individually, including formatting, URLs, deletions, and changes outside conflict regions. Git preserves unedited clean files; inspect their dependencies in the available branch evidence. Do not stop at conflict markers or summarize away small edits. If the evidence is scoped to this run, do not assume omitted patches are absent from the integration. If a required dependency cannot be verified or resolved within this preview, stop rather than silently discard behavior.',
       'After drafting the candidate, perform a separate review against both original branches. The local executor independently reconstructs and audits every original token edit. Include a changeAudit array on the result for every change not preserved verbatim: {id,disposition:"adapted",reason:"specific rationale",evidence:"exact excerpt of the final candidate",evidencePath:"optional other audited path"} or {id,disposition:"superseded",reason:"specific competing behavior and why it must replace this change"}. Copy IDs exactly from this run’s changeInventory. Do not explain away a compatible edit that remains unchanged from the ancestor. Include intentional tradeoffs in the file decisions; use an empty array only when every edit is retained verbatim.',
-      JSON.stringify({ ...evidence, branchEvidence: patches, changeInventory: inventory })
+      'For localApiMetadata, each [[LINDSEY_API:...]] reference stands for one exact compressed OpenAPI JSON scalar retained locally. Compare topicChanges and incomingChanges (decoded JSON changes relative to base, with paths as arrays); unchanged decoded values are omitted. References are exact byte identities, not editable source. Use an existing reference verbatim in custom source text or audit evidence; Lindsey restores the original bytes before validation. Never invent a reference or claim to have inspected omitted unchanged values. If distinct competing encoded changes need a new combined scalar, stop rather than discard either change or fabricate compressed data.',
+      JSON.stringify({ ...localApi.compact({ ...evidence, branchEvidence: patches, changeInventory: inventory }),
+        localApiMetadata: localApi.metadata })
     ].join('\n\n');
     let prompt = makePrompt(branchEvidence);
     if (promptBytes(prompt) > targetPromptBytes) {
@@ -287,7 +311,18 @@ async function prepareChatGPTSyncPreview(vscode, repository, { branch, head, tar
         ancestorToHead: await scopedDiff(head, branchEvidence.ancestorToHead),
         ancestorToIncoming: await scopedDiff(target, branchEvidence.ancestorToIncoming) });
     }
-    return { names, inventory, prompt };
+    // Scoped patches still duplicate the exact snapshots and token changes in
+    // the selected inventory. Keep their path manifest locally when needed.
+    if (promptBytes(prompt) > targetPromptBytes) {
+      const manifest = original => ({ paths: original.paths, excludedPathCount: original.excludedPathCount,
+        includedPatchPaths: [], scoped: true, text: '',
+        note: 'Raw patches retained locally; selected files have complete source snapshots and change inventories in this run.' });
+      const compactPrompt = makePrompt({ ancestor: branchEvidence.ancestor,
+        ancestorToHead: manifest(branchEvidence.ancestorToHead),
+        ancestorToIncoming: manifest(branchEvidence.ancestorToIncoming) });
+      if (promptBytes(compactPrompt) < promptBytes(prompt)) prompt = compactPrompt;
+    }
+    return { names, inventory, prompt, localApi };
   };
   // Account for the additional audit evidence when sizing runs, without
   // separating the files participating in a connected semantic migration.
@@ -319,7 +354,7 @@ async function prepareChatGPTSyncPreview(vscode, repository, { branch, head, tar
         next = await buildRun(names);
       }
       if (promptBytes(next.prompt) > MAX_PROMPT_BYTES) {
-        throw Error('Audited conflict evidence exceeds the ChatGPT transport limit: ' + names.join(', '));
+        throw Error('Audited conflict evidence still exceeds the 88 KiB ChatGPT prompt limit after local compaction. Resolve or split this related group locally: ' + names.join(', '));
       }
       current = next;
     }
@@ -413,7 +448,20 @@ async function prepareChatGPTSyncPreview(vscode, repository, { branch, head, tar
     return { candidates, decisions, changeAudit: validateChangeAudit(result.changeAudit) };
   };
   const bridges = [];
-  let bridge, closeBrowser, originalPrompt;
+  const workerCount = Math.min(maxConcurrentSyncRuns, runs.length);
+  const parallel = workerCount > 1;
+  const browsers = new Map();
+  let previousLayout;
+  const closeBrowsers = async () => {
+    const active = [...browsers.values()];
+    browsers.clear();
+    await Promise.allSettled(active.map(close => Promise.resolve().then(close)));
+  };
+  const closeWorkerViews = async () => {
+    await closeBrowsers();
+    if (previousLayout) await vscode.commands.executeCommand('vscode.setEditorLayout', previousLayout);
+  };
+  let receiptOwned = false;
   const disposeBridges = () => { for (const item of bridges.splice(0)) item.dispose(); };
   const reviewIds = changeInventory.files.flatMap(file => file.changes.map(change => change.id)).sort();
   const candidateSnapshot = proposal => new Map(proposal.candidates.map(file => {
@@ -427,21 +475,52 @@ async function prepareChatGPTSyncPreview(vscode, repository, { branch, head, tar
       location: vscode.ProgressLocation.Notification, title: 'Lindsey · Resolve and independently re-review conflicts', cancellable: true
     }, async (progress, token) => {
       let cancelled = token.isCancellationRequested;
-      let cancelRun;
+      let stopped = cancelled;
+      const cancelRuns = new Set();
+      const stopRuns = () => {
+        stopped = true;
+        for (const cancelRun of cancelRuns) cancelRun();
+      };
       const cancel = token.onCancellationRequested(() => {
         cancelled = true;
-        cancelRun?.();
+        stopRuns();
       });
+      // Opening a tab changes editor focus and discovers the new tab by
+      // difference. Queue only that UI operation, not the model reviews.
+      let launchTail = Promise.resolve();
+      const launch = (url, slot) => {
+        const next = launchTail.then(async () => {
+          if (stopped) return;
+          const previous = browsers.get(slot);
+          const close = await openSyncWorkflow(vscode, url, parallel ? slot : undefined);
+          browsers.set(slot, close);
+          // Replace the view before closing it so the editor group stays open.
+          await previous?.();
+        });
+        launchTail = next.catch(() => {});
+        return next;
+      };
       const candidates = [], decisions = [], changeAudit = [];
+      let completed = 0, failure, auditFailure;
       try {
-        for (const [index, run] of runs.entries()) {
-          if (cancelled) return undefined;
-          if (runs.length > 1) progress.report?.({ message: 'Run ' + (index + 1) + ' of ' + runs.length });
+        if (parallel && !stopped) {
+          progress.report?.({ message: 'Reviewing ' + runs.length + ' runs (up to ' + workerCount + ' in parallel)' });
+          previousLayout = await vscode.commands.executeCommand('vscode.getEditorLayout');
+          if (!stopped) await vscode.commands.executeCommand('vscode.setEditorLayout', syncWorkerLayout(workerCount));
+        }
+        const failRun = error => {
+          if (!stopped) {
+            failure = error;
+            stopRuns();
+          }
+        };
+        const results = await runSyncReviewPool(runs, async (run, index, slot) => {
+          if (stopped) return undefined;
           const names = new Set(run.names);
           const runIds = new Set(run.inventory.files.flatMap(file => file.changes.map(change => change.id)));
           const ids = reviewIds.filter(id => runIds.has(id));
           const validate = input => {
-            const proposal = validateRun(input, names);
+            const proposal = validateRun(run.localApi.restoreProposal(input), names);
             if (proposal.changeAudit.some(item => !runIds.has(item.id))) {
               throw Error('Integration audit refers to a change outside this review run.');
             }
@@ -451,16 +530,17 @@ async function prepareChatGPTSyncPreview(vscode, repository, { branch, head, tar
           const result = new Promise((resolve, fail) => { receive = resolve; reject = fail; });
           // The browser can fail to open while the cancellation or expiry is already queued.
           void result.catch(() => {});
-          cancelRun = () => receive(undefined);
+          const cancelRun = () => receive(undefined);
+          cancelRuns.add(cancelRun);
           timer = setTimeout(() => reject(Error('ChatGPT conflict review timed out.')), timeout);
           timer.unref();
           try {
-            originalPrompt = run.prompt;
-            bridge = await createHandoff(undefined, {
+            const originalPrompt = run.prompt;
+            const bridge = await createHandoff(undefined, {
               validate, syncPreview: true,
               async execute(input) {
                 try {
-                  if (cancelled || finished) throw Error('This conflict review run has ended.');
+                  if (stopped || finished) throw Error('This conflict review run has ended.');
                   const first = validate(input);
                   let auditFindings = [];
                   try {
@@ -485,25 +565,36 @@ async function prepareChatGPTSyncPreview(vscode, repository, { branch, head, tar
                     'INDEPENDENT SECOND PASS — challenge the first resolution, do not trust its conclusions. This is a new review of the original ancestor, both branches and the exact proposed output. Find every omitted or changed edit, even tiny URL, punctuation, whitespace, or metadata changes. Check every justification for discarding a change, cross-file dependencies, and newly introduced regressions. Correct the candidate rather than merely approving it. Reconstruct and compare the complete revised candidate again before returning it.',
                     originalPrompt,
                     'Return the same complete versioned resolution JSON, including changeAudit, with two additional fields on the result: reviewOf (the exact digest below) and reviewedChangeIds (every original change ID assigned to this run, exactly once, after individually checking it). The local executor will independently audit the combined final candidate. Never omit or invent an ID. Do not apply anything yourself.',
-                    JSON.stringify({ reviewOf, reviewedChangeIds: ids, firstProposal: input.results[0],
-                      firstCandidate: first.candidates, firstPassAuditFindings: auditFindings })
+                    JSON.stringify(run.localApi.compact({ reviewOf, reviewedChangeIds: ids, firstProposal: input.results[0],
+                      firstCandidate: first.candidates, firstPassAuditFindings: auditFindings }))
                   ].join('\n\n');
                   if (promptBytes(secondPrompt) > MAX_PROMPT_BYTES) {
-                    throw Error('Independent review exceeds the ChatGPT transport limit: ' + run.names.join(', '));
+                    throw Error('Independent review exceeds the 88 KiB ChatGPT prompt limit after local compaction; nothing was applied: ' + run.names.join(', '));
                   }
-                  if (cancelled || finished) throw Error('This conflict review run has ended.');
+                  if (stopped || finished) throw Error('This conflict review run has ended.');
                   const second = await createHandoff(undefined, {
                     validate: validateReview, syncPreview: true,
                     async execute(reviewed) {
                       try {
-                        if (cancelled || finished) throw Error('This conflict review run has ended.');
+                        if (stopped || finished) throw Error('This conflict review run has ended.');
                         const proposal = validateReview(reviewed);
                         // Cross-run evidence can only be verified against the
                         // complete candidate after all runs have returned.
                         if (!proposal.changeAudit.some(item => item.evidencePath && !names.has(item.evidencePath))) {
-                          await verifyChangeInventory(root, run.inventory, candidateSnapshot(proposal), proposal.changeAudit);
+                          try {
+                            await verifyChangeInventory(root, run.inventory, candidateSnapshot(proposal), proposal.changeAudit);
+                          } catch (error) {
+                            if (error.auditFindings && !stopped && !finished) {
+                              receive({ ...proposal, auditFailure: {
+                                stage: runs.length === 1 ? 'Independent review' :
+                                  'Independent review (run ' + (index + 1) + ' of ' + runs.length + ')',
+                                findings: error.auditFindings
+                              } });
+                            }
+                            throw error;
+                          }
                         }
-                        if (cancelled || finished) throw Error('This conflict review run has ended.');
+                        if (stopped || finished) throw Error('This conflict review run has ended.');
                         receive(proposal);
                         return { syncPreview: true };
                       } catch (error) {
@@ -512,7 +603,7 @@ async function prepareChatGPTSyncPreview(vscode, repository, { branch, head, tar
                       }
                     }
                   });
-                  if (cancelled || finished) {
+                  if (stopped || finished) {
                     second.dispose();
                     throw Error('This conflict review run has ended.');
                   }
@@ -530,41 +621,63 @@ async function prepareChatGPTSyncPreview(vscode, repository, { branch, head, tar
               }
             });
             bridges.push(bridge);
-            if (cancelled) return undefined;
+            if (stopped) return undefined;
             bridge.setPrompt(originalPrompt);
             const url = new URL(chatgptMergeUrl('', project));
             url.hash = new URLSearchParams({
               sweetiebot_merge: '1', sweetiebot_sync_preview: '1', return_to: bridge.url
             }).toString();
-            const previousBrowser = closeBrowser;
-            closeBrowser = await openSyncWorkflow(vscode, url.href);
-            await previousBrowser?.().catch(() => {});
-            const batch = await result;
-            if (!batch || cancelled) return undefined;
-            candidates.push(...batch.candidates);
-            decisions.push(...batch.decisions);
-            changeAudit.push(...batch.changeAudit);
+            // Observe expiry or cancellation even while the tab is queued.
+            const opened = launch(url.href, slot);
+            const batch = await Promise.race([result, opened.then(() => result)]);
+            if (!stopped) await opened;
+            if (stopped || !batch) return undefined;
+            if (batch.auditFailure) {
+              auditFailure = batch;
+              stopRuns();
+              return undefined;
+            }
+            completed++;
+            if (runs.length > 1) progress.report?.({ message: completed + ' of ' + runs.length + ' runs reviewed' });
+            return batch;
+          } catch (error) {
+            failRun(error);
+            return undefined;
           } finally {
             finished = true;
             clearTimeout(timer);
-            cancelRun = undefined;
+            cancelRuns.delete(cancelRun);
           }
-          if (index < runs.length - 1) {
-            disposeBridges();
-            bridge = undefined;
-          }
-        }
+        }, () => stopped, failRun);
+        // A queued/in-flight tab open must finish before receipts are
+        // transferred or cleaned up, even if its result settled first.
+        await launchTail;
         if (cancelled) return undefined;
+        if (failure) throw failure;
+        if (auditFailure) return auditFailure;
+        // The pool retains the original run order regardless of completion.
+        for (const batch of results) {
+          if (!batch) throw Error('A conflict review run ended without a proposal.');
+          candidates.push(...batch.candidates);
+          decisions.push(...batch.decisions);
+          changeAudit.push(...batch.changeAudit);
+        }
         if (candidates.length !== files.size || new Set(candidates.map(file => file.path)).size !== files.size ||
             candidates.some(file => !files.has(file.path))) {
           throw Error('Combined conflict review must resolve every candidate file exactly once.');
         }
         const combined = { candidates, decisions: runs.length === 1 ? decisions : combineRunDecisions(decisions),
           changeAudit: validateChangeAudit(changeAudit) };
-        const { nonVerbatim } = await verifyChangeInventory(root, changeInventory,
-          candidateSnapshot(combined), combined.changeAudit);
-        if (cancelled) return undefined;
-        return { ...combined, nonVerbatim };
+        try {
+          const { nonVerbatim } = await verifyChangeInventory(root, changeInventory,
+            candidateSnapshot(combined), combined.changeAudit);
+          return cancelled ? undefined : { ...combined, nonVerbatim };
+        } catch (error) {
+          if (!error.auditFindings) throw error;
+          return cancelled ? undefined : { ...combined, auditFailure: {
+            stage: 'Final integration audit', findings: error.auditFindings
+          } };
+        }
       } finally { cancel.dispose(); }
     });
     if (!proposal) return undefined;
@@ -583,12 +696,27 @@ async function prepareChatGPTSyncPreview(vscode, repository, { branch, head, tar
     }
     if (setReceipt) {
       const owned = bridges.splice(0);
-      setReceipt({ closeBrowser, dispose: () => { for (const item of owned) item.dispose(); } });
-      bridge = undefined; // The local review now owns both browser receipts.
+      setReceipt({
+        closeBrowser: closeBrowsers,
+        ...(parallel && { async prepareResults() {
+          await closeBrowsers();
+          const columns = await prepareSyncLayout(vscode, { preserveGroups: false });
+          previousLayout = undefined;
+          return columns;
+        } }),
+        async dispose() {
+          for (const item of owned) item.dispose();
+          if (parallel) await closeWorkerViews();
+        }
+      });
+      receiptOwned = true; // The local review now owns every run's receipts.
     }
     return { version: 1, branch, head, files: candidates, decisions: proposal.decisions,
-      nonVerbatim: proposal.nonVerbatim };
-  } finally { disposeBridges(); }
+      nonVerbatim: proposal.nonVerbatim, auditFailure: proposal.auditFailure };
+  } finally {
+    disposeBridges();
+    if (!receiptOwned) await closeWorkerViews();
+  }
 }
 
-module.exports = { prepareChatGPTSyncPreview };
+module.exports = { prepareChatGPTSyncPreview, runSyncReviewPool };

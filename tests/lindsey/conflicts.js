@@ -9,9 +9,96 @@ const { createHash } = require('node:crypto');
 const {
   lindseyScript, safeRelative, inspectPreview, applyPreview, generatePreview, offerConflictRecoveryOptions
 } = require('../../extension/merge/lindsey-conflicts');
-const { prepareChatGPTSyncPreview } = require('../../extension/merge/sync-chatgpt');
+const { prepareChatGPTSyncPreview, runSyncReviewPool } = require('../../extension/merge/sync-chatgpt');
+
+{
+  const { deflateSync } = require('node:zlib');
+  const { createHash } = require('node:crypto');
+  const { auditTokens, createLocalApiEvidence } = require('../../extension/merge/local-api-evidence');
+  const { MAX_PROMPT_BYTES, promptBytes } = require('../../extension/merge/handoff');
+  // High-entropy generated metadata, not a repeated-character toy fixture.
+  const data = Array.from({ length: 1500 }, (_, i) => createHash('sha256').update(String(i)).digest('hex'));
+  const encode = description => deflateSync(JSON.stringify({ description, data })).toString('base64');
+  const base = encode('base'), topic = encode('topic');
+  const source = value => '---\napi: ' + value + '\n---\n';
+  const inventory = { files: [{ path: 'generated.api.mdx',
+    base: { text: source(base) }, topic: { text: source(topic) }, incoming: { text: source(base) },
+    changes: [{ before: base, after: topic }] }] };
+  const local = createLocalApiEvidence(inventory);
+  assert.equal(MAX_PROMPT_BYTES, 88 * 1024);
+  assert(promptBytes(JSON.stringify(inventory)) > MAX_PROMPT_BYTES);
+  const compact = local.compact(inventory);
+  assert(promptBytes(JSON.stringify({ compact, metadata: local.metadata })) < MAX_PROMPT_BYTES);
+  assert.deepEqual(local.metadata[0].topicChanges, [{ path: ['description'], before: 'base', after: 'topic' }]);
+  assert.deepEqual(local.metadata[0].incomingChanges, []);
+  const reference = local.metadata[0].ours;
+  assert(compact.files[0].topic.text.includes(reference));
+  assert(!JSON.stringify(compact).includes(topic));
+  const tokenize = text => [...text];
+  assert.deepEqual(auditTokens(source(topic), tokenize), [...'---\napi: ', topic, ...'\n---\n']);
+  const proposal = { results: [{ resolutionHunks: [{ path: 'generated.api.mdx',
+    hunks: [{ index: 0, choice: 'custom', resolved: source(reference) }] }],
+    changeAudit: [{ evidence: reference }] }] };
+  const restored = local.restoreProposal(proposal);
+  assert.equal(restored.results[0].resolutionHunks[0].hunks[0].resolved, source(topic));
+  assert.equal(restored.results[0].changeAudit[0].evidence, topic);
+  assert.equal(proposal.results[0].resolutionHunks[0].hunks[0].resolved, source(reference));
+  const invented = '[[LINDSEY_API:' + '0'.repeat(64) + ']]';
+  assert.throws(() => local.restoreProposal({ results: [{ changeAudit: [{ evidence: invented }] }] }), /Unknown local API reference/);
+}
+
+const { syncWorkerLayout } = require('../../extension/merge/sync-layout');
+
+async function testSyncReviewPool() {
+  const runs = Array.from({ length: 7 }, (_, index) => index);
+  const turn = () => new Promise(resolve => setImmediate(resolve));
+  const gates = new Map(), started = [], slots = [];
+  let active = 0, peak = 0, stopped = false;
+  const review = async (run, index, slot) => {
+    assert.equal(run, index);
+    started.push(index);
+    slots.push(slot);
+    peak = Math.max(peak, ++active);
+    try {
+      await new Promise(resolve => gates.set(index, resolve));
+      return 'review-' + index;
+    } finally { active--; }
+  };
+  const fail = error => { throw error; };
+  const pending = runSyncReviewPool(runs, review, () => stopped, fail);
+  assert.deepEqual(started, [0, 1, 2, 3], 'Four runs start without waiting for a review');
+  gates.get(2)();
+  await turn();
+  assert.deepEqual(started, [0, 1, 2, 3, 4], 'A completed review frees one slot');
+  gates.get(4)();
+  await turn();
+  assert.deepEqual(started, [0, 1, 2, 3, 4, 5]);
+  gates.get(5)();
+  await turn();
+  assert.deepEqual(started, runs);
+  assert.deepEqual(slots, [0, 1, 2, 3, 2, 2, 2], 'Queued runs reuse the slot that finished its review');
+  for (const index of [6, 3, 1, 0]) gates.get(index)();
+  assert.deepEqual(await pending, runs.map(index => 'review-' + index), 'Keep original run order');
+  assert.equal(peak, 4);
+  assert.equal(active, 0);
+
+  started.length = 0;
+  gates.clear();
+  const cancelled = runSyncReviewPool(runs, review, () => stopped, fail);
+  assert.deepEqual(started, [0, 1, 2, 3]);
+  stopped = true;
+  for (const resolve of gates.values()) resolve();
+  await cancelled;
+  assert.deepEqual(started, [0, 1, 2, 3], 'Cancellation must not start queued reviews');
+  assert.equal(active, 0);
+}
 
 async function run() {
+  await testSyncReviewPool();
+  assert.deepEqual(syncWorkerLayout(4), { orientation: 0, groups: [
+    { size: 500, groups: [{ size: 500 }, { size: 500 }] },
+    { size: 500, groups: [{ size: 500 }, { size: 500 }] }
+  ] });
   for (const invalid of ['../../secret', '/tmp/abc', '.git/index', 'a//b', 'a\\b', '']) {
     assert.equal(safeRelative(invalid), false);
   }
@@ -69,11 +156,11 @@ async function run() {
     await assert.rejects(inspectPreview(mockRepo, tmp,
       { ...manifest, files: [{ ...manifest.files[0], path: '../../bad' }] }), /invalid/);
     fs.writeFileSync(path.join(root, 'file.txt'), original);
-    let approve = false, onReview, savedNotes, openedNotes;
+    let approve = false, onReview, savedNotes, openedNotes, rejectAudit = false;
     const layout = { orientation: 0, groups: [{ size: 800 }, { size: 200 }] };
     const syncUI = {
       ViewColumn: { One: 1, Two: 2 },
-      Uri: { file: value => value, joinPath: path.join },
+      Uri: { file: value => value, joinPath: path.join, from: value => value },
       workspace: {
         getConfiguration: () => ({ get: key => {
           assert.equal(key, 'chatgptProjectUrl');
@@ -97,7 +184,7 @@ async function run() {
         async showSaveDialog() { return '/tmp/lindsey-notes.txt'; },
         async showTextDocument(uri, options) { openedNotes = [uri, options.viewColumn]; },
         createWebviewPanel(_type, title, column) {
-          assert.equal(title, 'Confirm branch sync');
+          assert.equal(title, rejectAudit ? 'Review failed integration audit' : 'Confirm branch sync');
           assert.equal(column, 2);
           const subscription = { dispose() {} };
           return {
@@ -166,7 +253,13 @@ async function run() {
       const reviewed = { ...proposal, reviewOf: evidence.reviewOf, reviewedChangeIds: evidence.reviewedChangeIds };
       assert.equal((await post({ ...reviewed, reviewOf: '0'.repeat(64) })).status, 400);
       assert.equal((await post({ ...reviewed, reviewedChangeIds: [...reviewed.reviewedChangeIds, 'invented'] })).status, 400);
-      assert.deepEqual(await (await post(reviewed)).json(), { syncPreview: true });
+      if (rejectAudit) {
+        const response = await post({ ...reviewed, changeAudit: [] });
+        assert.equal(response.status, 409);
+        assert.match((await response.json()).error, /Integration audit rejected/);
+      } else {
+        assert.deepEqual(await (await post(reviewed)).json(), { syncPreview: true });
+      }
     }
     const webUI = {
       ...syncUI, ProgressLocation: { Notification: 15 },
@@ -336,9 +429,9 @@ async function run() {
     webUI.commands.executeCommand = async (command, value, candidatePath, title) => {
       if (['vscode.setEditorLayout', 'workbench.action.focusLastEditorGroup'].includes(command)) return;
       if (command === 'vscode.diff') {
-        assert.equal(path.basename(value), 'delete.txt');
+        assert(['delete.txt', 'empty.txt'].includes(path.basename(value)));
         assert.equal(fs.readFileSync(candidatePath, 'utf8'), '');
-        assert.match(title, /proposes deleting/);
+        if (path.basename(value) === 'delete.txt') assert.match(title, /proposes deleting/);
         return;
       }
       assert.equal(command, 'workbench.action.browser.open');
@@ -373,6 +466,26 @@ async function run() {
       resolutionHunks.find(file => file.path === 'delete.txt').hunks[0].choice = 'theirs';
       await secondPass(await post(), proposal());
     };
+    rejectAudit = true;
+    onReview = async (html, receive) => {
+      assert.match(html, /Unaccounted changes/);
+      assert.match(html, /Independent review failed on \d+ unaccounted changes?/);
+      assert.match(html, /Topic branch · delete\.txt/);
+      assert.match(html, /Topic branch · delete\.txt:1:/);
+      assert.match(html, /edited without a final newline/);
+      assert.match(html, /The proposal changed or dropped this edit without explaining how it was handled/);
+      assert.match(html, /id="apply" type="button" disabled/);
+      await receive({ action: 'apply' });
+      await receive({ action: 'download' });
+      assert.match(savedNotes, /Unaccounted changes/);
+      await receive({ action: 'cancel' });
+      return true;
+    };
+    const unresolved = git('ls-files', '-u');
+    assert.equal(await webPreview(), undefined);
+    assert.equal(git('ls-files', '-u'), unresolved);
+    assert.equal(fs.readFileSync(path.join(root, 'delete.txt'), 'utf8'), survivor);
+    rejectAudit = false;
     onReview = html => {
       assert.match(html, /Delete file/);
       const section = html.slice(html.indexOf('<h2>Discarded changes</h2>'), html.indexOf('</section>', html.indexOf('<h2>Discarded changes</h2>')));
@@ -415,50 +528,115 @@ async function run() {
     for (const name of names) fs.writeFileSync(path.join(root, name), untouched + diff3);
     const batches = [];
     let abortSecondRun = true;
+    let releaseFirst, firstReviewed = false, overlapObserved = false;
+    const activeReviews = [];
     const batchOutput = fs.mkdtempSync(path.join(folder, 'batches-'));
-    webUI.commands.executeCommand = async (command, value) => {
-      if (['vscode.setEditorLayout', 'workbench.action.focusLastEditorGroup'].includes(command)) return;
-      assert.equal(command, 'workbench.action.browser.open');
-      const callback = new URLSearchParams(new URL(value.url).hash.slice(1)).get('return_to');
+    const priorLayout = { orientation: 0, groups: [{ size: 1000 }] };
+    let currentLayout = priorLayout, receipt;
+    const previousTabGroups = webUI.window.tabGroups;
+    webUI.window.tabGroups = {
+      all: Array.from({ length: 4 }, (_, slot) => ({ viewColumn: slot + 1, tabs: [] })),
+      async close(tab) {
+        const group = this.all[tab.slot];
+        group.tabs = group.tabs.filter(candidate => candidate !== tab);
+      }
+    };
+    webUI.commands.executeCommand = async (command, value, editor) => {
+      if (command === 'vscode.getEditorLayout') return currentLayout;
+      if (command === 'vscode.setEditorLayout') {
+        if (value === priorLayout || value.groups[0].size === 800) {
+          assert(webUI.window.tabGroups.all.every(group => !group.tabs.length), 'Close worker views before leaving the worker layout');
+        }
+        currentLayout = value;
+        return;
+      }
+      assert.equal(command, '_workbench.open');
+      assert.equal(value.scheme, 'vscode-browser');
+      assert.notEqual(currentLayout.groups[0].size, 800, 'Worker panes use the full editor area');
+      const [slot, { viewState: { url } }] = editor;
+      const group = webUI.window.tabGroups.all[slot];
+      group.tabs.push({ slot });
+      const callback = new URLSearchParams(new URL(url).hash.slice(1)).get('return_to');
       const raw = await (await fetch(callback + '/prompt')).text();
-      assert(Buffer.byteLength(raw) <= 96 * 1024);
+      assert(Buffer.byteLength(raw) <= 88 * 1024);
       const { prompt } = JSON.parse(raw);
       const { files, changeInventory } = JSON.parse(prompt.slice(prompt.lastIndexOf('\n\n') + 2));
       batches.push(files.map(file => file.path));
+      const runNumber = batches.length;
       assert.deepEqual(fs.readdirSync(batchOutput), [], 'Candidates wait for every run');
-      if (abortSecondRun && batches.length === 2) return cancel();
-      const result = {
-        headSha: base, baseSha: details.target,
-        resolutionHunks: files.map(file => ({ path: file.path, hunks: [{
-          index: 0, choice: file.missingSide ? file.missingSide : 'custom',
-          ...(file.missingSide ? { reason: 'Upstream replaced the generated document.' } : { resolved: 'Combined.\n' })
-        }] })),
-        changeAudit: changeInventory.files.flatMap(file => file.changes.map(change => ({
-          id: change.id, disposition: 'superseded',
-          reason: 'The generated fixture explicitly selects deletion of the superseded document.'
-        }))),
-        decisions: files.map((file, i) => ({ path: file.path, title: '🛠️ Reconcile docs',
-          description: 'Preserve the intended document changes.',
-          ...(i === 0 ? { groupDescription: 'Reconcile documents in run ' + batches.length + '.' } : {}) }))
-      };
-      const post = proposal => fetch(callback, {
-        method: 'POST', headers: { Origin: new URL(callback).origin, 'Content-Type': 'application/json' },
-        body: JSON.stringify({ version: 1, repository, results: [proposal] })
-      });
-      if (batches.length === 2) {
-        const hunks = result.resolutionHunks;
-        assert.equal((await post({ ...result, resolutionHunks: [
-          { ...hunks[0], path: batches[0][0] }, ...hunks.slice(1)
-        ] })).status, 400, 'A run cannot resolve paths assigned to another run');
+      if (runNumber === 2) {
+        assert.equal(firstReviewed, false, 'The second browser opens while the first review is pending');
+        assert.deepEqual(webUI.window.tabGroups.all.slice(0, 2).map(group => group.tabs.length), [1, 1],
+          'Concurrent reviews open in separate editor groups');
+        overlapObserved = true;
+        if (abortSecondRun) { cancel(); releaseFirst?.(); return; }
       }
-      await secondPass(await post(result), result);
+      // Browser opening returns immediately; model callbacks happen later.
+      // Hold the first run until the second has independently completed.
+      const task = (async () => {
+        if (runNumber === 1) {
+          await new Promise(resolve => { releaseFirst = resolve; });
+          if (abortSecondRun) return;
+        }
+        const result = {
+          headSha: base, baseSha: details.target,
+          resolutionHunks: files.map(file => ({ path: file.path, hunks: [{
+            index: 0, choice: file.missingSide ? file.missingSide : 'custom',
+            ...(file.missingSide ? { reason: 'Upstream replaced the generated document.' } : { resolved: 'Combined.\n' })
+          }] })),
+          changeAudit: changeInventory.files.flatMap(file => file.changes.map(change => ({
+            id: change.id, disposition: 'superseded',
+            reason: 'The generated fixture explicitly selects deletion of the superseded document.'
+          }))),
+          decisions: files.map((file, i) => ({ path: file.path, title: '🛠️ Reconcile docs',
+            description: 'Preserve the intended document changes.',
+            ...(i === 0 ? { groupDescription: 'Reconcile documents in run ' + runNumber + '.' } : {}) }))
+        };
+        const post = proposal => fetch(callback, {
+          method: 'POST', headers: { Origin: new URL(callback).origin, 'Content-Type': 'application/json' },
+          body: JSON.stringify({ version: 1, repository, results: [proposal] })
+        });
+        if (runNumber === 2) {
+          const hunks = result.resolutionHunks;
+          assert.equal((await post({ ...result, resolutionHunks: [
+            { ...hunks[0], path: batches[0][0] }, ...hunks.slice(1)
+          ] })).status, 400, 'A run cannot resolve paths assigned to another run');
+        }
+        await secondPass(await post(result), result);
+        if (runNumber === 2) {
+          assert.deepEqual(fs.readdirSync(batchOutput), [], 'No candidate is written before the first review completes');
+          releaseFirst();
+        }
+        if (runNumber === 1) firstReviewed = true;
+      })();
+      activeReviews.push(task);
+      void task.catch(() => { cancel(); releaseFirst?.(); });
     };
-    const batchPreview = () => prepareChatGPTSyncPreview(webUI, repository, details, root, batchOutput);
+    const batchPreview = async () => {
+      // Fail promptly if launches regress to sequential review execution.
+      const timer = setTimeout(() => { cancel(); releaseFirst?.(); }, 5000);
+      try {
+        const proposal = await prepareChatGPTSyncPreview(webUI, repository, details, root, batchOutput,
+          value => { receipt = value; });
+        await Promise.all(activeReviews.splice(0));
+        return proposal;
+      } finally { clearTimeout(timer); }
+    };
     assert.equal(await batchPreview(), undefined);
+    assert.equal(currentLayout, priorLayout, 'Cancellation restores the previous editor layout');
+    assert.equal(overlapObserved, true);
     assert.deepEqual(fs.readdirSync(batchOutput), []);
     abortSecondRun = false;
+    overlapObserved = false;
     batches.length = 0;
     const batched = await batchPreview();
+    assert.notEqual(currentLayout.groups[0].size, 800);
+    assert.deepEqual(await receipt.prepareResults(), { left: 1, right: 2 });
+    assert.deepEqual(currentLayout, layout, 'The combined review uses the 80/20 editor split');
+    await receipt.dispose();
+    webUI.window.tabGroups = previousTabGroups;
+    assert.equal(overlapObserved, true);
+    assert.equal(firstReviewed, true);
     assert(batches.length > 1);
     const expected = [...names, ...deleteConflicts.map(({ name }) => name), ...generated].sort();
     assert.deepEqual(batches.flat().sort(), expected);

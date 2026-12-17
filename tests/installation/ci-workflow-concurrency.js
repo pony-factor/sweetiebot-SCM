@@ -79,8 +79,8 @@ try {
       if (file.startsWith('queue-')) fs.unlinkSync(path.join(fixture, file));
     }
   };
-  write('extension/codex/experimental-sidebar.js', '// standalone');
-  write('tests/codex/experimental-sidebar.js', '// standalone regression');
+  write('components/codex/sidebar.js', '// standalone');
+  write('tests/components/codex/sidebar.js', '// standalone regression');
   const sidebar = commit();
   run(sidebar, 'false');
   for (const name of [

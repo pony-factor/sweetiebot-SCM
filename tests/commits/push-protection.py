@@ -3,8 +3,10 @@
 from pathlib import Path
 import json
 import os
+import select
 import subprocess
 import sys
+import time
 import unittest
 from unittest.mock import patch
 
@@ -13,8 +15,9 @@ sys.path[:0] = [str(ROOT / 'scripts'), str(ROOT)]
 import importaliases
 importaliases.install()
 
-from push_protection import BLOCK_PREFIX, navigate_review, read_review, review_action, review_path, run_git_push
-from sensitive_policy import FILE_POLICY_LIMITS, POLICY_KEY
+from push_protection import (BLOCK_PREFIX, SELF_TEST_SCOPES, assess, navigate_review, publication_environment,
+                             current_review, read_review, review_action, review_path, review_previews, run_git_push)
+from sensitive_policy import FILE_POLICY_LIMITS, POLICY_KEY, destination_scopes
 import background_commit as worker
 from tests.fixtures.background_commit_support import BackgroundCommitFixture
 
@@ -29,6 +32,39 @@ class PublicationTests(BackgroundCommitFixture):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn(BLOCK_PREFIX, result.stderr)
         self.assertNotIn(SYNTHETIC, result.stderr)
+
+    def test_self_test_fixture_exempts_only_registered_blob_at_own_destination(self):
+        fixture = self.repo / 'fixture.txt'
+        fixture.write_text('Synthetic test data\npassword=' + SYNTHETIC + '\n')
+        self.git('add', fixture.name)
+        self.git('commit', '-qm', 'Add synthetic test fixture')
+        approved_commit = self.git('rev-parse', 'HEAD').encode()
+        approved_blob = self.git('rev-parse', 'HEAD:' + fixture.name).encode()
+        _, env = publication_environment()
+
+        with patch('push_protection.SELF_TEST_BLOBS', frozenset({approved_blob})):
+            own = assess('/usr/bin/git', (approved_commit,), (), env, SELF_TEST_SCOPES)
+            self.assertEqual([], own['findings'])
+            self.assertEqual([], own['issues'])
+            other_scope = destination_scopes('https://github.com/fixture/other.git')
+            other = assess('/usr/bin/git', (approved_commit,), (), env, other_scope)
+            self.assertIn('password', {item['rule'] for item in other['findings']})
+
+            fixture.write_text(fixture.read_text() + '\n# Changed fixture\n')
+            self.git('add', fixture.name)
+            self.git('commit', '-qm', 'Edit synthetic test fixture')
+            changed = self.git('rev-parse', 'HEAD').encode()
+            findings = assess('/usr/bin/git', (changed,), (), env, SELF_TEST_SCOPES)['findings']
+            self.assertEqual(['password'], [item['rule'] for item in findings])
+            self.assertNotEqual(approved_blob.decode(), findings[0]['target']['oid'])
+
+            with patch.dict(os.environ, {'GIT_CONFIG_GLOBAL': str(self.root / 'global-git-config')}):
+                self.git('config', '--global', POLICY_KEY, json.dumps({'global': {'customPatterns': [
+                    {'id': 'fixture-password', 'regex': 'password='}
+                ]}}))
+                _, custom_env = publication_environment()
+                findings = assess('/usr/bin/git', (approved_commit,), (), custom_env, SELF_TEST_SCOPES)['findings']
+            self.assertEqual(['custom.fixture-password'], [item['rule'] for item in findings])
 
     def test_history_keeps_secret_deleted_at_tip_and_no_verify_does_not_bypass(self):
         self.git('commit', '-qm', 'Public initial commit')
@@ -125,6 +161,96 @@ class PublicationTests(BackgroundCommitFixture):
                 review_action('/usr/bin/git', 'authorize', review['id'])
         self.assertEqual(self.git('ls-remote', 'origin', 'refs/heads/main').split()[0], baseline)
 
+    def commit_oversized_fixture(self, *, tail=b'', fill=b'.'):
+        demo = self.repo / 'large-fixture.txt'
+        demo.write_bytes(fill * (FILE_POLICY_LIMITS['maxFileBytes'] + 1) + b'\n' + tail)
+        self.git('add', demo.name)
+        self.git('commit', '-qm', 'Add oversized synthetic fixture')
+        return self.git('rev-parse', 'HEAD')
+
+    def test_complete_size_only_review_publishes_original_history_once(self):
+        original = self.commit_oversized_fixture()
+        self.git('rm', '-q', 'large-fixture.txt')
+        self.git('commit', '-qm', 'Remove oversized fixture from the tip')
+        tip = self.git('rev-parse', 'HEAD')
+        blocked = self.push('origin', 'main')
+        self.assert_blocked(blocked)
+        self.assertIn('file-size policy violation', blocked.stderr)
+        self.assertNotIn('sensitive-content finding', blocked.stderr)
+        storage = review_path('/usr/bin/git')
+        review = read_review(storage)
+        self.assertEqual((review['enforcement'], review['issues']), ('review', []))
+        self.assertEqual([row['rule'] for row in review['findings']], ['maximum-file-size'])
+        self.assertEqual(review['findings'][0]['target']['commit'], original)
+        self.assertIn(f"Sweetiebot push review: {review['id']}\n", blocked.stderr)
+        self.assertFalse(self.git('ls-remote', 'origin', 'refs/heads/main'))
+        with patch.dict(os.environ, SWEETIEBOT_EXPECTED_PUSH_REVIEW=review['id']):
+            self.assert_blocked(self.push('origin', 'main'))  # A review ID alone is insufficient.
+        review_action('/usr/bin/git', 'authorize', review['id'])
+        with patch.dict(os.environ, SWEETIEBOT_EXPECTED_PUSH_REVIEW=review['id']):
+            allowed = self.push('origin', 'main')
+        self.assertEqual(allowed.returncode, 0, allowed.stderr)
+        self.assertFalse(storage.exists())
+        self.assertEqual(self.git('ls-remote', 'origin', 'refs/heads/main').split()[0], tip)
+
+    def test_size_approval_is_invalidated_when_snapshot_changes(self):
+        original = self.commit_oversized_fixture()
+        self.assert_blocked(self.push('origin', 'main'))
+        storage = review_path('/usr/bin/git')
+        review = read_review(storage)
+        review_action('/usr/bin/git', 'authorize', review['id'])
+        self.git('commit', '--allow-empty', '-qm', 'Change outgoing snapshot without changing the large blob')
+        with patch.dict(os.environ, SWEETIEBOT_EXPECTED_PUSH_REVIEW=review['id']):
+            self.assert_blocked(self.push('origin', 'main'))
+            self.assertNotEqual(read_review(storage)['id'], review['id'])
+            self.assertNotIn('authorizedUntil', read_review(storage))
+            self.assert_blocked(self.push('origin', original + ':refs/heads/main'))
+        self.assertFalse(self.git('ls-remote', 'origin', 'refs/heads/main'))
+
+    def test_oversized_blob_with_sensitive_content_cannot_be_authorized(self):
+        self.commit_oversized_fixture(tail=b'password=' + SYNTHETIC.encode() + b'\n')
+        result = self.push('origin', 'main')
+        self.assert_blocked(result)
+        self.assertIn('file-size policy violation', result.stderr)
+        self.assertIn('sensitive-content finding', result.stderr)
+        review = read_review(review_path('/usr/bin/git'))
+        self.assertEqual(review['enforcement'], 'block')
+        self.assertEqual({row['rule'] for row in review['findings']}, {'maximum-file-size', 'password'})
+        with self.assertRaisesRegex(RuntimeError, 'can be authorized'):
+            review_action('/usr/bin/git', 'authorize', review['id'])
+
+    def test_oversized_blob_with_incomplete_scan_cannot_be_authorized(self):
+        self.commit_oversized_fixture(fill=b'\0')
+        self.assert_blocked(self.push('origin', 'main'))
+        review = read_review(review_path('/usr/bin/git'))
+        self.assertIn('unsupported-binary', review['issues'])
+        self.assertEqual([row['rule'] for row in review['findings']], ['maximum-file-size'])
+        with self.assertRaisesRegex(RuntimeError, 'only complete scans'):
+            review_action('/usr/bin/git', 'authorize', review['id'])
+
+    def test_size_review_respects_strict_policy_and_scope(self):
+        (self.repo / 'fixture.txt').write_text('Fictional document exceeding the scoped limit.\n')
+        self.git('add', 'fixture.txt')
+        self.git('commit', '-qm', 'Add fictional document')
+        with patch.dict(os.environ, {'GIT_CONFIG_GLOBAL': str(self.root / 'size-policy')}):
+            for enforcement, expected in [('block', 'block'), ('audit', 'review')]:
+                self.git('config', '--global', POLICY_KEY, json.dumps({'global': {
+                    'maxFileBytes': 32, 'enforcement': enforcement
+                }}))
+                result = self.push('origin', 'main')
+                self.assert_blocked(result)
+                review = read_review(review_path('/usr/bin/git'))
+                self.assertEqual((review['enforcement'], review['issues']), (expected, []))
+                self.assertEqual([row['rule'] for row in review['findings']], ['maximum-file-size'])
+                if enforcement == 'block':
+                    with self.assertRaisesRegex(RuntimeError, 'can be authorized'):
+                        review_action('/usr/bin/git', 'authorize', review['id'])
+                else:
+                    review_action('/usr/bin/git', 'authorize', review['id'])
+                    # Without the exact pending retry ID, even the same push needs fresh approval.
+                    self.assert_blocked(self.push('origin', 'main'))
+                    self.assertNotIn('authorizedUntil', read_review(review_path('/usr/bin/git')))
+
     def test_default_blocks_env_files_and_templates_at_any_depth(self):
         names = {'.env', '.env.example', 'config/.env', 'config/nested/.env.production',
                  'config/.env.sample', 'config/.env.template', 'config/.env.dist'}
@@ -190,9 +316,16 @@ class PublicationTests(BackgroundCommitFixture):
         self.git('commit', '-qm', 'Clean initial commit')
         self.assertEqual(self.push('origin', 'main').returncode, 0)
         self.git('tag', '-a', 'fixture-tag', '-m', 'password=' + SYNTHETIC)
-        self.assert_blocked(self.push('origin', 'refs/tags/fixture-tag'))
         self.git('commit', '--allow-empty', '-qm', 'password=' + SYNTHETIC)
-        self.assert_blocked(self.push('origin', 'main'))
+        for ref, kind in [('refs/tags/fixture-tag', 'tag'), ('main', 'commit')]:
+            self.assert_blocked(self.push('origin', ref))
+            review = read_review(review_path('/usr/bin/git'))
+            index = next(i for i, row in enumerate(review['findings'])
+                         if row['rule'] == 'password' and row['target']['kind'] == kind)
+            previews = review_previews('/usr/bin/git', review['id'])
+            preview = previews['findings'][index]
+            self.assertEqual(previews['lines'][preview['lineId']], 'password=' + SYNTHETIC)
+            self.assertEqual(preview['span'], [len('password='), len('password=' + SYNTHETIC)])
 
     def test_preserves_repository_hook_for_clean_push_and_can_skip_only_repository_hook(self):
         hook = self.repo / '.git' / 'hooks' / 'pre-push'
@@ -217,13 +350,15 @@ class PublicationTests(BackgroundCommitFixture):
         self.git('commit', '-qm', 'Public initial commit')
         self.assertEqual(self.push('origin', 'main').returncode, 0)
         demo = self.repo / 'fixture-review.txt'
-        demo.write_text('password=' + SYNTHETIC + '\n')
+        context = 'password="' + SYNTHETIC + '" # <script>synthetic context</script>'
+        demo.write_text('\n'.join([context] * 36) + '\n')
         self.git('add', demo.name)
         self.git('commit', '-qm', 'Synthetic sensitive change')
         introduced = self.git('rev-parse', 'HEAD')
         demo.unlink()
         self.git('add', '-u')
         self.git('commit', '-qm', 'Remove synthetic change')
+        demo.write_text('Unrelated working copy')
         blocked = self.push('origin', 'main')
         self.assert_blocked(blocked)
         storage = review_path('/usr/bin/git')
@@ -237,6 +372,29 @@ class PublicationTests(BackgroundCommitFixture):
         index = next(i for i, item in enumerate(review['findings']) if item['rule'] == 'password')
         target = navigate_review('/usr/bin/git', review['id'], index)
         self.assertEqual((target['commit'], target['path']), (introduced, demo.name))
+        replacement = self.git('hash-object', '-w', demo.name)
+        self.git('replace', target['oid'], replacement)
+        with patch('push_protection.git_read', wraps=sys.modules['push_protection'].git_read) as read:
+            previews = review_previews('/usr/bin/git', review['id'])
+        reads = [call.args[1] for call in read.call_args_list]
+        self.assertEqual(sum(args[:2] == ['cat-file', '--batch'] for args in reads), 1)
+        matches = [previews['findings'][i] for i, finding in enumerate(review['findings'])
+                   if finding['rule'] == 'password']
+        self.assertEqual(len(matches), 36)
+        self.assertTrue(all(preview['path'] == demo.name for preview in matches))
+        for preview in matches:
+            line = previews['lines'][preview['lineId']]
+            first, last = preview['span']
+            self.assertEqual(line, context)
+            self.assertEqual(line[first:last], SYNTHETIC)
+        self.assertEqual(storage.read_text(), raw)
+        command = [sys.executable, str(ROOT / 'scripts/sensitive/push-protection.py'), '--review-previews',
+                   '/usr/bin/git', review['id']]
+        result = subprocess.run(command, cwd=self.repo, capture_output=True, check=True, text=True)
+        self.assertEqual(result.stderr, '')
+        self.assertEqual(json.loads(result.stdout), previews)
+        with self.assertRaisesRegex(RuntimeError, 'review no longer matches'):
+            review_previews('/usr/bin/git', 'f' * 64)
         rescanned = review_action('/usr/bin/git', 'rescan', review['id'])
         self.assertEqual(rescanned['id'], review['id'])
         review_action('/usr/bin/git', 'authorize', review['id'])
@@ -248,6 +406,169 @@ class PublicationTests(BackgroundCommitFixture):
         self.git('init', '--bare', '-q', str(self.root / 'different-remote'))
         self.git('remote', 'add', 'other', str(self.root / 'different-remote'))
         self.assert_blocked(self.push('other', 'main'))
+
+    def test_review_preview_unavailable_sources_and_unicode_locations(self):
+        demo = self.repo / 'unicode-fixture.txt'
+        context = '  ﬃ 😀 password="' + SYNTHETIC + '"  '
+        demo.write_bytes(('header\r\n' + context + '\r\n').encode('utf-16'))
+        binary = self.repo / 'binary-fixture.dat'
+        binary.write_bytes(b'\x00\xff\x01')
+        self.git('add', demo.name, binary.name)
+        self.git('commit', '-qm', 'Synthetic encoding fixtures')
+        self.assert_blocked(self.push('origin', 'main'))
+        review = read_review(review_path('/usr/bin/git'))
+        text_finding = next(row for row in review['findings'] if row['rule'] == 'password')
+        binary_target = {**text_finding['target'], 'oid': self.git('rev-parse', 'HEAD:' + binary.name), 'pathId': ''}
+
+        def variant(location=None, **target):
+            return {**text_finding, 'target': {**text_finding['target'], **target},
+                    'location': {**text_finding['location'], **(location or {})}}
+
+        record = {**review, 'findings': [text_finding, text_finding, variant({'line': 999}),
+                                       variant({'encoding': 'embedded-metadata'}),
+                                       variant({'encoding': 'pdf-text'}), variant(**binary_target),
+                                       variant(oid='f' * 40)]}
+        with patch('push_protection.read_review', return_value=record):
+            previews = review_previews('/usr/bin/git', review['id'])
+        self.assertEqual(previews['lines'], [context])
+        first, duplicate, *unavailable = previews['findings']
+        self.assertEqual(first, duplicate)
+        self.assertEqual(first['column'], context.index(SYNTHETIC) + 1)
+        self.assertEqual(first['span'], [context.index(SYNTHETIC) + 1, context.index(SYNTHETIC) + 1 + len(SYNTHETIC)])
+        self.assertEqual([preview['reason'] for preview in unavailable],
+                         ['line', 'metadata', 'media', 'binary', 'snapshot'])
+
+    def test_panel_claim_survives_close_and_host_exit_and_is_scoped_to_the_worktree(self):
+        self.git('commit', '-qm', 'Public initial commit')
+        self.assertEqual(self.push('origin', 'main').returncode, 0)
+        (self.repo / 'story.txt').write_text('password=' + SYNTHETIC + '\n')
+        self.git('commit', '-qam', 'Synthetic review')
+        self.assert_blocked(self.push('origin', 'main'))
+        storage = review_path('/usr/bin/git')
+        first = read_review(storage)
+        command = [sys.executable, str(ROOT / 'scripts/sensitive/push-protection.py')]
+
+        def args(record, mode):
+            return [*command, '--hold-review-panel', '/usr/bin/git',
+                    record['id'], record['presentation']['attempt'], mode]
+
+        def claim(record, mode, cwd=self.repo):
+            process = subprocess.Popen(args(record, mode), cwd=cwd, stdin=subprocess.PIPE,
+                                       stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+            self.addCleanup(process.wait, timeout=10)
+            self.addCleanup(lambda: process.kill() if process.poll() is None else None)
+            self.assertTrue(select.select([process.stdout], [], [], 10)[0], 'Timed out waiting for the panel lease')
+            self.assertEqual(process.stdout.readline(), 'claimed\n')
+            return process
+
+        def denied(record, mode='auto', cwd=self.repo):
+            result = subprocess.run(args(record, mode), input='', cwd=cwd, capture_output=True, text=True, timeout=10)
+            self.assertEqual((result.returncode, result.stdout), (0, ''))
+
+        owner = claim(first, 'auto')
+        denied(first, 'auto')
+        denied(first, 'explicit')
+        worktree = self.root / 'linked'
+        self.git('worktree', 'add', '-qb', 'linked', str(worktree))
+        denied(first, 'explicit', cwd=worktree)
+        with patch.dict(os.environ, SWEETIEBOT_NATIVE_PUSH_ATTEMPT=first['presentation']['attempt']):
+            linked = run_git_push('/usr/bin/git', ['push', 'origin', 'linked'], cwd=worktree,
+                                  capture_output=True, text=True)
+        self.assert_blocked(linked)
+        linked_record = read_review(Path(self.git('rev-parse', '--absolute-git-dir', cwd=worktree)) / storage.name)
+        peer = claim(linked_record, 'auto', cwd=worktree)
+        peer.communicate('', timeout=10)
+        owner.communicate('', timeout=10)  # Closing an editor releases ownership.
+        denied(first)  # A new host cannot claim the same attempt automatically.
+        reopened = claim(first, 'explicit')
+        reopened.kill()  # An extension host can also disappear without disposing its panels.
+        reopened.communicate(timeout=10)
+        denied(first)
+        self.assertEqual(read_review(storage), first)
+        self.assertNotIn('authorizedUntil', first)
+
+        self.git('switch', '-qc', 'different-branch')  # Same commit, different branch identity.
+        denied(first, 'explicit')
+        self.git('switch', '-q', 'main')
+        self.git('remote', 'set-url', '--push', 'origin', str(self.root / 'other-destination'))
+        denied(first, 'explicit')
+        self.git('config', '--unset', 'remote.origin.pushurl')
+        superseded = claim(first, 'explicit')
+        self.git('commit', '--allow-empty', '-qm', 'Supersede the checkout tip')
+        denied(first, 'explicit')
+        self.assert_blocked(self.push('origin', 'main'))
+        latest = read_review(storage)
+        self.assertNotEqual(latest['presentation']['attempt'], first['presentation']['attempt'])
+        denied(first, 'explicit')
+        replacement = claim(latest, 'auto')
+        self.assertEqual(superseded.wait(timeout=10), 0, 'The old host released the worktree before presenting the replacement')
+        superseded.communicate()
+        replacement.communicate('', timeout=10)
+        history = storage.parent / 'sweetiebot-push-review-history'
+        self.assertTrue((history / (first['id'] + '.json')).is_file())
+        self.assertNotIn('authorizedUntil', read_review(history / (latest['id'] + '.json')))
+        with self.assertRaisesRegex(RuntimeError, 'publication attempt is no longer current'):
+            review_action('/usr/bin/git', 'authorize', latest['id'], first['presentation']['attempt'])
+        attempt = latest['presentation']['attempt']
+        review_action('/usr/bin/git', 'authorize', latest['id'], attempt)
+        with patch.dict(os.environ, SWEETIEBOT_EXPECTED_PUSH_REVIEW=latest['id'],
+                        SWEETIEBOT_NATIVE_PUSH_ATTEMPT=first['presentation']['attempt']):
+            self.assert_blocked(self.push('origin', 'main'))
+        with patch.dict(os.environ, SWEETIEBOT_EXPECTED_PUSH_REVIEW=latest['id'],
+                        SWEETIEBOT_NATIVE_PUSH_ATTEMPT=attempt):
+            self.assertEqual(self.push('origin', 'main').returncode, 0)
+        self.assertFalse(storage.exists())
+        self.assertTrue((history / (latest['id'] + '.json')).is_file())
+
+    def test_cancelled_background_review_cannot_reappear_from_its_saved_scan(self):
+        self.git('commit', '-qm', 'Public initial commit')
+        self.assertEqual(self.push('origin', 'main').returncode, 0)
+        (self.repo / 'story.txt').write_text('password=' + SYNTHETIC + '\n')
+        self.git('add', 'story.txt')
+        directory = self.queue(push=True)
+        worker.work(directory)
+        job = self.job(directory)
+        storage = review_path('/usr/bin/git')
+        review = read_review(storage)
+        self.assertEqual(worker.publication_review_status(job, review)['sensitivePushReviewJob'], job['id'])
+        self.git('switch', '-qc', 'other-branch')
+        self.assertEqual(worker.publication_review_status(job, review), {})
+        self.git('switch', '-q', 'main')
+        self.assertTrue(worker.request_push({'branch': 'main'}, start=False)['queued'])
+        self.assertEqual(worker.publication_review_status(self.job(directory), review), {})
+        worker.work(directory)
+        new_review = read_review(storage)
+        self.assertNotEqual(new_review['presentation']['attempt'], review['presentation']['attempt'])
+        status_command = [sys.executable, str(ROOT / 'scripts/commits/background.py'), '--publication-review-status']
+        status = json.loads(subprocess.check_output(status_command, text=True, timeout=10))
+        self.assertEqual(status['sensitivePushBlockedAttempt'], new_review['presentation']['attempt'])
+        self.assertEqual(status['sensitivePushReviewJob'], job['id'])
+        with self.assertRaisesRegex(RuntimeError, 'attempt changed'):
+            worker.control('cancel-reviewed-push', job['id'], review['presentation']['attempt'])
+        worker.control('cancel-reviewed-push', job['id'], new_review['presentation']['attempt'])
+        self.assertEqual(self.job(directory)['phase'], 'cancelled')
+        self.assertEqual(json.loads(subprocess.check_output(status_command, text=True, timeout=10)), {})
+        self.assertEqual(worker.publication_review_status(self.job(directory), read_review(storage)), {})
+        self.assertIsNotNone(current_review('/usr/bin/git', read_review(storage)))
+        self.assertNotIn('authorizedUntil', read_review(storage))
+        self.assertFalse(worker.review_matches_blocked_push({**job, 'push_attempt': 'a' * 32}, review))
+
+    def test_native_attempt_keeps_its_checkout_when_git_negotiation_outlives_a_branch_switch(self):
+        self.git('commit', '-qm', 'Public initial commit')
+        self.assertEqual(self.push('origin', 'main').returncode, 0)
+        (self.repo / 'story.txt').write_text('password=' + SYNTHETIC + '\n')
+        self.git('commit', '-qam', 'Synthetic review')
+        directory = self.root / 'prepared-hook'
+        directory.mkdir()
+        scanner = ROOT / 'scripts/sensitive/push-protection.py'
+        args = json.loads(subprocess.check_output([sys.executable, str(scanner), '--prepare', '/usr/bin/git',
+                                                  str(directory), 'push', 'origin', 'main'], text=True))
+        self.git('switch', '-qc', 'different-branch')
+        self.assert_blocked(subprocess.run(['/usr/bin/git', *args], capture_output=True, text=True))
+        review = read_review(review_path('/usr/bin/git'))
+        self.assertIsNone(current_review('/usr/bin/git', review))
+        self.git('switch', '-q', 'main')
+        self.assertEqual(current_review('/usr/bin/git', review), review)
 
     def test_inspected_merge_plan_scans_and_consumes_review_without_publishing(self):
         self.git('commit', '-qm', 'Public initial commit')
@@ -288,6 +609,29 @@ class PublicationTests(BackgroundCommitFixture):
         self.assertEqual(self.git('ls-remote', 'origin', 'refs/heads/main').split()[0], base,
                          'Inspection never publishes the proposed commit')
 
+    def test_size_approval_for_inspected_plan_binds_to_publication_request(self):
+        self.git('commit', '-qm', 'Public baseline')
+        self.assertEqual(self.push('origin', 'main').returncode, 0)
+        base = self.git('rev-parse', 'HEAD')
+        (self.repo / 'fixture.txt').write_text('Fictional document exceeding the scoped limit.\n')
+        self.git('add', 'fixture.txt')
+        self.git('commit', '-qm', 'Add fictional document')
+        tip = self.git('rev-parse', 'HEAD')
+        command = [sys.executable, str(ROOT / 'scripts' / 'sensitive' / 'push-protection.py'),
+                   '--inspect-plan', '/usr/bin/git', self.git('remote', 'get-url', 'origin'), tip, base,
+                   f'refs/sweetiebot/merge-plan/pr-12/{tip}', 'refs/heads/main']
+        with patch.dict(os.environ, {'GIT_CONFIG_GLOBAL': str(self.root / 'size-policy')}):
+            self.git('config', '--global', POLICY_KEY, json.dumps({'global': {'maxFileBytes': 32}}))
+            self.assert_blocked(subprocess.run([*command, 'a' * 64], capture_output=True, text=True))
+            storage = review_path('/usr/bin/git')
+            review = read_review(storage)
+            self.assertEqual([row['rule'] for row in review['findings']], ['maximum-file-size'])
+            review_action('/usr/bin/git', 'authorize', review['id'])
+            with patch.dict(os.environ, SWEETIEBOT_EXPECTED_PUSH_REVIEW=review['id']):
+                self.assert_blocked(subprocess.run([*command, 'b' * 64], capture_output=True, text=True))
+                self.assertNotEqual(read_review(storage)['id'], review['id'])
+                self.assert_blocked(subprocess.run([*command, 'a' * 64], capture_output=True, text=True))
+
     def test_incomplete_review_cannot_be_authorized(self):
         (self.repo / 'unknown.bin').write_bytes(b'\0opaque synthetic input')
         self.git('add', 'unknown.bin')
@@ -314,18 +658,33 @@ class PublicationTests(BackgroundCommitFixture):
 
         review = read_review(review_path('/usr/bin/git'))
         self.assertTrue(worker.review_matches_blocked_push(job, review))
+        pr_status = worker.pr_commit_status('main')
+        self.assertEqual(pr_status['phase'], 'blocked')
+        self.assertEqual(pr_status['sensitivePushReviewJob'], job['id'])
+        for changes in ({'issues': ['decode-limit']}, {'enforcement': 'block'}, {'roots': ['a' * 40]}):
+            with self.subTest(changes=changes), patch.object(worker, 'read_review', return_value={**review, **changes}):
+                self.assertNotIn('sensitivePushReviewJob', worker.pr_commit_status('main'))
         with self.assertRaisesRegex(RuntimeError, 'authorization no longer matches'):
             worker.control('retry-reviewed-push', job['id'], review['id'])
-        review_action('/usr/bin/git', 'authorize', review['id'])
+        review_action('/usr/bin/git', 'authorize', review['id'], review['presentation']['attempt'])
         with self.assertRaisesRegex(RuntimeError, 'queued job changed'):
             worker.control('retry-reviewed-push', 'different-job', review['id'])
         with self.assertRaisesRegex(RuntimeError, 'authorization no longer matches'):
             worker.control('retry-reviewed-push', job['id'], 'a' * 64)
         self.assertEqual(self.job(directory)['phase'], 'blocked')
-        self.assertEqual(worker.control('retry-reviewed-push', job['id'], review['id']), directory)
-        worker.work(directory)
+        command = [sys.executable, str(ROOT / 'scripts' / 'commits' / 'background.py')]
+        queued_status = json.loads(subprocess.check_output([*command, '--status'], text=True, timeout=10))
+        self.assertEqual(queued_status['sensitivePushReviewJob'], job['id'])
+        self.assertEqual(queued_status['sensitivePushReview'], review['id'])
+        subprocess.run([*command, '--retry-reviewed-push', job['id'], review['id']], check=True, timeout=10)
+
+        deadline = time.monotonic() + 10
+        while self.job(directory)['phase'] not in ('done', 'blocked') and time.monotonic() < deadline:
+            time.sleep(0.05)
         self.assertEqual(self.job(directory)['phase'], 'done')
+        self.assertFalse(review_path('/usr/bin/git').exists())
         self.assertEqual(self.git('ls-remote', 'origin', 'refs/heads/main').split()[0], job['sha'])
+        self.assertEqual(worker.pr_commit_status('main'), {})
 
 
 if __name__ == '__main__':

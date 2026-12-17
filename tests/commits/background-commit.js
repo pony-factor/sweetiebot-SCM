@@ -47,6 +47,12 @@ async function run() {
     state: { HEAD: { name: 'topic' }, indexChanges: [], mergeChanges: [] },
     async status() { statusCalls++; },
   };
+  const repositories = [repository];
+  const gitEvents = new EventEmitter();
+  const gitApi = { repositories, getRepository: () => repository,
+    onDidOpenRepository(listener) { gitEvents.on('open', listener); return { dispose: () => gitEvents.off('open', listener) }; },
+    onDidCloseRepository(listener) { gitEvents.on('close', listener); return { dispose: () => gitEvents.off('close', listener) }; }
+  };
   const sandbox = vm.createContext({
     module: { exports: {} },
     setTimeout(callback, delay) {
@@ -86,9 +92,9 @@ async function run() {
               return;
             }
           } else {
-            assert(args.includes('--status'));
+            assert(args.includes('--status') || args.includes('--publication-review-status'));
           }
-          callback(null, JSON.stringify(status));
+          callback(null, JSON.stringify(_options.cwd === root.fsPath ? status : {}));
         }
       }, spawn(_exe, args) {
         if (args.includes('--resume')) resumes++;
@@ -133,7 +139,7 @@ async function run() {
   vm.runInContext(fs.readFileSync(require.resolve('../../extension/commits/background'), 'utf8'), sandbox);
   const vscode = {
     Uri: { from: uri => uri, joinPath: (_uri, name) => ({ fsPath: '/extension/' + name }) },
-    extensions: { getExtension: () => ({ async activate() { return { getAPI: () => ({ repositories: [repository], getRepository: () => repository }) }; } }) },
+    extensions: { getExtension: () => ({ async activate() { return { getAPI: () => gitApi }; } }) },
     workspace: {
       getConfiguration: () => ({
         get: (key, fallback) => key === 'repositoryPushPreferences' ? { '/repo': pushEnabled, ...preferences } : fallback,
@@ -199,10 +205,17 @@ async function run() {
       async update(key, value) { globalState.set(key, value); }
     }
   };
-  sandbox.module.exports.registerBackgroundCommit(vscode, context, async (uri, _record, retry, reviewId) => {
-    pushReviews.push({ uri, retry, reviewId });
+  sandbox.module.exports.registerBackgroundCommit(vscode, context, async (uri, _record, retry, options) => {
+    pushReviews.push({ uri, retry, reviewId: options?.expectedId, attempt: options?.attempt,
+      automatic: options?.automatic, validate: options?.validate });
   });
   await new Promise(setImmediate);
+  const freshRoot = { scheme: 'file', fsPath: '/fresh-checkout' };
+  const preference = commands.get('sweetiebot.pushAfterCommit');
+  assert.equal(await preference(freshRoot), false, 'a fresh installation starts with Push off');
+  assert.equal(policyModule.exports.getDefaultPushAfterCommit(vscode), false,
+    'the initial default is off before the first opt-in');
+  assert.equal(await preference(root), false, 'an explicitly disabled checkout remains disabled');
   status = { ollamaWarning: 'Ollama is not installed. Install Ollama to generate commit titles.' };
   poll();
   await new Promise(setImmediate);
@@ -289,12 +302,15 @@ async function run() {
     'preparation reuses the verified Git state');
   const policy = jobs[0].pushPolicy;
   assert.equal(JSON.parse(policyFiles.get(policy)).enabled, false);
+  await preference(root, true);
+  assert.equal(JSON.parse(policyFiles.get(policy)).enabled, true, 'enabling Push updates an already queued job');
+  assert.equal(await preference(freshRoot), false, 'the first opt-in does not turn on an already initialized checkout');
+  await preference(root, false);
+  assert.equal(JSON.parse(policyFiles.get(policy)).enabled, false, 'disabling Push updates an already queued job');
   pushEnabled = true;
   configurationChanged({ affectsConfiguration: key => key === 'sweetiebot.repositoryPushPreferences' });
-  assert.equal(JSON.parse(policyFiles.get(policy)).enabled, true, 'enabling Push updates an already queued job');
+  assert.equal(JSON.parse(policyFiles.get(policy)).enabled, false, 'configuration changes do not override a window choice');
   pushEnabled = false;
-  configurationChanged({ affectsConfiguration: key => key === 'sweetiebot.repositoryPushPreferences' });
-  assert.equal(JSON.parse(policyFiles.get(policy)).enabled, false, 'disabling Push updates an already queued job');
   assert.equal(jobs[0].expectedTree, 'a'.repeat(40),
     'the approved staged tree must reach the Python commit worker');
   assert.deepEqual(jobs[0].validatedSnapshot, snapshotFor('a'.repeat(40)),
@@ -446,34 +462,99 @@ async function run() {
   assert.equal(noticeTimers[1].cancelled, true, 'early completion cancels the one-second timer');
 
   status = { id: 'reviewed-job', phase: 'blocked', sensitivePushReview: 'b'.repeat(64),
-    sensitivePushReviewJob: 'reviewed-job', hasLocalCommit: true };
+    sensitivePushReviewJob: 'reviewed-job', hasLocalCommit: true, sensitivePushBlocked: true,
+    sensitivePushReviewAttempt: 'a'.repeat(32), sensitivePushBlockedAttempt: 'a'.repeat(32) };
   poll();
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(pushReviews.length, 1);
-  const review = pushReviews[0];
+  await commands.get('sweetiebot.reviewSensitivePush')(root);
+  const review = pushReviews[1];
   assert.equal(review.uri, root);
+  assert.equal(review.attempt, pushReviews[0].attempt);
+  assert.equal(pushReviews[0].automatic, true);
+  assert.equal(review.automatic, false);
   assert.equal(review.reviewId, status.sensitivePushReview);
+  assert.equal(await review.validate(review.reviewId, review.attempt), true);
   await review.retry(false);
   assert.deepEqual(reviewedRetries, [], 'Closing the review does not start a push');
   await review.retry(true, review.reviewId);
   assert.deepEqual(reviewedRetries, [{ root: '/repo', jobId: 'reviewed-job', reviewId: review.reviewId }]);
 
-  // Independent windows can both show the exact same repository.
-  status = {};
+  // Opening or reloading a window while the attempt is already blocked offers
+  // only the explicit action in that window, even if it missed every earlier poll.
   const otherCommands = new Map();
   const otherVscode = { ...vscode, commands: { ...vscode.commands,
     registerCommand(id, handler) { otherCommands.set(id, handler); return { dispose() {} }; }
   } };
+  const otherReviews = [];
+  const invalidated = [];
+  const otherShow = async (_uri, _record, _retry, options) => otherReviews.push(options);
+  otherShow.invalidate = root => invalidated.push(root);
   sandbox.module.exports.registerBackgroundCommit(otherVscode, {
     ...context, storageUri: { fsPath: '/workspace-storage/second' }, subscriptions: []
-  });
+  }, otherShow);
+  await new Promise(setImmediate);
+  assert.equal(otherReviews.length, 0, 'a persisted blocked attempt does not open in a new host');
+  await otherCommands.get('sweetiebot.reviewSensitivePush')({ rootUri: root });
+  assert.equal(otherReviews[0].automatic, false);
+  const secondPoll = poll;
+  status = { ...status, sensitivePushReviewAttempt: 'c'.repeat(32), sensitivePushBlockedAttempt: 'c'.repeat(32) };
+  secondPoll();
+  await new Promise(setImmediate);
+  assert.equal(otherReviews[1].automatic, true, 'a genuinely new attempt is offered');
+  secondPoll();
+  await new Promise(setImmediate);
+  assert.equal(otherReviews.length, 2, 'polling does not repeat an attempt');
+  assert.equal(await review.validate(review.reviewId, review.attempt), false, 'superseded attempts lose their callback');
+  const temporarilyIrrelevant = { ...status, sensitivePushBlockedAttempt: 'd'.repeat(32) };
+  status = { id: 'reviewed-job', phase: 'blocked', sensitivePushBlocked: true,
+    sensitivePushBlockedAttempt: temporarilyIrrelevant.sensitivePushBlockedAttempt };
+  secondPoll();
+  await new Promise(setImmediate);
+  status = { ...temporarilyIrrelevant, sensitivePushReviewAttempt: temporarilyIrrelevant.sensitivePushBlockedAttempt };
+  secondPoll();
+  await new Promise(setImmediate);
+  assert.equal(otherReviews.length, 2, 'an older blocked attempt becoming relevant cannot reopen itself');
+  repository.state.HEAD.name = 'different-branch';
+  secondPoll();
+  await new Promise(setImmediate);
+  assert.deepEqual(invalidated, ['/repo']);
+  repository.state.HEAD.name = 'topic';
+  secondPoll();
+  await new Promise(setImmediate);
+  assert.equal(otherReviews.length, 2, 'returning to the original branch does not reopen the old review');
+  const peer = { rootUri: { scheme: 'file', fsPath: '/linked' }, state: { HEAD: { name: 'topic' } }, ui: { selected: true } };
+  repositories.push(peer);
+  gitEvents.emit('open', peer);
+  await new Promise(setImmediate);
+  repositories.splice(repositories.indexOf(repository), 1);
+  gitEvents.emit('close', repository);
+  assert.equal(invalidated.at(-1), '/repo', 'removing a repository invalidates its local panels');
+  repositories.splice(0, 1, repository);
+  gitEvents.emit('close', peer);
+  gitEvents.emit('open', repository);
+  await new Promise(setImmediate);
+  status = { sensitivePushReview: 'b'.repeat(64) }; // Legacy status containing only a persisted report.
+  secondPoll();
+  await new Promise(setImmediate);
+  assert.equal(otherReviews.length, 2);
+  status = {};
   const firstPreference = commands.get('sweetiebot.pushAfterCommit');
   const secondPreference = otherCommands.get('sweetiebot.pushAfterCommit');
   await firstPreference(root, true);
   const otherRoot = { scheme: 'file', fsPath: '/other-repo' };
-  assert.equal(await firstPreference(otherRoot), true, 'a new checkout inherits the last push choice');
+  assert.equal(await firstPreference(otherRoot), true, 'a new checkout inherits the sticky opt-in');
   await firstPreference(otherRoot, true);
   await secondPreference(root, false);
+  assert.equal(await secondPreference({ scheme: 'file', fsPath: '/another-new-checkout' }), true,
+    'disabling one window does not reset the default for new checkouts');
+  const thirdVscode = { ...vscode };
+  policyModule.exports.pushPolicyDirectory(thirdVscode, {
+    ...context, storageUri: { fsPath: '/workspace-storage/third' },
+    globalState: { get: () => false }
+  });
+  assert.equal(policyModule.exports.getPushAfterCommit(thirdVscode, root), true,
+    'a new window of the same checkout defaults on despite a peer opting out and stale global state');
   assert.equal(await secondPreference(otherRoot), true, 'a new window inherits the remembered checkout choice');
   assert.equal(await firstPreference(otherRoot), true, 'changing another checkout does not change its choice');
   assert.equal(await firstPreference(root), true);
@@ -495,7 +576,14 @@ async function run() {
   assert.equal(await commands.get('sweetiebot.pushAfterCommit')(otherRoot), true, 'each checkout choice survives reload');
   assert.equal(preferences['/repo'], false);
   assert.equal(preferences['/other-repo'], true);
-  assert.equal(globalState.get('sweetiebot.lastPushAfterCommit'), false, 'the last push choice survives as the default');
+  assert.equal(globalState.get('sweetiebot.lastPushAfterCommit'), true, 'the first opt-in remains the default');
+  const legacyVscode = { ...vscode, workspace: { getConfiguration: () => ({ get: () => ({ '/legacy': true }) }) } };
+  const legacyContext = { ...context, globalStorageUri: { fsPath: '/legacy-storage' },
+    globalState: { get: () => false } };
+  policyModule.exports.pushPolicyDirectory(legacyVscode, legacyContext);
+  legacyVscode.workspace.getConfiguration = () => ({ get: () => ({ '/legacy': false }) });
+  assert.equal(policyModule.exports.getDefaultPushAfterCommit(legacyVscode), true,
+    'legacy enabled preferences migrate to a permanent default even after the old setting becomes false');
   console.log('Background smart commit and notification lifecycle checks passed.');
 }
 run().catch(error => { console.error(error); process.exitCode = 1; });

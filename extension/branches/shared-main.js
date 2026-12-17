@@ -4,7 +4,8 @@ const fs = require('node:fs/promises');
 const os = require('node:os');
 const path = require('node:path');
 const { execFile } = require('node:child_process');
-const { promisify } = require('node:util');
+const { setTimeout: pause } = require('node:timers/promises');
+const { isDeepStrictEqual, promisify } = require('node:util');
 const { independentWorkspaceParent } = require('./workspace/trust');
 const { createWorkspaceDirectory, workspaceFileName } = require('./workspace/layout');
 const { workspaceLease, isAlive } = require('./workspace/prune');
@@ -21,6 +22,8 @@ const { registerWorktreeEditors, assertPeerEditorsSaved, notifyTransferredWorktr
 const exec = promisify(execFile);
 const DELETION_RETURN = 'sweetiebot-deleted-branch.json';
 const MAIN_RETURN = 'sweetiebot-main-return.json';
+const FILE_TRANSFER = 'sweetiebot-pending-file-transfer.json';
+const sharedMainObservers = new WeakSet();
 async function git(args) {
   return (await exec('git', args, { timeout: 120000,
     env: { ...process.env, GIT_TERMINAL_PROMPT: '0' } })).stdout.trim();
@@ -83,7 +86,6 @@ async function registeredMain(original, run, io) {
 async function openMainAlongsideTopic(original, baseDirectory, run, io) {
   const common = await io.realpath(await run(['-C', original, 'rev-parse', '--path-format=absolute', '--git-common-dir']));
   const lock = path.join(common, 'sweetiebot-main-checkout.lock');
-  const pause = require('node:timers/promises').setTimeout;
   // Workbench windows can run in different extension hosts. Wait for the
   // first checkout to finish populating its files before reusing it.
   for (let attempt = 0; attempt < 120; attempt++) {
@@ -194,7 +196,7 @@ async function openFolders(vscode, folders, { forceNewWindow = false,
   let handoff, editors, editorTransition;
   try {
     return await withWindowOpening(vscode, folders.map(folder => folder.path), target, async dispatch => {
-      ({ handoff, editors, editorTransition } = await prepare());
+      ({ handoff, editors, editorTransition } = await prepare(target));
       if (!reuse) {
         const contents = JSON.stringify({ folders }, null, 2) + '\n';
         await io.writeFile(target, contents);
@@ -267,9 +269,9 @@ async function replaceRepository(vscode, root, destination, options) {
   }));
   if (!replaced) throw new Error('Open the selected repository as a workspace folder before switching worktrees.');
   return duringEditorCheckoutSwitch(vscode, async () => {
-    return openFolders(vscode, folders, { ...options, async prepare() {
+    return openFolders(vscode, folders, { ...options, async prepare(target) {
       await require('./commit-drafts').preserveCommitDraft(vscode, root, destination, options.commitDraftValue);
-      const handoff = await options.prepare?.();
+      const handoff = await options.prepare?.(target);
       const editorTransition = {};
       const editors = await moveRepositoryEditors(vscode, root, destination, { transition: editorTransition });
       return { handoff, editors, editorTransition };
@@ -382,7 +384,7 @@ async function removeTransferredFiles(root, destination, directory, snapshot, ru
   const { patch, index, ...current } = await capturePendingFiles(root, run);
   const { patch: originalPatch, index: originalIndex, ...original } = snapshot;
   if (!patch.equals(originalPatch) || !index.equals(originalIndex) ||
-      JSON.stringify(current) !== JSON.stringify(original)) {
+      !isDeepStrictEqual(current, original)) {
     throw new Error('Source files or staging changed during checkout handoff; both checkouts were preserved.');
   }
   const patchFile = path.join(directory, '.sweetiebot-handoff-verify.patch');
@@ -422,6 +424,65 @@ async function removeTransferredFiles(root, destination, directory, snapshot, ru
       throw new Error('A source file changed during cleanup; its remaining changes were preserved.');
     }
     await fs.unlink(source);
+  }
+}
+
+async function finishFileTransfer(vscode, destination, gitDirectory, workspace, run = git) {
+  if (!workspace) return;
+  const receipt = path.join(gitDirectory, FILE_TRANSFER);
+  const read = file => fs.readFile(file, 'utf8').then(JSON.parse);
+  const transfer = await read(receipt).catch(error => {
+    if (error.code !== 'ENOENT') throw error;
+  });
+  if (!transfer || transfer.workspace !== await fs.realpath(workspace) ||
+      !await waitForWindowActivation(vscode, destination, workspace)) return;
+
+  // Keep the receipt available if VS Code terminates the extension host
+  // during cleanup. The receiving host can reclaim an abandoned lease.
+  const lock = receipt + '.lock';
+  const deadline = Date.now() + 5000;
+  let lease;
+  do {
+    lease = await workspaceLease(fs, lock, isAlive);
+    if (lease) break;
+    if (!await fs.stat(receipt).catch(() => null)) return;
+    await pause(100);
+  } while (Date.now() < deadline);
+  if (!lease) return;
+  const directory = path.dirname(destination);
+  const recovery = path.join(directory, '.sweetiebot-handoff-backup');
+  try {
+    if (!await fs.stat(receipt).catch(() => null)) return;
+    const { source, branch } = transfer;
+    const [sourceGit, sourceCommon, destinationCommon, destinationRef] = await Promise.all([
+      run(['-C', source, 'rev-parse', '--absolute-git-dir']),
+      run(['-C', source, 'rev-parse', '--path-format=absolute', '--git-common-dir']),
+      run(['-C', destination, 'rev-parse', '--path-format=absolute', '--git-common-dir']),
+      run(['-C', destination, 'symbolic-ref', 'HEAD'])
+    ]);
+    if (sourceGit === gitDirectory || sourceCommon !== destinationCommon ||
+        destinationRef !== 'refs/heads/' + branch) {
+      throw new Error('The checkout changed during the file handoff.');
+    }
+    const [metadata, patch, index] = await Promise.all([
+      read(path.join(recovery, 'snapshot.json')),
+      fs.readFile(path.join(recovery, 'worktree.patch')),
+      fs.readFile(path.join(recovery, 'index.patch'))
+    ]);
+    const paths = new Set([...metadata.tracked, ...metadata.files.map(file => file.name)]);
+    await removeTransferredFiles(source, destination, directory, { ...metadata, patch, index }, run, () => {
+      assertSavedRepositoryDocuments(vscode, source);
+      assertPeerEditorsSaved(sourceGit, paths);
+    });
+    await notifyTransferredWorktree(sourceGit, paths)
+      .catch(error => console.warn('Sweetiebot could not notify shared worktree windows:', error.message));
+  } catch (error) {
+    error.message += ' A recovery copy is saved in ' + recovery + '.';
+    throw error;
+  } finally {
+    await fs.rm(receipt, { force: true });
+    await lease.close();
+    await fs.rm(lock, { force: true });
   }
 }
 
@@ -469,7 +530,7 @@ async function routeExistingBranchWorktree(vscode, repository, destination, opti
 }
 
 async function routeBranch(vscode, repository, { branch, create = false, adoptExisting = false, start,
-  forkScript, source, expectedHead, expectedTip, defaultBranch = 'main', ...options } = {}) {
+  forkScript, source, expectedHead, expectedTip, ...options } = {}) {
   const started = performance.now();
   const run = options.run || git;
   if (!repository.rootUri?.fsPath || !branch || !vscode.workspace?.workspaceFolders?.length) return false;
@@ -521,13 +582,13 @@ async function routeBranch(vscode, repository, { branch, create = false, adoptEx
   const directory = await createWorkspaceDirectory(baseDirectory, path.basename(original), fs, { branch });
   const destination = path.join(directory, path.basename(original));
   let added = false;
-  let transferred = false;
   let opened = false;
   let handoff;
   let recovery;
+  let destinationGit;
   try {
     let phase = performance.now();
-    // Carry saved edits into the new checkout even when no Codex chat is open.
+    // File ownership follows New Branch even when no Codex chat is open.
     await saveRepositoryDocuments(vscode, root);
     const pendingFiles = create ? await capturePendingFiles(root, run) : null;
     if (expectedTip && (pendingFiles?.head !== expectedTip || pendingFiles?.ref !== expectedHead)) {
@@ -578,39 +639,45 @@ async function routeBranch(vscode, repository, { branch, create = false, adoptEx
     phase = performance.now();
     const openedWorkspace = await replaceRepository(vscode, root, destination, {
       ...options, branch, forceNewWindow: false,
-      async prepare() {
+      async prepare(target) {
         handoff = await prepareCodexHandoff(vscode, root);
         if (pendingFiles) await copyPendingFiles(root, destination, directory, pendingFiles);
         await fs.writeFile(path.join(directory, '.sweetiebot-workspace.json'), JSON.stringify({
           version: 1, kind: 'topic-worktree', repositories: [path.basename(original)]
         }, null, 2) + '\n');
+        if (recovery) {
+          destinationGit = await run(['-C', destination, 'rev-parse', '--absolute-git-dir']);
+          const workspace = await fs.realpath(target).catch(async error => {
+            if (error.code !== 'ENOENT') throw error;
+            return path.join(await fs.realpath(path.dirname(target)), path.basename(target));
+          });
+          // Replacing the first workspace folder can restart the source host.
+          // Leave the verified destination's activation enough information to finish.
+          await fs.writeFile(path.join(destinationGit, FILE_TRANSFER),
+            JSON.stringify({ source: root, branch, workspace }), { mode: 0o600, flag: 'wx' });
+        }
         return handoff && { ...handoff, destination };
       }
     });
     opened = true;
-    // Shared main remains available to other windows with its edits and index intact.
-    // A private topic can relinquish its edits after the destination activates.
-    const sharedBranches = ['main', defaultBranch];
-    if (pendingFiles && !sharedBranches.some(name =>
-      current === name || pendingFiles.ref === 'refs/heads/' + name) &&
-        await waitForWindowActivation(vscode, destination, openedWorkspace.target)) {
-      await removeTransferredFiles(root, destination, directory, pendingFiles, run, assertEditorsSaved);
-      transferred = true;
-      if (gitDirectory) await notifyTransferredWorktree(gitDirectory, paths)
-        .catch(error => console.warn('Sweetiebot could not notify shared worktree windows:', error.message));
+    // In VS Code, the active workspace observer owns cleanup. The outgoing
+    // extension host may still run briefly after its first folder changes.
+    if (destinationGit && !sharedMainObservers.has(vscode)) {
+      await finishFileTransfer(vscode, destination, destinationGit, openedWorkspace.target, run);
     }
     prepared.timing('Workspace handoff request', phase);
     prepared.timing('Branch routing total', started);
     return true;
   } catch (error) {
-    if (handoff && !opened) {
-      await vscode.commands.executeCommand('sweetiebot.codex.resumeWorkspaceHandoff',
-        { ...handoff, destination: transferred ? destination : root }).catch(() => {});
+    if (!opened) {
+      if (destinationGit) await fs.rm(path.join(destinationGit, FILE_TRANSFER), { force: true }).catch(() => {});
+      if (handoff) {
+        await vscode.commands.executeCommand('sweetiebot.codex.resumeWorkspaceHandoff',
+          { ...handoff, destination: root }).catch(() => {});
+      }
+      if (recovery) error.message += ' A recovery copy is saved in ' + recovery + '.';
     }
     if (!added && !recovery && !error.preservePrepared) await fs.rmdir(directory).catch(() => {});
-    // Once added, retain the checkout and any edits even if opening fails.
-    if (transferred) error.message += ' Transferred edits remain in ' + destination + '; the source checkout was cleaned.';
-    if (recovery) error.message += ' A recovery copy is saved in ' + recovery + '.';
     throw error;
   }
 }
@@ -699,6 +766,7 @@ async function reconnectDeletedBranch(vscode, options = {}) {
 }
 
 function registerSharedMain(vscode, context) {
+  sharedMainObservers.add(vscode);
   prepared.registerPreparedWorktrees(vscode, context);
   let running = false, again = false;
   const watchers = new Map();
@@ -730,6 +798,11 @@ function registerSharedMain(vscode, context) {
       if (!directories.has(directory)) { watcher.close(); watchers.delete(directory); }
     }
     trackEditors(locations);
+    const workspace = vscode.workspace.workspaceFile;
+    if (workspace?.scheme === 'file') {
+      await Promise.all([...locations].map(([root, directory]) =>
+        finishFileTransfer(vscode, root, directory, workspace.fsPath)));
+    }
   };
   const reconnect = async () => {
     if (running) { again = true; return; }

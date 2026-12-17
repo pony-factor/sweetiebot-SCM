@@ -65,6 +65,9 @@ function scmToolkitStartPullRequestWorkflow(launchAddress = window.location.href
   const ponyLaunch = prLaunch && callback?.pathname.endsWith('/pony');
   const artworkLaunch = ponyLaunch && prompt?.includes('sweetiebot-pony-artwork-v1');
   const ponyProfileLaunch = ponyLaunch && !artworkLaunch;
+  // ChatGPT sometimes formats the JSON callback string as a Markdown self-link.
+  // Both forms must name the exact launch route, which still controls navigation.
+  const matchesPonyCallback = value => value === callback.href || value === `[${callback.href}](${callback.href})`;
   const artworkReturnUrl = value => {
     if (typeof value !== 'string') return;
     const empty = 'No additional verified fan art found';
@@ -408,7 +411,7 @@ function scmToolkitStartPullRequestWorkflow(launchAddress = window.location.href
             const start = text.indexOf('{'), end = text.lastIndexOf('}');
             if (start < 0 || end < start) continue;
             const input = JSON.parse(text.slice(start, end + 1));
-            if (input?.type !== 'sweetiebot-pony-artwork-v1' || input.callback !== callback.href) continue;
+            if (input?.type !== 'sweetiebot-pony-artwork-v1' || !matchesPonyCallback(input.callback)) continue;
             latest = artworkReturnUrl(input.profile) || latest;
           } catch { /* Incomplete or malformed assistant results are not collected. */ }
         }
@@ -427,7 +430,7 @@ function scmToolkitStartPullRequestWorkflow(launchAddress = window.location.href
             const start = text.indexOf('{'), end = text.lastIndexOf('}');
             if (start < 0 || end < start) continue;
             const input = JSON.parse(text.slice(start, end + 1));
-            if (input?.type !== 'sweetiebot-pony-profile-v1' || input.callback !== callback.href) continue;
+            if (input?.type !== 'sweetiebot-pony-profile-v1' || !matchesPonyCallback(input.callback)) continue;
             latest = ponyProfileReturnUrl(input.profile) || latest;
           } catch { /* Incomplete or malformed assistant results are not collected. */ }
         }

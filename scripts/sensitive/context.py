@@ -47,6 +47,7 @@ Use these categories for the evidence:
 - customer-record: identifiable customer accounts, transactions, support, or other records.
 - employee-information: identifiable personnel, payroll, health, or performance information.
 - private-email-address: a concrete nonpublic email address, including obfuscated forms and international addresses. Omit known public and service-generated attribution addresses.
+  Treat GitHub mentions and references such as actions/checkout@v4.2.0 as repository syntax. Report any private email address elsewhere on the same line.
 - private-physical-address: a concrete private residential, postal, or business address, including international formats.
 - personal-information: identifiable personal data linked to private records or communications.
 - internal-business-document: nonpublic business plans, decisions, contracts, or operations.

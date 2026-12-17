@@ -346,7 +346,8 @@ def generate(*args, **kwargs):
 worker.core.generate_message = generate
 worker.work(Path(sys.argv[2]))
 """
-        child = subprocess.Popen([sys.executable, '-c', script, str(Path(worker.__file__).parent), str(directory), str(started), str(release)])
+        child = subprocess.Popen([sys.executable, '-c', script, str(_sb_scripts),
+                                  str(directory), str(started), str(release)])
         try:
             deadline = time.monotonic() + 10
             while not started.exists() and time.monotonic() < deadline:

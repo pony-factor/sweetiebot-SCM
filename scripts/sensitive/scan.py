@@ -23,6 +23,16 @@ MAX_FINDINGS = 200
 RULE_ID = re.compile(r'[a-z][a-z0-9.-]{0,79}', re.ASCII)
 ALPHABET = '123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz'
 BASE58 = {char: index for index, char in enumerate(ALPHABET)}
+PDF_HEADER = re.compile(rb'\s*%PDF-\d\.\d')
+PDF_STREAM = re.compile(rb'(?m)^\d{1,10}[ \t]+\d{1,5}[ \t]+obj\s*<<([^<>%()]*)>>\s*stream(?:\r\n|[\r\n])')
+PDF_STREAM_LENGTH = re.compile(rb'/Length\s+(\d{1,10})\s*(?=/|$)')
+PDF_ASCII85_FLATE = re.compile(rb'/Filter\s*\[\s*/ASCII85Decode\s*/FlateDecode\s*\]')
+PDF_ASCII85_DATA = re.compile(rb'[\t\n\f\r !-uz]*~>[\t\n\f\r ]*')
+PDF_STREAM_END = re.compile(rb'[\t\n\f\r ]*endstream\b')
+PDF_XREF_TABLE = re.compile(rb'(?m)^xref[ \t]*\r?\n'
+                            rb'(?:\d{1,10} \d{1,10}[ \t]*\r?\n(?:\d{10} \d{5} [nf][ \t]*\r?\n)+)+'
+                            rb'(?=trailer[\s<])')
+PDF_SYNTAX_WHITESPACE = bytes(value if value in (10, 13) else 32 for value in range(256))
 
 
 @dataclass(frozen=True)
@@ -32,6 +42,9 @@ class Location:
     column: int
     encoding: str = 'plain'
     page: int | None = None
+    # Length of the source span in normalized characters. This is display
+    # metadata and does not change which detections count as the same finding.
+    length: int | None = field(default=None, compare=False)
 
 
 @dataclass(frozen=True)
@@ -265,6 +278,13 @@ def email(value):
             and not domain.endswith(('.example', '.invalid', '.test', '.localhost')))
 
 
+EMAIL_DOMAIN_LABEL = r'[^\W_](?:[\w-]{0,61}[^\W_])?'
+EMAIL_DOMAIN_SUFFIX = r'(?:[^\W\d_]{2,63}|xn--[a-z0-9-]{2,59})'
+OBFUSCATED_AT = r'(?:[ \t]*(?:\[[ \t]*at[ \t]*\]|\([ \t]*at[ \t]*\))[ \t]*|[ \t]+at[ \t]+)'
+# A literal period must touch both labels so sentence punctuation cannot join them.
+OBFUSCATED_DOT = r'(?:\.|[ \t]*(?:\[[ \t]*dot[ \t]*\]|\([ \t]*dot[ \t]*\))[ \t]*|[ \t]+dot[ \t]+)'
+
+
 def encrypted_or_armored_key(value):
     body = value.split('-----', 4)[2]
     payload = ''.join(line.strip() for line in body.splitlines()
@@ -350,12 +370,11 @@ RULES = (
                confidence='medium', validate=generic_token),
     Rule('private-email', re.compile(r"(?i)(?<![\w.!#$%&'*+/=?^\x60{|}~@-])"
                               r"[\w.!#$%&'*+/=?^\x60{|}~-]{1,64}@"
-                              r"(?:[^\W_](?:[\w-]{0,61}[^\W_])?\.){1,8}"
-                              r"(?:[^\W\d_]{2,63}|xn--[a-z0-9-]{2,59})(?![\w@-])"),
+                              rf"(?:{EMAIL_DOMAIN_LABEL}\.){{1,8}}{EMAIL_DOMAIN_SUFFIX}(?![\w@-])"),
          'pii', 'medium', email),
-    Rule('obfuscated-email', re.compile(r'(?i)\b[\w.%+-]{1,64}\s*(?:\[\s*at\s*\]|\(\s*at\s*\)|\s+at\s+)'
-                                 r'\s*[\w-]{1,63}(?:\s*(?:\[\s*dot\s*\]|\(\s*dot\s*\)|\s+dot\s+|\.)'
-                                 r'\s*[\w-]{1,63})+\b'), 'pii', 'medium'),
+    Rule('obfuscated-email', re.compile(rf'(?i)\b[\w.%+-]{{1,64}}{OBFUSCATED_AT}'
+                                 rf'(?:{EMAIL_DOMAIN_LABEL}{OBFUSCATED_DOT}){{1,8}}'
+                                 rf'{EMAIL_DOMAIN_SUFFIX}(?![\w@-])'), 'pii', 'medium'),
     Rule('telephone', rx(r'(?<![\w.])(?:\+\d{1,3}[ .-]?)?(?:\([2-9]\d{2}\)|[2-9]\d{2})'
                          r'[ .-]?[2-9]\d{2}[ .-]\d{4}(?![\d.+-])'), 'pii', 'medium', phone),
     field_rule('telephone', r'(?:private[_-]?|mobile[_-]?|home[_-]?)phone(?:[_-]?number)?|telephone|mobile',
@@ -395,6 +414,9 @@ RULES = (
 )
 PUBLIC_LABEL = rx(r'(?i)\b(?:public|support|office|business)[ _-]?(?:email|phone|address|contact)'
                   r'["\x27]?\s*[:=][ \t]*["\x27]?$')
+GITHUB_REPOSITORY_PATH = rx(r'`*[a-z0-9]+(?:-[a-z0-9]+)*/[a-z0-9_.-]+(?:/[a-z0-9_.-]+)*', re.I)
+GITHUB_USES = rx(r'[ \t]*(?:-[ \t]+)?uses:[ \t]*["\x27]?')
+VERSION_PRERELEASE = rx(r'(?:v\d+(?:\.\d+){0,2}|\d+\.\d+\.\d+)-[a-z0-9-]+(?:\.[a-z0-9-]+)*', re.I)
 ENCODED = rx(r'(?<![A-Za-z0-9_+/-])(?:[A-Za-z0-9_+/-]{20,262144}={0,2})(?![A-Za-z0-9_+/-])')
 ESCAPED = rx(r'\\(?:[nrt/"\\]|x[0-9a-fA-F]{2}|u[0-9a-fA-F]{4})')
 PERCENT = rx(r'%[0-9a-fA-F]{2}')
@@ -405,6 +427,12 @@ WORD_PART = rx(r'[a-z]{3,8}', re.I)
 def rule_matches(rule, value, prefix, *, trust_public_labels=True):
     if rule.ignore_placeholders and placeholder(value):
         return False
+    if rule.id == 'private-email':
+        path, _, ref = value.rpartition('@')
+        # Slash is also legal in an email local part. Require a workflow field or a prerelease tag.
+        if GITHUB_REPOSITORY_PATH.fullmatch(path) and (
+                GITHUB_USES.fullmatch(prefix) or VERSION_PRERELEASE.fullmatch(ref)):
+            return False
     if trust_public_labels and rule.category == 'pii' and rule.id in {
             'private-email', 'obfuscated-email', 'telephone', 'international-telephone', 'residential-address'}:
         if PUBLIC_LABEL.search(prefix):
@@ -441,7 +469,32 @@ def custom_rules(config):
     return tuple(result)
 
 
-def text_content(raw):
+def pdf_scan_text(raw):
+    # The native PDF detector receives the original bytes. In the generic text
+    # pass, blank ASCII85-wrapped compressed data and cross-reference offsets.
+    # Preserve line breaks and columns so findings in surrounding text still map.
+    pieces = []
+    cursor = 0
+    for stream in PDF_STREAM.finditer(raw):
+        if stream.start() < cursor:
+            continue
+        dictionary = stream[1]
+        length = PDF_STREAM_LENGTH.search(dictionary)
+        if not length or not PDF_ASCII85_FLATE.search(dictionary):
+            continue
+        start = stream.end()
+        end = start + int(length[1])
+        if not PDF_STREAM_END.match(raw, end) or not PDF_ASCII85_DATA.fullmatch(raw, start, end):
+            continue
+        pieces.extend((raw[cursor:start], raw[start:end].translate(PDF_SYNTAX_WHITESPACE)))
+        cursor = end
+    if pieces:
+        pieces.append(raw[cursor:])
+        raw = b''.join(pieces)
+    return PDF_XREF_TABLE.sub(lambda table: table[0].translate(PDF_SYNTAX_WHITESPACE), raw)
+
+
+def source_text(raw, *, prepare_pdf=False):
     if raw.startswith((b'\xff\xfe', b'\xfe\xff')):
         try:
             return raw.decode('utf-16')
@@ -449,7 +502,13 @@ def text_content(raw):
             return None
     if b'\x00' in raw or sum(byte < 32 and byte not in (9, 10, 13) for byte in raw[:8192]) > 4:
         return None
+    if prepare_pdf and PDF_HEADER.match(raw, 0, 1024):
+        raw = pdf_scan_text(raw)
     return raw.decode('utf-8-sig', errors='replace')
+
+
+def text_content(raw):
+    return source_text(raw, prepare_pdf=True)
 
 
 def decoded_escape(match):
@@ -464,9 +523,9 @@ def decoded_variants(text):
         for line in re.finditer(r'[^\n]+', text):
             value = line[0]
             if PERCENT.search(value):
-                yield unquote(value), 'url', line.start()
+                yield unquote(value), 'url', line.start(), None
             if ESCAPED.search(value):
-                yield ESCAPED.sub(decoded_escape, value), 'escaped', line.start()
+                yield ESCAPED.sub(decoded_escape, value), 'escaped', line.start(), None
     for match in ENCODED.finditer(text):
         value = match[0]
         if len(value) > 262144:
@@ -478,7 +537,7 @@ def decoded_variants(text):
             else:
                 raw = b64url(value)
                 encoding = 'base64'
-            yield raw, encoding, match.start()
+            yield raw, encoding, match.start(), len(value)
         except ValueError:
             continue
 
@@ -552,9 +611,9 @@ class Scanner:
         self.allow_email = allow_email
         self.trust_public_labels = trust_public_labels
 
-    def scan(self, content: bytes, source: int = 0) -> Report:
+    def scan(self, content: bytes, source: int = 0, *, max_bytes=MAX_BYTES) -> Report:
         report = Report()
-        if len(content) > MAX_BYTES:
+        if len(content) > max_bytes:
             report.issues.add('file-size-limit')
         elif binary_key(content):
             if self.credentials:
@@ -575,7 +634,7 @@ class Scanner:
         remaining = len(plain) * 4 + 65536
         decoded_count = 0
 
-        def inspect(text, enc='plain', anchor=None, depth=0):
+        def inspect(text, enc='plain', anchor=None, anchor_length=None, depth=0):
             nonlocal remaining, decoded_count
             if len(report.findings) >= MAX_FINDINGS and 'finding-limit' in report.issues:
                 return
@@ -587,7 +646,8 @@ class Scanner:
                 signature = (rule, line, column, value)
                 if signature not in seen:
                     seen.add(signature)
-                    report.add(Finding(rule, category, confidence, Location(source, line, column, enc)))
+                    length = len(value) if anchor is None else anchor_length
+                    report.add(Finding(rule, category, confidence, Location(source, line, column, enc, length=length)))
 
             for rule in self.rules:
                 for match in rule.pattern.finditer(text):
@@ -632,17 +692,19 @@ class Scanner:
                             break
             if depth == 2:
                 return
-            for decoded, encoding, offset in decoded_variants(text):
+            for decoded, encoding, offset, encoded_length in decoded_variants(text):
                 if decoded == text:
                     continue
                 codec = encoding if depth == 0 else enc + '+' + encoding
                 loc = offset if anchor is None else anchor
+                length = encoded_length if anchor is None else anchor_length
                 if isinstance(decoded, bytes):
                     if binary_key(decoded):
                         if self.credentials:
                             line = bisect_right(line_starts, loc)
                             report.add(Finding('binary-private-key', 'secret', 'high',
-                                               Location(source, line, loc - line_starts[line - 1] + 1, codec)))
+                                               Location(source, line, loc - line_starts[line - 1] + 1, codec,
+                                                        length=length)))
                         continue
                     decoded = text_content(decoded)
                     if decoded is None or len(decoded) < 8 or '\ufffd' in decoded:
@@ -652,6 +714,6 @@ class Scanner:
                 if decoded_count > 1024 or remaining < 0:
                     report.issues.add('decode-limit')
                     break
-                inspect(unicodedata.normalize('NFKC', decoded), codec, loc, depth + 1)
+                inspect(unicodedata.normalize('NFKC', decoded), codec, loc, length, depth + 1)
 
         inspect(plain)

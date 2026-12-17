@@ -13,7 +13,7 @@ import stat
 import time
 
 from importaliases import script_directory, source_path
-from sensitive_scan import Finding, Location, Report
+from sensitive_scan import MAX_BYTES, Finding, Location, Report
 
 MAX_ENTRY_BYTES = 512 * 1024
 MAX_CACHE_BYTES = 32 * 1024 * 1024
@@ -227,10 +227,12 @@ class ObjectScanner:
                                  [(rule.id, rule.pattern.pattern, rule.pattern.flags, rule.category, rule.confidence,
                                    rule.group, rule.minimum_entropy) for rule in scanner.rules])
 
-    def scan(self, data, source, oid=None):
+    def scan(self, data, source, oid=None, *, max_bytes=MAX_BYTES):
+        options = {} if max_bytes == MAX_BYTES else {'max_bytes': max_bytes}
         if oid is None or self.cache.db is None:
-            return self.scanner.scan(data, source)
-        result = self.cache.reuse('object', (self.signature, oid.decode('ascii')), lambda: self._scan(data),
+            return self.scanner.scan(data, source, **options)
+        result = self.cache.reuse('object', (self.signature, oid.decode('ascii'), options),
+                                  lambda: self._scan(data, options),
                                   save=lambda value: value if not value['issues'] else None)
         report = evidence_report(result['findings'], source)
         report.issues.update(result['issues'])
@@ -239,6 +241,6 @@ class ObjectScanner:
     def scan_path(self, path, source):
         return self.scan(path, source, path_fingerprint(path))
 
-    def _scan(self, data):
-        report = self.scanner.scan(data, 0)
+    def _scan(self, data, options):
+        report = self.scanner.scan(data, 0, **options)
         return {'findings': evidence_rows(report), 'issues': sorted(report.issues)}

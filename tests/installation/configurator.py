@@ -184,14 +184,16 @@ class GitConfigTests(unittest.TestCase):
 
 class ManualRebuildTests(unittest.TestCase):
     def test_rebuild_invokes_explicit_installer(self):
-        with patch("configurator.subprocess.run") as run:
+        with patch("configurator.subprocess.run") as run, \
+                patch("configurator.read_build_revision", return_value="2a080719" + "0" * 32):
             run.return_value = SimpleNamespace(returncode=0, stdout="Installed", stderr="")
             message = configurator._manual_rebuild()
         args = run.call_args.args[0]
         self.assertEqual(args[0], configurator.sys.executable)
-        self.assertEqual(args[-1], "--install")
+        self.assertEqual(args[-1], "--rebuild")
         self.assertTrue(str(args[1]).endswith("/repair.py"))
         self.assertEqual(run.call_args.kwargs["cwd"], Path.home())
+        self.assertIn("Rebuilt Sweetiebot 2a080719.", message["message"])
         self.assertIn("Reload Window", message["message"])
         self.assertFalse(message["restartRequired"])
 

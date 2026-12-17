@@ -328,7 +328,7 @@ SETTINGS = (
     Setting("pullRequestRefreshIntervalSeconds", "sweetiebot.pull-request-refresh-interval-seconds", "Pull-request refresh interval (seconds)", "Default 120 seconds; choose 30–3600. Manual refresh is unaffected.", "GitHub", "integer", minimum=30, maximum=3600),
     Setting("pullRequestQuickMerge", "sweetiebot.pull-request-quick-merge", "Quick squash-merge button", "Show a merge button beside GitHub pull requests to squash and merge into main without opening them. Requires the GitHub CLI.", "GitHub"),
         Setting("chatgptProjectUrl", "sweetiebot.chatgpt-project-url", "Shared ChatGPT project", "Project for online PR/merge chats and pony research. Blank uses regular chats. Local inference does not use this setting.", "GitHub", "chatgpt_project_url"),
-        Setting("chatgptReviewProjectUrl", "sweetiebot.chatgpt-review-project-url", "Legacy ChatGPT review Project", "Legacy external review preference. Local spellchecking and commit-title suggestions do not use this setting.", "AI", "chatgpt_project_url"),
+        Setting("chatgptReviewProjectUrl", "sweetiebot.chatgpt-review-project-url", "Codex Pony review project", "Dedicated project for Codex Pony reviews; blank inherits the shared project. Local inference does not use this setting.", "AI", "chatgpt_project_url"),
     Setting("branchPicker", "sweetiebot.branch-picker", "Branch picker", "Show the current branch in the commit-message row.", "Message bar"),
     Setting("horizontalBranchSelector", "sweetiebot.horizontal-branch-selector", "Horizontal branch selector", "Click the branch box beside the message field to open horizontal branch options in the bottom panel. Turn off to open the native branch picker instead.", "Source control"),
     Setting("messageBarLayout", "sweetiebot.message-bar-layout", "Message bar layout", "Arrange the message-bar buttons and add as many separators as you need.", "Message bar", "message_bar"),
@@ -477,6 +477,14 @@ SETTINGS = (
     Setting("mergeSidebarWidthPercent", "sweetiebot.merge-sidebar-width-percent", "PR list width (%)", "Starting share of the dashboard for the PR list. Drag the vertical divider to adjust it while reviewing.", "Lindsey", "integer", minimum=15, maximum=75),
     Setting("mergeTimelineHeightPercent", "sweetiebot.merge-timeline-height-percent", "Activity timeline height (%)", "Starting share of the left pane below its heading. Drag the timeline’s top divider to adjust it while reviewing.", "Lindsey", "integer", minimum=15, maximum=80),
     Setting("aiReviewModel", "sweetiebot.ai-review-model", "AI review reply model", "Local Ollama model that evaluates the published commit and writes replies to inline PR reviews. Independent of workspace search and commit generation. Download this model before using review replies.", "Local Inference", "model"),
+    Setting("ponyReviewVerify", "sweetiebot.pony-review-verify", "Verify findings independently", "Use a separate GPT session to challenge every candidate finding and require exact source quotations.", "Codex Pony Review"),
+    Setting("ponyReviewCouncil", "sweetiebot.pony-review-council", "Independent review council", "Use a second separate GPT reviewer for security and reliability. Both reviewers use the same configured GPT destination.", "Codex Pony Review"),
+    Setting("ponyReviewRemoteChecks", "sweetiebot.pony-review-remote-checks", "Include GitHub CI context", "Read bounded check and status metadata for the exact PR head using the verified Codex Pony App.", "Codex Pony Review"),
+    Setting("ponyReviewLinkedContext", "sweetiebot.pony-review-linked-context", "Include linked PR context", "Read the PR description and bounded same-repository issue references through the verified App.", "Codex Pony Review"),
+    Setting("ponyReviewFeedback", "sweetiebot.pony-review-feedback", "Include authorized review feedback", "Read bounded historical review reactions from authorized human collaborators through the verified App.", "Codex Pony Review"),
+    Setting("ponyReviewMaxTurns", "sweetiebot.pony-review-max-turns", "Maximum review turns", "Maximum logical GPT turns per review, including council and verification (1–5000).", "Codex Pony Review", "integer", minimum=1, maximum=5000),
+    Setting("ponyReviewDeadlineMinutes", "sweetiebot.pony-review-deadline-minutes", "Review time limit (minutes)", "Aggregate engine deadline (1–720 minutes); each browser turn remains separately bounded.", "Codex Pony Review", "integer", minimum=1, maximum=720),
+    Setting("ponyReviewPublication", "sweetiebot.pony-review-publication", "Review publication", "Preview only disables GitHub publication; Confirm requires an explicit click and confirmation.", "Codex Pony Review", "select", ("confirm", "preview")),
     Setting("aiReviewAccount", "sweetiebot.ai-review-account", "Dedicated GitHub account", "GitHub username for AI review replies and upstream PRs when Kefania lacks App access. Leave blank to disable this identity.", "AI GitHub Account", "optional_text"),
     Setting("kefaniaAutoShareCodexChat", "sweetiebot.kefania-auto-share-codex-chat", "Publicly share Codex chat when launching Kefania", "OFF by default. Clicking Kefania publishes a public snapshot of the currently open Codex chat, including your prompts and AI replies. Anyone with the link may read it, and the link goes into the PR Source details. Sweetiebot cannot unpublish or revoke a shared chat; treat sharing as permanent. Even when sharing is off, captured chat text is still sent to Kefania in your ChatGPT account as context for drafting the PR.", "Kefania"),
     Setting("kefaniaUseThemeColors", "sweetiebot.kefania-use-theme-colors", "Use VS Code theme colors", "Use the current theme for Kefania buttons, close icons, image controls, and page colors.", "Kefania"),
@@ -1233,7 +1241,7 @@ SIDEBAR_CATEGORIES = (
     ("Source Control & Commits", ("Message bar", "Source control", "Commits", "Sensitive Content Protection")),
     ("Branches & Workspaces", ("Branch names",)),
     ("AI & Spellcheck", ("Local Inference", "AI", "Spellchecker", "Search")),
-    ("GitHub & Pull Requests", ("Pull requests", "Kefania", "AI GitHub Account", "Lindsey", "GitHub", "GitHub Apps")),
+    ("GitHub & Pull Requests", ("Pull requests", "Codex Pony Review", "Kefania", "AI GitHub Account", "Lindsey", "GitHub", "GitHub Apps")),
     ("Interface & Customization", ("Codex", "Window", "Browser")),
     ("System & Diagnostics", ("Initialization", "Diagnostics")),
 )
@@ -2221,6 +2229,8 @@ def extension_settings_payload(settings: dict[str, bool | str]) -> dict[str, obj
     payload["workspaceSearch"]["maxFileSizeMB"] = float(settings["workspaceSearchMaxFileSizeMB"])
     payload["vscodeSettings"]["prewarmModels"] = parse_prewarm_models(str(settings["prewarmModels"]))
     payload["vscodeSettings"]["pullRequestRefreshIntervalSeconds"] = int(settings["pullRequestRefreshIntervalSeconds"])
+    for key in ("ponyReviewMaxTurns", "ponyReviewDeadlineMinutes"):
+        payload["vscodeSettings"][key] = int(settings[key])
     for key in ("mergeSidebarWidthPercent", "mergeTimelineHeightPercent", "mergeRefreshIntervalSeconds", "githubRateLimitCooldownSeconds", "preparedWorktreesPerRepository", "preparedWorktreeIdleMinutes"):
         payload["vscodeSettings"][key] = int(settings[key])
     return payload
@@ -2256,7 +2266,7 @@ def _manual_rebuild() -> dict:
         raise RuntimeError("The bundled repair installer is missing.")
     try:
         result = subprocess.run(
-            [sys.executable, str(script), "--install"],
+            [sys.executable, str(script), "--rebuild"],
             cwd=Path.home(), capture_output=True, text=True, timeout=900, check=False,
         )
     except subprocess.TimeoutExpired as error:
@@ -2268,12 +2278,14 @@ def _manual_rebuild() -> dict:
         detail = lines[-1][:240] if lines else "Check the installer output."
         raise RuntimeError(f"Installer exited with status {result.returncode}: {detail}")
     restart_required = "Browser session changes require a full VS Code quit and restart" in result.stdout
-    message = (
-        "Rebuild complete. Fully quit VS Code (Cmd+Q), then reopen it to apply browser session changes. Reload Window is not sufficient."
+    revision = read_build_revision()
+    summary = f"Rebuilt Sweetiebot {revision[:8]}." if revision else "Rebuild complete."
+    action = (
+        "Fully quit VS Code (Cmd+Q), then reopen it to apply browser session changes. Reload Window is not sufficient."
         if restart_required else
-        "Rebuild complete. Run Developer: Reload Window in VS Code to apply it."
+        "Run Developer: Reload Window in VS Code to apply it."
     )
-    return {"message": message, "restartRequired": restart_required}
+    return {"message": f"{summary} {action}", "summary": summary, "restartRequired": restart_required}
 
 
 def run_configurator(
@@ -2308,7 +2320,7 @@ def run_configurator(
             failed = True
         with rebuild_lock:
             if not failed and not restart_required and parent_pid is not None:
-                message = "Rebuild complete. Reloading this VS Code window…"
+                message = f"{result['summary']} Reloading this VS Code window…"
             rebuild_status.update(running=False, finished=True, error=failed, message=message,
                                   restartRequired=restart_required)
         if not failed and parent_pid is not None:

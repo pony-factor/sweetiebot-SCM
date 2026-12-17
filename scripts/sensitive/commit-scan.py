@@ -266,7 +266,10 @@ def inspect_snapshot(sha, entries, blobs, fingerprints, report, scanner, policy,
 def serialize_report(sha, scanned, report, contextual, media_detected):
     findings = sorted(report.findings, key=lambda item: (
         item.location.source, item.location.page or 0, item.location.line, item.location.column, item.rule))
-    return {'commit': sha, 'filesScanned': scanned, 'findings': [asdict(item) for item in findings],
+    rows = [asdict(item) for item in findings]
+    for row in rows:
+        del row['location']['length']
+    return {'commit': sha, 'filesScanned': scanned, 'findings': rows,
             'issues': sorted(report.issues), 'contextualEnabled': contextual, 'mediaDetected': media_detected}
 
 

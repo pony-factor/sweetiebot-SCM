@@ -40,6 +40,7 @@ import codex_recent_chats
 import codex_startup
 import codex_sticker
 import codex_button_icon
+import ui_customizations
 import github_pr
 import github_bot_avatars
 import browser_pr
@@ -61,8 +62,7 @@ CODEX_HIDE_RESET_START = '\n/* scm-toolkit-codex-hide-reset-times:start */\n'
 CODEX_HIDE_RESET_END = '\n/* scm-toolkit-codex-hide-reset-times:end */\n'
 CODEX_LIMIT_START = '\n/* scm-toolkit-codex-limit-controls:start */\n'
 CODEX_LIMIT_END = '\n/* scm-toolkit-codex-limit-controls:end */\n'
-CODEX_PROMOTIONS_START = '\n/* scm-toolkit-codex-promotions:start */\n'
-CODEX_PROMOTIONS_END = '\n/* scm-toolkit-codex-promotions:end */\n'
+CODEX_PROMOTIONS_START = ui_customizations.PROMOTIONS_START
 CODEX_TIMESTAMPS_START = '\n/* scm-toolkit-codex-timestamps:start */\n'
 CODEX_TIMESTAMPS_END = '\n/* scm-toolkit-codex-timestamps:end */\n'
 CODEX_DICTATION_START = '\n/* scm-toolkit-codex-dictation:start */\n'
@@ -1087,16 +1087,6 @@ def strip_codex_payload(text):
     return before + after
 
 
-def strip_codex_promotions_payload(text):
-    if CODEX_PROMOTIONS_START not in text:
-        return text
-    if text.count(CODEX_PROMOTIONS_START) != 1 or text.count(CODEX_PROMOTIONS_END) != 1:
-        raise ValueError("Unexpected Codex promotion patch markers; refusing to modify this file.")
-    before, rest = text.split(CODEX_PROMOTIONS_START, 1)
-    _, after = rest.split(CODEX_PROMOTIONS_END, 1)
-    return before + after
-
-
 def strip_codex_timestamps_payload(text):
     if CODEX_TIMESTAMPS_START not in text:
         return text
@@ -1387,7 +1377,7 @@ def transform_codex(js, enabled=False, hide_promotions=False, hide_timestamps=Fa
     if CODEX_TIMESTAMPS_START in js:
         js = strip_codex_timestamps_payload(js)
     if CODEX_PROMOTIONS_START in js:
-        js = strip_codex_promotions_payload(js)
+        js = ui_customizations.promotions(js, False)
 
     installed = CODEX_START in js
     if installed:
@@ -1441,11 +1431,7 @@ def transform_codex(js, enabled=False, hide_promotions=False, hide_timestamps=Fa
         )
 
     if not remove and hide_promotions:
-        js += (
-            CODEX_PROMOTIONS_START
-            + (CODEX_ASSETS / "hide/promotions.js").read_text()
-            + CODEX_PROMOTIONS_END
-        )
+        js = ui_customizations.promotions(js, True)
 
     if not remove and hide_timestamps:
         js += (
@@ -1579,7 +1565,7 @@ def transform_git_background(source, remove=False):
         + f'if(sweetiebotResult.queued){draft}=await this.getInputTemplate();'
         + 'return}'
         + f'if(typeof sweetiebotResult?.pushAfterCommit==="boolean"){options}={{...{options},postCommitCommand:sweetiebotResult.pushAfterCommit?"git.push":null}};'
-        + f'else if({options}.postCommitCommand!==null){options}={{...{options},postCommitCommand:{vscode}.workspace.getConfiguration("sweetiebot")?.get("repositoryPushPreferences",{{}})?.[this.root]===true?"git.push":null}};'
+        + f'else if({options}.postCommitCommand!==null){options}={{...{options},postCommitCommand:(await {vscode}.commands.executeCommand("sweetiebot.pushAfterCommit",{vscode}.Uri.file(this.root)).catch(()=>false))===true?"git.push":null}};'
         + '}'
         + BACKGROUND_GIT_END)
     source = source[:offset] + injection + source[offset:]
@@ -1604,11 +1590,12 @@ def transform_git_background(source, remove=False):
         argv = native_push[1]
         execution = f'await this.exec({argv},{{env:{{GIT_HTTP_USER_AGENT:this.git.userAgent}}}})'
         begin = ('/* sweetiebot-protected-push:start */'
-                 'let sweetiebotExpectedReview;'
+                 'let sweetiebotExpectedReview,sweetiebotAttempt;'
                  'for(;;){'
                  f'const sweetiebotLease=await {vscode}.commands.executeCommand("sweetiebot.prepareProtectedPush",'
                  f'{vscode}.Uri.file(this.root),{argv},this.git.path);'
                  'if(!sweetiebotLease?.args)throw new Error("Sensitive content protection is unavailable.");'
+                 'sweetiebotAttempt??=sweetiebotLease.attempt;'
                  'let sweetiebotReviewId,sweetiebotBlocked;try{'
                  f'const {{args:{argv}}}=sweetiebotLease;'
                  '/* sweetiebot-protected-push:end */')
@@ -1621,23 +1608,21 @@ def transform_git_background(source, remove=False):
                'sweetiebotBlocked=new Error("Sweetiebot sensitive content protection blocked publication.");}'
                f'finally{{await {vscode}.commands.executeCommand("sweetiebot.releaseProtectedPush",'
                'sweetiebotLease.directory).then(()=>{},()=>{})}'
-               'if(sweetiebotExpectedReview||!sweetiebotReviewId){'
-               f'await {vscode}.commands.executeCommand("sweetiebot.reviewSensitivePush",{vscode}.Uri.file(this.root)).then(()=>{{}},()=>{{}});'
-               'throw sweetiebotBlocked;}'
+               'if(sweetiebotExpectedReview||!sweetiebotReviewId||!sweetiebotAttempt)throw sweetiebotBlocked;'
                f'sweetiebotExpectedReview=await {vscode}.commands.executeCommand("sweetiebot.confirmProtectedPushRetry",'
-               f'{vscode}.Uri.file(this.root),this.git.path,sweetiebotReviewId);'
+               f'{vscode}.Uri.file(this.root),this.git.path,sweetiebotReviewId,sweetiebotAttempt);'
                'if(!sweetiebotExpectedReview)throw sweetiebotBlocked;}'
                '/* sweetiebot-protected-push-finally:end */')
         offset = native_push.end()
         guarded_execution = execution.replace('this.git.userAgent',
             'this.git.userAgent/* sweetiebot-protected-push-env:start */'
             ',SWEETIEBOT_EXPECTED_PUSH_REVIEW:sweetiebotExpectedReview??""'
+            ',SWEETIEBOT_NATIVE_PUSH_ATTEMPT:sweetiebotAttempt??""'
             '/* sweetiebot-protected-push-env:end */', 1)
         source = source[:offset] + begin + guarded_execution + end + source[offset + len(execution):]
     elif push:
         offset = source.index('/* sweetiebot-background-push:end */', push.end()) + len('/* sweetiebot-background-push:end */')
         fallback = ('/* sweetiebot-protected-push-fallback:start */'
-                    f'await {vscode}.commands.executeCommand("sweetiebot.reviewSensitivePush",{vscode}.Uri.file(this.root),{{unavailable:true}}).then(()=>{{}},()=>{{}});'
                     'throw new Error("Sensitive content protection is unavailable for this native Git push.");'
                     '/* sweetiebot-protected-push-fallback:end */')
         source = source[:offset] + fallback + source[offset:]
@@ -2320,6 +2305,12 @@ def plan_codex_patches(args, settings):
             new.append(startup_new)
 
     codex_paths = [async_composer] if async_composer is not None else codex_bundle_paths(extension_path)
+    promotions_entry = None
+    if extension_path is not None:
+        index = extension_path / 'webview/index.html'
+        if index.is_file():
+            # The document's scripts execute before lazy features are mounted.
+            promotions_entry = next((path for path in ui_customizations.webview_modules(index) if path.is_file()), None)
     try:
         awake_patch = codex_keep_awake.patch_file(
             extension_path, enabled=settings.get("codexKeepAwake", True), remove=args.uninstall
@@ -2430,7 +2421,7 @@ def plan_codex_patches(args, settings):
                     or 'You’re out of Codex messages' in codex_old
                 ),
                 hide_reset_times=hide_reset_times,
-                hide_promotions=settings["codexHidePromotions"],
+                hide_promotions=settings["codexHidePromotions"] and promotions_entry is None,
                 hide_timestamps=settings["codexHideChatTimestamps"],
                 hide_dictation=settings["codexHideDictation"],
                 short_model_labels=settings["codexShortModelLabels"],
@@ -2459,6 +2450,19 @@ def plan_codex_patches(args, settings):
                 paths.append(codex_path)
                 old.append(codex_old)
                 new.append(codex_new)
+
+    if promotions_entry is not None:
+        enabled = settings['codexHidePromotions'] and not args.uninstall
+        if promotions_entry in paths:
+            index = paths.index(promotions_entry)
+            new[index] = ui_customizations.promotions(new[index], enabled)
+        else:
+            before = promotions_entry.read_text()
+            after = ui_customizations.promotions(before, enabled)
+            if before != after:
+                paths.append(promotions_entry)
+                old.append(before)
+                new.append(after)
 
     return paths, old, new
 
@@ -2515,7 +2519,6 @@ def main():
         repair_workbench(args.app, settings, check=args.check)
         return
     if args.ui_only:
-        import ui_customizations
         manifest = codex_label.manifest_path(args.codex_extension)
         if manifest is None:
             raise ValueError("The Codex extension is not installed.")

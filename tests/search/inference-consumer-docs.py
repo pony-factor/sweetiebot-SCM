@@ -5,17 +5,17 @@ import re
 import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
-DOC = ROOT / "docs/adding-inference-consumers.md"
+DOC = ROOT / "docs/inference/adding-consumers.md"
 INDEX = ROOT / "docs/index.md"
-SCHEMA = ROOT / "docs/inference-request-schema.md"
+SCHEMA = ROOT / "docs/inference/request-schema.md"
 
 
 class InferenceConsumerGuideTests(unittest.TestCase):
     def test_guide_is_discoverable_from_index_and_schema_reference(self):
         index = INDEX.read_text(encoding="utf-8")
         schema = SCHEMA.read_text(encoding="utf-8")
-        self.assertIn("[Adding inference consumers](adding-inference-consumers.md)", index)
-        self.assertIn("[Adding inference consumers](adding-inference-consumers.md)", schema)
+        self.assertIn("[Adding inference consumers](inference/adding-consumers.md)", index)
+        self.assertIn("[Adding inference consumers](adding-consumers.md)", schema)
 
     def test_guide_describes_the_live_manager_boundary(self):
         content = " ".join(DOC.read_text(encoding="utf-8").lower().split())

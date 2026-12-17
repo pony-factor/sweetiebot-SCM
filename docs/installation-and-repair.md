@@ -207,6 +207,6 @@ python3 scripts/ci/check-codex-queue-compatibility.py \
 
 ## Security and removal
 
-The settings server listens on local authenticated loopback. GitHub App PEMs belong in Keychain or private credential files, never repo files or debug output ([App guide](distinct-github-apps.md)). **Workspace Trust** remains VS Code's decision: trusting the managed parent trusts **all** its children, including future ones. Never trust an uncontrolled parent.
+The settings server listens on local authenticated loopback. GitHub App PEMs belong in Keychain or private credential files, never repo files or debug output ([App guide](github/distinct-apps.md)). **Workspace Trust** remains VS Code's decision: trusting the managed parent trusts **all** its children, including future ones. Never trust an uncontrolled parent.
 
 Before uninstalling or manually repairing, inspect live worktrees and pending background commit jobs. Do not delete registered Git worktree metadata or force a pending placeholder commit through. Use the supported version-specific installer/uninstall path, not blind file removal. See [troubleshooting](troubleshooting.md).

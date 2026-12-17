@@ -187,9 +187,12 @@ class UpdateTests(unittest.TestCase):
             (root / 'upstream.git').mkdir()
             payload = {'scripts/install.py': 'installer', 'scripts/update.py': 'updater',
                        'scripts/repair.py': 'repair --core-only'}
-            with patch.object(update, 'git', side_effect=[b'', b'abc\n', archive(payload)]), \
-                    patch.object(update, 'installer_imports', return_value=False):
-                self.assertIsNone(update.prepare_update(root, force=True))
+            with patch.object(update, 'installer_imports', return_value=False):
+                with patch.object(update, 'git', side_effect=[b'', b'abc\n', archive(payload)]):
+                    self.assertIsNone(update.prepare_update(root, force=True))
+                with patch.object(update, 'git', side_effect=[b'', b'abc\n', archive(payload)]), \
+                        self.assertRaisesRegex(update.ReleaseRejected, 'Sweetiebot abc: .*installer preflight'):
+                    update.prepare_update(root, force=True, require_release=True)
 
     def test_updater_preserves_arbitrary_extension_runtime_formats(self):
         entries = {
@@ -300,6 +303,25 @@ class UpdateTests(unittest.TestCase):
             self.assertEqual((root / asset).read_text(), contents)
             bundled = update.source_files(root)
             self.assertEqual(bundled[Path('codex-customizations') / asset], root / asset)
+
+    def test_extract_and_package_component_sources(self):
+        entries = {
+            "components/codex/sidebar.js": "module.exports = {};",
+            "components/scm/view.css": "body {}",
+            "components/scm/.env": "excluded",
+            "components/scm/.git/config": "excluded",
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            update.extract_sources(archive(entries), root)
+            bundled = update.source_files(root)
+            for name in ("components/codex/sidebar.js", "components/scm/view.css"):
+                relative = Path(name)
+                self.assertEqual((root / relative).read_text(), entries[name])
+                self.assertEqual(bundled[relative], root / relative)
+                self.assertEqual(bundled[Path("codex-customizations") / relative], root / relative)
+            self.assertFalse((root / "components/scm/.env").exists())
+            self.assertFalse((root / "components/scm/.git/config").exists())
 
     def test_extract_only_distribution_sources(self):
         with tempfile.TemporaryDirectory() as directory:
