@@ -88,6 +88,26 @@ class ScannerTests(unittest.TestCase):
                 self.assert_rules(fixture, rule)
         self.assertFalse(self.scan('API_TOKEN=aaaaaaaaaaaaaaaaaaaaaaaaaaa').findings)
 
+    def test_generic_credential_does_not_flag_runtime_call_assignments(self):
+        detector = Scanner()
+        for code in ('token = current_work_context.set(work)',
+                     'const token = getApplicationRuntimeCredential();',
+                     '    session_token = active_window_context.set(work)  # reset handle'):
+            with self.subTest(code=code):
+                self.assertFalse(detector.scan(code.encode()).findings)
+        for text in ('token = current_work_context.set(work',
+                     'token: current_work_context.set(work)',
+                     'token="current_work_context.set(work)"',
+                     '{"token": "aZ0y1b2X3C4v5D6e7F8g9H0j"}',
+                     'token = getApplicationRuntimeCredential("aZ0y1b2X3C4v5D6e7F8g9H0j")'):
+            with self.subTest(text=text):
+                self.assertIn('generic-secret', {entry.rule for entry in detector.scan(text.encode()).findings})
+        provider_value = 'ghp_' + 'abcdefghijklmnopqrstuvwxyz0123456789'
+        nested = f'token = getApplicationRuntimeCredential("{provider_value}")'
+        findings = detector.scan(nested.encode()).findings
+        self.assertIn('github-token', {entry.rule for entry in findings})
+        self.assertNotIn(provider_value, repr(findings))
+
     def test_structured_credentials(self):
         basic = base64.b64encode(('fictional-user:' + PASSWORD).encode()).decode()
         jwt_header = base64.urlsafe_b64encode(b'{"alg":"HS256"}').decode().rstrip('=')

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ast
 import base64
 import binascii
 from bisect import bisect_right
@@ -421,6 +422,34 @@ WORD = rx(r'(?<!\w)[a-z]{3,8}(?:[ \t\r\n,;"\x27\[\]-]+[a-z]{3,8}){11,}(?!\w)', r
 WORD_PART = rx(r'[a-z]{3,8}', re.I)
 
 
+def nonliteral_runtime_call(text, match):
+    """Recognize a generic assignment to an actual call, not a config scalar."""
+    start, offset = match.start(), match.start(1)
+    line_start = text.rfind('\n', 0, start) + 1
+    if start - line_start > 40:
+        return False
+    head = text[line_start:start]
+    # Require a statement boundary and an unquoted assignment. If this could
+    # instead be JSON, YAML, a shell value or a quoted string, keep scanning.
+    if not re.fullmatch(r'[ \t]*(?:(?:const|let|var)[ \t]+)?', head):
+        return False
+    if not re.fullmatch(r'[a-zA-Z_][a-zA-Z_0-9]*[ \t]*=[ \t]*', text[start:offset]):
+        return False
+    end = text.find('\n', offset)
+    end = len(text) if end < 0 else end
+    if end - start > 1024:
+        return False
+    try:
+        statements = ast.parse(text[start:end].rstrip()).body
+    except (SyntaxError, ValueError, RecursionError):
+        return False
+    if len(statements) != 1 or not isinstance(statements[0], ast.Assign):
+        return False
+    value = statements[0].value
+    return (isinstance(value, ast.Call) and isinstance(value.func, (ast.Attribute, ast.Name))
+            and not any(isinstance(node, (ast.Constant, ast.JoinedStr)) for node in ast.walk(value)))
+
+
 def rule_matches(rule, value, prefix, *, trust_public_labels=True):
     if rule.ignore_placeholders and placeholder(value):
         return False
@@ -650,6 +679,9 @@ class Scanner:
                     prefix = text[max(text.rfind('\n', max(0, offset - 120), offset) + 1, offset - 120, 0):offset]
                     if (rule.id == 'private-email' and self.allow_email and
                             self.allow_email(text, offset, match.end(rule.group), value)):
+                        continue
+                    if (rule.id == 'generic-secret' and any(rule is builtin for builtin in RULES)
+                            and nonliteral_runtime_call(text, match)):
                         continue
                     if rule_matches(rule, value, prefix, trust_public_labels=self.trust_public_labels):
                         emit(rule.id, rule.category, rule.confidence, offset, value)
