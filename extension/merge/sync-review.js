@@ -66,14 +66,78 @@ async function collectSyncEvidence(root, { headSha, baseSha }) {
   }
 }
 
+const repositoryName = /^[A-Za-z0-9-]+\/[A-Za-z0-9_.-]+$/;
+
+async function resolveSyncPullRequest(repository, { branch, remote, selected }, {
+  api = githubApi, readGit = git, choose
+} = {}) {
+  const root = repository.rootUri?.fsPath;
+  if (!root || !existsSync(path.join(root, '.git')) || !branch) return undefined;
+  const publishing = githubRepository(await readGit(root, ['remote', 'get-url', '--push', remote]).catch(() => ''));
+  if (!publishing) {
+    if (selected) throw Error('Cannot verify a selected pull request without a GitHub publishing remote.');
+    return undefined;
+  }
+  const targets = new Map([[publishing.toLowerCase(), { name: publishing, remote }]]);
+  const names = (await readGit(root, ['remote'])).split('\n').filter(Boolean);
+  for (const name of names) {
+    const repo = githubRepository(await readGit(root, ['remote', 'get-url', name]).catch(() => ''));
+    if (repo) targets.set(repo.toLowerCase(), { name: repo, remote: name });
+  }
+  if (selected && (!Number.isSafeInteger(selected.number) || selected.number < 1 ||
+      !repositoryName.test(selected.repository || ''))) throw Error('Invalid selected pull request.');
+  const queries = selected
+    ? [targets.get(selected.repository.toLowerCase()) || { name: selected.repository }]
+    : [...targets.values()];
+  const head = new URLSearchParams({state:'open',head:publishing.split('/')[0] + ':' + branch,per_page:'100'});
+  const matches = [];
+  await Promise.all(queries.map(async target => {
+    let pulls;
+    try {
+      pulls = selected ? [await api('repos/' + target.name + '/pulls/' + selected.number)]
+        : await api('repos/' + target.name + '/pulls?' + head);
+    } catch (error) { if (selected) throw error; return; }
+    if (Array.isArray(pulls) && pulls.length >= 100) throw Error('Too many matching pull requests. Select the exact PR.');
+    for (const pr of Array.isArray(pulls) ? pulls : []) {
+      if (pr?.state !== 'open' || pr.merged || !Number.isSafeInteger(pr.number) || pr.number < 1
+          || pr.head?.repo?.full_name?.toLowerCase() !== publishing.toLowerCase()
+          || pr.head.ref !== branch || !SHA.test(pr.head.sha || '') || typeof pr.title !== 'string'
+          || pr.base?.repo?.full_name?.toLowerCase() !== target.name.toLowerCase()
+          || !repositoryName.test(pr.base.repo.full_name) || typeof pr.base.ref !== 'string'
+          || pr.html_url !== 'https://github.com/' + pr.base.repo.full_name + '/pull/' + pr.number) continue;
+      matches.push({...target, name: pr.base.repo.full_name, branch: pr.base.ref, pr});
+    }
+  }));
+  if (!matches.length) {
+    if (selected) throw Error('The selected pull request is not open for this branch.');
+    return undefined;
+  }
+  matches.sort((a,b) => a.name.localeCompare(b.name) || a.pr.number - b.pr.number);
+  let target = matches[0];
+  if (matches.length > 1) {
+    if (!choose) throw Error('Several pull requests target this branch. Select a pull request to sync.');
+    target = await choose(matches);
+    if (!target) return null;
+    if (!matches.includes(target)) throw Error('Invalid selected pull request.');
+  }
+  await readGit(root, ['check-ref-format', 'refs/heads/' + target.branch]);
+  const current = await api('repos/' + target.name + '/branches/' + encodeURIComponent(target.branch));
+  if (!SHA.test(current?.commit?.sha || '')) throw Error('GitHub did not verify the selected base branch.');
+  return {...target, publishing, sha: current.commit.sha};
+}
+
 async function findSyncPullRequest(details, api = githubApi) {
-  const { publishingRepository: repo, branch, defaultBranch, head, target } = details;
+  const { publishingRepository: repo, branch, defaultBranch, head, target, selectedPR } = details;
+  // The full executor can operate on a same-repository PR; a fork uses the
+  // audited Git integration against its verified base and only pushes its head.
+  if (selectedPR && selectedPR.name.toLowerCase() !== repo.toLowerCase()) return undefined;
   const query = new URLSearchParams({ state: 'open', head: repo.split('/')[0] + ':' + branch,
     base: defaultBranch, per_page: '100' });
   const pulls = await api('repos/' + repo + '/pulls?' + query);
   const matching = pulls.filter(pr => pr.state === 'open' && !pr.draft && !pr.merged &&
     pr.head?.repo?.full_name === repo && pr.head.ref === branch && pr.head.sha === head &&
     pr.base?.repo?.full_name === repo && pr.base.ref === defaultBranch &&
+    (!selectedPR || pr.number === selectedPR.pr.number) &&
     Number.isSafeInteger(pr.number) && pr.number > 0 && pr.title &&
     pr.html_url === 'https://github.com/' + repo + '/pull/' + pr.number);
   if (matching.length !== 1) return undefined;
@@ -110,7 +174,7 @@ async function reviewSyncConflicts(vscode, repository, details, {
       ...(migrations.length ? [] : [{ id: 'resolve', label: '$(tools) Start conflict resolution', description: 'Proceed to Git merge editor without auto-committing' }]),
       { id: 'own', label: '$(git-commit) Make my own commit first', description: 'Prefill an editable commit title and cancel this sync' },
       { id: 'cancel', label: '$(circle-slash) Cancel sync', description: 'Keep branch and working files unchanged' }
-    ], { title: 'Review ' + defaultBranch + ' → ' + branch,
+    ], { title: 'Review ' + (details.selectedPR ? details.selectedPR.name + ':' : '') + defaultBranch + ' → ' + branch,
       placeHolder: migrations.length ? 'Configuration references changed; review the related files before syncing' :
         'Git cannot automatically reconcile this ' + strategy + ' sync', ignoreFocusOut: true });
     if (!choice || choice.id === 'cancel') return false;
@@ -271,5 +335,5 @@ function registerSyncReportPublisher(vscode, context) {
   context.subscriptions.push({ dispose() { disposed = true; clearInterval(timer); } });
   void poll().catch(() => {});
 }
-module.exports = { githubRepository, findSyncPullRequest, reviewSyncConflicts, reportBody, collectSyncEvidence,
+module.exports = { githubRepository, resolveSyncPullRequest, findSyncPullRequest, reviewSyncConflicts, reportBody, collectSyncEvidence,
   queueSyncReport, publishSyncReports, registerSyncReportPublisher };

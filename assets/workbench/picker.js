@@ -2570,9 +2570,9 @@ function scmToolkitCreateControls(widget, observe, commands, notifications, conf
             || !repository
             || !currentDefaultBranch;
 
-        const description = branch === currentDefaultBranch
-            ? `Sync ${branch} with its upstream branch (pull updates and push local commits)`
-            : `Merge ${settings.remote}/${currentDefaultBranch} into ${branch ?? 'current branch'}`;
+        const fallback = branch === currentDefaultBranch ? 'its upstream branch'
+            : `${settings.remote}/${currentDefaultBranch}`;
+        const description = `Sync ${branch ?? 'current branch'} with its pull request base, or ${fallback} if no PR is open`;
         syncButton.title = description;
         syncButton.setAttribute('aria-label', description);
     };
@@ -2605,7 +2605,7 @@ function scmToolkitCreateControls(widget, observe, commands, notifications, conf
                 remote: settings.remote,
             });
             if (result) {
-                notifications.info(branch === currentDefaultBranch
+                notifications.info(result.base ? `Synced '${branch}' with '${result.base}'.` : branch === currentDefaultBranch
                     ? `Synced ${branch} with its upstream branch.`
                     : `Synced '${branch}' with '${currentDefaultBranch}'.`);
             }

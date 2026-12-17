@@ -38,7 +38,7 @@ async function run() {
   context.pending = false;
   context.currentBranch = 'topic';
   context.refresh();
-  assert.equal(context.syncButton.title, 'Merge origin/main into topic');
+  assert.equal(context.syncButton.title, 'Sync topic with its pull request base, or origin/main if no PR is open');
   await context.click({ stopPropagation() {} });
   assert.equal(calls[1][2].branch, 'topic');
   assert.equal(calls[1][2].strategy, undefined);
@@ -88,6 +88,30 @@ async function run() {
     assert.equal(git(directory, '--git-dir', remote, 'rev-parse', 'trunk'), localTip);
     assert.equal(git(local, 'branch', '--show-current'), 'main');
     assert.equal(repository.inputBox.value, 'My draft');
+    git(other, 'switch', '-c', 'release');
+    git(other, 'commit', '--allow-empty', '-m', 'Release-only update');
+    git(other, 'push', 'origin', 'release');
+    const releaseTip = git(other, 'rev-parse', 'HEAD');
+    git(local, 'switch', '-c', 'topic');
+    repository.rootUri = {fsPath:local}; repository.state.mergeChanges = [];
+    repository.status = async () => { repository.state.HEAD.name = git(local, 'branch', '--show-current'); };
+    const seen = [];
+    const selectedPR = { name:'owner/repo', remote:'upstream', branch:'release', sha:releaseTip };
+    await assert.rejects(syncBranch(repository, {branch:'topic', defaultBranch:'main', remote:'origin',
+      selectedPR:{...selectedPR,sha:'0'.repeat(40)}, createPublisher: async () => assert.fail('Never push a moved base')}),
+    /base moved/);
+    assert.equal(await syncBranch(repository, {branch:'topic', defaultBranch:'main', remote:'origin',
+      selectedPR, createPublisher: async (_path,name) => {
+        assert.equal(name,'origin','Only publish to the original head remote');
+        return Object.assign(async (branch,sha) => seen.push({branch,sha}), {
+          commit: message => git(local,'commit','-m',message), usesApp:false
+        });
+      }}), 'topic');
+    assert.equal(git(local,'rev-parse','HEAD^2'),releaseTip,'Sync merged the verified release commit');
+    assert.deepEqual(seen,[{branch:'topic',sha:git(local,'rev-parse','HEAD')}]);
+    assert.equal(git(local,'rev-parse','main'),localTip,'Selected PR sync does not modify the ordinary local base');
+    assert.equal(git(local,'for-each-ref','refs/sweetiebot/sync'),'','Verification refs are removed');
+
   } finally {
     fs.rmSync(directory, { recursive: true, force: true });
   }

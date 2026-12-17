@@ -8,7 +8,7 @@ const { collectChangeInventory, verifyChangeInventory, tokenEdits } = require('.
 const { discoverReferenceMigrations, verifyReferenceMigrations, compatibleChanges,
   keyedMigrationEvidence, applyKeyedJsonEdits } = require('../../../extension/merge/semantic-sync');
 const {
-  githubRepository, findSyncPullRequest, reviewSyncConflicts, reportBody, collectSyncEvidence,
+  githubRepository, resolveSyncPullRequest, findSyncPullRequest, reviewSyncConflicts, reportBody, collectSyncEvidence,
   queueSyncReport, publishSyncReports
 } = require('../../../extension/merge/sync-review');
 
@@ -280,6 +280,42 @@ async function run() {
     assert.equal(await findSyncPullRequest(lindsey, async endpoint =>
       endpoint.includes('/pulls?') ? [pr] : { commit: { sha: before } }), undefined);
     assert.equal(await findSyncPullRequest(lindsey, async () => [pr, pr]), undefined);
+    const releasePr = { ...pr, number: 291, base: { ...pr.base, ref: 'release' },
+      html_url: pr.html_url.replace('/290', '/291') };
+    const forkPr = { ...releasePr, number: 44, base: { ref: 'stable', repo: { full_name: 'upstream/base' } },
+      html_url: 'https://github.com/upstream/base/pull/44' };
+    const resolveApi = async endpoint => {
+      if (endpoint.endsWith('/pulls/291')) return releasePr;
+      if (endpoint.startsWith('repos/' + repoName + '/pulls?')) return [pr, releasePr];
+      if (endpoint.startsWith('repos/upstream/base/pulls?')) return [forkPr];
+      assert.match(endpoint, /\/branches\/(?:main|release|stable)$/);
+      return {commit:{sha:target}};
+    };
+    const resolveGit = async (_root,args) => {
+      if (args[0] === 'check-ref-format') return '';
+      if (args[1] === 'get-url') return args.at(-1) === 'upstream'
+        ? 'https://github.com/upstream/base.git' : 'https://github.com/' + repoName + '.git';
+      assert.deepEqual(args,['remote']);
+      return 'origin\nupstream';
+    };
+    const syncTarget = await resolveSyncPullRequest(repository, { branch: 'topic', remote: 'origin',
+      selected: {number:291,repository:repoName} }, { api: resolveApi, readGit: resolveGit });
+    assert.equal(syncTarget.branch,'release');
+    assert.equal(syncTarget.pr.number,291);
+    assert.equal(syncTarget.sha,target);
+    assert.equal(await resolveSyncPullRequest(repository,{branch:'topic',remote:'origin'},
+      { api:resolveApi,readGit:resolveGit,choose:async()=>undefined }),null);
+    assert.equal(await resolveSyncPullRequest(repository,{branch:'topic',remote:'origin'},
+      { api:async()=>[],readGit:resolveGit }),undefined);
+    const forkTarget = await resolveSyncPullRequest(repository, {branch:'topic',remote:'origin'}, {
+      api:resolveApi,readGit:resolveGit,choose:async found => found.find(item=>item.pr.number === 44)
+    });
+    assert.equal(forkTarget.name,'upstream/base');
+    assert.equal(forkTarget.branch,'stable');
+    assert.equal(forkTarget.remote,'upstream');
+    const releaseSelection = await findSyncPullRequest({...lindsey,defaultBranch:'release',selectedPR:syncTarget},
+      async endpoint => endpoint.includes('/pulls?') ? [releasePr] : {commit:{sha:target}});
+    assert.equal(releaseSelection.pullRequests[0].base,'release');
     choices = ['lindsey'];
     let launched = 0;
     assert.equal(await reviewSyncConflicts(vscode, repository, lindsey, {

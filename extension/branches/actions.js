@@ -11,7 +11,7 @@ const path = require('node:path');
 const { promisify } = require('node:util');
 
 const { isConflictState, offerConflictRecoveryOptions, generatePreview, safeRelative } = require('../merge/lindsey-conflicts');
-const { reviewSyncConflicts, queueSyncReport, registerSyncReportPublisher } = require('../merge/sync-review');
+const { reviewSyncConflicts, resolveSyncPullRequest, findSyncPullRequest, queueSyncReport, registerSyncReportPublisher } = require('../merge/sync-review');
 const { createResolutionCommits, validateDecisions } = require('../merge/resolution-commits');
 const { discoverReferenceMigrations, migrationReviewPaths, verifyReferenceMigrations } = require('../merge/semantic-sync');
 const { withReservedBranchName, availableBranchNames } = require('./name-selection');
@@ -1358,7 +1358,7 @@ async function confirmUnverifiedLocalDeletion(vscode, repository, {
   });
 }
 
-async function syncBranch(repository, { branch, defaultBranch, remote, strategy = 'merge', reviewConflicts,
+async function syncBranch(repository, { branch, defaultBranch, remote, strategy = 'merge', reviewConflicts, selectedPR,
   resolveConflicts, createPublisher = require('./sync-main').syncPublisher }) {
   if (!branch) throw new Error('Select a branch to sync.');
   if (!['squash', 'merge'].includes(strategy)) throw new Error('Unknown branch synchronization strategy.');
@@ -1369,7 +1369,7 @@ async function syncBranch(repository, { branch, defaultBranch, remote, strategy 
     }
   };
   await checkBranch();
-  if (branch === defaultBranch) {
+  if (!selectedPR && branch === defaultBranch) {
     const root = repository.rootUri?.fsPath;
     if (root && existsSync(path.join(root, '.git'))) {
       const pull = await automaticPullTarget(repository, repository.state.HEAD);
@@ -1390,15 +1390,35 @@ async function syncBranch(repository, { branch, defaultBranch, remote, strategy 
     await syncDefaultBranch(repository, branch, upstream.remote, false);
     return branch;
   }
-  const pull = await automaticPullTarget(repository, { name: defaultBranch, upstream: { remote } });
   const publishingRemote = remote;
-  remote = pull.remote;
-  const { refreshMain } = require('./sync-main');
-  const useRemoteBase = await asyncCommitPending(repository, { refs: [`refs/heads/${defaultBranch}`] });
-  const mainRef = await refreshMain(repository, { defaultBranch, remote, checkBranch, useRemoteBase });
-  if (!mainRef) await retryFetch(() => repository.fetch({ remote, ref: defaultBranch }));
-  const target = mainRef || `refs/remotes/${remote}/${defaultBranch}`;
-  if (useRemoteBase) await requireFinalizedCommit(repository, { refs: [branch, target] });
+  let target;
+  if (selectedPR) {
+    const root = repository.rootUri.fsPath;
+    const readGit = async args => (await promisify(execFile)('git', args, { cwd: root, timeout: 120000,
+      env: { ...process.env, GIT_TERMINAL_PROMPT: '0' } })).stdout.trim();
+    if (await readGit(['status', '--porcelain'])) throw Error('Commit or stash your changes before syncing the pull request.');
+    defaultBranch = selectedPR.branch;
+    remote = selectedPR.remote || 'https://github.com/' + selectedPR.name + '.git';
+    const privateRef = 'refs/sweetiebot/sync/' + randomUUID();
+    try {
+      await readGit(['fetch', '--no-tags', '--no-write-fetch-head', '--', remote,
+        'refs/heads/' + defaultBranch + ':' + privateRef]);
+      target = await readGit(['rev-parse', '--verify', privateRef]);
+      if (target !== selectedPR.sha) throw Error('The pull request base moved. Run Sync again to review the current base.');
+    } finally {
+      await readGit(['update-ref', '-d', privateRef]).catch(() => {});
+    }
+    await requireFinalizedCommit(repository, { refs: [branch, target] });
+  } else {
+    const pull = await automaticPullTarget(repository, { name: defaultBranch, upstream: { remote } });
+    remote = pull.remote;
+    const { refreshMain } = require('./sync-main');
+    const useRemoteBase = await asyncCommitPending(repository, { refs: [`refs/heads/${defaultBranch}`] });
+    const mainRef = await refreshMain(repository, { defaultBranch, remote, checkBranch, useRemoteBase });
+    if (!mainRef) await retryFetch(() => repository.fetch({ remote, ref: defaultBranch }));
+    target = mainRef || `refs/remotes/${remote}/${defaultBranch}`;
+    if (useRemoteBase) await requireFinalizedCommit(repository, { refs: [branch, target] });
+  }
   await checkBranch();
   const previousMessage = repository.inputBox.value;
   const message = defaultBranch === 'main'
@@ -1474,7 +1494,7 @@ async function syncBranch(repository, { branch, defaultBranch, remote, strategy 
       const approved = await reviewConflicts(repository, {
         branch, defaultBranch, remote, strategy, targetRef: target, head: headBefore, target: targetSha,
         publishingRepository: publish?.repository, publishingRemote, usesApp: publish?.usesApp, migrations,
-        batchConflictReview
+        batchConflictReview, selectedPR
       });
       if (!approved) return false;
       if (migrations.length && (!approved.lindsey || !publish || typeof resolveConflicts !== 'function')) {
@@ -1750,11 +1770,26 @@ function registerBranchCommands(vscode, context) {
         const attempt = async () => {
           await assertWindowOwnership(vscode);
           const remote = options?.remote || 'origin';
-          const defaultBranch = needsDefaultBranch.has(command)
+          let syncReadAPI;
+          if (command === 'sweetiebot.syncBranch' && vscode.authentication) {
+            const session = await require('../github/session').githubSession(vscode, { interactive: false }).catch(() => null);
+            if (session) syncReadAPI = require('../github/user-api').githubUserAPI(session.accessToken,
+              (url, options) => fetch(url, {...options, signal: AbortSignal.timeout(10000)}));
+          }
+          const selectedPR = command === 'sweetiebot.syncBranch'
+            ? await resolveSyncPullRequest(repository, { branch: options.branch, remote, selected: options.pullRequest }, {
+              api: syncReadAPI,
+              choose: async matches => (await vscode.window.showQuickPick(matches.map(target => ({
+                target, label: '#' + target.pr.number + ' ' + target.pr.title,
+                description: target.name + ':' + target.branch
+              })), { title: 'Choose which pull request base to sync' }))?.target,
+            }) : undefined;
+          if (selectedPR === null) return false;
+          const defaultBranch = needsDefaultBranch.has(command) && !selectedPR
             && !(command === 'sweetiebot.createBranch' && options.continueFromBranch)
             ? await resolveDefaultBranch(repository, remote) : undefined;
           const refs = [options?.branch || 'HEAD'];
-          if (command === 'sweetiebot.syncBranch') refs.push(`refs/remotes/${remote}/${defaultBranch}`);
+          if (!selectedPR && command === 'sweetiebot.syncBranch') refs.push(`refs/remotes/${remote}/${defaultBranch}`);
           // Switching to an unpublished branch can trigger automatic publishing.
           // Let a later status refresh retry after the background queue drains.
           if (['sweetiebot.publishBranch', 'sweetiebot.pushCommittedBranch'].includes(command) && await asyncCommitPending(repository, { refs })) return false;
@@ -1804,7 +1839,7 @@ function registerBranchCommands(vscode, context) {
             }
           }
           const actionOptions = {
-            ...options, defaultBranch,
+            ...options, defaultBranch, selectedPR,
             ...(command === 'sweetiebot.createBranch' ? {
               usePreparedBase: vscode.workspace?.isTrusted === true && prepared.config(vscode).enabled,
               mutateCheckout: work => repository.rootUri?.fsPath
@@ -1819,6 +1854,7 @@ function registerBranchCommands(vscode, context) {
             } : {}),
             ...(command === 'sweetiebot.syncBranch' && vscode.window ? {
               reviewConflicts: (repo, details) => reviewSyncConflicts(vscode, repo, details, {
+                findPullRequest: details => findSyncPullRequest(details, syncReadAPI),
                 launchPullRequestRepair: (root, selection, sync) =>
                   require('../github/pr-session').launchSyncPullRequestRepair(vscode, context, root, selection, sync)
               }),
@@ -1841,14 +1877,18 @@ function registerBranchCommands(vscode, context) {
           const runAction = () => action(repository, actionOptions);
           const result = command === 'sweetiebot.returnHome' && repository.rootUri?.fsPath
             ? await withCheckoutMaintenance(repository.rootUri.fsPath, runAction, { vscode })
-            : await runAction();
+            : selectedPR && vscode.window?.withProgress && vscode.ProgressLocation
+              ? await vscode.window.withProgress({ location: vscode.ProgressLocation.Notification,
+                title: 'Syncing ' + options.branch + ' with ' + selectedPR.name + ':' + selectedPR.branch,
+                cancellable: false }, runAction)
+              : await runAction();
           if (command === 'sweetiebot.deleteBranch' && result && defaultBranch === 'main') {
             await recordDeletedBranchReturn(repository, options.branch, defaultBranch);
             await routeBranch(vscode, repository, { branch: defaultBranch });
           }
           if (command === 'sweetiebot.createBranch' && commitDraftValue && !repository.inputBox.value)
             repository.inputBox.value = commitDraftValue;
-          return result;
+          return selectedPR && result ? { branch: result, base: selectedPR.name + ':' + selectedPR.branch } : result;
         };
         try {
           return await queueRepositoryOperation(repository, attempt);
