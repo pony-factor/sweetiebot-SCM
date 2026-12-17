@@ -8,6 +8,7 @@ const { createRuntimeSetup } = require(path.join(companionRoot, "agents/runtime-
 const { createCodexLifecycle } = require(path.join(companionRoot, "codex/experimental-sidebar-lifecycle"));
 const { createInterface } = require("node:readline");
 const { sidebarHtml } = require("./view");
+const { readAppearance } = require("./appearance");
 const { projectAccount, projectLimits, projectTokenUsage, createTurnKeepAwake } = require("./usage");
 const { modelSnapshot, readRepository, sameCheckout, completedReceipt, eligibleAutomatic } = require("./scm");
 const { createWorkspacePool } = require("./pool");
@@ -1578,7 +1579,7 @@ function registerExperimentalCodex(vscode, context, makeServer,
     resolveWebviewView(nextView) {
       view = nextView;
       view.webview.options = { enableScripts: true, localResourceRoots: [] };
-      view.webview.html = sidebarHtml();
+      view.webview.html = sidebarHtml(readAppearance());
       const sub = view.webview.onDidReceiveMessage(async message => {
         if (view !== nextView || !enabled() || !message || typeof message !== "object") return;
         if (message.type === "ready") return render();
