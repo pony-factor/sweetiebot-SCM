@@ -25,7 +25,7 @@ async function run() {
   vm.runInNewContext(fs.readFileSync(require.resolve('../../extension/commits/push-preference'), 'utf8'), {
     module: policyModule, require: name => name === 'node:fs' ? policyFs : require(name)
   });
-  let status = {};
+  let status = {}, onRequestPush;
   let limitsAllowed = true, declineEnqueue = false;
   let staleEnqueueCount = 0, validatedTree = 'a'.repeat(40);
   const snapshotFor = tree => ({
@@ -106,7 +106,8 @@ async function run() {
         child.stdin = new EventEmitter();
         child.stdin.end = input => {
           if (args.includes('--request-push')) {
-            child.stdout.emit('data', JSON.stringify({ queued: !!status.id }));
+            const request = JSON.parse(input);
+            child.stdout.emit('data', JSON.stringify(onRequestPush?.(request) ?? { queued: !!status.id }));
             child.emit('close', 0);
             return;
           }
@@ -538,6 +539,41 @@ async function run() {
   secondPoll();
   await new Promise(setImmediate);
   assert.equal(otherReviews.length, 2);
+
+  // A restarted window can receive a fresh block on its very first poll
+  // when the user clicks Push before repository activation has finished.
+  const restartCommands = new Map(), restartReviews = [];
+  const restartVscode = { ...vscode, commands: { ...vscode.commands,
+    registerCommand(id, handler) { restartCommands.set(id, handler); return { dispose() {} }; }
+  } };
+  const restartContext = { ...context, subscriptions: [] };
+  const oldNoticeCount = notices.length;
+  onRequestPush = ({ reviewRequest }) => {
+    assert.match(reviewRequest, /^[0-9a-f]{32}$/);
+    status = {
+      id: 'reviewed-job', phase: 'blocked', sensitivePushBlocked: true,
+      sensitivePushBlockedAttempt: 'e'.repeat(32), sensitivePushReviewAttempt: 'e'.repeat(32),
+      sensitivePushReview: 'f'.repeat(64), sensitivePushReviewJob: 'reviewed-job',
+      sensitivePushRequest: reviewRequest
+    };
+    return { queued: true, reviewRetry: true };
+  };
+  sandbox.module.exports.registerBackgroundCommit(restartVscode, restartContext,
+    async (_uri, _record, _retry, options) => restartReviews.push(options));
+  const restartPoll = poll;
+  await restartCommands.get('sweetiebot.queuePush')(root);
+  onRequestPush = undefined;
+  await new Promise(setImmediate);
+  assert.equal(restartReviews.length, 1, 'a new explicit Push is offered even on the first poll');
+  assert.equal(restartReviews[0].attempt, status.sensitivePushBlockedAttempt);
+  assert.equal(notices.length, oldNoticeCount, 'retrying a blocked publication does not claim to generate a title');
+  restartPoll();
+  secondPoll();
+  await new Promise(setImmediate);
+  assert.equal(restartReviews.length, 1, 'the new prompt is offered only once');
+  assert.equal(otherReviews.length, 2, 'a peer window does not present another window’s explicit request');
+  for (const subscription of restartContext.subscriptions) subscription.dispose();
+
   status = {};
   const firstPreference = commands.get('sweetiebot.pushAfterCommit');
   const secondPreference = otherCommands.get('sweetiebot.pushAfterCommit');
