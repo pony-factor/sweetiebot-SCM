@@ -547,7 +547,7 @@ el('pony-status').hidden=!!state.profile&&!packLabel&&!state.ponyCachePending&&!
 el('pony-status').classList.toggle('pack-tag',!!state.profile&&!!packLabel&&!state.ponyCachePending&&!state.artworkRefreshPending&&!state.errors?.ponyCache&&!state.errors?.pony);
 if(state.profile&&(state.profile!==lastProfile||state.ponyArt!==lastPonyArt)){lastProfile=state.profile;lastPonyArt=state.ponyArt;renderMarkdown(el('profile'),imageIndex(cleanProfileReferences(state.profile)+(state.ponyArt?'\n\n'+state.ponyArt:''),state.pony,state.artwork,state.artworkEnabled))}
 return state;
-}catch(error){el('title').textContent='Could not update status';el('draft-status').hidden=false;el('draft-status').textContent=error.message}}
+}catch(error){el('title').textContent='Could not update status';el('draft-status').hidden=false;el('draft-status').textContent=error instanceof TypeError?'The local session is no longer reachable. Check GitHub for an existing PR before restarting the workflow.':error.message;el('publish').disabled=true;el('merge').disabled=true}}
 el('merge').onclick=async()=>{
   const state=await (await fetch(root+'/state')).json();
   if(!state.result||state.mergeResult||state.merging)return;

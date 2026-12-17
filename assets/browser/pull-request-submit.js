@@ -132,7 +132,7 @@ function scmToolkitStartPullRequestWorkflow(launchAddress = window.location.href
   };
   const collectResult = () => {
     if (!callback) return;
-    const expires = Date.now() + (mergeLaunch ? 6 * 3600000 : 1200000);
+    const expires = Date.now() + (mergeLaunch ? 6 * 3600000 : 12 * 3600000);
     let previous, stableSince;
     let retries = 0, errorSince, lastRetry = -Infinity, retryNotice;
     let recoveryAllowed = !collectOnly;

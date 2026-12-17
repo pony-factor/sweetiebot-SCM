@@ -147,8 +147,13 @@ const {createDraftHandoff} = require('../../extension/codex/draft-handoff');
     const rejected = await fetch(url,{method:'POST',headers:{Origin:'https://chatgpt.com','Content-Type':'application/json'},body});
     assert.equal(rejected.status,403);
     assert.equal(writes,0);
-    assert.equal((await post('/close',{})).status,200,'Close is available while PR drafting is still in progress');
+    const earlyId = '88888888-2222-4333-8444-555555555555';
+    const earlyUrl = handoff.origin + '/kefania-draft/' + earlyId;
+    handoff.register(earlyId, {onClose:async()=>{closes++;}});
+    assert.equal((await fetch(earlyUrl+'/close',{method:'POST',headers:{Origin:handoff.origin,'Content-Type':'application/json'},body:'{}'})).status,200,
+      'Close is available while PR drafting is still in progress');
     assert.equal(closes,1,'Early close invokes only the window close handler');
+    assert.equal((await fetch(earlyUrl+'/state')).status,410,'Closed workflow is released');
     assert.equal(writes,0,'Closing before publication never publishes a draft');
     assert.equal((await post('/merge',{})).status,409,'Cannot merge before publication');
     const result = await fetch(url,{method:'POST',headers:{Origin:handoff.origin,'Content-Type':'application/json'},body});
@@ -415,10 +420,46 @@ const {createDraftHandoff} = require('../../extension/codex/draft-handoff');
       assert.equal((await fetch(url+'/state')).status,410,'Draft state expires');
       assert.equal((await post('/merge',{})).status,410,'Expiry still blocks PR mutations');
       const beforeClose=closes;
-      assert.equal((await post('/close',{})).status,200,'Close remains available after draft expiry');
-      assert.equal(closes,beforeClose+1);
-      assert.equal((await fetch(url+'/close',{method:'POST',headers:{Origin:'https://example.com','Content-Type':'application/json'},body:'{}'})).status,403,'Expired close retains its same-origin guard');
+      assert.equal((await post('/close',{})).status,410,'Closed workflow is no longer retained');
+      assert.equal(closes,beforeClose);
     } finally { Date.now=now; }
+    let fakeNow = Date.now(), done, disposals = 0;
+    const lifecycle = await createDraftHandoff(
+      () => new Promise(resolve => { done = resolve; }),
+      {now: () => fakeNow, sweepMs: 25}
+    );
+    const lifecycleId = '66666666-2222-4333-8444-555555555555';
+    lifecycle.register(lifecycleId, { waitingForCommits: true,
+      onClose: async () => {}, onExpire: () => { disposals++; } });
+    const lifecycleUrl = lifecycle.origin + '/kefania-draft/' + lifecycleId;
+    const lifecyclePost = (suffix, data) => fetch(lifecycleUrl + suffix, {
+      method: 'POST', headers: {Origin:lifecycle.origin,'Content-Type':'application/json'},
+      body: JSON.stringify(data),
+    });
+    fakeNow += 50 * 60000;
+    assert.equal((await fetch(lifecycleUrl + '/state')).status, 200);
+    fakeNow += 30 * 60000;
+    assert.equal((await fetch(lifecycleUrl + '/state')).status, 200);
+    assert(lifecycle.canPublish(lifecycleId), 'Publication uses the renewed handoff lifetime');
+    const inflight = lifecyclePost('', {title:'A real title', body:'A complete body'});
+    while (!done) await new Promise(resolve => setImmediate(resolve));
+    fakeNow += 2 * 3600000;
+    assert.equal((await fetch(lifecycleUrl + '/state')).status, 200, 'An active operation cannot expire');
+    assert.equal((await lifecyclePost('/close', {})).status, 409);
+    done({number:2,url:'https://github.com/owner/repo/pull/2'});
+    assert.equal((await inflight).status, 200);
+    assert.equal((await lifecyclePost('/close', {})).status, 200);
+    assert.equal(disposals, 1);
+    await assert.rejects(fetch(lifecycleUrl + '/state'), 'Final close releases the listener');
+
+    const orphan = await createDraftHandoff(() => assert.fail('Orphan must not publish'),
+      { now: () => fakeNow, sweepMs: 10 });
+    orphan.register(lifecycleId, { onExpire: () => { disposals++; } });
+    fakeNow += 61 * 60000;
+    await new Promise(resolve => setTimeout(resolve, 40));
+    assert.equal(disposals, 2);
+    await assert.rejects(fetch(orphan.origin + '/kefania-draft/' + lifecycleId + '/state'),
+      'Idle cleanup releases the abandoned listener without a browser request');
     console.log('Local browser draft handoff and close checks passed.');
   } finally {handoff.dispose();}
 })().catch(error => {console.error(error);process.exitCode=1;});

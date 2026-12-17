@@ -89,13 +89,30 @@ function refreshCI(state, now) {
 
 // Each independent workflow returns through a same-origin local intake page.
 // Collecting a result never calls the publisher; only the confirmation button does.
-async function createDraftHandoff(publish) {
+async function createDraftHandoff(publish, { now = () => Date.now(), sweepMs = 30000 } = {}) {
   // Load the PR-only asset when starting a handoff so an incomplete install
   // cannot prevent unrelated SCM commands from registering during activation.
   const page = readFileSync(join(__dirname, '../ui/draft-confirmation.html'), 'utf8')
     .replace('__MARKDOWN_RENDERER__', readFileSync(join(__dirname, '../merge/dashboard-markdown.js'), 'utf8'));
   const { normalizeKefaniaClosePosition } = require('./kefania/close-position');
   const drafts = new Map();
+  let sweep, disposed = false;
+  const hasWork = state => state.publishing || state.merging || state.ponyCachePending || state.mergeHelpOpening;
+  const expired = (state, time = now()) => !hasWork(state) && time >= state.expires;
+  const release = id => {
+    const state = drafts.get(id);
+    if (!state) return;
+    drafts.delete(id);
+    void Promise.resolve().then(() => state.onExpire?.()).catch(() => {});
+  };
+  const dispose = () => {
+    if (disposed) return;
+    disposed = true;
+    clearInterval(sweep);
+    for (const id of drafts.keys()) release(id);
+    server.close();
+    server.closeIdleConnections?.();
+  };
   async function publishDraft(id, state) {
     if (state.result) return state.result;
     if (state.attempted) throw new Error('Publication was already attempted. Check GitHub before starting again.');
@@ -120,17 +137,18 @@ async function createDraftHandoff(publish) {
     if (request.headers.host !== new URL(origin).host || !match) return fail(404, 'Unknown draft.');
     const kind = match[2];
     const state = drafts.get(match[1]);
-    const now = Date.now();
-    if (!state || (state.expires < now && kind !== 'close')) return fail(410, 'This confirmation page expired. Start the workflows again.');
+    const time = now();
+    if (!state || state.closing || expired(state, time)) return fail(410,
+      'This confirmation expired. Check GitHub for the PR before starting a new workflow.');
     // The confirmation window polls /state while open. Keep a live workflow
     // usable during long-running commit/push and draft preparation, but still
     // expire unattended pages and enforce a hard cap on old capabilities.
     if (state && kind === 'state' && request.method === 'GET') {
-      state.expires = Math.min(now + DRAFT_IDLE_MS, state.registeredAt + DRAFT_MAX_AGE_MS);
+      state.expires = Math.min(time + DRAFT_IDLE_MS, state.registeredAt + DRAFT_MAX_AGE_MS);
     }
     if (request.method === 'GET') {
       if (kind === 'artwork') return fail(405, 'Artwork references are collected by POST.');
-      if (kind === 'state') refreshCI(state, now);
+      if (kind === 'state') refreshCI(state, time);
       if (kind === 'state') return json(200, { draft: state.draft, draftStopped: state.draftStopped, waitingForCommits: state.waitingForCommits, pony: state.pony, profile: state.profile, ponyArt: state.ponyArt, artworkRefreshPending: Boolean(state.artworkRefreshPending), artwork: state.artwork, artworkEnabled: typeof state.onArtwork === 'function', result: state.result, mergeResult: state.mergeResult, merging: Boolean(state.merging), mergeProgress: state.mergeProgress, ci: state.ci, ponyCachePending: Boolean(state.ponyCachePending), errors: state.errors, mergeChoice: state.mergeChoice, localSignedMergeAvailable: typeof state.onMergeLocalSigned === 'function', mergeIssue: state.mergeIssue, mergeHelpOpening: Boolean(state.mergeHelpOpening), mergeHelpOpened: Boolean(state.mergeHelpOpened), mergeHelpAvailable: typeof state.onMergeHelp === 'function', publishing: Boolean(state.publishing), attempted: Boolean(state.attempted), autoPublish: state.autoPublish, closeAfterMerge: (typeof state.closeAfterMerge === 'function' ? await state.closeAfterMerge() : state.closeAfterMerge) === true, ludicrousMode: (typeof state.ludicrousMode === 'function' ? await state.ludicrousMode() : state.ludicrousMode) === true, showKefaniaCloseButton: (typeof state.showKefaniaCloseButton === 'function' ? await state.showKefaniaCloseButton() : state.showKefaniaCloseButton) !== false, appearance: typeof state.appearance === 'function' ? await state.appearance() : state.appearance, kefaniaCloseButtonPosition: normalizeKefaniaClosePosition(typeof state.kefaniaCloseButtonPosition === 'function' ? await state.kefaniaCloseButtonPosition() : state.kefaniaCloseButtonPosition) });
       if (kind === 'close' || kind === 'merge' || kind === 'merge-history' || kind === 'merge-local-signed' || kind === 'merge-help') return fail(405, 'Use the confirmation page controls.');
       response.writeHead(200, {'Content-Type':'text/html; charset=utf-8'}); response.end(page); return;
@@ -192,8 +210,18 @@ async function createDraftHandoff(publish) {
     }
     if (kind === 'close') {
       if (typeof state.onClose !== 'function') return fail(503, 'Cannot close the confirmation window automatically. Use its window controls.');
-      try { await state.onClose(); return json(200, {closed:true}); }
-      catch { return fail(503, 'Could not close the confirmation window. Use its window controls.'); }
+      if (hasWork(state)) return fail(409, 'Wait for the current publication, merge, or cache operation to finish before closing.');
+      state.closing = true;
+      try {
+        await state.onClose();
+        json(200, {closed:true});
+        release(match[1]);
+        if (!drafts.size) dispose();
+        return;
+      } catch {
+        state.closing = false;
+        return fail(503, 'Could not close the confirmation window. Use its window controls.');
+      }
     }
     if (state.draftStopped && (!kind || kind === 'draft')) return fail(409, state.draftStopped);
     try {
@@ -280,18 +308,28 @@ async function createDraftHandoff(publish) {
   });
   await new Promise((resolve,reject) => { server.once('error',reject); server.listen(0,'127.0.0.1',resolve); });
   server.unref();
-  // Draft writes expire, but the close control lives until this host is disposed.
+  sweep = setInterval(() => {
+    for (const [id, state] of drafts) {
+      if (expired(state)) release(id);
+    }
+    if (!drafts.size) dispose();
+  }, sweepMs);
+  sweep.unref?.();
   return {
     origin: `http://127.0.0.1:${server.address().port}`,
     isActive(id) {
       const state = drafts.get(id);
-      return Boolean(state && !state.draftStopped && (state.publishing || (!state.attempted && state.expires > Date.now())));
+      return Boolean(state && !state.closing && !state.draftStopped && !expired(state) && (state.publishing || !state.attempted));
     },
-    register(id, {pony, profile, waitingForCommits = false, artwork = [], artworkRefreshPending = false, onArtwork, onResult, onClose, onMerge, onReadCI, decorateDraft, onMergePreservingCommits, onMergeLocalSigned, onMergeHelp, autoPublish = false, closeAfterMerge = false, ludicrousMode = false, showKefaniaCloseButton = true, kefaniaCloseButtonPosition, kefaniaCloseButtonLeft = true, appearance} = {}) { const registeredAt = Date.now(); drafts.set(id, {pony, profile, waitingForCommits, artwork, artworkRefreshPending: Boolean(profile && artworkRefreshPending), artworkRefreshRequested: Boolean(profile && artworkRefreshPending), artworkAttempts: new Set(), onArtwork, onResult, onClose, onMerge, onReadCI, decorateDraft, onMergePreservingCommits, onMergeLocalSigned, onMergeHelp, autoPublish, closeAfterMerge, ludicrousMode, showKefaniaCloseButton, kefaniaCloseButtonPosition: kefaniaCloseButtonPosition ?? (kefaniaCloseButtonLeft === false ? 'right' : 'left'), appearance, errors: {}, registeredAt, expires: registeredAt + DRAFT_IDLE_MS}); },
+    canPublish(id) {
+      const state = drafts.get(id);
+      return Boolean(state && !state.closing && !state.draftStopped && !state.result && !expired(state));
+    },
+    register(id, {pony, profile, waitingForCommits = false, artwork = [], artworkRefreshPending = false, onArtwork, onResult, onExpire, onClose, onMerge, onReadCI, decorateDraft, onMergePreservingCommits, onMergeLocalSigned, onMergeHelp, autoPublish = false, closeAfterMerge = false, ludicrousMode = false, showKefaniaCloseButton = true, kefaniaCloseButtonPosition, kefaniaCloseButtonLeft = true, appearance} = {}) { const registeredAt = now(); drafts.set(id, {pony, profile, waitingForCommits, artwork, artworkRefreshPending: Boolean(profile && artworkRefreshPending), artworkRefreshRequested: Boolean(profile && artworkRefreshPending), artworkAttempts: new Set(), onArtwork, onResult, onExpire, onClose, onMerge, onReadCI, decorateDraft, onMergePreservingCommits, onMergeLocalSigned, onMergeHelp, autoPublish, closeAfterMerge, ludicrousMode, showKefaniaCloseButton, kefaniaCloseButtonPosition: kefaniaCloseButtonPosition ?? (kefaniaCloseButtonLeft === false ? 'right' : 'left'), appearance, errors: {}, registeredAt, expires: registeredAt + DRAFT_IDLE_MS}); },
     setWaitingForCommits(id, waiting) { const state = drafts.get(id); if (state) state.waitingForCommits = waiting; },
     stopDraft(id, message) { const state = drafts.get(id); if (state) state.draftStopped = message; },
     reportError(id, kind, error) { const state = drafts.get(id); if (state) { state.errors[kind] = String(error); if (kind === 'pony') state.artworkRefreshPending = false; } },
-    dispose() { drafts.clear(); server.close(); }
+    dispose
   };
 }
 module.exports = {createDraftHandoff, MAX_REQUEST_BYTES};
