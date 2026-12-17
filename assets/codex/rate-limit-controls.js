@@ -436,7 +436,14 @@ const scmToolkitNativeRateLimitFrame = [
     ['box-shadow', 'none'],
     ['background', 'transparent'],
     ['background-image', 'none'],
+    ['backdrop-filter', 'none'],
+    ['-webkit-backdrop-filter', 'none'],
 ];
+const scmToolkitSavedRateLimitPaint = new WeakMap();
+function scmToolkitReadInlinePaint(style, property) {
+    return [style.getPropertyValue?.(property) ?? style[property] ?? '',
+            style.getPropertyPriority?.(property) ?? ''];
+}
 // The dashed status card, and a border-only wrapper between it and the
 // composer, is the outside box in the screenshot. Stop before any ancestor
 // that also contains the prompt.
@@ -453,17 +460,32 @@ function scmToolkitHideNativeRateLimitFrame(banner) {
     for (const node of scmToolkitNativeRateLimitFrameNodes(banner)) {
         node.setAttribute?.('data-scm-toolkit-native-rate-limit-frame', 'true');
         if (!node.style?.setProperty) continue;
-        for (const [property, value] of scmToolkitNativeRateLimitFrame)
-            node.style.setProperty(property, value, 'important');
+        const paint = scmToolkitSavedRateLimitPaint.get(node) || new Map();
+        for (const [property, value] of scmToolkitNativeRateLimitFrame) {
+            const current = scmToolkitReadInlinePaint(node.style, property);
+            const last = paint.get(property);
+            if (!last || last.applied.some((item, index) => item !== current[index])) {
+                node.style.setProperty(property, value, 'important');
+                paint.set(property, { original: current, applied: scmToolkitReadInlinePaint(node.style, property) });
+            }
+        }
+        scmToolkitSavedRateLimitPaint.set(node, paint);
+    }
+}
+function scmToolkitRestoreNativeRateLimitFrameNode(node) {
+    if (node.getAttribute?.('data-scm-toolkit-native-rate-limit-frame') !== 'true') return;
+    node.removeAttribute?.('data-scm-toolkit-native-rate-limit-frame');
+    const paint = scmToolkitSavedRateLimitPaint.get(node);
+    scmToolkitSavedRateLimitPaint.delete(node);
+    for (const [property, { original, applied }] of paint || []) {
+        const current = scmToolkitReadInlinePaint(node.style, property);
+        if (applied.some((value, index) => value !== current[index])) continue;
+        if (original[0]) node.style.setProperty(property, original[0], original[1]);
+        else node.style.removeProperty(property);
     }
 }
 function scmToolkitRestoreNativeRateLimitFrame(banner) {
-    for (const node of scmToolkitNativeRateLimitFrameNodes(banner)) {
-        if (node.getAttribute?.('data-scm-toolkit-native-rate-limit-frame') !== 'true') continue;
-        node.removeAttribute?.('data-scm-toolkit-native-rate-limit-frame');
-        for (const [property] of scmToolkitNativeRateLimitFrame)
-            node.style?.removeProperty?.(property);
-    }
+    for (const node of scmToolkitNativeRateLimitFrameNodes(banner)) scmToolkitRestoreNativeRateLimitFrameNode(node);
 }
 function scmToolkitRestoreNativeRateLimitBanner(banner) {
     if (!banner) return;
@@ -505,6 +527,12 @@ function scmToolkitCleanNativeRateLimitStickers(root, activeBanner) {
         '[data-scm-toolkit-native-rate-limit-banner="true"], [data-scm-toolkit-rate-limit-native-hidden="true"]'
     ) || []) {
         if (banner !== activeBanner) scmToolkitRestoreNativeRateLimitBanner(banner);
+    }
+    // React can reuse a previously decorated frame for a different card.
+    // Restore only our overrides even if it is no longer an ancestor.
+    const activeFrames = new Set(activeSticker ? scmToolkitNativeRateLimitFrameNodes(activeBanner) : []);
+    for (const frame of root.querySelectorAll?.('[data-scm-toolkit-native-rate-limit-frame="true"]') || []) {
+        if (!activeFrames.has(frame)) scmToolkitRestoreNativeRateLimitFrameNode(frame);
     }
     const activeRail = activeBanner ? scmToolkitEmptyRateLimitRail(activeBanner) : null;
     for (const rail of root.querySelectorAll?.('[data-scm-toolkit-hidden-blank-rail="true"]') || []) {
@@ -699,6 +727,7 @@ function scmToolkitSyncRateLimitPony(root) {
     const stickerShell = ':is([data-codex-composer-root]:has([data-scm-toolkit-rate-limit-pony="true"] img), [data-codex-composer-root] :has([data-scm-toolkit-rate-limit-pony="true"] img):has([data-composer-body], [data-composer-surface-variant])):not([data-composer-body], [data-composer-surface-variant], [data-composer-rail])';
     style.textContent += `
       ${stickerShell}, ${stickerShell}::before, ${stickerShell}::after,
+      [data-scm-toolkit-native-rate-limit-frame="true"],
       [data-scm-toolkit-native-rate-limit-frame="true"]::before,
       [data-scm-toolkit-native-rate-limit-frame="true"]::after {
         background: transparent !important;

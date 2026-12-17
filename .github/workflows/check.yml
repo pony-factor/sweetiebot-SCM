@@ -319,6 +319,7 @@ jobs:
       - name: Browser-backed Codex webview simulation
         run: |
           python tests/browser/codex-queued-edit-browser.py
+          python tests/browser/codex-rate-limit-sticker.py
           python tests/browser/codex-submission-performance.py
           python tests/browser/codex_webview/browser.py
           python tests/browser/codex_webview/iframe.py
