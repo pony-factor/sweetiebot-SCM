@@ -131,6 +131,24 @@ async function reviewSyncConflicts(vscode, repository, details, {
       return browserReview();
     }
     if (choice.id === 'own') {
+      const evidence = await collectSyncEvidence(root, {headSha:head, baseSha:target});
+      await unchanged();
+      if (evidence.status === 'unavailable') throw Error(evidence.reason || 'The exact sync diff could not be verified.');
+      const context = [
+        'Separate human-authored change — no files or refs were changed',
+        'Topic: ' + branch + ' ' + head, 'Incoming: ' + defaultBranch + ' ' + target,
+        'Common ancestor: ' + evidence.mergeBaseSha,
+        '',
+        'Actual conflict paths: ' + (evidence.conflictPaths.join(', ') || 'none'),
+        'Configuration paths requiring semantic review: ' + (migrationSummary(migrations) || 'none'),
+        '',
+        'Topic diff from ancestor:', evidence.ancestorToHead?.text || '(none)',
+        '', 'Inherited incoming diff from ancestor:', evidence.ancestorToIncoming?.text || '(none)',
+        '', 'Make any additional change in your own normal commit before retrying sync.',
+        'Use the Git view to inspect complete diffs if the preview reports truncation.'
+      ].join('\n');
+      const document = await vscode.workspace.openTextDocument({content:context,language:'diff'});
+      await vscode.window.showTextDocument(document,{preview:false});
       const suggested = '🛠️ Prepare ' + branch + ' for synchronization with ' + defaultBranch;
       const input = await vscode.window.showInputBox({
         title: 'Human-authored change before synchronization',
@@ -160,32 +178,45 @@ async function reviewSyncConflicts(vscode, repository, details, {
 }
 
 function reportBody(report) {
-  const files = report.files.slice(0, 25)
-    .map(name => '- ' + String(name).replace(/[\r\n\t]/g, ' ').replace(/[\x60]/g, "'")).join('\n');
-  return ['**Sweetiebot routine sync report**', '',
+  const lines = names => names.slice(0, 25)
+    .map(name => '- `' + String(name).replace(/[\r\n\t]/g, ' ').replace(/[\x60]/g, "'") + '`').join('\n');
+  const resolved = report.resolved || [];
+  const inherited = report.files.filter(file => !resolved.includes(file));
+  return [resolved.length ? '**Sweetiebot reviewed sync report**' : '**Sweetiebot routine sync report**', '',
     'Source: ' + report.defaultBranch + ' → ' + report.branch,
     'Strategy: ' + report.strategy,
     'Commit: ' + report.sha,
-    'Automatic Git merge tree verified; no additional substantive edits were included.',
-    '', 'Upstream changes incorporated (' + report.files.length + ' files):',
-    files || '(no file changes)', '',
+    resolved.length ? 'Reviewed conflict or configuration resolutions (' + resolved.length + ' files):' :
+      'Automatic Git merge tree verified; no additional substantive edits were included.',
+    ...(resolved.length ? [lines(resolved)] : []),
+    '', 'Upstream changes incorporated (' + inherited.length + ' files):',
+    lines(inherited) || '(no file changes)', '',
     'These file changes were inherited from upstream, not newly authored by the sync.',
     '<!-- sweetiebot-sync-report:' + report.sha + ' -->'].join('\n');
 }
 async function queueSyncReport(root, input) {
-  const { before, sha, target, branch, defaultBranch, strategy, remote } = input;
+  const { before, sha, target, branch, defaultBranch, strategy, remote, reviewedPaths = [], reviewedCommits = [] } = input;
   if (!SHA.test(before) || !SHA.test(sha) || !SHA.test(target) || before === sha) return false;
-  const repo = githubRepository(await git(root, ['remote', 'get-url', remote]).catch(() => ''));
+  const repo = githubRepository(await git(root, ['remote', 'get-url', '--push', remote]).catch(() => ''));
   if (!repo) return false;
-  const parents = (await git(root, ['show', '-s', '--format=%P', sha])).split(/\s+/);
-  if (parents[0] !== before || (strategy === 'merge' && !parents.includes(target))
-      || (strategy === 'squash' && parents.length !== 1)) {
-    throw Error('Refusing a sync report for an unverified commit ancestry.');
+  const chain = (await git(root, ['rev-list', '--reverse', '--first-parent', before + '..' + sha])).split(/\s+/);
+  const expected = [...reviewedCommits.filter(commit => commit !== sha), sha];
+  if (chain.length !== expected.length || chain.some((commit, i) => commit !== expected[i]))
+    throw Error('Refusing a sync report for an unverified commit sequence.');
+  let last = before;
+  for (const commit of expected) {
+    const parents = (await git(root, ['show', '-s', '--format=%P', commit])).split(/\s+/);
+    const intended = commit === sha && strategy === 'merge' ? [last, target] : [last];
+    if (parents.join(' ') !== intended.join(' '))
+      throw Error('Refusing a sync report for an unverified commit ancestry.');
+    last = commit;
   }
-  const files = (await git(root, ['diff', '--name-only', '-z', before, sha])).split('\0').filter(Boolean).slice(0, 50);
+  const changed = (await git(root, ['diff', '--name-only', '-z', before, sha])).split('\0').filter(Boolean);
+  const resolved = [...new Set(reviewedPaths)].filter(file => changed.includes(file)).slice(0, 50);
+  const files = changed.slice(0, 50);
   const directory = path.join(await git(root, ['rev-parse', '--absolute-git-dir']), 'sweetiebot-sync-reports');
   await fs.mkdir(directory, { recursive: true, mode: 0o700 });
-  const record = { version: 1, repo, before, sha, target, branch, defaultBranch, strategy, remote, files };
+  const record = { version: 1, repo, before, sha, target, branch, defaultBranch, strategy, remote, files, resolved };
   const file = path.join(directory, sha + '.json');
   const temporary = file + '.' + process.pid + '.tmp';
   try {
@@ -221,8 +252,9 @@ async function publishSyncReports(root, { api, output,
           || !SHA.test(report.before) || !SHA.test(report.target)
           || !/^[\w.-]+\/[\w.-]+$/.test(report.repo || '')
           || !/^[\w./-]+$/.test(report.branch || '')
-          || !Array.isArray(report.files) || report.files.length > 50) continue;
-      if (githubRepository(await git(root, ['remote', 'get-url', report.remote]).catch(() => '')) !== report.repo) continue;
+          || !Array.isArray(report.files) || report.files.length > 50
+          || (report.resolved !== undefined && (!Array.isArray(report.resolved) || report.resolved.length > 50))) continue;
+      if (githubRepository(await git(root, ['remote', 'get-url', '--push', report.remote]).catch(() => '')) !== report.repo) continue;
       // Configured App mode must never publish a routine report as the user.
       const app = !api && enabled() ? transport(report.repo) : null;
       const request = api || (app ? (endpoint, method = 'GET', body) =>

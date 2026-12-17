@@ -240,7 +240,12 @@ async function run() {
     const review = { branch: 'topic', defaultBranch: 'main', remote: 'origin',
       head: sha, target, strategy: 'merge' };
     assert.equal(await reviewSyncConflicts(vscode, repository, review), false);
-    assert.equal(opened.length, 1, 'review opens a diff-text snapshot');
+    assert.equal(opened.length, 2, 'Inspection and the separate human-change path both expose evidence');
+    assert.match(opened[1].content, /Separate human-authored change/);
+    assert(opened[1].content.includes(sha));
+    assert(opened[1].content.includes(target));
+    assert.match(opened[1].content, /Topic diff from ancestor:[\s\S]+Inherited incoming diff from ancestor:/);
+    assert.equal(git('status','--porcelain'),'','Human preview leaves working files untouched');
     assert.equal(repository.inputBox.value, '🛠️ Human edit');
     assert.equal(git('rev-parse', 'HEAD'), sha, 'review never creates a commit');
     choices = ['cancel'];
@@ -322,6 +327,24 @@ async function run() {
     assert.equal(await audited.lindsey(root, 'preview'), lindsey);
     await assert.rejects(reviewSyncConflicts(vscode, repository, { ...review, head: before }),
       /revisions or working files changed/);
+    // Reports for a grouped conflict sync must prove the entire first-parent
+    // sequence and distinguish actually resolved files from inherited paths.
+    git('switch','-c','conflict-report',evidenceHead);
+    fs.writeFileSync(path.join(root,'original'),'approved conflict resolution\n');
+    git('commit','-am','🛠️ Apply reviewed conflict decision');
+    const reviewedCommit=git('rev-parse','HEAD');
+    const finalTree=git('rev-parse','HEAD^{tree}');
+    const conflictTip=git('commit-tree',finalTree,'-p',reviewedCommit,'-p',incoming,
+      '-m','🔄 Sync branch to main');
+    const conflictRecord={...record,branch:'conflict-report',before:evidenceHead,target:incoming,
+      sha:conflictTip,reviewedPaths:['original']};
+    await assert.rejects(queueSyncReport(root,conflictRecord),/unverified commit sequence/);
+    assert.equal(await queueSyncReport(root,{...conflictRecord,reviewedCommits:[reviewedCommit]}),true);
+    assert.equal(await publishSyncReports(root,{api}),0,'Conflict reporting waits for publication too');
+    remoteSha=conflictTip;
+    assert.equal(await publishSyncReports(root,{api}),1);
+    assert.match(comments.at(-1).body,/Reviewed conflict or configuration resolutions \(1 files\):\n- `original`/);
+    assert.doesNotMatch(comments.at(-1).body,/Automatic Git merge tree verified/);
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }

@@ -1422,6 +1422,7 @@ async function syncBranch(repository, { branch, defaultBranch, remote, strategy 
     const publish = git ? await createPublisher(root, publishingRemote) : null;
     const commit = message => publish ? publish.commit(message) : git(['commit', '-m', message]);
     let conflictChoice, resolved = false, resolution, batchConflictReview = false;
+    let reviewedPaths = [], reviewedCommits = [];
     const isAncestor = async (ancestor = target, descendant = 'HEAD') => promisify(execFile)('git',
       ['merge-base', '--is-ancestor', ancestor, descendant], { cwd: root })
       .then(() => true, error => {
@@ -1554,6 +1555,7 @@ async function syncBranch(repository, { branch, defaultBranch, remote, strategy 
           throw Error('Unreviewed working changes remain. No sync commit was created.');
         }
         await verifyReferenceMigrations((...args) => git(args), migrations, headBefore, targetSha, await git(['write-tree']));
+        reviewedPaths = paths;
         resolved = true;
       }
       return true;
@@ -1574,7 +1576,7 @@ async function syncBranch(repository, { branch, defaultBranch, remote, strategy 
           cwd: root, timeout: 120000, env: { ...process.env, GIT_TERMINAL_PROMPT: '0',
             GIT_INDEX_FILE: path.join(temporary, 'index') }
         })).stdout.trimEnd();
-        const { sha } = await createResolutionCommits({
+        const { sha, commits } = await createResolutionCommits({
           git: isolatedGit, directory: root, messageDirectory: temporary, headSha: headBefore,
           baseSha: resolution.targetSha, finalTree, conflicts: resolution.paths, decisions: resolution.decisions,
           author: publish.author, automationCommitter: publish.author, base: defaultBranch,
@@ -1587,6 +1589,7 @@ async function syncBranch(repository, { branch, defaultBranch, remote, strategy 
           throw Error('Git changed while preparing Lindsey decision commits. The branch was not advanced.');
         }
         await git(['update-ref', '-m', 'Sweetiebot: sync with Lindsey', 'refs/heads/' + branch, sha, headBefore]);
+        reviewedCommits = commits.map(entry => entry.sha);
         await git(['merge', '--quit']);
       } finally {
         await rm(temporary, { recursive: true, force: true });
@@ -1598,7 +1601,7 @@ async function syncBranch(repository, { branch, defaultBranch, remote, strategy 
       const targetSha = await git(['rev-parse', target]);
       try {
         await queueSyncReport(root, {
-          branch, defaultBranch, remote: publishingRemote, strategy, before, target: targetSha, sha
+          branch, defaultBranch, remote: publishingRemote, strategy, before, target: targetSha, sha, reviewedPaths, reviewedCommits
         });
       } catch (error) {
         // The Git commit already succeeded. A comment outage must not cause
@@ -1632,7 +1635,7 @@ async function syncBranch(repository, { branch, defaultBranch, remote, strategy 
         if (!mergeHead) throw new Error('Git did not leave a verifiable merge to commit.');
         if (!resolved) await verifyAutomaticResult(expectedTree);
         await commitSync(headBefore);
-        if (!resolved) await recordSync(headBefore);
+        await recordSync(headBefore);
       }
     } else {
       if (!git) throw new Error('A local Git checkout is required for squash synchronization.');
@@ -1659,7 +1662,7 @@ async function syncBranch(repository, { branch, defaultBranch, remote, strategy 
           }
           if (!resolved) await verifyAutomaticResult(expectedTree);
           await commitSync(headBefore);
-          if (!resolved) await recordSync(headBefore);
+          await recordSync(headBefore);
         }
       }
     }
