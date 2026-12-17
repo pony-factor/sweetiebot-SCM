@@ -6,6 +6,7 @@ const { execFile } = require('node:child_process');
 const { promisify } = require('node:util');
 const { resolveCommitRepository } = require('../commits/codex/manual');
 const { requestJson } = require('../search/ollama');
+const { MODEL, localReviewEvidence, previewLocalReview } = require('./local-review-preview');
 const { gitCredentialIdentity, reviewerIdentity } = require('../github/reviewer-account');
 const runFile = promisify(execFile);
 const STATE_KEY = 'sweetiebot.aiReviewReplyPending.v1';
@@ -56,7 +57,7 @@ const THREAD_QUERY = `query($owner:String!,$name:String!,$number:Int!,$after:Str
       reviewThreads(first:100,after:$after) {
         pageInfo { hasNextPage endCursor }
         nodes {
-          id isResolved viewerCanReply viewerCanResolve path line
+          id isResolved viewerCanReply viewerCanResolve path line originalLine
           comments(first:100) {
             nodes { id body url author { login __typename } }
           }
@@ -399,6 +400,72 @@ function registerAiReviewReply(vscode, context) {
         void vscode.window.showInformationMessage('Review linked and fix prompt drafted in Codex. Use Commit & Push after checking the fix.');
       }
     } catch (error) { void vscode.window.showErrorMessage('AI review: ' + error.message); }
+  }));
+  // The explicit preview command owns no pending state and never calls publishReply.
+  context.subscriptions.push(vscode.commands.registerCommand('sweetiebot.previewReviewWithGemma', async uri => {
+    try {
+      const repository = await resolveCommitRepository(vscode, uri);
+      if (!repository) return;
+      const root = repository.rootUri.fsPath;
+      const branch = await git(root, 'symbolic-ref', '--quiet', '--short', 'HEAD');
+      const remote = vscode.workspace.getConfiguration('sweetiebot', repository.rootUri).get('remote', 'origin');
+      const headRepository = parseRemote(await git(root, 'remote', 'get-url', remote));
+      if (!branch || !headRepository) throw new Error('Select a named GitHub PR branch.');
+      const session = await reviewerIdentity();
+      const prs = await findReviewPullRequests(session.accessToken, headRepository, branch);
+      const chosen = prs.length === 1 ? prs[0] : (await vscode.window.showQuickPick(
+        prs.map(pr => ({ label: '#' + pr.number + ' ' + pr.title, description: pr.reviewRepository, pr })),
+        { title: 'Select a pull request for local review preview' }))?.pr;
+      if (!chosen) return;
+      const { pr, threads } = await reviewThreads(session.accessToken, chosen.reviewRepository, chosen.number);
+      if (!matchesReviewHead(pr, branch, headRepository))
+        throw new Error('The selected PR no longer points to this branch.');
+      const item = await vscode.window.showQuickPick(threads.flatMap(thread => (thread.comments?.nodes || [])
+        .filter(comment => thread.path && typeof comment.body === 'string' && comment.body.trim())
+        .map(comment => ({
+          label: (comment.author?.login || 'Reviewer') + ': ' + comment.body.replace(/\s+/g, ' ').slice(0, 95),
+          description: thread.path + (thread.isResolved ? ' · already resolved' : ''),
+          detail: comment.url || '',
+          thread, comment,
+        }))), { title: 'Choose one review comment to preview locally', matchOnDetail: true });
+      if (!item) return;
+      // Resolved threads may only expose a historical line. Show that context
+      // without treating the old anchor as a current inline position.
+      const evidence = await localReviewEvidence(git, root, pr.headRefOid, item.thread.path,
+        item.thread.line || (!item.thread.isResolved ? null : item.thread.originalLine));
+      const original = item.thread.comments.nodes[0];
+      const comment = original === item.comment || typeof original?.body !== 'string'
+        ? item.comment.body
+        : 'Original thread:\n' + original.body.slice(0, 2100) +
+          '\n\nSelected comment:\n' + item.comment.body.slice(0, 2700);
+      const preview = await vscode.window.withProgress({
+        location: vscode.ProgressLocation.Notification, title: 'Checking evidence with local ' + MODEL,
+        cancellable: true,
+      }, async (_progress, cancellation) => {
+        const controller = new AbortController();
+        const listener = cancellation.onCancellationRequested(() => controller.abort());
+        try {
+          if (cancellation.isCancellationRequested) return null;
+          return await previewLocalReview({ ...evidence, comment,
+            resolved: item.thread.isResolved, historicalLine: !item.thread.line }, requestJson, controller.signal);
+        } catch (error) {
+          if (controller.signal.aborted) return null;
+          throw error;
+        } finally { listener.dispose(); }
+      });
+      if (!preview) return;
+      const status = item.thread.isResolved ? 'Already resolved; no action taken.' : 'Preview only; no action taken.';
+      const output = vscode.window.createOutputChannel('Sweetiebot Local Review');
+      context.subscriptions.push(output);
+      output.appendLine(status);
+      output.appendLine('Local model: ' + MODEL + ' · ' + preview.status);
+      if (!item.thread.line) output.appendLine('Context located using a historical line; verify the quoted evidence.');
+      output.appendLine(preview.status === 'covered'
+        ? 'Gemma marked the concern covered. Compare the verified source quote below with the review.'
+        : preview.explanation);
+      if (preview.evidence) output.appendLine('Source evidence: ' + preview.evidence);
+      output.show(true);
+    } catch (error) { void vscode.window.showErrorMessage('Local review preview: ' + error.message); }
   }));
   // Restores selected reviews after VS Code reload and background push recovery.
   void scan();
