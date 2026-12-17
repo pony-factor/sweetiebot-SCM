@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ast
 from collections import deque
 import http.client
 import json
@@ -33,7 +34,8 @@ SCHEMA = {
     'type': 'object', 'additionalProperties': False, 'required': ['items'],
     'properties': {'items': {'type': 'array', 'maxItems': 20, 'items': {
         'type': 'object', 'additionalProperties': False, 'required': ['line', 'kind'],
-        'properties': {'line': {'type': 'integer'}, 'kind': {'type': 'string', 'enum': LABELS}},
+        'properties': {'line': {'type': 'integer'}, 'kind': {'type': 'string', 'enum': LABELS},
+                       'start': {'type': 'integer'}, 'end': {'type': 'integer'}},
     }}},
 }
 INSTRUCTIONS = """Classify the supplied Git snapshot excerpts for potential confidential disclosures.
@@ -43,6 +45,11 @@ Use these categories for the evidence:
 - unknown-credential: a concrete value used to authenticate, unlock access, or recover an account.
   The value can be ordinary words or a sentence. If the excerpt gives an exact value to enter when
   signing in, classify the value as unknown-credential even if it appears in a private message.
+  For this category only, include start and end: the zero-based character offsets of the exact
+  concrete value on that line, with end exclusive. Use Unicode characters, not bytes. Do not quote
+  the value. Neither a variable name, an attribute, a function call returning a runtime value,
+  nor a framework context/reset token by itself supplies a credential. Use uncertain when the
+  line could be sensitive but the actual value cannot be identified. Omit start/end for other kinds.
 - private-correspondence: personal or confidential messages between people.
 - customer-record: identifiable customer accounts, transactions, support, or other records.
 - employee-information: identifiable personnel, payroll, health, or performance information.
@@ -259,7 +266,26 @@ def numbered_lines(excerpt):
     return numbered, locations
 
 
-def model_findings(response, locations):
+def source_reference_only(line):
+    """Recognize a runtime call/reference, without treating all source as safe."""
+    # A comment may disclose a credential even when the statement does not.
+    if '#' in line or '//' in line:
+        return False
+    try:
+        tree = ast.parse(line.strip())
+    except (SyntaxError, ValueError):
+        return False
+    if len(tree.body) != 1 or not isinstance(tree.body[0], (ast.Assign, ast.AnnAssign)):
+        return False
+    value = tree.body[0].value
+    if not isinstance(value, (ast.Call, ast.Attribute)):
+        return False
+    # A literal anywhere in the statement can carry concrete evidence. Keep
+    # those, malformed input, and unquoted config assignments conservative.
+    return not any(isinstance(node, (ast.Constant, ast.JoinedStr)) for node in ast.walk(tree))
+
+
+def model_findings(response, locations, source_lines=None):
     if response.get('remote_model') or response.get('remote_host'):
         raise ContextUnavailable('contextual-model-not-local')
     try:
@@ -272,10 +298,20 @@ def model_findings(response, locations):
             raise ValueError
         findings = []
         for item in items:
-            if not isinstance(item, dict) or set(item) != {'line', 'kind'}:
+            if not isinstance(item, dict) or set(item) - {'line', 'kind', 'start', 'end'}:
                 raise ValueError
             line, kind = item['line'], item['kind']
             if type(line) is not int or line not in locations or kind not in LABELS:
+                raise ValueError
+            if kind == 'unknown-credential':
+                content = (source_lines or {}).get(line, '')
+                start, end = item.get('start'), item.get('end')
+                if (type(start) is not int or type(end) is not int or not 0 <= start < end <= len(content)
+                        or not content[start:end].strip()):
+                    raise ValueError
+                if source_reference_only(content):
+                    continue
+            elif 'start' in item or 'end' in item:
                 raise ValueError
             if kind in KINDS:
                 findings.append(Finding(kind, KINDS[kind], 'medium',
@@ -323,7 +359,7 @@ def classify(documents, model, endpoint, recover=None, *, evidence=None):
                 def infer():
                     response = client.request('/api/chat', payload, timeout=remaining)
                     normalized = {number: Location(0, number, 1) for number in locations}
-                    return [(item.rule, item.location.line) for item in model_findings(response, normalized)]
+                    return [(item.rule, item.location.line) for item in model_findings(response, normalized, dict(lines))]
 
                 labels = reuse_inference(evidence, client, reference, payload, 'text', infer)
                 findings.extend(Finding(rule, KINDS[rule], 'medium', locations[line], 'contextual')

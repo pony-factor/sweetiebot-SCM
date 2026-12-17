@@ -32,7 +32,7 @@ EXCERPT = (
     'Customer register: Lantern Workshop, renewal delayed after a disputed invoice.\n'
     'Employee record: Rowan Fictional is taking additional medical leave.\n'
     'Internal planning memo: we will close the fictional warehouse before announcing it.\n'
-    'Copy this unfamiliar value into the gateway identity field to authenticate.\n'
+    'Enter moonlight on the river as the recovery phrase.\n'
     'Private correspondence address: contact@fictional-office.org.\n'
     'Private delivery location: 12 rue Fictionnelle.\n'
     'Private record: Fictional Rowan, internal account details.\n'
@@ -48,6 +48,10 @@ class ContextTests(unittest.TestCase):
     def test_model_uses_local_suffix_and_separates_untrusted_content(self):
         records = [{'line': line, 'kind': kind}
                    for line, kind in enumerate(LABELS[:-1], 2)]
+        credential = next(record for record in records if record['kind'] == 'unknown-credential')
+        line = EXCERPT.splitlines()[credential['line'] - 1]
+        start = line.index('moonlight')
+        credential.update(start=start, end=start + len('moonlight on the river'))
         catalog = {'models': [{'name': MODEL}, {'name': 'large:cloud'},
                               {'name': 'ordinary:4b', 'remote_host': 'https://example.invalid'}]}
         metadata = {'capabilities': ['completion'], 'model_info': {'general.architecture': 'fixture'}}
@@ -85,6 +89,28 @@ class ContextTests(unittest.TestCase):
         data['remote_host'] = 'https://example.invalid'
         with self.assertRaisesRegex(ContextUnavailable, '^contextual-model-not-local$'):
             model_findings(data, locations)
+
+    def test_context_reset_reference_requires_a_literal_or_prose_credential(self):
+        docs = [
+            'token = current_work.set(work)',
+            'service_password = resolve(\"a1b2-c3d4\")',
+            'Use moonlight on the river to sign in.',
+            'token = current_work.get()  # sign in with iris on water',
+            'password = unusual-unquoted-config-value',
+        ]
+        lines, locations = numbered_lines((8, 17, docs))
+        spans = ['token', 'a1b2-c3d4', 'moonlight on the river',
+                 'iris on water', 'unusual-unquoted-config-value']
+        items = [{'line': line, 'kind': 'unknown-credential',
+                  'start': docs[line - 1].index(span),
+                  'end': docs[line - 1].index(span) + len(span)}
+                 for line, span in enumerate(spans, 1)]
+        findings = model_findings(reply(items), locations, dict(lines))
+        self.assertEqual([finding.location.line for finding in findings], [18, 19, 20, 21])
+        self.assertNotIn(spans[1], repr(findings))
+        for changes in ({'start': True}, {'start': -1}, {'end': 100}, {'start': None}):
+            with self.assertRaisesRegex(ContextUnavailable, '^contextual-response-invalid$'):
+                model_findings(reply([{**items[1], **changes}]), locations, dict(lines))
 
     def test_rejects_remote_endpoint_redirects_cloud_references_and_cloud_aliases(self):
         with patch('sensitive_context.http.client.HTTPConnection') as connect:
