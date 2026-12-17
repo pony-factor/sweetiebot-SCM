@@ -50,6 +50,43 @@ const item = (number, baseSha, patch = null, headSha = number === 1 ? a : b) => 
   assert.equal(activities[1].at, updated, 'A phase transition starts a fresh step');
   assert.equal(Object.hasOwn(activities[1], 'updatedAt'), false);
 
+  // This starts the real coordinator and handoff without GitHub mutations.
+  // The PR's base.sha intentionally lags the live exact Git ref.
+  const stackedBase = 'release/v2';
+  const stacked = { ...selection, pullRequests: [{ ...selection.pullRequests[0], base: stackedBase }] };
+  const exactRef = 'refs/heads/' + stackedBase;
+  const prSnapshot = { number: 1, state: 'open', title: stacked.pullRequests[0].title,
+    head: { ref: stacked.pullRequests[0].head, sha: a, repo: { full_name: selection.repository } },
+    base: { ref: stackedBase, sha: c, repo: { full_name: selection.repository } } };
+  const baseOptions = (refResponse, { branch, fresh = prSnapshot, requests = [] } = {}) => ({
+    destination: 'https://chatgpt.com/',
+    execute: async () => assert.fail('Verification alone must never apply a merge'),
+    api: async endpoint => {
+      requests.push(endpoint);
+      if (endpoint === 'repos/owner/repo/pulls/1') return fresh;
+      if (endpoint === 'repos/owner/repo/branches/release%2Fv2') return branch ?? { name: stackedBase, commit: {} };
+      assert.equal(endpoint, 'repos/owner/repo/git/ref/heads/release/v2');
+      return refResponse;
+    }
+  });
+  const ref = { ref: exactRef, object: { type: 'commit', sha: d } };
+  const verified = await createMergeBatch(stacked, baseOptions(ref));
+  try { assert.equal(verified.state().pullRequests[0].baseSha, d); }
+  finally { verified.dispose(); }
+  for (const bad of [
+    { ...ref, ref: exactRef + '-other' },
+    { ...ref, object: { type: 'tag', sha: d } },
+    { ...ref, object: { type: 'commit', sha: 'abc' } },
+    [ref]
+  ]) await assert.rejects(createMergeBatch(stacked, baseOptions(bad)), /Cannot verify the remaining PR base for #1/);
+  const wrongBase = { ...prSnapshot, base: { ...prSnapshot.base, repo: { full_name: 'other/repo' } } };
+  const requests = [];
+  const refused = await createMergeBatch(stacked, baseOptions(ref, { fresh: wrongBase, requests }));
+  try {
+    assert.equal(refused.state().deferred[0].kind, 'snapshot_changed');
+    assert.deepEqual(requests, ['repos/owner/repo/pulls/1']);
+  } finally { refused.dispose(); }
+
   let base = c, calls = 0, secondAttempt = 0;
   const prs = new Map(selection.pullRequests.map(pr => [pr.number, { ...pr }]));
   const api = async endpoint => {
