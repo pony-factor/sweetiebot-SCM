@@ -237,6 +237,7 @@
     "codex-app-server": {
       "label": "Standalone Codex App Server",
       "tests": [
+        "components/codex/appearance.js",
         "components/codex/sidebar.js",
         "components/codex/routing.js",
         "components/codex/ownership.js",
@@ -261,6 +262,7 @@
         "agents/runtime-setup.js"
       ],
       "syntax": [
+        "components/codex/appearance.js",
         "components/codex/sidebar.js",
         "components/codex/view.js",
         "components/codex/features.js",
