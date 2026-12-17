@@ -19,6 +19,8 @@ async function run() {
     setValue(value) { this._value = value; }
   };
   const calls = [];
+  const animations = [];
+  let complete;
   const errors = [];
   const context = vm.createContext({
     currentInput: input,
@@ -31,6 +33,7 @@ async function run() {
     scmToolkitWithCodexCoauthor: (message, settings) => message + '\n\nCo-authored-by: Codex <noreply@openai.com>',
     scmToolkitCoauthorTrailer: () => 'Co-authored-by: Codex <noreply@openai.com>',
     notifications: { error: error => errors.push(error) },
+    playCodexCommitPony: () => animations.push('played'),
     commands: { async executeCommand(id, ...args) { calls.push({ id, args, message: input.value }); } }
   });
   vm.runInContext(`${callback('refreshCodexCommit')}\n${callback('commitWithCodex')}\nthis.refresh = refreshCodexCommit; this.commit = commitWithCodex;`, context);
@@ -42,6 +45,25 @@ async function run() {
   provider.acceptInputCommand = { id: 'provider.updatedCommit', arguments: ['updated-repository'] };
   await context.commit({ stopPropagation() {} });
   assert.equal(calls.length, 1);
+  assert.equal(animations.length, 1, 'accepted click starts exactly one animation');
+  const immediate = context.commands.executeCommand;
+  context.commands.executeCommand = () => new Promise(resolve => { complete = resolve; });
+  const pendingCommit = context.commit({ stopPropagation() {} });
+  await context.commit({ stopPropagation() {} });
+  assert.equal(animations.length, 2, 'rapid duplicate click neither animates nor dispatches again');
+  complete();
+  await pendingCommit;
+  context.commands.executeCommand = immediate;
+
+  const gifBlock = source.match(/const gif = \[(.*?)\]\.join\(''\)/s);
+  assert.ok(gifBlock);
+  const gif = Buffer.from([...gifBlock[1].matchAll(/'([A-Za-z0-9+/=]+)'/g)].map(match => match[1]).join(''), 'base64');
+  assert.equal(gif.subarray(0, 6).toString(), 'GIF89a');
+  const extension = gif.indexOf('NETSCAPE2.0');
+  assert.notEqual(extension, -1);
+  assert.equal(gif.readUInt16LE(extension + 13), 1, 'initial pass and one repeat');
+  assert.match(source, /prefers-reduced-motion: reduce/);
+
   assert.equal(calls[0].id, 'sweetiebot.commitWithCodex');
   assert.equal(calls[0].args[0], context.currentRepositoryUri);
   assert.equal(calls[0].args[1].message, 'Fix button');
