@@ -81,6 +81,11 @@ history.replaceState(null, '', location.pathname);
 const el = id => document.getElementById(id);
 let lastProfile, lastPonyArt, lastBody;
 let imageSources=[],currentImage=-1,focusBeforeLightbox,imageGeneration=0;
+let artworkPony='',artworkRanks=new Map();
+function artworkRank(key){
+  if(!artworkRanks.has(key))artworkRanks.set(key,Math.random());
+  return artworkRanks.get(key);
+}
 const lightbox=el('image-lightbox');
 // Round expanded artwork only, including when object-fit adds letterboxing.
 function roundArtwork(img){
@@ -267,6 +272,11 @@ function artworkPostKey(source){
 function imageIndex(profile,pony,artwork=[],cacheEnabled=false){
   if(lightbox.open)lightbox.close();
   const generation=++imageGeneration;
+  const ponyKey=pony?JSON.stringify([pony.packId||pony.pack,pony.canonicalSlug||pony.slug]):'';
+  if(ponyKey!==artworkPony){
+    artworkPony=ponyKey;
+    artworkRanks=new Map();
+  }
   el('images').replaceChildren();
   imageSources=[];
   const seen=new Set(),candidates=[];
@@ -291,6 +301,9 @@ function imageIndex(profile,pony,artwork=[],cacheEnabled=false){
       if(item.postKey)displayedPosts.add(item.postKey);
       return true;
     });
+    // Randomize once per pony view, not on every load or state refresh.
+    // Deduplicate before sorting to preserve the preferred asset and credit.
+    if(ponyKey)loaded.sort((a,b)=>a.rank-b.rank);
     imageSources=loaded.map(item=>item.source);
     el('images').replaceChildren(...loaded.map(item=>item.figure));
     if(lightbox.open)fitLightboxToGallery();
@@ -312,7 +325,8 @@ function imageIndex(profile,pony,artwork=[],cacheEnabled=false){
     const sourceUrl=safeLink(page||'')||imageSourcePage(safe);
     const source={url:safe,source:sourceUrl,label:captionText};
     const figure=document.createElement('figure'),stage=document.createElement('div'),trigger=document.createElement('button'),img=document.createElement('img'),caption=document.createElement('figcaption');
-    const candidate={source,figure,postKey:artworkPostKey(sourceUrl),loaded:false,failed:false};
+    const postKey=artworkPostKey(sourceUrl);
+    const candidate={source,figure,postKey,rank:ponyKey?artworkRank(postKey||safe):0,loaded:false,failed:false};
     candidates.push(candidate);
     stage.className='image-stage';
     trigger.type='button';
