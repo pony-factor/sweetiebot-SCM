@@ -8,6 +8,22 @@ const os = require('node:os');
 const path = require('node:path');
 const { commitGroup, snapshot, firstNonemptyGroup, compactAssignments, orderedEntries, shiftStage } = require('../../extension/commits/staging-groups');
 
+test('Increase Stage is an inline plus only on Sweetiebot stage 1 and 2 rows', () => {
+  const contributes = require('../../extension/package.json').contributes;
+  const command = contributes.commands.find(item => item.command === 'sweetiebot.moveStagingGroup');
+  assert.equal(command.title, 'Increase Stage');
+  assert.equal(command.icon, '$(add)');
+  const [action] = contributes.menus['scm/resourceState/context']
+    .filter(item => item.command === command.command);
+  assert.equal(action.group, 'inline@1');
+  const [provider, group] = action.when.split(' && ');
+  assert.equal(provider, 'scmProvider == sweetiebot.stagingGroups');
+  assert.equal(group, 'scmResourceGroup =~ /^stage[12]$/');
+  const stagedGroup = new RegExp(group.split('/')[1]);
+  assert.deepEqual(['stage1', 'stage2', 'stage3', 'index', 'workingTree'].filter(id => stagedGroup.test(id)),
+    ['stage1', 'stage2']);
+});
+
 async function fixture(run) {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'sweetiebot-stage-test-'));
   const git = (...args) => execFileSync('git', ['-C', root, ...args], { encoding: 'utf8' }).trim();

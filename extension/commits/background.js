@@ -5,7 +5,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const { promisify } = require('node:util');
 const path = require('node:path');
-const { createHash } = require('node:crypto');
+const { createHash, randomBytes } = require('node:crypto');
 const { resolvePythonExecutable, pythonLaunchError } = require('../ui/python-runtime');
 const { warnMergedBranch } = require('../branches/merged-branch');
 const { getPushAfterCommit, getDefaultPushAfterCommit, rememberPushEnabled, getWindowPushAfterCommit, windowPushPolicyPath, pushPolicyDirectory, writePushPolicy } = require('./push-preference');
@@ -240,6 +240,7 @@ function registerBackgroundCommit(vscode, context, showSensitiveReview) {
   const ollamaWarnings = new Map();
   const sensitiveReports = new Map();
   const reviewMonitors = new Map();
+  const explicitPushRequests = new Map();
   let gitApi;
   const attachReviewMonitor = repository => {
     const root = repository.rootUri.fsPath;
@@ -257,6 +258,7 @@ function registerBackgroundCommit(vscode, context, showSensitiveReview) {
           if (!other.ui?.selected) showSensitiveReview?.invalidate?.(other.rootUri.fsPath);
         }
       }
+      if (monitor.branch !== branch) explicitPushRequests.delete(root);
       if (monitor.branch !== branch || (monitor.selected && !selected &&
           gitApi.repositories.some(other => other !== repository && other.ui?.selected))) {
         monitor.ready = false;
@@ -275,6 +277,7 @@ function registerBackgroundCommit(vscode, context, showSensitiveReview) {
   const detachReviewMonitor = root => {
     for (const listener of reviewMonitors.get(root)?.listeners ?? []) listener?.dispose();
     reviewMonitors.delete(root);
+    explicitPushRequests.delete(root);
     showSensitiveReview?.invalidate?.(root);
   };
   let output;
@@ -363,12 +366,16 @@ function registerBackgroundCommit(vscode, context, showSensitiveReview) {
         // Seed each checkout from its current queue state, including blocked
         // attempts whose reports are currently irrelevant. Polling only offers
         // a subsequent transition, and the durable panel claim arbitrates hosts.
-        const newlyBlocked = monitor.ready && blocked && !monitor.seen.has(blocked);
+        const request = status.sensitivePushRequest;
+        const explicit = request && explicitPushRequests.get(root) === request;
+        const newlyBlocked = blocked && !monitor.seen.has(blocked) &&
+          (request ? explicit : monitor.ready);
         monitor.ready = true;
         if (blocked) monitor.seen.add(blocked);
         showSensitiveReview?.reconcile?.(root, status.sensitivePushReview, attempt);
         if (showSensitiveReview && newlyBlocked && attempt === blocked) {
           if (!repositories.some(other => other.ui?.selected) || repository.ui?.selected) {
+            if (explicit) explicitPushRequests.delete(root);
             void reviewPush(repository.rootUri, status, true).catch(() => {});
           }
         }
@@ -462,6 +469,7 @@ function registerBackgroundCommit(vscode, context, showSensitiveReview) {
     for (const root of reviewMonitors.keys()) detachReviewMonitor(root);
     for (const root of generation.keys()) closeGeneration(root);
     pendingPushes.clear();
+    explicitPushRequests.clear();
     void vscode.commands.executeCommand('setContext', 'sweetiebot.pushPending', false);
   } });
   void scan().catch(() => {}).finally(resume);
@@ -490,12 +498,23 @@ function registerBackgroundCommit(vscode, context, showSensitiveReview) {
     const root = vscode.Uri.from(uri?.rootUri ?? uri);
     if (root.scheme !== 'file') return { queued: false };
     // The durable worker validates the merged-PR guard immediately before push.
-    const result = await enqueue(script, root.fsPath, options, '--request-push');
+    const request = randomBytes(16).toString('hex');
+    // Register before dispatch: the worker can block before either the first
+    // queue poll or the command acknowledgement returns.
+    explicitPushRequests.set(root.fsPath, request);
+    const result = await enqueue(script, root.fsPath, { ...options, reviewRequest: request }, '--request-push');
+    if (!result.reviewRetry && explicitPushRequests.get(root.fsPath) === request) {
+      explicitPushRequests.delete(root.fsPath);
+    }
     if (result.queued) {
       generationRevision.set(root.fsPath, (generationRevision.get(root.fsPath) || 0) + 1);
-      await setPushPending(root.fsPath, true);
-      void vscode.window.showInformationMessage(
-        'Commit message generation is in progress. Your changes will be pushed as soon as it completes.');
+      if (result.reviewRetry) {
+        void scan().catch(() => {});
+      } else {
+        await setPushPending(root.fsPath, true);
+        void vscode.window.showInformationMessage(
+          'Commit message generation is in progress. Your changes will be pushed as soon as it completes.');
+      }
     }
     return result;
   }));
