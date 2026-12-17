@@ -40,7 +40,8 @@ LEGACY_ROW_PROPS = re.compile(
 )
 MESSAGE_ROW_PROPS = re.compile(
     rf'\{{message:(?P<message>{IDENT}),position:{IDENT},isPaused:{IDENT},'
-    rf'hostId:(?P<host>{IDENT}),isEditing:{IDENT},isQueueingEnabled:'
+    # Codex 26.1215 inserted an explicit edit-disabled flag into the row.
+    rf'hostId:(?P<host>{IDENT}),isEditing:{IDENT},(?:isEditDisabled:{IDENT},)?isQueueingEnabled:'
 )
 
 # Scope a candidate to its own closing brace, not the next named function:
