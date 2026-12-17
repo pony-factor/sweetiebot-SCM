@@ -35,6 +35,8 @@ FIELDS = frozenset({
     "model", "attempt", "attempts", "reason", "outcome", "error_type",
     "http_status", "duration_ms", "rule", "title", "explanation",
     "repository", "job_id", "commit_sha",
+    "ollama_num_ctx", "input_budget_tokens", "estimated_input_tokens", "context_bytes",
+    "context_source", "context_age_ms", "context_redactions", "context_truncated",
 })
 GENERATED_CONTENT_FIELDS = frozenset({"title", "explanation"})
 SAFE_REASONS = frozenset({
@@ -98,6 +100,11 @@ def log_event(
         if key in GENERATED_CONTENT_FIELDS and include_generated_content is not True:
             continue
         if key == "reason" and value not in SAFE_REASONS:
+            continue
+        if key == "context_source" and value not in {"staged-only", "reviewed-codex-excerpt"}:
+            continue
+        if key in {"ollama_num_ctx", "input_budget_tokens", "estimated_input_tokens", "context_bytes",
+                   "context_age_ms", "context_redactions", "context_truncated"} and (type(value) is not int or value < 0):
             continue
         if key == "job_id":
             value = _job_id(value)

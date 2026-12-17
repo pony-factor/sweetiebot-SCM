@@ -23,8 +23,8 @@ const input = { version: 1, repository: 'owner/repo', results: [{
 
 const webPrompt = blockerPrompt(selection.repository, selection.pullRequests[0],
   { id: 'resolve-conflicts', label: 'Resolve conflicts', prompt: 'Preserve both.', manual: true }, 'web');
-assert(webPrompt.includes('Co-authored-by: ChatGPT MODEL <noreply@openai.com>'));
-assert(webPrompt.includes('replacing MODEL with that actual version number'));
+assert(webPrompt.includes('Co-authored-by: ChatGPT (Connector) <noreply@openai.com>'));
+assert(webPrompt.includes('replacing MODEL with the observed version'));
 assert(!webPrompt.includes('Co-authored-by: ChatGPT 6 <noreply@openai.com>'));
 assert(!webPrompt.includes('Co-authored-by: Codex Web <noreply@openai.com>'));
 const handoffPolicy = resolutionInstructions(selection, 'http://127.0.0.1:12345/return');

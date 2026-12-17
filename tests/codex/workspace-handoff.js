@@ -16,7 +16,7 @@ const { prepareCodexHandoff, registerCodexWorkspaceHandoff, retryCodexComposerFo
     const commands = new Map(), providers = new Map(), requests = [], routes = [], opened = [];
     let active = true, wrongCwd = false, wrongThread = false, identity = { threadId }, turnStatus = 'inProgress';
     let coordinator, notifyStop, pendingQueue, stopBeforeHandoff = false, completeBeforeHandoff = false;
-    let loadedCwd;
+    let loadedCwd, notifyContext;
     let leases = 0;
     const queue = [{ id: 'first' }, { id: 'second' }];
     const makeCoordinator = () => ({
@@ -27,6 +27,7 @@ const { prepareCodexHandoff, registerCodexWorkspaceHandoff, retryCodexComposerFo
       }
     });
     const connection = {
+      registerInternalNotificationHandler(listener) { notifyContext = listener; return { dispose() {} }; },
       registerProvider(name, callbacks) { providers.set(name, callbacks); return { dispose() { providers.delete(name); } }; },
       sendProviderRequest(name, id, method, params) {
         requests.push({ method, params });
@@ -103,6 +104,73 @@ const { prepareCodexHandoff, registerCodexWorkspaceHandoff, retryCodexComposerFo
     assert.equal((await lookup({threadId:'wrong-thread'})).known,false);
     requests.length=0;
     const prepare = commands.get('sweetiebot.codex.prepareWorkspaceHandoff');
+    await fs.mkdir(path.join(from,'.git'));
+    await fs.mkdir(path.join(destination,'.git'));
+    const originalFolders = vscode.workspace.workspaceFolders;
+    vscode.workspace.getConfiguration = () => ({get: (_key, fallback) => fallback});
+    vscode.workspace.workspaceFolders = [{ uri: { scheme: 'file', fsPath: from } }];
+    const diagnostics = commands.get('sweetiebot.codex.readContextTelemetry');
+    const usageTurn = '019c56c3-06fc-7db3-a928-9c3607e17132';
+    const usage = (id = threadId, window = 272000) => notifyContext({method:'thread/tokenUsage/updated',
+      params:{threadId:id,turnId:usageTurn,tokenUsage:{modelContextWindow:window,last:{inputTokens:22001},total:{inputTokens:299999}}}});
+    const setModel = model => notifyContext({method:'thread/settings/updated',
+      params:{threadId,threadSettings:{model,cwd:from,effort:'high'}}});
+    assert.equal((await diagnostics()).status,'unavailable');
+    setModel('gpt-5-verified');
+    usage();
+    usage(newThreadId,50000);
+    let stats = await diagnostics();
+    assert.equal(stats.modelContextWindow,272000);
+    assert.equal(stats.lastInputTokens,22001,'Use request input, never the cumulative counter');
+    assert.equal(stats.remainingTokens,null);
+    assert.equal(stats.model,'gpt-5-verified');
+    assert.equal(stats.checkout,from);
+    assert.equal(stats.threadId,threadId);
+    assert.equal(stats.usageSource,'thread/tokenUsage/updated');
+    assert(Number.isSafeInteger(stats.usageObservedAt));
+    setModel('gpt-5-next');
+    assert.equal((await diagnostics()).modelContextWindow,null,'Model changes invalidate old usage');
+    usage();
+    notifyContext({method:'item/started',params:{threadId,turnId:usageTurn,item:{type:'contextCompaction'}}});
+    stats = await diagnostics();
+    assert.equal(stats.lastInputTokens,null,'Compaction invalidates old request usage');
+    assert.equal(stats.compaction,'in-progress');
+    notifyContext({method:'item/completed',params:{threadId,turnId:usageTurn,item:{type:'contextCompaction'}}});
+    assert.equal((await diagnostics()).compaction,'completed');
+    usage();
+    const secondCommands = new Map();
+    let secondCallbacks;
+    const secondConnection = {
+      registerInternalNotificationHandler() { return {dispose(){}}; },
+      registerProvider(_n, callbacks) { secondCallbacks = callbacks; return {dispose(){}}; },
+      sendRequest(_name, id) { secondCallbacks.onResult({id,result:{thread:{id:threadId,cwd:from}}}); }
+    };
+    const secondWindow = {
+      workspace: vscode.workspace,
+      commands: {
+        registerCommand(name, fn) { secondCommands.set(name,fn); return {dispose(){}}; },
+        async executeCommand() { return { threadId }; }
+      }
+    };
+    const secondHost = context.scmToolkitRegisterCodexWorkspaceHandoff({codexMcpConnection:secondConnection},secondWindow);
+    try {
+      assert.equal((await secondCommands.get('sweetiebot.codex.readContextTelemetry')()).modelContextWindow,null,
+        'Another extension host cannot inherit a previous host’s observations even for the same thread ID');
+    } finally { secondHost.dispose(); }
+    const clock = Date.now;
+    try {
+      Date.now = () => clock() + 121000;
+      assert.equal((await diagnostics()).modelContextWindow,null,'Stale values are not current usage');
+    } finally { Date.now = clock; }
+    vscode.workspace.workspaceFolders = originalFolders;
+    assert.equal((await diagnostics()).modelContextWindow,undefined,'A different worktree cannot expose the old snapshot');
+    vscode.workspace.workspaceFolders = [{ uri: { scheme: 'file', fsPath: from } }];
+    identity = { threadId:null };
+    assert.equal((await diagnostics()).status,'unavailable');
+    identity = { threadId };
+    assert.equal((await diagnostics()).modelContextWindow,null,'Returning to a view needs a fresh snapshot');
+    vscode.workspace.workspaceFolders = originalFolders;
+    requests.length=0;
     let resume = commands.get('sweetiebot.codex.resumeWorkspaceHandoff');
     const openCheckout = commands.get('sweetiebot.codex.openChatCheckout');
     const visibility = commands.get('sweetiebot.codex.chatCheckoutVisibility');
@@ -265,7 +333,7 @@ const { prepareCodexHandoff, registerCodexWorkspaceHandoff, retryCodexComposerFo
 
     let windowLimit = true;
     vscode.workspace.getConfiguration = () => ({ get: () => windowLimit });
-    await fs.mkdir(path.join(destination, '.git'));
+    await fs.mkdir(path.join(destination, '.git'), {recursive:true});
     connection.sendProviderRequest('frontend', 'new-thread', 'thread/start', { cwd: from });
     assert.equal(requests.at(-1).params.cwd, destination, 'New chats start in the window checkout');
     connection.sendProviderRequest('frontend', 'queued-turn', 'turn/start', { threadId: newThreadId, cwd: from });

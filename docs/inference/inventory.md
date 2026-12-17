@@ -290,3 +290,26 @@ in the other direction, so a continuous stream of long-context requests
 cannot starve short-context work. This policy is subordinate to priority,
 aging, model limits, and unknown or legacy FIFO tickets. It never preempts
 active inference or relaxes the memory budget.
+
+
+### Commit context diagnostics
+
+Run **Sweetiebot: Show Commit Context Diagnostics** in the VS Code command
+palette. The read-only view verifies the visible Codex thread against the
+current Git worktree and reads native runtime observations for that thread.
+It retains no transcript, prompts, history, or token estimates.
+
+- Capacity is `modelContextWindow` and last-request input is
+  `last.inputTokens` from [the app-server token usage event](https://github.com/openai/codex/blob/main/codex-rs/app-server-protocol/schema/typescript/v2/ThreadTokenUsageUpdatedNotification.ts).
+  These describe the observed request, not continuously measured current usage.
+  The protocol does not report a remaining-token balance.
+- A model is attached only when the native thread settings event reports it.
+  Compaction is reported only when the native compaction lifecycle is observed.
+  The timestamp and source accompany each supported observation. Context used
+  before compaction, after a model/worktree switch, or from another window is
+  never substituted for fresh runtime data.
+- Missing, unsupported, or two-minute-old observations are **Unavailable**.
+  A fresh request in the active Codex chat can supply a new observation.
+- Ollama's configured `num_ctx` is a separate generation setting. The request
+  may choose a different effective limit depending on input; this read-only
+  view does not launch Ollama just to obtain that value.

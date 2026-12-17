@@ -123,3 +123,44 @@ Markdown code, links, author quotes, protected terminology, file paths and model
 Evidence: [commit wrapper](../../scripts/commits/ai.py), [co-author bridge](../../extension/commits/codex/manual.js), [filename preview](../../extension/commits/spellcheck/filename.js), [post-commit implementation](../../scripts/commits/post-spellcheck.py). See [troubleshooting](../troubleshooting.md).
 
 If a finalized push pauses because the branch moved, recovery checks the live remote. When local and remote tips match and both exclude the old queued commit, Sweetiebot cancels that superseded push and retains its complete commit under `refs/sweetiebot/recovery/<job-id>/superseded-branch`. The job records the recovery ref and cancellation reason. Recovery preserves the index and working files; offline, unfinished, active, or divergent cases stay paused.
+
+### Opt-in Codex excerpt for local commit generation
+
+Codex chat text is off by default. To offer it for one repository, set
+`git config --local sweetiebot.codex-commit-context true`. This does not affect
+Kefania drafting or assistant attribution.
+
+When enabled, the active Codex thread and checkout are verified before
+capturing the latest labeled user turn from the native Markdown export.
+Review the redacted preview, edit it, or choose **Generate Without Chat**.
+The excerpt is capped at 256 UTF-8 bytes after redaction. Automated
+redaction is not a guarantee; exclude anything you do not want included.
+No transcript or path is written to the diagnostics log. Queued jobs retain
+only the approved bounded excerpt, clear it on completion, and discard it
+at generation if it is more than two minutes old or the opt-in was revoked.
+
+In the diagnostics dashboard, expand a generation event to distinguish the
+verified excerpt decision and age from its request's actual Ollama
+`num_ctx` and estimated (not exact provider-reported) prompt token usage.
+Codex's own model context capacity is not inferred from those estimates.
+### Local Codex and ChatGPT connector attribution
+
+The local **Commit with Codex** action keeps its configured Codex co-author.
+An explicitly selected direct ChatGPT GitHub connector repair uses
+`Co-authored-by: ChatGPT (Connector) <noreply@openai.com>`. It may include an
+explicitly exposed numeric model after `Connector,`; it never guesses one.
+The human Git author is not changed by either route.
+
+Squash formatting keeps the two sources separate even though their
+co-author email is the same, and consolidates repeated labels within each
+source. A GitHub committer, shared address, or mention in commit prose does
+not identify the assistant that created the change. Commits made entirely
+outside Sweetiebot need an explicit provenance label from their creator;
+Sweetiebot does not rewrite old commits or infer an unlabeled source.
+
+New commits from the default local co-author action carry an explicit
+`Codex (Local)` qualifier. Configured custom names and historical
+unqualified Codex trailers are not relabeled as web or local by inference.
+The generation prompt may separately receive verified app-server metadata
+for the current checkout. Missing model/effort fields stay unavailable, and
+metadata does not turn on transcript sharing.

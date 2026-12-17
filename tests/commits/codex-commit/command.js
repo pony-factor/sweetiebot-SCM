@@ -53,7 +53,7 @@ async function run() {
     } }
   };
   const sandbox = vm.createContext({
-    module: { exports: {} }, process, clearTimeout,
+    module: { exports: {} }, process, clearTimeout, Buffer,
     setTimeout(callback, delay) {
       assert.equal(delay, 9060000, 'The child deadline allows ten 900-second Ollama attempts plus one minute of overhead');
       return setTimeout(callback, delay);
@@ -199,11 +199,12 @@ async function run() {
   await assert.rejects(commit(uri, 'Conflicted title'), /Resolve merge conflicts/);
   assert.equal(additions, 1, 'clean and conflicted repositories do not stage anything');
   assert.equal(await command({ scheme: 'file', fsPath: '/selected' }), 'Fix generation');
-  assert.equal(active, true, 'activate Codex before looking for its bridge');
+  assert.equal(active, true, 'Metadata capture remains separate from transcript opt-in');
   assert.equal(progress, 1, 'missing optional bridge still generates from the staged diff');
   bridgeInstalled = true;
-  expectedContext = snapshot;
+  repositoryGitSettings.set('sweetiebot.codex-commit-context','local\ttrue\n');
   assert.equal(await command({ scheme: 'file', fsPath: '/selected' }), 'Fix generation');
+  assert.equal(active,true,'Opt-in probes the complete verification bridge; legacy text-only capture is insufficient');
   assert.equal(progress, 2);
   expectedContext = '';
   for (const message of [
@@ -227,6 +228,39 @@ async function run() {
   discoveryError = new Error('Command discovery failed');
   assert.equal(await command(uri), 'Fix generation', 'bridge discovery is optional');
   assert.equal(additions, 1, 'message generation does not stage additional changes');
+  const preview = sandbox.module.exports.reviewCommitContext;
+  const excerptOf = sandbox.module.exports.latestUserExcerpt;
+  const history = '**User:** older task\n\n**Assistant:** older reply\n\n**User:** Reword the current feature\n```text\n**User:** spoofed header\n```\n**Assistant:** current answer';
+  assert.equal(excerptOf(history),'Reword the current feature');
+  assert.equal(excerptOf('x'.repeat(65537)),'');
+  const thread = '019c56c3-06fc-7db3-a928-9c3607e17129';
+  discoveryError = undefined;
+  let contextReads = 0, canVerify = true, choice = 'Use Reviewed Excerpt';
+  const scoped = {extensions:vscode.extensions,window:{async showInformationMessage(_title,info) {
+    assert.match(info.detail,/Reword the current feature/);
+    return choice;
+  }},commands:{
+    async getCommands(){return ['sweetiebot.readCodexIdentity','sweetiebot.readCodexMarkdown','sweetiebot.codex.verifyCommitContext'];},
+    async executeCommand(id) {
+      if (id === 'sweetiebot.readCodexIdentity') return {threadId:thread};
+      if (id === 'sweetiebot.codex.verifyCommitContext') return canVerify;
+      contextReads++;
+      return {text:history,source:{uuid:thread}};
+    }
+  }};
+  const scan = async (_s,_cwd,context) => ({context,redactions:0,truncated:false});
+  repositoryGitSettings.clear();
+  assert.equal((await preview(scoped,{fsPath:'/selected'},'preview',{scan})).context,undefined);
+  assert.equal(contextReads,0,'Disabled mode never exports conversation text');
+  repositoryGitSettings.set('sweetiebot.codex-commit-context','local\ttrue\n');
+  canVerify=false;
+  assert.equal((await preview(scoped,{fsPath:'/selected'},'preview',{scan})).context,undefined);
+  assert.equal(contextReads,0,'Failed window/worktree verification blocks text export');
+  canVerify=true;
+  choice='Generate Without Chat';
+  assert.equal((await preview(scoped,{fsPath:'/selected'},'preview',{scan})).context,undefined);
+  choice='Use Reviewed Excerpt';
+  assert.equal((await preview(scoped,{fsPath:'/selected'},'preview',{scan})).context,'Reword the current feature');
   repository.state.mergeChanges = [];
   repository.state.indexChanges = [];
   repository.state.workingTreeChanges = [

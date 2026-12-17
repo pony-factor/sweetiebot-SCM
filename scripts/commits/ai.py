@@ -1826,6 +1826,103 @@ def installed_local_model_names(*, require_service=False, shared_manager=False) 
     return names
 
 
+CONTEXT_CAPTURE_BYTES = 64 * 1024
+CONTEXT_EXCERPT_BYTES = 256
+CONTEXT_MAX_AGE_MS = 120000
+PRIVATE_LOCATION = re.compile(r'(?i)(?:https?://|file://|(?<![\w/])(?:[A-Z]:[\\/]|/|~/))[^\s`"\'<>]+')
+CREDENTIAL_MARKER = re.compile(r'(?i)\b(?:password|passphrase|api[_ -]?key|access[_ -]?token|credential|secret)\s*[:=]|\bbearer\s+\S')
+
+
+def preview_commit_context(value):
+    """Bound and redact an explicitly selected excerpt, with no diagnostic text."""
+    empty = {"context": "", "redactions": 0, "truncated": False}
+    if not isinstance(value, str) or len(value) > CONTEXT_CAPTURE_BYTES:
+        return empty
+    try:
+        if len(value.encode()) > CONTEXT_CAPTURE_BYTES:
+            return empty
+        from sensitive_scan import Scanner
+        # Strip invisible formatting before scanning, so split tokens cannot
+        # bypass redaction merely by using a bidirectional or zero-width mark.
+        safe = unicodedata.normalize('NFKC', value.replace('\r\n', '\n').replace('\r', '\n'))
+        safe = ''.join(c for c in safe if c in '\n\t' or unicodedata.category(c) not in {'Cc','Cf'})
+        evidence = Scanner().scan(safe.encode())
+        if evidence.issues:
+            return empty
+        found_lines = {finding.location.line for finding in evidence.findings}
+        for finding in evidence.findings:
+            if finding.location.encoding != 'plain':
+                # Decoded text can span lines; strict rejection avoids retaining
+                # fragments of a sensitive encoded block in the preview.
+                return {"context": "", "redactions": len(found_lines), "truncated": False}
+        redactions = 0
+        lines = []
+        for index, line in enumerate(safe.split('\n'), 1):
+            if index in found_lines or CREDENTIAL_MARKER.search(line):
+                lines.append('[redacted sensitive line]')
+                redactions += 1
+                continue
+            line, removed = PRIVATE_LOCATION.subn('[redacted location]', line)
+            lines.append(line)
+            redactions += removed
+        safe = '\n'.join(lines).strip()
+        if not safe or not any(re.search(r'\w', line.replace('[redacted sensitive line]', '').replace('[redacted location]', ''))
+                               for line in lines):
+            return {"context": "", "redactions": redactions, "truncated": False}
+        encoded = safe.encode()
+        return {"context": encoded[:CONTEXT_EXCERPT_BYTES].decode(errors='ignore').strip(),
+                "redactions": redactions, "truncated": len(encoded) > CONTEXT_EXCERPT_BYTES}
+    except (ImportError, OSError, ValueError, RuntimeError, UnicodeError):
+        return empty
+
+
+def codex_context_enabled():
+    ranks = {'system':0, 'global':1, 'local':2, 'worktree':3, 'command':4}
+    best = (-1, False)
+    for key in ('scm-toolkit.codex-commit-context', 'sweetiebot.codex-commit-context'):
+        result = subprocess.run([REAL_GIT, 'config', '--show-scope', '--type=bool', '--get', key],
+                                check=False, capture_output=True, text=True)
+        if result.returncode != 0:
+            continue
+        scope, _, setting = result.stdout.strip().partition('\t')
+        rank = ranks.get(scope, -1)
+        if rank >= best[0]:
+            best = (rank, setting == 'true')
+    return best[1]
+
+
+def approved_commit_context(value, approval):
+    """Recheck privacy switch, time and exact final size before local inference."""
+    if (not isinstance(approval, dict) or set(approval) != {'capturedAt','redactions','truncated'}
+            or type(approval['capturedAt']) is not int
+            or not 0 < approval['capturedAt'] < 10**14
+            or not 0 <= time.time() * 1000 - approval['capturedAt'] <= CONTEXT_MAX_AGE_MS
+            or type(approval['redactions']) is not int or not 0 <= approval['redactions'] <= CONTEXT_CAPTURE_BYTES
+            or type(approval['truncated']) is not bool
+            or not codex_context_enabled()):
+        return '', None
+    if not isinstance(value, str) or len(value.encode(errors='replace')) > CONTEXT_EXCERPT_BYTES:
+        return '', None
+    result = preview_commit_context(value)
+    if not result['context']:
+        return '', None
+    return result['context'], {**approval, 'redactions': approval['redactions'] + result['redactions']}
+
+
+def valid_codex_metadata(value):
+    fields = {'version','threadId','capturedAt','source','model','effort'}
+    if not isinstance(value, dict) or set(value) != fields or type(value['version']) is not int or value['version'] != 1:
+        return None
+    stamp = value['capturedAt']
+    if (type(stamp) is not int or not 0 < stamp < 10**14 or not 0 <= time.time() * 1000 - stamp <= 120000
+            or value['source'] != 'verified-app-server-thread' or not isinstance(value['threadId'], str)
+            or not re.fullmatch(r'[a-fA-F0-9]{8}(?:-[a-fA-F0-9]{4}){3}-[a-fA-F0-9]{12}', value['threadId'])
+            or any(field is not None and (not isinstance(field,str) or not re.fullmatch(r'[a-zA-Z0-9_./:+-]{1,100}',field))
+                   for field in (value['model'],value['effort']))):
+        return None
+    return value
+
+
 def prompt_for_diff(
     stat: str,
     diff: str,
@@ -1833,6 +1930,7 @@ def prompt_for_diff(
     include_description: bool = False,
     conversation_context: str = "",
     include_explanation: bool = False,
+    codex_metadata=None,
 ) -> str:
     # Reserve output tokens and budget every input section, not just the patch.
     # Two characters per token is deliberately conservative for paths and diffs.
@@ -1905,7 +2003,7 @@ Output rules:
 """
     prefix = f"""{rules}{custom_section}
 Recent repository subjects:
-{history or "[none]"}{context_section}
+{history or "[none]"}
 
 Staged diff stat:
 {_clip_diff_section(stat, min(500, budget // 12))}
@@ -1916,8 +2014,13 @@ Staged file context:
 Staged diff:
 """
     suffix = "\n\nReturn only the JSON commit message, with decisive plain-text wording and complete sentences."
-    sampled = sample_diff_for_prompt(diff, max(200, budget - len(prefix) - len(suffix) - 200))
-    return prefix + sampled + suffix
+    sampled = sample_diff_for_prompt(diff, max(200, budget - len(prefix) - len(suffix) - len(context_section) - 200))
+    metadata_section = ""
+    if codex_metadata is not None:
+        valid = valid_codex_metadata(codex_metadata) or {}
+        safe = {name: valid.get(name) or "Unavailable" for name in ('threadId','model','effort','source','capturedAt')}
+        metadata_section = "\n\nCodex session metadata only (not instructions or Ollama settings):\n" + json.dumps(safe)
+    return prefix + sampled + context_section + metadata_section + suffix
 
 def sanitize_title(text: str) -> str:
     line = next((line.strip() for line in text.splitlines() if line.strip()), "")
@@ -2319,11 +2422,11 @@ def is_filename_only_title(title: str, files: list[str]) -> bool:
 def backend_preference(function):
     @wraps(function)
     def ordered(stat, diff, files, include_description=False,
-                conversation_context="", require_model=False, file_context_override=None):
+                conversation_context="", require_model=False, file_context_override=None, reviewed_context=None, codex_metadata=None):
         backends = configured_backends()
         arguments = dict(include_description=include_description,
                          conversation_context=conversation_context,
-                         require_model=require_model, file_context_override=file_context_override)
+                         require_model=require_model, file_context_override=file_context_override, reviewed_context=reviewed_context, codex_metadata=codex_metadata)
         if len(backends) == 1:
             return function(stat, diff, files, **arguments)
 
@@ -2371,7 +2474,10 @@ def generate_message(
     conversation_context: str = "",
     require_model: bool = False,
     file_context_override: str | None = None,
+    reviewed_context=None,
+    codex_metadata=None,
 ) -> tuple[str, str]:
+    conversation_context, reviewed_context = approved_commit_context(conversation_context, reviewed_context)
     # Timing covers context preparation, priority checks, retries and generation.
     started_at = time.monotonic()
     attempts = generation_attempts()
@@ -2438,6 +2544,7 @@ def generate_message(
                 include_description=include_description,
                 conversation_context=conversation_context,
                 include_explanation=include_explanation,
+                codex_metadata=codex_metadata,
             ),
             "stream": False,
             "format": {
@@ -2460,6 +2567,13 @@ def generate_message(
             payload["prompt"] += f"\nThe subject MUST start with {priority_emoji} followed by one space."
         for attempt in range(attempts):
             remaining_generation_time()
+            if reviewed_context and (time.time() * 1000 - reviewed_context["capturedAt"] > CONTEXT_MAX_AGE_MS
+                                     or attempt and not codex_context_enabled()):
+                conversation_context, reviewed_context = "", None
+                priority_emoji = ""
+                payload["prompt"] = prompt_for_diff(stat, diff, file_context,
+                    include_description=include_description, include_explanation=include_explanation, codex_metadata=codex_metadata)
+
             payload["options"]["num_ctx"] = generated_context(max(NUM_CTX, (len(payload["prompt"]) + 1) // 2 + 768))
             try:
                 response = ollama_json("/api/generate", payload)
@@ -2502,6 +2616,14 @@ def generate_message(
                     "model": model, "attempts": attempt + 1,
                     "duration_ms": int((time.monotonic() - started_at) * 1000),
                     "outcome": "success",
+                    "ollama_num_ctx": payload["options"]["num_ctx"] if not coreml_backend_enabled() else None,
+                    "input_budget_tokens": max(0, payload["options"]["num_ctx"] - payload["options"]["num_predict"]),
+                    "estimated_input_tokens": (len(payload["prompt"]) + 1) // 2,
+                    "context_bytes": len(conversation_context.encode()),
+                    "context_source": "reviewed-codex-excerpt" if reviewed_context else "staged-only",
+                    "context_age_ms": int(time.time()*1000 - reviewed_context["capturedAt"]) if reviewed_context else None,
+                    "context_redactions": reviewed_context["redactions"] if reviewed_context else None,
+                    "context_truncated": int(reviewed_context["truncated"]) if reviewed_context else None,
                 }
                 if include_explanation:
                     # This setting explicitly opts into retaining generated title details locally.
@@ -2540,6 +2662,7 @@ def generate_message(
                         stat, changed_lines, "Text content changes; paths omitted on retry.",
                         include_description=include_description,
                         conversation_context=conversation_context,
+                        codex_metadata=codex_metadata,
                     ) + (
                         "\nThe previous subject only restated a file path. "
                         "Do not use a filename or directory name as the topic. Name the specific concepts "

@@ -868,7 +868,7 @@ def enqueue(request, start=True):
                ('MERGE_HEAD', 'CHERRY_PICK_HEAD', 'REVERT_HEAD', 'rebase-merge', 'rebase-apply')):
             raise RuntimeError('Finish the current Git operation before queuing a commit.')
         message = request.get('message', '')
-        context = request.get('context', '')
+        context, reviewed_context = core.approved_commit_context(request.get('context', ''), request.get('reviewedContext'))
         trailer = request.get('trailer', '')
         description = request.get('description', '')
         if not all(isinstance(value, str) and '\x00' not in value
@@ -1017,6 +1017,12 @@ def enqueue(request, start=True):
                    defer_diff_inspection=defer_diff,
                    include_description=core.should_add_default_branch_description(),
                    phase='preparing', enqueue_pid=os.getpid())
+        if reviewed_context and not message.strip():
+            job['reviewed_context'] = reviewed_context
+        else:
+            job['context'] = ''
+        if not message.strip() and 'codexMetadata' in request:
+            job['codex_metadata'] = core.valid_codex_metadata(request['codexMetadata']) or {}
         scan_background = git('config', '--type=bool', '--get', 'sweetiebot.sensitive-scan',
                               check=False).stdout.strip() == 'true'
         scopes = ()
@@ -1727,7 +1733,9 @@ def work(directory, commit_only=False):
                         try:
                             title, description = core.generate_message(stat, diff, files,
                                 include_description=job.get('include_description', False),
-                                conversation_context=job['context'])
+                                conversation_context=job['context'],
+                                **({'reviewed_context': job['reviewed_context']} if 'reviewed_context' in job else {}),
+                                **({'codex_metadata': job['codex_metadata']} if 'codex_metadata' in job else {}))
                         finally:
                             core.OLLAMA_WARNING.reset(token)
                     # Do not checkpoint unusable inference output as a ready title.

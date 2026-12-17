@@ -152,6 +152,11 @@
     },
     "commands": [
       {
+        "command": "sweetiebot.showCommitContextDiagnostics",
+        "title": "Show Commit Context Diagnostics",
+        "category": "Sweetiebot"
+      },
+      {
         "command": "sweetiebot.scanWorkspaceSafety",
         "title": "Sweetiebot: Run Workspace Safety Scan"
       },

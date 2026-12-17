@@ -98,7 +98,9 @@ def _events():
                 key: (value[:240 if key in {'title', 'explanation'} else 120] if isinstance(value, str) else value)
                 for key in ("timestamp", "component", "event", "model", "reason",
                             "repository", "job_id", "commit_sha", "outcome", "error_type", "http_status", "attempt",
-                            "attempts", "duration_ms", "title", "rule", "explanation")
+                            "attempts", "duration_ms", "title", "rule", "explanation", "context_source",
+                            "context_bytes", "context_age_ms", "context_redactions", "context_truncated",
+                            "ollama_num_ctx", "input_budget_tokens", "estimated_input_tokens")
                 if isinstance((value := item.get(key)), (str, int)) and not isinstance(value, bool)
             }
             repository = event.get("repository", "")
@@ -503,6 +505,26 @@ if (diagnosticsRoot) {
             details.appendChild(ruleNote);
           }
           titleCell.appendChild(details);
+        }
+        if (event.context_source === 'staged-only' || event.context_source === 'reviewed-codex-excerpt') {
+          const contextDetails = document.createElement('details');
+          const summary = document.createElement('summary');
+          summary.textContent = event.context_source === 'staged-only' ? 'Staged changes only' : 'Reviewed Codex excerpt';
+          contextDetails.appendChild(summary);
+          const metrics = document.createElement('p');
+          metrics.textContent = [
+            'Codex context capacity: not measured in commit generation',
+            'Ollama effective num_ctx: ' + (event.ollama_num_ctx ?? 'Unavailable'),
+            'Input budget: ' + (event.input_budget_tokens ?? 'Unavailable') + ' tokens',
+            'Estimated prompt usage: ' + (event.estimated_input_tokens ?? 'Unavailable') + ' tokens',
+            'Transcript included: ' + (event.context_bytes ? 'yes (' + event.context_bytes + ' bytes)' : 'no'),
+            ...(Number.isSafeInteger(event.context_age_ms) ? [
+              'Excerpt age: ' + event.context_age_ms + ' ms',
+              'Redactions: ' + (event.context_redactions ?? 'Unavailable'),
+              'Excerpt truncated: ' + (event.context_truncated === 1 ? 'yes' : 'no')] : [])
+          ].join(' · ');
+          contextDetails.appendChild(metrics);
+          titleCell.appendChild(contextDetails);
         }
         cell(row, Number.isFinite(event.duration_ms) ? (event.duration_ms / 1000).toFixed(1) + 's' : '—');
         cell(row, [

@@ -97,6 +97,30 @@ async function run(){
  }}],{primaryAuthor:{name:'John Wooten',email:'noreply@wooten.link'}});
  assert.deepEqual(actualWeb.trailers,['Co-authored-by: Codex (Web) <noreply@openai.com>'],
    'Preserve explicitly supplied Codex Web attribution');
+ const connector = squashMessage('🔧 Preserve operation provenance', 273, [{commit:{
+   author:{name:'Human',email:'human@example.org'},
+   committer:{name:'GitHub',email:'noreply@github.com'},
+   message:[
+     'GitHub auth is not provider attribution',
+     '',
+     'Co-authored-by: Codex (Local, 6.1 Med) <noreply@openai.com>',
+     'Co-authored-by: Codex Web <noreply@openai.com>',
+     'Co-authored-by: ChatGPT (Connector) <noreply@openai.com>',
+     'Co-authored-by: ChatGPT 6.1 <noreply@openai.com>',
+     'Co-authored-by: ChatGPT (Connector, 6.2) <noreply@openai.com>',
+   ].join('\n')
+ }}],{primaryAuthor:{name:'Human',email:'human@example.org'}});
+ assert.deepEqual(connector.trailers, [
+   'Co-authored-by: Codex (Local, 6.1 Med) <noreply@openai.com>',
+   'Co-authored-by: Codex (Web) <noreply@openai.com>',
+   'Co-authored-by: ChatGPT (Connector, 6.1, 6.2) <noreply@openai.com>'
+ ]);
+ const unknown = squashMessage('🔧 Preserve unknown provenance', 274, [{commit:{
+   author:{name:'Human',email:'human@example.org'},
+   committer:{name:'GitHub',email:'noreply@github.com'},
+   message:'Mention ChatGPT and the connector without assigning authorship'
+ }}],{primaryAuthor:{name:'Human',email:'human@example.org'}});
+ assert.deepEqual(unknown.trailers, []);
  assert(!/(^|\n)\* /.test(formatted.message), 'Commit list must use hyphens, not asterisks');
  assert(!formatted.message.includes('\n\n\n'), 'No extra blank lines between entries');
  assert.equal((formatted.message.match(/^Co-authored-by:/gm)||[]).length,2,
