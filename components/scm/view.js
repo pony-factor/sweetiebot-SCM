@@ -2,10 +2,70 @@
 const vscode = acquireVsCodeApi();
 const $ = id => document.getElementById(id);
 let root, branch, detached = true, busy = false, files = [], branches = [], worktrees = [], managed = false;
+let grouped = false, stages, stageError;
 const drafts = Object.assign(Object.create(null), vscode.getState()?.drafts || {});
 const draftKey = (repo, name) => JSON.stringify([repo, name]);
 const save = () => vscode.setState({ drafts });
 function send(type, extra = {}) { vscode.postMessage({ type, root, ...extra }); }
+function renderStageGroups() {
+  $("plainStaged").hidden = grouped;
+  const parent = $("stageGroups");
+  parent.hidden = !grouped;
+  parent.replaceChildren();
+  if (!grouped) return;
+  if (!stages) {
+    const message = document.createElement("p");
+    message.textContent = stageError || "Loading staging groups…";
+    parent.append(message);
+    return;
+  }
+  const { token, entries } = stages;
+  for (const number of [1, 2, 3]) {
+    const title = document.createElement("h3");
+    title.textContent = "Staged Changes " + number;
+    const list = document.createElement("ul");
+    list.setAttribute("aria-label", title.textContent);
+    const group = entries.filter(entry => entry.number === number);
+    for (const entry of group) {
+      const row = document.createElement("li");
+      const label = document.createElement("span");
+      label.textContent = entry.paths.join(" → ");
+      label.title = label.textContent;
+      const actions = document.createElement("div");
+      actions.className = "stage-actions";
+      for (const [direction, name, symbol, allowed] of [
+        [1, "Increase Stage", "+", entry.promote], [-1, "Decrease Stage", "−", entry.demote]
+      ]) {
+        const button = document.createElement("button");
+        button.textContent = symbol;
+        button.title = name;
+        button.setAttribute("aria-label", name + " for " + label.textContent);
+        button.disabled = busy || !allowed;
+        button.addEventListener("click", () => send("stageMove", { token, direction, key: entry.key }));
+        actions.append(button);
+      }
+      const unstage = document.createElement("button");
+      unstage.textContent = "Unstage";
+      unstage.setAttribute("aria-label", "Unstage " + label.textContent);
+      unstage.disabled = busy || entry.paths.length !== 1;
+      unstage.addEventListener("click", () => send("unstage", { file: entry.paths[0] }));
+      actions.append(unstage);
+      row.append(label, actions);
+      list.append(row);
+    }
+    if (!group.length) {
+      const empty = document.createElement("li");
+      empty.textContent = "None";
+      list.append(empty);
+    }
+    const commit = document.createElement("button");
+    commit.textContent = "Commit Stage " + number;
+    commit.disabled = busy || !group.length || files.some(file => file.conflict) || !$("message").value.trim();
+    commit.addEventListener("click", () => send("stageCommit", { token, number, message: $("message").value }));
+    parent.append(title, list, commit);
+  }
+}
+
 function render() {
   for (const [id, predicate, action] of [
     ["staged", file => file.staged, "unstage"],
@@ -37,7 +97,9 @@ function render() {
     }
   }
   const canCommit = !!root && files.some(file => file.staged) && !files.some(file => file.conflict) && !!$("message").value.trim();
-  $("commit").disabled = $("both").disabled = busy || !canCommit;
+  $("commit").hidden = $("both").hidden = grouped;
+  $("commit").disabled = $("both").disabled = busy || grouped || !canCommit;
+  renderStageGroups();
   $("push").disabled = busy || !root;
   $("repo").disabled = busy;
   $("message").disabled = busy || !root;
@@ -148,6 +210,9 @@ window.addEventListener("message", ({ data }) => {
     branches = data.branches || [];
     worktrees = data.worktrees || [];
     managed = !!data.managed;
+    grouped = !!data.grouped;
+    stages = data.stages;
+    stageError = data.stageError;
     $("repo").replaceChildren();
     for (const repo of data.roots) {
       const option = document.createElement("option");

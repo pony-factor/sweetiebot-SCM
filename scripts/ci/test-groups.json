@@ -151,6 +151,7 @@
         "components/scm/git.js",
         "components/scm/history.js",
         "components/scm/pull-requests.js",
+        "components/scm/staging-renderer.js",
         "components/scm/worktrees.js"
       ],
       "syntax": [
