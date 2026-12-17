@@ -316,6 +316,7 @@
         "codex/keep-awake.js",
         "codex/keep-awake.py",
         "codex/label.py",
+        "codex/panel-artwork.py",
         "codex/permissions.js",
         "codex/queue-pause.js",
         "codex/queue-release-compatibility.py",
