@@ -45,8 +45,8 @@ function activate(context, options = {}) {
         '<details id="worktreeSection" open><summary>Worktrees <span id="worktreeCount"></span></summary>' +
         '<ul id="worktrees" class="branch-list"></ul><p id="worktreeHint" class="hint"></p></details>' +
         '<textarea id="message" rows="3" placeholder="Commit message" aria-label="Commit message"></textarea>' +
-        '<div class="actions"><button id="suggest">Generate AI message</button></div>' +
-        '<div class="actions"><button id="commit">Commit</button><button id="both">Commit &amp; Push</button>' +
+        '<div class="actions commit-actions"><button id="commit">Commit</button><button id="both">Commit &amp; Push</button></div>' +
+        '<div class="actions scm-toolbar" role="group" aria-label="Source control actions"><button id="suggest">Generate AI message</button>' +
         '<button id="push">Push</button><button id="refresh">Refresh</button></div>' +
         '<h3>Pull Requests</h3><div class="actions"><button id="findPr">Find PR</button>' +
         '<button id="createPr">Create PR</button></div><p id="prStatus" role="status"></p>' +
