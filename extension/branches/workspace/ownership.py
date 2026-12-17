@@ -37,6 +37,19 @@ def transact(db, request):
     if action == "acknowledged":
         return bool(db.execute("SELECT 1 FROM claims WHERE directory = ? AND kind = 'active' AND target = ?",
                                (request["directory"], request["target"])).fetchone())
+    if action == "lookup-active":
+        checkout = request["checkout"]
+        stat = os.stat(checkout["directory"])
+        if [stat.st_dev, stat.st_ino] != checkout["identity"]:
+            return None
+        rows = db.execute("SELECT owner, pid, birth, kind, target FROM claims WHERE directory = ?",
+                          (checkout["directory"],)).fetchall()
+        if len(rows) != 1:
+            return None
+        owner, pid, birth, kind, target = rows[0]
+        if kind != "active" or birth == "unknown" or process_identity(pid) != birth:
+            return None
+        return dict(owner=owner, pid=pid, birth=birth, target=target)
     owner = request["owner"]
     if action == "restart":
         # An accepted workspace switch already reserves the new roots. Only

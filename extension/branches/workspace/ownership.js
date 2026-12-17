@@ -82,6 +82,27 @@ async function workspaceIdentity(file, locations) {
   });
 }
 
+async function activeWorkspaceForCheckout(location) {
+  const checkout = await checkoutAt(location);
+  if (!checkout) return null;
+  const query = { action: 'lookup-active', checkout };
+  const claim = await transact(query);
+  if (!claim?.target.startsWith('workspace:')) return null;
+  const file = claim.target.slice('workspace:'.length);
+  if (!path.isAbsolute(file) || !file.endsWith('.code-workspace') || await fs.realpath(file) !== file) return null;
+  const stat = await fs.stat(file);
+  if (!stat.isFile() || stat.size > 1048576) return null;
+  const data = JSON.parse(await fs.readFile(file, 'utf8'));
+  if (!Array.isArray(data.folders)) return null;
+  const member = await Promise.all(data.folders.filter(entry => typeof entry?.path === 'string')
+    .map(entry => checkoutAt(path.resolve(path.dirname(file), entry.path)).catch(() => null)));
+  if (!member.some(entry => entry?.root === checkout.root && entry?.directory === checkout.directory &&
+      entry.identity.every((value, index) => value === checkout.identity[index]))) return null;
+  const verified = await transact(query);
+  return verified && claim.owner === verified.owner && claim.pid === verified.pid &&
+    claim.birth === verified.birth && claim.target === verified.target ? file : null;
+}
+
 function currentLocations(vscode) {
   return (vscode.workspace.workspaceFolders || [])
     .filter(folder => folder.uri.scheme === 'file').map(folder => folder.uri.fsPath);
@@ -198,4 +219,4 @@ async function withCheckoutMaintenance(location, work, { vscode, throwOnBusy = B
 }
 
 module.exports = { createWindowOwner, gitEnvironment, sanitizeGitEnvironment, registerWindowOwnership, assertWindowOwnership,
-  withWindowOpening, waitForWindowActivation, withCheckoutMaintenance };
+  withWindowOpening, waitForWindowActivation, withCheckoutMaintenance, activeWorkspaceForCheckout };

@@ -91,3 +91,5 @@ git worktree list --porcelain
 Never directly remove registered Git metadata. Use Git's worktree operations after establishing safety. Evidence: [branch actions](../../extension/branches/actions.js), [shared main](../../extension/branches/shared-main.js), [stack logic](../../extension/branches/stacked-branch.js), [cleanup](../../extension/branches/workspace/prune.js), [sync](../../scripts/branches/cloud-repo-sync.py).
 
 See [PR workflow](../github/pull-requests-and-merges.md) for stack merging and [troubleshooting](../troubleshooting.md) for blocked branch changes.
+
+On macOS, an already-open topic can be focused without changing the initiating window if Sweetiebot can verify the destination's live ownership and exact saved workspace. For other platforms or an unverified destination, the ownership guard still prevents switching into the occupied checkout. The public VS Code window command does not control macOS Spaces or window geometry; Sweetiebot does not move or close the original window on this route.

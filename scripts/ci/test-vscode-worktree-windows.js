@@ -181,7 +181,7 @@ async function run() {
               if (!await editor.edit(edit => edit.insert(new vscode.Position(0, 0), 'unsaved buffer')))
                 throw new Error('Could not edit the fixture buffer');
               let error;
-              try { await routeBranch(vscode, repository, { branch: 'topic' }); }
+              try { await routeBranch(vscode, repository, { branch: 'topic', platform: 'linux' }); }
               catch (failure) { error = failure.code || failure.message; }
               await publish('response', { action, error, dirty: document.isDirty, text: document.getText() });
               await vscode.commands.executeCommand('workbench.action.files.revert');

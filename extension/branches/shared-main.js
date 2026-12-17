@@ -9,7 +9,7 @@ const { isDeepStrictEqual, promisify } = require('node:util');
 const { independentWorkspaceParent } = require('./workspace/trust');
 const { createWorkspaceDirectory, workspaceFileName } = require('./workspace/layout');
 const { workspaceLease, isAlive } = require('./workspace/prune');
-const { assertWindowOwnership, withWindowOpening, waitForWindowActivation, withCheckoutMaintenance } = require('./workspace/ownership');
+const { assertWindowOwnership, withWindowOpening, waitForWindowActivation, withCheckoutMaintenance, activeWorkspaceForCheckout } = require('./workspace/ownership');
 const { worktreeLocations } = require('./worktree-registry');
 const { resolvePythonExecutable } = require('../ui/python-runtime');
 const { prepareCodexHandoff } = require('../codex/workspace-handoff');
@@ -525,6 +525,20 @@ async function routeExistingBranchWorktree(vscode, repository, destination, opti
   }
   if (root === existing) return true;
   if (!vscode.workspace?.workspaceFolders?.length) return false;
+  if ((options.platform || process.platform) === 'darwin' && options.branch && options.branch !== 'main') {
+    const workspace = await activeWorkspaceForCheckout(existing).catch(() => null);
+    if (workspace) {
+      const run = options.run || git;
+      const latest = worktreeLocations(await run(['-C', root, 'worktree', 'list', '--porcelain', '-z']))
+        .get(options.branch);
+      if (!latest || await fs.realpath(latest).catch(() => null) !== existing ||
+          await run(['-C', existing, 'branch', '--show-current']).catch(() => '') !== options.branch) return false;
+      // VS Code matches saved workspace identity to an already-open window.
+      // Never replace, migrate, or close the source window on this route.
+      await vscode.commands.executeCommand('vscode.openFolder', vscode.Uri.file(workspace), { forceNewWindow: true });
+      return true;
+    }
+  }
   await switchRepository(vscode, root, existing, options);
   return true;
 }

@@ -181,7 +181,7 @@ async function openedRoot(result) {
       assert.equal(published.workspaceFile, topicWorkspace);
       const switchingWindow = editor(root);
       await assert.rejects(routeBranch(switchingWindow, { rootUri: { fsPath: root } },
-        { ...options, branch: 'topic' }), { code: 'SWEETIEBOT_WORKTREE_OWNED' });
+        { ...options, branch: 'topic', platform: 'linux' }), { code: 'SWEETIEBOT_WORKTREE_OWNED' });
       assert.deepEqual(switchingWindow.commands.calls, [],
         'Refuse before opening a window, moving editors, or interrupting Codex');
       assert.equal(git('-C', root, 'branch', '--show-current'), 'main');
@@ -282,10 +282,26 @@ async function openedRoot(result) {
     const topicOwner = createWindowOwner();
     await topicOwner.activate([topic], topicWorkspace);
     try {
-      await assert.rejects(routeBranch(moving, { rootUri: { fsPath: root } }, { ...options, branch: 'topic' }),
+      await assert.rejects(routeBranch(moving, { rootUri: { fsPath: root } }, { ...options, branch: 'topic', platform: 'linux' }),
         { code: 'SWEETIEBOT_WORKTREE_OWNED' });
       assert.equal(folderUpdate, undefined);
       assert.deepEqual(moving.commands.calls, [], 'The existing chat and saved workspace are untouched');
+      assert.equal(await routeBranch(moving, { rootUri: { fsPath: root } },
+        { ...options, branch: 'topic', platform: 'darwin' }), true);
+      assert.deepEqual(moving.commands.calls, [['vscode.openFolder', { fsPath: topicWorkspace },
+        { forceNewWindow: true }]]);
+      assert.equal(folderUpdate, undefined, 'Focus leaves the source workspace and editors untouched');
+      assert.equal(git('-C', root, 'branch', '--show-current'), 'main');
+      const originalWorkspace = await fs.readFile(topicWorkspace);
+      try {
+        await fs.writeFile(topicWorkspace, JSON.stringify({ folders: [{ path: root }] }));
+        await assert.rejects(routeBranch(moving, { rootUri: { fsPath: root } },
+          { ...options, branch: 'topic', platform: 'darwin' }), { code: 'SWEETIEBOT_WORKTREE_OWNED' });
+        assert.equal(moving.commands.calls.length, 1, 'A rewritten workspace is never opened');
+      } finally {
+        await fs.writeFile(topicWorkspace, originalWorkspace);
+        moving.commands.calls.length = 0;
+      }
     } finally {
       await topicOwner.release();
     }
