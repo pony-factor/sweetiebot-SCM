@@ -1102,6 +1102,13 @@
           "scope": "application",
           "description": "Open one dedicated repair task per verified failing PR head after merge-time integration is blocked by CI. Enabled by default; turn off to prevent automatic repair. Never bypasses checks, approvals or merge policies."
         },
+        "sweetiebot.syncConflictProvider": {
+          "type": "string",
+          "enum": ["web", "local-gemma"],
+          "default": "web",
+          "scope": "application",
+          "description": "Provider for the Lindsey conflict preview during branch sync and an active Git merge. Local Gemma uses installed gemma4:26b, requires local-only Ollama, and never falls back to web. Applying changes still requires confirmation."
+        },
         "sweetiebot.mergeAutoFixConflicts": {
           "type": "boolean",
           "default": false,

@@ -148,6 +148,7 @@
         "branches/sync/arrows-browser.js",
         "branches/sync/labels.js",
         "branches/sync/review.js",
+        "branches/sync/local-gemma.js",
         "components/scm/git.js",
         "components/scm/history.js",
         "components/scm/pull-requests.js",
@@ -216,6 +217,7 @@
         "pr/pull-request.js",
         "merge/squash-attribution.js",
         "pr/ai-review-reply.js",
+        "pr/local-review-preview.js",
         "github/pr/pony-review.js",
         "github/pr/pony-review-controls.js",
         "pr/workflow-recovery.js"

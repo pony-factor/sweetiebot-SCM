@@ -5,6 +5,7 @@ const { existsSync } = require('node:fs');
 const fs = require('node:fs/promises');
 const path = require('node:path');
 const { prepareChatGPTSyncPreview } = require('./sync-chatgpt');
+const { syncConflictProvider } = require('./sync-local-gemma');
 const { discoverReferenceMigrations, migrationSummary, migrationReviewPaths } = require('./semantic-sync');
 const { collectBranchEvidence, collectChangeInventory } = require('./sync-audit');
 const exec = promisify(execFile);
@@ -103,9 +104,10 @@ async function reviewSyncConflicts(vscode, repository, details, {
     }
   };
   await unchanged();
+  const provider = syncConflictProvider(vscode);
   for (;;) {
     const choice = await vscode.window.showQuickPick([
-      ...(details.publishingRepository ? [{ id: 'lindsey', label: '$(sparkle) Resolve and sync with Lindsey', description: 'Resolve conflicts and sync the PR branch with the incoming base' }] : []),
+      ...(details.publishingRepository ? [{ id: 'lindsey', label: provider === 'local-gemma' ? '$(sparkle) Review sync with Local Gemma' : '$(sparkle) Resolve and sync with Lindsey', description: 'Preview conflicts before any apply, commit or push' }] : []),
       { id: 'inspect', label: '$(diff) Inspect conflict preview', description: 'Read Git conflict details; no files are changed' },
       ...(migrations.length ? [] : [{ id: 'resolve', label: '$(tools) Start conflict resolution', description: 'Proceed to Git merge editor without auto-committing' }]),
       { id: 'own', label: '$(git-commit) Make my own commit first', description: 'Prefill an editable commit title and cancel this sync' },
@@ -117,8 +119,8 @@ async function reviewSyncConflicts(vscode, repository, details, {
     await unchanged();
     if (choice.id === 'lindsey') {
       const browserReview = () => ({ browser: true, lindsey: (checkout, output, setReceipt) =>
-        prepareInChatGPT(vscode, details.publishingRepository, details, checkout, output, setReceipt) });
-      if (batchConflictReview || migrations.length || details.usesApp === false) return browserReview();
+        prepareInChatGPT(vscode, details.publishingRepository, details, checkout, output, setReceipt, { provider }) });
+      if (provider === 'local-gemma' || batchConflictReview || migrations.length || details.usesApp === false) return browserReview();
       const selection = launchPullRequestRepair
         ? await findPullRequest(details).catch(() => undefined) : undefined;
       if (selection) {

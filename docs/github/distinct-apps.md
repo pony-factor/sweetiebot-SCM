@@ -64,6 +64,17 @@ and use **Check comment permissions** to verify the saved installation. This
 check covers Issues and Pull requests write access alongside the existing
 read-only checks, and does not post a comment, submit a review, or merge code.
 
+For branch-sync conflicts and an already-active Git merge, set
+`sweetiebot.syncConflictProvider` to `local-gemma` to use installed
+`gemma4:26b` running in local-only Ollama. The existing Lindsey action
+then prepares and independently checks conflict proposals without opening GPT Web
+or falling back to it. Review the file diffs and approve or cancel in the editor.
+For an active merge, Apply writes only the reviewed working-tree files. In a
+branch sync, Apply and sync can commit and push only through the existing
+publication and outgoing-object checks. If the local model, evidence, or audit is
+unavailable, nothing is applied. The default `web` setting retains the existing
+browser review path; other Codex and automatic bulk repair settings are unchanged.
+
 **Resolve and sync with Lindsey** offers the full PR repair in ChatGPT when an
 open pull request matches the branch and incoming revision. The review
 can include related source or tests needed for the fix. Lindsey publishes to the

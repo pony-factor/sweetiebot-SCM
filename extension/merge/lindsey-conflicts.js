@@ -12,6 +12,8 @@ const { connectLindseyResolver } = require('./lindsey-resolver-auth');
 const { validateDecisions } = require('./resolution-commits');
 const { confirmSync } = require('./sync-confirmation');
 const { prepareSyncLayout } = require('./sync-layout');
+const { prepareChatGPTSyncPreview } = require('./sync-chatgpt');
+const { syncConflictProvider } = require('./sync-local-gemma');
 
 const exec = promisify(execFile);
 const sha256 = data => createHash('sha256').update(data).digest('hex');
@@ -73,6 +75,24 @@ async function inspectPreview(repository, temporary, manifest, semanticPaths = [
   if ((await git(root, ['rev-parse', 'HEAD'])) !== manifest.head
       || (await git(root, ['symbolic-ref', '--quiet', '--short', 'HEAD'])) !== manifest.branch) {
     throw new Error('The active branch advanced during conflict resolution. No changes were made.');
+  }
+  if (manifest.provider === 'local-gemma') {
+    const ref = manifest.incomingRef;
+    if (ref !== 'MERGE_HEAD') {
+      if (typeof ref !== 'string' || !/^refs\/(?:heads|remotes)\//.test(ref))
+        throw Error('Local Gemma returned an invalid incoming ref.');
+      await git(root, ['check-ref-format', ref]);
+    }
+    if (ref === 'MERGE_HEAD') {
+      const mergePath = await git(root, ['rev-parse', '--git-path', 'MERGE_HEAD']);
+      if ((await fs.readFile(path.resolve(root, mergePath), 'utf8').catch(missing))?.trim() !== manifest.verifiedIncoming)
+        throw Error('The merge changed during local review. No changes were made.');
+    }
+    if (!/^[a-f0-9]{40,64}$/i.test(manifest.verifiedIncoming || '')
+        || await git(root, ['rev-parse', '--verify', ref]) !== manifest.verifiedIncoming
+        || sha256(await git(root, ['ls-files', '--stage', '-z'])) !== manifest.verifiedIndex) {
+      throw Error('The incoming revision or conflict index changed during local review. No changes were made.');
+    }
   }
   const seen = new Set(), files = [];
   let totalBytes = 0;
@@ -208,7 +228,8 @@ async function generatePreview(vscode, repository, { sync = false, lindsey, run 
     }
     if (manifest === undefined) return undefined;
     const files = await inspectPreview(repository, temporary, manifest, semanticPaths);
-    const decisions = sync && manifest.decisions !== undefined ? validateDecisions(manifest.decisions) : undefined;
+    const local = manifest.provider === 'local-gemma';
+    const decisions = (sync || local) && manifest.decisions !== undefined ? validateDecisions(manifest.decisions) : undefined;
     if (decisions && (decisions.length !== files.length || decisions.some(decision => !files.some(file => file.path === decision.path)))) {
       throw Error('Each proposed conflict resolution needs its own decision.');
     }
@@ -222,11 +243,12 @@ async function generatePreview(vscode, repository, { sync = false, lindsey, run 
         vscode.Uri.file(file.target), vscode.Uri.file(file.candidate),
         (file.deleted ? 'Lindsey proposes deleting: ' : 'Lindsey proposal: ') + file.path, options);
     };
-    if (sync) {
+    if (sync || local) {
       const { left, right } = await (receipt?.prepareResults ? receipt.prepareResults() : prepareSyncLayout(vscode));
       if (!await confirmSync(vscode, right, files, decisions,
         file => showDiff(file, { viewColumn: left, preserveFocus: true, preview: true }), receipt?.closeBrowser,
-        manifest.nonVerbatim, manifest.auditFailure) || manifest.auditFailure) return undefined;
+        manifest.nonVerbatim, manifest.auditFailure,
+        { provider: manifest.provider, workingTreeOnly: !sync }) || manifest.auditFailure) return undefined;
     } else {
       for (const file of files) await showDiff(file);
       const action = 'Apply proposed resolutions';
@@ -247,15 +269,32 @@ async function generatePreview(vscode, repository, { sync = false, lindsey, run 
   }
 }
 
+async function prepareActiveLocalMerge(vscode, repository, propose = generatePreview,
+  prepare = prepareChatGPTSyncPreview) {
+  const root = repository.rootUri?.fsPath;
+  if (!root) throw Error('No local Git repository selected.');
+  const [branch, head, target] = await Promise.all([
+    git(root, ['symbolic-ref', '--quiet', '--short', 'HEAD']),
+    git(root, ['rev-parse', '--verify', 'HEAD']),
+    git(root, ['rev-parse', '--verify', 'MERGE_HEAD']).catch(() => ''),
+  ]);
+  if (!/^[a-f0-9]{40,64}$/i.test(target)) throw Error('Local Gemma requires a single active Git merge; this checkout was left unchanged.');
+  return propose(vscode, repository, { lindsey: (checkout, output, receipt) =>
+    prepare(vscode, 'local/merge', { branch, head, target, defaultBranch: 'MERGE_HEAD' },
+      checkout, output, receipt, { provider: 'local-gemma' }) });
+}
+
 async function offerConflictRecoveryOptions(vscode, repository, propose = generatePreview) {
+  const local = syncConflictProvider(vscode) === 'local-gemma';
   const choice = await vscode.window.showQuickPick([
-    { id: 'lindsey', label: '$(sparkle) Resolve with Lindsey', description: 'Preview AI proposals from a local lindsey-sync checkout' },
+    { id: 'lindsey', label: local ? '$(sparkle) Preview with Local Gemma' : '$(sparkle) Resolve with Lindsey', description: 'Review proposals before writing any files' },
     { id: 'review', label: '$(diff) Review conflicts', description: 'Inspect conflicted files in Source Control' },
     { id: 'manual', label: '$(tools) Resolve manually', description: 'Open the merge editor' },
     { id: 'output', label: '$(output) Show Git output', description: 'Inspect Git diagnostics' },
     { id: 'cancel', label: '$(circle-slash) Cancel', description: 'Leave conflicts and files untouched' }
   ], { title: 'Merge conflicts need resolution', placeHolder: 'Choose a recovery action', ignoreFocusOut: true });
-  if (choice?.id === 'lindsey') return propose(vscode, repository);
+  if (choice?.id === 'lindsey') return local
+    ? prepareActiveLocalMerge(vscode, repository, propose) : propose(vscode, repository);
   if (choice?.id === 'output') return vscode.commands.executeCommand('git.showOutput');
   if (choice?.id === 'review' || choice?.id === 'manual') {
     await vscode.commands.executeCommand('workbench.view.scm');
@@ -269,4 +308,4 @@ async function offerConflictRecoveryOptions(vscode, repository, propose = genera
 }
 
 module.exports = { isConflictState, lindseyScript, checkLindseyResolver, safeRelative, inspectPreview,
-  applyPreview, generatePreview, offerConflictRecoveryOptions };
+  applyPreview, generatePreview, offerConflictRecoveryOptions, prepareActiveLocalMerge };

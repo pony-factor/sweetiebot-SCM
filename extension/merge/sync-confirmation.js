@@ -43,8 +43,12 @@ function auditSummary(nonVerbatim, auditFailure) {
   };
 }
 
-function syncConfirmation(vscode, column, files, decisions, nonVerbatim, auditFailure) {
-  const title = auditFailure ? 'Review failed integration audit' : 'Confirm branch sync';
+function syncConfirmation(vscode, column, files, decisions, nonVerbatim, auditFailure,
+  { provider, workingTreeOnly = false } = {}) {
+  const title = auditFailure ? 'Review failed integration audit' : workingTreeOnly ? 'Confirm merge resolutions' : 'Confirm branch sync';
+  const local = provider === 'local-gemma';
+  const providerLabel = local ? 'Lindsey · Local Gemma' : 'Lindsey';
+  const label = workingTreeOnly ? 'Apply to working tree (no push)' : local ? 'Apply and sync (commit and push)' : 'Apply and sync with Lindsey';
   const panel = vscode.window.createWebviewPanel('sweetiebot.syncConfirmation', title, column,
     { enableScripts: true, localResourceRoots: [] });
   const nonce = randomBytes(16).toString('hex');
@@ -86,14 +90,15 @@ strong{display:block;margin-top:6px}li p{margin:8px 0 0;white-space:pre-wrap}
 }
 </style>
 <header class="merge-header">
-  <div class="dashboard-brand"><span class="owner-logo handoff-mark" aria-hidden="true">⇄</span><h1>Lindsey · ${title}</h1></div>
+  <div class="dashboard-brand"><span class="owner-logo handoff-mark" aria-hidden="true">⇄</span><h1>${providerLabel} · ${title}</h1></div>
 </header>
 <main class="merge-content">
   <div class="merge-card">
     <p class="guidance muted" id="sync-guidance">${auditFailure
       ? 'Review the findings and file diffs. Apply and sync becomes available after a proposal passes the audit.'
+      : workingTreeOnly ? 'Review the proposals. Applying changes your working tree only; it does not stage, commit or push.'
       : 'Review the proposed changes. Applying commits the resolutions and pushes the branch to its publishing remote.'}</p>
-    <div class="actions"><button class="merge-button" id="apply" type="button"${auditFailure ? ' disabled aria-describedby="sync-guidance"' : ''}>Apply and sync with Lindsey</button>
+    <div class="actions"><button class="merge-button" id="apply" type="button"${auditFailure ? ' disabled aria-describedby="sync-guidance"' : ''}>${label}</button>
     <button class="merge-button" id="cancel" type="button">${auditFailure ? 'Close' : 'Cancel'}</button>${notes ? '<button class="merge-button" id="download" type="button">Download patch notes</button>' : ''}</div>
     ${auditFailure ? audit.html : ''}
     <ul aria-label="Proposed file changes">${changes}</ul>
@@ -110,8 +115,8 @@ document.addEventListener('click', event => {
   return { panel, notes };
 }
 
-async function confirmSync(vscode, column, files, decisions, showDiff, closeBrowser, nonVerbatim, auditFailure) {
-  const { panel, notes } = syncConfirmation(vscode, column, files, decisions, nonVerbatim, auditFailure);
+async function confirmSync(vscode, column, files, decisions, showDiff, closeBrowser, nonVerbatim, auditFailure, options) {
+  const { panel, notes } = syncConfirmation(vscode, column, files, decisions, nonVerbatim, auditFailure, options);
   let messages, disposal, finish, saving = false, closed = false;
   try {
     const approval = new Promise(resolve => {
