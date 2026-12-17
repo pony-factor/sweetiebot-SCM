@@ -155,6 +155,20 @@ function scmToolkitRegisterCodexWorkspaceHandoff(provider, vscode, queueSupporte
     } : undefined;
     if (guardedSend) connection.sendProviderRequest = guardedSend;
 
+    subscriptions.push(vscode.commands.registerCommand('sweetiebot.codex.verifyCommitContext', async ({ root, threadId }) => {
+        try {
+            const checkout = selectedCheckout();
+            if (!checkout || await canonical(root) !== checkout || vscode.window?.state?.focused === false) return false;
+            const cwd = await chatCheckoutPath(threadId);
+            if (!inside(checkout, cwd)) return false;
+            for (let location = cwd; location !== checkout; location = path.dirname(location)) {
+                if (existsSync(path.join(location, '.git'))) return false;
+            }
+            const identity = await vscode.commands.executeCommand('sweetiebot.readCodexIdentity');
+            return identity?.threadId === threadId && selectedCheckout() === checkout && vscode.window?.state?.focused !== false;
+        } catch { return false; }
+    }));
+
     subscriptions.push(vscode.commands.registerCommand('sweetiebot.codex.openChatCheckout', async expectedThreadId => {
         const identity = await vscode.commands.executeCommand('sweetiebot.readCodexIdentity');
         if (!identity?.threadId || identity.threadId !== expectedThreadId) {

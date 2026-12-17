@@ -24,7 +24,12 @@ def main():
         if ai_commit.staged_whitespace_enabled():
             ai_commit.normalize_staged_final_newlines()
         return
-    context = json.load(sys.stdin).get('context', '')
+    if sys.argv[1:] == ['--preview-context']:
+        request = json.loads(sys.stdin.read(128 * 1024))
+        print(json.dumps(ai_commit.preview_commit_context(request.get('context'))))
+        return
+    request = json.load(sys.stdin)
+    context = request.get('context', '')
     if not isinstance(context, str):
         raise ValueError('The Codex conversation snapshot is invalid.')
     if ai_commit.staged_whitespace_enabled():
@@ -39,7 +44,8 @@ def main():
     title, description = ai_commit.generate_message(
         stat, diff, files,
         include_description=ai_commit.should_add_default_branch_description(),
-        conversation_context=context[-6000:],
+        conversation_context=context,
+        **({'reviewed_context': request['reviewedContext']} if 'reviewedContext' in request else {}),
     )
     if ai_commit.staged_diff() != (stat, diff, files) or repository_state != (
         ai_commit.git_output('rev-parse', 'HEAD'),

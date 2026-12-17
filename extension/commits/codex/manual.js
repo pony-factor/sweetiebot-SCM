@@ -7,7 +7,7 @@ const { spawn, execFile } = require('child_process');
 const { resolvePythonExecutable, pythonLaunchError } = require('../../ui/python-runtime');
 const { isCodex, withModel, collapse } = require('../../codex/attribution');
 
-function generateMessage(script, cwd, context) {
+function generateMessage(script, cwd, context, reviewedContext) {
   return new Promise((resolve, reject) => {
     const child = spawn(resolvePythonExecutable(), [script], {
       cwd, stdio: ['pipe', 'pipe', 'pipe']
@@ -32,7 +32,7 @@ function generateMessage(script, cwd, context) {
         resolve(message);
       } catch (error) { reject(error); }
     });
-    child.stdin.end(JSON.stringify({ context }));
+    child.stdin.end(JSON.stringify({ context, reviewedContext }));
   });
 }
 
@@ -136,6 +136,87 @@ async function activeCodexModel(vscode) {
     const model = await vscode.commands.executeCommand('sweetiebot.readCodexModel');
     return model && typeof model === 'object' ? model : undefined;
   } catch { return undefined; }
+}
+
+function latestUserExcerpt(markdown) {
+  if (typeof markdown !== 'string' || Buffer.byteLength(markdown) > 64 * 1024) return '';
+  // Accept explicit role boundaries from Codex's native Markdown export only.
+  // Ignoring fenced content avoids treating code examples as role markers.
+  let role, pending = [], latest = [], fence;
+  for (const line of markdown.split(/\r?\n/)) {
+    const marker = /^\s*(`{3,}|~{3,})/.exec(line)?.[1]?.[0];
+    if (marker) { if (!fence) fence = marker; else if (fence === marker) fence = undefined; continue; }
+    if (fence) continue;
+    const roleLine = /^\s*(?:\*\*(user|assistant|developer|system|tool):?\*\*\s*:?|#{1,6}\s+(user|assistant|developer|system|tool)\s*:?)\s*(.*)$/i.exec(line);
+    if (roleLine) {
+      if (role === 'user') latest = pending;
+      role = (roleLine[1] || roleLine[2]).toLowerCase();
+      pending = role === 'user' ? [roleLine[3]] : [];
+    } else if (role === 'user') pending.push(line);
+  }
+  if (role === 'user') latest = pending;
+  return latest.join('\n').trim();
+}
+
+function scanContextPreview(script, cwd, text) {
+  return new Promise((resolve, reject) => {
+    const child = spawn(resolvePythonExecutable(), [script, '--preview-context'], {cwd,stdio:['pipe','pipe','ignore']});
+    let output = '';
+    const timer = setTimeout(() => {child.kill();reject(Error('Context preview timed out.'));},3000);
+    child.stdout.setEncoding('utf8');
+    child.stdout.on('data', data => {output += data; if (output.length > 4096) child.kill();});
+    child.stdin.on('error',reject);
+    child.on('error',error => {clearTimeout(timer);reject(error);});
+    child.on('close', code => {
+      clearTimeout(timer);
+      if (code !== 0) return reject(Error('Could not safely prepare a context preview.'));
+      try { resolve(JSON.parse(output)); } catch (error) { reject(error); }
+    });
+    child.stdin.end(JSON.stringify({context:text}));
+  });
+}
+
+async function reviewCommitContext(vscode, root, script, {scan = scanContextPreview} = {}) {
+  try {
+    if ((await readCommitGitSetting(root.fsPath,'sweetiebot.codex-commit-context','false')) !== 'true') return {};
+    const codex = vscode.extensions.getExtension('openai.chatgpt');
+    if (!codex) return {};
+    if (!codex.isActive) await codex.activate();
+    const commands = await vscode.commands.getCommands(true);
+    if (!['sweetiebot.readCodexIdentity','sweetiebot.readCodexMarkdown','sweetiebot.codex.verifyCommitContext'].every(command => commands.includes(command))) return {};
+    const identity = await vscode.commands.executeCommand('sweetiebot.readCodexIdentity');
+    if (!/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(identity?.threadId || '')) return {};
+    const verify = () => vscode.commands.executeCommand('sweetiebot.codex.verifyCommitContext',
+      { root:root.fsPath, threadId:identity.threadId });
+    if (!await verify()) return {};
+    const snapshot = await vscode.commands.executeCommand('sweetiebot.readCodexMarkdown', identity.threadId);
+    const captured = Date.now();
+    if (snapshot?.source?.uuid !== identity.threadId || !await verify()) return {};
+    const latest = latestUserExcerpt(snapshot.text);
+    if (!latest) return {};
+    let preview = await scan(script, root.fsPath, latest);
+    const include = 'Use Reviewed Excerpt', trim = 'Edit Excerpt', skip = 'Generate Without Chat';
+    if (!preview?.context || Buffer.byteLength(preview.context) > 256) return {};
+    for (let tries = 0; tries < 3; tries++) {
+      const choice = await vscode.window.showInformationMessage('Include this excerpt in the local commit generator?', {
+        modal:true, detail: preview.context + '\n\n' + (preview.redactions || 0) +
+          ' sensitive line/path redaction(s). ' + (preview.truncated ? 'Excerpt shortened. ' : '') +
+          'Automated redaction can miss sensitive details. Remove anything you do not want included.',
+      },include,trim,skip);
+      if (choice === include) {
+        if (Date.now() - captured > 120000 || !await verify()
+            || (await readCommitGitSetting(root.fsPath,'sweetiebot.codex-commit-context','false')) !== 'true') return {};
+        return { context: preview.context, reviewedContext: { capturedAt: captured,
+          redactions: preview.redactions || 0, truncated: preview.truncated === true } };
+      }
+      if (choice !== trim) return {};
+      const edited = await vscode.window.showInputBox({title:'Trim the Codex excerpt',value:preview.context.replace(/\n/g,' ')});
+      if (typeof edited !== 'string' || !edited.trim()) return {};
+      preview = await scan(script,root.fsPath,edited);
+      if (!preview?.context || Buffer.byteLength(preview.context) > 256) return {};
+    }
+  } catch { /* Always allow staged-diff-only generation. */ }
+  return {};
 }
 
 async function commitWithCodex(vscode, uri, options = {}) {
@@ -261,21 +342,11 @@ function registerCodexCommitCommand(vscode, extensionContext) {
       location: vscode.ProgressLocation.Notification,
       title: 'Generating commit message', cancellable: false
     }, async () => {
-      let context = '';
-      try {
-        const codex = vscode.extensions.getExtension('openai.chatgpt');
-        if (codex && !codex.isActive) await codex.activate();
-        if ((await vscode.commands.getCommands(true)).includes('sweetiebot.readCodexContext')) {
-          const snapshot = await vscode.commands.executeCommand('sweetiebot.readCodexContext');
-          if (typeof snapshot === 'string') context = snapshot;
-        }
-      } catch {
-        // Conversation text is optional; generation can use the staged diff alone.
-      }
       const script = vscode.Uri.joinPath(extensionContext.extensionUri, 'local-codex-commit.py').fsPath;
-      return generateMessage(script, root.fsPath, context.slice(-6000));
+      const snapshot = await reviewCommitContext(vscode,root,script);
+      return generateMessage(script,root.fsPath,snapshot.context || '',snapshot.reviewedContext);
     });
   }));
 }
 
-module.exports = { generateMessage, registerCodexCommitCommand, resolveCommitRepository, coauthorTrailer, coauthorTrailerForModel, readCommitGitSetting };
+module.exports = { reviewCommitContext, latestUserExcerpt, generateMessage, registerCodexCommitCommand, resolveCommitRepository, coauthorTrailer, coauthorTrailerForModel, readCommitGitSetting };

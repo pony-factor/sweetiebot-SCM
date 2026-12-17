@@ -38,6 +38,21 @@ from tests.fixtures.background_commit_support import BackgroundCommitFixture
 
 
 class BackgroundCommitRecoveryTests(BackgroundCommitFixture):
+    def test_worker_stores_only_the_approved_bounded_excerpt(self):
+        self.git('config','sweetiebot.codex-commit-context','true')
+        context = 'Explain the feature.\npassword=fictional-private-phrase'
+        approved = dict(capturedAt=int(time.time()*1000),redactions=0,truncated=False)
+        directory = self.queue(message='',push=False,context=context,reviewedContext=approved)
+        saved = self.job(directory)
+        self.assertIn('Explain the feature.',saved['context'])
+        self.assertNotIn('fictional-private-phrase',json.dumps(saved))
+        self.assertEqual(saved['reviewed_context']['redactions'],1)
+        with patch.object(worker.core,'generate_message',return_value=('📝 Record feature', '')) as generate:
+            worker.resume(parallel=False)
+        self.assertNotIn('fictional-private-phrase',str(generate.call_args))
+        self.assertEqual(self.job(directory)['context'],'')
+        self.assertEqual(self.job(directory)['phase'],'done')
+
     def test_legacy_ollama_retirement_preserves_settings_and_resumes_pending_commit(self):
         import plistlib
         from types import SimpleNamespace

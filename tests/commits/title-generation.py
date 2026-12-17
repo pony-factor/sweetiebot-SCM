@@ -74,6 +74,41 @@ class TitleTests(unittest.TestCase):
             self.assertEqual(generate.call_count, 3)
             self.assertEqual([call.args[0] for call in self.sleep.call_args_list], [1, 2])
 
+    def test_reviewed_excerpt_redacts_and_bounds_before_actual_payload(self):
+        capture = ('Clarify the DTC exhibit. See /Users/sample/private.txt\n'
+                   'password=fictional-private-phrase\n' + 'clip content ' * 40)
+        excerpt = ai_commit.preview_commit_context(capture)
+        self.assertTrue(excerpt['truncated'])
+        self.assertGreaterEqual(excerpt['redactions'], 2)
+        self.assertLessEqual(len(excerpt['context'].encode()), 256)
+        self.assertNotIn('fictional-private-phrase', excerpt['context'])
+        self.assertNotIn('/Users/sample', excerpt['context'])
+        approval = dict(capturedAt=int(ai_commit.time.time()*1000),redactions=excerpt['redactions'],truncated=True)
+        for opted_in, review in [(False, approval), (True, None), (True, dict(approval,capturedAt=1)), (True, approval)]:
+            with self.subTest(opted_in=opted_in, approved=review is approval), ExitStack() as stack:
+                for name, value in [
+                    ('installed_local_model_names', {'local'}), ('selected_model', ('local', False)),
+                    ('configured_models', ('local', 'small')), ('recent_subjects', ''), ('staged_file_context', ''),
+                ]:
+                    stack.enter_context(patch.object(ai_commit, name, return_value=value))
+                stack.enter_context(patch.object(ai_commit,'codex_context_enabled',return_value=opted_in))
+                log = stack.enter_context(patch.object(ai_commit,'log_event'))
+                transport = stack.enter_context(patch.object(ai_commit, 'ollama_json', return_value={
+                    'response': '{"subject":"📝 Record DTC exhibit references","description":""}'
+                }))
+                ai_commit.generate_message('', '+AUTHORITY: staged evidence', ['notes.md'],
+                    conversation_context=excerpt['context'], reviewed_context=review)
+                request = next(call.args[1] for call in transport.call_args_list if call.args[0] == '/api/generate')
+                included = opted_in and review is approval
+                self.assertEqual('Clarify the DTC exhibit' in request['prompt'], included)
+                if included:
+                    self.assertLess(request['prompt'].index('+AUTHORITY: staged evidence'),request['prompt'].index('Clarify the DTC exhibit'))
+                self.assertNotIn('fictional-private-phrase',request['prompt'])
+                stats = next(call.kwargs for call in log.call_args_list if call.args[1] == 'generation_completed')
+                self.assertEqual(stats['ollama_num_ctx'], request['options']['num_ctx'])
+                self.assertEqual(stats['context_source'], 'reviewed-codex-excerpt' if included else 'staged-only')
+                self.assertNotIn('Clarify the DTC exhibit', str(log.call_args_list))
+
     def test_http_failure_retries_three_times_then_falls_back(self):
         with ExitStack() as stack:
             for name, value in [
