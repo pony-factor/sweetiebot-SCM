@@ -105,6 +105,7 @@
     "onCommand:sweetiebot.codexDraft.readAtoms",
     "onCommand:sweetiebot.codexDraft.write",
     "onCommand:sweetiebot.respondToAiReview",
+    "onCommand:sweetiebot.previewReviewWithGemma",
     "onView:sweetiebot.standaloneScm",
     "onCommand:sweetiebot.openStandaloneHistory"
   ],
@@ -348,6 +349,11 @@
       {
         "command": "sweetiebot.repairMergeReview",
         "title": "Refresh grouped merge review",
+        "category": "Sweetiebot"
+      },
+      {
+        "command": "sweetiebot.previewReviewWithGemma",
+        "title": "Preview Selected Review with Local Gemma",
         "category": "Sweetiebot"
       },
       {
