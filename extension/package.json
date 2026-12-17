@@ -170,13 +170,25 @@
         "command": "sweetiebot.moveStagingGroup",
         "title": "Increase Stage",
         "category": "Sweetiebot",
-        "icon": "$(arrow-up)"
+        "icon": "$(add)"
       },
       {
         "command": "sweetiebot.demoteStagingGroup",
         "title": "Decrease Stage",
         "category": "Sweetiebot",
         "icon": "$(arrow-down)"
+      },
+      {
+        "command": "sweetiebot.moveStagingFolder",
+        "title": "Increase Stage for Folder Files",
+        "category": "Sweetiebot",
+        "icon": "$(add)"
+      },
+      {
+        "command": "sweetiebot.demoteStagingFolder",
+        "title": "Decrease Stage for Folder Files",
+        "category": "Sweetiebot",
+        "icon": "$(remove)"
       },
       {
         "command": "sweetiebot.commitStagingGroup",
@@ -418,6 +430,11 @@
       ],
       "scm/title": [
         {
+          "command": "sweetiebot.reviewSensitivePush",
+          "when": "scmProvider == git && !isWeb",
+          "group": "sweetiebot"
+        },
+        {
           "command": "sweetiebot.launchDevelopment",
           "when": "!isWeb && isWorkspaceTrusted",
           "group": "navigation@74"
@@ -454,11 +471,23 @@
           "group": "navigation@1"
         }
       ],
+      "scm/resourceFolder/context": [
+        {
+          "command": "sweetiebot.moveStagingFolder",
+          "when": "scmProvider == sweetiebot.stagingGroups && scmResourceGroup =~ /^stage[12]$/",
+          "group": "inline@1"
+        },
+        {
+          "command": "sweetiebot.demoteStagingFolder",
+          "when": "scmProvider == sweetiebot.stagingGroups && scmResourceGroup =~ /^stage[23]$/",
+          "group": "inline@2"
+        }
+      ],
       "scm/resourceState/context": [
         {
           "command": "sweetiebot.moveStagingGroup",
-          "when": "scmProvider == sweetiebot.stagingGroups",
-          "group": "navigation@1"
+          "when": "scmProvider == sweetiebot.stagingGroups && scmResourceGroup =~ /^stage[12]$/",
+          "group": "inline@1"
         },
         {
           "command": "sweetiebot.demoteStagingGroup",

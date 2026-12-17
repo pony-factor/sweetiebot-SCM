@@ -346,7 +346,8 @@ def generate(*args, **kwargs):
 worker.core.generate_message = generate
 worker.work(Path(sys.argv[2]))
 """
-        child = subprocess.Popen([sys.executable, '-c', script, str(Path(worker.__file__).parent), str(directory), str(started), str(release)])
+        child = subprocess.Popen([sys.executable, '-c', script, str(_sb_scripts),
+                                  str(directory), str(started), str(release)])
         try:
             deadline = time.monotonic() + 10
             while not started.exists() and time.monotonic() < deadline:
@@ -397,6 +398,33 @@ worker.work(Path(sys.argv[2]))
             self.assertNotEqual(result.returncode, 0)
             self.assertIn('Commit & Push is still running', result.stderr)
         self.assertEqual(self.job(directory)['phase'], 'committed')
+
+    def test_explicit_review_retry_reports_the_originating_push(self):
+        directory = self.queue(push=True)
+        job_file = directory / 'job.json'
+        marker = self.repo / '.git' / worker.MARKER
+        job = self.job(directory)
+        job.update(phase='blocked', error=worker.BLOCK_PREFIX, push_attempt='a' * 32)
+        worker.write_journal(job_file, job)
+        request = 'b' * 32
+
+        self.assertEqual(worker.request_push({'reviewRequest': request}, start=False),
+                         {'queued': True, 'reviewRetry': True})
+        resumed = self.job(directory)
+        self.assertEqual(resumed['phase'], 'committed')
+        self.assertEqual(resumed['push_review_request'], request)
+        self.assertNotIn('push_attempt', resumed)
+        self.assertNotIn('sensitivePushRequest', worker.pending_review_status(marker, resumed))
+
+        # The status read by the new VS Code window can already be blocked.
+        resumed.update(phase='blocked', error=worker.BLOCK_PREFIX, push_attempt='c' * 32)
+        status = worker.pending_review_status(marker, resumed)
+        self.assertEqual(status['sensitivePushRequest'], request)
+        self.assertEqual(status['sensitivePushBlockedAttempt'], 'c' * 32)
+
+        worker.write_journal(job_file, resumed)
+        worker.request_push({}, start=False)
+        self.assertNotIn('push_review_request', self.job(directory))
 
     def test_wrapper_allows_switch_and_checkout_while_push_is_pending(self):
         self.git('commit', '-q', '-m', 'Base')

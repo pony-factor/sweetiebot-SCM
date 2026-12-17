@@ -563,9 +563,11 @@ const api = {Uri: {file: path => path}, commands: {async executeCommand(command,
     events.push([command, ...args]);
     switch (command) {
       case 'sweetiebot.prepareProtectedPush':
-        return {directory: 'lease-' + events.length, args: ['--protected', ...args[1]]};
+        return {directory: 'lease-' + events.length, args: ['--protected', ...args[1]],
+            attempt: String(events.length).padStart(32, '0')};
       case 'sweetiebot.confirmProtectedPushRetry':
         assert.equal(args[2], reviewId);
+        assert.equal(args[3], events.find(e => e[0] === 'exec')[2].SWEETIEBOT_NATIVE_PUSH_ATTEMPT);
         return approve ? reviewId : undefined;
     }
 }}};
@@ -592,6 +594,7 @@ repository.exec = async (args, {env}) => {
     assert.deepEqual(events[1][1], events[5][1], 'Both attempts use the original push arguments');
     assert.equal(events[5][2].GIT_HTTP_USER_AGENT, 'fixture-vscode');
     assert.equal(events[5][2].SWEETIEBOT_EXPECTED_PUSH_REVIEW, reviewId);
+    assert.equal(events[5][2].SWEETIEBOT_NATIVE_PUSH_ATTEMPT, events[1][2].SWEETIEBOT_NATIVE_PUSH_ATTEMPT);
     for (const [confirmed, blocked, recorded, attempts] of [
         [false, 1, true, 1], [true, 2, true, 2], [true, 1, false, 1],
     ]) {
@@ -602,6 +605,7 @@ repository.exec = async (args, {env}) => {
         await assert.rejects(repository.push('HEAD:refs/heads/topic'), /blocked publication/);
         assert.equal(events.filter(e => e[0] === 'exec').length, attempts);
         assert.equal(events.filter(e => e[0] === 'sweetiebot.confirmProtectedPushRetry').length, recorded ? 1 : 0);
+        assert.equal(events.filter(e => e[0] === 'sweetiebot.reviewSensitivePush').length, 0);
     }
 })().catch(error => { console.error(error); process.exitCode = 1; });
 """.replace('SOURCE', installed)

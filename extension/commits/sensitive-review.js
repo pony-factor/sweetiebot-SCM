@@ -7,24 +7,23 @@ const path = require('node:path');
 const HEX_ID = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/;
 const REVIEW_ID = /^[a-f0-9]{64}$/;
 const LABEL = /^[a-z0-9][a-z0-9.+ -]{0,120}$/i;
-const escape = value => String(value).replace(/[&<>"']/g, character => ({
-  '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
+const escape = value => String(value).replace(/[&<>"'\r]/g, character => ({
+  '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;', '\r': '&#13;'
 }[character]));
 
-function groupRows(rows) {
+function groupRows(rows, previews, redacted = false) {
   const commits = new Map();
   for (const [index, finding] of rows.entries()) {
     const { target, location, category, origin, rule, confidence, actualBytes, limitBytes } = finding;
     const commit = HEX_ID.test(target?.commit || '') ? target.commit : '';
     const byFile = commits.get(commit) || new Map();
     commits.set(commit, byFile);
-    const existingFile = target?.pathId && [...byFile].find(([, groups]) => groups.pathId === target.pathId);
-    const file = existingFile ? existingFile[0] : target?.pathId ? `File ${location.source}`
+    const file = (!redacted && previews?.findings[index]?.path) || (target?.pathId ? `File ${location.source}`
       : target?.kind === 'commit' ? 'Commit message'
-      : target?.kind === 'tag' ? 'Annotated tag' : `Object ${location.source || 'location unavailable'}`;
-    const categories = byFile.get(file) || new Map();
-    categories.pathId = target?.pathId;
-    byFile.set(file, categories);
+      : target?.kind === 'tag' ? 'Annotated tag' : `Object ${location.source || 'location unavailable'}`);
+    const key = target?.pathId || (target?.oid ? `${target.kind}:${target.oid}` : file);
+    const { name, categories } = byFile.get(key) || { name: file, categories: new Map() };
+    byFile.set(key, { name, categories });
     const sensitivity = ({ secret: 'Secrets', pii: 'Personal information', financial: 'Financial information', 'file-policy': 'File restrictions',
       confidential: 'Confidential material' })[category] || 'Sensitive content';
     const methods = categories.get(sensitivity) || new Map();
@@ -48,9 +47,34 @@ function hasOnlySizeFindings(record) {
     finding.origin === 'file-policy' && finding.rule === 'maximum-file-size');
 }
 
-function reportHtml(record, message = '', canRetry = false) {
+const sourceUnavailable = {
+  snapshot: 'Source text could not be read from the scanned Git snapshot.',
+  line: 'The reported line could not be found in the scanned Git snapshot.',
+  path: 'This finding applies to the file path or file size.',
+  metadata: 'This finding comes from embedded metadata.',
+  media: 'This finding comes from extracted media. Open the snapshot to inspect it.',
+  binary: 'This binary finding has no source line to display.',
+  size: 'This Git object exceeds the inline preview size limit.'
+};
+
+function sourceHtml(previews, index, redacted, loading) {
+  const preview = previews?.findings[index];
+  if (redacted) return '<p class="source-status">Source text hidden.</p>';
+  if (loading) return '<p class="source-status">Loading source from the scanned Git snapshot…</p>';
+  const line = previews?.lines[preview?.lineId];
+  if (typeof line !== 'string') {
+    return `<p class="source-status">${escape(sourceUnavailable[preview?.reason] || sourceUnavailable.snapshot)}</p>`;
+  }
+  const [start, end] = Array.isArray(preview.span) ? preview.span : [];
+  const hasSpan = Number.isSafeInteger(start) && Number.isSafeInteger(end) && start >= 0 && end > start && end <= line.length;
+  const code = hasSpan ? `${escape(line.slice(0, start))}<mark>${escape(line.slice(start, end))}</mark>${escape(line.slice(end))}`
+    : escape(line);
+  return `<pre class="finding-source" tabindex="0" aria-label="Source line"><code>${code}</code></pre>`;
+}
+
+function reportHtml(record, message = '', canRetry = false, previews = null, redacted = false, loading = false, canCancel = false) {
   const nonce = randomBytes(16).toString('hex');
-  const groups = groupRows(record?.findings || []);
+  const groups = groupRows(record?.findings || [], previews, redacted);
   const complete = record && !record.issues.length;
   const audited = complete && record.enforcement === 'audit';
   const canAuthorize = canRetry && complete && record.findings.length && record.enforcement === 'review';
@@ -64,19 +88,24 @@ function reportHtml(record, message = '', canRetry = false) {
     countLabel(findingCount, 'finding')].join(' · ');
   const findings = [...groups].map(([commit, files]) =>
     `<details class="commit" open><summary>${commit ? 'Commit ' + escape(commit.slice(0, 12)) : 'Other outgoing objects'}</summary>${
-      [...files].map(([file, categories]) => `<details class="file" open><summary>${escape(file)}</summary>${
+      [...files.values()].map(({ name, categories }) => `<details class="file" open><summary>${escape(name)}</summary>${
         [...categories].map(([sensitivity, methods]) => `<section class="category"><h3>${escape(sensitivity)}</h3>${
           [...methods].map(([method, rows]) => `<ul class="method" aria-label="${escape(method)}">${
             rows.map(({ index, target, location, rule, confidence, actualBytes, limitBytes, origin }) => {
               const parts = [];
               if (Number.isSafeInteger(location.page) && location.page > 0) parts.push(`Page or image ${location.page}`);
-              const line = [];
-              if (origin !== 'file-policy' && !/path|vision|metadata|barcode/.test(location.encoding || '') &&
-                  Number.isSafeInteger(location.line) && location.line > 0) {
-                line.push(`Line ${location.line}`);
-                if (Number.isSafeInteger(location.column) && location.column > 0) line.push(`Column ${location.column}`);
+              const preview = previews?.findings[index];
+              const line = preview?.line ?? location.line;
+              const column = preview?.column ?? location.column;
+              if (origin !== 'file-policy' && !['directory', 'path'].includes(target?.kind) &&
+                  preview?.reason !== 'binary' &&
+                  !/path|vision|metadata|barcode/.test(location.encoding || '') &&
+                  Number.isSafeInteger(line) && line > 0) {
+                parts.push(`Line ${line}`);
+                if (origin !== 'contextual' && Number.isSafeInteger(column) && column > 0) parts.push(`Column ${column}`);
               }
               if (origin !== 'file-policy' && LABEL.test(confidence || '')) parts.push(`${confidence} confidence`);
+              if (Number.isSafeInteger(preview?.lineId) && !preview.span) parts.push('Exact match location unavailable');
               if (Number.isSafeInteger(actualBytes) && Number.isSafeInteger(limitBytes)) parts.push(`${actualBytes} bytes · Limit ${limitBytes}`);
               const canOpenSnapshot = target && target.kind !== 'directory' && HEX_ID.test(target.oid || '') &&
                 !(rule === 'maximum-file-size' && actualBytes > 12 * 1024 * 1024);
@@ -90,8 +119,7 @@ function reportHtml(record, message = '', canRetry = false) {
                   <strong>${escape(label || (LABEL.test(rule || '') ? rule : 'Sensitive finding'))}</strong>
                   <span class="metadata">${escape([method, ...parts].join(' · '))}</span></div>
                   ${actions.trim() ? `<div class="finding-actions">${actions}</div>` : ''}</div>
-                  ${line.length ? `<div class="finding-line"><span>${line.join(' · ')}</span>
-                    <code>[Source text redacted]</code></div>` : ''}</li>`;
+                  ${sourceHtml(previews, index, redacted, loading)}</li>`;
             }).join('')}</ul>`).join('')}</section>`).join('')}</details>`).join('')}</details>`).join('');
   return `<!doctype html><html lang="en"><meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -102,6 +130,7 @@ function reportHtml(record, message = '', canRetry = false) {
     background: var(--vscode-editor-background); font: 13px/1.45 var(--vscode-font-family); }
   h1 { margin: 0; font-size: 18px; } h2 { font-size: 14px; } p { margin: 0 0 6px; }
   .overview, .metadata { color: var(--vscode-descriptionForeground); }
+  .metadata { font-size: 12px; }
   .review-header, .finding-header { display: flex; flex-wrap: wrap; align-items: center;
     justify-content: space-between; gap: 8px 12px; }
   .review-header { margin-bottom: 10px; }
@@ -116,10 +145,12 @@ function reportHtml(record, message = '', canRetry = false) {
     border: 1px solid var(--vscode-widget-border, var(--vscode-panel-border));
     background: var(--vscode-editorWidget-background, var(--vscode-editor-background)); }
   .finding-label { display: grid; gap: 2px; min-width: 0; overflow-wrap: anywhere; }
-  .finding-line { display: flex; flex-wrap: wrap; gap: 4px 12px; margin-top: 8px; padding: 6px 8px;
+  .finding-source { margin: 8px 0 0; padding: 6px 8px; overflow-x: auto; white-space: pre; user-select: text;
     border-radius: 6px; background: var(--vscode-textCodeBlock-background, var(--vscode-editor-background)); }
-  .finding-line span { color: var(--vscode-descriptionForeground); }
-  .finding-line code { font-family: var(--vscode-editor-font-family, monospace); }
+  .finding-source code { font-family: var(--vscode-editor-font-family, monospace); }
+  .finding-source mark { color: inherit; background: var(--vscode-editor-findMatchHighlightBackground, #ffcc663d);
+    outline: 1px solid var(--vscode-editor-findMatchHighlightBorder, var(--vscode-focusBorder)); }
+  .source-status { margin: 8px 0 0; color: var(--vscode-descriptionForeground); }
   button { border: 1px solid var(--vscode-button-border, transparent); border-radius: 6px; padding: 4px 8px;
     font: inherit; cursor: pointer; color: var(--vscode-button-secondaryForeground);
     background: var(--vscode-button-secondaryBackground); }
@@ -127,12 +158,14 @@ function reportHtml(record, message = '', canRetry = false) {
   .toolbar button[data-action="authorize"] { color: var(--vscode-button-foreground);
     background: var(--vscode-button-background); }
   .toolbar button[data-action="authorize"]:hover { background: var(--vscode-button-hoverBackground); }
-  button:focus-visible, summary:focus-visible { outline: 2px solid var(--vscode-focusBorder); }
+  button:focus-visible, summary:focus-visible, pre:focus-visible { outline: 2px solid var(--vscode-focusBorder); }
   [role=status] { margin: 6px 0; } [role=status]:empty { margin: 0; }
   </style>
   <main>
     <header class="review-header"><h1>${title}</h1>
       ${record ? `<div class="toolbar"><button data-action="rescan">Rescan snapshot</button>
+        ${findingCount ? `<button data-action="toggle-source">${redacted ? 'Reveal source text' : 'Redact source text'}</button>` : ''}
+        ${canCancel ? '<button data-action="cancel">Stop background push</button>' : ''}
         ${canAuthorize ? `<button data-action="authorize">${sizeOnly ? 'Publish anyway' : 'Authorize this push once'}</button>` : ''}</div>` : ''}
     </header>
     <p>${complete && !record.findings.length ? 'This snapshot has a clean scan.'
@@ -164,6 +197,8 @@ function reportHtml(record, message = '', canRetry = false) {
 function registerSensitiveReview(vscode, context, access) {
   const panels = new Map();
   const documents = new Map();
+  const opening = new Map();
+  let disposed = false;
   const changes = new vscode.EventEmitter();
   context.subscriptions.push(changes);
   context.subscriptions.push(vscode.workspace.registerFileSystemProvider('sweetiebot-review-content', {
@@ -186,35 +221,79 @@ function registerSensitiveReview(vscode, context, access) {
     rename() { throw vscode.FileSystemError.NoPermissions(); }
   }, { isReadonly: true }));
 
-  const show = async (uri, supplied, retry, { expectedId, retryKey = retry, signal } = {}) => {
-    const root = uri?.fsPath || vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
-    const publicationUnavailable = supplied?.unavailable === true;
-    const record = publicationUnavailable ? null : supplied ?? (root ? await access.read(root) : null);
-    if (expectedId && record?.id !== expectedId) throw new Error('The review no longer matches this push.');
-    const key = publicationUnavailable ? 'unavailable' : root || 'unavailable';
-    const prior = panels.get(key);
-    if (prior && prior.id === record?.id && (!retry || prior.retryKey === retryKey)) {
-      prior.panel.reveal();
-      return;
+  const show = async (uri, supplied, retry, { expectedId, attempt: expectedAttempt, automatic = false,
+    validate, cancel, signal } = {}) => {
+    const root = uri?.fsPath;
+    if (!root || disposed || signal?.aborted || supplied?.unavailable) return false;
+    const record = supplied ?? await access.read(root);
+    const attempt = record?.presentation?.attempt;
+    if (!attempt || (expectedId && record.id !== expectedId) || (expectedAttempt && attempt !== expectedAttempt)) return false;
+    if (validate && !await validate(record.id, attempt)) return false;
+    const prior = panels.get(root);
+    if (prior?.attempt === attempt && prior.id === record.id) {
+      if (!automatic) prior.panel.reveal();
+      // A passive panel cannot resume a new caller's suspended publication.
+      return !retry || Boolean(validate);
     }
+    if (opening.has(root)) return false;
+    const token = {};
+    opening.set(root, token);
     prior?.panel.dispose();
-    const panel = vscode.window.createWebviewPanel('sweetiebot.sensitiveReview', 'Publication security review',
-      vscode.ViewColumn.Active, { enableScripts: true, localResourceRoots: [] });
+    let release, panel;
+    try {
+      release = await access.hold(root, record.id, attempt, automatic, () => {
+        if (opening.get(root) === token) opening.delete(root);
+        panel?.dispose();
+      });
+      const valid = release && (!validate || await validate(record.id, attempt));
+      if (!valid || disposed || signal?.aborted || opening.get(root) !== token) {
+        release?.();
+        return false;
+      }
+      panel = vscode.window.createWebviewPanel('sweetiebot.sensitiveReview', 'Publication security review',
+        { viewColumn: vscode.ViewColumn.Active, preserveFocus: automatic },
+        { enableScripts: true, localResourceRoots: [] });
+    } catch (error) {
+      release?.();
+      throw error;
+    } finally {
+      if (opening.get(root) === token) opening.delete(root);
+    }
     let current = record, busy = false, closed = false;
+    let previews = null, redacted = false, loading = Boolean(record.findings.length), status = '';
     const entries = new Set();
-    panels.set(key, { panel, id: current?.id, retryKey });
-    const render = (message = '') => {
-      if (!closed) panel.webview.html = reportHtml(current, message, Boolean(retry));
+    const check = async () => {
+      const id = current.id;
+      const checked = await (validate ? validate(id, attempt) : access.read(root).then(active =>
+        active?.id === id && active?.presentation?.attempt === attempt)).catch(() => false);
+      if (!closed && current.id === id && !checked) panel.dispose();
+      return checked && !closed;
     };
-    const expire = () => {
-      retry = undefined;
-      render('This push is no longer waiting for review. Start the original push again.');
+    const entry = { panel, id: record.id, attempt, check };
+    panels.set(root, entry);
+    const render = (message = status) => {
+      status = message;
+      if (!closed) panel.webview.html = reportHtml(current, status, Boolean(retry), previews, redacted, loading, Boolean(cancel));
     };
+    const loadPreviews = async () => {
+      if (!loading || closed) return;
+      const reviewed = current;
+      let result;
+      try {
+        result = await access.previews(root, reviewed.id);
+      } catch {}
+      if (closed || current !== reviewed) return;
+      previews = result || null;
+      loading = false;
+      render();
+    };
+    const expire = () => panel.dispose();
     panel.onDidDispose(() => {
       closed = true;
+      release();
       signal?.removeEventListener('abort', expire);
       retry?.(false);
-      if (panels.get(key)?.panel === panel) panels.delete(key);
+      if (panels.get(root) === entry) panels.delete(root);
       for (const name of entries) documents.delete(name);
     });
     if (signal?.aborted) expire();
@@ -223,14 +302,26 @@ function registerSensitiveReview(vscode, context, access) {
       render();
     }
     panel.webview.onDidReceiveMessage(async ({ action, index } = {}) => {
-      if (busy || closed || !root || !REVIEW_ID.test(current?.id || '')) return;
+      if (closed || !root || !REVIEW_ID.test(current?.id || '')) return;
+      if (busy) return;
       busy = true;
       try {
-        if (action === 'rescan') {
+        if (!await check()) return;
+        if (action === 'toggle-source') {
+          redacted = !redacted;
+          render();
+        } else if (action === 'cancel' && cancel) {
+          await cancel();
+          panel.dispose();
+        } else if (action === 'rescan') {
           render('Scanning the recorded Git objects…');
-          current = await access.rescan(root, current.id);
-          if (!closed) panels.get(key).id = current.id;
+          current = await access.rescan(root, current.id, attempt);
+          if (closed) return;
+          entry.id = current.id;
+          previews = null;
+          loading = Boolean(current.findings.length);
           render('Rescan complete.');
+          await loadPreviews();
         } else if (action === 'authorize' && retry && !current.issues.length && current.findings.length
                    && current.enforcement === 'review') {
           if (hasOnlySizeFindings(current)) {
@@ -239,13 +330,13 @@ function registerSensitiveReview(vscode, context, access) {
               { modal: true, detail: 'Sweetiebot will retry the original push once if the destination, objects, and findings still match.' },
               'Publish anyway');
             if (closed || !retry || choice !== 'Publish anyway') return;
+            if (!await check()) return;
           }
-          await access.authorize(root, current.id);
+          await access.authorize(root, current.id, attempt);
           if (closed || !retry) return;
           await retry(true, current.id);
           retry = undefined;
-          signal?.removeEventListener('abort', expire);
-          render('Sweetiebot will recheck and retry the original push.');
+          panel.dispose();
         } else if ((action === 'open' || action === 'edit') && Number.isSafeInteger(index)
                    && index >= 0 && index < current.findings.length) {
           const target = await access.navigate(root, current.id, index);
@@ -270,7 +361,7 @@ function registerSensitiveReview(vscode, context, access) {
             entries.add(name);
             destination = vscode.Uri.from({ scheme: 'sweetiebot-review-content', path: name });
           }
-          const line = current.findings[index].location.line || 1;
+          const line = previews?.findings[index]?.line ?? (current.findings[index].location.line || 1);
           const selection = new vscode.Range(line - 1, 0, line - 1, 0);
           await vscode.commands.executeCommand('vscode.open', destination, { preview: true, selection });
         }
@@ -278,7 +369,27 @@ function registerSensitiveReview(vscode, context, access) {
         render('The requested action could not complete. Retry from the current review or original push.');
       } finally { busy = false; }
     });
+    await loadPreviews();
+    return true;
   };
+  show.invalidate = root => {
+    opening.delete(root);
+    panels.get(root)?.panel.dispose();
+  };
+  show.reconcile = (root, id, attempt) => {
+    const entry = panels.get(root);
+    if (entry && (entry.id !== id || entry.attempt !== attempt)) void entry.check();
+  };
+  show.reconcileUntracked = roots => {
+    for (const [root, entry] of panels) {
+      if (!roots.has(root)) void entry.check();
+    }
+  };
+  context.subscriptions.push({ dispose() {
+    disposed = true;
+    opening.clear();
+    for (const root of panels.keys()) show.invalidate(root);
+  } });
   return show;
 }
 

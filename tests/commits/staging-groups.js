@@ -8,6 +8,22 @@ const os = require('node:os');
 const path = require('node:path');
 const { commitGroup, snapshot, firstNonemptyGroup, compactAssignments, orderedEntries, shiftStage } = require('../../extension/commits/staging-groups');
 
+test('Increase Stage is an inline plus only on Sweetiebot stage 1 and 2 rows', () => {
+  const contributes = require('../../extension/package.json').contributes;
+  const command = contributes.commands.find(item => item.command === 'sweetiebot.moveStagingGroup');
+  assert.equal(command.title, 'Increase Stage');
+  assert.equal(command.icon, '$(add)');
+  const [action] = contributes.menus['scm/resourceState/context']
+    .filter(item => item.command === command.command);
+  assert.equal(action.group, 'inline@1');
+  const [provider, group] = action.when.split(' && ');
+  assert.equal(provider, 'scmProvider == sweetiebot.stagingGroups');
+  assert.equal(group, 'scmResourceGroup =~ /^stage[12]$/');
+  const stagedGroup = new RegExp(group.split('/')[1]);
+  assert.deepEqual(['stage1', 'stage2', 'stage3', 'index', 'workingTree'].filter(id => stagedGroup.test(id)),
+    ['stage1', 'stage2']);
+});
+
 async function fixture(run) {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'sweetiebot-stage-test-'));
   const git = (...args) => execFileSync('git', ['-C', root, ...args], { encoding: 'utf8' }).trim();
@@ -28,6 +44,50 @@ async function fixture(run) {
     await fs.rm(root, { recursive: true, force: true });
   }
 }
+
+test('collapsed folder actions are offered only for eligible Sweetiebot stages', () => {
+  const { menus } = require('../../extension/package.json').contributes;
+  assert.deepEqual(menus['scm/resourceFolder/context'], [
+    { command: 'sweetiebot.moveStagingFolder',
+      when: 'scmProvider == sweetiebot.stagingGroups && scmResourceGroup =~ /^stage[12]$/',
+      group: 'inline@1' },
+    { command: 'sweetiebot.demoteStagingFolder',
+      when: 'scmProvider == sweetiebot.stagingGroups && scmResourceGroup =~ /^stage[23]$/',
+      group: 'inline@2' }
+  ]);
+});
+
+test('collapsed folders move their selected staged descendants and leave the index unchanged', () =>
+  fixture(async ({ root, git, write }) => {
+    await fs.mkdir(path.join(root, 'a', 'deep', 'more'), { recursive: true });
+    await fs.mkdir(path.join(root, 'b', 'deep'), { recursive: true });
+    await write('a/deep/more/single.txt', 'single staged\n');
+    await write('b/deep/file2.txt', 'file two staged\n');
+    await write('b/deep/file10.txt', 'file ten staged\n');
+    await write('first.txt', 'outside staged\n');
+    git('add', '.');
+    await write('b/deep/file2.txt', 'file two unstaged\n');
+    await write('b/deep/untracked.txt', 'never stage\n');
+    const initial = await snapshot(root);
+    const selection = prefix => initial.entries
+      .filter(entry => entry.paths.at(-1).startsWith(prefix)).map(entry => entry.key);
+    const index = path.join(root, '.git', 'index');
+    const before = await fs.readFile(index);
+    const first = selection('a/');
+    assert.equal(orderedEntries(initial.entries, new Map())[0].key, first[0]);
+    const one = shiftStage(initial.entries, new Map(), first, 1, false);
+    assert.deepEqual([...one], [[first[0], 2]]);
+    const sub = selection('b/');
+    const two = shiftStage(initial.entries, one, sub, 1, false);
+    assert.deepEqual([...two].sort(), [...first, ...sub].sort().map(key => [key, 2]));
+    const three = shiftStage(initial.entries, two, sub, 1, false);
+    assert.ok(sub.every(key => three.get(key) === 3));
+    assert.throws(() => shiftStage(initial.entries, three, [first[0], ...sub], 1, false), /three-stage limit/);
+    assert.deepEqual([...shiftStage(initial.entries, three, sub, -1, false)].sort(), [...two].sort());
+    assert.deepEqual(await fs.readFile(index), before);
+    assert.equal(git('diff', '--name-only'), 'b/deep/file2.txt');
+    assert.equal(git('ls-files', '--others', '--exclude-standard'), 'b/deep/untracked.txt');
+  }));
 
 test('three groups preserve other staged blobs and later unstaged edits', () => fixture(async ({root, git, write}) => {
   await write('first.txt', 'staged first\n');
@@ -203,3 +263,20 @@ test('standalone bridge shares the real stage model, rejects stale views and com
     enabled = false;
     await assert.rejects(model(), /unavailable/);
   }));
+
+test('nested stage groups use folder-first numeric tree order for the stack anchor', () => {
+  const entries = stackEntries('a.txt', 'z/file10.js', 'z/file2.js',
+    'z/nested/a.js', 'a/file.js', 'z/a.txt');
+  const expected = ['a/file.js', 'z/nested/a.js', 'z/a.txt',
+    'z/file2.js', 'z/file10.js', 'a.txt'];
+  assert.deepEqual(orderedEntries(entries, new Map()).map(entry => entry.key), expected);
+  const next = shiftStage(entries, new Map(), ['a/file.js']);
+  assert.deepEqual(orderedEntries(entries, next).map(entry => entry.key), expected);
+  assert.equal(next.has('a/file.js'), false);
+  assert.equal(next.size, entries.length - 1);
+  assert.ok([...next.values()].every(stage => stage === 2));
+
+  const rename = { key: 'old.txt\0z/nested/new.txt', paths: ['old.txt', 'z/nested/new.txt'] };
+  const renamedEntries = [entries[0], rename];
+  assert.equal(orderedEntries(renamedEntries, new Map())[0], rename);
+});
