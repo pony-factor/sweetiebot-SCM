@@ -189,6 +189,40 @@ async function commitWithCodex(vscode, uri, options = {}) {
 }
 
 function registerCodexCommitCommand(vscode, extensionContext) {
+  extensionContext.subscriptions.push(vscode.commands.registerCommand('sweetiebot.showCommitContextDiagnostics', async () => {
+    let snapshot;
+    try {
+      const codex = vscode.extensions.getExtension('openai.chatgpt');
+      if (codex && !codex.isActive) await codex.activate();
+      if ((await vscode.commands.getCommands(true)).includes('sweetiebot.codex.readContextTelemetry')) {
+        snapshot = await vscode.commands.executeCommand('sweetiebot.codex.readContextTelemetry');
+      }
+    } catch { /* Older or unavailable extensions provide no session telemetry. */ }
+    const format = value => Number.isSafeInteger(value) ? value.toLocaleString() : 'Unavailable';
+    const time = value => Number.isSafeInteger(value) ? new Date(value).toISOString() : 'Unavailable';
+    const configured = process.env.SCM_TOOLKIT_AI_NUM_CTX ?? '4096';
+    const configuredNumCtx = /^\d+$/.test(configured) ? Number(configured) : null;
+    const report = {
+      codex: snapshot || { status:'unavailable', reason:'The active integration does not expose runtime telemetry.' },
+      ollama: { configuredNumCtx: configuredNumCtx > 0 && Number.isSafeInteger(configuredNumCtx) ? configuredNumCtx : null,
+        effectiveNumCtx: null },
+    };
+    const { codex } = report;
+    await vscode.window.showInformationMessage('Sweetiebot commit context diagnostics', { modal: true, detail: [
+      'Codex capacity: ' + format(codex.modelContextWindow),
+      'Codex input tokens (last observed request): ' + format(codex.lastInputTokens),
+      'Codex remaining tokens: Unavailable',
+      'Usage source / observed at: ' + (codex.usageSource || 'Unavailable') + ' / ' + time(codex.usageObservedAt),
+      'Codex reported model: ' + (codex.model || 'Unavailable') + ' (' + (codex.modelSource || 'no source') + ', ' + time(codex.modelObservedAt) + ')',
+      'Codex compaction: ' + (codex.compaction || 'Unavailable') + ' (' + (codex.compactionSource || 'no source') + ', ' + time(codex.compactionObservedAt) + ')',
+      ...(codex.threadId ? ['Codex session: ' + codex.threadId, 'Worktree: ' + codex.checkout] : []),
+      ...(codex.reason ? [codex.reason] : []),
+      '',
+      'Ollama configured num_ctx: ' + format(report.ollama.configuredNumCtx),
+      'Ollama effective num_ctx: Unavailable until an actual generation request is measured',
+    ].join('\n') });
+    return report;
+  }));
   extensionContext.subscriptions.push(vscode.commands.registerCommand('sweetiebot.commitWithCodex', (uri, options) =>
     commitWithCodex(vscode, uri, options)
   ));

@@ -29,6 +29,53 @@ function scmToolkitRegisterCodexWorkspaceHandoff(provider, vscode, queueSupporte
     const connection = provider.codexMcpConnection;
     const pending = new Map();
     const bindings = new Map();
+    // Per-host observations; never read rollout files or expose chat contents.
+    const telemetry = new Map();
+    const telemetryFreshMs = 120000;
+    const strictId = value => typeof value === 'string' && /^[a-f0-9-]{36}$/i.test(value);
+    const reportedText = value => typeof value === 'string' && /^[\w./:-]{1,100}$/.test(value) ? value : null;
+    const tokenCount = (value, minimum) => Number.isSafeInteger(value) && value >= minimum ? value : null;
+    const unavailableTelemetry = reason => ({ status: 'unavailable', reason });
+    let lastVisibleThread, activeCapture = 0;
+    const clearTelemetry = () => { telemetry.clear(); lastVisibleThread = undefined; ++activeCapture; };
+    const observeContext = ({ method, params }) => {
+        const id = params?.threadId;
+        if (!strictId(id)) return;
+        const prev = telemetry.get(id) || {};
+        let state;
+        const observedAt = Date.now();
+        if (method === 'turn/started' && strictId(params.turn?.id)) {
+            state = { ...prev, turnId: params.turn.id, usage: undefined, compaction: undefined };
+        } else if (method === 'thread/settings/updated') {
+            const settings = params.threadSettings;
+            const model = reportedText(settings?.model), effort = reportedText(settings?.effort);
+            const cwd = typeof settings?.cwd === 'string' ? settings.cwd : null;
+            if (model !== prev.settings?.model || effort !== prev.settings?.effort || cwd !== prev.settings?.cwd) {
+                state = { turnId: prev.turnId, settings: { model, effort, cwd, observedAt,
+                    source: 'thread/settings/updated' } };
+            }
+        } else if (method === 'thread/tokenUsage/updated') {
+            if (!strictId(params.turnId) || (prev.turnId && params.turnId !== prev.turnId)) return;
+            state = { ...prev, turnId: params.turnId, usage: { observedAt,
+                source: 'thread/tokenUsage/updated',
+                modelContextWindow: tokenCount(params.tokenUsage?.modelContextWindow, 1),
+                lastInputTokens: tokenCount(params.tokenUsage?.last?.inputTokens, 0) } };
+        } else if (method === 'thread/compacted' || (['item/started','item/completed'].includes(method)
+                && params.item?.type === 'contextCompaction')) {
+            if (!strictId(params.turnId) || (prev.turnId && params.turnId !== prev.turnId)) return;
+            state = { ...prev, turnId: params.turnId, usage: undefined,
+                compaction: { observedAt, source: method,
+                    status: method === 'item/started' ? 'in-progress' : 'completed' } };
+        } else if (method === 'model/rerouted' || ['thread/closed','thread/deleted','thread/archived',
+                'thread/reverted','thread/environment/disconnected'].includes(method)) {
+            telemetry.delete(id);
+            return;
+        }
+        if (!state) return;
+        telemetry.delete(id);
+        telemetry.set(id, state);
+        if (telemetry.size > 32) telemetry.delete(telemetry.keys().next().value);
+    };
     const providerName = 'sweetiebot-workspace-handoff';
     const subscriptions = [];
     const manager = provider.hostedManager?.manager;
@@ -64,7 +111,17 @@ function scmToolkitRegisterCodexWorkspaceHandoff(provider, vscode, queueSupporte
             request.reject(new Error('Codex disconnected during the checkout handoff.'));
         }
         pending.clear();
+        clearTelemetry();
     };
+    if (connection?.registerInternalNotificationHandler) {
+        subscriptions.push(connection.registerInternalNotificationHandler(observeContext));
+    }
+    if (vscode.workspace.onDidChangeWorkspaceFolders) {
+        subscriptions.push(vscode.workspace.onDidChangeWorkspaceFolders(clearTelemetry));
+    }
+    if (vscode.window?.onDidChangeWindowState) {
+        subscriptions.push(vscode.window.onDidChangeWindowState(state => { if (!state.focused) clearTelemetry(); }));
+    }
     if (connection) {
         subscriptions.push(connection.registerProvider(providerName, {
             onResult(message) {
@@ -96,6 +153,13 @@ function scmToolkitRegisterCodexWorkspaceHandoff(provider, vscode, queueSupporte
         try { return realpathSync.native(value); } catch { return undefined; }
     };
     const inside = (root, location) => location && (location === root || location.startsWith(root + path.sep));
+    const checkoutContaining = location => {
+        while (location && location !== path.dirname(location)) {
+            if (existsSync(path.join(location, '.git'))) return location;
+            location = path.dirname(location);
+        }
+        return undefined;
+    };
     const selectedCheckout = () => {
         if (!vscode.workspace.getConfiguration?.('sweetiebot').get('singleRepositoryPerWindow', true)) return undefined;
         const folders = (vscode.workspace.workspaceFolders || []).filter(folder => folder.uri.scheme === 'file');
@@ -103,14 +167,12 @@ function scmToolkitRegisterCodexWorkspaceHandoff(provider, vscode, queueSupporte
         const repo = git?.exports?.getAPI(1).repositories[0]?.rootUri?.fsPath;
         const selected = existingPath(repo);
         for (const folder of folders) {
-            let location = existingPath(folder.uri.fsPath);
+            const location = existingPath(folder.uri.fsPath);
             if (!location) continue;
             if (selected && (inside(selected, location) || inside(location, selected))) return selected;
             // The first request can precede Git extension activation.
-            while (location !== path.dirname(location)) {
-                if (existsSync(path.join(location, '.git'))) return location;
-                location = path.dirname(location);
-            }
+            const root = checkoutContaining(location);
+            if (root) return root;
         }
         return undefined;
     };
@@ -141,6 +203,11 @@ function scmToolkitRegisterCodexWorkspaceHandoff(provider, vscode, queueSupporte
         const handoff = handoffs.get(params?.threadId);
         if (handoff && name !== providerName && method === 'turn/interrupt'
             && (!handoff.turnId || handoff.turnId === params.turnId)) handoff.userStopped = true;
+        if (strictId(params?.threadId) && ['thread/resume','thread/settings/update'].includes(method)) {
+            // Rebinding or changing per-thread preferences invalidates values
+            // sampled before the request, even on an older notification host.
+            telemetry.delete(params.threadId);
+        }
         const bound = bindings.get(params?.threadId);
         const threadRequest = ['thread/resume', 'turn/start', 'turn/addUserMessage'].includes(method);
         if (threadRequest || method === 'thread/start' ||
@@ -154,6 +221,56 @@ function scmToolkitRegisterCodexWorkspaceHandoff(provider, vscode, queueSupporte
         return originalSend.call(this, name, id, method, params, ...rest);
     } : undefined;
     if (guardedSend) connection.sendProviderRequest = guardedSend;
+
+    subscriptions.push(vscode.commands.registerCommand('sweetiebot.codex.readContextTelemetry', async () => {
+        if (!connection?.registerInternalNotificationHandler)
+            return unavailableTelemetry('This Codex version does not expose runtime notifications.');
+        const generation = ++activeCapture;
+        try {
+            const identity = await vscode.commands.executeCommand('sweetiebot.readCodexIdentity');
+            const id = identity?.threadId;
+            const root = selectedCheckout();
+            if (!strictId(id) || !root || vscode.window?.state?.focused === false) {
+                if (lastVisibleThread) telemetry.delete(lastVisibleThread);
+                lastVisibleThread = undefined;
+                return unavailableTelemetry('No active Codex chat in a verified worktree.');
+            }
+            if (lastVisibleThread && lastVisibleThread !== id) {
+                telemetry.delete(lastVisibleThread);
+                telemetry.delete(id);
+            }
+            lastVisibleThread = id;
+            const thread = await send('thread/read', { threadId: id, includeTurns: false });
+            const cwd = existingPath(thread?.thread?.cwd);
+            const confirmed = await vscode.commands.executeCommand('sweetiebot.readCodexIdentity');
+            if (generation !== activeCapture || confirmed?.threadId !== id || root !== selectedCheckout()
+                || vscode.window?.state?.focused === false || thread?.thread?.id !== id || checkoutContaining(cwd) !== root) {
+                if (generation === activeCapture) telemetry.delete(id);
+                return unavailableTelemetry('The active chat or checkout changed before verification.');
+            }
+            const state = telemetry.get(id) || {};
+            const observed = item => {
+                const age = item && Date.now() - item.observedAt;
+                return item && age >= 0 && age <= telemetryFreshMs ? item : null;
+            };
+            const settings = state.settings?.cwd && existingPath(state.settings.cwd) === cwd ? observed(state.settings) : null;
+            const usage = state.settings && !settings ? null : observed(state.usage);
+            const compaction = observed(state.compaction);
+            return { status: usage || compaction || settings ? 'observed' : 'unavailable',
+                reason: usage ? undefined : 'No fresh usage observation for this session and checkout.',
+                threadId: id, checkout: root, turnId: state.turnId ?? null,
+                model: settings?.model ?? null, modelSource: settings?.source ?? null,
+                modelObservedAt: settings?.observedAt ?? null,
+                modelContextWindow: usage?.modelContextWindow ?? null,
+                lastInputTokens: usage?.lastInputTokens ?? null, remainingTokens: null,
+                usageSource: usage?.source ?? null, usageObservedAt: usage?.observedAt ?? null,
+                compaction: compaction?.status ?? null, compactionSource: compaction?.source ?? null,
+                compactionObservedAt: compaction?.observedAt ?? null };
+        } catch {
+            if (generation === activeCapture) clearTelemetry();
+            return unavailableTelemetry('Could not verify the active Codex session.');
+        }
+    }));
 
     subscriptions.push(vscode.commands.registerCommand('sweetiebot.codex.openChatCheckout', async expectedThreadId => {
         const identity = await vscode.commands.executeCommand('sweetiebot.readCodexIdentity');
