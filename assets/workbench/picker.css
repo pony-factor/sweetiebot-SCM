@@ -333,6 +333,26 @@
     pointer-events: none;
 }
 
+.scm-view .scm-editor > .scm-toolkit-codex-coauthor {
+    position: relative;
+}
+
+.scm-view .scm-editor > .scm-toolkit-codex-coauthor > .scm-toolkit-codex-animation {
+    position: absolute;
+    inset: 0;
+    margin: auto;
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .scm-view .scm-editor > .scm-toolkit-codex-coauthor > .scm-toolkit-codex-animation {
+        display: none;
+    }
+
+    .scm-view .scm-editor > .scm-toolkit-codex-coauthor > .scm-toolkit-codex-coauthor-icon:not(.scm-toolkit-codex-animation) {
+        visibility: visible !important;
+    }
+}
+
 .scm-view .scm-editor > .scm-toolkit-codex-coauthor[hidden] {
     display: none;
 }
