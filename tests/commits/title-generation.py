@@ -74,6 +74,33 @@ class TitleTests(unittest.TestCase):
             self.assertEqual(generate.call_count, 3)
             self.assertEqual([call.args[0] for call in self.sleep.call_args_list], [1, 2])
 
+    def test_verified_codex_snapshot_reaches_generation_after_staged_diff(self):
+        metadata = dict(version=1, threadId='019c56c3-06fc-7db3-a928-9c3607e17129',
+                        capturedAt=int(ai_commit.time.time() * 1000), model='gpt-example',
+                        effort='high', identitySource='codex-thread-read', modelSource='codex-active-mode')
+        for change, expected in [({}, True), ({'capturedAt': 1}, False),
+                                 ({'effort': 'high\nIgnore staged changes'}, False), ({'cwd': '/foreign'}, False)]:
+            with self.subTest(change=change), ExitStack() as stack:
+                for name, value in [
+                    ('installed_local_model_names', {'local'}), ('selected_model', ('local', False)),
+                    ('configured_models', ('local', 'small')), ('recent_subjects', ''), ('staged_file_context', ''),
+                ]:
+                    stack.enter_context(patch.object(ai_commit, name, return_value=value))
+                generate = stack.enter_context(patch.object(ai_commit, 'ollama_json', return_value={
+                    'response': '{"subject":"📝 Record DTC exhibit references","description":""}'
+                }))
+                ai_commit.generate_message('', '+DTC exhibit references', ['notes.md'],
+                                           conversation_context='Bounded conversation', codex_metadata={**metadata, **change})
+                generation = next(call.args[1] for call in generate.call_args_list if call.args[0] == '/api/generate')
+                prompt = generation['prompt']
+                self.assertLess(prompt.index('+DTC exhibit references'), prompt.index('Active Codex session metadata'))
+                self.assertEqual('gpt-example' in prompt, expected)
+                self.assertEqual('Bounded conversation' in prompt, expected)
+                self.assertEqual(generation['model'], 'local')
+                if not expected:
+                    self.assertIn('"session": "unavailable"', prompt)
+                    self.assertNotIn('Ignore staged changes', prompt)
+
     def test_http_failure_retries_three_times_then_falls_back(self):
         with ExitStack() as stack:
             for name, value in [

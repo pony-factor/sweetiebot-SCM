@@ -7,7 +7,7 @@ const { spawn, execFile } = require('child_process');
 const { resolvePythonExecutable, pythonLaunchError } = require('../../ui/python-runtime');
 const { isCodex, withModel, collapse } = require('../../codex/attribution');
 
-function generateMessage(script, cwd, context) {
+function generateMessage(script, cwd, context, codexMetadata) {
   return new Promise((resolve, reject) => {
     const child = spawn(resolvePythonExecutable(), [script], {
       cwd, stdio: ['pipe', 'pipe', 'pipe']
@@ -32,7 +32,7 @@ function generateMessage(script, cwd, context) {
         resolve(message);
       } catch (error) { reject(error); }
     });
-    child.stdin.end(JSON.stringify({ context }));
+    child.stdin.end(JSON.stringify({ context, codexMetadata }));
   });
 }
 
@@ -136,6 +136,20 @@ async function activeCodexModel(vscode) {
     const model = await vscode.commands.executeCommand('sweetiebot.readCodexModel');
     return model && typeof model === 'object' ? model : undefined;
   } catch { return undefined; }
+}
+
+async function captureCommitSnapshot(vscode, root, includeText = false) {
+  try {
+    const extension = vscode.extensions.getExtension('openai.chatgpt');
+    if (!extension) return {};
+    if (!extension.isActive) await extension.activate();
+    if (!(await vscode.commands.getCommands(true)).includes('sweetiebot.codex.captureCommitSnapshot')) return {};
+    const snapshot = await vscode.commands.executeCommand('sweetiebot.codex.captureCommitSnapshot',
+      { root:root.fsPath, includeText: includeText === true });
+    if (!snapshot?.metadata) return {};
+    return { text: includeText === true && typeof snapshot.text === 'string' ? snapshot.text.slice(-6000) : '',
+      metadata: snapshot.metadata };
+  } catch { return {}; } // Unavailable context must not make legitimate Git work fail.
 }
 
 async function commitWithCodex(vscode, uri, options = {}) {
@@ -261,21 +275,12 @@ function registerCodexCommitCommand(vscode, extensionContext) {
       location: vscode.ProgressLocation.Notification,
       title: 'Generating commit message', cancellable: false
     }, async () => {
-      let context = '';
-      try {
-        const codex = vscode.extensions.getExtension('openai.chatgpt');
-        if (codex && !codex.isActive) await codex.activate();
-        if ((await vscode.commands.getCommands(true)).includes('sweetiebot.readCodexContext')) {
-          const snapshot = await vscode.commands.executeCommand('sweetiebot.readCodexContext');
-          if (typeof snapshot === 'string') context = snapshot;
-        }
-      } catch {
-        // Conversation text is optional; generation can use the staged diff alone.
-      }
+      const optedIn = (await readCommitGitSetting(root.fsPath, 'sweetiebot.codex-commit-context', 'false')) === 'true';
+      const snapshot = await captureCommitSnapshot(vscode, root, optedIn);
       const script = vscode.Uri.joinPath(extensionContext.extensionUri, 'local-codex-commit.py').fsPath;
-      return generateMessage(script, root.fsPath, context.slice(-6000));
+      return generateMessage(script, root.fsPath, snapshot.text || '', snapshot.metadata || {});
     });
   }));
 }
 
-module.exports = { generateMessage, registerCodexCommitCommand, resolveCommitRepository, coauthorTrailer, coauthorTrailerForModel, readCommitGitSetting };
+module.exports = { captureCommitSnapshot, generateMessage, registerCodexCommitCommand, resolveCommitRepository, coauthorTrailer, coauthorTrailerForModel, readCommitGitSetting };

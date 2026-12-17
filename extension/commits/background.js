@@ -454,15 +454,12 @@ function registerBackgroundCommit(vscode, context, showSensitiveReview) {
       });
     }
     if (!fastPlaceholder && !repository.state.indexChanges.length) throw new Error('There are no changes to commit.');
-    let snapshot = '';
-    if (options.codex && options.codexCommitContext !== false && !String(options.message ?? '').trim()) {
-      try {
-        const codex = vscode.extensions.getExtension('openai.chatgpt');
-        if (codex && !codex.isActive) await codex.activate();
-        if ((await vscode.commands.getCommands(true)).includes('sweetiebot.readCodexContext')) {
-          snapshot = await vscode.commands.executeCommand('sweetiebot.readCodexContext');
-        }
-      } catch { /* Chat context is optional; the staged tree remains authoritative. */ }
+    let snapshot = {};
+    if (options.codex && !String(options.message ?? '').trim()) {
+      const { captureCommitSnapshot, readCommitGitSetting } = require('./codex/manual');
+      const allowText = options.codexCommitContext === true || options.codexCommitContext === undefined
+        && (await readCommitGitSetting(root.fsPath, 'sweetiebot.codex-commit-context', 'false')) === 'true';
+      snapshot = await captureCommitSnapshot(vscode, root, allowText);
     }
     const configuration = vscode.workspace.getConfiguration('git', root);
     let result;
@@ -472,7 +469,8 @@ function registerBackgroundCommit(vscode, context, showSensitiveReview) {
         ? savePushPolicy(root) : undefined;
       return {
         ...(policy ? { pushPolicy: policy.path, windowPushPolicy: windowPushPolicyPath(vscode, root) } : {}),
-        message: options.message ?? '', context: typeof snapshot === 'string' ? snapshot.slice(-6000) : '',
+        message: options.message ?? '', context: snapshot.text || '',
+        ...(options.codex && !String(options.message ?? '').trim() ? { codexMetadata: snapshot.metadata || {} } : {}),
         trailer: options.trailer ?? '', push: policy?.enabled ?? options.push ?? getPushAfterCommit(vscode, root),
         sign: options.sign ?? configuration.get('enableCommitSigning') === true,
         signoff: options.signoff ?? configuration.get('alwaysSignOff') === true,

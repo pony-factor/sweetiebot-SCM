@@ -155,6 +155,37 @@ function scmToolkitRegisterCodexWorkspaceHandoff(provider, vscode, queueSupporte
     } : undefined;
     if (guardedSend) connection.sendProviderRequest = guardedSend;
 
+    subscriptions.push(vscode.commands.registerCommand('sweetiebot.codex.captureCommitSnapshot', async ({ root, includeText = false } = {}) => {
+        const initialCheckout = selectedCheckout();
+        if (!initialCheckout || await canonical(root) !== initialCheckout || vscode.window?.state?.focused === false)
+            return null;
+        const identity = await vscode.commands.executeCommand('sweetiebot.readCodexIdentity');
+        const threadId = identity?.threadId;
+        if (!/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(threadId || '')) return null;
+        const cwd = await chatCheckoutPath(threadId);
+        if (!inside(initialCheckout, cwd)) return null;
+        for (let location = cwd; location !== initialCheckout; location = path.dirname(location)) {
+            if (existsSync(path.join(location, '.git'))) return null;
+        }
+        const readModel = () => vscode.commands.executeCommand('sweetiebot.readCodexModel', threadId).catch(() => null);
+        const model = await readModel();
+        let text = '';
+        if (includeText === true) {
+            const snapshot = await vscode.commands.executeCommand('sweetiebot.readCodexMarkdown', threadId).catch(() => null);
+            if (snapshot?.source?.uuid === threadId && typeof snapshot.text === 'string') text = snapshot.text.slice(-6000);
+        }
+        const finalModel = await readModel();
+        const finalCwd = await chatCheckoutPath(threadId);
+        const finalIdentity = await vscode.commands.executeCommand('sweetiebot.readCodexIdentity');
+        if (finalIdentity?.threadId !== threadId || selectedCheckout() !== initialCheckout
+            || vscode.window?.state?.focused === false || finalCwd !== cwd
+            || model?.name !== finalModel?.name || model?.effort !== finalModel?.effort) return null;
+        const label = value => typeof value === 'string' && /^[\w./:+-]{1,100}$/.test(value) ? value : null;
+        return { text, metadata: { version: 1, threadId, capturedAt: Date.now(),
+            identitySource: 'codex-thread-read', modelSource: 'codex-active-mode',
+            model: label(model?.name), effort: label(model?.effort) } };
+    }));
+
     subscriptions.push(vscode.commands.registerCommand('sweetiebot.codex.openChatCheckout', async expectedThreadId => {
         const identity = await vscode.commands.executeCommand('sweetiebot.readCodexIdentity');
         if (!identity?.threadId || identity.threadId !== expectedThreadId) {

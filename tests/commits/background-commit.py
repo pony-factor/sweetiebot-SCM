@@ -38,6 +38,18 @@ from tests.fixtures.background_commit_support import BackgroundCommitFixture
 
 
 class BackgroundCommitRecoveryTests(BackgroundCommitFixture):
+    def test_durable_job_forwards_fresh_captured_metadata_not_worker_session(self):
+        metadata = dict(version=1, threadId='019c56c3-06fc-7db3-a928-9c3607e17129',
+                        capturedAt=int(time.time() * 1000), model='gpt-example', effort='high',
+                        identitySource='codex-thread-read', modelSource='codex-active-mode')
+        directory = self.queue(message='', push=False, codexMetadata=metadata)
+        self.assertEqual(self.job(directory)['codex_metadata'], metadata)
+        with patch.object(worker.core, 'generate_message', return_value=('🧪 Fixture title', '')) as generate:
+            worker.resume(parallel=False)
+        self.assertEqual(generate.call_args.kwargs['codex_metadata'], metadata)
+        self.assertEqual(generate.call_args.kwargs['conversation_context'], '')
+        self.assertEqual(self.job(directory)['phase'], 'done')
+
     def test_legacy_ollama_retirement_preserves_settings_and_resumes_pending_commit(self):
         import plistlib
         from types import SimpleNamespace

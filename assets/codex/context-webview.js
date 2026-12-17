@@ -262,7 +262,7 @@ function scmToolkitRegisterCodexSnapshot(api) {
                     ? rawModel.thinkingEffort.trim() : ''
         };
         if (request.modelOnly) {
-            api.postMessage({ type: 'scm-toolkit-context-response', id: request.id, model });
+            api.postMessage({ type: 'scm-toolkit-context-response', id: request.id, model, conversationId: threadId });
             return;
         }
         // Use Codex's export, which loads history and preserves Markdown.

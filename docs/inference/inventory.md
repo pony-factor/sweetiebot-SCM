@@ -290,3 +290,18 @@ in the other direction, so a continuous stream of long-context requests
 cannot starve short-context work. This policy is subordinate to priority,
 aging, model limits, and unknown or legacy FIFO tickets. It never preempts
 active inference or relaxes the memory budget.
+
+### Active Codex metadata in commit generation
+
+Direct and queued **Commit with Codex** use the same window-local capture.
+The provider verifies the thread and checkout both before and after capture,
+and discards the snapshot if the active model or reasoning effort changes.
+Only local inference receives these fields; the staged diff remains first and
+authoritative. Model/effort identify the Codex active mode, not historical runs,
+the exact backend execution, or the Ollama model or context settings.
+
+Chat text is still separate and disabled unless
+`sweetiebot.codex-commit-context` is explicitly enabled. No ChatGPT conversation
+is fetched for metadata alone. Snapshots older than two minutes at inference
+are unavailable; a delayed durable job continues from its captured staged
+diff without using stale context.

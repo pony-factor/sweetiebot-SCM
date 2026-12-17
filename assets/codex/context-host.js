@@ -353,6 +353,10 @@ function scmToolkitRegisterCodexSnapshotProvider(provider, vscode) {
             if (request.modelOnly) {
                 const label = value => typeof value === 'string' && value.length <= 100
                     ? value.replace(/\s+/g, ' ').trim() : '';
+                if (request.expectedThreadId && message.conversationId !== request.expectedThreadId) {
+                    request.reject(new Error('The active Codex model changed checkout or session during capture.'));
+                    return;
+                }
                 request.resolve({ name: label(message.model?.name), effort: label(message.model?.effort) });
                 return;
             }
@@ -540,7 +544,7 @@ function scmToolkitRegisterCodexSnapshotProvider(provider, vscode) {
         return captureRaw(false, false, false, false, undefined, false, undefined, undefined, 'combined',
             undefined, undefined, prompt);
     });
-    const modelCommand = vscode.commands.registerCommand('sweetiebot.readCodexModel', () => capture(false, false, true));
+    const modelCommand = vscode.commands.registerCommand('sweetiebot.readCodexModel', expectedThreadId => capture(false, false, true, false, undefined, false, undefined, 'combined', expectedThreadId));
     const legacyTextCommand = vscode.commands.registerCommand(
         'scmToolkit.readCodexContext', () => capture(false)
     );

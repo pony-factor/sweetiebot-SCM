@@ -16,7 +16,7 @@ const { prepareCodexHandoff, registerCodexWorkspaceHandoff, retryCodexComposerFo
     const commands = new Map(), providers = new Map(), requests = [], routes = [], opened = [];
     let active = true, wrongCwd = false, wrongThread = false, identity = { threadId }, turnStatus = 'inProgress';
     let coordinator, notifyStop, pendingQueue, stopBeforeHandoff = false, completeBeforeHandoff = false;
-    let loadedCwd;
+    let loadedCwd, capturedModels = [], requestedText = 0;
     let leases = 0;
     const queue = [{ id: 'first' }, { id: 'second' }];
     const makeCoordinator = () => ({
@@ -80,6 +80,11 @@ const { prepareCodexHandoff, registerCodexWorkspaceHandoff, retryCodexComposerFo
       registerCommand(id, fn) { commands.set(id, fn); return { dispose() { commands.delete(id); } }; },
       async executeCommand(id, ...args) {
         if (id === 'sweetiebot.readCodexIdentity') return identity;
+        if (id === 'sweetiebot.readCodexModel') { assert.equal(args[0],threadId); return capturedModels.shift(); }
+        if (id === 'sweetiebot.readCodexMarkdown') {
+          assert.equal(args[0],threadId); requestedText++;
+          return {text:'private transcript fixture',source:{uuid:threadId}};
+        }
         if (id === 'sweetiebot.codexHandoff.pendingQueue') return pendingQueue;
         if (id === 'chatgpt.openSidebar') return;
         if (id === 'vscode.openFolder') { opened.push(args); return; }
@@ -266,6 +271,21 @@ const { prepareCodexHandoff, registerCodexWorkspaceHandoff, retryCodexComposerFo
     let windowLimit = true;
     vscode.workspace.getConfiguration = () => ({ get: () => windowLimit });
     await fs.mkdir(path.join(destination, '.git'));
+    const snapshot = commands.get('sweetiebot.codex.captureCommitSnapshot');
+    const gpt = {name:'gpt-test',effort:'high'};
+    capturedModels = [gpt,gpt];
+    const firstSnapshot = await snapshot({root:destination});
+    assert.equal(firstSnapshot.text,'');
+    assert.equal(firstSnapshot.metadata.model,'gpt-test');
+    assert.equal(firstSnapshot.metadata.effort,'high');
+    assert.equal(firstSnapshot.metadata.threadId,threadId);
+    assert.equal(requestedText,0);
+    assert.equal(await snapshot({root:from,includeText:true}),null,'Reject a different worktree before reading chat text');
+    capturedModels = [gpt,gpt];
+    assert.equal((await snapshot({root:destination,includeText:true})).text,'private transcript fixture');
+    capturedModels = [gpt,{name:'not-the-same-model',effort:'high'}];
+    assert.equal(await snapshot({root:destination,includeText:true}),null);
+    assert.equal(requestedText,2);
     connection.sendProviderRequest('frontend', 'new-thread', 'thread/start', { cwd: from });
     assert.equal(requests.at(-1).params.cwd, destination, 'New chats start in the window checkout');
     connection.sendProviderRequest('frontend', 'queued-turn', 'turn/start', { threadId: newThreadId, cwd: from });

@@ -10,7 +10,8 @@ async function run() {
     'The first Codex commit command must activate the extension in a fresh window');
   let command, active = false, bridgeInstalled = false, progress = 0;
   let snapshot = 'Same-window conversation', captureError, activationError, discoveryError;
-  let expectedContext = '';
+  let expectedContext = '', expectMetadata = false, expectText = false;
+  const metadata = {version:1,threadId:'019c56c3-06fc-7db3-a928-9c3607e17129',model:'gpt-example',effort:'high'};
   const commands = new Map();
   let additions = 0;
   let statusCalls = 0;
@@ -48,6 +49,7 @@ async function run() {
     on(event, callback) { if (event === 'close') this.close = callback; },
     stdin: { on() {}, end(value) {
       assert.equal(JSON.parse(value).context, expectedContext);
+      assert.deepEqual(JSON.parse(value).codexMetadata, expectMetadata ? metadata : {});
       child.stdout.callback(JSON.stringify({ message: 'Fix generation' }));
       child.close(0);
     } }
@@ -116,7 +118,7 @@ async function run() {
     commands: { registerCommand(id, callback) { commands.set(id, callback); command = callback; return {}; },
       async getCommands() {
         if (discoveryError) throw discoveryError;
-        return bridgeInstalled ? ['sweetiebot.readCodexContext'] : [];
+        return bridgeInstalled ? ['sweetiebot.codex.captureCommitSnapshot'] : [];
       },
       async executeCommand(id, root, options) {
         if (id === 'sweetiebot.queueCommit') {
@@ -129,9 +131,11 @@ async function run() {
           pushes++;
           return;
         }
-        assert.equal(id, 'sweetiebot.readCodexContext');
+        assert.equal(id, 'sweetiebot.codex.captureCommitSnapshot');
+        assert.equal(root.root, '/selected');
+        assert.equal(root.includeText, expectText);
         if (captureError) throw captureError;
-        return snapshot;
+        return typeof snapshot === 'string' && snapshot ? {text:snapshot,metadata} : snapshot;
       } },
     workspace: { getConfiguration(section, root) {
       if (section === 'sweetiebot') return { get: () => ({ '/selected': gitSettings.postCommitCommand === 'push' }) };
@@ -202,10 +206,16 @@ async function run() {
   assert.equal(active, true, 'activate Codex before looking for its bridge');
   assert.equal(progress, 1, 'missing optional bridge still generates from the staged diff');
   bridgeInstalled = true;
-  expectedContext = snapshot;
-  assert.equal(await command({ scheme: 'file', fsPath: '/selected' }), 'Fix generation');
+  expectMetadata = true;
+  assert.equal(await command({ scheme: 'file', fsPath: '/selected' }), 'Fix generation',
+    'Structured metadata can be passed without an opted-in transcript');
   assert.equal(progress, 2);
+  repositoryGitSettings.set('sweetiebot.codex-commit-context','local\ttrue\n');
+  expectText = true;
+  expectedContext = snapshot;
+  assert.equal(await command({ scheme:'file',fsPath:'/selected' }), 'Fix generation');
   expectedContext = '';
+  expectMetadata = false;
   for (const message of [
     'Open a Codex conversation with text in this window first.',
     'The Codex view closed before its text could be captured.',

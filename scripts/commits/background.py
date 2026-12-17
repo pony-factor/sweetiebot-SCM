@@ -1017,6 +1017,11 @@ def enqueue(request, start=True):
                    defer_diff_inspection=defer_diff,
                    include_description=core.should_add_default_branch_description(),
                    phase='preparing', enqueue_pid=os.getpid())
+        if not message.strip() and 'codexMetadata' in request:
+            codex_metadata = core.valid_codex_metadata(request['codexMetadata'])
+            job['codex_metadata'] = codex_metadata or {}
+            if codex_metadata is None:
+                job['context'] = ''
         scan_background = git('config', '--type=bool', '--get', 'sweetiebot.sensitive-scan',
                               check=False).stdout.strip() == 'true'
         scopes = ()
@@ -1727,7 +1732,8 @@ def work(directory, commit_only=False):
                         try:
                             title, description = core.generate_message(stat, diff, files,
                                 include_description=job.get('include_description', False),
-                                conversation_context=job['context'])
+                                conversation_context=job['context'],
+                                **({'codex_metadata': job['codex_metadata']} if 'codex_metadata' in job else {}))
                         finally:
                             core.OLLAMA_WARNING.reset(token)
                     # Do not checkpoint unusable inference output as a ready title.
