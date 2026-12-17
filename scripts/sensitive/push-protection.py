@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections import defaultdict
 from contextlib import contextmanager
 from dataclasses import asdict, replace
 import fcntl
@@ -11,6 +12,7 @@ import json
 import os
 from pathlib import Path
 import re
+import secrets
 import selectors
 import shlex
 import shutil
@@ -18,6 +20,7 @@ import subprocess
 import sys
 import time
 import tempfile
+import unicodedata
 
 _script_dir = Path(__file__).resolve().parent
 if _script_dir.name == 'sensitive' and (_script_dir.parent / 'importaliases.py').is_file():
@@ -30,7 +33,7 @@ from sensitive_commit_scan import SAFE_ENV, read_rules, scan_gitleaks
 from sensitive_cache import ObjectScanner, ScanCache, object_fingerprint
 from sensitive_context import classify
 from sensitive_media import MEDIA_BYTES, media_kind, scan_media, scan_visuals
-from sensitive_scan import Finding, Location, MAX_BYTES, MAX_FINDINGS, Report, binary_key, text_content
+from sensitive_scan import Finding, Location, MAX_BYTES, MAX_FINDINGS, Report, binary_key, source_text, text_content
 from sensitive_policy import configured_policy, destination_scopes
 
 
@@ -44,6 +47,7 @@ MAX_PATH_RECORDS = 24000
 REVIEW_NAME = "sweetiebot-push-review.json"
 REVIEW_TTL = 15 * 60
 REVIEW_ID = re.compile(r"[0-9a-f]{64}\Z")
+REVIEW_ATTEMPT = re.compile(r"[0-9a-f]{32}\Z")
 OID = re.compile(rb'(?:[0-9a-f]{40}|[0-9a-f]{64})\Z')
 IDENTITY = re.compile(rb'^(?:author|committer|tagger) [^<>\n]* <[^<>\n]+> \d+ [+-]\d{4}$')
 ATTRIBUTION_TRAILER = re.compile(rb'^(?i:co-authored-by|signed-off-by): [^<>\n]* <[^<>\n]+>$')
@@ -67,8 +71,8 @@ class ProtectionIncomplete(RuntimeError):
         self.review_id = review_id
 
 
-def git_read(real_git, args, env, *, input=None, timeout=15):
-    result = subprocess.run([real_git, *args], env=env, input=input, stdout=subprocess.PIPE,
+def git_read(real_git, args, env, *, input=None, timeout=15, cwd=None):
+    result = subprocess.run([real_git, *args], env=env, cwd=cwd, input=input, stdout=subprocess.PIPE,
                             stderr=subprocess.DEVNULL, check=False, timeout=timeout)
     if result.returncode:
         raise ProtectionIncomplete('could not read the outgoing Git objects')
@@ -478,6 +482,8 @@ def assess(real_git, roots, excluded, env, scopes=(), *, refresh=False):
             rows = []
             for finding in report.findings:
                 row = asdict(finding)
+                if finding.location.length is None:
+                    del row['location']['length']
                 row['target'] = locations.get(finding.location.source)
                 rows.append(row)
             return {'findings': rows, 'issues': sorted(report.issues)}
@@ -581,7 +587,12 @@ def write_review(path, record):
 
 
 def review_record(plan, roots, excluded, assessment, scopes=()):
-    identity = hashlib.sha256(json.dumps([plan, assessment], sort_keys=True).encode()).hexdigest()
+    # Preview geometry is derived from evidence already pinned by the inventory.
+    # Adding it to existing reports must not invalidate their authorization IDs.
+    findings = [{**row, 'location': {key: value for key, value in row['location'].items() if key != 'length'}}
+                for row in assessment['findings']]
+    identity = hashlib.sha256(json.dumps([plan, {**assessment, 'findings': findings}],
+                                         sort_keys=True).encode()).hexdigest()
     return {'id': identity, 'plan': plan, 'roots': [oid.decode('ascii') for oid in roots],
             'excluded': [oid.decode('ascii') for oid in excluded], 'scannedAt': int(time.time()), 'scopes': scopes,
             **assessment}
@@ -591,10 +602,127 @@ def public_review(record):
     if not record:
         return None
     return {**{key: record[key] for key in ('id', 'findings', 'issues', 'scannedAt')},
+            'presentation': record.get('presentation'),
             'enforcement': record.get('enforcement', 'review')}
 
 
-def verify_outgoing(real_git, url, payload, *, expected_review=None, request_fingerprint=None):
+def checkout_identity(real_git, *, options=(), cwd=None, env=None):
+    local_env = {**(os.environ if env is None else env), **SAFE_ENV, 'GIT_GRAFT_FILE': os.devnull}
+    # HEAD's symbolic ref distinguishes branches pointing at the same object.
+    head = git_read(real_git, [*options, 'rev-parse', '--verify', 'HEAD'], local_env, cwd=cwd).strip()
+    ref = git_read(real_git, [*options, 'rev-parse', '--symbolic-full-name', 'HEAD'], local_env, cwd=cwd).rstrip(b'\n')
+    return [head.decode('ascii'), destination_digest(ref)]
+
+
+def destination_digest(value):
+    return hashlib.sha256(os.fsencode(value)).hexdigest()
+
+
+def push_urls(real_git, remote):
+    _, env = publication_environment()
+    return [destination_digest(os.fsdecode(url)) for url in
+            git_read(real_git, ['remote', 'get-url', '--push', '--all', '--', remote], env).splitlines()]
+
+
+def current_review(real_git, record):
+    presentation = (record or {}).get('presentation')
+    if not presentation:
+        return None
+    try:
+        if checkout_identity(real_git) != presentation['checkout']:
+            return None
+        _, env = publication_environment()
+        local_refs = presentation.get('localRefs', {})
+        if local_refs:
+            refs = git_read(real_git, ['for-each-ref', '--format=%(refname) %(objectname)'], env)
+            actual = {destination_digest(ref): oid.decode('ascii') for ref, _, oid in
+                      (line.partition(b' ') for line in refs.splitlines())}
+            if any(actual.get(ref) != oid for ref, oid in local_refs.items()):
+                return None
+        remote = presentation.get('remote')
+        if remote:
+            remotes = git_read(real_git, ['remote'], env).splitlines()
+            name = next((os.fsdecode(name) for name in remotes if destination_digest(name) == remote), None)
+            if not name or presentation['destination'] not in push_urls(real_git, name):
+                return None
+    except (ProtectionIncomplete, OSError, subprocess.SubprocessError):
+        return None
+    return record
+
+
+def save_scan_review(path, record):
+    write_review(path, record)
+    # Retain scan evidence separately from the active, consumable authorization.
+    try:
+        history = path.parent / 'sweetiebot-push-review-history'
+        history.mkdir(mode=0o700, exist_ok=True)
+        if not history.is_symlink():
+            write_review(history / (record['id'] + '.json'),
+                         {key: value for key, value in record.items()
+                          if key not in ('authorizedUntil', 'authorizedAttempt')})
+    except OSError:
+        pass
+
+
+def hold_review_panel(real_git, identifier, attempt, mode):
+    if not REVIEW_ID.fullmatch(identifier) or not REVIEW_ATTEMPT.fullmatch(attempt) or mode not in ('auto', 'explicit'):
+        return
+    path = review_path(real_git)
+    ui = path.with_name('sweetiebot-push-review-ui')
+    ui.mkdir(mode=0o700, exist_ok=True)
+    if ui.is_symlink():
+        return
+    fd = os.open(ui / 'panel.lock', os.O_CREAT | os.O_RDWR | getattr(os, 'O_NOFOLLOW', 0), 0o600)
+    token = attempt.encode('ascii')
+
+    def is_active():
+        record = read_review(path) or {}
+        return (record.get('presentation') or {}).get('attempt') == attempt
+
+    with os.fdopen(fd, 'r+b') as lease, selectors.DefaultSelector() as host:
+        host.register(sys.stdin.buffer, selectors.EVENT_READ)
+        while True:
+            try:
+                fcntl.flock(lease, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if os.pread(fd, len(token), 0) == token or host.select(0.1) or not is_active():
+                    return
+        try:
+            info = path.stat()
+        except FileNotFoundError:
+            return
+        stamp = (info.st_ino, info.st_mtime_ns)
+        record = current_review(real_git, read_review(path))
+        if not record or record['id'] != identifier or record['presentation']['attempt'] != attempt:
+            return
+        os.pwrite(fd, token, 0)
+        # Claim before presentation. Closing a tab or losing its host never
+        # refunds the automatic presentation for this publication attempt.
+        try:
+            marker = os.open(ui / attempt, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+        except FileExistsError:
+            if mode == 'auto':
+                return
+        else:
+            os.close(marker)
+        print('claimed', flush=True)
+        while not host.select(0.5):
+            # The report is atomically replaced when another attempt takes over.
+            # Release before a second window can render the replacement.
+            try:
+                info = path.stat()
+                updated = (info.st_ino, info.st_mtime_ns)
+            except FileNotFoundError:
+                return
+            if updated != stamp:
+                if not is_active():
+                    return
+                stamp = updated
+
+
+def verify_outgoing(real_git, url, payload, *, expected_review=None, request_fingerprint=None, remote=None,
+                    originating_checkout=None):
     updates = parse_updates(payload)
     if not updates and not expected_review:
         return
@@ -606,6 +734,12 @@ def verify_outgoing(real_git, url, payload, *, expected_review=None, request_fin
     plan = hashlib.sha256(plan_bytes).hexdigest()
     scopes = destination_scopes(url)
     roots = tuple(local for local, _ in updates)
+    checkout = originating_checkout
+    if checkout is None:
+        try:
+            checkout = checkout_identity(real_git)
+        except (ProtectionIncomplete, OSError, subprocess.SubprocessError):
+            checkout = None
     excluded = ()
     try:
         if not updates:
@@ -620,17 +754,40 @@ def verify_outgoing(real_git, url, payload, *, expected_review=None, request_fin
         result = {'inventory': '', 'findings': [], 'issues': [issue]}
 
     record = review_record(plan, roots, excluded, result, scopes)
+    background = os.environ.get('SWEETIEBOT_BACKGROUND_PUSH_ATTEMPT', '')
+    native = os.environ.get('SWEETIEBOT_NATIVE_PUSH_ATTEMPT', '')
+    attempt = next((value for value in (background, native) if REVIEW_ATTEMPT.fullmatch(value)), None)
+    if checkout:
+        transfers = [fields for line in payload.splitlines()
+                     if len(fields := line.split()) == 4 and fields[1] != fields[3] and fields[1].strip(b'0')]
+        record['presentation'] = {
+            'attempt': attempt or secrets.token_hex(16), 'checkout': checkout,
+            'background': bool(REVIEW_ATTEMPT.fullmatch(background)), 'destination': destination_digest(url),
+            'refs': [destination_digest(fields[2]) for fields in transfers],
+            'localRefs': {destination_digest(ref): oid.decode('ascii') for ref, oid, _, _ in transfers
+                          if ref.startswith(b'refs/') and destination_digest(ref) != checkout[1]}
+        }
+        # Git passes the URL as the remote argument for an explicit URL push.
+        if remote and remote != url:
+            try:
+                if record['presentation']['destination'] in push_urls(real_git, remote):
+                    record['presentation']['remote'] = destination_digest(remote)
+            except (ProtectionIncomplete, OSError, subprocess.SubprocessError):
+                pass
     with review_lock(path):
         previous = read_review(path)
         size_only = size_findings_only(result['findings'])
         authorized = (result.get('enforcement') == 'review' and result['findings'] and not result['issues']
                       and (not size_only or expected_review == record['id'])
                       and previous and previous.get('id') == record['id']
+                      and (not previous.get('authorizedAttempt') or
+                           (previous['authorizedAttempt'] == attempt and expected_review == record['id']
+                            and current_review(real_git, previous) and checkout == previous['presentation']['checkout']))
                       and previous.get('authorizedUntil', 0) > time.time())
         if expected_review and (expected_review != record['id'] or not authorized):
             if (previous and previous.get('id') == expected_review and expected_review != record['id']
                     and size_findings_only(previous['findings'])):
-                write_review(path, record)
+                save_scan_review(path, record)
             raise ProtectionIncomplete('the authorized review no longer matches this push')
         if not result['findings'] and not result['issues']:
             if previous and previous.get('plan') == plan:
@@ -639,12 +796,12 @@ def verify_outgoing(real_git, url, payload, *, expected_review=None, request_fin
         if authorized:
             path.unlink(missing_ok=True)  # Consume before Git can send objects.
             return
-        write_review(path, record)
+        save_scan_review(path, record)
     if result['issues']:
-        raise ProtectionIncomplete('required scanning could not complete (' + ', '.join(result['issues']) + ')')
+        raise ProtectionIncomplete('required scanning could not complete (' + ', '.join(result['issues']) + ')',
+                                   record['id'])
     if result['enforcement'] == 'audit':
         return
-    review_id = record['id'] if result['enforcement'] == 'review' else None
     file_findings = [finding for finding in result['findings'] if finding['origin'] == 'file-policy']
     sensitive_count = len(result['findings']) - len(file_findings)
     messages = []
@@ -653,21 +810,26 @@ def verify_outgoing(real_git, url, payload, *, expected_review=None, request_fin
         messages.append(f'{len(file_findings)} {label} violation(s) in outgoing Git history')
     if sensitive_count:
         messages.append(f'{sensitive_count} sensitive-content finding(s) in outgoing Git objects')
-    raise ProtectionIncomplete(' and '.join(messages), review_id)
+    raise ProtectionIncomplete(' and '.join(messages), record['id'])
 
 
-def review_action(real_git, action, identifier):
+def review_action(real_git, action, identifier, attempt=None):
     if not REVIEW_ID.fullmatch(identifier):
         raise ProtectionIncomplete('the review no longer matches this push')
     path = review_path(real_git)
     with review_lock(path):
         record = read_review(path)
+        if attempt is not None and (not current_review(real_git, record)
+                                    or record['presentation']['attempt'] != attempt):
+            raise ProtectionIncomplete('the publication attempt is no longer current')
         if not record or record.get('id') != identifier:
             raise ProtectionIncomplete('the review no longer matches this push')
         if action == 'authorize':
             if record.get('enforcement', 'review') != 'review' or record['issues'] or not record['findings']:
                 raise ProtectionIncomplete('only complete scans with findings can be authorized')
             record['authorizedUntil'] = int(time.time()) + REVIEW_TTL
+            if attempt is not None:
+                record['authorizedAttempt'] = attempt
             write_review(path, record)
             return public_review(record)
 
@@ -683,33 +845,196 @@ def review_action(real_git, action, identifier):
         issue = str(error) if isinstance(error, ProtectionIncomplete) else 'required scanning could not complete'
         result = {'inventory': '', 'findings': [], 'issues': [issue]}
     updated = review_record(record['plan'], roots, excluded, result, scopes)
+    if 'presentation' in record:
+        updated['presentation'] = record['presentation']
     with review_lock(path):
         current = read_review(path)
-        if not current or current.get('id') != identifier:
+        if not current or current.get('id') != identifier or (attempt is not None and
+                (not current_review(real_git, current) or current['presentation']['attempt'] != attempt)):
             raise ProtectionIncomplete('the review no longer matches this push')
-        write_review(path, updated)
+        save_scan_review(path, updated)
     return public_review(updated)
 
 
-def navigate_review(real_git, identifier, index):
+def matching_review(real_git, identifier):
     record = read_review(review_path(real_git))
-    if (not record or record['id'] != identifier or not 0 <= index < len(record['findings'])):
+    if not REVIEW_ID.fullmatch(identifier) or not record or record['id'] != identifier:
+        raise ProtectionIncomplete('the review no longer matches this push')
+    return record
+
+
+def review_paths(real_git, env, targets):
+    wanted = defaultdict(set)
+    for target in targets:
+        if target and target.get('pathId') and OID.fullmatch(target['commit'].encode('ascii')):
+            wanted[target['commit']].add((target['oid'], target['pathId']))
+
+    paths = {}
+    for revision, entries in wanted.items():
+        try:
+            tree = git_paths(real_git, ['ls-tree', '-r', '-t', '-z', '--full-tree', revision], env)
+        except (ProtectionIncomplete, OSError, subprocess.SubprocessError):
+            continue
+        oids = {oid.encode('ascii') for oid, _ in entries}
+        for entry in tree:
+            header, separator, name = entry.partition(b'\t')
+            fields = header.split()
+            if not separator or len(fields) != 3 or fields[2] not in oids:
+                continue
+            key = (fields[2].decode('ascii'), hashlib.sha256(name).hexdigest())
+            if key in entries:
+                paths[(revision, *key)] = os.fsdecode(name)
+                entries.remove(key)
+                if not entries:
+                    break
+    return paths
+
+
+def review_path_key(target):
+    return target['commit'], target['oid'], target['pathId']
+
+
+def navigate_review(real_git, identifier, index):
+    record = matching_review(real_git, identifier)
+    if not 0 <= index < len(record['findings']):
         raise ProtectionIncomplete('the review no longer matches this push')
     target = record['findings'][index]['target']
-    if not target:
-        return None
-    if not target['pathId']:
+    if not target or not target['pathId']:
         return target
     _, env = publication_environment()
-    revision = target['commit'].encode('ascii')
-    if not OID.fullmatch(revision):
-        return None
-    entries = git_read(real_git, ['ls-tree', '-r', '-t', '-z', '--full-tree', revision.decode('ascii')], env)
-    for entry in entries.split(b'\x00'):
-        _, separator, name = entry.partition(b'\t')
-        if separator and hashlib.sha256(name).hexdigest() == target['pathId']:
-            return {**target, 'path': os.fsdecode(name)}
+    name = review_paths(real_git, env, [target]).get(review_path_key(target))
+    return {**target, 'path': name} if name is not None else target
+
+
+def review_source_kind(finding):
+    target = finding.get('target') or {}
+    encoding = finding['location'].get('encoding', 'plain')
+    if 'metadata' in encoding:
+        return 'metadata'
+    if any(signal in encoding for signal in ('vision', 'ocr', 'barcode', 'pdf', 'document-text', 'embedded')):
+        return 'media'
+    if finding['origin'] == 'file-policy' or 'path' in encoding or target.get('kind') in ('directory', 'path'):
+        return 'path'
+    if finding['rule'] == 'binary-private-key' and encoding == 'plain':
+        return 'binary'
+    if target.get('kind') not in ('blob', 'commit', 'tag'):
+        return 'snapshot'
     return None
+
+
+def review_source_span(line, location):
+    length = location.get('length')
+    column = location.get('column')
+    if type(length) is not int or length <= 0 or type(column) is not int or column <= 0:
+        return None
+    start = column - 1
+    normalized = unicodedata.normalize('NFKC', line)
+    if start >= len(normalized):
+        return None
+    end = min(start + length, len(normalized))
+    if normalized != line:
+        # Expand boundaries inside a compatibility character to include its original spelling.
+        def prefix_length(index):
+            return len(unicodedata.normalize('NFKC', line[:index]))
+
+        def preceding_boundary(offset):
+            low, high = 0, len(line) + 1
+            while low < high:
+                middle = (low + high) // 2
+                if prefix_length(middle) <= offset:
+                    low = middle + 1
+                else:
+                    high = middle
+            return low - 1
+
+        start = preceding_boundary(start)
+        boundary = preceding_boundary(end)
+        end = boundary if prefix_length(boundary) == end else boundary + 1
+    if end <= start:
+        return None
+    # The webview slices JavaScript strings using UTF-16 code units.
+    column = start + 1
+    if not line.isascii():
+        start, end = (len(line[:offset].encode('utf-16-le', errors='surrogatepass')) // 2
+                      for offset in (start, end))
+    return [start, end], column
+
+
+def review_previews(real_git, identifier):
+    """Transient local IPC for the review panel. Keep source out of review records and scan caches."""
+    record = matching_review(real_git, identifier)
+    _, env = publication_environment()
+    findings = record['findings']
+    paths = review_paths(real_git, env, [finding.get('target') for finding in findings])
+    objects = defaultdict(list)
+    previews, lines = [], []
+    for index, finding in enumerate(findings):
+        target = finding.get('target')
+        reason = review_source_kind(finding)
+        preview = {'reason': reason or 'snapshot'}
+        if target:
+            name = paths.get(review_path_key(target))
+            if name is not None:
+                preview['path'] = name
+        previews.append(preview)
+        if reason is None:
+            oid = target['oid'].encode('ascii')
+            if OID.fullmatch(oid):
+                objects[oid].append(index)
+
+    if not objects:
+        return {'findings': previews, 'lines': lines}
+
+    try:
+        metadata = git_read(real_git, ['cat-file', '--batch-check'], env,
+                            input=b'\n'.join(objects) + b'\n').splitlines()
+        inventory = []
+        for oid, row in zip(objects, metadata):
+            fields = row.split()
+            expected = findings[objects[oid][0]]['target']['kind'].encode('ascii')
+            if len(fields) != 3 or fields[:2] != [oid, expected]:
+                continue
+            size = int(fields[2])
+            if size <= MEDIA_BYTES:
+                inventory.append((oid, expected, size))
+            else:
+                for index in objects[oid]:
+                    previews[index]['reason'] = 'size'
+
+        if inventory:
+            for oid, kind, data in outgoing_objects(real_git, inventory, env):
+                raw = source_text(data)
+                if raw is None or binary_key(data):
+                    for index in objects[oid]:
+                        previews[index]['reason'] = 'binary'
+                    continue
+                source_lines = raw.split('\n')
+                header, separator, _ = raw.partition('\n\n') if kind != b'blob' else ('', '', '')
+                message_offset = header.count('\n') + 2 if separator else 0
+                line_ids = {}
+                for index in objects[oid]:
+                    finding = findings[index]
+                    location = finding['location']
+                    line_number = location['line']
+                    if finding['origin'] == 'contextual' and kind != b'blob':
+                        if not message_offset:
+                            continue
+                        line_number += message_offset
+                    preview = previews[index]
+                    preview['reason'] = 'line'
+                    if not 1 <= line_number <= len(source_lines):
+                        continue
+                    if line_number not in line_ids:
+                        line_ids[line_number] = len(lines)
+                        lines.append(source_lines[line_number - 1].removesuffix('\r'))
+                    preview.update(line=line_number, lineId=line_ids[line_number])
+                    span = review_source_span(lines[line_ids[line_number]], location)
+                    if span is not None:
+                        preview['span'], preview['column'] = span
+                    del preview['reason']
+    except (ProtectionIncomplete, OSError, subprocess.SubprocessError):
+        pass  # Retain any filenames and previews already resolved.
+    return {'findings': previews, 'lines': lines}
 
 
 def protected_arguments(real_git, args, directory, env, cwd=None):
@@ -765,8 +1090,15 @@ def protected_arguments(real_git, args, directory, env, cwd=None):
             raise ProtectionIncomplete('recursive submodule publication requires separate protected pushes')
     directory = Path(directory)
     hook = directory / 'pre-push'
+    # Pin the checkout at dispatch, even if the user switches branches before
+    # Git finishes negotiating and invokes the hook.
+    try:
+        checkout = checkout_identity(real_git, options=args[:index], cwd=cwd, env=env)
+    except (ProtectionIncomplete, OSError, subprocess.SubprocessError):
+        checkout = []
     launcher = ' '.join(shlex.quote(str(value)) for value in
-                        (sys.executable, Path(__file__).resolve(), '--hook', real_git, str(directory), 'skip' if skip else 'run'))
+                        (sys.executable, Path(__file__).resolve(), '--hook', real_git, str(directory),
+                         'skip' if skip else 'run', json.dumps(checkout)))
     hook.write_text(f'{HOOK_HEADER}exec {launcher} "$@"\n', encoding='utf-8')
     hook.chmod(0o700)
     # On-demand pushes can publish submodules before the superproject hook.
@@ -793,11 +1125,12 @@ def git_adapter(real_git):
         yield executable
 
 
-def hook(real_git, directory, original_policy, remote, url):
+def hook(real_git, directory, original_policy, remote, url, originating_checkout=None):
     payload = sys.stdin.buffer.read(128 * 1024 + 1)
     if len(payload) > 128 * 1024:
         raise ProtectionIncomplete('the publication plan exceeds the scan limit')
-    verify_outgoing(real_git, url, payload, expected_review=os.environ.get('SWEETIEBOT_EXPECTED_PUSH_REVIEW'))
+    verify_outgoing(real_git, url, payload, expected_review=os.environ.get('SWEETIEBOT_EXPECTED_PUSH_REVIEW'),
+                    remote=remote, originating_checkout=originating_checkout)
     if original_policy == 'run':
         # Git exports command-scope config to the hook and appends our
         # temporary hooksPath last. Preserve the preceding effective value.
@@ -851,6 +1184,9 @@ def inspect_plan(real_git, url, local, remote, local_ref, remote_ref, request_fi
 def main():
     if sys.argv[1:2] == ['--hook'] and len(sys.argv) == 7:
         return hook(*sys.argv[2:])
+    if sys.argv[1:2] == ['--hook'] and len(sys.argv) == 8:
+        real_git, directory, policy, checkout, remote, url = sys.argv[2:]
+        return hook(real_git, directory, policy, remote, url, json.loads(checkout))
     if sys.argv[1:2] == ['--prepare'] and len(sys.argv) >= 5:
         print(json.dumps(protected_arguments(sys.argv[2], sys.argv[4:], sys.argv[3], os.environ)))
         return 0
@@ -862,11 +1198,23 @@ def main():
     if sys.argv[1:2] == ['--review'] and len(sys.argv) == 3:
         print(json.dumps(public_review(read_review(review_path(sys.argv[2])))))
         return 0
+    if sys.argv[1:2] == ['--current-review'] and len(sys.argv) == 3:
+        print(json.dumps(public_review(current_review(sys.argv[2], read_review(review_path(sys.argv[2]))))))
+        return 0
+    if sys.argv[1:2] == ['--hold-review-panel'] and len(sys.argv) == 6:
+        hold_review_panel(*sys.argv[2:])
+        return 0
     if sys.argv[1:2] in (['--authorize'], ['--rescan']) and len(sys.argv) == 4:
         print(json.dumps(review_action(sys.argv[2], sys.argv[1][2:], sys.argv[3])))
         return 0
+    if sys.argv[1:2] in (['--authorize-current'], ['--rescan-current']) and len(sys.argv) == 5:
+        print(json.dumps(review_action(sys.argv[2], sys.argv[1][2:].removesuffix('-current'), *sys.argv[3:])))
+        return 0
     if sys.argv[1:2] == ['--navigate'] and len(sys.argv) == 5:
         print(json.dumps(navigate_review(sys.argv[2], sys.argv[3], int(sys.argv[4]))))
+        return 0
+    if sys.argv[1:2] == ['--review-previews'] and len(sys.argv) == 4:
+        print(json.dumps(review_previews(sys.argv[2], sys.argv[3])))
         return 0
     if sys.argv[1:2] == ['--git'] and len(sys.argv) >= 3:
         from ai_commit import git_command_index

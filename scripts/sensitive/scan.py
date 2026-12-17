@@ -42,6 +42,9 @@ class Location:
     column: int
     encoding: str = 'plain'
     page: int | None = None
+    # Length of the source span in normalized characters. This is display
+    # metadata and does not change which detections count as the same finding.
+    length: int | None = field(default=None, compare=False)
 
 
 @dataclass(frozen=True)
@@ -491,7 +494,7 @@ def pdf_scan_text(raw):
     return PDF_XREF_TABLE.sub(lambda table: table[0].translate(PDF_SYNTAX_WHITESPACE), raw)
 
 
-def text_content(raw):
+def source_text(raw, *, prepare_pdf=False):
     if raw.startswith((b'\xff\xfe', b'\xfe\xff')):
         try:
             return raw.decode('utf-16')
@@ -499,9 +502,13 @@ def text_content(raw):
             return None
     if b'\x00' in raw or sum(byte < 32 and byte not in (9, 10, 13) for byte in raw[:8192]) > 4:
         return None
-    if PDF_HEADER.match(raw, 0, 1024):
+    if prepare_pdf and PDF_HEADER.match(raw, 0, 1024):
         raw = pdf_scan_text(raw)
     return raw.decode('utf-8-sig', errors='replace')
+
+
+def text_content(raw):
+    return source_text(raw, prepare_pdf=True)
 
 
 def decoded_escape(match):
@@ -516,9 +523,9 @@ def decoded_variants(text):
         for line in re.finditer(r'[^\n]+', text):
             value = line[0]
             if PERCENT.search(value):
-                yield unquote(value), 'url', line.start()
+                yield unquote(value), 'url', line.start(), None
             if ESCAPED.search(value):
-                yield ESCAPED.sub(decoded_escape, value), 'escaped', line.start()
+                yield ESCAPED.sub(decoded_escape, value), 'escaped', line.start(), None
     for match in ENCODED.finditer(text):
         value = match[0]
         if len(value) > 262144:
@@ -530,7 +537,7 @@ def decoded_variants(text):
             else:
                 raw = b64url(value)
                 encoding = 'base64'
-            yield raw, encoding, match.start()
+            yield raw, encoding, match.start(), len(value)
         except ValueError:
             continue
 
@@ -627,7 +634,7 @@ class Scanner:
         remaining = len(plain) * 4 + 65536
         decoded_count = 0
 
-        def inspect(text, enc='plain', anchor=None, depth=0):
+        def inspect(text, enc='plain', anchor=None, anchor_length=None, depth=0):
             nonlocal remaining, decoded_count
             if len(report.findings) >= MAX_FINDINGS and 'finding-limit' in report.issues:
                 return
@@ -639,7 +646,8 @@ class Scanner:
                 signature = (rule, line, column, value)
                 if signature not in seen:
                     seen.add(signature)
-                    report.add(Finding(rule, category, confidence, Location(source, line, column, enc)))
+                    length = len(value) if anchor is None else anchor_length
+                    report.add(Finding(rule, category, confidence, Location(source, line, column, enc, length=length)))
 
             for rule in self.rules:
                 for match in rule.pattern.finditer(text):
@@ -684,17 +692,19 @@ class Scanner:
                             break
             if depth == 2:
                 return
-            for decoded, encoding, offset in decoded_variants(text):
+            for decoded, encoding, offset, encoded_length in decoded_variants(text):
                 if decoded == text:
                     continue
                 codec = encoding if depth == 0 else enc + '+' + encoding
                 loc = offset if anchor is None else anchor
+                length = encoded_length if anchor is None else anchor_length
                 if isinstance(decoded, bytes):
                     if binary_key(decoded):
                         if self.credentials:
                             line = bisect_right(line_starts, loc)
                             report.add(Finding('binary-private-key', 'secret', 'high',
-                                               Location(source, line, loc - line_starts[line - 1] + 1, codec)))
+                                               Location(source, line, loc - line_starts[line - 1] + 1, codec,
+                                                        length=length)))
                         continue
                     decoded = text_content(decoded)
                     if decoded is None or len(decoded) < 8 or '\ufffd' in decoded:
@@ -704,6 +714,6 @@ class Scanner:
                 if decoded_count > 1024 or remaining < 0:
                     report.issues.add('decode-limit')
                     break
-                inspect(unicodedata.normalize('NFKC', decoded), codec, loc, depth + 1)
+                inspect(unicodedata.normalize('NFKC', decoded), codec, loc, length, depth + 1)
 
         inspect(plain)
