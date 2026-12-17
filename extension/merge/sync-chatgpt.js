@@ -10,7 +10,7 @@ const { chatgptMergeUrl } = require('../codex/chatgpt-project');
 const { applyResolutionHunks, describeConflictHunks, validateResolutionHunks, UNRESOLVED } = require('./conflict-hunks');
 const { createHandoff, promptBytes, MAX_PROMPT_BYTES } = require('./handoff');
 const { createLocalApiEvidence } = require('./local-api-evidence');
-const { requestLocalConflictReview, localProposalSchema } = require('./sync-local-gemma');
+const { requestLocalConflictReview, localProposalSchema, assertLocalConflictFits } = require('./sync-local-gemma');
 const { safePatchPath } = require('./patch');
 const { migrationReviewPaths, keyedMigrationEvidence, applyKeyedJsonEdits } = require('./semantic-sync');
 const { validateDecisions } = require('./resolution-commits');
@@ -298,11 +298,10 @@ async function prepareChatGPTSyncPreview(vscode, repository, { branch, head, tar
     localProof = { provider: 'local-gemma', verifiedIncoming: target, incomingRef,
       verifiedIndex: createHash('sha256').update(index.stdout.trim()).digest('hex') };
   }
-  const project = vscode.workspace.getConfiguration('sweetiebot').get('chatgptProjectUrl', '');
+  const project = local ? '' : vscode.workspace.getConfiguration('sweetiebot').get('chatgptProjectUrl', '');
   const { files, keyedMigrations, changeInventory } = await readConflicts(root, { head, target, migrations });
   const branchEvidence = await collectBranchEvidence(root, { head, incoming: target });
   const details = { branch, head, target, defaultBranch, migrations };
-  const plannedRuns = planRuns(repository, details, files, keyedMigrations);
   const buildRun = async names => {
     const selected = new Set(names);
     const inventory = { ...changeInventory, files: changeInventory.files.filter(file => selected.has(file.path)) };
@@ -325,7 +324,7 @@ async function prepareChatGPTSyncPreview(vscode, repository, { branch, head, tar
         localApiMetadata: localApi.metadata })
     ].join('\n\n');
     let prompt = makePrompt(branchEvidence);
-    if (promptBytes(prompt) > targetPromptBytes) {
+    if (!local && promptBytes(prompt) > targetPromptBytes) {
       const scopedDiff = async (revision, original) => {
         const paths = original.paths.filter(name => selected.has(name));
         const text = paths.length ? (await exec('git', ['--literal-pathspecs', 'diff', '--no-ext-diff',
@@ -340,7 +339,7 @@ async function prepareChatGPTSyncPreview(vscode, repository, { branch, head, tar
     }
     // Scoped patches still duplicate the exact snapshots and token changes in
     // the selected inventory. Keep their path manifest locally when needed.
-    if (promptBytes(prompt) > targetPromptBytes) {
+    if (!local && promptBytes(prompt) > targetPromptBytes) {
       const manifest = original => ({ paths: original.paths, excludedPathCount: original.excludedPathCount,
         includedPatchPaths: [], scoped: true, text: '',
         note: 'Raw patches retained locally; selected files have complete source snapshots and change inventories in this run.' });
@@ -354,7 +353,12 @@ async function prepareChatGPTSyncPreview(vscode, repository, { branch, head, tar
   // Account for the additional audit evidence when sizing runs, without
   // separating the files participating in a connected semantic migration.
   const runs = [];
-  for (const planned of plannedRuns) {
+  if (local && files.size) {
+    const run = await buildRun([...files.keys()]);
+    assertLocalConflictFits(run.prompt);
+    runs.push(run);
+  }
+  for (const planned of local ? [] : planRuns(repository, details, files, keyedMigrations)) {
     const assigned = new Set();
     let current;
     for (const name of planned.names) {
@@ -579,6 +583,7 @@ async function prepareChatGPTSyncPreview(vscode, repository, { branch, head, tar
                 JSON.stringify(run.localApi.compact({ reviewOf, reviewedChangeIds: ids,
                   firstProposal: input.results[0], firstCandidate: first.candidates, firstPassAuditFindings: findings }))
               ].join('\n\n');
+              assertLocalConflictFits(prompt);
               const reviewed = await requestLocal(prompt, controller.signal, {
                 format: localProposalSchema({ ...constraint, reviewOf })
               });

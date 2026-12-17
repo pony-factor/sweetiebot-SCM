@@ -13,7 +13,6 @@ const { validateDecisions } = require('./resolution-commits');
 const { confirmSync } = require('./sync-confirmation');
 const { prepareSyncLayout } = require('./sync-layout');
 const { prepareChatGPTSyncPreview } = require('./sync-chatgpt');
-const { syncConflictProvider } = require('./sync-local-gemma');
 
 const exec = promisify(execFile);
 const sha256 = data => createHash('sha256').update(data).digest('hex');
@@ -285,16 +284,16 @@ async function prepareActiveLocalMerge(vscode, repository, propose = generatePre
 }
 
 async function offerConflictRecoveryOptions(vscode, repository, propose = generatePreview) {
-  const local = syncConflictProvider(vscode) === 'local-gemma';
   const choice = await vscode.window.showQuickPick([
-    { id: 'lindsey', label: local ? '$(sparkle) Preview with Local Gemma' : '$(sparkle) Resolve with Lindsey', description: 'Review proposals before writing any files' },
+    { id: 'lindsey', label: '$(sparkle) Resolve with Lindsey', description: 'Review proposals before writing any files' },
+    { id: 'gemma', label: 'Gemma', description: 'Review conflicts with local Ollama before writing any files' },
     { id: 'review', label: '$(diff) Review conflicts', description: 'Inspect conflicted files in Source Control' },
     { id: 'manual', label: '$(tools) Resolve manually', description: 'Open the merge editor' },
     { id: 'output', label: '$(output) Show Git output', description: 'Inspect Git diagnostics' },
     { id: 'cancel', label: '$(circle-slash) Cancel', description: 'Leave conflicts and files untouched' }
   ], { title: 'Merge conflicts need resolution', placeHolder: 'Choose a recovery action', ignoreFocusOut: true });
-  if (choice?.id === 'lindsey') return local
-    ? prepareActiveLocalMerge(vscode, repository, propose) : propose(vscode, repository);
+  if (choice?.id === 'gemma') return prepareActiveLocalMerge(vscode, repository, propose);
+  if (choice?.id === 'lindsey') return propose(vscode, repository);
   if (choice?.id === 'output') return vscode.commands.executeCommand('git.showOutput');
   if (choice?.id === 'review' || choice?.id === 'manual') {
     await vscode.commands.executeCommand('workbench.view.scm');

@@ -5,7 +5,9 @@ const path = require('node:path');
 const cp = require('node:child_process');
 const work = fs.mkdtempSync(path.join(os.tmpdir(), 'gemma-sync-fixture-'));
 const git = (...args) => cp.execFileSync('git', ['-C', work, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
-const file = (data) => fs.writeFileSync(path.join(work, 'preferences.txt'), data + '\n');
+// The web planner splits runs above sixteen files; Gemma must not split.
+const paths = ['preferences.txt', ...Array.from({length: 16}, (_, index) => 'p' + index)];
+const file = (data) => paths.forEach(name => fs.writeFileSync(path.join(work, name), data + '\n'));
 const { prepareChatGPTSyncPreview } = require('../../../extension/merge/sync-chatgpt');
 const { reviewSyncConflicts } = require('../../../extension/merge/sync-review');
 (async () => {
@@ -25,12 +27,12 @@ const { reviewSyncConflicts } = require('../../../extension/merge/sync-review');
   git('switch','-q','topic');
   const repository = { rootUri: { fsPath: work }, state: { HEAD: { name: 'topic' } }, status: async () => {} };
   const vscode = {
-    workspace: { getConfiguration: () => ({ get: (key,fallback) => key === 'syncConflictProvider' ? 'local-gemma' : fallback }) },
     commands: { executeCommand: name => assert.fail('No browser / UI action during preview: '+name) },
     ProgressLocation: { Notification: 1 },
     window: { showQuickPick: items => {
-      const choice = items.find(i=>i.id==='lindsey');
-      assert.match(choice.label, /Local Gemma/);
+      assert.match(items.find(i=>i.id==='lindsey').label, /Resolve.*Lindsey/);
+      const choice = items.find(i=>i.id==='gemma');
+      assert.equal(choice.label, 'Gemma');
       return choice;
     }, withProgress: async (options, run) => {
       assert.match(options.title,/Local Gemma/);
@@ -49,9 +51,12 @@ const { reviewSyncConflicts } = require('../../../extension/merge/sync-review');
     const last = JSON.parse(prompt.split('\n\n').at(-1));
     return { version: 1, repository: 'fixture/project', results: [{
       headSha: head, baseSha: target,
-      resolutionHunks: [{ path: 'preferences.txt', hunks: [{ index: 0, choice: 'custom', resolved: blob }] }],
-      decisions: [{ path: 'preferences.txt', groupTitle: '🛠️ Preserve preferences', groupDescription: 'Combine changes.',
-        title: '🛠️ Preserve preferences', description: 'Keep local mode and enable reporting.' }],
+      resolutionHunks: (last.files?.map(file => file.path) || paths).map(path => ({
+        path, hunks: [{ index: 0, choice: 'custom', resolved: blob }]
+      })),
+      decisions: (last.files?.map(file => file.path) || paths).map(path => ({
+        path, groupTitle: '🛠️ Preserve preferences', groupDescription: 'Combine changes.',
+        title: '🛠️ Preserve preferences', description: 'Keep local mode and enable reporting.' })),
       changeAudit: [],
       ...(last.reviewOf ? { reviewOf: rejectIndependent ? 'wrong' : last.reviewOf,
         reviewedChangeIds: last.reviewedChangeIds } : {}),
@@ -76,8 +81,16 @@ const { reviewSyncConflicts } = require('../../../extension/merge/sync-review');
   await assert.rejects(choice.lindsey(work, output), /independent review/);
   assert.equal(fs.readdirSync(output).length, 0);
   rejectIndependent = false;
+  requests.length = 0;
   const manifest = await choice.lindsey(work, output);
   assert.equal(manifest.provider,'local-gemma');
+  assert.equal(requests.length, 2, 'exactly one request per audit pass');
+  assert.deepEqual(JSON.parse(requests[0].split('\n\n').at(-1)).files.map(file => file.path).sort(), paths.slice().sort());
+  assert.deepEqual(manifest.files.map(file => file.path).sort(), paths.slice().sort());
+  const { requestLocalConflictReview } = require('../../../extension/merge/sync-local-gemma');
+  await assert.rejects(requestLocalConflictReview('x'.repeat(65536), undefined, {
+    request: () => assert.fail('Oversized input must not reach inference')
+  }), /does not fit the Gemma model context/);
   assert.equal(manifest.auditFailure, undefined, JSON.stringify(manifest.auditFailure));
   assert.deepEqual(JSON.parse(fs.readFileSync(path.join(output,manifest.files[0].candidate),'utf8')), {mode:'local',report:true});
   assert.equal(fs.readFileSync(path.join(work,'preferences.txt'),'utf8'), before);

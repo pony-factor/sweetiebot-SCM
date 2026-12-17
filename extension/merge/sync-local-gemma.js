@@ -4,11 +4,19 @@ const { requestJson } = require('../search/ollama');
 const { MODEL } = require('../codex/local-review-preview');
 
 const LOCAL = 'http://127.0.0.1:11434';
-const MAX_BYTES = 48000;
+const MAX_CONTEXT = 65536;
+const OUTPUT_TOKENS = 6000;
+// Conservative one UTF-8 byte per input token, with room for the chat template.
+const TEMPLATE_RESERVE = 1024;
+const MAX_RESPONSE_BYTES = 48000;
+const JSON_INSTRUCTION = '\n\nFor this transport return a raw JSON object only, without a Markdown fence.';
 
-function syncConflictProvider(vscode) {
-  return vscode.workspace?.getConfiguration?.('sweetiebot')?.get('syncConflictProvider', 'web') === 'local-gemma'
-    ? 'local-gemma' : 'web';
+function assertLocalConflictFits(prompt) {
+  const required = typeof prompt === 'string'
+    ? Buffer.byteLength(prompt + JSON_INSTRUCTION) + OUTPUT_TOKENS + TEMPLATE_RESERVE : Infinity;
+  if (required > MAX_CONTEXT)
+    throw Error('Conflict evidence does not fit the Gemma model context for one review. Resolve fewer files in this merge or use manual resolution. No proposal was applied.');
+  return required <= 32768 ? 32768 : MAX_CONTEXT;
 }
 
 function localProposalSchema({ repository, head, target, paths, ids = [], reviewOf }) {
@@ -57,25 +65,23 @@ function localProposalSchema({ repository, head, target, paths, ids = [], review
 }
 
 async function requestLocalConflictReview(prompt, signal, { format = 'json', request = requestJson } = {}) {
-  if (typeof prompt !== 'string' || Buffer.byteLength(prompt) > MAX_BYTES)
-    throw Error('Conflict evidence exceeds the local Gemma review limit. Split the change or resolve it manually. No fallback was used.');
+  const context = assertLocalConflictFits(prompt);
   let response;
   try {
     response = await request(LOCAL, '/api/chat', {
       model: MODEL, format, stream: false, think: false,
-      messages: [{ role: 'user', content: prompt +
-        '\n\nFor this transport return a raw JSON object only, without a Markdown fence.' }],
-      options: { temperature: 0, num_ctx: 32768, num_predict: 6000 }
+      messages: [{ role: 'user', content: prompt + JSON_INSTRUCTION }],
+      options: { temperature: 0, num_ctx: context, num_predict: OUTPUT_TOKENS }
     }, 180000, 'interactive', signal, 'review');
   } catch (error) {
     if (signal?.aborted) throw error;
     throw Error('Local Gemma 4 conflict review is unavailable. No proposal was applied and no web fallback was used.');
   }
   const raw = response?.message?.content;
-  if (response?.done !== true || typeof raw !== 'string' || Buffer.byteLength(raw) > MAX_BYTES)
+  if (response?.done !== true || typeof raw !== 'string' || Buffer.byteLength(raw) > MAX_RESPONSE_BYTES)
     throw Error('Local Gemma returned incomplete or oversized conflict evidence.');
   try { return JSON.parse(raw); }
   catch { throw Error('Local Gemma did not return a valid JSON conflict proposal.'); }
 }
 
-module.exports = { syncConflictProvider, requestLocalConflictReview, localProposalSchema };
+module.exports = { requestLocalConflictReview, localProposalSchema, assertLocalConflictFits };
