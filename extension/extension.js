@@ -478,15 +478,22 @@ async function activate(context) {
   const standaloneScm = componentPath('scm');
   const enabled = key => () => vscode.workspace.isTrusted && !vscode.env.remoteName &&
     vscode.workspace.getConfiguration('sweetiebot').inspect?.(key)?.globalValue === true;
-  require(componentPath('scm', 'extension')).activate(context, {
-    assetUri: vscode.Uri.file(standaloneScm),
-    companionRoot: __dirname,
-    viewId: 'sweetiebot.standaloneScm',
-    historyCommand: 'sweetiebot.openStandaloneHistory',
-    historyScheme: 'sweetiebot-standalone-history',
-    scmEnabled: enabled('experimentalStandaloneScm'),
-    historyEnabled: enabled('experimentalStandaloneHistory'),
-  });
+  let standaloneScmAvailable = false;
+  const standaloneScmEnabled = enabled('experimentalStandaloneScm');
+  try {
+    require(componentPath('scm', 'extension')).activate(context, {
+      assetUri: vscode.Uri.file(standaloneScm),
+      companionRoot: __dirname,
+      viewId: 'sweetiebot.standaloneScm',
+      historyCommand: 'sweetiebot.openStandaloneHistory',
+      historyScheme: 'sweetiebot-standalone-history',
+      scmEnabled: standaloneScmEnabled,
+      historyEnabled: enabled('experimentalStandaloneHistory'),
+    });
+    standaloneScmAvailable = true;
+  } catch (error) {
+    console.warn('Sweetiebot standalone SCM registration:', error.message);
+  }
   registerEditorWorkspaceHandoff(vscode, context);
   await migrateLegacySettings(vscode);
   require('./search/ollama-scheduler').startModelPrewarm(vscode);
@@ -503,7 +510,9 @@ async function activate(context) {
   // The workbench reads branch preferences while SCM is opening, before the
   // remaining asynchronous startup work has finished.
   registerAutoCodexCommit(vscode, context);
-  void require('./commits/staging-groups').registerStagingGroups(vscode, context)
+  void require('./commits/staging-groups').registerStagingGroups(vscode, context, {
+    standaloneEnabled: () => standaloneScmAvailable && standaloneScmEnabled(),
+  })
     .catch(error => console.warn('Sweetiebot staging groups initialization:', error.message));
   registerGitGraphRelativeDates(vscode, context);
   void require('./branches/commit-drafts').registerCommitDrafts(vscode, context)

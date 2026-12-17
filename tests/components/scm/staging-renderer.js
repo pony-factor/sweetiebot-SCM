@@ -45,20 +45,31 @@ test("standalone renders three stages and sends only scoped stage actions", () =
   assert.equal(byId("both").disabled, true);
   assert.equal(byId("push").disabled, false);
   const group = byId("stageGroups");
-  assert.deepEqual([group.children[0], group.children[3], group.children[6]].map(el => el.textContent),
+  assert.deepEqual([group.children[1], group.children[3], group.children[5]].map(el => el.textContent),
     ["Staged Changes 1", "Staged Changes 2", "Staged Changes 3"]);
   const controls = i => group.children[i].children[0].children[1].children;
-  assert.equal(controls(1)[0].attributes["aria-label"], "Increase Stage for one");
-  assert.equal(controls(1)[1].disabled, true);
+  assert.equal(controls(2)[0].attributes["aria-label"], "Increase Stage for one");
+  assert.equal(controls(2)[1].disabled, true);
   assert.equal(controls(4)[2].disabled, true);
-  assert.equal(controls(7)[0].disabled, true);
-  controls(1)[0].click();
+  assert.equal(controls(6)[0].disabled, true);
+  controls(2)[0].click();
   assert.deepEqual({ ...messages.at(-1) }, { type: "stageMove", root, token: "snapshot", direction: 1, key: "one" });
-  assert.equal(group.children[5].disabled, true);
+  const commitControls = () => group.children[0].children;
+  assert.equal(commitControls()[0].attributes["aria-label"], "Stage to commit");
+  assert.equal(commitControls()[0].value, "1");
+  assert.equal(commitControls()[1].disabled, true);
   byId("message").value = "scope";
   byId("message").events.input();
-  group.children[5].click();
+  commitControls()[0].value = "2";
+  commitControls()[0].events.change();
+  commitControls()[1].click();
   assert.deepEqual({ ...messages.at(-1) }, { type: "stageCommit", root, token: "snapshot", number: 2, message: "scope" });
+  receive({ ...state, stages: { ...state.stages, entries: state.stages.entries.filter(entry => entry.number !== 2) } });
+  assert.equal(commitControls()[0].value, "2");
+  assert.equal(commitControls()[0].children[1].disabled, true);
+  assert.equal(commitControls()[1].disabled, true);
+  receive({ ...state, branch: "new" });
+  assert.equal(commitControls()[0].value, "1");
   receive({ ...state, stages: undefined });
   assert.equal(byId("both").disabled, true);
   receive({ ...state, grouped: false });

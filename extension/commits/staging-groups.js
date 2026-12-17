@@ -207,9 +207,9 @@ function enabled(vscode, uri) {
   return vscode.workspace.getConfiguration('sweetiebot', uri).get('stagingGroups', false) === true;
 }
 
-async function registerStagingGroups(vscode, context) {
+async function registerStagingGroups(vscode, context, { standaloneEnabled = () => false } = {}) {
   const extension = vscode.extensions.getExtension('vscode.git');
-  if (!extension || !vscode.scm?.createSourceControl) return;
+  if (!extension) return;
   const api = (await extension.activate()).getAPI(1);
   const repositories = new Map();
   let disposed = false;
@@ -219,19 +219,19 @@ async function registerStagingGroups(vscode, context) {
   const report = error => vscode.window.showErrorMessage('Sweetiebot staging groups: ' + error.message);
 
   async function refresh(state) {
-    if (disposed || state.closed || !state.provider) return;
+    if (disposed || state.closed || !enabled(vscode, state.repo.rootUri)) return;
     const revision = ++state.revision;
     let next;
     try {
       next = await snapshot(state.repo.rootUri.fsPath);
     } catch {
-      if (revision !== state.revision || state.closed || !state.provider) return;
+      if (revision !== state.revision || state.closed || !enabled(vscode, state.repo.rootUri)) return;
       state.snapshot = undefined;
       state.resources.clear();
       for (const group of state.groups) group.resourceStates = [];
       return;
     }
-    if (revision !== state.revision || state.closed || !state.provider) return;
+    if (revision !== state.revision || state.closed || !enabled(vscode, state.repo.rootUri)) return;
     if (state.snapshot?.branch !== next.branch) {
       state.snapshot = next;
       state.assignments = new Map(context.workspaceState.get(keyFor(state), []));
@@ -254,7 +254,7 @@ async function registerStagingGroups(vscode, context) {
     }
     state.groups.forEach((group, i) => { group.resourceStates = groups[i]; });
     // The native Git provider already supplies the staged-file badge.
-    state.provider.count = 0;
+    if (state.provider) state.provider.count = 0;
     if (changed) await context.workspaceState.update(keyFor(state), [...state.assignments]);
   }
 
@@ -263,25 +263,32 @@ async function registerStagingGroups(vscode, context) {
     state.provider?.dispose();
     state.provider = undefined;
     state.groups = [];
-    state.snapshot = undefined;
-    state.resources.clear();
   }
 
   function synchronize(state) {
     if (disposed || state.closed) return;
     if (!enabled(vscode, state.repo.rootUri)) {
       removeProvider(state);
+      state.snapshot = undefined;
+      state.resources.clear();
       return;
     }
-    if (!state.provider) {
-      state.provider = vscode.scm.createSourceControl(providerId,
-        'Sweetiebot Staging Groups (native Git commits all)', state.repo.rootUri);
-      state.provider.inputBox.visible = false;
-      state.groups = [1, 2, 3].map(number => {
-        const group = state.provider.createResourceGroup('stage' + number, 'Staged Changes ' + number);
-        group.hideWhenEmpty = true;
-        return group;
-      });
+    if (standaloneEnabled()) {
+      if (state.provider) removeProvider(state);
+    } else if (!state.provider && vscode.scm?.createSourceControl) {
+      try {
+        state.provider = vscode.scm.createSourceControl(providerId,
+          'Sweetiebot Staging Groups (native Git commits all)', state.repo.rootUri);
+        state.provider.inputBox.visible = false;
+        state.groups = [1, 2, 3].map(number => {
+          const group = state.provider.createResourceGroup('stage' + number, 'Staged Changes ' + number);
+          group.hideWhenEmpty = true;
+          return group;
+        });
+      } catch (error) {
+        removeProvider(state);
+        report(error);
+      }
     }
     void refresh(state).catch(report);
   }
@@ -312,13 +319,13 @@ async function registerStagingGroups(vscode, context) {
 
   async function model(uri, request) {
     const state = stateAt(uri);
-    if (!state?.provider || state.closed || !enabled(vscode, state.repo.rootUri)) {
+    if (!state || state.closed || !enabled(vscode, state.repo.rootUri)) {
       throw new Error('Staging groups are unavailable; refresh Source Control and retry.');
     }
     if (state.busy) throw new Error('Another staging group action is still running; refresh and retry.');
     await refresh(state);
     if (state.busy) throw new Error('Another staging group action is still running; refresh and retry.');
-    if (!state.snapshot || !state.provider || state.closed || !enabled(vscode, state.repo.rootUri)) {
+    if (!state.snapshot || state.closed || !enabled(vscode, state.repo.rootUri)) {
       throw new Error('Cannot read staging groups on this branch; finish any in-progress Git operation and refresh.');
     }
     const token = tokenFor(state);
@@ -343,7 +350,7 @@ async function registerStagingGroups(vscode, context) {
     }
     if (request.type === 'commit' && [1, 2, 3].includes(request.number) &&
         typeof request.message === 'string' && request.message.trim()) {
-      return commit(state.groups[request.number - 1], false, request.message);
+      return commit(state, request.number, false, request.message);
     }
     throw new Error('Invalid staging group action.');
   }
@@ -380,10 +387,13 @@ async function registerStagingGroups(vscode, context) {
     }
   }
 
-  async function commit(group, codex = false, explicitDraft) {
+  function commitNative(group, codex = false) {
     const state = [...repositories.values()].find(candidate => candidate.groups.includes(group));
+    if (state) return commit(state, state.groups.indexOf(group) + 1, codex);
+  }
+
+  async function commit(state, number, codex = false, explicitDraft) {
     if (!state?.snapshot || state.busy) return;
-    const number = state.groups.indexOf(group) + 1;
     const expected = state.snapshot;
     const entries = expected.entries.filter(entry => (state.assignments.get(entry.key) || 1) === number);
     if (!entries.length) return;
@@ -426,7 +436,7 @@ async function registerStagingGroups(vscode, context) {
   async function commitFirst(uri) {
     const state = [...repositories.values()].find(candidate =>
       candidate.repo.rootUri.toString() === uri?.toString());
-    if (!state || !state.provider || !enabled(vscode, state.repo.rootUri)) {
+    if (!state || !enabled(vscode, state.repo.rootUri)) {
       throw new Error('Staging groups are unavailable; refresh Source Control and retry.');
     }
     if (state.busy) return;
@@ -439,7 +449,7 @@ async function registerStagingGroups(vscode, context) {
       vscode.window.showInformationMessage('No staged changes in Sweetiebot staging groups.');
       return;
     }
-    return commit(state.groups[number - 1]);
+    return commit(state, number);
   }
 
   context.subscriptions.push(
@@ -449,12 +459,13 @@ async function registerStagingGroups(vscode, context) {
     vscode.commands.registerCommand('sweetiebot.demoteStagingGroup', (...args) => move(-1, true, ...args).catch(report)),
     vscode.commands.registerCommand('sweetiebot.moveStagingFolder', (...args) => move(1, false, ...args).catch(report)),
     vscode.commands.registerCommand('sweetiebot.demoteStagingFolder', (...args) => move(-1, false, ...args).catch(report)),
-    vscode.commands.registerCommand('sweetiebot.commitStagingGroup', group => commit(group).catch(report)),
-    vscode.commands.registerCommand('sweetiebot.commitStagingGroupWithCodex', group => commit(group, true).catch(report)),
+    vscode.commands.registerCommand('sweetiebot.commitStagingGroup', group => Promise.resolve(commitNative(group)).catch(report)),
+    vscode.commands.registerCommand('sweetiebot.commitStagingGroupWithCodex', group => Promise.resolve(commitNative(group, true)).catch(report)),
     api.onDidOpenRepository(open),
     api.onDidCloseRepository(close),
     vscode.workspace.onDidChangeConfiguration(event => {
-      if (event.affectsConfiguration('sweetiebot.stagingGroups')) {
+      if (event.affectsConfiguration('sweetiebot.stagingGroups') ||
+          event.affectsConfiguration('sweetiebot.experimentalStandaloneScm')) {
         for (const state of repositories.values()) synchronize(state);
       }
     }),
