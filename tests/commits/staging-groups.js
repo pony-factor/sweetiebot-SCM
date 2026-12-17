@@ -29,6 +29,50 @@ async function fixture(run) {
   }
 }
 
+test('collapsed folder actions are offered only for eligible Sweetiebot stages', () => {
+  const { menus } = require('../../extension/package.json').contributes;
+  assert.deepEqual(menus['scm/resourceFolder/context'], [
+    { command: 'sweetiebot.moveStagingFolder',
+      when: 'scmProvider == sweetiebot.stagingGroups && scmResourceGroup =~ /^stage[12]$/',
+      group: 'inline@1' },
+    { command: 'sweetiebot.demoteStagingFolder',
+      when: 'scmProvider == sweetiebot.stagingGroups && scmResourceGroup =~ /^stage[23]$/',
+      group: 'inline@2' }
+  ]);
+});
+
+test('collapsed folders move their selected staged descendants and leave the index unchanged', () =>
+  fixture(async ({ root, git, write }) => {
+    await fs.mkdir(path.join(root, 'a', 'deep', 'more'), { recursive: true });
+    await fs.mkdir(path.join(root, 'b', 'deep'), { recursive: true });
+    await write('a/deep/more/single.txt', 'single staged\n');
+    await write('b/deep/file2.txt', 'file two staged\n');
+    await write('b/deep/file10.txt', 'file ten staged\n');
+    await write('first.txt', 'outside staged\n');
+    git('add', '.');
+    await write('b/deep/file2.txt', 'file two unstaged\n');
+    await write('b/deep/untracked.txt', 'never stage\n');
+    const initial = await snapshot(root);
+    const selection = prefix => initial.entries
+      .filter(entry => entry.paths.at(-1).startsWith(prefix)).map(entry => entry.key);
+    const index = path.join(root, '.git', 'index');
+    const before = await fs.readFile(index);
+    const first = selection('a/');
+    assert.equal(orderedEntries(initial.entries, new Map())[0].key, first[0]);
+    const one = shiftStage(initial.entries, new Map(), first, 1, false);
+    assert.deepEqual([...one], [[first[0], 2]]);
+    const sub = selection('b/');
+    const two = shiftStage(initial.entries, one, sub, 1, false);
+    assert.deepEqual([...two].sort(), [...first, ...sub].sort().map(key => [key, 2]));
+    const three = shiftStage(initial.entries, two, sub, 1, false);
+    assert.ok(sub.every(key => three.get(key) === 3));
+    assert.throws(() => shiftStage(initial.entries, three, [first[0], ...sub], 1, false), /three-stage limit/);
+    assert.deepEqual([...shiftStage(initial.entries, three, sub, -1, false)].sort(), [...two].sort());
+    assert.deepEqual(await fs.readFile(index), before);
+    assert.equal(git('diff', '--name-only'), 'b/deep/file2.txt');
+    assert.equal(git('ls-files', '--others', '--exclude-standard'), 'b/deep/untracked.txt');
+  }));
+
 test('three groups preserve other staged blobs and later unstaged edits', () => fixture(async ({root, git, write}) => {
   await write('first.txt', 'staged first\n');
   await write('second.txt', 'staged second\n');

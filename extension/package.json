@@ -173,6 +173,18 @@
         "icon": "$(arrow-down)"
       },
       {
+        "command": "sweetiebot.moveStagingFolder",
+        "title": "Increase Stage for Folder Files",
+        "category": "Sweetiebot",
+        "icon": "$(add)"
+      },
+      {
+        "command": "sweetiebot.demoteStagingFolder",
+        "title": "Decrease Stage for Folder Files",
+        "category": "Sweetiebot",
+        "icon": "$(remove)"
+      },
+      {
         "command": "sweetiebot.commitStagingGroup",
         "title": "Commit This Staging Group",
         "category": "Sweetiebot",
@@ -435,6 +447,18 @@
           "command": "sweetiebot.commitStagingGroupWithCodex",
           "when": "scmProvider == sweetiebot.stagingGroups",
           "group": "navigation@1"
+        }
+      ],
+      "scm/resourceFolder/context": [
+        {
+          "command": "sweetiebot.moveStagingFolder",
+          "when": "scmProvider == sweetiebot.stagingGroups && scmResourceGroup =~ /^stage[12]$/",
+          "group": "inline@1"
+        },
+        {
+          "command": "sweetiebot.demoteStagingFolder",
+          "when": "scmProvider == sweetiebot.stagingGroups && scmResourceGroup =~ /^stage[23]$/",
+          "group": "inline@2"
         }
       ],
       "scm/resourceState/context": [

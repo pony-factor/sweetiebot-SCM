@@ -170,7 +170,7 @@ function orderedEntries(entries, assignments) {
     a.key.localeCompare(b.key));
 }
 
-function shiftStage(entries, assignments, keys, direction = 1) {
+function shiftStage(entries, assignments, keys, direction = 1, useAnchor = true) {
   if (direction !== 1 && direction !== -1) throw new Error('Invalid stage direction.');
   const current = compactAssignments(entries, assignments);
   const ordered = orderedEntries(entries, current);
@@ -180,7 +180,7 @@ function shiftStage(entries, assignments, keys, direction = 1) {
   }
   // The very first file anchors the stack. Promoting it inserts a boundary
   // after that file and advances all files below it, preserving their order.
-  const anchor = direction === 1 && selected.size === 1 && selected.has(ordered[0].key);
+  const anchor = useAnchor && direction === 1 && selected.size === 1 && selected.has(ordered[0].key);
   const targets = anchor ? ordered.slice(1) : ordered.filter(entry => selected.has(entry.key));
   if (targets.some(entry => stageNumber(current, entry.key) + direction > 3)) {
     throw new Error('The staging stack is already at its three-stage limit.');
@@ -303,11 +303,15 @@ async function registerStagingGroups(vscode, context) {
     repositories.delete(repo);
   }
 
-  async function move(direction, ...resources) {
-    const uris = resources.flat().map(resource => resource?.resourceUri?.toString()).filter(Boolean);
+  async function move(direction, useAnchor, ...resources) {
+    const selection = resources.flat();
+    if (!selection.length) return;
+    const uris = selection.map(resource => resource?.resourceUri?.toString());
+    if (uris.some(uri => !uri)) throw new Error('Select staged files or folders from one repository.');
     const state = [...repositories.values()].find(candidate =>
       uris.length && uris.every(uri => candidate.resources.has(uri)));
-    if (!state?.snapshot || state.busy) return;
+    if (!state?.snapshot) throw new Error('Select staged files or folders from one repository.');
+    if (state.busy) return;
     const expected = state.snapshot;
     const keys = uris.map(uri => state.resources.get(uri).key);
     state.busy = true;
@@ -317,7 +321,7 @@ async function registerStagingGroups(vscode, context) {
           !state.snapshot || !sameSnapshot(expected, current) || !sameSnapshot(expected, state.snapshot)) {
         throw new Error('The staged content changed; select the files again.');
       }
-      const next = shiftStage(current.entries, state.assignments, keys, direction);
+      const next = shiftStage(current.entries, state.assignments, keys, direction, useAnchor);
       if (next.size === state.assignments.size &&
           [...next].every(([key, number]) => state.assignments.get(key) === number)) return;
       state.assignments = next;
@@ -391,8 +395,10 @@ async function registerStagingGroups(vscode, context) {
 
   context.subscriptions.push(
     vscode.commands.registerCommand('sweetiebot.commitFirstStagingGroup', uri => commitFirst(uri).catch(report)),
-    vscode.commands.registerCommand('sweetiebot.moveStagingGroup', (...args) => move(1, ...args).catch(report)),
-    vscode.commands.registerCommand('sweetiebot.demoteStagingGroup', (...args) => move(-1, ...args).catch(report)),
+    vscode.commands.registerCommand('sweetiebot.moveStagingGroup', (...args) => move(1, true, ...args).catch(report)),
+    vscode.commands.registerCommand('sweetiebot.demoteStagingGroup', (...args) => move(-1, true, ...args).catch(report)),
+    vscode.commands.registerCommand('sweetiebot.moveStagingFolder', (...args) => move(1, false, ...args).catch(report)),
+    vscode.commands.registerCommand('sweetiebot.demoteStagingFolder', (...args) => move(-1, false, ...args).catch(report)),
     vscode.commands.registerCommand('sweetiebot.commitStagingGroup', group => commit(group).catch(report)),
     vscode.commands.registerCommand('sweetiebot.commitStagingGroupWithCodex', group => commit(group, true).catch(report)),
     api.onDidOpenRepository(open),
