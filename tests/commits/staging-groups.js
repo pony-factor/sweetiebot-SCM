@@ -130,3 +130,76 @@ test('multi-selection advances just the selected files and never partly crosses 
   assert.deepEqual(stages(entries, moved), [1, 2, 3, 3]);
   assert.throws(() => shiftStage(entries, moved, ['a'], -1), /first stage/);
 });
+
+test('standalone bridge shares the real stage model, rejects stale views and commits only one stage locally', () =>
+  fixture(async ({ root, git, write }) => {
+    const { registerStagingGroups } = require('../../extension/commits/staging-groups');
+    await write('first.txt', 'first staged\n');
+    await write('second.txt', 'second staged\n');
+    await write('third.txt', 'third staged\n');
+    git('add', '.');
+    await write('second.txt', 'second unstaged\n');
+    const rootUri = { fsPath: root, scheme: 'file', toString: () => 'file://' + root };
+    const disposable = () => ({ dispose() {} });
+    const repo = { rootUri, inputBox: { value: 'native draft' },
+      state: { onDidChange: disposable }, status: async () => {} };
+    const groups = [];
+    const commands = new Map();
+    const storage = new Map();
+    let enabled = true;
+    let requests = 0;
+    const vscode = {
+      extensions: { getExtension: () => ({ activate: async () => ({ getAPI: () => ({
+        repositories: [repo], onDidOpenRepository: disposable, onDidCloseRepository: disposable
+      }) }) }) },
+      scm: { createSourceControl: () => ({ inputBox: {}, dispose() {},
+        createResourceGroup(id) { const group = { id }; groups.push(group); return group; } }) },
+      window: { showErrorMessage(message) { throw Error(message); } },
+      workspace: { getConfiguration: () => ({ get: () => enabled }), onDidChangeConfiguration: disposable },
+      Uri: { joinPath: (base, ...parts) => ({ toString: () => base + '/' + parts.join('/') }) },
+      commands: {
+        registerCommand(name, handler) { commands.set(name, handler); return disposable(); },
+        async executeCommand(name, uri, options) {
+          assert.equal(name, 'sweetiebot.queueCommit');
+          assert.equal(uri, rootUri);
+          assert.equal(options.push, false);
+          assert.equal(options.followPushCheckbox, false);
+          assert.equal(options.expectedBranch, git('branch', '--show-current'));
+          assert.deepEqual(options.groupSelection, {
+            paths: ['second.txt'], parent: git('rev-parse', 'HEAD'), fullTree: git('write-tree')
+          });
+          requests++;
+          await commitGroup(root, await snapshot(root), options.groupSelection.paths, options.message);
+          return { queued: true };
+        }
+      }
+    };
+    const context = { subscriptions: [], workspaceState: {
+      get: (key, fallback) => storage.get(key) || fallback,
+      async update(key, value) { storage.set(key, value); }
+    } };
+    await registerStagingGroups(vscode, context);
+    const model = request => commands.get('sweetiebot.stagingGroupsModel')(rootUri, request);
+    const before = await fs.readFile(path.join(root, '.git', 'index'));
+    const one = await model();
+    await model({ type: 'move', token: one.token, key: 'first.txt', direction: 1 });
+    await assert.rejects(model({ type: 'commit', token: one.token, number: 1, message: 'stale' }), /changed/);
+    const two = await model();
+    assert.deepEqual(groups.map(group => group.resourceStates.length), [1, 2, 0]);
+    await model({ type: 'move', token: two.token, key: 'second.txt', direction: 1 });
+    const three = await model();
+    assert.deepEqual(three.entries.map(entry => [entry.key, entry.number]), [
+      ['first.txt', 1], ['third.txt', 2], ['second.txt', 3]
+    ]);
+    assert.equal(three.entries[0].promote, false);
+    assert.equal(three.entries[2].promote, false);
+    assert.deepEqual(await fs.readFile(path.join(root, '.git', 'index')), before);
+    await model({ type: 'commit', token: three.token, number: 3, message: 'only stage three' });
+    assert.equal(requests, 1);
+    assert.equal(git('show', 'HEAD:second.txt'), 'second staged');
+    assert.equal(git('diff', '--cached', '--name-only'), 'first.txt\nthird.txt');
+    assert.equal(git('diff', '--name-only'), 'second.txt');
+    assert.equal(repo.inputBox.value, 'native draft');
+    enabled = false;
+    await assert.rejects(model(), /unavailable/);
+  }));

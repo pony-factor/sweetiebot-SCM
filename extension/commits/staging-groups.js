@@ -1,5 +1,6 @@
 'use strict';
 
+const { createHash } = require('node:crypto');
 const fs = require('node:fs/promises');
 const os = require('node:os');
 const path = require('node:path');
@@ -286,13 +287,60 @@ async function registerStagingGroups(vscode, context) {
     repositories.delete(repo);
   }
 
+  const stateAt = uri => [...repositories.values()].find(candidate =>
+    candidate.repo.rootUri.toString() === uri?.toString());
+  const tokenFor = state => createHash('sha256')
+    .update(JSON.stringify([state.snapshot.head, state.snapshot.branch, [...state.assignments].sort()]))
+    .update(state.snapshot.raw).digest('hex');
+
+  async function model(uri, request) {
+    const state = stateAt(uri);
+    if (!state?.provider || state.closed || !enabled(vscode, state.repo.rootUri)) {
+      throw new Error('Staging groups are unavailable; refresh Source Control and retry.');
+    }
+    if (state.busy) throw new Error('Another staging group action is still running; refresh and retry.');
+    await refresh(state);
+    if (state.busy) throw new Error('Another staging group action is still running; refresh and retry.');
+    if (!state.snapshot || !state.provider || state.closed || !enabled(vscode, state.repo.rootUri)) {
+      throw new Error('Cannot read staging groups on this branch; finish any in-progress Git operation and refresh.');
+    }
+    const token = tokenFor(state);
+    if (request === undefined) {
+      const { entries } = state.snapshot;
+      const assignments = state.assignments;
+      const ordered = orderedEntries(entries, assignments);
+      const last = ordered.at(-1);
+      const highest = last ? stageNumber(assignments, last.key) : 1;
+      return { token, entries: ordered.map((entry, index) => {
+        const number = stageNumber(assignments, entry.key);
+        return { key: entry.key, paths: entry.paths, number,
+          promote: index === 0 ? ordered.length > 1 && highest < 3 : number < 3,
+          demote: number > 1 };
+      }) };
+    }
+    if (request?.token !== token) {
+      throw new Error('The branch, staged changes, or group assignments changed; refresh and retry.');
+    }
+    if (request.type === 'move') {
+      return moveKeys(state, [request.key], request.direction);
+    }
+    if (request.type === 'commit' && [1, 2, 3].includes(request.number) &&
+        typeof request.message === 'string' && request.message.trim()) {
+      return commit(state.groups[request.number - 1], false, request.message);
+    }
+    throw new Error('Invalid staging group action.');
+  }
+
   async function move(direction, ...resources) {
     const uris = resources.flat().map(resource => resource?.resourceUri?.toString()).filter(Boolean);
     const state = [...repositories.values()].find(candidate =>
       uris.length && uris.every(uri => candidate.resources.has(uri)));
     if (!state?.snapshot || state.busy) return;
+    return moveKeys(state, uris.map(uri => state.resources.get(uri).key), direction);
+  }
+
+  async function moveKeys(state, keys, direction) {
     const expected = state.snapshot;
-    const keys = uris.map(uri => state.resources.get(uri).key);
     state.busy = true;
     try {
       const current = await snapshot(state.repo.rootUri.fsPath);
@@ -311,7 +359,7 @@ async function registerStagingGroups(vscode, context) {
     }
   }
 
-  async function commit(group, codex = false) {
+  async function commit(group, codex = false, explicitDraft) {
     const state = [...repositories.values()].find(candidate => candidate.groups.includes(group));
     if (!state?.snapshot || state.busy) return;
     const number = state.groups.indexOf(group) + 1;
@@ -321,7 +369,7 @@ async function registerStagingGroups(vscode, context) {
     state.busy = true;
     try {
       const root = state.repo.rootUri;
-      const draft = state.repo.inputBox?.value ?? '';
+      const draft = explicitDraft ?? state.repo.inputBox?.value ?? '';
       await ensureOrdinaryCommit(root.fsPath);
       const fullTree = (await git(root.fsPath, ['write-tree'])).toString().trim();
       if (state.closed || !enabled(vscode, root) ||
@@ -334,18 +382,19 @@ async function registerStagingGroups(vscode, context) {
       const result = await vscode.commands.executeCommand(
         codex ? 'sweetiebot.commitWithCodex' : 'sweetiebot.queueCommit', root, {
           message: draft, groupSelection, expectedBranch: expected.branch.replace(/^refs\/heads\//, ''),
-          followPushCheckbox: true
+          ...(explicitDraft === undefined ? { followPushCheckbox: true } : { push: false, followPushCheckbox: false })
         });
-      if (result?.cancelled) return;
+      if (result?.cancelled) return result;
       if (result?.queued !== true) {
         throw new Error('The selected group could not be queued; no all-index fallback is allowed.');
       }
-      if (draft && state.repo.inputBox?.value === draft &&
+      if (explicitDraft === undefined && draft && state.repo.inputBox?.value === draft &&
           state.snapshot?.branch === expected.branch) state.repo.inputBox.value = '';
       if (state.snapshot?.branch === expected.branch) {
         for (const entry of entries) state.assignments.delete(entry.key);
         await context.workspaceState.update(keyFor(state), [...state.assignments]);
       }
+      return result;
     } finally {
       state.busy = false;
       try { await state.repo.status(); }
@@ -373,6 +422,7 @@ async function registerStagingGroups(vscode, context) {
   }
 
   context.subscriptions.push(
+    vscode.commands.registerCommand('sweetiebot.stagingGroupsModel', model),
     vscode.commands.registerCommand('sweetiebot.commitFirstStagingGroup', uri => commitFirst(uri).catch(report)),
     vscode.commands.registerCommand('sweetiebot.moveStagingGroup', (...args) => move(1, ...args).catch(report)),
     vscode.commands.registerCommand('sweetiebot.demoteStagingGroup', (...args) => move(-1, ...args).catch(report)),

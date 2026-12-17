@@ -16,6 +16,10 @@ function activate(context, options = {}) {
     assetUri, enabled: historyEnabled, command: options.historyCommand, scheme: options.historyScheme
   });
   const prApi = () => options.companionRoot ? pullRequests.services(options.companionRoot) : undefined;
+  const grouping = root => !!options.companionRoot &&
+    vscode.workspace.getConfiguration('sweetiebot', vscode.Uri.file(root)).get('stagingGroups', false) === true;
+  const stageModel = (root, request) =>
+    vscode.commands.executeCommand("sweetiebot.stagingGroupsModel", vscode.Uri.file(root), request);
   const provider = {
     resolveWebviewView(view) {
       const webview = view.webview;
@@ -47,7 +51,9 @@ function activate(context, options = {}) {
         '<h3>Pull Requests</h3><div class="actions"><button id="findPr">Find PR</button>' +
         '<button id="createPr">Create PR</button></div><p id="prStatus" role="status"></p>' +
         '<p id="notice" role="status" aria-live="polite"></p>' +
-        '<h3>Staged Changes</h3><ul id="staged"></ul><h3>Changes</h3><ul id="changed"></ul>' +
+         '<section id="plainStaged"><h3>Staged Changes</h3><ul id="staged"></ul></section>' +
+        '<section id="stageGroups" hidden aria-label="Staging groups"></section>' +
+        '<h3>Changes</h3><ul id="changed"></ul>' +
         '<h3>Conflicts</h3><ul id="conflicts"></ul>' +
         '<script nonce="' + nonce + '" src="' + script + '"></script></body></html>';
       let disposed = false, ready = false, busy = false, selected, roots = [];
@@ -66,7 +72,15 @@ function activate(context, options = {}) {
         const state = selected ? { ...await git.status(selected), branches: await git.branches(selected),
           worktrees: await git.worktrees(selected), managed: worktrees.available(vscode) } :
           { branch: "", files: [], branches: [], worktrees: [], managed: false, detached: true };
-        if (!disposed && ticket === revision) send({ type: "state", roots, root: selected, ...state });
+        const grouped = selected ? grouping(selected) : false;
+        let stages;
+        let stageError;
+        if (grouped) {
+          try { stages = await stageModel(selected); }
+          catch { stageError = "Staging groups are unavailable on this branch. Refresh in a local Git worktree with a committed branch."; }
+        }
+        if (!disposed && ticket === revision) send({ type: "state", roots, root: selected, ...state,
+          grouped, stages, stageError });
       }
       async function handle(message) {
         if (disposed || !message || typeof message !== "object" || !scmEnabled()) return;
@@ -94,7 +108,19 @@ function activate(context, options = {}) {
             }
             if (message.type === "stage" || message.type === "unstage") {
               await git.change(root, message.type, message.file);
+            } else if (message.type === "stageMove" || message.type === "stageCommit") {
+              if (!grouping(root)) throw new Error("Enable Three staging groups before changing a staging group.");
+              const type = message.type === "stageMove" ? "move" : "commit";
+              const result = await stageModel(root, { type, token: message.token, key: message.key,
+                direction: message.direction, number: message.number, message: message.message });
+              if (type === "commit") {
+                if (result?.cancelled) return;
+                if (result?.queued !== true) throw new Error("The staging group was not queued.");
+                send({ type: "notice", text: "Staging group queued for local commit." });
+                return;
+              }
             } else if (message.type === "commit" || message.type === "both") {
+              if (grouping(root)) throw new Error("Commit a specific staging group instead of the whole index.");
               const branch = (await git.status(root)).branch;
               await git.commit(root, message.message);
               send({ type: "committed", root, branch });
