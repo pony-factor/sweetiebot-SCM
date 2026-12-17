@@ -373,7 +373,7 @@ async function run() {
     return { getAPI: () => ({ getRepository(root) { assert.equal(root, uri); return repository; } }) };
   } };
   const codexExtension = { isActive: true, async activate() {} };
-  let configuredProject = '';
+  let configuredProject = '', regularChatAllowed = true;
   let autoShareCodexChat = false;
   let nativeShareCalls = 0;
   let ludicrousMode = false;
@@ -391,7 +391,7 @@ async function run() {
   ];
   const cacheOperations = [];
   const artworkLookups = [];
-  let publicationFailure;
+  let publicationFailure, publicationResponse, publicationWrites = 0;
   let existingPullRequest;
   let repeatedStartingBase = false;
   const informationMessages = [];
@@ -457,7 +457,7 @@ async function run() {
     }
   };
   const context = { subscriptions: [], globalState: {
-    get: (key, fallback) => key === 'scmToolkit.useRegularChatForWebActions' ? true : (sharedState.get(key) ?? fallback),
+    get: (key, fallback) => key === 'scmToolkit.useRegularChatForWebActions' ? regularChatAllowed : (sharedState.get(key) ?? fallback),
     update: async (key, value) => { sharedState.set(key, value); },
   } };
   registerPullRequestCommand(vscode, context, {
@@ -497,12 +497,13 @@ async function run() {
               : { allowed: aheadBy > 0, reason: aheadBy > 0 ? 'new-starting-base' : 'no-commits' },
           ...(existingPullRequest ? { existingPullRequest } : {}) };
       }
+      publicationWrites++;
       if (publicationFailure) throw publicationFailure;
       assert.equal(input.head, 'draft', 'Publish the branch captured before checkout changed');
       assert.equal(input.expectedHeadSha, 'a'.repeat(40));
       assert.deepEqual(input.preparedDraft, { title: '🔧 Improve setup',
          body: appendSourceDetails('Keep the verified source reference.', input.source) });
-      return { url: 'https://github.com/owner/repo/pull/1' };
+      return publicationResponse ?? { number: 1, url: 'https://github.com/owner/repo/pull/1' };
     },
     readInstructions: async repositoryPath => {
       assert.equal(repositoryPath, uri.fsPath);
@@ -699,9 +700,8 @@ async function run() {
   });
   assert.equal(shownPonies.length, 0, 'Pony information appears only in the confirmation window');
   assert.equal(artworkLookups.at(-1)?.packId, 'test-pack', 'Artwork uses the selected pony without accessing a real Kefania installation');
-  assert.equal(calls.length, 3);
+  assert.equal(calls.length, 2, 'No pony chat opens before publication');
   assert.equal(calls[0].id, 'workbench.action.browser.open');
-  assert.equal(calls[2].id, 'workbench.action.browser.open');
   const browserOptions = calls[1].args[0];
   const url = new URL(browserOptions.url);
   assert.equal(url.origin, 'https://chatgpt.com');
@@ -713,6 +713,23 @@ async function run() {
   assert(openedPrompt.includes(rules));
   assert(openedPrompt.includes(chatSource.uuid));
   assert(!openedPrompt.includes('test-pack'), 'PR drafting must not receive pony metadata');
+  const publish = confirmation => fetch(confirmation, { method: 'POST',
+    headers: { Origin: new URL(confirmation).origin, 'Content-Type': 'application/json' },
+    body: JSON.stringify({title: '🔧 Improve setup', body: 'Keep the verified source reference.'}) });
+  const firstConfirmation = calls[0].args[0].url;
+  assert.equal((await fetch(firstConfirmation + '/pony', { method: 'POST',
+    headers: { Origin: new URL(firstConfirmation).origin, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ profile: 'Early result' }) })).status, 409);
+  const messagesBeforePublication = informationMessages.length;
+  repository.state.HEAD.name = 'main';
+  assert.equal((await publish(firstConfirmation)).status, 200);
+  repository.state.HEAD.name = 'draft';
+  assert.equal(informationMessages.length, messagesBeforePublication);
+  assert.equal(calls.length, 3, 'Exactly one independent chat opens after verified publication');
+  await fetch(firstConfirmation);
+  assert.equal((await publish(firstConfirmation)).status, 200);
+  assert.equal(publicationWrites, 1, 'Retrying a published draft never writes another PR');
+  assert.equal(calls.length, 3, 'Reopening and retrying never launches a second chat');
   const profileUrl = new URL(calls[2].args[0].url);
   const profilePrompt = new URLSearchParams(profileUrl.hash.slice(1)).get('q');
   assert(profilePrompt.includes('test-pack'));
@@ -727,7 +744,8 @@ async function run() {
   assert.match(openedPrompt, /primary sources/);
   assert.match(openedPrompt, /Sweetiebot handles publication and any required disclosure image locally/);
   assert.equal(calls[2].args[0].openToSide, true, 'Pony research opens beside the PR draft');
-  const firstConfirmation = calls[0].args[0].url;
+  assert.match(profilePrompt, /https:\/\/github\.com\/owner\/repo\/pull\/1/);
+  assert.match(profilePrompt, /do not access, create, edit, comment on, merge, or reopen/i);
   const savedProfile = 'Berry Punch — sourced profile with https://example.org/pony';
   await fetch(firstConfirmation + '/pony', { method: 'POST',
     headers: { Origin: new URL(firstConfirmation).origin, 'Content-Type': 'application/json' },
@@ -740,6 +758,8 @@ async function run() {
     && item.pony.references?.length === 2), 'Collected profile retains its indexed references');
   calls.length = 0;
   await callback(uri, { branch: 'draft', remote: 'origin', base: 'main', source: chatSource });
+  assert.equal(calls.length, 2, 'A cache hit still waits for PR creation');
+  assert.equal((await publish(calls[0].args[0].url)).status, 200);
   assert.deepEqual(calls.map(call => call.id), [
     'workbench.action.browser.open', 'workbench.action.browser.open', 'workbench.action.browser.open'
   ], 'Cache hits open an independent artwork-only research tab');
@@ -754,7 +774,7 @@ async function run() {
   ludicrousMode = true;
   assert.equal((await (await fetch(cachedConfirmation + '/state')).json()).ludicrousMode, true, 'The Kefania dialog reads the current magic-wand preference');
   ludicrousMode = false;
-  assert.equal(cachedState.draft, undefined, 'PR drafting remains independent');
+  assert.equal(cachedState.draft.title, '🔧 Improve setup', 'Research cannot replace the PR draft');
   assert.equal(cachedState.artworkRefreshPending, true);
   const priorPuts = cacheOperations.filter(item => item.action === 'put').length;
   const artMarkdown = '[![Artist](https://example.com/new.png)](https://example.com/new-post)';
@@ -768,17 +788,9 @@ async function run() {
   assert.equal(enrichedState.artworkRefreshPending, false);
   assert.equal(cacheOperations.filter(item => item.action === 'put').length, priorPuts, 'Enrichment cannot overwrite the saved biography');
   cachedProfile = undefined;
-  const draftPath = openedPrompt.match(/http:\/\/127\.0\.0\.1:\d+(\/kefania-draft\/[0-9a-f-]{36})/)[1];
   assert.equal(browserOptions.openToSide, false);
   calls.length = 0;
-  repository.state.HEAD.name = 'main';
-  const messagesBeforePublication = informationMessages.length;
-  await uriHandler.handleUri({ path: draftPath, query: new URLSearchParams({ title: '🔧 Improve setup', body: 'Keep the verified source reference.' }).toString() });
-  repository.state.HEAD.name = 'draft';
-  assert.equal(calls.length, 0, 'Publication stays on the confirmation page');
-  assert.equal(informationMessages.length, messagesBeforePublication, 'Publication does not interrupt the independent confirmation window with a success toast');
-  calls.length = 0;
-  await uriHandler.handleUri({ path: draftPath, query: 'title=Replay&body=Replay' });
+  await uriHandler.handleUri({ path: new URL(firstConfirmation).pathname, query: 'title=Replay&body=Replay' });
   assert.equal(calls.length, 0, 'A consumed draft must never publish twice');
 
   assert.equal((await eligibilityCallback(uri, {
@@ -881,6 +893,7 @@ async function run() {
   assert.equal(new URL(calls[1].args[0].url).pathname, '/g/g-p-test123/project');
   assert.equal(new URLSearchParams(new URL(calls[1].args[0].url).hash.slice(1)).get('sweetiebot_pr'), '1');
   assert.match(new URLSearchParams(new URL(calls[1].args[0].url).hash.slice(1)).get('q'), /"draft"/);
+  assert.equal((await publish(calls[0].args[0].url)).status, 200);
   const scopedPonyUrl = new URL(calls[2].args[0].url);
   assert.equal(scopedPonyUrl.pathname, '/g/g-p-test123/project',
     'Independent pony research must use the configured ChatGPT project, too');
@@ -890,6 +903,8 @@ async function run() {
   assert.match(new URLSearchParams(scopedPonyUrl.hash.slice(1)).get('q'), /test-pack/);
   configuredProject = '';
 
+  calls.length = 0;
+  await callback(uri, { branch: 'draft', remote: 'origin', base: 'main', source: chatSource });
   const failedPublicationUrl = calls[0].args[0].url;
   publicationFailure = new Error('Remote head changed');
   await fetch(failedPublicationUrl + '/draft', { method: 'POST', headers: { Origin: new URL(failedPublicationUrl).origin, 'Content-Type': 'application/json' }, body: JSON.stringify({ title: '🔧 Improve setup', body: 'Keep the verified source reference.' }) });
@@ -897,14 +912,43 @@ async function run() {
   const publicationState = await (await fetch(failedPublicationUrl + '/state')).json();
   assert.equal(publicationState.publishing, false, 'Unanswered error notifications cannot block completion');
   assert.equal(publicationState.errors.publish, publicationFailure.message);
+  assert.equal(calls.length, 2, 'A failed publication never launches pony research');
   publicationFailure = undefined;
+
+  calls.length = 0;
+  await callback(uri, { branch: 'draft', remote: 'origin', base: 'main', source: chatSource });
+  publicationResponse = { url: 'https://github.com/owner/repo/pull/1' };
+  await publish(calls[0].args[0].url);
+  assert.equal(calls.length, 2, 'An unverified response does not launch pony research');
+  publicationResponse = undefined;
+
+  calls.length = 0;
+  regularChatAllowed = false;
+  await callback(uri, { branch: 'draft', remote: 'origin', base: 'main', source: chatSource });
+  assert.equal(calls.length, 0, 'Cancelling project selection must never open a fallback chat');
+  regularChatAllowed = true;
+
+  calls.length = 0;
+  await callback(uri, { branch: 'draft', remote: 'origin', base: 'main', source: chatSource });
+  const isolationConfirmation = calls[0].args[0].url;
+  const openWithoutPony = vscode.commands.executeCommand;
+  vscode.commands.executeCommand = async (id, ...args) => {
+    if (id === 'workbench.action.browser.open') throw Error('Pony research browser unavailable');
+    return openWithoutPony(id, ...args);
+  };
+  const beforeFailure = publicationWrites;
+  assert.equal((await publish(isolationConfirmation)).status, 200);
+  const isolationState = await (await fetch(isolationConfirmation + '/state')).json();
+  assert.match(isolationState.errors.pony, /Pony research browser unavailable/);
+  assert.equal(isolationState.result.number, 1, 'A research launch failure cannot undo publication');
+  assert.equal((await publish(isolationConfirmation)).status, 200);
+  assert.equal(publicationWrites, beforeFailure + 1);
+  vscode.commands.executeCommand = openWithoutPony;
 
   contextFailure = new Error('Published comparison unavailable');
   calls.length = 0;
   await callback(uri, { branch: 'draft', remote: 'origin', base: 'main', source: chatSource });
-  assert.equal(calls.length, 2, 'Pony research and confirmation still open when PR preparation fails');
-  const independentPrompt = new URLSearchParams(new URL(calls[1].args[0].url).hash.slice(1)).get('q');
-  assert(independentPrompt.includes('test-pack'));
+  assert.equal(calls.length, 1, 'Only confirmation opens when PR preparation fails');
   const failedState = await (await fetch(calls[0].args[0].url + '/state')).json();
   assert.equal(failedState.errors.draft, contextFailure.message);
   contextFailure = undefined;
@@ -993,26 +1037,24 @@ async function run() {
   }
   assert.equal(typeof releaseCommits, 'function');
   assert.equal(contextReads, beforeWaitReads, 'Do not capture provisional commit evidence');
-  assert.equal(calls.length, 2, 'Confirmation and independent pony research open before commit naming finishes');
+  assert.equal(calls.length, 1, 'Only confirmation opens before commit naming finishes');
   const waitingUrl = calls[0].args[0].url + '/state';
   const waitingState = await (await fetch(waitingUrl)).json();
   assert.equal(waitingState.waitingForCommits, true);
   assert.equal(waitingState.draftStopped, undefined);
-  const waitingPrompt = new URLSearchParams(new URL(calls[1].args[0].url).hash.slice(1)).get('q');
-  assert(waitingPrompt.includes('test-pack'));
   releaseCommits();
   await waitingPR;
   assert.equal(contextReads, beforeWaitReads + 1, 'Read fresh published evidence after commit naming and push');
   assert.equal((await (await fetch(waitingUrl)).json()).waitingForCommits, false);
-  assert.equal(calls.length, 3, 'Launch PR drafting once the commit is ready');
-  const readyPrompt = new URLSearchParams(new URL(calls[2].args[0].url).hash.slice(1)).get('q');
+  assert.equal(calls.length, 2, 'Launch PR drafting once the commit is ready');
+  const readyPrompt = new URLSearchParams(new URL(calls[1].args[0].url).hash.slice(1)).get('q');
   assert(readyPrompt.includes('headSha'));
   calls.length = 0;
   commitWait = async () => { throw new Error('Commit naming paused'); };
   const failedWaitReads = contextReads;
   await callback(uri, { branch: 'draft', base: 'main', remote: 'origin', source: chatSource });
   assert.equal(contextReads, failedWaitReads, 'A failed commit never starts drafting from provisional evidence');
-  assert.equal(calls.length, 2, 'Keep confirmation and independent pony research on a paused commit');
+  assert.equal(calls.length, 1, 'Keep only confirmation on a paused commit');
   const pausedState = await (await fetch(calls[0].args[0].url + '/state')).json();
   assert.equal(pausedState.errors.draft, 'Commit naming paused');
   assert.equal(pausedState.waitingForCommits, false);
@@ -1026,7 +1068,7 @@ async function run() {
   const beforeEnqueueRace = contextReads;
   await callback(uri, { branch: 'draft', base: 'main', remote: 'origin', source: chatSource });
   assert.equal(contextReads, beforeEnqueueRace + 2, 'Discard the empty comparison and reread after the new push');
-  assert.equal(calls.length, 3, 'Launch drafting from the new comparison without stopping the window');
+  assert.equal(calls.length, 2, 'Launch drafting from the new comparison without stopping the window');
   const racedState = await (await fetch(calls[0].args[0].url + '/state')).json();
   assert.equal(racedState.draftStopped, undefined);
   assert.equal(racedState.waitingForCommits, false);
@@ -1044,14 +1086,14 @@ async function run() {
   const beforeStaleComparison = contextReads;
   await callback(uri, { branch: 'draft', base: 'main', remote: 'origin', source: chatSource });
   assert.equal(contextReads, beforeStaleComparison + 2, 'Retry an empty comparison for the pre-push head');
-  assert.equal(calls.length, 3, 'A stale empty comparison cannot stop PR drafting');
+  assert.equal(calls.length, 2, 'A stale empty comparison cannot stop PR drafting');
   publishedHead = previousHead;
   calls.length = 0;
   commitWait = async () => {};
   aheadBy = 0;
   const skippedAfterWait = await callback(uri, { branch: 'draft', base: 'main', remote: 'origin', source: chatSource });
   assert.equal(skippedAfterWait.reason, 'no-commits');
-  assert.equal(calls.length, 2, 'No drafting chat opens after an empty published comparison');
+  assert.equal(calls.length, 1, 'No drafting chat opens after an empty published comparison');
   const stoppedState = await (await fetch(calls[0].args[0].url + '/state')).json();
   assert.match(stoppedState.draftStopped, /No published commits on draft ahead of main/);
   assert.equal(stoppedState.errors.draft, undefined);

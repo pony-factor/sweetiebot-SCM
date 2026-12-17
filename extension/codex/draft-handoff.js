@@ -105,6 +105,16 @@ async function createDraftHandoff(publish) {
       const result = await publish({path: `/kefania-draft/${id}`, query: new URLSearchParams(state.draft).toString()});
       if (!result?.url) throw new Error('PR could not be published. Check the VS Code notification and GitHub.');
       state.result = result;
+      if (state.pony && !result.existing && Number.isSafeInteger(result.number) && result.number > 0
+          && new RegExp('^https://github[.]com/[^/]+/[^/]+/pull/' + result.number + '$').test(result.url)
+          && typeof state.onPublished === 'function') {
+        state.ponyResearchAuthorized = true;
+        state.artworkRefreshPending = Boolean(state.profile && state.artworkRefreshRequested);
+        void Promise.resolve().then(() => state.onPublished(result)).catch(error => {
+          state.artworkRefreshPending = false;
+          state.errors.pony = String(error?.message || error);
+        });
+      }
       return result;
     } catch (error) { state.errors.publish = error.message; throw error; }
     finally { state.publishing = false; }
@@ -219,6 +229,7 @@ async function createDraftHandoff(publish) {
       }
       let newPonyProfile = false;
       if (kind === 'pony') {
+        if (state.onPublished && !state.ponyResearchAuthorized) return fail(409, 'Publish the pull request before collecting pony research.');
         if (!validPonyProfile(input.profile)) return fail(400, 'Invalid pony profile. Use standard Markdown and complete linked HTTPS image syntax.');
         if (state.profile && state.artworkRefreshRequested) {
           if (state.ponyArt !== undefined) return json(200, { collected: kind });
@@ -287,7 +298,7 @@ async function createDraftHandoff(publish) {
       const state = drafts.get(id);
       return Boolean(state && !state.draftStopped && (state.publishing || (!state.attempted && state.expires > Date.now())));
     },
-    register(id, {pony, profile, waitingForCommits = false, artwork = [], artworkRefreshPending = false, onArtwork, onResult, onClose, onMerge, onReadCI, decorateDraft, onMergePreservingCommits, onMergeLocalSigned, onMergeHelp, autoPublish = false, closeAfterMerge = false, ludicrousMode = false, showKefaniaCloseButton = true, kefaniaCloseButtonPosition, kefaniaCloseButtonLeft = true, appearance} = {}) { const registeredAt = Date.now(); drafts.set(id, {pony, profile, waitingForCommits, artwork, artworkRefreshPending: Boolean(profile && artworkRefreshPending), artworkRefreshRequested: Boolean(profile && artworkRefreshPending), artworkAttempts: new Set(), onArtwork, onResult, onClose, onMerge, onReadCI, decorateDraft, onMergePreservingCommits, onMergeLocalSigned, onMergeHelp, autoPublish, closeAfterMerge, ludicrousMode, showKefaniaCloseButton, kefaniaCloseButtonPosition: kefaniaCloseButtonPosition ?? (kefaniaCloseButtonLeft === false ? 'right' : 'left'), appearance, errors: {}, registeredAt, expires: registeredAt + DRAFT_IDLE_MS}); },
+    register(id, {pony, profile, waitingForCommits = false, artwork = [], artworkRefreshPending = false, onArtwork, onResult, onPublished, onClose, onMerge, onReadCI, decorateDraft, onMergePreservingCommits, onMergeLocalSigned, onMergeHelp, autoPublish = false, closeAfterMerge = false, ludicrousMode = false, showKefaniaCloseButton = true, kefaniaCloseButtonPosition, kefaniaCloseButtonLeft = true, appearance} = {}) { const registeredAt = Date.now(); drafts.set(id, {pony, profile, waitingForCommits, artwork, artworkRefreshPending: Boolean(profile && artworkRefreshPending && !onPublished), artworkRefreshRequested: Boolean(profile && artworkRefreshPending), artworkAttempts: new Set(), onArtwork, onResult, onPublished, onClose, onMerge, onReadCI, decorateDraft, onMergePreservingCommits, onMergeLocalSigned, onMergeHelp, autoPublish, closeAfterMerge, ludicrousMode, showKefaniaCloseButton, kefaniaCloseButtonPosition: kefaniaCloseButtonPosition ?? (kefaniaCloseButtonLeft === false ? 'right' : 'left'), appearance, errors: {}, registeredAt, expires: registeredAt + DRAFT_IDLE_MS}); },
     setWaitingForCommits(id, waiting) { const state = drafts.get(id); if (state) state.waitingForCommits = waiting; },
     stopDraft(id, message) { const state = drafts.get(id); if (state) state.draftStopped = message; },
     reportError(id, kind, error) { const state = drafts.get(id); if (state) { state.errors[kind] = String(error); if (kind === 'pony') state.artworkRefreshPending = false; } },

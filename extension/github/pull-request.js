@@ -937,6 +937,19 @@ function registerPullRequestCommand(vscode, context, dependencies = {}) {
     localHandoff.register(draftId, { pony, profile: cachedProfile, artwork, artworkRefreshPending: Boolean(cachedProfile),
       waitingForCommits: Boolean(waitForCommits),
       onArtwork: artworkCache?.save,
+      onPublished: pony ? async result => {
+        const readOnlyContext = 'Published PR (reference only; do not access, create, edit, comment on, merge, or reopen any GitHub PR): ' + result.url;
+        const workflow = boundedLaunch(() => [
+          readOnlyContext,
+          cachedProfile ? ponyArtworkPrompt(pony, cachedProfile, artwork, profileCallback)
+            : ponyPrompt(pony, instructions, profileCallback),
+        ].join('\n\n'), prompt => chatgptPullRequestUrl(prompt, projectUrl, profileCallback));
+        closers.set('pony', await openWorkflow(vscode, workflow.url, { openToSide: closers.has('draft') }));
+        const timer = setTimeout(() => localHandoff.reportError(draftId, 'pony',
+          'Pony research did not return a result within 20 minutes. Its chat remains available for review.'), 1200000);
+        timer.unref?.();
+        timers.set('pony', timer);
+      } : undefined,
       ludicrousMode,
       appearance: async () => {
         if (!vscode.workspace.getConfiguration('sweetiebot').get('kefaniaUseThemeColors', true)) return null;
@@ -1033,10 +1046,6 @@ function registerPullRequestCommand(vscode, context, dependencies = {}) {
       });
     });
     if (!waitForCommits) prepareDraft();
-    if (pony) prepare('pony', () => boundedLaunch(() => cachedProfile
-      ? ponyArtworkPrompt(pony, cachedProfile, artwork, profileCallback)
-      : ponyPrompt(pony, instructions, profileCallback),
-      prompt => chatgptPullRequestUrl(prompt, projectUrl, profileCallback)));
     for (const [id, draft] of pendingDrafts) if (draft.expires < Date.now()) pendingDrafts.delete(id);
     if (evidence) pendingDrafts.set(draftId, { root, drafting, input: { ...input, expectedHeadSha: evidence.headSha }, expires: Date.now() + 3600000 });
     try {
