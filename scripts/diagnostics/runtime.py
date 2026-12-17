@@ -32,6 +32,7 @@ import re
 MAX_LOG_BYTES = 1024 * 1024
 BACKUP_COUNT = 3
 FIELDS = frozenset({
+    "verification_stage", "verification_category",
     "model", "attempt", "attempts", "reason", "outcome", "error_type",
     "http_status", "duration_ms", "rule", "title", "explanation",
     "repository", "job_id", "commit_sha",

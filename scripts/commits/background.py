@@ -48,6 +48,23 @@ PARALLEL_JOBS = 6
 COMPLETED_JOB_RETENTION_DAYS = 60
 
 
+def measure(stage, category, operation, *args, **kwargs):
+    """Time only named safety checks; do not serialize args, results or errors."""
+    if os.environ.get('SWEETIEBOT_COMMIT_TIMINGS') != '1':
+        return operation(*args, **kwargs)
+    started = time.perf_counter_ns()
+    outcome = 'error'
+    try:
+        result = operation(*args, **kwargs)
+        code = getattr(result, 'returncode', 0)
+        outcome = 'success' if code == 0 else 'nonzero'
+        return result
+    finally:
+        log_event('background_commit', 'verification_timing', verification_stage=stage,
+                  verification_category=category, duration_ms=max(0, (time.perf_counter_ns() - started) // 1000000),
+                  outcome=outcome)
+
+
 def transient_network_error(error):
     message = str(error).lower()
     return any(fragment in message for fragment in (
@@ -284,15 +301,20 @@ def linear_branch_extension(previous, actual):
     error = 'The branch advanced outside the queued commits; background work was paused.'
     if actual == previous:
         return []
-    if not actual or git('merge-base', '--is-ancestor', previous, actual, check=False).returncode:
+    if not actual:
         raise RuntimeError(error)
-    extension = git('rev-list', '--reverse', previous + '..' + actual).splitlines()
+    # Reading immutable commit IDs, parents and subjects together avoids two
+    # subprocesses per commit. Proving every parent, including both endpoints,
+    # is stronger than a separate reachability walk.
+    rows = measure('branch_history', 'local_git', git, 'log', '--reverse', '--no-show-signature', '--no-notes', '--no-color',
+                   '--format=%H%x00%P%x00%s', previous + '..' + actual)
     parent = previous
-    for sha in extension:
-        subject = git('show', '-s', '--format=%s', sha)
-        if (git('show', '-s', '--format=%P', sha) != parent
-                or re.fullmatch(PLACEHOLDER_SUBJECT_PATTERN, subject)):
+    extension = []
+    for row in rows.split('\n') if rows else ():
+        sha, recorded_parent, subject = row.split('\x00', 2)
+        if recorded_parent != parent or re.fullmatch(PLACEHOLDER_SUBJECT_PATTERN, subject):
             raise RuntimeError(error)
+        extension.append(sha)
         parent = sha
     if parent != actual:
         raise RuntimeError(error)
@@ -311,7 +333,7 @@ def remote_contains_commit(job, sha):
     error = ('Cannot verify whether queued commits are published; '
              'background finalization was paused to preserve shared history.')
     try:
-        result = git('ls-remote', '--refs', remote, destination, check=False, timeout=8)
+        result = measure('published_history', 'network', git, 'ls-remote', '--refs', remote, destination, check=False, timeout=8)
     except subprocess.TimeoutExpired:
         raise RemoteVerificationUnavailable(error) from None
     if result.returncode:
@@ -327,13 +349,14 @@ def remote_contains_commit(job, sha):
     if not re.fullmatch(r'[0-9a-f]{40}|[0-9a-f]{64}', tip):
         raise RuntimeError(error)
     if git('cat-file', '-e', tip + '^{commit}', check=False).returncode:
-        result = git('fetch', '--no-tags', '--no-write-fetch-head', remote, tip,
-                     check=False, timeout=8)
+        result = measure('published_history', 'network', git, 'fetch', '--no-tags', '--no-write-fetch-head',
+                         remote, tip, check=False, timeout=8)
         if result.returncode:
             if transient_network_error(result.stderr):
                 raise RemoteVerificationUnavailable(error)
             raise RuntimeError(error)
-    return git('merge-base', '--is-ancestor', sha, tip, check=False).returncode == 0
+    return measure('published_history', 'local_git', git, 'merge-base', '--is-ancestor', sha, tip,
+                   check=False).returncode == 0
 
 
 def require_unpublished_extension(job, extension):
@@ -344,17 +367,22 @@ def require_unpublished_extension(job, extension):
                            'that published history; no force-push was attempted.')
 
 def captured_chain(marker, branch, *, allow_extension=False, allow_finalized_advance=False):
-    entries = [entry for entry in queue_entries(marker)
-               if read_journal(Path(entry['directory']) / 'job.json')['branch'] == branch]
-    jobs = [read_journal(Path(entry['directory']) / 'job.json') for entry in entries]
+    def branch_jobs():
+        candidates = [(entry, read_journal(Path(entry['directory']) / 'job.json'))
+                      for entry in queue_entries(marker)]
+        if any(not job for _, job in candidates):
+            raise RuntimeError('A queued local commit is incomplete or its branch changed.')
+        return [(entry, job) for entry, job in candidates if job['branch'] == branch]
+    pairs = measure('commit_ordering', 'queue', branch_jobs)
+    entries = [entry for entry, _ in pairs]
+    jobs = [job for _, job in pairs]
     actual = branch_tip(branch)
     if not jobs or any(not job or not job.get('sha') or job['branch'] != branch for job in jobs):
         raise RuntimeError('A queued local commit is incomplete or its branch changed.')
     previous = jobs[0]['parent']
     for job in jobs:
-        if (job['parent'] != previous
-                or git('show', '-s', '--format=%P', job['sha']) != previous
-                or git('show', '-s', '--format=%T', job['sha']) != job['tree']):
+        if (job['parent'] != previous or measure('commit_integrity', 'local_git', git, 'show', '-s',
+                '--format=%T%x00%P', job['sha']) != job['tree'] + '\x00' + previous):
             raise RuntimeError('The queued commit chain changed; background work was paused.')
         previous = job['sha']
     if actual != previous:
@@ -364,10 +392,11 @@ def captured_chain(marker, branch, *, allow_extension=False, allow_finalized_adv
                 and not job.get('replacement_sha') for job in jobs)):
             # Publication does not rename or reparent commits. A completed queued
             # chain may be followed by ordinary external commits or merges.
-            if (not actual or git('merge-base', '--is-ancestor', previous, actual,
-                                  check=False).returncode):
+            if (not actual or measure('branch_history', 'local_git', git, 'merge-base', '--is-ancestor',
+                                      previous, actual, check=False).returncode):
                 raise RuntimeError('The branch advanced outside the queued commits; background work was paused.')
-            subjects = git('log', '--format=%s', previous + '..' + actual).splitlines()
+            subjects = measure('unfinished_titles', 'local_git', git, 'log', '--format=%s',
+                               previous + '..' + actual).splitlines()
             if any(re.fullmatch(PLACEHOLDER_SUBJECT_PATTERN, subject)
                    for subject in subjects):
                 raise RuntimeError('The branch contains unfinished commit messages; background work was paused.')
@@ -1788,7 +1817,7 @@ def work(directory, commit_only=False):
                     if (not isinstance(remote, str) or remote.startswith('-')
                             or git('remote', 'get-url', remote, check=False).returncode != 0):
                         raise RuntimeError('Configure the push remote before publishing the queued commit.')
-                    retry_network_read(lambda: require_unmerged(job['branch'], remote))
+                    retry_network_read(lambda: measure('merged_pr', 'github_lookup', require_unmerged, job['branch'], remote))
                 except RuntimeError:
                     # A checkbox change during the remote guard can still stop
                     # publication without turning a saved local commit into a failure.
@@ -1818,7 +1847,7 @@ def work(directory, commit_only=False):
                 publish_sha = job.get('publish_sha', job['sha'])
                 if job.get('expected_push_review'):
                     env['SWEETIEBOT_EXPECTED_PUSH_REVIEW'] = job['expected_push_review']
-                result = git('-c', 'credential.interactive=false', 'push', '--porcelain', job['remote'],
+                result = measure('remote_publication', 'network', git, '-c', 'credential.interactive=false', 'push', '--porcelain', job['remote'],
                              publish_sha + ':' + job['destination'], check=False, timeout=540, env=env)
                 if result.returncode:
                     permanent = permanent_push_error(job, result)
@@ -1828,17 +1857,18 @@ def work(directory, commit_only=False):
                         log_event('background_commit', 'push_pending', outcome='retry')
                         return
                     # A later finalized job may already have published this one.
-                    published = git('ls-remote', job['remote'], job['destination'], check=False, timeout=30)
+                    published = measure('remote_publication', 'network', git, 'ls-remote', job['remote'],
+                                        job['destination'], check=False, timeout=30)
                     tip = published.stdout.split()[0] if published.returncode == 0 and published.stdout.strip() else ''
                     included = tip and git('merge-base', '--is-ancestor', publish_sha, tip, check=False).returncode == 0
                     if included and job.get('published_title_unapplied'):
                         adopt_published_fast_forward(job, tip)
                     if not included:
                         if push_needs_sync(result):
-                            if not sync_with_lindsey(job, tip):
+                            if not measure('remote_publication', 'lindsey_recovery', sync_with_lindsey, job, tip):
                                 return
                             # One recovery attempt per push; never force-push.
-                            result = git('-c', 'credential.interactive=false', 'push', '--porcelain',
+                            result = measure('remote_publication', 'network', git, '-c', 'credential.interactive=false', 'push', '--porcelain',
                                          job['remote'], job.get('publish_sha', job['sha']) + ':' + job['destination'],
                                          check=False, timeout=540, env=env)
                             if result.returncode:

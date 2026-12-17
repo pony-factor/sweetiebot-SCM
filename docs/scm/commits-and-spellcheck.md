@@ -123,3 +123,9 @@ Markdown code, links, author quotes, protected terminology, file paths and model
 Evidence: [commit wrapper](../../scripts/commits/ai.py), [co-author bridge](../../extension/commits/codex/manual.js), [filename preview](../../extension/commits/spellcheck/filename.js), [post-commit implementation](../../scripts/commits/post-spellcheck.py). See [troubleshooting](../troubleshooting.md).
 
 If a finalized push pauses because the branch moved, recovery checks the live remote. When local and remote tips match and both exclude the old queued commit, Sweetiebot cancels that superseded push and retains its complete commit under `refs/sweetiebot/recovery/<job-id>/superseded-branch`. The job records the recovery ref and cancellation reason. Recovery preserves the index and working files; offline, unfinished, active, or divergent cases stay paused.
+
+### Commit & Push verification timing
+
+Launch VS Code with `SWEETIEBOT_COMMIT_TIMINGS=1` to collect opt-in `verification_timing` events from the local worker. Each event is one invocation: count rows by stage and category for call counts, and use `duration_ms` for wall-clock distributions. Repeated network or GitHub lookup rows show additional attempts. A stage that is skipped by a path emits no row. The timing code does not record commands, arguments, output, commit messages, or credentials; these measurements do not include GitHub Actions queue time.
+
+In a local eight-descendant real Git fixture (40 alternating paired runs), the history check went from 18 Git invocations to one, from 29.59 ms median / 34.34 ms p95 to 1.75 ms median / 2.12 ms p95. This isolates history validation; it is not an end-to-end or live network benchmark. The pre-rewrite remote publication check and pre-push merged-PR guard still run against fresh state.

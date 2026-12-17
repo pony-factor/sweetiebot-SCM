@@ -38,6 +38,42 @@ from tests.fixtures.background_commit_support import BackgroundCommitFixture
 
 
 class BackgroundCommitRecoveryTests(BackgroundCommitFixture):
+    def test_verification_timings_are_opt_in_and_omit_operation_details(self):
+        with patch.dict(os.environ, {'SWEETIEBOT_COMMIT_TIMINGS': '0'}):
+            self.assertEqual(worker.measure('commit_integrity', 'local_git', str, 'private content'),
+                             'private content')
+            log = self.root / 'events.log'
+            self.assertFalse(log.exists())
+        with patch.dict(os.environ, {'SWEETIEBOT_COMMIT_TIMINGS': '1'}):
+            with self.assertRaisesRegex(ValueError, 'private failure'):
+                def fail(value):
+                    raise ValueError(value)
+                worker.measure('remote_publication', 'network', fail, 'private failure')
+        data = log.read_text()
+        self.assertNotIn('private', data)
+        timing = json.loads(data)
+        self.assertEqual(timing['verification_stage'], 'remote_publication')
+        self.assertEqual(timing['verification_category'], 'network')
+        self.assertEqual(timing['outcome'], 'error')
+        self.assertGreaterEqual(timing['duration_ms'], 0)
+
+    def test_immutable_linear_history_uses_one_git_process_and_still_rejects_unsafe_history(self):
+        self.git('commit', '-qm', 'Original')
+        start = self.git('rev-parse', 'HEAD')
+        expected = []
+        for idx in range(8):
+            self.git('commit', '--allow-empty', '-qm', f'Follow-up {idx}')
+            expected.append(self.git('rev-parse', 'HEAD'))
+        with patch.object(worker, 'git', wraps=worker.git) as git:
+            self.assertEqual(worker.linear_branch_extension(start, expected[-1]), expected)
+            self.assertEqual(git.call_count, 1)
+        with self.assertRaisesRegex(RuntimeError, 'branch advanced'):
+            worker.linear_branch_extension(expected[-1], start)
+        self.git('switch', '-qc', 'other', start)
+        self.git('commit', '--allow-empty', '-qm', 'Divergent branch')
+        with self.assertRaisesRegex(RuntimeError, 'branch advanced'):
+            worker.linear_branch_extension(expected[-1], self.git('rev-parse', 'HEAD'))
+
     def test_legacy_ollama_retirement_preserves_settings_and_resumes_pending_commit(self):
         import plistlib
         from types import SimpleNamespace
