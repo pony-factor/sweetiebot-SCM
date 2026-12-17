@@ -486,6 +486,26 @@ async function finishFileTransfer(vscode, destination, gitDirectory, workspace, 
   }
 }
 
+async function openWithoutCodexHandoff(vscode, root, destination, options, error, beforeOpen) {
+  if (error?.code !== 'SWEETIEBOT_CODEX_VIEW_UNAVAILABLE' || root === destination) return false;
+  const accept = 'Open Branch in New Window';
+  const choice = await vscode.window?.showWarningMessage?.(
+    error.message, { modal: true, detail: 'Open the branch separately. The original window, chat, attachments, queued messages, pending edits and any running task stay in their original checkout.' },
+    accept
+  );
+  if (choice !== accept) return false;
+  const run = options.run || git;
+  const registered = worktreeLocations(await run(['-C', root, 'worktree', 'list', '--porcelain', '-z']))
+    .get(options.branch);
+  if (!registered || await fs.realpath(registered).catch(() => null) !== await fs.realpath(destination).catch(() => null)
+      || await run(['-C', destination, 'branch', '--show-current']).catch(() => '') !== options.branch)
+    throw Error('The destination branch changed. Retry without moving the original checkout.');
+  await beforeOpen?.();
+  // Never copy, adopt, resume, interrupt, or rebind any work on this route.
+  await openFolders(vscode, [{ path: destination }], { ...options, prepare: undefined, forceNewWindow: true });
+  return true;
+}
+
 async function switchRepository(vscode, root, destination, options) {
   let handoff;
   try {
@@ -500,6 +520,7 @@ async function switchRepository(vscode, root, destination, options) {
   } catch (error) {
     if (handoff) await vscode.commands.executeCommand('sweetiebot.codex.resumeWorkspaceHandoff',
       { ...handoff, destination: root }).catch(() => {});
+    if (!handoff && await openWithoutCodexHandoff(vscode, root, destination, options, error)) return true;
     throw error;
   }
 }
@@ -544,7 +565,7 @@ async function routeBranch(vscode, repository, { branch, create = false, adoptEx
   if (branch === 'main') {
     const main = await mainRoot(root, { ...options, allowLinkedMain: true, vscode });
     if (root === main && current === 'main') return true;
-    await switchRepository(vscode, root, main, options);
+    await switchRepository(vscode, root, main, { ...options, branch });
     return true;
   }
   if (!create && current === branch) return true;
@@ -669,6 +690,12 @@ async function routeBranch(vscode, repository, { branch, create = false, adoptEx
     prepared.timing('Branch routing total', started);
     return true;
   } catch (error) {
+    if (added && !opened && !handoff && !forkScript && !expectedTip &&
+        await openWithoutCodexHandoff(vscode, root, destination, { ...options, branch }, error, async () => {
+          await fs.writeFile(path.join(directory, '.sweetiebot-workspace.json'), JSON.stringify({
+            version: 1, kind: 'topic-worktree', repositories: [path.basename(original)]
+          }, null, 2) + '\n');
+        })) return true;
     if (!opened) {
       if (destinationGit) await fs.rm(path.join(destinationGit, FILE_TRANSFER), { force: true }).catch(() => {});
       if (handoff) {

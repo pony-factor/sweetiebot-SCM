@@ -24,11 +24,20 @@ function handoffAttachments(plan) {
   return move(plan.attachmentDrafts);
 }
 
+function codexUnavailable(message, cause) {
+  return Object.assign(new Error(message, { cause }), { code: 'SWEETIEBOT_CODEX_VIEW_UNAVAILABLE' });
+}
+
 async function prepareCodexHandoff(vscode, from) {
   const extension = vscode.extensions?.getExtension('openai.chatgpt');
   if (!extension) return null;
-  await extension.activate();
-  const commands = await vscode.commands.getCommands(true);
+  let commands;
+  try {
+    await extension.activate();
+    commands = await vscode.commands.getCommands(true);
+  } catch (error) {
+    throw codexUnavailable('The Codex handoff provider could not be loaded.', error);
+  }
   const cancelCommand = commands.includes('sweetiebot.cancelCodexCapture')
     ? 'sweetiebot.cancelCodexCapture'
     : commands.includes('sweetiebot.cancelCodexShare') ? 'sweetiebot.cancelCodexShare' : null;
@@ -43,18 +52,28 @@ async function prepareCodexHandoff(vscode, from) {
     }
   }
   if (!commands.includes('sweetiebot.codex.prepareWorkspaceHandoff')) {
-    throw new Error('Reload this window before switching checkouts so the same Codex chat can follow the branch.');
+    throw codexUnavailable('This Codex version does not provide workspace handoff.');
   }
   // Read the draft before interrupting, so a draft-provider failure leaves the worker running.
   const scoped = commands.includes('sweetiebot.codexDraft.readAtoms');
-  const saved = scoped ? await vscode.commands.executeCommand('sweetiebot.codexDraft.readAtoms')
-    : commands.includes('sweetiebot.codexDraft.read') ? await vscode.commands.executeCommand('sweetiebot.codexDraft.read') : null;
-  const attachments = !scoped && commands.includes('sweetiebot.codexDraft.readAttachments')
-    ? await vscode.commands.executeCommand('sweetiebot.codexDraft.readAttachments') : null;
+  let saved, attachments;
+  try {
+    saved = scoped ? await vscode.commands.executeCommand('sweetiebot.codexDraft.readAtoms')
+      : commands.includes('sweetiebot.codexDraft.read') ? await vscode.commands.executeCommand('sweetiebot.codexDraft.read') : null;
+    attachments = !scoped && commands.includes('sweetiebot.codexDraft.readAttachments')
+      ? await vscode.commands.executeCommand('sweetiebot.codexDraft.readAttachments') : null;
+  } catch (error) {
+    throw codexUnavailable('Could not read the Codex draft. The original draft and conversation are untouched.', error);
+  }
   if (saved?.scope && attachments?.scope && (saved.scope !== attachments.scope || saved.generation !== attachments.generation)) {
     throw Error('The branch changed while capturing the Codex draft. Retry the checkout switch.');
   }
-  const plan = await vscode.commands.executeCommand('sweetiebot.codex.prepareWorkspaceHandoff', { from });
+  const plan = await vscode.commands.executeCommand('sweetiebot.codex.prepareWorkspaceHandoff', { from }).catch(error => {
+    if (/Codex chat identification timed out|Codex view (?:is unavailable|closed)|Codex conversation identity is unavailable/i.test(String(error?.message))) {
+      throw codexUnavailable('Could not identify the conversation in the Codex view.', error);
+    }
+    throw error;
+  });
   const composerDrafts = saved?.atoms && handoffDraftAtoms(saved.atoms, plan?.threadId);
   const draft = composerDrafts && plan?.threadId ? null : saved?.draft ?? null;
   const attachmentDrafts = composerDrafts?.[attachmentsAtom] ?? (attachments?.enabled ? attachments.drafts : undefined);

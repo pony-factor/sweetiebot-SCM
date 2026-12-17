@@ -412,7 +412,7 @@ function scmToolkitRegisterCodexSnapshotProvider(provider, vscode) {
             ?? (panels.length === 1 ? provider.getWebviewForPanel(panels[0]) : undefined);
         if (!webview) {
             if (reloadState) return Promise.resolve(false);
-            if (identityOnly) return { threadId: null };
+            if (identityOnly) return { threadId: null, viewAbsent: true };
             throw new Error('Open a Codex conversation in this window first.');
         }
         const id = crypto.randomUUID();

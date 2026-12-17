@@ -16,7 +16,7 @@ const { prepareCodexHandoff, registerCodexWorkspaceHandoff, retryCodexComposerFo
     const commands = new Map(), providers = new Map(), requests = [], routes = [], opened = [];
     let active = true, wrongCwd = false, wrongThread = false, identity = { threadId }, turnStatus = 'inProgress';
     let coordinator, notifyStop, pendingQueue, stopBeforeHandoff = false, completeBeforeHandoff = false;
-    let loadedCwd;
+    let loadedCwd, identityFailure, loadedIds = [];
     let leases = 0;
     const queue = [{ id: 'first' }, { id: 'second' }];
     const makeCoordinator = () => ({
@@ -31,7 +31,10 @@ const { prepareCodexHandoff, registerCodexWorkspaceHandoff, retryCodexComposerFo
       sendProviderRequest(name, id, method, params) {
         requests.push({ method, params });
         let result;
-        if (method === 'thread/read') {
+        if (method === 'thread/loaded/list') {
+          assert.equal(params.limit,1);
+          result = {data:loadedIds,nextCursor:null};
+        } else if (method === 'thread/read') {
           assert.equal(params.includeTurns, false, 'Never hydrate conversation contents for a handoff');
           result = { thread: { id: wrongThread ? 'another-chat' : threadId, cwd: from, status: { type: active ? 'active' : 'idle' } } };
         } else if (method === 'account/rateLimits/read') {
@@ -79,7 +82,7 @@ const { prepareCodexHandoff, registerCodexWorkspaceHandoff, retryCodexComposerFo
     const vscode = { Uri: { file: fsPath => ({ fsPath }) }, workspace: { workspaceFolders: [{ uri: { scheme: 'file', fsPath: destination } }] }, commands: {
       registerCommand(id, fn) { commands.set(id, fn); return { dispose() { commands.delete(id); } }; },
       async executeCommand(id, ...args) {
-        if (id === 'sweetiebot.readCodexIdentity') return identity;
+        if (id === 'sweetiebot.readCodexIdentity') { if (identityFailure) throw identityFailure; return identity; }
         if (id === 'sweetiebot.codexHandoff.pendingQueue') return pendingQueue;
         if (id === 'chatgpt.openSidebar') return;
         if (id === 'vscode.openFolder') { opened.push(args); return; }
@@ -104,6 +107,17 @@ const { prepareCodexHandoff, registerCodexWorkspaceHandoff, retryCodexComposerFo
     requests.length=0;
     const prepare = commands.get('sweetiebot.codex.prepareWorkspaceHandoff');
     let resume = commands.get('sweetiebot.codex.resumeWorkspaceHandoff');
+    identityFailure = Error('Codex chat identification timed out.');
+    assert.equal(await prepare({ from }),null,'An empty native thread inventory can recover from stale identity capture');
+    loadedIds = [threadId];
+    await assert.rejects(prepare({ from }),{code:'SWEETIEBOT_CODEX_VIEW_UNAVAILABLE'});
+    identityFailure = undefined;
+    identity = {threadId:null,viewAbsent:true};
+    await assert.rejects(prepare({ from }),{code:'SWEETIEBOT_CODEX_VIEW_UNAVAILABLE'});
+    loadedIds = [];
+    assert.equal(await prepare({ from }),null,'An absent view and independently empty host cannot strand Git navigation');
+    identity = {threadId};
+    requests.length=0;
     const openCheckout = commands.get('sweetiebot.codex.openChatCheckout');
     const visibility = commands.get('sweetiebot.codex.chatCheckoutVisibility');
     assert.equal((await visibility(threadId)).needsNewWindow, true, 'A checkout outside this window needs the shortcut');

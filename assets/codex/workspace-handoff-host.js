@@ -78,13 +78,13 @@ function scmToolkitRegisterCodexWorkspaceHandoff(provider, vscode, queueSupporte
             onFatalError: failPending
         }));
     }
-    const send = (method, params) => new Promise((resolve, reject) => {
+    const send = (method, params, timeoutMs = 15000) => new Promise((resolve, reject) => {
         if (!connection) { reject(new Error('Reload this window to enable Codex checkout handoff.')); return; }
         const id = randomUUID();
         const timeout = setTimeout(() => {
             pending.delete(id);
             reject(new Error('Codex checkout handoff timed out (' + method + ').'));
-        }, 15000);
+        }, timeoutMs);
         pending.set(id, { resolve, reject, timeout, method });
         try { connection.sendRequest(providerName, id, method, params); }
         catch (error) { clearTimeout(timeout); pending.delete(id); reject(error); }
@@ -263,8 +263,21 @@ function scmToolkitRegisterCodexWorkspaceHandoff(provider, vscode, queueSupporte
 
     subscriptions.push(vscode.commands.registerCommand('sweetiebot.codex.prepareWorkspaceHandoff', async ({ from }) => {
         await queueReady;
-        const identity = await vscode.commands.executeCommand('sweetiebot.readCodexIdentity');
-        if (!identity?.threadId) return identity?.composerFocus ? { draftOnly: true, composerFocus: identity.composerFocus } : null;
+        let identity, captureError;
+        try { identity = await vscode.commands.executeCommand('sweetiebot.readCodexIdentity'); }
+        catch (error) { captureError = error; }
+        if (captureError || identity?.viewAbsent || !identity) {
+            // A closed or stale webview is not evidence that no worker is live.
+            // Only an independently verified empty loaded-thread inventory is
+            // sufficient; never read or migrate a guessed thread.
+            const loaded = await send('thread/loaded/list', { limit: 1 }, 1500).catch(() => null);
+            if (Array.isArray(loaded?.data) && !loaded.data.length && loaded.nextCursor == null &&
+                !handoffs.size && !bindings.size) return null;
+            throw Object.assign(new Error('Codex conversation identity is unavailable; the original checkout was preserved.'), {
+                code: 'SWEETIEBOT_CODEX_VIEW_UNAVAILABLE', cause: captureError
+            });
+        }
+        if (!identity.threadId) return identity.composerFocus ? { draftOnly: true, composerFocus: identity.composerFocus } : null;
         const threadId = identity.threadId;
         if (handoffs.has(threadId)) throw new Error('This Codex chat is already changing checkouts.');
         const handoff = { id: randomUUID(), lease: coordinator?.deferAutomaticTurns(threadId) };

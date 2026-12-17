@@ -61,6 +61,45 @@ async function openedRoot(result) {
     const initialStatus = git('-C', root, 'status', '--porcelain');
     const initialIndex = git('-C', root, 'diff', '--cached', '--binary');
 
+    for (const [mode, message] of [
+      ['missing', null],
+      ['unavailable', 'The Codex view is unavailable.'],
+      ['timeout', 'Codex chat identification timed out.'],
+      ['closed', 'The Codex view closed before its text could be captured.']
+    ]) {
+      const recovering = editor(root);
+      recovering.extensions = { getExtension: () => ({ async activate() {} }) };
+      recovering.commands.getCommands = async () => message ? ['sweetiebot.codex.prepareWorkspaceHandoff'] : [];
+      const execute = recovering.commands.executeCommand;
+      recovering.commands.executeCommand = async function (id, ...args) {
+        if (id === 'sweetiebot.codex.prepareWorkspaceHandoff') throw Error(message);
+        assert(!id.startsWith('sweetiebot.codexHandoff') && id !== 'sweetiebot.codex.resumeWorkspaceHandoff');
+        return execute.call(this,id,...args);
+      };
+      recovering.window = { async showWarningMessage(_text, opts) {
+        assert.match(opts.detail,/queued messages.*original checkout/);
+        return 'Open Branch in New Window';
+      }};
+      assert.equal(await routeBranch(recovering, {rootUri:{fsPath:root}},
+        {...options,branch:'independent-' + mode,create:true,start:'main'}),true);
+      const open = recovering.commands.calls.find(call => call[0] === 'vscode.openFolder');
+      assert.deepEqual(open[2],{forceNewWindow:true});
+      const destination = await openedRoot({target:open[1].fsPath});
+      assert.equal(git('-C',destination,'branch','--show-current'),'independent-' + mode);
+      assert.equal(git('-C',destination,'status','--porcelain'),'');
+      for (const branch of ['main','independent-' + mode]) {
+        const source = branch === 'main' ? destination : root;
+        const navigation = editor(source);
+        navigation.window = recovering.window;
+        navigation.extensions = recovering.extensions;
+        navigation.commands.getCommands = recovering.commands.getCommands;
+        navigation.commands.executeCommand = recovering.commands.executeCommand;
+        assert.equal(await routeBranch(navigation,{rootUri:{fsPath:source}},{...options,branch}),true);
+        assert.deepEqual(navigation.commands.calls.find(call=>call[0]==='vscode.openFolder')[2],{forceNewWindow:true});
+      }
+      assert.equal(git('-C',root,'status','--porcelain'),initialStatus);
+      assert.equal(git('-C',root,'diff','--cached','--binary'),initialIndex);
+    }
     const nativeFallback = editor(root);
     assert.equal(await routeBranch(nativeFallback, { rootUri: { fsPath: root } },
       { ...options, branch: 'unoccupied-pr', existingOnly: true }), false);
