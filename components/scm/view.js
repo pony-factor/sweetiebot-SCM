@@ -2,7 +2,7 @@
 const vscode = acquireVsCodeApi();
 const $ = id => document.getElementById(id);
 let root, branch, detached = true, busy = false, files = [], branches = [], worktrees = [], managed = false;
-let grouped = false, stages, stageError;
+let grouped = false, stages, stageError, stageScope, selectedStage;
 const drafts = Object.assign(Object.create(null), vscode.getState()?.drafts || {});
 const draftKey = (repo, name) => JSON.stringify([repo, name]);
 const save = () => vscode.setState({ drafts });
@@ -20,12 +20,49 @@ function renderStageGroups() {
     return;
   }
   const { token, entries } = stages;
-  for (const number of [1, 2, 3]) {
+  const numbers = [1, 2, 3];
+  const stageEntries = new Map(numbers.map(number => [number, entries.filter(entry => entry.number === number)]));
+  const scope = JSON.stringify([root, branch]);
+  if (scope !== stageScope) {
+    stageScope = scope;
+    selectedStage = undefined;
+  }
+  if (selectedStage === undefined) selectedStage = numbers.find(number => stageEntries.get(number).length);
+  const controls = document.createElement("div");
+  controls.className = "actions stage-commit";
+  const target = document.createElement("select");
+  target.setAttribute("aria-label", "Stage to commit");
+  for (const number of numbers) {
+    const option = document.createElement("option");
+    option.value = String(number);
+    const count = stageEntries.get(number).length;
+    option.textContent = "Stage " + number + " (" + count + ")";
+    option.disabled = !count;
+    target.append(option);
+  }
+  target.disabled = busy || !entries.length;
+  target.value = selectedStage === undefined ? "" : String(selectedStage);
+  const commit = document.createElement("button");
+  commit.textContent = "Commit Stage";
+  function updateCommit() {
+    commit.disabled = busy || !stageEntries.get(selectedStage)?.length ||
+      files.some(file => file.conflict) || !$("message").value.trim();
+  }
+  target.addEventListener("change", () => {
+    selectedStage = Number(target.value);
+    updateCommit();
+  });
+  commit.addEventListener("click", () =>
+    send("stageCommit", { token, number: selectedStage, message: $("message").value }));
+  updateCommit();
+  controls.append(target, commit);
+  parent.append(controls);
+  for (const number of numbers) {
     const title = document.createElement("h3");
     title.textContent = "Staged Changes " + number;
     const list = document.createElement("ul");
     list.setAttribute("aria-label", title.textContent);
-    const group = entries.filter(entry => entry.number === number);
+    const group = stageEntries.get(number);
     for (const entry of group) {
       const row = document.createElement("li");
       const label = document.createElement("span");
@@ -58,11 +95,7 @@ function renderStageGroups() {
       empty.textContent = "None";
       list.append(empty);
     }
-    const commit = document.createElement("button");
-    commit.textContent = "Commit Stage " + number;
-    commit.disabled = busy || !group.length || files.some(file => file.conflict) || !$("message").value.trim();
-    commit.addEventListener("click", () => send("stageCommit", { token, number, message: $("message").value }));
-    parent.append(title, list, commit);
+    parent.append(title, list);
   }
 }
 

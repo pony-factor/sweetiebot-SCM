@@ -207,15 +207,20 @@ test('standalone bridge shares the real stage model, rejects stale views and com
     const commands = new Map();
     const storage = new Map();
     let enabled = true;
+    let standalone = true, changeConfig, visibleProviders = 0;
     let requests = 0;
     const vscode = {
       extensions: { getExtension: () => ({ activate: async () => ({ getAPI: () => ({
         repositories: [repo], onDidOpenRepository: disposable, onDidCloseRepository: disposable
       }) }) }) },
-      scm: { createSourceControl: () => ({ inputBox: {}, dispose() {},
-        createResourceGroup(id) { const group = { id }; groups.push(group); return group; } }) },
+      scm: { createSourceControl: () => {
+        visibleProviders++;
+        return { inputBox: {}, dispose() { visibleProviders--; },
+          createResourceGroup(id) { const group = { id }; groups.push(group); return group; } };
+      } },
       window: { showErrorMessage(message) { throw Error(message); } },
-      workspace: { getConfiguration: () => ({ get: () => enabled }), onDidChangeConfiguration: disposable },
+      workspace: { getConfiguration: () => ({ get: () => enabled }),
+        onDidChangeConfiguration(handler) { changeConfig = handler; return disposable(); } },
       Uri: { joinPath: (base, ...parts) => ({ toString: () => base + '/' + parts.join('/') }) },
       commands: {
         registerCommand(name, handler) { commands.set(name, handler); return disposable(); },
@@ -238,14 +243,23 @@ test('standalone bridge shares the real stage model, rejects stale views and com
       get: (key, fallback) => storage.get(key) || fallback,
       async update(key, value) { storage.set(key, value); }
     } };
-    await registerStagingGroups(vscode, context);
+    await registerStagingGroups(vscode, context, { standaloneEnabled: () => standalone });
+    const configuration = { affectsConfiguration: name => name === 'sweetiebot.experimentalStandaloneScm' };
+    assert.equal(visibleProviders, 0);
     const model = request => commands.get('sweetiebot.stagingGroupsModel')(rootUri, request);
     const before = await fs.readFile(path.join(root, '.git', 'index'));
     const one = await model();
     await model({ type: 'move', token: one.token, key: 'first.txt', direction: 1 });
     await assert.rejects(model({ type: 'commit', token: one.token, number: 1, message: 'stale' }), /changed/);
     const two = await model();
+    standalone = false;
+    changeConfig(configuration);
+    assert.equal(visibleProviders, 1);
+    assert.deepEqual(await model(), two);
     assert.deepEqual(groups.map(group => group.resourceStates.length), [1, 2, 0]);
+    standalone = true;
+    changeConfig(configuration);
+    assert.equal(visibleProviders, 0);
     await model({ type: 'move', token: two.token, key: 'second.txt', direction: 1 });
     const three = await model();
     assert.deepEqual(three.entries.map(entry => [entry.key, entry.number]), [
