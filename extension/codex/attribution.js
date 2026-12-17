@@ -14,6 +14,27 @@ function isCodex(name, email) {
     email.toLowerCase() === EMAIL &&
     /^Codex(?:\s+Web|\s*\([^()\r\n]{1,90}\))?$/i.test(name.trim());
 }
+// The shared noreply address alone does not establish provenance. These names
+// are emitted only for explicitly selected ChatGPT connector actions.
+const CONNECTOR_NAME = /^ChatGPT \(Connector(?:, (\d+(?:\.\d+){0,2}(?:, \d+(?:\.\d+){0,2}){0,5}))?\)$/i;
+const LEGACY_CONNECTOR_NAME = /^ChatGPT (\d+(?:\.\d+){0,2})$/i;
+const CONNECTOR_ATTRIBUTION_INSTRUCTION =
+  'For each new direct GitHub connector commit, add exactly one Co-authored-by: ChatGPT (Connector) <noreply@openai.com> trailer. '
+  + 'If this session explicitly exposes a numeric model version, use ChatGPT (Connector, MODEL) in that one trailer, '
+  + 'replacing MODEL with the observed version. If unavailable, retain ChatGPT (Connector) without a model. '
+  + 'Do not use a Codex label, guess a version, change the human author, or infer provenance for historical commits.';
+
+function connectorModels(name, email) {
+  if (typeof name !== 'string' || typeof email !== 'string' || email.toLowerCase() !== EMAIL) return null;
+  const found = CONNECTOR_NAME.exec(name.trim()) || LEGACY_CONNECTOR_NAME.exec(name.trim());
+  return found ? (found[1]?.split(', ') || []) : null;
+}
+
+function mergeConnectorNames(...names) {
+  const models = [...new Set(names.flatMap(name => connectorModels(name, EMAIL) || []))].slice(0, 6);
+  return 'ChatGPT (Connector' + (models.length ? ', ' + models.join(', ') : '') + ')';
+}
+
 function parts(name) {
   if (!isCodex(name, EMAIL)) return [];
   if (/^Codex\s+Web$/i.test(name.trim())) return ['Web'];
@@ -66,4 +87,4 @@ function collapse(message, trailer) {
   const base = keep.join('\n').trimEnd();
   return base + (base ? '\n\n' : '') + 'Co-authored-by: ' + mergeNames(...names) + ' <' + EMAIL + '>';
 }
-module.exports = { EMAIL, isCodex, mergeNames, modelQualifier, withModel, collapse };
+module.exports = { EMAIL, isCodex, connectorModels, mergeConnectorNames, CONNECTOR_ATTRIBUTION_INSTRUCTION, mergeNames, modelQualifier, withModel, collapse };

@@ -123,3 +123,18 @@ Markdown code, links, author quotes, protected terminology, file paths and model
 Evidence: [commit wrapper](../../scripts/commits/ai.py), [co-author bridge](../../extension/commits/codex/manual.js), [filename preview](../../extension/commits/spellcheck/filename.js), [post-commit implementation](../../scripts/commits/post-spellcheck.py). See [troubleshooting](../troubleshooting.md).
 
 If a finalized push pauses because the branch moved, recovery checks the live remote. When local and remote tips match and both exclude the old queued commit, Sweetiebot cancels that superseded push and retains its complete commit under `refs/sweetiebot/recovery/<job-id>/superseded-branch`. The job records the recovery ref and cancellation reason. Recovery preserves the index and working files; offline, unfinished, active, or divergent cases stay paused.
+
+### Local Codex and ChatGPT connector attribution
+
+The local **Commit with Codex** action keeps its configured Codex co-author.
+An explicitly selected direct ChatGPT GitHub connector repair uses
+`Co-authored-by: ChatGPT (Connector) <noreply@openai.com>`. It may include an
+explicitly exposed numeric model after `Connector,`; it never guesses one.
+The human Git author is not changed by either route.
+
+Squash formatting keeps the two sources separate even though their
+co-author email is the same, and consolidates repeated labels within each
+source. A GitHub committer, shared address, or mention in commit prose does
+not identify the assistant that created the change. Commits made entirely
+outside Sweetiebot need an explicit provenance label from their creator;
+Sweetiebot does not rewrite old commits or infer an unlabeled source.

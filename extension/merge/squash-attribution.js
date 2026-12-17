@@ -4,7 +4,7 @@
 const SQUASH_SEPARATOR = '__________';
 const SQUASH_SEPARATOR_STYLES = Object.freeze({ underscores: SQUASH_SEPARATOR, hyphens: '---------', none: '' });
 const { execFileSync } = require('node:child_process');
-const { isCodex, mergeNames } = require('../codex/attribution');
+const { isCodex, mergeNames, connectorModels, mergeConnectorNames } = require('../codex/attribution');
 const SYNC_MAIN_SUBJECT = /^(?:🔄\s*)?Sync (?:brach|branch) to main(?:\s*\(#\d+\))?$/i;
 function filterSyncCommitSummariesEnabled() {
   try {
@@ -57,7 +57,7 @@ function who(name,email,original=false) {
  // A historical Ollama placeholder is not a verified account-linked co-author.
  if(email.trim().toLowerCase()==='hello@ollama.com') return null;
  const id=(name+' '+email).toLowerCase();
- const tier=isCodex(name,email)?2:/codex-pony/.test(id)?4:/copilot/.test(id)?5:/ollama/.test(id)?6:(/\[bot\]|bot@|dependabot|github.actions|web-flow/.test(id)||email.trim().toLowerCase()==='368646427+spellcheck@users.noreply.github.com')?7:/openai|claude|gemini|ai.agent/.test(id)?8:original?0:1;
+ const tier=isCodex(name,email)?2:connectorModels(name,email)?3:/codex-pony/.test(id)?4:/copilot/.test(id)?5:/ollama/.test(id)?6:(/\[bot\]|bot@|dependabot|github.actions|web-flow/.test(id)||email.trim().toLowerCase()==='368646427+spellcheck@users.noreply.github.com')?7:/openai|claude|gemini|ai.agent/.test(id)?8:original?0:1;
  return {name:name.trim(),email:email.trim(),tier};
 }
 function exactSquashTitle(title, num) {
@@ -96,11 +96,14 @@ function squashMessage(title,num,commits,{primaryAuthor,filterSyncCommitSummarie
  let appearance=0;
  const add=p=>{
    if (!p) return;
-   const key=isCodex(p.name,p.email)?'codex@noreply@openai.com':p.name.toLowerCase();
+   const codex = isCodex(p.name,p.email);
+   const connector = connectorModels(p.name,p.email) !== null;
+   const key=codex?'codex@noreply@openai.com':connector?'chatgpt-connector@noreply@openai.com':p.name.toLowerCase();
    const old=names.get(key);
    // First appearance controls each identity's spelling, email, and position.
-   if (!old) names.set(key,{...p,name:isCodex(p.name,p.email)?mergeNames(p.name):p.name,appearance:appearance++});
-   else if (isCodex(p.name,p.email)) names.set(key,{...old,name:mergeNames(old.name,p.name)});
+   if (!old) names.set(key,{...p,name:codex?mergeNames(p.name):connector?mergeConnectorNames(p.name):p.name,appearance:appearance++});
+   else if (codex) names.set(key,{...old,name:mergeNames(old.name,p.name)});
+   else if (connector) names.set(key,{...old,name:mergeConnectorNames(old.name,p.name)});
  };
  for(const entry of commits){
    const original=who(entry?.commit?.author?.name,entry?.commit?.author?.email,true);
@@ -118,7 +121,18 @@ function squashMessage(title,num,commits,{primaryAuthor,filterSyncCommitSummarie
    }
  }
  // The actual squash Git author is never repeated as a Co-authored-by trailer.
- const trailers=[...names.values()].filter(p=>!primaryAuthor || !(p.name.toLowerCase()===primaryAuthor.name.toLowerCase() || p.email.toLowerCase()===primaryAuthor.email.toLowerCase() || (isCodex(p.name,p.email) && isCodex(primaryAuthor.name,primaryAuthor.email))))
+ const trailers=[...names.values()].filter(p=>{
+   if (!primaryAuthor) return true;
+   const codex=isCodex(p.name,p.email), connector=connectorModels(p.name,p.email)!==null;
+   const primaryCodex=isCodex(primaryAuthor.name,primaryAuthor.email);
+   const primaryConnector=connectorModels(primaryAuthor.name,primaryAuthor.email)!==null;
+   // A known Codex action and a known connector action are distinct even
+   // though both use the same OpenAI noreply address.
+   if ((codex && primaryConnector) || (connector && primaryCodex)) return true;
+   return !(p.name.toLowerCase()===primaryAuthor.name.toLowerCase()
+     || p.email.toLowerCase()===primaryAuthor.email.toLowerCase()
+     || (codex && primaryCodex) || (connector && primaryConnector));
+ })
    // Keep human authors and co-authors in first-seen order, before bot tiers.
    .sort((a,b)=>(a.tier<=1?0:a.tier)-(b.tier<=1?0:b.tier)||a.appearance-b.appearance)
    .map(p=>'Co-authored-by: '+p.name+' <'+p.email+'>');
