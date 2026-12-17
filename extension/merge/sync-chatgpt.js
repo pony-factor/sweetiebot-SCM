@@ -10,6 +10,7 @@ const { chatgptMergeUrl } = require('../codex/chatgpt-project');
 const { applyResolutionHunks, describeConflictHunks, validateResolutionHunks, UNRESOLVED } = require('./conflict-hunks');
 const { createHandoff, promptBytes, MAX_PROMPT_BYTES } = require('./handoff');
 const { createLocalApiEvidence } = require('./local-api-evidence');
+const { requestLocalConflictReview, localProposalSchema, assertLocalConflictFits } = require('./sync-local-gemma');
 const { safePatchPath } = require('./patch');
 const { migrationReviewPaths, keyedMigrationEvidence, applyKeyedJsonEdits } = require('./semantic-sync');
 const { validateDecisions } = require('./resolution-commits');
@@ -29,10 +30,10 @@ const maxConcurrentSyncRuns = 4;
 
 // A worker owns its slot through both passes. Only completed reviews free
 // capacity, and queued runs never allocate handoffs or start their timers.
-async function runSyncReviewPool(runs, review, isStopped, onError) {
+async function runSyncReviewPool(runs, review, isStopped, onError, limit = maxConcurrentSyncRuns) {
   const results = new Array(runs.length);
   let nextIndex = 0;
-  await Promise.all(Array.from({ length: Math.min(maxConcurrentSyncRuns, runs.length) }, async (_, slot) => {
+  await Promise.all(Array.from({ length: Math.min(limit, runs.length) }, async (_, slot) => {
     while (!isStopped() && nextIndex < runs.length) {
       const index = nextIndex++;
       try {
@@ -269,13 +270,38 @@ function combineRunDecisions(decisions) {
   }));
 }
 
-async function prepareChatGPTSyncPreview(vscode, repository, { branch, head, target, defaultBranch, migrations = [] },
-  root, output, setReceipt) {
-  const project = vscode.workspace.getConfiguration('sweetiebot').get('chatgptProjectUrl', '');
+async function prepareChatGPTSyncPreview(vscode, repository, { branch, head, target, defaultBranch, migrations = [], strategy, targetRef },
+  root, output, setReceipt, { provider = 'web', requestLocal = requestLocalConflictReview } = {}) {
+  const local = provider === 'local-gemma';
+  let localProof;
+  if (local) {
+    const git = (...args) => exec('git', args, { cwd: root, timeout: 15000, maxBuffer: 8 * 1024 * 1024 });
+    const pinned = await git('rev-parse', '--verify', 'HEAD');
+    const squash = strategy === 'squash';
+    let incomingRef = 'MERGE_HEAD';
+    if (squash) {
+      if (typeof targetRef !== 'string' || !/^refs\/(?:heads|remotes)\//.test(targetRef))
+        throw Error('Local Gemma requires a verified incoming squash ref.');
+      await git('check-ref-format', targetRef);
+      incomingRef = targetRef;
+    }
+    const incoming = await git('rev-parse', '--verify', incomingRef).catch(() => null);
+    if (!squash) {
+      const mergePath = (await git('rev-parse', '--git-path', 'MERGE_HEAD')).stdout.trim();
+      const values = await fs.readFile(path.resolve(root, mergePath), 'utf8').catch(() => '');
+      if (values.trim() !== target)
+        throw Error('Local Gemma requires exactly one verified MERGE_HEAD.');
+    }
+    if (pinned.stdout.trim() !== head || incoming?.stdout.trim() !== target)
+      throw Error('The active merge does not match the verified sync revisions. No proposal was prepared.');
+    const index = await git('ls-files', '--stage', '-z');
+    localProof = { provider: 'local-gemma', verifiedIncoming: target, incomingRef,
+      verifiedIndex: createHash('sha256').update(index.stdout.trim()).digest('hex') };
+  }
+  const project = local ? '' : vscode.workspace.getConfiguration('sweetiebot').get('chatgptProjectUrl', '');
   const { files, keyedMigrations, changeInventory } = await readConflicts(root, { head, target, migrations });
   const branchEvidence = await collectBranchEvidence(root, { head, incoming: target });
   const details = { branch, head, target, defaultBranch, migrations };
-  const plannedRuns = planRuns(repository, details, files, keyedMigrations);
   const buildRun = async names => {
     const selected = new Set(names);
     const inventory = { ...changeInventory, files: changeInventory.files.filter(file => selected.has(file.path)) };
@@ -298,7 +324,7 @@ async function prepareChatGPTSyncPreview(vscode, repository, { branch, head, tar
         localApiMetadata: localApi.metadata })
     ].join('\n\n');
     let prompt = makePrompt(branchEvidence);
-    if (promptBytes(prompt) > targetPromptBytes) {
+    if (!local && promptBytes(prompt) > targetPromptBytes) {
       const scopedDiff = async (revision, original) => {
         const paths = original.paths.filter(name => selected.has(name));
         const text = paths.length ? (await exec('git', ['--literal-pathspecs', 'diff', '--no-ext-diff',
@@ -313,7 +339,7 @@ async function prepareChatGPTSyncPreview(vscode, repository, { branch, head, tar
     }
     // Scoped patches still duplicate the exact snapshots and token changes in
     // the selected inventory. Keep their path manifest locally when needed.
-    if (promptBytes(prompt) > targetPromptBytes) {
+    if (!local && promptBytes(prompt) > targetPromptBytes) {
       const manifest = original => ({ paths: original.paths, excludedPathCount: original.excludedPathCount,
         includedPatchPaths: [], scoped: true, text: '',
         note: 'Raw patches retained locally; selected files have complete source snapshots and change inventories in this run.' });
@@ -327,7 +353,12 @@ async function prepareChatGPTSyncPreview(vscode, repository, { branch, head, tar
   // Account for the additional audit evidence when sizing runs, without
   // separating the files participating in a connected semantic migration.
   const runs = [];
-  for (const planned of plannedRuns) {
+  if (local && files.size) {
+    const run = await buildRun([...files.keys()]);
+    assertLocalConflictFits(run.prompt);
+    runs.push(run);
+  }
+  for (const planned of local ? [] : planRuns(repository, details, files, keyedMigrations)) {
     const assigned = new Set();
     let current;
     for (const name of planned.names) {
@@ -448,7 +479,7 @@ async function prepareChatGPTSyncPreview(vscode, repository, { branch, head, tar
     return { candidates, decisions, changeAudit: validateChangeAudit(result.changeAudit) };
   };
   const bridges = [];
-  const workerCount = Math.min(maxConcurrentSyncRuns, runs.length);
+  const workerCount = Math.min(local ? 1 : maxConcurrentSyncRuns, runs.length);
   const parallel = workerCount > 1;
   const browsers = new Map();
   let previousLayout;
@@ -472,7 +503,7 @@ async function prepareChatGPTSyncPreview(vscode, repository, { branch, head, tar
   }));
   try {
     const proposal = await vscode.window.withProgress({
-      location: vscode.ProgressLocation.Notification, title: 'Lindsey · Resolve and independently re-review conflicts', cancellable: true
+      location: vscode.ProgressLocation.Notification, title: local ? 'Lindsey · Local Gemma conflict review' : 'Lindsey · Resolve and independently re-review conflicts', cancellable: true
     }, async (progress, token) => {
       let cancelled = token.isCancellationRequested;
       let stopped = cancelled;
@@ -526,6 +557,64 @@ async function prepareChatGPTSyncPreview(vscode, repository, { branch, head, tar
             }
             return proposal;
           };
+          if (local) {
+            const controller = new AbortController();
+            const abort = () => controller.abort();
+            cancelRuns.add(abort);
+            try {
+              const constraint = { repository, head, target, paths: run.names, ids };
+              const input = await requestLocal(run.prompt, controller.signal, { format: localProposalSchema(constraint) });
+              if (stopped) return undefined;
+              const first = validate(input);
+              let findings = [];
+              try {
+                await verifyChangeInventory(root, run.inventory, candidateSnapshot(first), first.changeAudit);
+              } catch (error) {
+                if (!error.auditFindings) throw error;
+                findings = error.auditFindings;
+              }
+              const reviewOf = createHash('sha256').update(JSON.stringify({
+                repository, head, target, first
+              })).digest('hex');
+              const prompt = [
+                'INDEPENDENT SECOND PASS: challenge the first candidate, check both exact source branches and every original change ID individually.',
+                run.prompt,
+                'Return the same complete resolution JSON, including changeAudit, plus reviewOf and reviewedChangeIds exactly as listed below. Do not apply anything.',
+                JSON.stringify(run.localApi.compact({ reviewOf, reviewedChangeIds: ids,
+                  firstProposal: input.results[0], firstCandidate: first.candidates, firstPassAuditFindings: findings }))
+              ].join('\n\n');
+              assertLocalConflictFits(prompt);
+              const reviewed = await requestLocal(prompt, controller.signal, {
+                format: localProposalSchema({ ...constraint, reviewOf })
+              });
+              if (stopped) return undefined;
+              const result = reviewed?.results?.[0];
+              if (result?.reviewOf !== reviewOf || !Array.isArray(result.reviewedChangeIds)
+                  || result.reviewedChangeIds.length !== ids.length
+                  || [...result.reviewedChangeIds].sort().some((id, i) => id !== ids[i])) {
+                throw Error('Local Gemma independent review did not identify the audited proposal and every original change.');
+              }
+              const batch = validate(reviewed);
+              if (!batch.changeAudit.some(item => item.evidencePath && !names.has(item.evidencePath))) {
+                try {
+                  await verifyChangeInventory(root, run.inventory, candidateSnapshot(batch), batch.changeAudit);
+                } catch (error) {
+                  if (!error.auditFindings) throw error;
+                  auditFailure = { ...batch, auditFailure: { stage: 'Local Gemma independent review', findings: error.auditFindings } };
+                  stopRuns();
+                  return undefined;
+                }
+              }
+              completed++;
+              progress.report?.({ message: completed + ' of ' + runs.length + ' local runs reviewed' });
+              return batch;
+            } catch (error) {
+              failRun(error);
+              return undefined;
+            } finally {
+              cancelRuns.delete(abort);
+            }
+          }
           let receive, reject, timer, finished = false;
           const result = new Promise((resolve, fail) => { receive = resolve; reject = fail; });
           // The browser can fail to open while the cancellation or expiry is already queued.
@@ -648,7 +737,7 @@ async function prepareChatGPTSyncPreview(vscode, repository, { branch, head, tar
             clearTimeout(timer);
             cancelRuns.delete(cancelRun);
           }
-        }, () => stopped, failRun);
+        }, () => stopped, failRun, workerCount);
         // A queued/in-flight tab open must finish before receipts are
         // transferred or cleaned up, even if its result settled first.
         await launchTail;
@@ -712,7 +801,8 @@ async function prepareChatGPTSyncPreview(vscode, repository, { branch, head, tar
       receiptOwned = true; // The local review now owns every run's receipts.
     }
     return { version: 1, branch, head, files: candidates, decisions: proposal.decisions,
-      nonVerbatim: proposal.nonVerbatim, auditFailure: proposal.auditFailure };
+      nonVerbatim: proposal.nonVerbatim, auditFailure: proposal.auditFailure,
+      ...localProof };
   } finally {
     disposeBridges();
     if (!receiptOwned) await closeWorkerViews();

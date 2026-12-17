@@ -52,22 +52,30 @@ class QueuedEditPatchTests(unittest.TestCase):
             'function Preview(){return jsx("div",{"aria-label":intl.formatMessage('
             '{id:"composer.queuedMessage.preview.trigger.label",defaultMessage:"Preview"})})}'
         )
-        source = row + preview
-        with tempfile.TemporaryDirectory() as temp:
-            assets = Path(temp) / 'webview' / 'assets'
-            assets.mkdir(parents=True)
-            (assets / 'store.js').write_text(STORE)
-            (assets / 'generic-preview.js').write_text(preview)
-            (assets / 'rows.js').write_text(source)
-            patches = patcher.patch_files(temp)
-            self.assertEqual([path.name for path, _, _ in patches], ['store.js', 'rows.js'])
-            patched = patches[1][2]
-        self.assertIn('ref:scmToolkitQueueRowRef(nativeRef,message.id,host)', patched)
-        self.assertIn('"data-scm-toolkit-queue-preview":!0', patched)
-        self.assertEqual(patcher.transform(patched, 'rows'), patched)
-        self.assertEqual(patcher.transform(patched, 'rows', False), source)
-        subprocess.run(['node', '--input-type=module', '--check'], input=patched,
-                       text=True, capture_output=True, check=True)
+        for extra in ('', 'isEditDisabled:denied,'):
+            with self.subTest(extra=extra):
+                source = row.replace('isQueueingEnabled:', extra + 'isQueueingEnabled:') + preview
+                with tempfile.TemporaryDirectory() as temp:
+                    assets = Path(temp) / 'webview' / 'assets'
+                    assets.mkdir(parents=True)
+                    (assets / 'store.js').write_text(STORE)
+                    (assets / 'generic-preview.js').write_text(preview)
+                    (assets / 'rows.js').write_text(source)
+                    patches = patcher.patch_files(temp)
+                    self.assertEqual([path.name for path, _, _ in patches], ['store.js', 'rows.js'])
+                    patched = patches[1][2]
+                self.assertIn('ref:scmToolkitQueueRowRef(nativeRef,message.id,host)', patched)
+                self.assertIn('"data-scm-toolkit-queue-preview":!0', patched)
+                self.assertEqual(patcher.transform(patched, 'rows'), patched)
+                self.assertEqual(patcher.transform(patched, 'rows', False), source)
+                subprocess.run(['node', '--input-type=module', '--check'], input=patched,
+                               text=True, capture_output=True, check=True)
+
+        # An unrelated or duplicated field is not the known release shape.
+        for extra in ('unrelated:thing,', 'isEditDisabled:a,isEditDisabled:b,'):
+            source = row.replace('isQueueingEnabled:', extra + 'isQueueingEnabled:') + preview
+            with self.subTest(extra=extra), self.assertRaisesRegex(ValueError, 'Unsupported Codex queued-message'):
+                patcher.transform(source, 'rows')
 
     def test_queue_store_return_at_end_of_async_module(self):
         for source in (

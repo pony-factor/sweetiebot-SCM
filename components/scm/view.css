@@ -29,3 +29,69 @@ summary { cursor: pointer; font-weight: 600; padding: 5px 0; }
 .stage-actions { display: flex; flex: 0 0 auto; gap: 3px; }
 .stage-commit { align-items: stretch; }
 .stage-commit select { width: auto; flex: 1; min-width: 95px; padding: 3px 6px; }
+
+/* Match the custom native outline and branch picker using webview theme tokens. */
+body {
+  --scm-outline: var(--vscode-button-border, var(--vscode-widget-border, var(--vscode-panel-border, transparent)));
+  --scm-corner: var(--vscode-cornerRadius-small, 4px);
+  margin: 0;
+  padding: 8px 10px;
+  background: var(--vscode-sideBar-background);
+}
+button {
+  font: inherit;
+  min-height: 24px;
+  border: 1px solid transparent;
+  border-radius: var(--scm-corner);
+  background: transparent;
+  color: var(--vscode-foreground);
+}
+button:not(:disabled):hover {
+  background: var(--vscode-toolbar-hoverBackground, var(--vscode-list-hoverBackground));
+}
+:where(button, select, textarea, input, summary):focus-visible {
+  outline: 1px solid var(--vscode-focusBorder);
+  outline-offset: -1px;
+}
+select, textarea, #filter {
+  border: 1px solid var(--vscode-input-border, var(--scm-outline));
+  border-radius: var(--scm-corner);
+  padding: 4px 6px;
+}
+:where(textarea, input)::placeholder {
+  color: var(--vscode-input-placeholderForeground, var(--vscode-descriptionForeground));
+}
+.branchbar { gap: 3px; }
+.branch-trigger, .actions > button { border-color: var(--scm-outline); min-height: 26px; }
+.icon { font-size: 15px; }
+#branchPicker {
+  border-radius: var(--scm-corner);
+  background: var(--vscode-panel-background, var(--vscode-sideBar-background));
+  box-shadow: 0 4px 12px var(--vscode-widget-shadow, transparent);
+}
+.branch-row[aria-current="true"]:hover {
+  background: var(--vscode-list-activeSelectionBackground);
+  color: var(--vscode-list-activeSelectionForeground);
+}
+h3 {
+  margin: 9px -10px 0;
+  padding: 4px 10px;
+  border: 0;
+  background: var(--vscode-sideBarSectionHeader-background, transparent);
+  color: var(--vscode-sideBarSectionHeader-foreground, var(--vscode-foreground));
+}
+ul { margin-block: 2px 4px; }
+li { min-height: 22px; padding-inline: 4px; border-radius: 3px; }
+li:hover { background: var(--vscode-list-hoverBackground); }
+li > span { flex: 1; }
+.stage-actions { gap: 1px; }
+li > button, .stage-actions button { min-height: 22px; padding: 0 4px; }
+.stage-commit { flex-wrap: nowrap; }
+.stage-commit select { min-width: 0; }
+.stage-commit > button { flex: 1 1 auto; }
+[role="status"]:empty, #worktreeHint:empty { display: none; }
+
+.commit-actions:not(:has(button:not([hidden]))) { display: none; }
+.commit-actions > button { flex: 1 1 auto; }
+.scm-toolbar { justify-content: flex-end; }
+.scm-toolbar > button { border-color: transparent; min-height: 24px; padding-inline: 5px; }
