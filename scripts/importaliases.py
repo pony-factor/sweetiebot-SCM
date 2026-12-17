@@ -19,6 +19,7 @@ CODEX_SOURCES = frozenset({
     "codex-image-drop.py",
     "codex-keep-awake.py",
     "codex-label.py",
+    "codex-panel-artwork.py",
     "codex-queued-edit.py",
     "codex-recent-chats.py",
     "codex-startup.py",
