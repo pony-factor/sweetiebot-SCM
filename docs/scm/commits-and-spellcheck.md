@@ -123,3 +123,24 @@ Markdown code, links, author quotes, protected terminology, file paths and model
 Evidence: [commit wrapper](../../scripts/commits/ai.py), [co-author bridge](../../extension/commits/codex/manual.js), [filename preview](../../extension/commits/spellcheck/filename.js), [post-commit implementation](../../scripts/commits/post-spellcheck.py). See [troubleshooting](../troubleshooting.md).
 
 If a finalized push pauses because the branch moved, recovery checks the live remote. When local and remote tips match and both exclude the old queued commit, Sweetiebot cancels that superseded push and retains its complete commit under `refs/sweetiebot/recovery/<job-id>/superseded-branch`. The job records the recovery ref and cancellation reason. Recovery preserves the index and working files; offline, unfinished, active, or divergent cases stay paused.
+
+### Synthetic identity-document OCR regression corpus
+
+The detector's fixture test generates fictional geometry, typography, and a
+drawn silhouette at runtime. No SEP-12 customer files, government templates,
+real photos, valid identifiers, or third-party document images are included.
+These project-created fixtures are covered by the repository license.
+
+The generated corpus covers a skewed image-only passport PDF, a rotated
+orientation-tagged license TIFF, a bilingual card PNG embedded in an office
+container, and a benign poster with the same styling. A textless portrait
+checks isolation of the optional local vision route with a controlled
+loopback response; it is not a model-accuracy benchmark. The separate
+text-only PDF test continues to check native text and author extraction.
+
+The macOS suite invokes the native detector under its offline sandbox.
+On a host with usable Vision, run with
+`SWEETIEBOT_REQUIRE_VISION_FIXTURES=1` to require detections, not just explicit
+failure coverage. Cloud platforms without Vision exercise only portable
+fixture/transport controls. Maintainer-provided SEP-12 specimens require
+separate provenance and redistribution clearance before adding them.

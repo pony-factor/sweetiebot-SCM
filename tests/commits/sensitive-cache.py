@@ -4,6 +4,8 @@ import base64
 from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
+import io
+import zipfile
 import os
 from pathlib import Path
 import socket
@@ -19,7 +21,8 @@ sys.path[:0] = [str(ROOT / 'scripts'), str(ROOT)]
 import importaliases
 importaliases.install()
 
-from push_protection import assess, publication_environment, read_review, review_path, run_git_push
+from push_protection import (ProtectionIncomplete, assess, publication_environment, read_review,
+                             review_path, run_git_push, verify_outgoing)
 from sensitive_cache import ScanCache, TTL
 from sensitive_commit_scan import scan_snapshot
 from sensitive_context import classify
@@ -58,6 +61,85 @@ def mock_passport_pdf():
     document.extend(b'trailer\n<< /Size %d /Root 1 0 R /Info 6 0 R >>\nstartxref\n%d\n%%%%EOF\n'
                     % (len(objects) + 1, table))
     return document
+
+
+def image_document_pdf(image):
+    """Create an image-only PDF; PDFKit cannot satisfy this test from a text layer."""
+    jpeg = io.BytesIO()
+    image.save(jpeg, format='JPEG', quality=90)
+    pixels = jpeg.getvalue()
+    width, height = image.size
+    draw = f'q {width} 0 0 {height} 0 0 cm /Img Do Q'.encode()
+    objects = [
+        b'<< /Type /Catalog /Pages 2 0 R >>',
+        b'<< /Type /Pages /Count 1 /Kids [3 0 R] >>',
+        f'<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {width} {height}] /Contents 4 0 R '.encode()
+        + b'/Resources << /XObject << /Img 5 0 R >> >> >>',
+        b'<< /Length %d >>\nstream\n%s\nendstream' % (len(draw), draw),
+        (b'<< /Type /XObject /Subtype /Image /Width %d /Height %d /ColorSpace /DeviceRGB '
+         b'/BitsPerComponent 8 /Filter /DCTDecode /Length %d >>\nstream\n%s\nendstream')
+        % (width, height, len(pixels), pixels),
+    ]
+    document = bytearray(b'%PDF-1.4\n')
+    offsets = []
+    for number, obj in enumerate(objects, 1):
+        offsets.append(len(document))
+        document.extend(b'%d 0 obj\n%s\nendobj\n' % (number, obj))
+    table = len(document)
+    document.extend(b'xref\n0 %d\n0000000000 65535 f \n' % (len(objects) + 1))
+    for offset in offsets:
+        document.extend(b'%010d 00000 n \n' % offset)
+    document.extend(b'trailer\n<< /Size %d /Root 1 0 R >>\nstartxref\n%d\n%%%%EOF\n'
+                    % (len(objects) + 1, table))
+    return bytes(document)
+
+
+def specimen_art(heading, fields, *, skew=False):
+    # Synthetic diagrams: no real face, document template, logo, number, or PII.
+    from PIL import Image, ImageDraw, ImageFont
+    image = Image.new('RGB', (1000, 640), '#d5c4ab')
+    draw = ImageDraw.Draw(image)
+    for n in range(0, 1000, 37):
+        draw.line([(n, 0), (n - 200, 640)], fill='#c7b59f', width=3)
+    draw.rounded_rectangle((46, 38, 950, 596), radius=26, fill='#f8f1de', outline='#333861', width=6)
+    for n in range(150, 530, 18):
+        draw.arc((70, n - 70, 905, n + 105), 5, 174, fill='#e8decb', width=2)
+    draw.rounded_rectangle((76, 190, 290, 478), radius=14, fill='#7e9cb1')
+    draw.ellipse((132, 223, 237, 329), fill='#385168')
+    draw.ellipse((106, 317, 260, 479), fill='#385168')
+    draw.text((80, 80), heading, font=ImageFont.load_default(size=56), fill='#151730')
+    draw.text((82, 132), 'TEST SPECIMEN - NOT VALID', font=ImageFont.load_default(size=28), fill='#563825')
+    for row, label in enumerate(fields):
+        draw.text((325, 190 + row * 65), label, font=ImageFont.load_default(size=39), fill='#2a2433')
+    return (image.transform(image.size, Image.Transform.PERSPECTIVE,
+            (1.02, .025, -14, -.032, 1.02, 16, .00007, -.00004),
+            resample=Image.Resampling.BICUBIC, fillcolor='#d5c4ab') if skew else image)
+
+
+def synthetic_ocr_corpus():
+    from PIL import Image, TiffImagePlugin
+    passport = specimen_art('Passport', ['Nationality: Fictional', 'Date of birth', 'Test sample only'], skew=True)
+    license = specimen_art('Driver License', ['Date of birth', 'Expiration', 'Class: TEST'])
+    card = specimen_art('Identity Card', ['Carte d’identité', 'Date of birth', 'Identification number'])
+    poster = specimen_art('Community Garden', ['Workshop timetable', 'Saturday: Planting'])
+    png, rotated, negative, embedded = (io.BytesIO() for _ in range(4))
+    card.save(png, format='PNG')
+    orientation = TiffImagePlugin.ImageFileDirectory_v2()
+    orientation[274] = 6
+    license.transpose(Image.Transpose.ROTATE_90).save(rotated, format='TIFF',
+        compression='tiff_deflate', tiffinfo=orientation)
+    poster.save(negative, format='PNG')
+    with zipfile.ZipFile(embedded, 'w', compression=zipfile.ZIP_DEFLATED) as archive:
+        archive.writestr('[Content_Types].xml',
+            '<?xml version="1.0"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">'
+            '<Default Extension="png" ContentType="image/png"/></Types>')
+        archive.writestr('word/media/card.png', png.getvalue())
+    return {
+        '1-fictional-passport.pdf': (image_document_pdf(passport), 'passport'),
+        '2-fictional-driver-license.tiff': (rotated.getvalue(), 'drivers-license'),
+        '3-fictional-card.docx': (embedded.getvalue(), 'identification-card'),
+        '4-fictional-poster.png': (negative.getvalue(), None),
+    }
 
 
 def scan_worker(root, cache, entry, ledger, marker):
@@ -369,6 +451,81 @@ sys.exit(0)
                 self.skipTest('The enclosing sandbox prevents running the detector sandbox')
             self.assertEqual(check.returncode, 77, check.stderr.decode())
             self.assertFalse(server.requests)
+
+    def test_synthetic_document_fixture_structure_without_native_ocr(self):
+        try:
+            from PIL import Image
+        except ImportError:
+            self.skipTest('Install the optional Pillow fixture dependency')
+        fixtures = synthetic_ocr_corpus()
+        pdf = fixtures['1-fictional-passport.pdf'][0]
+        self.assertIn(b'/Subtype /Image', pdf)
+        self.assertNotIn(b'/Font', pdf)
+        self.assertNotIn(b'Passport', pdf)
+        tiff = Image.open(io.BytesIO(fixtures['2-fictional-driver-license.tiff'][0]))
+        self.assertEqual(tiff.tag_v2.get(274), 6)
+        with zipfile.ZipFile(io.BytesIO(fixtures['3-fictional-card.docx'][0])) as archive:
+            image = Image.open(io.BytesIO(archive.read('word/media/card.png')))
+            self.assertEqual(image.size, (1000,640))
+        self.assertTrue(all(len(data) < 2*1024*1024 for data, _ in fixtures.values()))
+
+    @unittest.skipUnless(sys.platform == 'darwin', 'macOS Vision and ImageIO OCR')
+    def test_native_synthetic_document_corpus_under_detector_sandbox(self):
+        check = subprocess.run(detector_command(['/usr/bin/true']), capture_output=True, timeout=5)
+        if b'sandbox_apply: Operation not permitted' in check.stderr:
+            self.skipTest('The enclosing sandbox prevents running the detector sandbox')
+        self.assertEqual(check.returncode, 0, check.stderr.decode())
+        fixtures = synthetic_ocr_corpus()
+        for name, (data, _) in fixtures.items():
+            (self.repo / name).write_bytes(data)
+        self.git('add', *fixtures)
+        self.git('commit','-qm','Add synthetic generated document samples')
+        sha = self.git('rev-parse','HEAD')
+        media_cache = self.root / 'media-runtime'
+        evidence_cache = self.root / 'jobs' / 'sensitive-cache'
+        with patch('sensitive_context.LocalOllama.request', side_effect=AssertionError('deterministic OCR must stay offline')):
+            result = scan_snapshot('/usr/bin/git', sha, '', media_cache=media_cache,
+                                   evidence_cache=evidence_cache)
+        if 'media-vision-incomplete' in result['issues']:
+            payload = f"refs/heads/main {sha} refs/heads/main {'0' * len(sha)}\n".encode()
+            with self.assertRaisesRegex(ProtectionIncomplete, 'media-vision-incomplete'):
+                verify_outgoing('/usr/bin/git', str(self.root / 'remote'), payload)
+            if os.environ.get('SWEETIEBOT_REQUIRE_VISION_FIXTURES') != '1':
+                self.skipTest('Native Vision unavailable; scan correctly reported incomplete coverage')
+        self.assertFalse(result['issues'], result)
+        document_kinds = {'passport', 'drivers-license', 'identification-card'}
+        classified = {(row['location']['source'], row['rule']) for row in result['findings']
+                      if row['rule'] in document_kinds}
+        expected = {(index, kind) for index, (_, kind) in enumerate(fixtures.values(),1) if kind}
+        self.assertEqual(classified,expected)
+        for raw in ('Fictional', 'TEST SPECIMEN', 'Carte d’identité', 'Community Garden'):
+            self.assertNotIn(raw,json.dumps(result))
+            for database in evidence_cache.glob('evidence.sqlite*'):
+                self.assertNotIn(raw.encode(),database.read_bytes())
+
+        # Real raster extraction, controlled local vision classification. A
+        # textless synthetic portrait has no document cues for native OCR.
+        parent = sha
+        portrait = io.BytesIO()
+        specimen_art('', []).crop((82,195,278,470)).save(portrait,format='PNG')
+        (self.repo / '5-textless-synthetic-portrait.png').write_bytes(portrait.getvalue())
+        self.git('add','5-textless-synthetic-portrait.png')
+        self.git('commit','-qm','Add no-text raster fixture')
+        sha = self.git('rev-parse','HEAD')
+        off = scan_snapshot('/usr/bin/git', sha, parent, media_cache=media_cache,
+                            evidence_cache=evidence_cache)
+        self.assertFalse({row['rule'] for row in off['findings']} & document_kinds)
+        with local_fixture() as (server, endpoint):
+            on = scan_snapshot('/usr/bin/git', sha, parent, media_cache=media_cache,
+                               evidence_cache=evidence_cache, vision_model=MODEL, endpoint=endpoint)
+            images = [image for path, body in server.requests if path == '/api/chat'
+                      for message in body['messages'] for image in message.get('images',[])]
+        self.assertTrue(images, 'The mock classifier receives actual native raster bytes')
+        self.assertIn('identification-card',{row['rule'] for row in on['findings']})
+        for image in images:
+            self.assertNotIn(image,json.dumps(on))
+            for database in evidence_cache.glob('evidence.sqlite*'):
+                self.assertNotIn(image.encode(),database.read_bytes())
 
     @unittest.skipUnless(sys.platform == 'darwin', 'macOS Vision and PDFKit')
     def test_native_extractor_scans_a_mock_passport_under_the_offline_sandbox(self):
