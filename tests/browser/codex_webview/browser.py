@@ -44,6 +44,89 @@ header {padding:10px;background:#222}
 <div id="ordinary">9:18 PM is not a separator</div>
 </body></html>"""
 
+def verify_composer_toolbar(browser):
+    # Structure from the native 26.1204 adaptive footer (no proprietary assets).
+    # A native control wrapper or unassigned inline-location slot can occupy
+    # space even though it paints no control. Do not collapse real controls.
+    fixture = """<!doctype html><html><head><style>
+      [data-composer-body] { max-width:640px; margin:auto; }
+      .ComposerLayoutFooter-fixture { display:flex; flex-wrap:wrap; gap:4px; padding:0 8px; }
+      .FooterInput-fixture { min-width:0; }
+      .reserved { width:126px; height:28px; }
+      button { min-height:28px; } button:focus-visible { outline:2px solid blue; }
+    </style></head><body><div data-composer-body>
+      <div id="archived" data-composer-footer-responsive inert aria-hidden="true">
+        <button data-composer-navigation-target="permissions">Archived access</button>
+      </div>
+      <div id="footer" class="ComposerLayoutFooter-fixture">
+        <div class="FooterInput-fixture"><div contenteditable="true" role="textbox" aria-label="Prompt"></div></div>
+        <div class="reserved" id="native-slot" data-composer-leading-controls>
+          <button data-scm-toolkit-hidden-dictation hidden>Dictation</button>
+        </div>
+        <span class="scm-toolkit-location-slot reserved" aria-hidden="true" id="orphan"></span>
+        <div data-composer-leading-controls><button id="plus" data-composer-navigation-target="add-context"
+          aria-label="Datei hinzufügen" aria-expanded="false">+</button></div>
+        <div data-composer-trailing-controls>
+          <button data-composer-navigation-target="reasoning">Model</button>
+          <button id="scm-toolkit-codex-clipboard-submit">Clipboard</button>
+          <button class="bg-composer-primary" aria-label="Send">↑</button>
+        </div>
+      </div>
+      <button data-composer-navigation-target="run-location" hidden>Local</button>
+    </div>
+    <script>
+      document.getElementById("plus").addEventListener("click", e => {
+        e.currentTarget.setAttribute("aria-expanded", "true");
+      });
+    </script></body></html>"""
+    runtime = (ASSETS / "composer/layout.js").read_text().replace(
+        "__SCM_TOOLKIT_COMPOSER_LAYOUT__",
+        '{"left":["input","attachments","location","model"],"right":["clipboard","send"],"hidden":["access"]}',
+    )
+    for mode in ("electron", "extension"):
+        page = browser.new_page(viewport={"width": 390, "height": 600})
+        page.set_content(fixture)
+        page.evaluate("(mode) => document.documentElement.dataset.codexWindowType = mode", mode)
+        original = page.locator("#plus").bounding_box()["x"]
+        assert original - page.locator("#footer").bounding_box()["x"] >= 126
+        page.add_script_tag(content=runtime)
+        if mode == "electron":
+            page.evaluate("() => new Promise(requestAnimationFrame)")
+            assert page.locator("#plus").bounding_box()["x"] == original
+            assert page.locator("#native-slot").is_visible()
+            page.close()
+            continue
+        page.wait_for_selector("#footer.scm-toolkit-custom-layout-controlled")
+        assert not page.locator("#native-slot").is_visible()
+        assert not page.locator("#orphan").is_visible()
+        assert page.locator("#archived.scm-toolkit-custom-layout-controlled").count() == 0
+        for width in (260, 340, 640):
+            page.set_viewport_size({"width": width, "height": 600})
+            assert abs(page.locator("#plus").bounding_box()["x"] -
+                       page.locator("#footer").bounding_box()["x"] - 8) <= 1
+            assert page.get_by_role("textbox").bounding_box()["y"] < page.locator("#plus").bounding_box()["y"]
+            assert page.get_by_role("button", name="Model").is_visible()
+            assert page.get_by_role("button", name="Clipboard").is_visible()
+            assert page.get_by_role("button", name="Send").is_visible()
+            assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+        page.get_by_role("textbox").focus()
+        page.keyboard.press("Tab")
+        assert page.locator("#plus").evaluate("el => el.matches(':focus-visible')")
+        page.keyboard.press("Enter")
+        assert page.locator("#plus").get_attribute("aria-expanded") == "true"
+        # React can populate an empty native wrapper later; restore it and keep
+        # its contents untouched, even when the control is not customizable.
+        page.evaluate("""() => {
+          const nav = document.createElement("button");
+          nav.textContent = "Workspace";
+          document.getElementById("native-slot").append(nav);
+        }""")
+        page.get_by_role("button", name="Workspace").wait_for(state="visible")
+        page.get_by_role("button", name="Workspace").evaluate("el => el.hidden = true")
+        page.wait_for_selector("#native-slot", state="hidden")
+        page.close()
+
+
 def run():
     # Keep Python unittest discovery dependency-free; Playwright belongs only to
     # the dedicated browser integration job.
@@ -55,6 +138,7 @@ def run():
         browser = playwright.chromium.launch(
             executable_path=custom_browser or None, headless=True, args=["--no-sandbox"]
         )
+        verify_composer_toolbar(browser)
         page = browser.new_page(viewport={"width": 740, "height": 600})
         errors = []
         page.on("pageerror", lambda error: errors.append(str(error)))

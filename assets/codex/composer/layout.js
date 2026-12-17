@@ -9,12 +9,18 @@
   const accessSelector = 'button[data-composer-navigation-target="permissions"]';
   const modelSelector = 'button:is([data-composer-navigation-target="model"], [data-composer-navigation-target="reasoning"])';
   const measuredControl = '[class~="@container/composer-control"]';
-  const footerSelector = '[data-composer-footer-responsive], [class*="ComposerLayoutFooter_"]';
+  const footerSelector = '[data-composer-footer-responsive], [class^="ComposerLayoutFooter-"], '
+    + '[class*=" ComposerLayoutFooter-"], [class*="ComposerLayoutFooter_"]';
+  const editorSelector = '[data-composer-input], [contenteditable="true"], textarea';
+  const inputBoxSelector = '[class^="FooterInput-"], [class*=" FooterInput-"], [class*="AdaptiveFooterInput_"]';
+  const nativeGroup = ':is([data-composer-leading-controls], [data-composer-trailing-controls])';
+  const nativeAttachments = 'button:is([data-composer-navigation-target="attachments"], [data-composer-navigation-target="add-context"])';
   const conceal = "position:absolute!important;width:1px!important;height:1px!important;overflow:hidden!important;clip-path:inset(50%)!important;opacity:0!important;pointer-events:none!important;";
   const style = document.createElement("style");
   style.textContent = [
     ".scm-toolkit-custom-layout-controlled{display:flex!important;flex-wrap:wrap;align-items:center;justify-content:flex-start!important;box-sizing:border-box;min-width:0;max-width:100%;}",
     ".scm-toolkit-custom-layout-controlled .scm-toolkit-layout-group{display:contents!important;}",
+    ".scm-toolkit-custom-layout-controlled .scm-toolkit-layout-empty-slot{display:none!important;}",
     ".scm-toolkit-custom-layout-controlled>*,.scm-toolkit-custom-layout-controlled .scm-toolkit-layout-group>*{flex:0 0 auto!important;margin-inline-start:0!important;}",
     ".scm-toolkit-custom-layout-controlled > .scm-toolkit-layout-input{box-sizing:border-box!important;min-width:0!important;max-width:100%!important;flex:1 1 100%!important;margin-inline:0!important;order:-1!important;}",
     `.scm-toolkit-layout-concealed{${conceal}}`,
@@ -39,9 +45,17 @@
   }
 
   function locate() {
-    const footer = document.querySelector(`:is(${footerSelector}):has(${accessSelector})`)
-      || document.querySelector(".scm-toolkit-composer-footer")
-      || document.querySelector(footerSelector);
+    // Prefer the mounted composer with the native Add menu, not a hidden
+    // settings/measurement copy of the permissions button.
+    const footers = [...document.querySelectorAll(footerSelector)];
+    const active = footers.filter(node => !node.closest("[hidden], [inert], [aria-hidden=true]")
+      && node.checkVisibility({visibilityProperty:true}));
+    if (active.length > 1) {
+      const withAttachments = active.filter(node => node.querySelector(nativeAttachments));
+      if (withAttachments.length !== 1) return null;
+      active.splice(0, active.length, ...withAttachments);
+    }
+    const footer = active[0];
     if (!footer || !footer.isConnected) return null;
     let composer = footer.closest("[data-composer-body]") || footer.parentElement;
     if (!composer) return null;
@@ -53,18 +67,18 @@
     }
     const buttons = [...composer.querySelectorAll("button")];
     const find = predicate => buttons.find(predicate);
-    const input = footer.querySelector(
-      ':scope > :is([data-composer-input], [class*="AdaptiveFooterInput_"], :has([data-composer-input]))'
-    );
-    if (input && !input.classList.contains("scm-toolkit-layout-input")) {
-      input.classList.add("scm-toolkit-layout-input");
+    for (const child of footer.children) {
+      const isInput = child.matches(editorSelector)
+        || child.matches(inputBoxSelector) && child.querySelector(editorSelector)
+        || child.querySelector("[data-composer-input]") && !child.matches(nativeGroup);
+      child.classList.toggle("scm-toolkit-layout-input", Boolean(isInput));
     }
     return {
       footer,
       controls: {
         model: footer.querySelector(modelSelector),
-        attachments: find(b => b.getAttribute("data-composer-navigation-target") === "attachments"
-          || /^(add (context|files?|attachment)|attach files?)/i.test(label(b))),
+        attachments: footer.querySelector(nativeAttachments)
+          || find(b => footer.contains(b) && /^(add (context|files?|attachment)|attach files?)/i.test(label(b))),
         access: footer.querySelector(accessSelector) || find(b => b.matches(accessSelector)),
         location: find(b => b.getAttribute("data-composer-navigation-target") === "run-location"),
         clipboard: find(b => b.id === "scm-toolkit-codex-clipboard-submit"),
@@ -96,6 +110,33 @@
         parent.classList.add("scm-toolkit-layout-group");
     }
     return control;
+  }
+
+  function updateEmptySlots(footer, assigned) {
+    // Native leading/trailing control wrappers may retain an intrinsic width
+    // after their controls have been hidden or unmounted. Only compact those
+    // identified wrappers when nothing in them can currently render.
+    function hasContent(node) {
+      if (node.matches("[hidden], .scm-toolkit-layout-concealed, [data-scm-toolkit-hidden-dictation]")) return false;
+      const computed = getComputedStyle(node);
+      if (!node.classList.contains("scm-toolkit-layout-empty-slot") && computed.display === "none") return false;
+      if (node.matches("button, a, input, textarea, select, [role], [tabindex], [contenteditable], svg, img, canvas")
+        || node.localName.includes("-")) return true;
+      if (computed.backgroundImage !== "none" || computed.backgroundColor !== "rgba(0, 0, 0, 0)"
+        || ["::before", "::after"].some(pseudo => !["none", "normal"].includes(getComputedStyle(node, pseudo).content))) {
+        return true;
+      }
+      return [...node.childNodes].some(child => child.nodeType === Node.TEXT_NODE
+        ? Boolean(child.nodeValue.trim()) : child.nodeType === Node.ELEMENT_NODE && hasContent(child));
+    }
+    for (const group of footer.querySelectorAll(nativeGroup)) {
+      group.classList.toggle("scm-toolkit-layout-empty-slot", !hasContent(group));
+    }
+    // Inline location is rendered outside the React footer. Copies that are
+    // not paired to this footer's selected location must not reserve width.
+    for (const child of footer.querySelectorAll(":scope > .scm-toolkit-location-slot")) {
+      child.classList.toggle("scm-toolkit-layout-empty-slot", child !== assigned);
+    }
   }
 
   function scan() {
@@ -143,6 +184,7 @@
         node.classList.toggle("scm-toolkit-layout-concealed", shouldHide);
       }
     }
+    updateEmptySlots(footer, targets.location);
   }
 
   let pending = false;
@@ -161,8 +203,13 @@
     return;
   }
   schedule();
-  new MutationObserver(schedule).observe(document.documentElement, {
-    subtree: true, childList: true, attributes: true,
-    attributeFilter: ["class", "aria-label", "data-composer-navigation-target", "data-codex-window-type"]
+  new MutationObserver(records => {
+    if (records.some(record => record.type === "childList" || record.target === document.documentElement
+      || record.target.parentElement?.closest(footerSelector) || record.target.closest?.(footerSelector)
+      || record.target.matches?.('button[data-composer-navigation-target="run-location"]'))) schedule();
+  }).observe(document.documentElement, {
+    subtree: true, childList: true, characterData: true, attributes: true,
+    attributeFilter: ["class", "style", "hidden", "inert", "aria-hidden", "aria-label",
+      "data-composer-navigation-target", "data-codex-window-type"]
   });
 })();
