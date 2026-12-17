@@ -1,6 +1,6 @@
 'use strict';
 
-const { createMergeBatch } = require('./batch');
+const { createMergeBatch, readCurrentBase } = require('./batch');
 const { validateSelection } = require('./dashboard');
 
 // Keep stack dependencies and shared heads together. Shared files may be
@@ -114,14 +114,15 @@ async function createParallelMergeBatch(rawSelection, options = {}) {
         const fresh = await api('repos/' + selection.repository + '/pulls/' + pr.number);
         if (fresh.state !== 'open' || fresh.merged || fresh.draft || fresh.title !== pr.title ||
             fresh.head?.sha !== pr.headSha || fresh.head?.ref !== pr.head || fresh.base?.ref !== pr.base ||
-            fresh.head?.repo?.full_name !== selection.repository) {
+            fresh.head?.repo?.full_name !== selection.repository ||
+            (fresh.base?.repo !== undefined && fresh.base.repo?.full_name !== selection.repository)) {
           results.push({ number: pr.number, status: 'blocked', merged: false, kind: 'snapshot_changed',
             reason: 'The selected PR changed while its parallel review was running; select its current snapshot again.' });
           continue;
         }
-        const base = await api('repos/' + selection.repository + '/branches/' + encodeURIComponent(pr.base));
-        if (!/^[a-f0-9]{40}$/i.test(base.commit?.sha || '')) throw Error('Cannot verify the current integration base.');
-        if (item.patch !== null && item.baseSha !== base.commit.sha) {
+        const baseSha = await readCurrentBase(api, selection.repository, pr.base,
+          'Cannot verify the current integration base for #' + pr.number + ' (' + pr.base + ').');
+        if (item.patch !== null && item.baseSha !== baseSha) {
           results.push({ number: pr.number, status: 'needs_refresh', merged: false,
             retryableBaseAdvance: true,
             reason: 'Another review lane advanced the base. Regenerate the complete patch against the refreshed base.' });

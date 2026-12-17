@@ -7,6 +7,27 @@ const { validateResolution, validateSyncResolution, resolutionInstructions } = r
 const SHA = /^[a-f0-9]{40}$/i;
 const { orderMergeCandidates } = require('./order');
 
+// The PR payload identifies the destination; it may lag a newly advanced tip.
+async function readCurrentBase(api, repository, branch, errorMessage) {
+  const segments = typeof branch === 'string' ? branch.split('/') : [];
+  if (!segments.length || segments.some(part => !part || part === '.' || part === '..')) {
+    throw Error(errorMessage);
+  }
+  const endpoint = 'repos/' + repository;
+  const details = await api(endpoint + '/branches/' + encodeURIComponent(branch));
+  if (typeof details?.commit?.sha === 'string' && SHA.test(details.commit.sha) &&
+      (details.name === undefined || details.name === branch)) {
+    return details.commit.sha;
+  }
+  // A successful but malformed branch response is not evidence. Confirm via
+  // the exact Git ref, never the saved selection, PR snapshot, or a prefix.
+  const path = segments.map(encodeURIComponent).join('/');
+  const result = await api(endpoint + '/git/ref/heads/' + path);
+  if (result?.ref === 'refs/heads/' + branch && result.object?.type === 'commit' &&
+      typeof result.object.sha === 'string' && SHA.test(result.object.sha)) return result.object.sha;
+  throw Error(errorMessage);
+}
+
 // The beginning of a step is not a heartbeat. Retain it across meaningful
 // updates to the same phase and round; identical snapshots are not updates.
 function recordBatchActivity(activities, number, phase, message, round, now = new Date().toISOString()) {
@@ -68,6 +89,7 @@ async function createMergeBatch(rawSelection, { api, execute, makePrompt, destin
       if (fresh.state !== 'open' || fresh.merged || fresh.draft ||
           fresh.head?.ref !== pr.head || fresh.base?.ref !== expectedBase || fresh.title !== pr.title ||
           fresh.head?.repo?.full_name !== original.repository ||
+          (fresh.base?.repo !== undefined && fresh.base.repo?.full_name !== original.repository) ||
           (fresh.head?.sha !== pr.headSha && (!allowHeadAdvance || !(await verifiedHeadAdvance(pr, fresh.head?.sha))))) {
         deferred.push({ number: pr.number, kind: 'snapshot_changed', reason: 'The selected PR changed outside this batch; review the new head or PR state.' });
         activity(pr.number, 'blocked', 'PR identity or history changed; a fresh selection is required');
@@ -78,9 +100,8 @@ async function createMergeBatch(rawSelection, { api, execute, makePrompt, destin
         await onState(state());
       }
       pr.base = expectedBase;
-      const base = await api('repos/' + original.repository + '/branches/' + encodeURIComponent(pr.base));
-      if (!SHA.test(base.commit?.sha || '')) throw Error('Cannot verify the remaining PR base.');
-      pr.baseSha = base.commit.sha;
+      pr.baseSha = await readCurrentBase(api, original.repository, pr.base,
+        'Cannot verify the remaining PR base for #' + pr.number + ' (' + pr.base + ').');
       if (pr.initialBaseSha === undefined) {
         pr.initialBaseSha = pr.baseSha;
         pr.initialMergeable = fresh.mergeable;
@@ -386,4 +407,4 @@ async function createMergeBatch(rawSelection, { api, execute, makePrompt, destin
   return { ...first, state, reconcile, dispose() { disposed = true; for (const bridge of bridges) bridge.dispose(); } };
 }
 
-module.exports = { createMergeBatch, recordBatchActivity };
+module.exports = { createMergeBatch, recordBatchActivity, readCurrentBase };
