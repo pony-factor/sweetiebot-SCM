@@ -199,6 +199,7 @@ def source_files(root: Path | None = None) -> dict[Path, Path]:
     files[Path("github-apps.py")] = importaliases.source_path(here, "github-apps.py")
     files[Path("github-apps-ui.py")] = importaliases.source_path(here, "github-apps-ui.py")
     files[Path("codex-sticker.py")] = importaliases.source_path(here, "codex-sticker.py")
+    files[Path("codex-panel-artwork.py")] = importaliases.source_path(here, "codex-panel-artwork.py")
     files[Path("codex-button-icon.py")] = importaliases.source_path(here, "codex-button-icon.py")
     files[Path("commit-diagnostics-dashboard.py")] = importaliases.source_path(here, "commit-diagnostics-dashboard.py")
     files[Path("commit-hotkey.py")] = importaliases.source_path(here, "commit-hotkey.py")

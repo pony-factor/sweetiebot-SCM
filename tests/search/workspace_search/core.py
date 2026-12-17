@@ -365,6 +365,7 @@ class WorkspaceSearchInstallerTests(unittest.TestCase):
                 (destination / "build-revision.json").read_bytes(),
             )
             self.assertTrue((destination / "codex-sticker.py").is_file())
+            self.assertTrue((destination / "codex-panel-artwork.py").is_file())
             self.assertTrue((destination / "codex-button-icon.py").is_file())
             self.assertTrue((destination / "commit-hotkey.py").is_file())
             self.assertTrue((destination / "toolkit-settings.py").is_file())

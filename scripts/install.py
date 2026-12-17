@@ -39,6 +39,7 @@ import codex_image_drop
 import codex_recent_chats
 import codex_startup
 import codex_sticker
+import codex_panel_artwork
 import codex_button_icon
 import ui_customizations
 import github_pr
@@ -2463,6 +2464,13 @@ def plan_codex_patches(args, settings):
                 paths.append(promotions_entry)
                 old.append(before)
                 new.append(after)
+
+    panel_artwork = codex_panel_artwork.plan(extension_path, remove=args.uninstall)
+    if panel_artwork is not None:
+        panel_path, panel_old, panel_new = panel_artwork
+        paths.append(panel_path)
+        old.append(panel_old)
+        new.append(panel_new)
 
     return paths, old, new
 

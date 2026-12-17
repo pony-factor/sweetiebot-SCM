@@ -428,6 +428,16 @@ class SettingsControlsTests(unittest.TestCase):
         self.assertIn("/coauthor-icon-upload", configurator.COAUTHOR_ICON_SCRIPT)
         self.assertIn("/coauthor-icon-reset", configurator.COAUTHOR_ICON_SCRIPT)
 
+    def test_codex_panel_artwork_is_a_distinct_private_picker(self):
+        page = configurator.render_form(install.DEFAULT_SETTINGS, [], "Ready", "test-token", "Save")
+        for field in ("panel-artwork-upload", "panel-artwork-reset", "sticker-upload", "coauthor-icon-upload"):
+            self.assertEqual(page.count(f'id="{field}"'), 1)
+        self.assertIn("Use native panel", page)
+        self.assertIn("/panel-artwork-upload", configurator.PANEL_ARTWORK_SCRIPT)
+        self.assertIn("/panel-artwork-reset", configurator.PANEL_ARTWORK_SCRIPT)
+        self.assertIn("if (!file) return;", configurator.PANEL_ARTWORK_SCRIPT)
+        self.assertNotIn("Bundled Twilight", configurator.PANEL_ARTWORK_SCRIPT)
+
     def test_rate_limit_sticker_toggle_and_local_picker(self):
         self.assertTrue(toolkit_settings.DEFAULT_SETTINGS["codexRateLimitSticker"])
         values = form_values()

@@ -45,6 +45,7 @@ from commit_hotkey import read_commit_hotkey, update_commit_hotkey
 from codex_colors import validate_color
 import inference_ipc
 import codex_sticker
+import codex_panel_artwork
 import codex_button_icon
 from branch_names import load_catalog, merge_catalog, parse_imported_packs, parse_name_list, parse_pack_id_list
 from local_setup import (
@@ -123,6 +124,16 @@ stickerReset?.addEventListener('click', async () => {
   }
 });
 """
+
+# Give the identical local-picker behavior a private scope and distinct routes.
+PANEL_ARTWORK_SCRIPT = "{\n" + STICKER_SCRIPT.replace(
+    "sticker-", "panel-artwork-"
+).replace(
+    "Unable to reset sticker.", "Unable to reset panel artwork."
+).replace(
+    "Bundled Twilight image selected.", "Native Codex panel selected."
+) + "\n}"
+
 
 COAUTHOR_ICON_SCRIPT = r"""
 const coauthorIconPicker = document.getElementById('coauthor-icon-upload');
@@ -1375,6 +1386,19 @@ def render_form(
                 f'<output id="sticker-status" role="status" aria-live="polite">{html.escape(image_status)}</output>'
                 '</div></div>'
             )
+            artwork_status = ("Custom artwork cached on this computer" if codex_panel_artwork.artwork_path().is_file()
+                              else "Native Codex panel")
+            controls += (
+                '<div class="setting sticker-setting"><span><strong>Codex panel artwork</strong>'
+                '<small>Add a decorative image to the Codex new-chat panel. PNG, JPEG, GIF or WebP up to 2 MB. '
+                'Stored privately on this computer; rebuild and reload Codex to apply.</small></span>'
+                '<div class="sticker-actions"><input type="file" id="panel-artwork-upload" '
+                'accept=".png,.jpg,.jpeg,.gif,.webp,image/png,image/jpeg,image/gif,image/webp" '
+                'aria-label="Choose Codex panel artwork">'
+                '<button type="button" id="panel-artwork-reset">Use native panel</button>'
+                f'<output id="panel-artwork-status" role="status" aria-live="polite">{html.escape(artwork_status)}</output>'
+                '</div></div>'
+            )
         if section == "Window":
             controls = render_heading(current.get("windowHeading", "")) + controls
         if section == "Message bar":
@@ -1592,6 +1616,7 @@ main{{width:min(1120px,calc(100% - 32px));margin:40px auto 96px}}header{{margin-
 {CODEX_LAYOUT_SCRIPT}
 {APP_SCRIPT}
 {STICKER_SCRIPT}
+{PANEL_ARTWORK_SCRIPT}
 {COAUTHOR_ICON_SCRIPT}
 {PERMISSIONS_SCRIPT}
 {DIAGNOSTICS_SCRIPT}
@@ -2418,7 +2443,8 @@ def run_configurator(
                 self._send("<h1>Not found</h1>", 404)
                 return
             if (urllib.parse.urlsplit(self.path).path.startswith(("/github-apps/", "/ai-review/", "/diagnostics/cancel-inference"))
-                    or urllib.parse.urlsplit(self.path).path in ("/kefania-setup/open", "/inference-manager/restart")):
+                    or urllib.parse.urlsplit(self.path).path in ("/kefania-setup/open", "/inference-manager/restart",
+                        "/panel-artwork-upload", "/panel-artwork-reset")):
                 expected = f"http://127.0.0.1:{self.server.server_port}"
                 if self.headers.get("Origin") != expected or self.headers.get("Host") != expected[7:]:
                     self._send_json({"error": "Invalid settings origin."}, 403)
@@ -2430,7 +2456,8 @@ def run_configurator(
                 return
             path = urllib.parse.urlsplit(self.path).path
             max_length = (COAUTHOR_ICON_UPLOAD_LIMIT if path == "/coauthor-icon-upload"
-                          else STICKER_UPLOAD_LIMIT if path == "/sticker-upload" else MAX_FORM_BYTES)
+                          else STICKER_UPLOAD_LIMIT if path == "/sticker-upload"
+                          else codex_panel_artwork.MAX_ARTWORK_BYTES if path == "/panel-artwork-upload" else MAX_FORM_BYTES)
             if length < 0 or length > max_length:
                 self._send_json({"error": "Request too large."}, 413)
                 return
@@ -2491,6 +2518,20 @@ def run_configurator(
             if path == "/sticker-reset":
                 try:
                     codex_sticker.clear_sticker()
+                    self._send_json({"saved": True})
+                except (OSError, ValueError) as error:
+                    self._send_json({"error": str(error)}, 400)
+                return
+            if path in ("/panel-artwork-upload", "/panel-artwork-reset"):
+                try:
+                    if path == "/panel-artwork-upload":
+                        if self.headers.get("Content-Type") != "application/octet-stream":
+                            raise ValueError("Choose a local raster image file.")
+                        codex_panel_artwork.save_artwork(data)
+                    else:
+                        if data:
+                            raise ValueError("Unexpected reset request body.")
+                        codex_panel_artwork.clear_artwork()
                     self._send_json({"saved": True})
                 except (OSError, ValueError) as error:
                     self._send_json({"error": str(error)}, 400)

@@ -242,6 +242,8 @@ The installer pins and validates the original Flawless-GPT [duration JavaScript]
 
 Sweetiebot also has settings for supported Codex composer controls, usage-limit displays, promotion cards, dictation visibility, sidebar labels, and **Keep awake while Codex works**. **Codex → Customization → Pegasus wing Send icon** replaces the Send arrow with a white-outline SVG wing by default. Its color follows the VS Code theme or the existing **Send button icon** override; Queue and Stop keep their native appearance. Disable it to restore the arrow. Other controls affect Integrated Browser blank-tab URLs, browser tab handling, window labels, notifications, and title-bar buttons. Availability depends on the installed VS Code/Codex build and whether the corresponding patch anchors are supported.
 
+**Magic Settings → Codex → Codex panel artwork** adds a local decorative image to the empty new-chat panel on supported Codex builds. Choose a PNG, JPEG, GIF, or WebP up to 2 MiB, then explicitly **Rebuild app** and reload Codex. The image stays in private local app data; it is not the rate-limit sticker, coauthor button, sidebar icon or label. Artwork disappears when the composer contains a draft and does not appear in existing conversations. Choose **Use native panel**, rebuild, and reload to remove it. If the current Codex build changes the required panel or composer landmarks, the native panel stays unchanged.
+
 Prefer the live settings page for the current option names and defaults rather than old release-specific instructions.
 
 ## Troubleshooting
