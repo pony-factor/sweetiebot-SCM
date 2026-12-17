@@ -509,14 +509,20 @@ def browser_cross_window_reopen_edits(js):
     match = matches[0]
     data = match.group("data")
     original = match.group(0)
-    # The main process returns an existing browser view without emitting a
-    # creation event to a *different* workbench window that imported its ID.
-    # Keep locally registered views (also used by native auxiliary windows);
-    # otherwise reopen the saved URL under a fresh view ID in the target.
+    # Preserve the one-to-one mapping across repeated resolution of the same
+    # browser resource. Otherwise a duplicate resolve creates yet another
+    # tab with new navigation state, defeating native editor deduplication.
     replacement = (
-        f"getOrCreateLazy({data}){{return this._getOrCreateLazy("
-        f"this._known.has({data}.id)?{data}:"
-        f"{{...{data},id:globalThis.crypto.randomUUID()}})}}"
+        f"getOrCreateLazy({data}){{"
+        f"if(this._known.has({data}.id))return this._getOrCreateLazy({data});"
+        "const aliases=(this.scmToolkitBrowserAliases??=new Map);"
+        f"let alias=aliases.get({data}.id);"
+        "if(alias===void 0){"
+        "if(aliases.size>=128)for(const [key,value] of aliases)"
+        "if(!this._known.has(value))aliases.delete(key);"
+        f"alias=globalThis.crypto.randomUUID();aliases.set({data}.id,alias)"
+        "}"
+        f"return this._getOrCreateLazy({{...{data},id:alias}})}}"
     )
     return [(original, replacement)]
 

@@ -153,8 +153,8 @@ class BrowserAndExplorerTransformTests(unittest.TestCase):
         original = workbench_fixture() + browser_cross_window_fixture()
         patched, css = install.transform(original, "base-css", settings=SETTINGS)
         self.assertIn(
-            "getOrCreateLazy(e){return this._getOrCreateLazy("
-            "this._known.has(e.id)?e:{...e,id:globalThis.crypto.randomUUID()})}",
+            "if(this._known.has(e.id))return this._getOrCreateLazy(e);"
+            "const aliases=(this.scmToolkitBrowserAliases??=new Map);",
             patched,
         )
         self.assertEqual(
@@ -185,7 +185,8 @@ class BrowserAndExplorerTransformTests(unittest.TestCase):
         snippet = (
             'class ViewService{constructor(known){this._known=new Map(known);}'
             'getOrCreateLazy(e){return this._getOrCreateLazy(e)}'
-            '_getOrCreateLazy(e){return e}'
+            '_getOrCreateLazy(e){if(!this._known.has(e.id))this._known.set(e.id,e);'
+            'return this._known.get(e.id)}'
             '}'
         )
         patched = install.browser_cross_window_reopen_edits(
@@ -193,12 +194,21 @@ class BrowserAndExplorerTransformTests(unittest.TestCase):
         )
         self.assertEqual(len(patched), 1)
         code = (snippet.replace(*patched[0])
-            + 'Object.defineProperty(globalThis,"crypto",{configurable:true,value:{randomUUID:()=>"fresh-id"}});'
-            + 'const v={id:"old-id",url:"https://example.com",title:"Page"};'
-            + 'const fresh=new ViewService().getOrCreateLazy(v);'
-            + 'const local=new ViewService([["old-id",{}]]).getOrCreateLazy(v);'
-            + 'if(fresh.id!=="fresh-id"||fresh.url!==v.url||fresh.title!==v.title'
-            + '||local!==v||v.id!=="old-id")process.exit(1);'
+            + 'let generated=0;'
+            + 'Object.defineProperty(globalThis,"crypto",{configurable:true,value:{randomUUID:()=>`fresh-${++generated}`}});'
+            + 'const v={id:"old-id",url:"https://example.com/path?name=a%2Bb#keep-me",title:"Page"};'
+            + 'const destination=new ViewService();'
+            + 'const fresh=destination.getOrCreateLazy(v);'
+            + 'for(let i=0;i<10;i++){'
+            + 'const reopened=destination.getOrCreateLazy({...v,url:i%2?undefined:v.url});'
+            + 'if(reopened!==fresh||reopened.url!==v.url)throw Error("Repeated resolve replaced the navigation target");}'
+            + 'if(destination._known.size!==1)throw Error("More than one native tab for the same resource");'
+            + 'const newWindow=new ViewService();'
+            + 'const independent=newWindow.getOrCreateLazy(v);'
+            + 'const localView={id:v.id,url:"https://example.com/already-open"};'
+            + 'const local=new ViewService([[v.id,localView]]).getOrCreateLazy(v);'
+            + 'if(fresh.id!=="fresh-1"||fresh.url!==v.url||fresh.title!==v.title||'
+            + 'independent.id===fresh.id||local!==localView||v.id!=="old-id")process.exit(1);'
         )
         result = subprocess.run(
             ["node", "-e", code], capture_output=True, text=True, timeout=10
