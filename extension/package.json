@@ -75,6 +75,7 @@
     "onCommand:sweetiebot.squashMergeSelectedPullRequest",
     "onCommand:sweetiebot.squashMergePullRequest",
     "onCommand:sweetiebot.squashMergeTreePullRequest",
+    "onCommand:sweetiebot.reviewWithCodexPony",
     "onUri",
     "onCommand:sweetiebot.openFileOnGitHub",
     "onCommand:scmToolkit.returnHome",
@@ -271,6 +272,12 @@
         "icon": "$(git-merge)"
       },
       {
+        "command": "sweetiebot.reviewWithCodexPony",
+        "title": "Review with Codex Pony",
+        "category": "Sweetiebot",
+        "icon": "$(comment-discussion)"
+      },
+      {
         "command": "sweetiebot.openPullRequestBatchChat",
         "title": "Squash Selected Pull Requests with ChatGPT",
         "icon": {
@@ -369,6 +376,11 @@
         }
       ],
       "view/item/context": [
+        {
+          "command": "sweetiebot.reviewWithCodexPony",
+          "when": "view == pr:github && viewItem =~ /^(?!.*sweetiebotMergeBusy).*pullrequest/ && isWorkspaceTrusted && !isWeb && !remoteName",
+          "group": "inline@3"
+        },
         {
           "command": "sweetiebot.squashMergeTreePullRequest",
           "when": "view == pr:github && viewItem =~ /^(?!.*sweetiebotMergeBusy).*pullrequest/ && config.sweetiebot.pullRequestQuickMerge && !isWeb",
@@ -470,6 +482,10 @@
         }
       ],
       "commandPalette": [
+        {
+          "command": "sweetiebot.reviewWithCodexPony",
+          "when": "isWorkspaceTrusted && !isWeb && !remoteName"
+        },
         {
           "command": "sweetiebot.openStandaloneHistory",
           "when": "config.sweetiebot.experimentalStandaloneHistory && isWorkspaceTrusted && !isWeb && !remoteName"
@@ -842,11 +858,67 @@
           "scope": "application",
           "description": "Preferred date formatting for manual local Spellcheck Only reviews. Only unambiguous full dates in editable prose are normalized; ambiguous dates, citations, links and quoted content are preserved."
         },
+        "sweetiebot.ponyReviewVerify": {
+          "type": "boolean",
+          "default": false,
+          "scope": "application",
+          "description": "Use a separate GPT session to challenge every candidate finding and require exact source quotations."
+        },
+        "sweetiebot.ponyReviewCouncil": {
+          "type": "boolean",
+          "default": false,
+          "scope": "application",
+          "description": "Use a second separate GPT reviewer for security and reliability. Both reviewers use the same configured GPT destination."
+        },
+        "sweetiebot.ponyReviewRemoteChecks": {
+          "type": "boolean",
+          "default": false,
+          "scope": "application",
+          "description": "Read bounded check and status metadata for the exact PR head using the verified Codex Pony App."
+        },
+        "sweetiebot.ponyReviewLinkedContext": {
+          "type": "boolean",
+          "default": false,
+          "scope": "application",
+          "description": "Read the PR description and bounded same-repository issue references through the verified App."
+        },
+        "sweetiebot.ponyReviewFeedback": {
+          "type": "boolean",
+          "default": false,
+          "scope": "application",
+          "description": "Read bounded historical review reactions from authorized human collaborators through the verified App."
+        },
+        "sweetiebot.ponyReviewMaxTurns": {
+          "type": "integer",
+          "default": 300,
+          "scope": "application",
+          "description": "Maximum logical GPT turns per review, including council and verification (1–5000).",
+          "minimum": 1,
+          "maximum": 5000
+        },
+        "sweetiebot.ponyReviewDeadlineMinutes": {
+          "type": "integer",
+          "default": 120,
+          "scope": "application",
+          "description": "Aggregate engine deadline (1–720 minutes); each browser turn remains separately bounded.",
+          "minimum": 1,
+          "maximum": 720
+        },
+        "sweetiebot.ponyReviewPublication": {
+          "type": "string",
+          "default": "confirm",
+          "scope": "application",
+          "description": "Preview only disables GitHub publication; Confirm requires an explicit click and confirmation.",
+          "enum": [
+            "confirm",
+            "preview"
+          ]
+        },
         "sweetiebot.chatgptReviewProjectUrl": {
           "type": "string",
           "default": "",
           "scope": "resource",
-          "description": "Legacy review Project preference for external workflows. Local spellchecking and commit-title generation do not use it."
+          "description": "Dedicated GPT project for Codex Pony reviews; blank inherits the shared project. Local spellchecking and commit-title generation do not use it."
         },
         "sweetiebot.automaticAppRepair": {
           "type": "boolean",
