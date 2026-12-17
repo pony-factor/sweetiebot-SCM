@@ -159,3 +159,7 @@ The Codex tab of Sweetiebot setup now has a drag-and-drop composer layout editor
 After VS Code/Codex updates, run `python3 scripts/install.py --check`, inspect **Output → Sweetie Bot app repair**, and manually test toggles before treating the UI as compatible. Availability depends on upstream DOM and workspace permissions.
 
 Source/test entry points: [installer](../../scripts/install.py), [picker](../../assets/workbench/picker.js), [Codex queued edits](../../assets/codex/queued-edit.js), [Codex usage](../../assets/codex/usage.js), [browser regressions](../../tests/browser/codex_webview/browser.py). See [installation](../installation-and-repair.md).
+
+### Standalone appearance
+
+The experimental Codex panel reads the same saved global flat-composer, Send/Stop wing, Send color, and composer accent settings as the stock Codex patch when the webview opens. Reload the window to apply settings to an already-open panel. The Send button falls back to a contrasting foreground if the configured pair would make its label hard to read. The panel still uses VS Code theme tokens for other elements, and does not load private new-chat artwork.
