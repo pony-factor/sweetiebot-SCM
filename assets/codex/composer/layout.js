@@ -35,6 +35,7 @@
     `.scm-toolkit-custom-layout-controlled .scm-toolkit-layout-aligned:has(> ${measuredControl}){flex:1 1 0px!important;max-inline-size:max-content;}`,
     // The model trigger is positioned inside a wider box that measures its full label.
     `.scm-toolkit-custom-layout-controlled .scm-toolkit-model-left > ${measuredControl} > :has(> ${modelSelector}){justify-content:flex-start;}`,
+    ".scm-toolkit-custom-layout-controlled .scm-toolkit-layout-ide-context{order:var(--scm-toolkit-ide-context-order)!important;}",
     ".scm-toolkit-custom-layout-controlled .scm-toolkit-layout-right-start{margin-inline-start:auto!important;}"
   ].join("\n");
   document.head.append(style);
@@ -147,6 +148,29 @@
     const left = layout.left || (layout.visible || []).filter(id => id !== "send");
     const right = layout.right || (layout.visible || []).filter(id => id === "send");
     const ordered = [...left, ...right];
+    // In the native Codex footer the IDE-context measurement box is a flex
+    // item once its surrounding contents wrappers are flattened. Give it a
+    // slot after the configured left rail instead of leaving it at order 0.
+    const ideContext = left.includes("attachments") && !hidden.has("attachments")
+      ? [...footer.querySelectorAll('button[aria-label="Turn off IDE context"], button[aria-label="Turn on IDE context"]')]
+        .map(button => button.closest('span.flex-row-reverse'))
+        .find(wrapper => wrapper && footer.contains(wrapper)
+          && wrapper.querySelectorAll("button").length === 1
+          && wrapper.parentElement.matches(".contents"))
+      : null;
+    for (const stale of footer.querySelectorAll(".scm-toolkit-layout-ide-context")) {
+      if (stale !== ideContext) {
+        stale.classList.remove("scm-toolkit-layout-ide-context");
+        stale.style.removeProperty("--scm-toolkit-ide-context-order");
+      }
+    }
+    if (ideContext) {
+      if (!ideContext.classList.contains("scm-toolkit-layout-ide-context"))
+        ideContext.classList.add("scm-toolkit-layout-ide-context");
+      const order = String(left.length);
+      if (ideContext.style.getPropertyValue("--scm-toolkit-ide-context-order") !== order)
+        ideContext.style.setProperty("--scm-toolkit-ide-context-order", order);
+    }
     const targets = Object.fromEntries(Object.entries(controls).map(([id, node]) => [id, slot(node, footer)]));
     const firstRight = right.find(id => {
       const target = targets[id];
@@ -161,7 +185,7 @@
       const target = targets[id];
       if (!target || reserved.has(target)) return;
       reserved.add(target);
-      const order = String(index);
+      const order = String(index + (ideContext && index >= left.length ? 1 : 0));
       if (target.style.order !== order) target.style.order = order;
       if (footer.contains(target)) {
         target.classList.toggle("scm-toolkit-layout-aligned", true);

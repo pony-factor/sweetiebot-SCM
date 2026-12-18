@@ -127,6 +127,38 @@ def verify_composer_toolbar(browser):
         page.close()
 
 
+    # The live adaptive rail also leaves a visible IDE-context measurement
+    # wrapper at native order zero; preserve it, but not ahead of left Add.
+    ide_fixture = fixture.replace(
+        '<div data-composer-leading-controls><button id="plus"',
+        '<div data-composer-leading-controls><span class="contents" style="display:contents">'
+        '<span class="flex-row-reverse reserved" id="ide-box">'
+        '<button aria-label="Turn off IDE context">IDE</button></span></span><button id="plus"',
+    )
+    for left, right, hidden in (
+        (["input", "attachments", "model"], ["clipboard", "send"], ["access"]),
+        (["input", "model"], ["attachments", "clipboard", "send"], ["access"]),
+        (["input", "attachments", "model"], ["clipboard", "send"], ["access", "attachments"]),
+    ):
+        import json
+        page = browser.new_page(viewport={"width": 291, "height": 600})
+        page.set_content(ide_fixture)
+        page.evaluate("document.documentElement.dataset.codexWindowType = 'extension'")
+        page.add_script_tag(content=(ASSETS / "composer/layout.js").read_text().replace(
+            "__SCM_TOOLKIT_COMPOSER_LAYOUT__", json.dumps({"left": left, "right": right, "hidden": hidden})))
+        page.wait_for_selector("#footer.scm-toolkit-custom-layout-controlled")
+        ide = page.get_by_role("button", name="Turn off IDE context")
+        assert ide.is_visible()
+        assert page.locator("#ide-box").bounding_box()["width"] == 126
+        if "attachments" in left and "attachments" not in hidden:
+            assert abs(page.locator("#plus").bounding_box()["x"] - page.locator("#footer").bounding_box()["x"] - 8) <= 1
+            assert page.locator("#ide-box").evaluate("el => getComputedStyle(el).order") == "3"
+            assert page.get_by_role("button", name="Clipboard").evaluate("el => getComputedStyle(el).order") == "4"
+        else:
+            assert page.locator("#ide-box").evaluate("el => getComputedStyle(el).order") == "0"
+        page.close()
+
+
 def run():
     # Keep Python unittest discovery dependency-free; Playwright belongs only to
     # the dedicated browser integration job.
