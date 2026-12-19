@@ -44,7 +44,7 @@ function auditSummary(nonVerbatim, auditFailure) {
 }
 
 function syncConfirmation(vscode, column, files, decisions, nonVerbatim, auditFailure,
-  { provider, workingTreeOnly = false } = {}) {
+  { provider, workingTreeOnly = false, localContext } = {}) {
   const title = auditFailure ? 'Review failed integration audit' : workingTreeOnly ? 'Confirm merge resolutions' : 'Confirm branch sync';
   const local = provider === 'local-gemma';
   const providerLabel = local ? 'Lindsey · Local Gemma' : 'Lindsey';
@@ -100,6 +100,10 @@ strong{display:block;margin-top:6px}li p{margin:8px 0 0;white-space:pre-wrap}
       : 'Review the proposed changes. Applying commits the resolutions and pushes the branch to its publishing remote.'}</p>
     <div class="actions"><button class="merge-button" id="apply" type="button"${auditFailure ? ' disabled aria-describedby="sync-guidance"' : ''}>${label}</button>
     <button class="merge-button" id="cancel" type="button">${auditFailure ? 'Close' : 'Cancel'}</button>${notes ? '<button class="merge-button" id="download" type="button">Download patch notes</button>' : ''}</div>
+    ${localContext ? `<p class="guidance muted">Gemma reviewed the assigned conflicts and ${localContext.additionalPaths.length}
+      additional changed paths. The branch inventory lists ${localContext.changedPathCount} reviewable paths.
+      ${localContext.excludedPatchCount ? 'Git handled ' + localContext.excludedPatchCount + ' entries excluded from model review.' : ''}
+      ${localContext.additionalPaths.length ? 'Additional evidence: ' + localContext.additionalPaths.map(escapeHtml).join(', ') + '.' : ''}</p>` : ''}
     ${auditFailure ? audit.html : ''}
     <ul aria-label="Proposed file changes">${changes}</ul>
     ${auditFailure ? '' : audit.html}

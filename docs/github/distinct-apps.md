@@ -66,9 +66,13 @@ read-only checks, and does not post a comment, submit a review, or merge code.
 
 For branch-sync conflicts and an already-active Git merge, choose **Gemma** in
 the existing conflict action menu. It uses Sweetiebot's shared local inference
-backend with installed `gemma4:26b` in local-only Ollama. It prepares and
-independently checks the same conflict evidence without opening GPT Web or
-falling back to it. Review the file diffs and approve or cancel in the editor.
+backend with installed `gemma4:26b` in local-only Ollama. It reviews conflict
+groups in bounded batches and checks each proposal against the original Git
+snapshots. Gemma can request exact patches for additional changed paths from
+the pinned revisions. The preview identifies those paths. Git incorporates
+changes outside the reviewed files through its normal merge. If a related
+group or required dependency cannot fit, resolve it manually before syncing.
+Review the file diffs and approve or cancel in the editor.
 For an active merge, Apply writes only the reviewed working-tree files. In a
 branch sync, Apply and sync can commit and push only through the existing
 publication and outgoing-object checks. If the local model, evidence, or audit is
