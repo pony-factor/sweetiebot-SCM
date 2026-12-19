@@ -124,20 +124,25 @@ async function collectChangeInventory(root, { head, incoming, paths }) {
   return { ancestor, head, incoming, ...await inventoryFromSnapshots(snapshots) };
 }
 
-// No silent character/file-count clipping. Secret-bearing paths are left to
-// Git's automatic merge, with their exclusion explicitly counted in evidence.
-async function collectBranchEvidence(root, { head, incoming, ancestor = undefined }) {
+async function readBranchPatch(root, ancestor, revision, paths) {
+  const patches = [];
+  for (let i = 0; i < paths.length; i += 128) {
+    patches.push(await gitText(root, ['--literal-pathspecs', 'diff', '--no-ext-diff', '--no-textconv',
+      '--no-color', '--no-renames', ancestor, revision, '--', ...paths.slice(i, i + 128)]));
+  }
+  return patches.join('');
+}
+
+// Secret-bearing paths are left to Git's automatic merge, with their exclusion
+// explicitly counted. Local review can fetch bounded, exact patches on demand.
+async function collectBranchEvidence(root, { head, incoming, ancestor = undefined, includePatches = true }) {
   ancestor ??= await commonAncestor(root, head, incoming);
   const diff = async revision => {
     const paths = (await gitText(root, ['diff', '--no-renames', '--name-only', '-z', ancestor, revision]))
       .split('\0').filter(Boolean);
     const safe = paths.filter(safePatchPath);
-    const patches = [];
-    for (let i = 0; i < safe.length; i += 128) {
-      patches.push(await gitText(root, ['--literal-pathspecs', 'diff', '--no-ext-diff', '--no-textconv',
-        '--no-color', '--no-renames', ancestor, revision, '--', ...safe.slice(i, i + 128)]));
-    }
-    return { paths: safe, excludedPathCount: paths.length - safe.length, text: patches.join(''), truncated: false };
+    const text = includePatches ? await readBranchPatch(root, ancestor, revision, safe) : '';
+    return { paths: safe, excludedPathCount: paths.length - safe.length, text, truncated: false };
   };
   return { ancestor, ancestorToHead: await diff(head), ancestorToIncoming: await diff(incoming) };
 }
@@ -178,6 +183,22 @@ function retained(edit, differences) {
   });
 }
 
+function stripMarkdownFences(text) {
+  let fence;
+  return text.split('\n').map(line => {
+    const marker = /^ {0,3}([~`]{3,})(.*)$/.exec(line);
+    const run = marker?.[1];
+    const knownFence = run && (run.startsWith('```') ? /^`+$/.test(run) : /^~+$/.test(run));
+    if (fence) {
+      if (knownFence && run[0] === fence[0] && run.length >= fence.length && !marker[2].trim()) fence = undefined;
+      return '';
+    }
+    if (!knownFence) return line;
+    fence = run;
+    return '';
+  }).join('\n');
+}
+
 async function verifyChangeInventory(root, inventory, final, audit = []) {
   const dispositions = new Map(validateChangeAudit(audit).map(item => [item.id, item]));
   const ids = new Set(inventory.files.flatMap(file => file.changes.map(change => change.id)));
@@ -210,9 +231,18 @@ async function verifyChangeInventory(root, inventory, final, audit = []) {
       const independent = change.kind === 'text' && comparable && !file.changes.some(other =>
         other.side !== change.side && other.kind === 'text' && overlaps(change, other));
       // A compatible edit cannot be justified away when its original token
-      // span is still unchanged. A verified cross-file migration may instead
-      // explicitly account for it in the destination.
+      // span is unchanged. An insertion can move within the same file if its
+      // complete original bytes survive exactly once and the audit says where.
+      const insertion = change.kind === 'text' && change.start === change.end ? change.after.trim() : '';
+      const sameFileRelocation = insertion.length >= 24 && /\.mdx?$/i.test(file.path) && comparable &&
+        evidencePath === file.path && disposition?.disposition === 'adapted' &&
+        proof && disposition.evidence.includes(insertion) &&
+        !text(file.base).includes(change.after) && text(candidate).includes(change.after) &&
+        text(candidate).indexOf(change.after) === text(candidate).lastIndexOf(change.after) &&
+        stripMarkdownFences(text(candidate)).split(/\r?\n[ \t]*\r?\n/)
+          .filter(paragraph => paragraph.trim() === insertion).length === 1;
       const stale = independent && !baseDelta.some(delta => overlaps(change, delta)) &&
+        !sameFileRelocation &&
         !(disposition?.disposition === 'adapted' && evidencePath !== file.path && proof);
       if (!stale && disposition && (disposition.disposition === 'superseded'
         ? disposition.evidence === undefined || proof : proof)) {
@@ -252,4 +282,4 @@ async function verifyChangeInventory(root, inventory, final, audit = []) {
 }
 
 module.exports = { collectChangeInventory, collectBranchEvidence, inventoryFromSnapshots, readSnapshot,
-  verifyChangeInventory, validateChangeAudit, tokenEdits };
+  verifyChangeInventory, validateChangeAudit, tokenEdits, readBranchPatch, stripMarkdownFences };

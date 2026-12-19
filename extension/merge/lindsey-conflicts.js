@@ -135,6 +135,9 @@ async function inspectPreview(repository, temporary, manifest, semanticPaths = [
       throw new Error(entry.path + ' changed while Lindsey was preparing its proposal.');
     }
     const proposed = await fs.readFile(candidate);
+    if (manifest.provider === 'local-gemma' && sha256(proposed) !== entry.candidateSha) {
+      throw Error('The audited Gemma proposal changed before it could be applied: ' + entry.path);
+    }
     let proposedMode = stat?.mode;
     if (entry.stageChoice) {
       const records = (await git(root, ['--literal-pathspecs', 'ls-files', '-u', '-z', '--', entry.path]))
@@ -247,7 +250,7 @@ async function generatePreview(vscode, repository, { sync = false, lindsey, run 
       if (!await confirmSync(vscode, right, files, decisions,
         file => showDiff(file, { viewColumn: left, preserveFocus: true, preview: true }), receipt?.closeBrowser,
         manifest.nonVerbatim, manifest.auditFailure,
-        { provider: manifest.provider, workingTreeOnly: !sync }) || manifest.auditFailure) return undefined;
+        { provider: manifest.provider, workingTreeOnly: !sync, localContext: manifest.localContext }) || manifest.auditFailure) return undefined;
     } else {
       for (const file of files) await showDiff(file);
       const action = 'Apply proposed resolutions';
