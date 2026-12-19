@@ -1428,37 +1428,22 @@ async function syncBranch(repository, { branch, defaultBranch, remote, strategy 
         if (error.code === 1) return false;
         throw error;
       });
+    const { inspectIntegrationTree } = require('../merge/integration-preflight');
     const proposedMergeTree = async head => {
       batchConflictReview = false;
-      try {
-        const output = await git(['merge-tree', '--write-tree', '-z', head, target]);
-        const tree = output.split('\0')[0];
-        if (!/^[a-f0-9]{40,64}$/i.test(tree)) {
-          throw new Error('Git did not provide a verifiable automatic merge tree.');
-        }
-        return tree;
-      } catch (error) {
-        // An actual conflict is resolved by the existing review/editor flow.
-        // It must never be silently committed as routine sync work.
-        if (error.code === 1) {
-          const records = String(error.stdout || '').split('\0').slice(1);
-          const stages = records.slice(0, records.indexOf('')).flatMap(record => {
-            const match = /^100(?:644|755) ([a-f0-9]{40,64}) [123]\t([\s\S]+)$/.exec(record);
-            return match ? [{ oid: match[1], path: match[2] }] : [];
-          });
-          // The Lindsey service accepts at most eight files and 32 KiB per
-          // stage. Route large reviews before a remote resolver can reject them.
-          batchConflictReview = new Set(stages.map(stage => stage.path)).size > 8;
-          if (!batchConflictReview && stages.length) {
-            const sizes = await Promise.all(stages.map(({ oid }) => git(['cat-file', '-s', oid])
-              .then(Number, () => 0)));
-            batchConflictReview = sizes.some(size => size > 32 * 1024) ||
-              sizes.reduce((total, size) => total + size, 0) > 96 * 1024;
-          }
-          return null;
-        }
-        throw error;
+      const outcome = await inspectIntegrationTree((...args) => git(args), head, target);
+      if (!outcome.conflicted) return outcome.tree;
+      const fileStages = outcome.stages.filter(stage => /^100/.test(stage.mode));
+      // The Lindsey service accepts at most eight files and 32 KiB per
+      // stage. Route large reviews before a remote resolver can reject them.
+      batchConflictReview = new Set(fileStages.map(stage => stage.path)).size > 8;
+      if (!batchConflictReview && fileStages.length) {
+        const sizes = await Promise.all(fileStages.map(({ oid }) => git(['cat-file', '-s', oid])
+          .then(Number, () => 0)));
+        batchConflictReview = sizes.some(size => size > 32 * 1024) ||
+          sizes.reduce((total, size) => total + size, 0) > 96 * 1024;
       }
+      return null;
     };
     const verifyAutomaticResult = async expected => {
       if (expected && await git(['write-tree']) !== expected) {

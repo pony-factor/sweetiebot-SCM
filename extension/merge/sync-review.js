@@ -4,6 +4,7 @@ const { promisify } = require('node:util');
 const { existsSync } = require('node:fs');
 const fs = require('node:fs/promises');
 const path = require('node:path');
+const { inspectIntegrationTree } = require('./integration-preflight');
 const { prepareChatGPTSyncPreview } = require('./sync-chatgpt');
 const { discoverReferenceMigrations, migrationSummary, migrationReviewPaths } = require('./semantic-sync');
 const { collectBranchEvidence, collectChangeInventory } = require('./sync-audit');
@@ -35,21 +36,9 @@ async function collectSyncEvidence(root, { headSha, baseSha }) {
     evidence.mergeBaseShas = (await read('merge-base', '--all', baseSha, headSha)).trim().split(/\s+/);
     if (!evidence.mergeBaseShas.every(sha => SHA.test(sha))) throw Error('Invalid merge base');
     if (evidence.mergeBaseShas.length === 1) evidence.mergeBaseSha = evidence.mergeBaseShas[0];
-    let output;
-    try {
-      output = await read('merge-tree', '--write-tree', '--name-only', '-z', baseSha, headSha);
-      evidence.status = 'clean';
-    } catch (error) {
-      if (error.code !== 1 || !Buffer.isBuffer(error.stdout) ||
-          !require('node:buffer').isUtf8(error.stdout)) throw error;
-      output = error.stdout.toString('utf8');
-      evidence.status = 'conflicts';
-    }
-    const records = output.split('\0');
-    if (!SHA.test(records.shift() || '') || (evidence.status === 'conflicts' && !records.includes(''))) {
-      throw Error('Invalid merge-tree output');
-    }
-    evidence.conflictPaths = [...new Set(records.slice(0, records.indexOf('')).filter(Boolean))];
+    const preflight = await inspectIntegrationTree(read, baseSha, headSha, { namesOnly: true });
+    evidence.status = preflight.conflicted ? 'conflicts' : 'clean';
+    evidence.conflictPaths = preflight.paths;
     evidence.omittedConflictPaths = 0;
     evidence.migrations = await discoverReferenceMigrations(read, headSha, baseSha);
     if (!evidence.mergeBaseSha) throw Error('No unique common ancestor');

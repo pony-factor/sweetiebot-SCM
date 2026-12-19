@@ -414,6 +414,7 @@
         "github/read-api.js",
         "merge/resolution.js",
         "merge/resolution-git.js",
+        "merge/integration-preflight.js",
         "pr/session.js",
         "pr/pull-request-batch.js",
         "pr/pushed-pr.js",
