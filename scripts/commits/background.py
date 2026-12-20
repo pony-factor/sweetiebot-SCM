@@ -1963,6 +1963,8 @@ def publication_review_status(job, review):
     if not current_review(core.REAL_GIT, review):
         return {}
     result = {'sensitivePushReview': review['id'], 'sensitivePushReviewAttempt': review['presentation']['attempt']}
+    result['sensitivePushReviewRemote'] = presentation.get('remote')
+    result['sensitivePushReviewRefs'] = presentation['refs']
     if review_matches_blocked_push(job, review):
         result['sensitivePushReviewJob'] = job['id']
     return result
