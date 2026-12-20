@@ -36,6 +36,7 @@
     // The model trigger is positioned inside a wider box that measures its full label.
     `.scm-toolkit-custom-layout-controlled .scm-toolkit-model-left > ${measuredControl} > :has(> ${modelSelector}){justify-content:flex-start;}`,
     ".scm-toolkit-custom-layout-controlled .scm-toolkit-layout-ide-context{order:var(--scm-toolkit-ide-context-order)!important;}",
+    ".scm-toolkit-custom-layout-controlled .scm-toolkit-layout-resume:not(button){inline-size:max-content!important;min-inline-size:0!important;max-inline-size:100%;}",
     ".scm-toolkit-custom-layout-controlled .scm-toolkit-layout-right-start{margin-inline-start:auto!important;}"
   ].join("\n");
   document.head.append(style);
@@ -43,6 +44,11 @@
   function label(button) {
     return [button?.getAttribute?.("aria-label"), button?.getAttribute?.("title"),
       button?.getAttribute?.("data-testid"), button?.textContent].filter(Boolean).join(" ");
+  }
+
+  function isResume(button) {
+    return ["aria-label", "title"].some(attribute => /^resume(?: execution)?$/i
+      .test(button?.getAttribute(attribute)?.trim() || ""));
   }
 
   function locate() {
@@ -85,7 +91,7 @@
         clipboard: find(b => b.id === "scm-toolkit-codex-clipboard-submit"),
         send: find(b => footer.contains(b)
           && b.matches("button.bg-composer-primary, button.bg-primary-solid")
-          && /\b(send|stop|interrupt|submit|cancel run|queue|steer)\b/i.test(label(b))
+          && (isResume(b) || /\b(send|stop|interrupt|submit|cancel run|queue|steer)\b/i.test(label(b)))
           && !/\b(settings|dictation)\b/i.test(label(b)))
       }
     };
@@ -172,6 +178,13 @@
         ideContext.style.setProperty("--scm-toolkit-ide-context-order", order);
     }
     const targets = Object.fromEntries(Object.entries(controls).map(([id, node]) => [id, slot(node, footer)]));
+    const resumeSlot = isResume(controls.send) && ordered.includes("send") ? targets.send : null;
+    for (const stale of footer.querySelectorAll(".scm-toolkit-layout-resume")) {
+      if (stale !== resumeSlot) stale.classList.remove("scm-toolkit-layout-resume");
+    }
+    if (resumeSlot && !resumeSlot.classList.contains("scm-toolkit-layout-resume")) {
+      resumeSlot.classList.add("scm-toolkit-layout-resume");
+    }
     const firstRight = right.find(id => {
       const target = targets[id];
       return target && footer.contains(target) && !hidden.has(id);

@@ -202,6 +202,7 @@ class SettingsPreferencesTests(unittest.TestCase):
         values["mergeAutoFixCiMethod"] = ["codex"]
         values["mergeConflictRunner"] = ["ollama"]
         values["ollamaConflictModel"] = ["gemma4:31b"]
+        values["gptWebThinkingEffort"] = ["standard"]
         payload = configurator.extension_settings_payload(configurator.parse_submission(values))
         self.assertFalse(payload["vscodeSettings"]["caseOnlyRenameDetection"])
         self.assertEqual(payload["vscodeSettings"]["preparedWorktreesPerRepository"], 4)
@@ -209,6 +210,7 @@ class SettingsPreferencesTests(unittest.TestCase):
         self.assertEqual(payload["vscodeSettings"]["mergeAutoFixCiMethod"], "codex")
         self.assertEqual(payload["vscodeSettings"]["mergeConflictRunner"], "ollama")
         self.assertEqual(payload["vscodeSettings"]["ollamaConflictModel"], "gemma4:31b")
+        self.assertEqual(payload["vscodeSettings"]["gptWebThinkingEffort"], "standard")
 
     def test_ai_reviewer_has_independent_tab_and_validates_login(self):
         values = form_values()

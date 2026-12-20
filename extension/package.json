@@ -1118,6 +1118,13 @@
           "default": "gemma4:26b", "scope": "application",
           "description": "Installed local Ollama model for Sweetiebot conflict review."
         },
+        "sweetiebot.gptWebThinkingEffort": {
+          "type": "string",
+          "enum": ["maximum", "standard", "high", "extra-high"],
+          "default": "maximum",
+          "scope": "application",
+          "description": "Thinking effort for Sweetiebot GPT Web workflows. Always select the newest available GPT model independently."
+        },
         "sweetiebot.mergeAutoFixCiMethod": {
           "type": "string",
           "enum": [

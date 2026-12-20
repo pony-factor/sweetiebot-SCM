@@ -166,8 +166,8 @@ async function run() {
       ViewColumn: { One: 1, Two: 2 },
       Uri: { file: value => value, joinPath: path.join, from: value => value },
       workspace: {
-        getConfiguration: () => ({ get: key => {
-          if (key === 'gptWebThinkingEffort') return 'maximum';
+        getConfiguration: () => ({ get: (key, fallback) => {
+          if (key === 'gptWebThinkingEffort') return fallback;
           assert.equal(key, 'chatgptProjectUrl');
           return 'https://chatgpt.com/g/g-p-fixture/project';
         } }),

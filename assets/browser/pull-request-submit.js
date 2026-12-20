@@ -47,6 +47,7 @@ function scmToolkitStartPullRequestWorkflow(launchAddress = window.location.href
   const syncPreview = mergeLaunch && payload.get('sweetiebot_sync_preview') === '1';
   const collectOnly = mergeLaunch && fragment.get('sweetiebot_collect') === '1';
   const prompt = payload.get('q');
+  const effort = payload.get('sweetiebot_effort');
   const confirmPrompt = mergeLaunch && payload.get('sweetiebot_confirm_prompt') === '1';
   const conversationPath = /^\/(?:g\/g-p-[A-Za-z0-9-]+\/)?c\/[A-Za-z0-9-]+\/?$/;
   const existingConversation = conversationPath.test(launch.pathname);
@@ -239,7 +240,7 @@ function scmToolkitStartPullRequestWorkflow(launchAddress = window.location.href
           || !button.getClientRects().length || /stop|voice/i.test(button.getAttribute('aria-label') || '')
           || button.getAttribute('data-testid') === 'stop-button') return;
       if (globalThis.sweetiebotEnsureMaximumThinking &&
-          !globalThis.sweetiebotEnsureMaximumThinking()) return;
+          !globalThis.sweetiebotEnsureMaximumThinking(effort)) return;
       awaitingResponseChange = lastResponseText;
       followupPending = undefined; followupInserted = false; formatPhase++;
       button.click();
@@ -670,7 +671,7 @@ function scmToolkitStartPullRequestWorkflow(launchAddress = window.location.href
         && button.getAttribute('data-testid') !== 'stop-button') {
       // Do not race Send against model/effort selection or silently submit at
       // Instant when a selector has not hydrated or could not be confirmed.
-      if (!globalThis.sweetiebotEnsureMaximumThinking?.()) {
+      if (!globalThis.sweetiebotEnsureMaximumThinking?.(effort)) {
         readyButton = undefined;
         return checkAgain();
       }

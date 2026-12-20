@@ -85,6 +85,8 @@ function readStatus(script, cwd, branch, publicationOnly = false) {
   });
 }
 
+const readPublicationReviewStatus = (script, root) => readStatus(script, root, undefined, true);
+
 function blockedNotification(root, status) {
   const uncommitted = status.hasLocalCommit === false;
   const retryAction = status.diffWarnings?.length ? 'Continue despite diff warnings' : uncommitted ? 'Retry captured commit' : 'Retry sync and push';
@@ -203,7 +205,7 @@ function registerBackgroundCommit(vscode, context, showSensitiveReview) {
     return showSensitiveReview(uri, undefined, retry, {
       automatic, expectedId: status.sensitivePushReview, attempt: status.sensitivePushReviewAttempt, cancel,
       validate: async (id, attempt) => {
-        const current = await readStatus(script, uri.fsPath, undefined, true);
+        const current = await readPublicationReviewStatus(script, uri.fsPath);
         const active = gitApi?.repositories?.find(repository => repository.rootUri.fsPath === uri.fsPath);
         if (origin && !active) return false;
         if (automatic && gitApi?.repositories.some(repository => repository.ui?.selected) && !active?.ui?.selected) {
@@ -225,7 +227,7 @@ function registerBackgroundCommit(vscode, context, showSensitiveReview) {
             repositories.length === 1 ? repositories[0].rootUri :
               vscode.workspace.workspaceFolders?.length === 1 ? vscode.workspace.workspaceFolders[0].uri : undefined);
         if (root?.scheme !== 'file') return;
-        const status = await readStatus(script, root.fsPath, undefined, true);
+        const status = await readPublicationReviewStatus(script, root.fsPath);
         if (!status?.sensitivePushReview) {
           void vscode.window.showInformationMessage('No sensitive-content review applies to this checkout.');
           return;
@@ -687,4 +689,4 @@ function registerBackgroundCommit(vscode, context, showSensitiveReview) {
   }));
 }
 
-module.exports = { enqueue, normalizeStage, readStatus, blockedNotification, registerBackgroundCommit };
+module.exports = { enqueue, normalizeStage, readStatus, readPublicationReviewStatus, blockedNotification, registerBackgroundCommit };

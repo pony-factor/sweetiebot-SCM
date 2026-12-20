@@ -44,6 +44,51 @@ header {padding:10px;background:#222}
 <div id="ordinary">9:18 PM is not a separator</div>
 </body></html>"""
 
+def verify_resume_toolbar(browser):
+    page = browser.new_page(viewport={"width": 220, "height": 300})
+    page.set_content("""<html data-codex-window-type="extension"><style>
+        #footer {gap:4px;padding:0 8px}
+        #footer button {width:28px;height:28px;padding:0}
+        #primary-slot.resume {width:100%;min-width:100%}
+      </style><body><div data-composer-body>
+      <div id="footer" data-composer-footer-responsive>
+        <textarea data-composer-input></textarea>
+        <button id="plus" data-composer-navigation-target="add-context">+</button>
+        <button data-composer-navigation-target="reasoning">AI</button>
+        <div id="primary-slot"><button id="primary" class="bg-composer-primary" aria-label="Send">▶</button></div>
+      </div></div></body></html>""")
+    page.evaluate("""() => {
+      window.primary = document.querySelector("#primary");
+      window.clicks = 0;
+      primary.addEventListener("click", () => window.clicks++);
+    }""")
+    runtime = (ASSETS / "composer/layout.js").read_text().replace(
+        "__SCM_TOOLKIT_COMPOSER_LAYOUT__",
+        '{"left":["input","attachments","model"],"right":["send"],"hidden":[]}',
+    )
+    page.add_script_tag(content=runtime)
+    for label in ("Send", "Stop", "Resume", "Resume execution", "Send"):
+        resume = label.startswith("Resume")
+        page.evaluate("""([label, resume]) => {
+          primary.setAttribute("aria-label", label);
+          primary.parentElement.classList.toggle("resume", resume);
+        }""", [label, resume])
+        page.wait_for_function("""resume => {
+          const slot = primary.parentElement;
+          return slot.classList.contains("scm-toolkit-layout-right-start")
+            && slot.classList.contains("scm-toolkit-layout-resume") === resume;
+        }""", arg=resume)
+        action = page.locator("#primary").bounding_box()
+        plus = page.locator("#plus").bounding_box()
+        footer = page.locator("#footer").bounding_box()
+        assert abs(action["y"] - plus["y"]) <= 1, label
+        assert abs(action["x"] + action["width"] - footer["x"] - footer["width"] + 8) <= 1, label
+        page.get_by_role("button", name=label, exact=True).click()
+        assert page.evaluate('primary === document.querySelector("#primary") && primary.parentElement.id === "primary-slot"')
+    assert page.evaluate("window.clicks") == 5
+    page.close()
+
+
 def verify_composer_toolbar(browser):
     # Structure from the native 26.1204 adaptive footer (no proprietary assets).
     # A native control wrapper or unassigned inline-location slot can occupy
@@ -171,6 +216,7 @@ def run():
             executable_path=custom_browser or None, headless=True, args=["--no-sandbox"]
         )
         verify_composer_toolbar(browser)
+        verify_resume_toolbar(browser)
         page = browser.new_page(viewport={"width": 740, "height": 600})
         errors = []
         page.on("pageerror", lambda error: errors.append(str(error)))

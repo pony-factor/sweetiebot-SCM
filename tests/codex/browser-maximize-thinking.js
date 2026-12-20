@@ -4,7 +4,7 @@ const fs = require('node:fs');
 const vm = require('node:vm');
 const source = fs.readFileSync(require('node:path').join(__dirname, '../../assets/browser/maximize-thinking.js'), 'utf8');
 
-function fixture({slider = false, blocked = false, generic = false, modelLabel = false} = {}) {
+function fixture({slider = false, blocked = false, generic = false, modelLabel = false, preference} = {}) {
   let now = 0, opened, current = 0;
   const status = new Map();
   const element = (text, attrs = {}) => ({textContent: text, isConnected: true,
@@ -66,7 +66,7 @@ function fixture({slider = false, blocked = false, generic = false, modelLabel =
     };
     return option;
   });
-  const modelEfforts = ['Instant', 'High'].map(value => {
+  const modelEfforts = ['Instant', 'Standard', 'High', 'Extra High'].map(value => {
     const option = element(value);
     option.click = () => {
       if (blocked) return;
@@ -76,11 +76,16 @@ function fixture({slider = false, blocked = false, generic = false, modelLabel =
     return option;
   });
   const modelRange = element('', {'aria-valuenow': '0', 'aria-valuemax': '3'});
+  if (preference) modelRange.setAttribute('aria-valuetext', 'Instant');
   modelRange.dispatchEvent = event => {
-    if (!blocked && event.type === 'keydown' && event.key === 'ArrowRight') {
-      current = Math.min(3, current + 1);
+    if (!blocked && event.type === 'keydown' && ['ArrowRight', 'ArrowLeft'].includes(event.key)) {
+      current = Math.max(0, Math.min(3, current + (event.key === 'ArrowRight' ? 1 : -1)));
       modelRange.setAttribute('aria-valuenow', String(current));
-      if (current === 3) model.textContent = version + ' High';
+      if (preference) {
+        const effort = ['Instant', 'Standard', 'High', 'Extra High'][current];
+        modelRange.setAttribute('aria-valuetext', effort);
+        model.textContent = version + ' ' + effort;
+      } else if (current === 3) model.textContent = version + ' High';
     }
   };
   const modelMenu = element('');
@@ -88,7 +93,7 @@ function fixture({slider = false, blocked = false, generic = false, modelLabel =
   modelMenu.querySelectorAll = () => [...modelOptions, ...modelEfforts];
   model.click = () => {modelOpens++; opened = opened === modelMenu ? undefined : modelMenu;};
   controls.push(model);
-  const effort = addControl('Thinking effort', slider && !modelLabel ? ['Instant'] : ['Instant', 'High', 'Maximum'], slider && !modelLabel);
+  const effort = addControl('Thinking effort', slider && !modelLabel ? ['Instant'] : ['Instant', 'High', 'Maximum', 'Standard', 'Extra High'], slider && !modelLabel);
   const time = addControl('Thinking time', ['Standard', 'Extended', 'Heavy']);
   const composer = {parentElement: {append(node) {status.set(node.id, node);}}};
   const context = {Date: {now: () => now},
@@ -106,7 +111,7 @@ function fixture({slider = false, blocked = false, generic = false, modelLabel =
   vm.runInNewContext(source, context);
   const ensure = context.sweetiebotEnsureMaximumThinking;
   return {ensure, effort, time, controls, status, model, modelOptions, modelOpens: () => modelOpens, current: () => current,
-    tick(ms = 600) {now += ms; return ensure();}, opened: () => opened};
+    tick(ms = 600) {now += ms; return ensure(preference);}, opened: () => opened};
 }
 for (const generic of [false, true]) {
   const f = fixture({generic});
@@ -118,6 +123,24 @@ for (const generic of [false, true]) {
   assert.equal(f.opened(), undefined);
   assert.equal(f.status.size, 0);
 }
+for (const [preference, selected, index, time] of [
+  ['standard', 'Standard', 3, 0], ['high', 'High', 1, 1], ['extra-high', 'Extra High', 4, 2],
+]) {
+  const f = fixture({preference});
+  f.modelOptions[1].setAttribute('aria-disabled', 'false');
+  let complete = false;
+  for (let i = 0; i < 30 && !complete; i++) complete = f.tick();
+  assert.equal(complete, true, preference + ' must be verified independently of model choice');
+  assert.equal(f.model.textContent, '6.10 ' + selected);
+  assert.equal(f.effort.options[index].getAttribute('aria-checked'), 'true');
+  assert.equal(f.time.options[time].getAttribute('aria-checked'), 'true');
+}
+const explicitSlider = fixture({slider: true, modelLabel: true, preference: 'high'});
+let explicitReady = false;
+for (let i = 0; i < 30 && !explicitReady; i++) explicitReady = explicitSlider.tick();
+assert.equal(explicitReady, true, 'Confirm High even when it is not the maximum');
+assert.equal(explicitSlider.current(), 2);
+assert.equal(explicitSlider.model.textContent, '6.2 High');
 const slider = fixture({slider: true});
 let ready = false;
 for (let i = 0; i < 30 && !ready; i++) ready = slider.tick();
