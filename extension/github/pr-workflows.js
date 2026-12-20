@@ -2,6 +2,8 @@
 
 // Leave room below the browser's 100 KB ceiling for its own request metadata.
 const MAX_LAUNCH_BYTES = 70000;
+// Reserve space for the launch UUID and optional effort appended by openWorkflow.
+const LAUNCH_METADATA_BYTES = 80;
 const MAX_RESULT_BYTES = 80000;
 
 function ponyRules(instructions) {
@@ -61,7 +63,7 @@ function boundedLaunch(makePrompt, makeUrl, evidence, { shortenContext } = {}) {
   for (;;) {
     const prompt = makePrompt(copy);
     const url = makeUrl(prompt);
-    if (Buffer.byteLength(url, 'utf8') <= MAX_LAUNCH_BYTES) return { prompt, url, evidence: copy };
+    if (Buffer.byteLength(url, 'utf8') + LAUNCH_METADATA_BYTES <= MAX_LAUNCH_BYTES) return { prompt, url, evidence: copy };
     const largest = copy?.files?.filter(file => file.patch).sort((a, b) => b.patch.length - a.patch.length)[0];
     if (!largest) {
       if (typeof shortenContext === 'function' && shortenContext()) continue;
@@ -83,9 +85,14 @@ async function openWorkflow(vscode, url, { openToSide = false, viewColumn } = {}
   if (destination.origin === 'https://chatgpt.com' && (flags.get('sweetiebot_merge') === '1' || flags.get('sweetiebot_pr') === '1')) {
     destination.searchParams.set('sweetiebot_launch', randomUUID());
     const effort = vscode.workspace?.getConfiguration?.('sweetiebot')?.get?.('gptWebThinkingEffort', 'maximum');
-    if (['standard', 'high', 'extra-high'].includes(effort)) flags.set('sweetiebot_effort', effort);
-    else flags.delete('sweetiebot_effort');
-    destination.hash = flags.toString();
+    const selectedEffort = ['standard', 'high', 'extra-high'].includes(effort) ? effort : undefined;
+    if (selectedEffort || flags.has('sweetiebot_effort')) {
+      // Keep the prompt and unrelated fragment fields byte-for-byte unchanged.
+      const rawFields = destination.hash.slice(1).split('&')
+        .filter(field => !new URLSearchParams(field).has('sweetiebot_effort'));
+      if (selectedEffort) rawFields.push('sweetiebot_effort=' + selectedEffort);
+      destination.hash = rawFields.join('&');
+    }
     url = destination.href;
   }
   const before = new Set(vscode.window.tabGroups?.all.flatMap(group => group.tabs) || []);

@@ -96,11 +96,12 @@ const { chatgptPullRequestUrl } = require('../../extension/codex/chatgpt-project
   };
   const draftUrl = new URL('https://chatgpt.com/');
   const draft = 'Keep & signs + spaces intact';
-  draftUrl.hash = new URLSearchParams({sweetiebot_pr: '1', q: draft}).toString();
+  draftUrl.hash = 'sweetiebot_pr=1&q=' + encodeURIComponent(draft);
   const close = await openWorkflow(vscode, draftUrl);
   const params = new URLSearchParams(openedUrl.hash.slice(1));
   assert.equal(params.get('sweetiebot_effort'), 'standard');
   assert.equal(params.get('q'), draft);
+  assert.equal(openedUrl.hash, draftUrl.hash + '&sweetiebot_effort=standard');
   assert(openedUrl.searchParams.get('sweetiebot_launch'));
   group.tabs.push(anotherTab);
   await close(); await close();

@@ -30,14 +30,14 @@ assert.equal(helpers.scmToolkitActivityMinutes('Ordinary user text 6m'), null);
     const button = {getClientRects: () => [1], getAttribute: () => null,
       click() { if (++clicks === 2) composer.value = ''; }};
     const window = {location: new URL('https://chatgpt.com/'), sessionStorage: {removeItem() {}}};
-    const context = {window, URL, prompt: 'Owned prompt', fragmentLaunch: true,
+    const context = {window, URL, prompt: 'Owned prompt', effort: 'high', fragmentLaunch: true,
       composerIsolated: false, inserting: false, launch: window.location, reportPrompt() {},
       initialSubmitted: false, Date: {now: () => now},
       setTimeout(fn) {queued = fn;}, clearTimeout() {},
       history: {replaceState() {}},
       document: {readyState: 'complete', addEventListener() {}, removeEventListener() {},
         querySelectorAll: () => messages, querySelector: selector => selector === '#prompt-textarea' ? composer : button}};
-    context.sweetiebotEnsureMaximumThinking = () => true;
+    context.sweetiebotEnsureMaximumThinking = effort => { assert.equal(effort, 'high'); return true; };
     vm.runInNewContext(loop, context);
     now += 750; queued();
     now += 750; queued();
@@ -68,7 +68,7 @@ assert.equal(helpers.scmToolkitActivityMinutes('Ordinary user text 6m'), null);
     querySelectorAll: () => messages, querySelector: selector => selector === '#prompt-textarea' ? visibleComposer
       : selector.startsWith('[contenteditable') ? undefined : button};
   vm.runInNewContext(loop, {URL, window: {location: launch}, launch,
-    prompt: 'Owned prompt', fragmentLaunch: true, composerIsolated: false,
+    prompt: 'Owned prompt', effort: 'high', fragmentLaunch: true, composerIsolated: false,
     initialSubmitted: false, reportPrompt: value => reports.push(value),
     Date: {now: () => now}, setTimeout(fn) { queued = fn; }, clearTimeout() {},
     history: {replaceState() {}}, sweetiebotEnsureMaximumThinking: () => modelReady, document});
