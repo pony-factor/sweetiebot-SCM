@@ -1687,6 +1687,8 @@ updateCommitGenerationBudget();
 let autosaveTimer = null;
 let saveChain = Promise.resolve();
 let editVersion = 0;
+let pushEditVersion = 0;
+let savedPushEditVersion = 0;
 const finishOnSave = {json.dumps(finish_on_save)};
 
 async function persistSettings() {{
@@ -1694,6 +1696,8 @@ async function persistSettings() {{
   setSaveStatus('Saving…', 'saving');
   const data = new FormData(settingsForm);
   data.delete('action');
+  const pushVersion = pushEditVersion;
+  if (pushVersion !== savedPushEditVersion) data.set('pushPreferenceChanged', 'true');
   try {{
     const response = await fetch('/autosave' + location.search, {{
       method: 'POST',
@@ -1701,6 +1705,7 @@ async function persistSettings() {{
     }});
     const result = await response.json();
     if (!response.ok) throw new Error(result.error || 'Unable to save settings.');
+    savedPushEditVersion = pushVersion;
     if (version === editVersion) setSaveStatus('Saved', 'saved');
     return true;
   }} catch (error) {{
@@ -1718,6 +1723,7 @@ function scheduleAutosave(event) {{
   const target = event.target;
   if (!target?.name || target.name === 'action') return;
   editVersion++;
+  if (target.name === 'postCommitAction') pushEditVersion++;
   clearTimeout(autosaveTimer);
   setSaveStatus('Unsaved changes', 'pending');
   autosaveTimer = setTimeout(() => {{
@@ -1730,7 +1736,7 @@ if (settingsForm) {{
   // A check box must never publish future chats before the user accepts the
   // irreversible-publication warning. Other settings retain normal autosave.
   settingsForm.addEventListener('input', event => {{
-    if (event.target?.name !== 'kefaniaAutoShareCodexChat') scheduleAutosave(event);
+    if (!['kefaniaAutoShareCodexChat', 'postCommitAction'].includes(event.target?.name)) scheduleAutosave(event);
   }});
   settingsForm.addEventListener('change', event => {{
     if (event.target?.name === 'kefaniaAutoShareCodexChat' && event.target.checked &&
@@ -2244,7 +2250,7 @@ if (settingsServerInstance) {{
 </main></body></html>"""
 
 
-def extension_settings_payload(settings: dict[str, bool | str]) -> dict[str, object]:
+def extension_settings_payload(settings: dict[str, bool | str], *, push_changed: bool = True) -> dict[str, object]:
     payload = {
         # Keep legacy URL settings readable for migration, but never write them
         # from Magic Settings: the shared service has a fixed endpoint.
@@ -2252,6 +2258,10 @@ def extension_settings_payload(settings: dict[str, bool | str]) -> dict[str, obj
                 if name != "workspaceSearchOllamaUrl"}
         for group, names in VSCODE_SETTINGS.items()
     }
+    # The layout form always serializes a checkbox value (including a hidden
+    # control's implicit "none"). Only user edits may change checkout permission.
+    if not push_changed:
+        payload.pop("gitSettings", None)
     for key in ("resultLimit", "maxFiles"):
         payload["workspaceSearch"][key] = int(settings[VSCODE_SETTINGS["workspaceSearch"][key]])
     payload["workspaceSearch"]["maxFileSizeMB"] = float(settings["workspaceSearchMaxFileSizeMB"])
@@ -2698,7 +2708,9 @@ def run_configurator(
                     return
                 session_settings.update(parsed)
                 if not open_browser:
-                    print(json.dumps(extension_settings_payload(parsed)), flush=True)
+                    print(json.dumps(extension_settings_payload(
+                        parsed, push_changed=values.get("pushPreferenceChanged") == ["true"]
+                    )), flush=True)
                 self._send_json({"saved": True})
                 return
             if values.get("action", [""])[0] == "cancel":
@@ -2733,7 +2745,9 @@ def run_configurator(
             session_settings.update(parsed)
             outcome["saved"] = True
             if not open_browser:
-                print(json.dumps(extension_settings_payload(parsed)), flush=True)
+                print(json.dumps(extension_settings_payload(
+                    parsed, push_changed=values.get("pushPreferenceChanged") == ["true"]
+                )), flush=True)
             if open_browser:
                 self._send(_result_page(True))
                 threading.Thread(target=self.server.shutdown, daemon=True).start()

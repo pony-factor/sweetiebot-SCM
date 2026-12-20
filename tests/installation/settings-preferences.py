@@ -433,6 +433,19 @@ class SettingsPreferencesTests(unittest.TestCase):
         self.assertEqual(payload["workspaceSearch"]["resultLimit"], 35)
         self.assertEqual(payload["gitSettings"]["postCommitCommand"], "push")
 
+    def test_passive_settings_payload_cannot_reset_or_enable_checkout_push(self):
+        for enabled in (False, True):
+            with self.subTest(enabled=enabled):
+                form = form_values()
+                if enabled:
+                    form["postCommitAction"] = ["push"]
+                else:
+                    form.pop("postCommitAction", None)
+                settings = configurator.parse_submission(form)
+                self.assertNotIn("gitSettings", configurator.extension_settings_payload(settings, push_changed=False))
+                explicit = configurator.extension_settings_payload(settings, push_changed=True)
+                self.assertEqual(explicit["gitSettings"], {"postCommitCommand": "push" if enabled else "none"})
+
     def test_search_preferences_reject_values_outside_runtime_contract(self):
         for key, value in (("workspaceSearchResultLimit", "101"), ("workspaceSearchMaxFiles", "1.5"),
                            ("workspaceSearchMaxFileSizeMB", "nan"), ("workspaceSearchMode", "invalid")):
