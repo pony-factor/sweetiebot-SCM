@@ -213,39 +213,52 @@ async function inspectPublicSquashPlan(repository, number, selected, { graphql =
       number < 1 || !oid(selected?.headSha) || !oid(selected?.baseSha)) return null;
   const root = 'repos/' + repository;
   const route = root + '/pulls/' + number;
-  const read = async endpoint => {
+  const read = async (endpoint, refresh = false) => {
     const response = await fetch('https://api.github.com/' + endpoint, {
-      headers: { Accept: 'application/vnd.github+json', 'X-GitHub-Api-Version': '2022-11-28' },
+      headers: { Accept: 'application/vnd.github+json', 'X-GitHub-Api-Version': '2022-11-28',
+        ...(refresh ? { 'Cache-Control': 'no-cache' } : {}) },
+      ...(refresh ? { cache: 'reload' } : {}),
       redirect: 'error', credentials: 'omit', signal: AbortSignal.timeout(10000)
     });
     if (!response.ok) throw Error('Public GitHub evidence unavailable.');
     return response.json();
   };
   try {
-    const pr = await read(route);
     const samePublicRepo = repo => repo?.private === false &&
       (!repo.visibility || repo.visibility === 'public') &&
       repo.full_name?.toLowerCase() === repository.toLowerCase();
-    if (pr.number !== number || pr.state !== 'open' || pr.draft || pr.merged_at ||
-        pr.stack || pr.mergeable !== true || !samePublicRepo(pr.head?.repo) ||
-        !samePublicRepo(pr.base?.repo) || pr.head.sha !== selected.headSha ||
-        pr.base.sha !== selected.baseSha || pr.head.ref !== selected.head ||
-        pr.base.ref !== selected.base || pr.title !== selected.title ||
-        !oid(pr.merge_commit_sha) || !pr.user?.login ||
-        !['User', 'Bot'].includes(pr.user.type)) return null;
+    let pr, treeSha;
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const refresh = attempt === 1;
+      pr = await read(route, refresh);
+      if (pr.number !== number || pr.state !== 'open' || pr.draft || pr.merged_at ||
+          pr.stack || pr.mergeable !== true || !samePublicRepo(pr.head?.repo) ||
+          !samePublicRepo(pr.base?.repo) || pr.head.sha !== selected.headSha ||
+          !oid(pr.base.sha) || pr.head.ref !== selected.head || pr.base.ref !== selected.base ||
+          pr.title !== selected.title || !oid(pr.merge_commit_sha) || !pr.user?.login ||
+          !['User', 'Bot'].includes(pr.user.type)) return null;
+      let stale = pr.base.sha !== selected.baseSha;
+      if (!stale) {
+        const preview = await read(root + '/commits/' + pr.merge_commit_sha, refresh);
+        treeSha = preview?.commit?.tree?.sha;
+        if (preview.sha !== pr.merge_commit_sha || preview.parents?.length !== 2 ||
+            !oid(preview.parents[0].sha) || preview.parents[1].sha !== selected.headSha ||
+            !oid(treeSha)) return null;
+        stale = preview.parents[0].sha !== selected.baseSha;
+      }
+      if (!stale) break;
+      // GitHub can lag behind its live branch tip when computing a public
+      // test merge. Bypass caches once, but never authorize the older tree.
+      if (refresh) return Object.freeze({ stalePreview: true });
+    }
     const { readCommits, squashMessage } = require(path.join(mergeDirectory, 'squash-attribution'));
-    const [preview, baseCommit, commits] = await Promise.all([
-      read(root + '/commits/' + pr.merge_commit_sha),
+    const [baseCommit, commits] = await Promise.all([
       read(root + '/commits/' + selected.baseSha),
       readCommits(([endpoint]) => read(endpoint), repository, number)
     ]);
-    const treeSha = preview?.commit?.tree?.sha;
-    if (preview.sha !== pr.merge_commit_sha || baseCommit.sha !== selected.baseSha ||
-        preview.parents?.length !== 2 || preview.parents[0].sha !== selected.baseSha ||
-        preview.parents[1].sha !== selected.headSha || !oid(treeSha) ||
-        !oid(baseCommit?.commit?.tree?.sha) || treeSha === baseCommit.commit.tree.sha ||
-        !commits.length || commits.at(-1)?.sha !== selected.headSha ||
-        commits.some(commit => !oid(commit.sha))) return null;
+    if (baseCommit.sha !== selected.baseSha || !oid(baseCommit?.commit?.tree?.sha) ||
+        treeSha === baseCommit.commit.tree.sha || !commits.length ||
+        commits.at(-1)?.sha !== selected.headSha || commits.some(commit => !oid(commit.sha))) return null;
     const author = require(path.join(mergeDirectory, 'human-squash-merge')).verifiedHumanAuthor(commits);
     const openerIsAuthor = pr.user.type === 'User' &&
       pr.user.login.toLowerCase() === author.login.toLowerCase();

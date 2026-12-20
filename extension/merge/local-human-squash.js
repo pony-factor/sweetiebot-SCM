@@ -363,6 +363,10 @@ async function humanSquashMerge(repository, number, {
     const plan = await inspectPublicPlan(repository, number, {
       headSha: originalSha, baseSha, head, base, title: original.title
     }, { graphql: Boolean(nativeAPI && !appActor && !creditOriginalAuthor) });
+    if (plan?.stalePreview) {
+      return { merged: false, status: 'blocked', number, headSha: originalSha, base, baseSha,
+        reason: 'GitHub’s merge preview still uses an older base. Wait for GitHub to refresh it, then retry Squash Merge. The PR branch was not changed.' };
+    }
     if (plan?.publicPermit && plan.message === preparedMessage) {
       return finish(originalSha, preparedMessage, 'squash', plan);
     }
