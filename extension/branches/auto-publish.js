@@ -1,11 +1,16 @@
 'use strict';
 
+const { createHash } = require('node:crypto');
 const { deferExperimentPublish } = require('./experiment/policy');
 const { isPullRequestReviewBranch } = require('./publish-policy');
 const { getPushAfterCommit } = require('../commits/push-preference');
+const { readPublicationReviewStatus } = require('../commits/background');
+
+const digest = value => createHash('sha256').update(value).digest('hex');
 
 // Git events survive SCM widget replacement and opening a branch in a new window.
-async function registerAutoPublish(vscode, context) {
+async function registerAutoPublish(vscode, context, readReviewStatus = root =>
+  readPublicationReviewStatus(vscode.Uri.joinPath(context.extensionUri, 'background-commit.py').fsPath, root)) {
   const extension = vscode.extensions.getExtension('vscode.git');
   if (!extension) return;
   const api = (await extension.activate()).getAPI(1);
@@ -46,6 +51,14 @@ async function registerAutoPublish(vscode, context) {
       const { resolveDefaultBranch, isTransientNetworkFailure } = require('./actions');
       try {
         if (await deferExperimentPublish(root.fsPath)) return;
+        const review = await readReviewStatus(root.fsPath);
+        if (closed || disposed || repository.state.HEAD?.name !== branch ||
+            repository.state.HEAD?.commit !== head.commit) return;
+        // A status refresh must not launch a new attempt over a blocked review.
+        // Read the durable state so this also works after reload or dismissal.
+        if (review?.sensitivePushReviewAttempt && review.sensitivePushReviewRemote === digest(remote) &&
+            review.sensitivePushReviewRefs?.length === 1 &&
+            review.sensitivePushReviewRefs[0] === digest(`refs/heads/${branch}`)) return;
         lastBranch = branch; lastAttempt = Date.now();
         if (branch === await resolveDefaultBranch(repository, remote)) return;
         // A merged PR head is retired even if its remote tracking ref was pruned.
