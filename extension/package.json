@@ -470,36 +470,36 @@
       "scm/resourceGroup/context": [
         {
           "command": "sweetiebot.commitStagingGroup",
-          "when": "scmProvider == sweetiebot.stagingGroups",
+          "when": "(scmProvider == sweetiebot.stagingGroups || scmProvider == git) && scmResourceGroup =~ /^stage[123]$/",
           "group": "inline@1"
         },
         {
           "command": "sweetiebot.commitStagingGroupWithCodex",
-          "when": "scmProvider == sweetiebot.stagingGroups",
+          "when": "(scmProvider == sweetiebot.stagingGroups || scmProvider == git) && scmResourceGroup =~ /^stage[123]$/",
           "group": "navigation@1"
         }
       ],
       "scm/resourceFolder/context": [
         {
           "command": "sweetiebot.moveStagingFolder",
-          "when": "scmProvider == sweetiebot.stagingGroups && scmResourceGroup =~ /^stage[12]$/",
+          "when": "(scmProvider == sweetiebot.stagingGroups || scmProvider == git) && scmResourceGroup =~ /^stage[12]$/",
           "group": "inline@1"
         },
         {
           "command": "sweetiebot.demoteStagingFolder",
-          "when": "scmProvider == sweetiebot.stagingGroups && scmResourceGroup =~ /^stage[23]$/",
+          "when": "(scmProvider == sweetiebot.stagingGroups || scmProvider == git) && scmResourceGroup =~ /^stage[23]$/",
           "group": "inline@2"
         }
       ],
       "scm/resourceState/context": [
         {
           "command": "sweetiebot.moveStagingGroup",
-          "when": "scmProvider == sweetiebot.stagingGroups && scmResourceGroup =~ /^stage[12]$/",
+          "when": "(scmProvider == sweetiebot.stagingGroups || scmProvider == git) && scmResourceGroup =~ /^stage[12]$/",
           "group": "inline@1"
         },
         {
           "command": "sweetiebot.demoteStagingGroup",
-          "when": "scmProvider == sweetiebot.stagingGroups",
+          "when": "(scmProvider == sweetiebot.stagingGroups || scmProvider == git) && scmResourceGroup =~ /^stage[123]$/",
           "group": "navigation@2"
         },
         {

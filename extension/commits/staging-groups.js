@@ -9,6 +9,7 @@ const { promisify } = require('node:util');
 
 const execute = promisify(execFile);
 const providerId = 'sweetiebot.stagingGroups';
+const nativeBridgeKey = Symbol.for('sweetiebot.nativeStaging.v1');
 
 async function git(root, args, index) {
   const env = { ...process.env, GIT_OPTIONAL_LOCKS: '0' };
@@ -228,7 +229,8 @@ async function registerStagingGroups(vscode, context, { standaloneEnabled = () =
       if (revision !== state.revision || state.closed || !enabled(vscode, state.repo.rootUri)) return;
       state.snapshot = undefined;
       state.resources.clear();
-      for (const group of state.groups) group.resourceStates = [];
+      if (state.native) state.native.render();
+      else for (const group of state.groups) group.resourceStates = [];
       return;
     }
     if (revision !== state.revision || state.closed || !enabled(vscode, state.repo.rootUri)) return;
@@ -252,7 +254,8 @@ async function registerStagingGroups(vscode, context, { standaloneEnabled = () =
         decorations: { tooltip: entry.paths.join(' → ') + ' (staged)' }
       });
     }
-    state.groups.forEach((group, i) => { group.resourceStates = groups[i]; });
+    if (state.native) state.native.render(groups);
+    else state.groups.forEach((group, i) => { group.resourceStates = groups[i]; });
     // The native Git provider already supplies the staged-file badge.
     if (state.provider) state.provider.count = 0;
     if (changed) await context.workspaceState.update(keyFor(state), [...state.assignments]);
@@ -260,6 +263,8 @@ async function registerStagingGroups(vscode, context, { standaloneEnabled = () =
 
   function removeProvider(state) {
     state.revision++;
+    state.native?.render();
+    state.native = undefined;
     state.provider?.dispose();
     state.provider = undefined;
     state.groups = [];
@@ -274,7 +279,10 @@ async function registerStagingGroups(vscode, context, { standaloneEnabled = () =
       return;
     }
     if (standaloneEnabled()) {
-      if (state.provider) removeProvider(state);
+      if (state.provider || state.native) removeProvider(state);
+    } else if (state.repo[nativeBridgeKey]) {
+      state.native = state.repo[nativeBridgeKey];
+      state.groups = state.native.groups;
     } else if (!state.provider && vscode.scm?.createSourceControl) {
       try {
         state.provider = vscode.scm.createSourceControl(providerId,

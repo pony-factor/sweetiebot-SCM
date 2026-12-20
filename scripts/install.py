@@ -1468,6 +1468,41 @@ BACKGROUND_GIT_START = '/* sweetiebot-background-commit:start */'
 BACKGROUND_GIT_END = '/* sweetiebot-background-commit:end */'
 
 
+def transform_git_staging_groups(source, remove=False):
+    """Expose native staging-group presentation without altering Git's logical index."""
+    start = '/* sweetiebot-native-staging:start */'
+    end = '/* sweetiebot-native-staging:end */'
+    source = re.sub(re.escape(start) + '.*?' + re.escape(end), '', source, flags=re.DOTALL)
+    if start in source or end in source:
+        raise ValueError('Incomplete native staging groups patch.')
+    if remove:
+        return source
+    ident = r'[A-Za-z_$][\w$]*'
+    creation = re.compile(
+        r'this\.(?P<index>_?indexGroup)=this\.(?P<scm>_?sourceControl)\.createResourceGroup'
+        r'\("index",[^;]*?\),(?=this\._?workingTreeGroup=this\.(?P=scm)\.createResourceGroup\("workingTree",)'
+    )
+    bridge = re.compile(
+        rf'this\.rootUri={ident}\.Uri\.file\(this\.(?P<model>#{ident})\.root\),'
+        rf'(?=this\.inputBox=new {ident}\(this\.(?P=model)(?:\.inputBox)?\),this\.state=new )'
+    )
+    creates, bridges = list(creation.finditer(source)), list(bridge.finditer(source))
+    if len(creates) != 1 or len(bridges) != 1:
+        return source
+    key = 'Symbol.for("sweetiebot.nativeStaging.v1")'
+    match = creates[0]
+    args = f'this,this.{match["index"]},this.{match["scm"]},"{match["index"]}",{key}'
+    body = Path(__file__).with_name('installation').joinpath('native-staging.js').read_text().strip()
+    # Both insertions are removable markers; no stock bytes are replaced.
+    insertions = [
+        (match.end(), start + '(' + body + ')(' + args + '),' + end),
+        (bridges[0].end(), start + f'this[{key}]=this.{bridges[0]["model"]}[{key}]??this.{bridges[0]["model"]}.sourceControl?.[{key}],' + end),
+    ]
+    for offset, code in sorted(insertions, reverse=True):
+        source = source[:offset] + code + source[offset:]
+    return source
+
+
 def transform_git_refresh(source, remove=False):
     """Shorten native status scheduling without bypassing Git's idle guards."""
     start = '/* sweetiebot-fast-status:'
@@ -2618,7 +2653,8 @@ def install_toolkit(args, settings):
         old.append(git_old)
         git_new = git_old
         for transform_git in (transform_git_background, transform_git_refresh, transform_git_history_attach,
-                              transform_git_offline_notifications, transform_git_repository_limit):
+                              transform_git_offline_notifications, transform_git_repository_limit,
+                              transform_git_staging_groups):
             git_new = transform_git(git_new, remove=args.uninstall)
         new.append(git_new)
         for avatar_path, avatar_old, avatar_new in github_bot_avatars.patch_files(args.app, remove=args.uninstall):
