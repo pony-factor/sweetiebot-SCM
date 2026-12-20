@@ -235,7 +235,7 @@ function registerSensitiveReview(vscode, context, access) {
     if (tabs?.length) void groups.close(tabs, true).then(undefined, () => {});
   };
 
-  const show = async (uri, supplied, retry, { expectedId, attempt: expectedAttempt, automatic = false,
+  const show = async (uri, supplied, retry, { expectedId, attempt: expectedAttempt, automatic = false, revisit = false,
     validate, cancel, signal } = {}) => {
     const root = uri?.fsPath;
     if (!root || disposed || signal?.aborted || supplied?.unavailable) return false;
@@ -260,7 +260,9 @@ function registerSensitiveReview(vscode, context, access) {
     let release, panel;
     try {
       trace('Review lease requested');
-      release = await access.hold(root, record.id, attempt, automatic, () => {
+      // A checkout entry may reacquire the same exclusive lease without
+      // consuming a new automatic attempt or focusing an existing panel.
+      release = await access.hold(root, record.id, attempt, automatic && !revisit, () => {
         trace('Review lease lost');
         if (opening.get(root) === token) opening.delete(root);
         panel?.dispose();

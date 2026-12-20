@@ -446,6 +446,10 @@ class PublicationTests(BackgroundCommitFixture):
         self.assert_blocked(self.push('origin', 'main'))
         storage = review_path('/usr/bin/git')
         first = read_review(storage)
+        status = worker.publication_review_status(None, first)
+        self.assertIs(status['sensitivePushReviewBackground'], False)
+        self.assertEqual(status['sensitivePushReviewAttempt'], first['presentation']['attempt'])
+        self.assertNotIn('sensitivePushReviewJob', status)
         command = [sys.executable, str(ROOT / 'scripts/sensitive/push-protection.py')]
 
         def args(record, mode):
@@ -543,6 +547,7 @@ class PublicationTests(BackgroundCommitFixture):
         status = json.loads(subprocess.check_output(status_command, text=True, timeout=10))
         self.assertEqual(status['sensitivePushBlockedAttempt'], new_review['presentation']['attempt'])
         self.assertEqual(status['sensitivePushReviewJob'], job['id'])
+        self.assertIs(status['sensitivePushReviewBackground'], True)
         with self.assertRaisesRegex(RuntimeError, 'attempt changed'):
             worker.control('cancel-reviewed-push', job['id'], review['presentation']['attempt'])
         worker.control('cancel-reviewed-push', job['id'], new_review['presentation']['attempt'])
