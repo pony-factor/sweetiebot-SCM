@@ -83,14 +83,22 @@ async function testPublicSquashEvidence() {
     commit: { author: { name: 'Human', email: 'human@example.org' }, message: 'Change' } }];
   const oldFetch = globalThis.fetch;
   let pr = original;
+  let refreshedPR;
+  let refreshedParents;
+  const reads = [];
   let previewParents = [{ sha: base }, { sha: head }];
   try {
     globalThis.fetch = async (url, options) => {
       assert.equal(options.credentials, 'omit');
       assert(!options.headers.Authorization);
       const path = url.replace('https://api.github.com/', '');
-      const data = path === endpoint ? pr :
-        path === root + '/commits/' + preview ? { sha: preview, parents: previewParents, commit: { tree: { sha: tree } } } :
+      const refresh = options.cache === 'reload';
+      reads.push([path, refresh]);
+      if (refresh) assert.equal(options.headers['Cache-Control'], 'no-cache');
+      const data = path === endpoint ? (refresh && refreshedPR ? refreshedPR : pr) :
+        path === root + '/commits/' + preview ? {
+          sha: preview, parents: refresh && refreshedParents ? refreshedParents : previewParents, commit: { tree: { sha: tree } }
+        } :
         path === root + '/commits/' + base ? { sha: base, commit: { tree: { sha: baseTree } } } :
         path.startsWith(endpoint + '/commits?') ? commits : null;
       assert(data, path);
@@ -108,8 +116,29 @@ async function testPublicSquashEvidence() {
       guardRemotePublication(endpoint + '/merge', 'PUT', { ...body, commit_message: 'Different content' })), /blocked publication/);
     pr = { ...original, head: { ...original.head, repo: { ...repository, private: true } } };
     assert.equal(await inspectPublicSquashPlan('owner/repo', 12, selection), null);
+    const oldBase = 'f'.repeat(40);
+    pr = { ...original, base: { ...original.base, sha: oldBase } };
+    refreshedPR = original;
+    reads.length = 0;
+    const refreshed = await inspectPublicSquashPlan('owner/repo', 12, selection);
+    assert.equal(refreshed.treeSha, tree);
+    assert.deepEqual(reads.filter(([path]) => path === endpoint), [[endpoint, false], [endpoint, true]]);
+    await withInspectablePublicationPlan(refreshed.publicPermit, async () =>
+      guardRemotePublication(endpoint + '/merge', 'PUT', body));
     pr = original;
-    previewParents = [{ sha: 'f'.repeat(40) }, { sha: head }];
+    refreshedPR = undefined;
+    previewParents = [{ sha: oldBase }, { sha: head }];
+    refreshedParents = [{ sha: base }, { sha: head }];
+    reads.length = 0;
+    assert.equal((await inspectPublicSquashPlan('owner/repo', 12, selection)).treeSha, tree);
+    assert.deepEqual(reads.filter(([path]) => path === root + '/commits/' + preview),
+      [[root + '/commits/' + preview, false], [root + '/commits/' + preview, true]]);
+    refreshedParents = undefined;
+    reads.length = 0;
+    assert.deepEqual(await inspectPublicSquashPlan('owner/repo', 12, selection), { stalePreview: true });
+    assert.deepEqual(reads.filter(([path]) => path === endpoint), [[endpoint, false], [endpoint, true]]);
+    assert(!reads.some(([path]) => path === root + '/commits/' + base));
+    refreshedPR = { ...original, head: { ...original.head, sha: oldBase } };
     assert.equal(await inspectPublicSquashPlan('owner/repo', 12, selection), null);
   } finally { globalThis.fetch = oldFetch; }
 }
