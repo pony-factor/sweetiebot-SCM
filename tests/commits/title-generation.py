@@ -248,6 +248,92 @@ class TitleTests(unittest.TestCase):
         self.assertEqual(manager_request['endpoint'], '/api/tags')
         self.assertEqual(request.call_count, 1)
 
+    def test_inventory_retries_before_generation_with_its_own_budget(self):
+        inventory = {"manager_result": {"models": [{"name": "local"}]}, "queue_wait_ms": 0}
+        generated = {
+            "manager_result": {
+                "response": '{"subject":"Record recovery references","description":""}',
+            },
+            "queue_wait_ms": 0,
+        }
+        for failure, reason in (
+            (TimeoutError(), "inference_manager_unavailable"),
+            ({"manager_error": "transport", "queue_wait_ms": 0}, "ollama_unreachable"),
+        ):
+            with self.subTest(reason=reason), ExitStack() as stack:
+                now = [100.0]
+                outcomes = iter((failure, inventory, generated))
+
+                def respond(_operation, request, **_kwargs):
+                    if request["endpoint"] == "/api/tags":
+                        now[0] += 5
+                    response = next(outcomes)
+                    if isinstance(response, Exception):
+                        raise response
+                    return response
+
+                for name, value in [
+                    ("configured_backends", ("ollama",)),
+                    ("configured_models", ("local", "small")),
+                    ("generation_integer_setting", 3),
+                    ("selected_model", ("local", False)),
+                    ("configured_ollama_endpoint", "http://127.0.0.1:11434"),
+                    ("emoji_priority_enabled", False), ("recent_subjects", ""),
+                ]:
+                    stack.enter_context(patch.object(ai_commit, name, return_value=value))
+                stack.enter_context(patch.object(ai_commit.time, "monotonic", side_effect=lambda: now[0]))
+                request = stack.enter_context(patch.object(
+                    ai_commit.inference_ipc, "request_manager", side_effect=respond,
+                ))
+                events = stack.enter_context(patch.object(ai_commit, "log_event"))
+                title, _ = ai_commit.generate_message(
+                    "", "+Record recovery references.", ["sep6.mdx"],
+                    require_model=True, file_context_override="",
+                )
+                self.assertIn("Record recovery references", title)
+                self.assertEqual([call.args[1]["endpoint"] for call in request.call_args_list],
+                                 ["/api/tags", "/api/tags", "/api/generate"])
+                self.assertEqual([call.args[1]["timeout"] for call in request.call_args_list],
+                                 [10, 10, 3])
+                self.assertEqual([call.kwargs["timeout"] for call in request.call_args_list[:2]],
+                                 [12, 12])
+                failure_event = events.call_args_list[0]
+                self.assertEqual(failure_event.args, ("commit_title", "model_discovery_failed"))
+                self.assertEqual(failure_event.kwargs["reason"], reason)
+                self.assertEqual(failure_event.kwargs["outcome"], "retry")
+
+    def test_inventory_exhaustion_uses_fallback_without_submitting_generation(self):
+        response = {"manager_error": "timeout", "queue_wait_ms": 0}
+        with tempfile.TemporaryDirectory() as directory:
+            log = Path(directory) / "diagnostics.log"
+            with patch.object(ai_commit, "configured_backends", return_value=("ollama",)), \
+                    patch.object(ai_commit, "commit_fallback_enabled", return_value=True), \
+                    patch.object(ai_commit.inference_ipc, "request_manager", return_value=response) as request, \
+                    patch.dict(os.environ, {"SWEETIEBOT_LOG_FILE": str(log)}):
+                self.assertIn("Update `sep6.mdx`", ai_commit.generate_message(
+                    "", "+Fix handler", ["sep6.mdx"], file_context_override="",
+                )[0])
+            events = [json.loads(line) for line in log.read_text().splitlines()]
+        self.assertEqual([call.args[1]["endpoint"] for call in request.call_args_list],
+                         ["/api/tags", "/api/tags"])
+        self.assertEqual([event["outcome"] for event in events], ["retry", "stopped", "fallback"])
+        self.assertEqual({event["reason"] for event in events}, {"model_inventory_timed_out"})
+
+    def test_valid_empty_inventory_and_permanent_http_error_do_not_retry(self):
+        for response in (
+            {"manager_result": {"models": []}, "queue_wait_ms": 0},
+            {"manager_error": "http", "status": 403, "queue_wait_ms": 0},
+        ):
+            with self.subTest(response=response), patch.object(
+                ai_commit.inference_ipc, "request_manager", return_value=response,
+            ) as request:
+                if "manager_error" in response:
+                    with self.assertRaises(ai_commit.OllamaConnectionError):
+                        ai_commit.installed_local_model_names(require_service=True)
+                else:
+                    self.assertEqual(ai_commit.installed_local_model_names(require_service=True), set())
+                request.assert_called_once()
+
     def test_busy_ollama_inventory_is_reported_without_client_retry(self):
         response = {'manager_error': 'http', 'status': 503, 'queue_wait_ms': 0}
         with patch.object(ai_commit.inference_ipc, 'request_manager', return_value=response) as request:

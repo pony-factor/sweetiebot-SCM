@@ -820,6 +820,49 @@ class InferenceManagerTests(unittest.TestCase):
         self.assertGreater(opener.requests[1][1], 0)
         self.assertLessEqual(opener.requests[1][1], budget)
 
+    def test_commit_inventory_admission_counts_toward_the_probe_deadline(self):
+        now = [100.0]
+        opener = FakeOpener({"models": []})
+
+        @contextmanager
+        def slot(*args, **kwargs):
+            self.assertEqual(kwargs["wait_timeout"], 5)
+            now[0] += 2
+            yield 2
+
+        request = self.request("/api/tags", None, include_queue_wait=True)
+        with patch.object(manager, "monotonic", side_effect=lambda: now[0]), \
+                patch.object(manager, "OPENER", opener), patch.object(
+                    manager.ollama_scheduler, "request_slot", side_effect=slot,
+                ):
+            self.assertEqual(manager.handle_request(request), {
+                "manager_result": {"models": []}, "queue_wait_ms": 2000,
+            })
+        self.assertEqual(opener.requests[0][1], 3)
+
+    def test_commit_inventory_admission_failure_identifies_the_manager_layer(self):
+        request = self.request("/api/tags", None, include_queue_wait=True)
+        with patch.object(manager.ollama_scheduler, "request_slot", side_effect=TimeoutError), \
+                patch.object(manager, "OPENER") as opener:
+            self.assertEqual(manager.handle_request(request), {
+                "manager_error": "admission", "queue_wait_ms": 0,
+            })
+        opener.open.assert_not_called()
+
+    def test_commit_inventory_distinguishes_failed_recovery_from_missing_ollama(self):
+        for reason, expected in (("ollama_unreachable", "transport"),
+                                 ("ollama_missing", "ollama_missing")):
+            with self.subTest(reason=reason):
+                opener = FakeOpener(urllib.error.URLError(ConnectionRefusedError()))
+                error = manager.ollama_concurrency.OllamaUnavailable(reason, "recovery failed")
+                request = self.request("/api/tags", None, include_queue_wait=True)
+                with patch.object(manager, "OPENER", opener), patch.object(
+                    manager.ollama_scheduler, "request_slot", side_effect=self.fake_slot([]),
+                ), patch.object(manager.ollama_concurrency, "recover", side_effect=error):
+                    self.assertEqual(manager.handle_request(request), {
+                        "manager_error": expected, "queue_wait_ms": 0,
+                    })
+
     def test_generation_after_termination_recovers_without_replaying_failed_request(self):
         payload = {"model": "spell:test", "prompt": "Fix typo", "stream": False}
         refusal = urllib.error.URLError(ConnectionRefusedError())
