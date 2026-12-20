@@ -481,31 +481,31 @@ async function run() {
   await review.retry(true, review.reviewId);
   assert.deepEqual(reviewedRetries, [{ root: '/repo', jobId: 'reviewed-job', reviewId: review.reviewId }]);
 
-  // Opening or reloading a window while the attempt is already blocked offers
-  // only the explicit action in that window, even if it missed every earlier poll.
+  // Entering an active checkout can offer an exact persisted review once.
   const otherCommands = new Map();
   const otherVscode = { ...vscode, commands: { ...vscode.commands,
     registerCommand(id, handler) { otherCommands.set(id, handler); return { dispose() {} }; }
   } };
   const otherReviews = [];
   const invalidated = [];
-  const otherShow = async (_uri, _record, _retry, options) => otherReviews.push(options);
+  const otherShow = async (_uri, _record, retry, options) => otherReviews.push({ ...options, retry });
   otherShow.invalidate = root => invalidated.push(root);
   sandbox.module.exports.registerBackgroundCommit(otherVscode, {
     ...context, storageUri: { fsPath: '/workspace-storage/second' }, subscriptions: []
   }, otherShow);
   await new Promise(setImmediate);
-  assert.equal(otherReviews.length, 0, 'a persisted blocked attempt does not open in a new host');
+  assert.equal(otherReviews.length, 1, 'entering a checkout restores its exact persisted review');
+  assert.equal(otherReviews[0].revisit, true);
   await otherCommands.get('sweetiebot.reviewSensitivePush')({ rootUri: root });
-  assert.equal(otherReviews[0].automatic, false);
+  assert.equal(otherReviews[1].automatic, false);
   const secondPoll = poll;
   status = { ...status, sensitivePushReviewAttempt: 'c'.repeat(32), sensitivePushBlockedAttempt: 'c'.repeat(32) };
   secondPoll();
   await new Promise(setImmediate);
-  assert.equal(otherReviews[1].automatic, true, 'a genuinely new attempt is offered');
+  assert.equal(otherReviews[2].automatic, true, 'a genuinely new attempt is offered');
   secondPoll();
   await new Promise(setImmediate);
-  assert.equal(otherReviews.length, 2, 'polling does not repeat an attempt');
+  assert.equal(otherReviews.length, 3, 'polling does not repeat an attempt');
   assert.equal(await review.validate(review.reviewId, review.attempt), false, 'superseded attempts lose their callback');
   const temporarilyIrrelevant = { ...status, sensitivePushBlockedAttempt: 'd'.repeat(32) };
   status = { id: 'reviewed-job', phase: 'blocked', sensitivePushBlocked: true,
@@ -515,15 +515,21 @@ async function run() {
   status = { ...temporarilyIrrelevant, sensitivePushReviewAttempt: temporarilyIrrelevant.sensitivePushBlockedAttempt };
   secondPoll();
   await new Promise(setImmediate);
-  assert.equal(otherReviews.length, 2, 'an older blocked attempt becoming relevant cannot reopen itself');
+  assert.equal(otherReviews.length, 3, 'an older blocked attempt becoming relevant cannot reopen itself');
+  status = { ...status, branch: 'refs/heads/topic' };
   repository.state.HEAD.name = 'different-branch';
   secondPoll();
   await new Promise(setImmediate);
   assert.deepEqual(invalidated, ['/repo']);
+  assert.equal(otherReviews.length, 3, 'a report belonging to a different branch never opens');
   repository.state.HEAD.name = 'topic';
   secondPoll();
   await new Promise(setImmediate);
-  assert.equal(otherReviews.length, 2, 'returning to the original branch does not reopen the old review');
+  assert.equal(otherReviews.length, 4, 'returning to the original branch offers the current review once');
+  assert.equal(otherReviews[3].revisit, true);
+  secondPoll();
+  await new Promise(setImmediate);
+  assert.equal(otherReviews.length, 4, 'refreshes after branch entry never reopen a dismissed review');
   const peer = { rootUri: { scheme: 'file', fsPath: '/linked' }, state: { HEAD: { name: 'topic' } }, ui: { selected: true } };
   repositories.push(peer);
   gitEvents.emit('open', peer);
@@ -531,14 +537,33 @@ async function run() {
   repositories.splice(repositories.indexOf(repository), 1);
   gitEvents.emit('close', repository);
   assert.equal(invalidated.at(-1), '/repo', 'removing a repository invalidates its local panels');
+  status = { sensitivePushReview: 'b'.repeat(64) }; // Legacy report without a current attempt.
   repositories.splice(0, 1, repository);
   gitEvents.emit('close', peer);
   gitEvents.emit('open', repository);
   await new Promise(setImmediate);
-  status = { sensitivePushReview: 'b'.repeat(64) }; // Legacy status containing only a persisted report.
   secondPoll();
   await new Promise(setImmediate);
-  assert.equal(otherReviews.length, 2);
+  assert.equal(otherReviews.length, 4);
+
+  status = { id: 'older-worker-job', phase: 'blocked', branch: 'refs/heads/topic',
+    sensitivePushBlocked: true, sensitivePushBlockedAttempt: '9'.repeat(32),
+    sensitivePushReview: 'b'.repeat(64), sensitivePushReviewAttempt: '8'.repeat(32),
+    sensitivePushReviewBackground: false };
+  repository.state.HEAD.name = 'native-review-branch';
+  secondPoll();
+  await new Promise(setImmediate);
+  assert.equal(otherReviews.length, 5, 'a current native report is not hidden by an unrelated blocked job');
+  const nativeReview = otherReviews.at(-1);
+  assert.equal(nativeReview.revisit, true);
+  assert.equal(nativeReview.retry, undefined, 'native review does not retry the older queue job');
+  assert.equal(nativeReview.cancel, undefined, 'native review does not cancel the older queue job');
+  assert.equal(await nativeReview.validate(nativeReview.expectedId, nativeReview.attempt), true);
+  repository.state.HEAD.name = 'topic';
+  status = {};
+  secondPoll();
+  await new Promise(setImmediate);
+  assert.equal(await nativeReview.validate(nativeReview.expectedId, nativeReview.attempt), false);
 
   // A restarted window can receive a fresh block on its very first poll
   // when the user clicks Push before repository activation has finished.
@@ -571,7 +596,7 @@ async function run() {
   secondPoll();
   await new Promise(setImmediate);
   assert.equal(restartReviews.length, 1, 'the new prompt is offered only once');
-  assert.equal(otherReviews.length, 2, 'a peer window does not present another window’s explicit request');
+  assert.equal(otherReviews.length, 5, 'a peer window does not present another window’s explicit request');
   for (const subscription of restartContext.subscriptions) subscription.dispose();
 
   status = {};

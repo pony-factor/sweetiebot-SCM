@@ -200,11 +200,17 @@ class SettingsPreferencesTests(unittest.TestCase):
         values["preparedWorktreesPerRepository"] = ["4"]
         values["preparedWorktreeIdleMinutes"] = ["45"]
         values["mergeAutoFixCiMethod"] = ["codex"]
+        values["mergeConflictRunner"] = ["ollama"]
+        values["ollamaConflictModel"] = ["gemma4:31b"]
+        values["gptWebThinkingEffort"] = ["standard"]
         payload = configurator.extension_settings_payload(configurator.parse_submission(values))
         self.assertFalse(payload["vscodeSettings"]["caseOnlyRenameDetection"])
         self.assertEqual(payload["vscodeSettings"]["preparedWorktreesPerRepository"], 4)
         self.assertEqual(payload["vscodeSettings"]["preparedWorktreeIdleMinutes"], 45)
         self.assertEqual(payload["vscodeSettings"]["mergeAutoFixCiMethod"], "codex")
+        self.assertEqual(payload["vscodeSettings"]["mergeConflictRunner"], "ollama")
+        self.assertEqual(payload["vscodeSettings"]["ollamaConflictModel"], "gemma4:31b")
+        self.assertEqual(payload["vscodeSettings"]["gptWebThinkingEffort"], "standard")
 
     def test_ai_reviewer_has_independent_tab_and_validates_login(self):
         values = form_values()
@@ -426,6 +432,19 @@ class SettingsPreferencesTests(unittest.TestCase):
         self.assertTrue(payload["vscodeSettings"]["autoPublishNewBranches"])
         self.assertEqual(payload["workspaceSearch"]["resultLimit"], 35)
         self.assertEqual(payload["gitSettings"]["postCommitCommand"], "push")
+
+    def test_passive_settings_payload_cannot_reset_or_enable_checkout_push(self):
+        for enabled in (False, True):
+            with self.subTest(enabled=enabled):
+                form = form_values()
+                if enabled:
+                    form["postCommitAction"] = ["push"]
+                else:
+                    form.pop("postCommitAction", None)
+                settings = configurator.parse_submission(form)
+                self.assertNotIn("gitSettings", configurator.extension_settings_payload(settings, push_changed=False))
+                explicit = configurator.extension_settings_payload(settings, push_changed=True)
+                self.assertEqual(explicit["gitSettings"], {"postCommitCommand": "push" if enabled else "none"})
 
     def test_search_preferences_reject_values_outside_runtime_contract(self):
         for key, value in (("workspaceSearchResultLimit", "101"), ("workspaceSearchMaxFiles", "1.5"),

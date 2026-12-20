@@ -85,6 +85,8 @@ function readStatus(script, cwd, branch, publicationOnly = false) {
   });
 }
 
+const readPublicationReviewStatus = (script, root) => readStatus(script, root, undefined, true);
+
 function blockedNotification(root, status) {
   const uncommitted = status.hasLocalCommit === false;
   const retryAction = status.diffWarnings?.length ? 'Continue despite diff warnings' : uncommitted ? 'Retry captured commit' : 'Retry sync and push';
@@ -190,22 +192,26 @@ function registerBackgroundCommit(vscode, context, showSensitiveReview) {
     });
     child.unref();
   };
-  const reviewPush = (uri, status, automatic = false) => {
+  const reviewPush = (uri, status, automatic = false, revisit = false) => {
     if (!status?.sensitivePushReview || !status.sensitivePushReviewAttempt) return false;
     const origin = gitApi?.repositories?.find(repository => repository.rootUri.fsPath === uri.fsPath);
+    const expectedBranch = origin?.state.HEAD?.name;
+    const expectedCommit = origin?.state.HEAD?.commit;
     const runControl = (action, job, value) => promisify(execFile)(resolvePythonExecutable(),
       [script, action, job, value], { cwd: uri.fsPath, timeout: 10000 });
     const retry = status.sensitivePushReviewJob ? async (approved, id) => {
       if (approved) await runControl('--retry-reviewed-push', status.sensitivePushReviewJob, id);
     } : undefined;
-    const cancel = status.sensitivePushBlockedAttempt === status.sensitivePushReviewAttempt ? () =>
+    const cancel = status.sensitivePushReviewBackground !== false &&
+      status.sensitivePushBlockedAttempt === status.sensitivePushReviewAttempt ? () =>
       runControl('--cancel-reviewed-push', status.id, status.sensitivePushReviewAttempt) : undefined;
     return showSensitiveReview(uri, undefined, retry, {
-      automatic, expectedId: status.sensitivePushReview, attempt: status.sensitivePushReviewAttempt, cancel,
+      automatic, revisit, expectedId: status.sensitivePushReview, attempt: status.sensitivePushReviewAttempt, cancel,
       validate: async (id, attempt) => {
-        const current = await readStatus(script, uri.fsPath, undefined, true);
+        const current = await readPublicationReviewStatus(script, uri.fsPath);
         const active = gitApi?.repositories?.find(repository => repository.rootUri.fsPath === uri.fsPath);
-        if (origin && !active) return false;
+        if (origin && (!active || active.state.HEAD?.name !== expectedBranch ||
+            active.state.HEAD?.commit !== expectedCommit)) return false;
         if (automatic && gitApi?.repositories.some(repository => repository.ui?.selected) && !active?.ui?.selected) {
           return false;
         }
@@ -225,7 +231,7 @@ function registerBackgroundCommit(vscode, context, showSensitiveReview) {
             repositories.length === 1 ? repositories[0].rootUri :
               vscode.workspace.workspaceFolders?.length === 1 ? vscode.workspace.workspaceFolders[0].uri : undefined);
         if (root?.scheme !== 'file') return;
-        const status = await readStatus(script, root.fsPath, undefined, true);
+        const status = await readPublicationReviewStatus(script, root.fsPath);
         if (!status?.sensitivePushReview) {
           void vscode.window.showInformationMessage('No sensitive-content review applies to this checkout.');
           return;
@@ -247,7 +253,7 @@ function registerBackgroundCommit(vscode, context, showSensitiveReview) {
     if (reviewMonitors.has(root)) return;
     const monitor = {
       branch: repository.state.HEAD?.name, commit: repository.state.HEAD?.commit,
-      ready: false, seen: new Set(), selected: repository.ui?.selected
+      ready: false, entering: true, seen: new Set(), selected: repository.ui?.selected
     };
     const update = () => {
       const branch = repository.state.HEAD?.name;
@@ -259,6 +265,7 @@ function registerBackgroundCommit(vscode, context, showSensitiveReview) {
         }
       }
       if (monitor.branch !== branch) explicitPushRequests.delete(root);
+      if (monitor.branch !== branch || (selected && !monitor.selected)) monitor.entering = true;
       if (monitor.branch !== branch || (monitor.selected && !selected &&
           gitApi.repositories.some(other => other !== repository && other.ui?.selected))) {
         monitor.ready = false;
@@ -354,18 +361,27 @@ function registerBackgroundCommit(vscode, context, showSensitiveReview) {
         monitor.update();
         if (!policyRoots.has(root)) refreshPushPolicy(repository.rootUri);
         const revision = generationRevision.get(root);
+        const { branch, commit, selected } = monitor;
         const status = await readStatus(script, root);
         if (disposed) return;
-        if (reviewMonitors.get(root) !== monitor) continue;
+        if (reviewMonitors.get(root) !== monitor || branch !== monitor.branch ||
+            commit !== monitor.commit || selected !== monitor.selected) continue;
         if (!status) {
           showSensitiveReview?.reconcile?.(root);
           continue;
         }
         const attempt = status.sensitivePushReviewAttempt;
         const blocked = status.sensitivePushBlockedAttempt;
-        // Seed each checkout from its current queue state, including blocked
-        // attempts whose reports are currently irrelevant. Polling only offers
-        // a subsequent transition, and the durable panel claim arbitrates hosts.
+        // Ordinary polling offers new attempts only. A branch/repository entry
+        // can also offer a persisted report proven current by the status helper.
+        const anySelected = repositories.some(other => other.ui?.selected);
+        const activeEntry = monitor.entering && branch && vscode.window.state?.focused !== false &&
+          (selected || (!anySelected && repositories.length === 1));
+        if (activeEntry) monitor.entering = false;
+        const isBackgroundReview = status.sensitivePushReviewBackground ?? Boolean(status.sensitivePushReviewJob);
+        const matchingJob = attempt === blocked &&
+          (!status.branch || status.branch === branch || status.branch === 'refs/heads/' + branch);
+        const relevant = attempt && status.sensitivePushReview && (!isBackgroundReview || matchingJob);
         const request = status.sensitivePushRequest;
         const explicit = request && explicitPushRequests.get(root) === request;
         const newlyBlocked = blocked && !monitor.seen.has(blocked) &&
@@ -373,10 +389,10 @@ function registerBackgroundCommit(vscode, context, showSensitiveReview) {
         monitor.ready = true;
         if (blocked) monitor.seen.add(blocked);
         showSensitiveReview?.reconcile?.(root, status.sensitivePushReview, attempt);
-        if (showSensitiveReview && newlyBlocked && attempt === blocked) {
-          if (!repositories.some(other => other.ui?.selected) || repository.ui?.selected) {
+        if (showSensitiveReview && relevant && (activeEntry || (newlyBlocked && isBackgroundReview && matchingJob))) {
+          if (!anySelected || selected) {
             if (explicit) explicitPushRequests.delete(root);
-            void reviewPush(repository.rootUri, status, true).catch(() => {});
+            void reviewPush(repository.rootUri, status, true, Boolean(activeEntry && !explicit)).catch(() => {});
           }
         }
         const reports = status.sensitiveScans ?? [];
@@ -687,4 +703,4 @@ function registerBackgroundCommit(vscode, context, showSensitiveReview) {
   }));
 }
 
-module.exports = { enqueue, normalizeStage, readStatus, blockedNotification, registerBackgroundCommit };
+module.exports = { enqueue, normalizeStage, readStatus, readPublicationReviewStatus, blockedNotification, registerBackgroundCommit };

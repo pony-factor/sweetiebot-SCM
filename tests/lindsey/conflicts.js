@@ -107,7 +107,11 @@ async function run() {
   const calls = [];
   let selection = 'cancel';
   const vscode = {
-    window: { showQuickPick: async items => items.find(item => item.id === selection) },
+    window: { showQuickPick: async items => {
+      assert.equal(items[0].id, 'gemma');
+      assert.match(items[0].description, /Ollama.*gemma4:26b.*Default/);
+      return items.find(item => item.id === selection);
+    } },
     commands: { executeCommand: async command => { calls.push(command); } }
   };
   const repo = { state: { mergeChanges: [{ resourceUri: { path: '/tmp/a' } }] } };
@@ -162,7 +166,8 @@ async function run() {
       ViewColumn: { One: 1, Two: 2 },
       Uri: { file: value => value, joinPath: path.join, from: value => value },
       workspace: {
-        getConfiguration: () => ({ get: key => {
+        getConfiguration: () => ({ get: (key, fallback) => {
+          if (key === 'gptWebThinkingEffort') return fallback;
           assert.equal(key, 'chatgptProjectUrl');
           return 'https://chatgpt.com/g/g-p-fixture/project';
         } }),
@@ -738,4 +743,57 @@ async function run() {
   }
   console.log('Lindsey conflict preview, batching, cancellation, and apply checks passed.');
 }
-run().catch(error => { console.error(error); process.exitCode = 1; });
+async function isolatedOllama() {
+  const { openOllamaConflict } = require('../../extension/merge/blocker-actions');
+  const parent = fs.mkdtempSync(path.join(os.tmpdir(), 'sweetiebot-ollama-runner-'));
+  const source = path.join(parent, 'source');
+  fs.mkdirSync(source);
+  const workspaces = path.join(parent, 'workspaces');
+  const git = (cwd, args) => execFileSync('git', ['-c', 'core.hooksPath=/dev/null',
+    '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.com', ...args],
+    { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+  try {
+    git(source, ['init', '-q', '-b', 'main']);
+    const file = path.join(source, 'file.txt');
+    fs.writeFileSync(file, 'base\n');
+    git(source, ['add', 'file.txt']);
+    git(source, ['commit', '-qm', 'Base']);
+    git(source, ['switch', '-qc', 'topic']);
+    fs.writeFileSync(file, 'topic\n');
+    git(source, ['commit', '-qam', 'Topic']);
+    const headSha = git(source, ['rev-parse', 'HEAD']);
+    git(source, ['switch', '-q', 'main']);
+    fs.writeFileSync(file, 'incoming\n');
+    git(source, ['commit', '-qam', 'Incoming']);
+    const baseSha = git(source, ['rev-parse', 'HEAD']);
+    const pr = {head: 'topic', base: 'main', headSha, baseSha};
+    const commands = [];
+    const runGit = async (cwd, args) => {
+      commands.push(args[0]);
+      if (args[0] === 'remote' && args[1] === 'set-url') return git(cwd, ['remote', 'set-url', 'origin', source]);
+      return git(cwd, args);
+    };
+    const vscode = { Uri: {file: fsPath => ({fsPath})}, window: {showInformationMessage: async () => undefined} };
+    let inspected = 0, checkout;
+    const preview = async (_api, repo) => {
+      checkout = repo.rootUri.fsPath; inspected++;
+      assert.notEqual(checkout, source);
+      assert.equal(git(checkout, ['rev-parse', 'HEAD']), headSha);
+      assert.equal(git(checkout, ['rev-parse', 'MERGE_HEAD']), baseSha);
+      assert.match(git(checkout, ['ls-files', '-u']), /file[.]txt/);
+      return undefined;
+    };
+    const options = {git: runGit, baseDirectory: workspaces, preview};
+    assert.deepEqual(await openOllamaConflict(vscode, source, 'fixture/project', pr, options), {baseSha, applied: false});
+    assert.equal(inspected, 1);
+    assert(!fs.existsSync(checkout), 'Cancel removes the isolated checkout');
+    await assert.rejects(openOllamaConflict(vscode, source, 'fixture/project',
+      {...pr, headSha: 'a'.repeat(40)}, options), /revisions changed/);
+    assert.equal(inspected, 1, 'Ref mismatch stops before model review');
+    assert.equal(git(source, ['rev-parse', 'HEAD']), baseSha);
+    assert.equal(git(source, ['status', '--porcelain']), '');
+    assert(!commands.includes('push'));
+  } finally { fs.rmSync(parent, {recursive: true, force: true}); }
+  console.log('Ollama runner validates both refs, isolates conflicts, and cleans up on cancel.');
+}
+run().then(isolatedOllama).catch(error => { console.error(error); process.exitCode = 1; });

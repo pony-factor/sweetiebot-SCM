@@ -68,7 +68,7 @@ const { allPullRequestsMerged } = require('../../extension/merge/celebration');
   const configuration = {
     get(key, fallback) { return key === 'mergeTimelineTimestampMode' ? savedTimelineMode : layoutConfig[key] ?? fallback; },
     async update(key, mode, target) {
-      if (['mergePostSummaries', 'mergePostStatusUpdates', 'mergeAutoFixCi', 'mergeAutoFixConflicts', 'mergeAutoFixCiMethod', 'mergeShowPrCommits'].includes(key)) {
+      if (['mergePostSummaries', 'mergePostStatusUpdates', 'mergeAutoFixCi', 'mergeAutoFixConflicts', 'mergeAutoFixCiMethod', 'mergeConflictRunner', 'ollamaConflictModel', 'mergeShowPrCommits'].includes(key)) {
         assert.equal(target, 1); layoutConfig[key] = mode; return;
       }
       assert.equal(key, 'mergeTimelineTimestampMode');
@@ -753,6 +753,15 @@ const { allPullRequestsMerged } = require('../../extension/merge/celebration');
   await dashboard.refresh({ force: true });
   assert.equal(events.at(-1).prs[0].actionPlan.kind, 'snapshot', 'Returning to the original base does not resume a deferred batch');
   assert.equal(events.at(-1).autoFixCi, false);
+  assert.equal(events.at(-1).conflictRunner, 'ollama');
+  assert.equal(events.at(-1).conflictModel, 'gemma4:26b');
+  assert.deepEqual(events.at(-1).conflictModels, ['gemma4:26b', 'gemma4:31b']);
+  await messageHandler({ type: 'conflict-model', value: 'gemma4:31b' });
+  await messageHandler({ type: 'conflict-model', value: 'not-local' });
+  assert.equal(events.at(-1).conflictModel, 'gemma4:31b');
+  await messageHandler({ type: 'conflict-runner', value: 'codex' });
+  assert.equal(events.at(-1).conflictRunner, 'codex');
+  await messageHandler({ type: 'conflict-runner', value: 'ollama' });
   await messageHandler({ type: 'auto-fix-ci-method', method: 'invalid' });
   assert.equal(layoutConfig.mergeAutoFixCiMethod, 'web');
   await messageHandler({ type: 'auto-fix-ci-method', method: 'codex' });
@@ -802,7 +811,7 @@ const { allPullRequestsMerged } = require('../../extension/merge/celebration');
   assert.equal(actionLaunches.at(-1)[4].baseSha,'c'.repeat(40),
     'A batch base advanced by another merge must open conflict review against the current branch tip');
   assert.equal(actionLaunches.at(-1)[5].id, 'resolve-conflicts');
-  assert.equal(actionLaunches.at(-1)[6], 'codex');
+  assert.equal(actionLaunches.at(-1)[6], 'ollama', 'Conflict selection is independent of CI repair');
   dashboard.recordBatchState(conflictState);
   await new Promise(resolve => setTimeout(resolve, 10));
   assert.equal(actionLaunches.length, beforeConflicts + 1, 'Polling cannot duplicate a conflict repair');

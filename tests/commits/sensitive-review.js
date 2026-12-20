@@ -155,6 +155,16 @@ async function checkPanelLifecycle() {
   const reloaded = makeHost();
   assert.equal(await reloaded.show(repository, original, undefined, auto), false);
   assert.equal(await reloaded.show(linked, original, undefined, auto), false);
+  const revisit = { ...auto, revisit: true };
+  assert.equal(await reloaded.show(repository, original, undefined, revisit), true,
+    'entering a checkout can reacquire its persisted presentation lease');
+  assert.equal(reloaded.panels.at(-1).options.preserveFocus, true);
+  assert.equal(await first.show(repository, original, undefined, revisit), false,
+    'a second host cannot open the same review while its lease is held');
+  reloaded.panels.at(-1).dispose();
+  assert.equal(await reloaded.show(repository, original, undefined, auto), false,
+    'revisiting does not reset the durable one-time automatic marker');
+  assert.equal(authorizations, 0, 'presentation does not authorize publication');
 
   const next = record('2'.repeat(32));
   live.set(repository.fsPath, next);
@@ -230,6 +240,8 @@ async function checkPanelLifecycle() {
     presentation: { attempt: '6'.repeat(32) } };
   const actions = [];
   let receive, dispose, provider, choice, shown;
+  const snapshotTabs = [];
+  const closedTabs = [];
   let confirmationCount = 0;
   const panel = { reveal() {}, dispose() { dispose(); }, onDidDispose: listener => { dispose = listener; },
     webview: { onDidReceiveMessage: listener => { receive = listener; } } };
@@ -241,6 +253,8 @@ async function checkPanelLifecycle() {
     FileSystemError: { FileNotFound() { return new Error('missing'); } },
     workspace: { registerFileSystemProvider: (scheme, fs) => { provider = fs; } },
     window: { createWebviewPanel: () => { shown?.(); return panel; },
+      tabGroups: { all: [{ tabs: snapshotTabs }],
+        close: async (tabs, preserveFocus) => { assert.equal(preserveFocus, true); closedTabs.push(...tabs); } },
       showWarningMessage: async (_, options, label) => {
         confirmationCount++;
         assert.equal(options.modal, true);
@@ -260,7 +274,8 @@ async function checkPanelLifecycle() {
     size: async () => 1,
     content: async () => { actions.push(['read']); return Buffer.from([1]); }
   });
-  await show({ fsPath: '/disposable/fixture' });
+  const fixtureRoot = { fsPath: '/disposable/fixture' };
+  await show(fixtureRoot);
   assert.match(panel.webview.html, /&lt;photo&gt;/);
   await receive({ action: 'toggle-source' });
   assert.doesNotMatch(panel.webview.html, /&lt;photo&gt;/);
@@ -285,8 +300,30 @@ async function checkPanelLifecycle() {
   assert.deepEqual(actions, []);
   assert.deepEqual(await provider.readFile(uri), Buffer.from([1]));
   assert.deepEqual(actions.pop(), ['read']);
-  dispose();
+  await receive({ action: 'open', index: 0 });
+  const [, secondUri] = actions.pop();
+  assert.notEqual(secondUri.path, uri.path);
+  const workingTab = { input: { uri: { scheme: 'file', path: '/disposable/fixture/working.txt' } } };
+  snapshotTabs.push({ input: { uri } }, { input: { uri: secondUri } }, workingTab);
+  for (let cycle = 0; cycle < 2; cycle++) {
+    show.reconcile(fixtureRoot.fsPath, record.id, record.presentation.attempt);
+    assert.deepEqual(await provider.readFile(uri), Buffer.from([1]));
+    assert.deepEqual(await provider.readFile(secondUri), Buffer.from([1]));
+    assert.deepEqual(actions.splice(0), [['read'], ['read']]);
+    assert.deepEqual(closedTabs, []);
+  }
+  const ended = [];
+  show.invalidate(fixtureRoot.fsPath);
   await assert.rejects(provider.readFile(uri), /missing/);
+  await assert.rejects(provider.readFile(secondUri), /missing/);
+  assert.deepEqual(closedTabs, snapshotTabs.slice(0, 2));
+  snapshotTabs.length = 0;
+  await show(fixtureRoot, record, approved => ended.push(approved));
+  const newRecord = { ...record, presentation: { attempt: '7'.repeat(32) } };
+  await show(fixtureRoot, newRecord);
+  assert.deepEqual(ended, [false], 'Replacing the review cancels the original pending operation');
+  assert.doesNotMatch(panel.webview.html, /Authorize this push once/);
+  dispose();
   let resume;
   const root = { fsPath: '/disposable/lindsey' };
   await show(root, record, (decision, id) => {

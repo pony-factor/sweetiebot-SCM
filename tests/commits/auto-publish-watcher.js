@@ -4,6 +4,7 @@ const fs = require('node:fs/promises');
 const path = require('node:path');
 const os = require('node:os');
 const { execFileSync } = require('node:child_process');
+const { createHash } = require('node:crypto');
 const { registerAutoPublish } = require('../../extension/branches/auto-publish');
 const tick = () => new Promise(resolve => setTimeout(resolve,650));
 (async () => {
@@ -23,7 +24,7 @@ const tick = () => new Promise(resolve => setTimeout(resolve,650));
   const {resolveDefaultBranch} = require('../../extension/branches/actions');
   const module = require('../../extension/branches/actions');
   module.resolveDefaultBranch = async () => 'main';
-  let change, open, enabled=true, pushAfterCommit=false;
+  let change, open, enabled=true, pushAfterCommit=false, reviewStatus = {};
   const calls=[];
   const repository={rootUri:{fsPath:'/repo'},state:{HEAD:{name:'manual',commit:'a'.repeat(40)},remotes:[{name:'origin'}],onDidChange(fn){change=fn;return{dispose(){}};}}};
   const api={repositories:[repository],onDidOpenRepository(fn){open=fn;return{dispose(){}};},onDidCloseRepository(){return{dispose(){}};}};
@@ -33,7 +34,7 @@ const tick = () => new Promise(resolve => setTimeout(resolve,650));
     commands:{executeCommand:async(...args)=>{calls.push(args);repository.state.HEAD.upstream={remote:'origin',name:repository.state.HEAD.name};repository.state.HEAD.ahead=0;return true;}},
     window:{showWarningMessage:assert.fail}};
   try {
-    await registerAutoPublish(vscode,context); await tick();
+    await registerAutoPublish(vscode, context, async () => reviewStatus); await tick();
     assert.equal(calls.length,1,'A branch in a new workspace publishes without a prior branch event');
     assert.equal(calls[0][2].silentMerged, true,
       'Background publishing must not display the merged-PR recovery dialog');
@@ -118,6 +119,28 @@ const tick = () => new Promise(resolve => setTimeout(resolve,650));
       retry.task();
       await tick();
       assert.equal(calls.length, 8, 'The scheduled retry resumes publication without a new Git event');
+
+      const digest = value => createHash('sha256').update(value).digest('hex');
+      const review = {
+        sensitivePushReview: '4'.repeat(64),
+        sensitivePushReviewAttempt: '5'.repeat(32),
+        sensitivePushReviewRemote: digest('origin'),
+        sensitivePushReviewRefs: [digest('refs/heads/review-topic')]
+      };
+      reviewStatus = review;
+      pushAfterCommit = true;
+      repository.state.HEAD = { name: 'review-topic', commit: 'd'.repeat(40), ahead: 1, behind: 0,
+        upstream: { remote: 'origin', name: 'review-topic' } };
+      change();
+      await tick();
+      change();
+      await tick();
+      assert.equal(calls.length, 8, 'Repository refreshes must not supersede a matching blocked publication review');
+
+      reviewStatus = { ...review, sensitivePushReviewRefs: [digest('refs/heads/other-topic')] };
+      change();
+      await tick();
+      assert.equal(calls.length, 9, 'A review for another destination ref does not pause automatic publishing');
     } finally {
       Date.now = originalNow;
       global.setTimeout = originalSetTimeout;

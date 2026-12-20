@@ -199,6 +199,9 @@ function registerSensitiveReview(vscode, context, access) {
   const documents = new Map();
   const opening = new Map();
   let disposed = false;
+  const log = vscode.window.createOutputChannel?.('Sweetiebot Publication Review', { log: true });
+  if (log) context.subscriptions.push(log);
+  const trace = event => log?.trace(event);
   const changes = new vscode.EventEmitter();
   context.subscriptions.push(changes);
   context.subscriptions.push(vscode.workspace.registerFileSystemProvider('sweetiebot-review-content', {
@@ -212,7 +215,10 @@ function registerSensitiveReview(vscode, context, access) {
     async readFile(uri) {
       const document = documents.get(uri.path);
       if (!document) throw vscode.FileSystemError.FileNotFound();
-      return access.content(document.root, document.oid, document.kind);
+      const bytes = await access.content(document.root, document.oid, document.kind);
+      if (documents.get(uri.path) !== document) throw vscode.FileSystemError.FileNotFound();
+      trace('Snapshot read completed');
+      return bytes;
     },
     readDirectory() { return []; },
     createDirectory() { throw vscode.FileSystemError.NoPermissions(); },
@@ -220,8 +226,16 @@ function registerSensitiveReview(vscode, context, access) {
     delete() { throw vscode.FileSystemError.NoPermissions(); },
     rename() { throw vscode.FileSystemError.NoPermissions(); }
   }, { isReadonly: true }));
+  trace('Snapshot provider registered');
 
-  const show = async (uri, supplied, retry, { expectedId, attempt: expectedAttempt, automatic = false,
+  const closeSnapshots = paths => {
+    const groups = vscode.window.tabGroups;
+    const tabs = groups?.all.flatMap(group => group.tabs.filter(tab =>
+      tab.input?.uri?.scheme === 'sweetiebot-review-content' && paths.has(tab.input.uri.path)));
+    if (tabs?.length) void groups.close(tabs, true).then(undefined, () => {});
+  };
+
+  const show = async (uri, supplied, retry, { expectedId, attempt: expectedAttempt, automatic = false, revisit = false,
     validate, cancel, signal } = {}) => {
     const root = uri?.fsPath;
     if (!root || disposed || signal?.aborted || supplied?.unavailable) return false;
@@ -231,20 +245,29 @@ function registerSensitiveReview(vscode, context, access) {
     if (validate && !await validate(record.id, attempt)) return false;
     const prior = panels.get(root);
     if (prior?.attempt === attempt && prior.id === record.id) {
-      if (!automatic) prior.panel.reveal();
+      if (!automatic) {
+        trace('Review panel revealed on request');
+        prior.panel.reveal();
+      }
       // A passive panel cannot resume a new caller's suspended publication.
       return !retry || Boolean(validate);
     }
     if (opening.has(root)) return false;
     const token = {};
     opening.set(root, token);
+    if (prior) trace('Review panel replaced');
     prior?.panel.dispose();
     let release, panel;
     try {
-      release = await access.hold(root, record.id, attempt, automatic, () => {
+      trace('Review lease requested');
+      // A checkout entry may reacquire the same exclusive lease without
+      // consuming a new automatic attempt or focusing an existing panel.
+      release = await access.hold(root, record.id, attempt, automatic && !revisit, () => {
+        trace('Review lease lost');
         if (opening.get(root) === token) opening.delete(root);
         panel?.dispose();
       });
+      trace(release ? 'Review lease acquired' : 'Review lease unavailable');
       const valid = release && (!validate || await validate(record.id, attempt));
       if (!valid || disposed || signal?.aborted || opening.get(root) !== token) {
         release?.();
@@ -253,6 +276,7 @@ function registerSensitiveReview(vscode, context, access) {
       panel = vscode.window.createWebviewPanel('sweetiebot.sensitiveReview', 'Publication security review',
         { viewColumn: vscode.ViewColumn.Active, preserveFocus: automatic },
         { enableScripts: true, localResourceRoots: [] });
+      trace('Review panel created');
     } catch (error) {
       release?.();
       throw error;
@@ -262,11 +286,19 @@ function registerSensitiveReview(vscode, context, access) {
     let current = record, busy = false, closed = false;
     let previews = null, redacted = false, loading = Boolean(record.findings.length), status = '';
     const entries = new Set();
+    const clearSnapshots = () => {
+      for (const name of entries) documents.delete(name);
+      closeSnapshots(entries);
+      entries.clear();
+    };
     const check = async () => {
       const id = current.id;
       const checked = await (validate ? validate(id, attempt) : access.read(root).then(active =>
         active?.id === id && active?.presentation?.attempt === attempt)).catch(() => false);
-      if (!closed && current.id === id && !checked) panel.dispose();
+      if (!closed && current.id === id && !checked) {
+        trace('Review no longer current');
+        panel.dispose();
+      }
       return checked && !closed;
     };
     const entry = { panel, id: record.id, attempt, check };
@@ -290,11 +322,12 @@ function registerSensitiveReview(vscode, context, access) {
     const expire = () => panel.dispose();
     panel.onDidDispose(() => {
       closed = true;
+      trace('Review panel disposed and lease released');
+      clearSnapshots();
       release();
       signal?.removeEventListener('abort', expire);
       retry?.(false);
       if (panels.get(root) === entry) panels.delete(root);
-      for (const name of entries) documents.delete(name);
     });
     if (signal?.aborted) expire();
     else {
@@ -315,8 +348,10 @@ function registerSensitiveReview(vscode, context, access) {
           panel.dispose();
         } else if (action === 'rescan') {
           render('Scanning the recorded Git objects…');
-          current = await access.rescan(root, current.id, attempt);
+          const rescanned = await access.rescan(root, current.id, attempt);
           if (closed) return;
+          if (rescanned.id !== current.id) clearSnapshots();
+          current = rescanned;
           entry.id = current.id;
           previews = null;
           loading = Boolean(current.findings.length);
@@ -357,10 +392,13 @@ function registerSensitiveReview(vscode, context, access) {
             const name = `/${randomBytes(16).toString('hex')}/review-file-${index + 1}${extension}`;
             const kind = target.kind === 'commit' || target.kind === 'tag' ? target.kind : 'blob';
             const size = await access.size(root, target.oid, kind);
+            if (closed) return;
             documents.set(name, { root, oid: target.oid, kind, size });
             entries.add(name);
             destination = vscode.Uri.from({ scheme: 'sweetiebot-review-content', path: name });
+            trace('Snapshot registered for review');
           }
+          if (closed) return;
           const line = previews?.findings[index]?.line ?? (current.findings[index].location.line || 1);
           const selection = new vscode.Range(line - 1, 0, line - 1, 0);
           // Keep immutable snapshots visible alongside the review instead of
@@ -370,6 +408,10 @@ function registerSensitiveReview(vscode, context, access) {
             ? { viewColumn: vscode.ViewColumn.Beside, preview: false, preserveFocus: false, selection }
             : { preview: true, selection };
           await vscode.commands.executeCommand('vscode.open', destination, options);
+          if (action === 'open') {
+            if (closed) closeSnapshots(new Set([destination.path]));
+            else trace('Snapshot editor opened');
+          } else if (!closed) trace('Working file editor opened');
         }
       } catch {
         render('The requested action could not complete. Retry from the current review or original push.');
@@ -384,7 +426,12 @@ function registerSensitiveReview(vscode, context, access) {
   };
   show.reconcile = (root, id, attempt) => {
     const entry = panels.get(root);
-    if (entry && (entry.id !== id || entry.attempt !== attempt)) void entry.check();
+    if (!entry) return;
+    if (entry.id === id && entry.attempt === attempt) trace('Review poll matched active panel');
+    else {
+      trace('Review poll requested revalidation');
+      void entry.check();
+    }
   };
   show.reconcileUntracked = roots => {
     for (const [root, entry] of panels) {
