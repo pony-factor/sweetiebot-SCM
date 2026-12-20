@@ -200,11 +200,13 @@ class SettingsPreferencesTests(unittest.TestCase):
         values["preparedWorktreesPerRepository"] = ["4"]
         values["preparedWorktreeIdleMinutes"] = ["45"]
         values["mergeAutoFixCiMethod"] = ["codex"]
+        values["gptWebThinkingEffort"] = ["standard"]
         payload = configurator.extension_settings_payload(configurator.parse_submission(values))
         self.assertFalse(payload["vscodeSettings"]["caseOnlyRenameDetection"])
         self.assertEqual(payload["vscodeSettings"]["preparedWorktreesPerRepository"], 4)
         self.assertEqual(payload["vscodeSettings"]["preparedWorktreeIdleMinutes"], 45)
         self.assertEqual(payload["vscodeSettings"]["mergeAutoFixCiMethod"], "codex")
+        self.assertEqual(payload["vscodeSettings"]["gptWebThinkingEffort"], "standard")
 
     def test_ai_reviewer_has_independent_tab_and_validates_login(self):
         values = form_values()
