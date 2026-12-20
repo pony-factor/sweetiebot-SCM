@@ -106,8 +106,8 @@ async function reviewSyncConflicts(vscode, repository, details, {
   for (;;) {
     const choice = await vscode.window.showQuickPick([
       ...(details.publishingRepository ? [
-        { id: 'lindsey', label: '$(sparkle) Resolve and sync with Lindsey', description: 'Preview conflicts before any apply, commit or push' },
-        { id: 'gemma', label: 'Gemma', description: 'Review conflicts with local Ollama before any apply, commit or push' },
+        { id: 'gemma', label: 'Gemma', description: 'Default · Review locally with Ollama before any apply, commit, or push' },
+        { id: 'lindsey', label: '$(sparkle) Resolve and sync with Lindsey (GPT Web)', description: 'Explicit web alternative; preview conflicts before any apply, commit, or push' },
       ] : []),
       { id: 'inspect', label: '$(diff) Inspect conflict preview', description: 'Read Git conflict details; no files are changed' },
       ...(migrations.length ? [] : [{ id: 'resolve', label: '$(tools) Start conflict resolution', description: 'Proceed to Git merge editor without auto-committing' }]),

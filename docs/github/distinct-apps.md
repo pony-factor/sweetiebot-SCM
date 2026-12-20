@@ -64,8 +64,9 @@ and use **Check comment permissions** to verify the saved installation. This
 check covers Issues and Pull requests write access alongside the existing
 read-only checks, and does not post a comment, submit a review, or merge code.
 
-For branch-sync conflicts and an already-active Git merge, choose **Gemma** in
-the existing conflict action menu. It uses Sweetiebot's shared local inference
+For branch-sync conflicts and an already-active Git merge, **Gemma** is the
+first choice in the conflict action menu. Choose **Lindsey (GPT Web)** only
+when you want the web alternative. It uses Sweetiebot's shared local inference
 backend with installed `gemma4:26b` in local-only Ollama. It reviews conflict
 groups in bounded batches and checks each proposal against the original Git
 snapshots. Gemma can request exact patches for additional changed paths from

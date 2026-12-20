@@ -107,7 +107,11 @@ async function run() {
   const calls = [];
   let selection = 'cancel';
   const vscode = {
-    window: { showQuickPick: async items => items.find(item => item.id === selection) },
+    window: { showQuickPick: async items => {
+      assert.equal(items[0].id, 'gemma');
+      assert.match(items[0].description, /Default.*Ollama/);
+      return items.find(item => item.id === selection);
+    } },
     commands: { executeCommand: async command => { calls.push(command); } }
   };
   const repo = { state: { mergeChanges: [{ resourceUri: { path: '/tmp/a' } }] } };

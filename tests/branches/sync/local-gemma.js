@@ -55,7 +55,9 @@ const file = (data, keepOldParagraph = true) => paths.forEach(name => {
     window: {
       showQuickPick: items => {
         assert.match(items.find(item => item.id === 'lindsey').label, /Resolve.*Lindsey/);
-        const choice = items.find(item => item.id === 'gemma');
+        const [choice] = items;
+        assert.equal(choice.id, 'gemma');
+        assert.match(choice.description, /Default.*Ollama/);
         assert.equal(choice.label, 'Gemma');
         return choice;
       },

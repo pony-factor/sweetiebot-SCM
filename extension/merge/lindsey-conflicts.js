@@ -288,8 +288,8 @@ async function prepareActiveLocalMerge(vscode, repository, propose = generatePre
 
 async function offerConflictRecoveryOptions(vscode, repository, propose = generatePreview) {
   const choice = await vscode.window.showQuickPick([
-    { id: 'lindsey', label: '$(sparkle) Resolve with Lindsey', description: 'Review proposals before writing any files' },
-    { id: 'gemma', label: 'Gemma', description: 'Review conflicts with local Ollama before writing any files' },
+    { id: 'gemma', label: 'Gemma', description: 'Default · Review locally with Ollama before writing any files' },
+    { id: 'lindsey', label: '$(sparkle) Resolve with Lindsey (GPT Web)', description: 'Explicit web alternative; review proposals before writing any files' },
     { id: 'review', label: '$(diff) Review conflicts', description: 'Inspect conflicted files in Source Control' },
     { id: 'manual', label: '$(tools) Resolve manually', description: 'Open the merge editor' },
     { id: 'output', label: '$(output) Show Git output', description: 'Inspect Git diagnostics' },
