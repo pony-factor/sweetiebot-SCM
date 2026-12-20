@@ -84,6 +84,8 @@ MAX_FILE_CONTEXT_CHARS = int(
 MAX_DIFF_SECTIONS = int(os.environ.get("SCM_TOOLKIT_AI_MAX_DIFF_SECTIONS", "20"))
 MAX_GENERATION_ATTEMPTS = 3
 GENERATION_REQUEST_SECONDS = 45
+MODEL_INVENTORY_ATTEMPTS = 2
+MODEL_INVENTORY_SECONDS = 10
 GENERATION_DEADLINE = ContextVar('commit_generation_deadline', default=None)
 GENERATION_OPTIONS = ContextVar('commit_generation_options', default=None)
 COMMIT_BACKEND = ContextVar('commit_inference_backend', default=None)
@@ -99,9 +101,11 @@ class UncertainInferenceOutcome(RuntimeError):
 
 
 class OllamaConnectionError(RuntimeError):
-    def __init__(self, message, reason="ollama_unreachable"):
+    def __init__(self, message, reason="ollama_unreachable", *, retryable=False, http_status=None):
         super().__init__(message)
         self.reason = reason
+        self.retryable = retryable
+        self.http_status = http_status
 
 
 def commit_jobs_directory():
@@ -1649,13 +1653,19 @@ def ollama_json(path: str, payload: dict | None = None, timeout: int | None = No
     """Route commit model discovery and generation through the shared manager."""
     if path not in {"/api/tags", "/api/show", "/api/generate"}:
         raise ValueError("Unsupported commit inference operation")
-    remaining = remaining_generation_time()
+    inventory = path == "/api/tags"
+    remaining = None if inventory else remaining_generation_time()
     if timeout is None:
-        timeout = generation_request_seconds() if remaining is not None else 300
+        timeout = MODEL_INVENTORY_SECONDS if inventory else (
+            generation_request_seconds() if remaining is not None else 300
+        )
     if remaining is not None:
         timeout = min(timeout, generation_request_seconds(), remaining)
     if inference_ipc is None or ollama_scheduler is None:
-        raise OllamaConnectionError("The shared inference manager is missing. Repair Sweetiebot.")
+        raise OllamaConnectionError(
+            "The shared inference manager is missing. Repair Sweetiebot.",
+            "inference_manager_missing",
+        )
 
     backend = "coreml" if coreml_backend_enabled() else "ollama"
     request = {
@@ -1681,9 +1691,9 @@ def ollama_json(path: str, payload: dict | None = None, timeout: int | None = No
         except ValueError:
             raise ValueError("The commit Ollama endpoint must be a local HTTP address.") from None
 
-    # The manager owns admission; include that bounded wait in the IPC deadline,
-    # then add it back to the model-generation budget after the response arrives.
-    ipc_timeout = timeout + ollama_scheduler.WAIT_SECONDS + 20
+    # Inventory shares one deadline across admission and provider recovery.
+    # Generation accounts for admission separately from its execution budget.
+    ipc_timeout = timeout + (2 if inventory else ollama_scheduler.WAIT_SECONDS + 20)
     try:
         response = inference_ipc.request_manager(
             "inference.request", request, timeout=ipc_timeout,
@@ -1694,12 +1704,13 @@ def ollama_json(path: str, payload: dict | None = None, timeout: int | None = No
             raise UncertainInferenceOutcome(
                 "The shared inference manager lost the generation result; automatic replay is disabled."
             ) from error
+        if inventory:
+            raise OllamaConnectionError(
+                "The shared inference manager did not return the local model list.",
+                "inference_manager_unavailable", retryable=True,
+            ) from None
         if isinstance(error, TimeoutError):
             raise
-        if path == "/api/tags":
-            raise OllamaConnectionError(
-                "The shared inference manager could not read the local model inventory. Repair Sweetiebot."
-            ) from None
         raise OSError("The shared inference manager could not complete the commit inference request.") from None
 
     if (not isinstance(response, dict)
@@ -1707,13 +1718,14 @@ def ollama_json(path: str, payload: dict | None = None, timeout: int | None = No
             or response["queue_wait_ms"] < 0):
         raise ValueError("The shared inference manager returned an invalid response.")
     deadline = GENERATION_DEADLINE.get()
-    if deadline is not None and response["queue_wait_ms"]:
+    if not inventory and deadline is not None and response["queue_wait_ms"]:
         GENERATION_DEADLINE.set(deadline + response["queue_wait_ms"] / 1000)
 
     if set(response) == {"manager_result", "queue_wait_ms"}:
         if not isinstance(response["manager_result"], dict):
             raise ValueError("The shared inference manager returned an invalid provider response.")
-        remaining_generation_time()
+        if not inventory:
+            remaining_generation_time()
         return response["manager_result"]
 
     if set(response) not in (
@@ -1726,9 +1738,11 @@ def ollama_json(path: str, payload: dict | None = None, timeout: int | None = No
         status = response.get("status")
         if type(status) is not int or not 100 <= status <= 599:
             raise ValueError("The shared inference manager returned an invalid HTTP status.")
-        if path == "/api/tags":
+        if inventory:
             raise OllamaConnectionError(
-                "Sweetiebot could not read the model list from the local inference backend."
+                f"The local inference backend returned HTTP {status} for the model list.",
+                "model_inventory_http_error", retryable=status in {408, 429} or 500 <= status < 600,
+                http_status=status,
             ) from None
         raise urllib.error.HTTPError(
             OLLAMA_BASE + path, status, "Local inference request failed", {}, None)
@@ -1736,16 +1750,37 @@ def ollama_json(path: str, payload: dict | None = None, timeout: int | None = No
         raise UncertainInferenceOutcome(
             "Local generation may have started; automatic replay is disabled."
         )
+    if inventory:
+        if error == "ollama_missing":
+            raise OllamaConnectionError(
+                "Ollama is not installed or its executable is missing. Install Ollama to generate commit titles.",
+                "ollama_missing",
+            )
+        if error == "admission":
+            raise OllamaConnectionError(
+                "The shared inference manager could not admit the model-list check.",
+                "model_inventory_admission_failed", retryable=True,
+            )
+        if error == "timeout":
+            raise OllamaConnectionError(
+                "The local inference backend timed out while checking the model list.",
+                "model_inventory_timed_out", retryable=True,
+            )
+        if error == "transport":
+            raise OllamaConnectionError(
+                "The local inference backend could not be reached for the model list.",
+                retryable=True,
+            )
+        raise OllamaConnectionError(
+            "The local inference backend could not provide a valid model list.",
+            "model_inventory_failed",
+        )
     if error == "timeout":
         raise TimeoutError("The local inference request timed out.")
     if error == "transport":
-        if path == "/api/tags":
-            raise OllamaConnectionError("The local inference backend is unavailable.")
         raise urllib.error.URLError("The shared local inference backend could not be reached.")
     if error == "invalid":
         raise ValueError("The local inference backend returned invalid JSON.")
-    if path == "/api/tags":
-        raise OllamaConnectionError("The local inference backend is unavailable.")
     raise RuntimeError("The shared inference backend could not complete the request.")
 
 
@@ -1802,12 +1837,28 @@ def spellcheck_json(path: str, payload: dict | None = None, timeout: int | None 
     remaining_generation_time()
     return result
 
+def commit_model_inventory():
+    for attempt in range(1, MODEL_INVENTORY_ATTEMPTS + 1):
+        try:
+            return ollama_json("/api/tags", timeout=MODEL_INVENTORY_SECONDS)
+        except OllamaConnectionError as exc:
+            retry = exc.retryable and attempt < MODEL_INVENTORY_ATTEMPTS
+            log_event(
+                "commit_title", "model_discovery_failed", reason=exc.reason,
+                attempt=attempt, attempts=MODEL_INVENTORY_ATTEMPTS, http_status=exc.http_status,
+                outcome="retry" if retry else "stopped",
+            )
+            if not retry:
+                raise
+
+
 def installed_local_model_names(*, require_service=False, shared_manager=False) -> set[str]:
     try:
         response = (spellcheck_json("/api/tags", timeout=3) if shared_manager
-                    else ollama_json("/api/tags", timeout=3))
+                    else commit_model_inventory())
     except Exception as exc:
-        log_event("commit_title", "model_discovery_failed", error_type=type(exc).__name__)
+        if shared_manager or not isinstance(exc, OllamaConnectionError):
+            log_event("commit_title", "model_discovery_failed", error_type=type(exc).__name__)
         if isinstance(exc, OllamaConnectionError):
             if require_service:
                 raise
@@ -2381,10 +2432,11 @@ def generate_message(
     include_explanation = title_explanations_enabled()
     priority_rules = emoji_priority_rules(commit_custom_instructions()) if emoji_priority_enabled() else []
     require_model = require_model or not commit_fallback_enabled()
+    inventory_started_at = time.monotonic()
     try:
         installed = installed_local_model_names(require_service=True)
     except OllamaConnectionError as error:
-        log_event("commit_title", "ollama_unavailable", reason=error.reason,
+        log_event("commit_title", "model_inventory_unavailable", reason=error.reason,
                   outcome="blocked" if require_model else "fallback")
         warning = OLLAMA_WARNING.get()
         if warning is not None:
@@ -2393,6 +2445,8 @@ def generate_message(
         if require_model:
             raise
         return fallback_message(files, include_description, file_context_override or "", diff)
+    deadline = GENERATION_DEADLINE.get()
+    GENERATION_DEADLINE.set(deadline + (time.monotonic() - inventory_started_at))
     model, low_memory_mode = selected_model(installed)
     primary, low_memory = configured_models()
 

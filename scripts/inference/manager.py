@@ -454,6 +454,8 @@ def verify_local_ollama_model(model, timeout):
 def ollama_request(endpoint, body, timeout, priority, include_queue_wait=False,
                    wake_recovery=None, source="commit"):
     deadline = monotonic() + timeout
+    inventory = endpoint == "/api/tags"
+    separate_admission = include_queue_wait and source == "commit" and not inventory
     if endpoint in {"/api/generate", "/api/chat"}:
         # Never leave output generation unbounded at the provider. Preserve
         # every explicit, validated setting and the caller's original payload.
@@ -467,16 +469,18 @@ def ollama_request(endpoint, body, timeout, priority, include_queue_wait=False,
     generation_metrics = {}
     load_metrics = {}
     waited = 0.0
+    admitted = False
     try:
         with ollama_scheduler.request_slot(
             priority, reserve_mib=reservation, source=source, operation=endpoint,
             group_key=group, resident_key=resident, model_key=model, load_metrics=load_metrics,
             generation_metrics=generation_metrics,
-            wait_timeout=queue_timeout(timeout, include_queue_wait and source == "commit"),
+            wait_timeout=queue_timeout(timeout, separate_admission),
             cancelled=inference_ipc.request_cancelled,
         ) as waited:
+            admitted = True
             inference_ipc.ensure_request_active()
-            if include_queue_wait and source == "commit":
+            if separate_admission:
                 deadline = monotonic() + timeout
             if wake_recovery is not None:
                 wake_recovery.prepare(remaining_budget(deadline))
@@ -492,7 +496,7 @@ def ollama_request(endpoint, body, timeout, priority, include_queue_wait=False,
             )
             response = open_ollama_request(
                 request, remaining_budget(deadline),
-                retry_inventory=endpoint == "/api/tags" and prepared is None,
+                retry_inventory=inventory and prepared is None,
             )
             with response:
                 result = checked_result(
@@ -506,6 +510,13 @@ def ollama_request(endpoint, body, timeout, priority, include_queue_wait=False,
             inference_ipc.ensure_request_active()
     except Exception as error:
         if include_queue_wait:
+            if inventory and not admitted:
+                return {"manager_error": "admission", "queue_wait_ms": 0}
+            if (inventory and ollama_concurrency is not None
+                    and isinstance(error, ollama_concurrency.OllamaUnavailable)):
+                response = _manager_error(error, waited)
+                response["manager_error"] = "ollama_missing" if error.reason == "ollama_missing" else "transport"
+                return response
             return _manager_error(error, waited)
         raise
     return _manager_result(result, waited, include_queue_wait)
