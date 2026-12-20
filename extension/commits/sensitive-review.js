@@ -363,7 +363,13 @@ function registerSensitiveReview(vscode, context, access) {
           }
           const line = previews?.findings[index]?.line ?? (current.findings[index].location.line || 1);
           const selection = new vscode.Range(line - 1, 0, line - 1, 0);
-          await vscode.commands.executeCommand('vscode.open', destination, { preview: true, selection });
+          // Keep immutable snapshots visible alongside the review instead of
+          // competing for focus in its preview slot. Working files still
+          // open in the current group for edits.
+          const options = action === 'open'
+            ? { viewColumn: vscode.ViewColumn.Beside, preview: false, preserveFocus: false, selection }
+            : { preview: true, selection };
+          await vscode.commands.executeCommand('vscode.open', destination, options);
         }
       } catch {
         render('The requested action could not complete. Retry from the current review or original push.');

@@ -235,8 +235,8 @@ async function checkPanelLifecycle() {
     webview: { onDidReceiveMessage: listener => { receive = listener; } } };
   const vscode = {
     Uri: { from: properties => properties, file: fsPath => ({ fsPath }) },
-    ViewColumn: { Active: 1 },
-    Range: class {},
+    ViewColumn: { Active: 1, Beside: -2 },
+    Range: class { constructor(...positions) { this.positions = positions; } },
     EventEmitter: class {},
     FileSystemError: { FileNotFound() { return new Error('missing'); } },
     workspace: { registerFileSystemProvider: (scheme, fs) => { provider = fs; } },
@@ -248,7 +248,7 @@ async function checkPanelLifecycle() {
         return choice;
       } },
     commands: { registerCommand() {},
-      executeCommand: async (command, uri) => { actions.push([command, uri]); } }
+      executeCommand: async (command, uri, options) => { actions.push([command, uri, options]); } }
   };
   const show = registerSensitiveReview(vscode, { subscriptions: [] }, {
     read: async () => record,
@@ -273,8 +273,13 @@ async function checkPanelLifecycle() {
   await receive({ action: 'toggle-source' });
   assert.match(panel.webview.html, /&lt;photo&gt;/);
   await receive({ action: 'open', index: 0 });
-  const [command, uri] = actions.pop();
+  const [command, uri, openOptions] = actions.pop();
   assert.equal(command, 'vscode.open');
+  assert.deepEqual(openOptions, {
+    viewColumn: vscode.ViewColumn.Beside, preview: false, preserveFocus: false,
+    selection: new vscode.Range(4, 0, 4, 0)
+  });
+  assert.match(panel.webview.html, /Publication security review/);
   assert.equal(uri.scheme, 'sweetiebot-review-content');
   assert.doesNotMatch(uri.path, /synthetic-id/);
   assert.deepEqual(actions, []);
