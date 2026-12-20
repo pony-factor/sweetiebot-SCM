@@ -15,7 +15,7 @@ const { reviewSyncConflicts, queueSyncReport, registerSyncReportPublisher } = re
 const { createResolutionCommits, validateDecisions } = require('../merge/resolution-commits');
 const { discoverReferenceMigrations, migrationReviewPaths, verifyReferenceMigrations } = require('../merge/semantic-sync');
 const { withReservedBranchName, availableBranchNames } = require('./name-selection');
-const { listBranchStrip, checkoutBranchStrip } = require('./strip');
+const { branchStripRepositoryId, listBranchStrip, checkoutBranchStrip } = require('./strip');
 const { preparePullRequestBranch } = require('./pr-checkout');
 const { resolvePythonExecutable } = require('../ui/python-runtime');
 const { recoveryPlan } = require('../commits/recovery/finalized');
@@ -1871,6 +1871,10 @@ function registerBranchCommands(vscode, context) {
   }
 
   context.subscriptions.push(
+    vscode.commands.registerCommand('sweetiebot.branchStripRepositoryId', async uri => {
+      const repository = await resolveRepository(uri);
+      return branchStripRepositoryId(repository.rootUri.fsPath);
+    }),
     vscode.commands.registerCommand('sweetiebot.listBranchStrip', async (uri, options = {}) => {
       const repository = await resolveRepository(uri);
       // The workbench already knows this base; avoid an unnecessary ls-remote
