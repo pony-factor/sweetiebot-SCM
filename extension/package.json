@@ -1108,6 +1108,13 @@
           "scope": "application",
           "description": "Open one repair task per confirmed conflicting PR head and base after the merge runner defers it. Preserve both intended behaviors and leave human implementation choices manual."
         },
+        "sweetiebot.gptWebThinkingEffort": {
+          "type": "string",
+          "enum": ["maximum", "standard", "high", "extra-high"],
+          "default": "maximum",
+          "scope": "application",
+          "description": "Thinking effort for Sweetiebot GPT Web workflows. Always select the newest available GPT model independently."
+        },
         "sweetiebot.mergeAutoFixCiMethod": {
           "type": "string",
           "enum": [

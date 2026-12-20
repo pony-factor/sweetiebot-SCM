@@ -82,6 +82,10 @@ async function openWorkflow(vscode, url, { openToSide = false, viewColumn } = {}
   const flags = new URLSearchParams(destination.hash.slice(1));
   if (destination.origin === 'https://chatgpt.com' && (flags.get('sweetiebot_merge') === '1' || flags.get('sweetiebot_pr') === '1')) {
     destination.searchParams.set('sweetiebot_launch', randomUUID());
+    const effort = vscode.workspace?.getConfiguration?.('sweetiebot')?.get?.('gptWebThinkingEffort', 'maximum');
+    if (['standard', 'high', 'extra-high'].includes(effort)) flags.set('sweetiebot_effort', effort);
+    else flags.delete('sweetiebot_effort');
+    destination.hash = flags.toString();
     url = destination.href;
   }
   const before = new Set(vscode.window.tabGroups?.all.flatMap(group => group.tabs) || []);

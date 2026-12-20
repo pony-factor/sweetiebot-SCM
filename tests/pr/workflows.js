@@ -82,7 +82,26 @@ const { chatgptPullRequestUrl } = require('../../extension/codex/chatgpt-project
   const group = {tabs:[userTab]};
   const closed = [];
   const vscode = {window:{tabGroups:{all:[group],async close(tab){closed.push(tab);group.tabs=group.tabs.filter(item=>item!==tab);}}},commands:{async executeCommand(){group.tabs.push(workflowTab);}}};
-  const close = await openWorkflow(vscode, launch.url);
+  let openedUrl;
+  vscode.workspace = {getConfiguration: namespace => {
+    assert.equal(namespace, 'sweetiebot');
+    return {get: key => {
+      assert.equal(key, 'gptWebThinkingEffort');
+      return 'standard';
+    }};
+  }};
+  vscode.commands.executeCommand = async (_command, {url}) => {
+    openedUrl = new URL(url);
+    group.tabs.push(workflowTab);
+  };
+  const draftUrl = new URL('https://chatgpt.com/');
+  const draft = 'Keep & signs + spaces intact';
+  draftUrl.hash = new URLSearchParams({sweetiebot_pr: '1', q: draft}).toString();
+  const close = await openWorkflow(vscode, draftUrl);
+  const params = new URLSearchParams(openedUrl.hash.slice(1));
+  assert.equal(params.get('sweetiebot_effort'), 'standard');
+  assert.equal(params.get('q'), draft);
+  assert(openedUrl.searchParams.get('sweetiebot_launch'));
   group.tabs.push(anotherTab);
   await close(); await close();
   assert.deepEqual(closed,[workflowTab], 'Close only the owned intermediate tab, once');

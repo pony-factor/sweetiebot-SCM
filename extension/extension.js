@@ -161,6 +161,7 @@ async function ensureSettingsServer(context, openBrowserWhenReady = false, welco
       mergePostStatusUpdates: scm.get('mergePostStatusUpdates', false),
       mergeAutoFixCi: scm.get('mergeAutoFixCi', true),
       mergeAutoFixConflicts: scm.get('mergeAutoFixConflicts', false),
+      gptWebThinkingEffort: scm.get('gptWebThinkingEffort', 'maximum'),
       mergeAutoFixCiMethod: scm.get('mergeAutoFixCiMethod', "web"),
       singleRepositoryPerWindow: scm.get('singleRepositoryPerWindow', true),
       prWarningHighlights: scm.get('prWarningHighlights', false),

@@ -23,7 +23,7 @@ globalThis.sweetiebotEnsureMaximumThinking = (() => {
     clone?.querySelectorAll('[aria-hidden="true"]').forEach(node => node.remove());
     return text(clone?.textContent ?? element.innerText ?? element.textContent);
   };
-  const numberedModel = /^(?:GPT[- ]?)?(\d+)(?:\.(\d+))?(?:\s*(instant|low|medium|high|thinking))?$/i;
+  const numberedModel = /^(?:GPT[- ]?)?(\d+)(?:\.(\d+))?(?:\s*(extra high|standard|instant|low|medium|high|thinking|xhigh))?$/i;
   const modelVersion = name => {
     const match = numberedModel.exec(name);
     return match && {major: Number(match[1]), minor: Number(match[2] || 0)};
@@ -57,8 +57,9 @@ globalThis.sweetiebotEnsureMaximumThinking = (() => {
     return menus.length === 1 ? menus[0] : undefined;
   };
   const finish = menu => {
-    const {selector, state} = pending;
+    const {selector, state, discoverModel, requested} = pending;
     state.confirmed = level(selector);
+    state.preference = discoverModel ? undefined : requested;
     pending = undefined;
     key(menu || selector, 'Escape');
     if (selector.getAttribute('aria-expanded') === 'true') selector.click();
@@ -76,7 +77,15 @@ globalThis.sweetiebotEnsureMaximumThinking = (() => {
     }
     if (status.textContent !== message) status.textContent = message;
   };
-  const ensure = () => {
+  const effortLabels = {
+    standard: ['standard', 'medium'],
+    high: ['high', 'extended'],
+    'extra-high': ['extra high', 'xhigh', 'heavy'],
+  };
+  const ensure = (effort = 'maximum') => {
+    const explicit = Object.hasOwn(effortLabels, effort) ? effortLabels[effort] : undefined;
+    const matches = value => explicit?.includes(value) ?? false;
+    const requested = explicit?.[0] ?? 'maximum';
     // New chats can inherit Work mode, with a separate model picker.
     const mode = [...document.querySelectorAll('button[aria-label^="Switch mode,"]')]
       .find(node => visible(node) && /^Switch mode, current mode:/i.test(label(node)));
@@ -117,17 +126,26 @@ globalThis.sweetiebotEnsureMaximumThinking = (() => {
             pending.opened = Date.now();
           }
         }
-        mark('Selecting the newest available ChatGPT model before setting High…');
+        mark('Selecting the newest available ChatGPT model before setting ' + requested + ' reasoning…');
         return false;
       }
-      if (pending.target && level(selector) === pending.target) finish(menu);
+      if (pending.target && (level(selector) === pending.target || matches(level(selector)))) finish(menu);
       else if (menu) {
         const slider = menu.querySelector('[role="slider"][aria-valuemax][aria-valuenow]');
         if (slider) {
           const maximum = Number(slider.getAttribute('aria-valuemax'));
           const current = Number(slider.getAttribute('aria-valuenow'));
           if (Number.isFinite(maximum) && Number.isFinite(current)) {
-            if (current === maximum) {
+            if (explicit) {
+              const sliderEffort = text(slider.getAttribute('aria-valuetext')).toLowerCase();
+              if (matches(sliderEffort) || matches(level(selector))) finish(menu);
+              else if (state.adjustments++ < 32) {
+                const minimum = Number(slider.getAttribute('aria-valuemin') || 0);
+                if (current <= minimum) pending.scanRight = true;
+                if (!pending.scanRight || current < maximum)
+                  key(slider.closest('[role="menuitem"]') || slider, pending.scanRight ? 'ArrowRight' : 'ArrowLeft');
+              }
+            } else if (current === maximum) {
               if (!modelSelector(selector) || level(selector) === 'high') finish(menu);
             }
             else if (state.adjustments++ < 32) key(slider.closest('[role="menuitem"]') || slider, 'ArrowRight');
@@ -135,7 +153,7 @@ globalThis.sweetiebotEnsureMaximumThinking = (() => {
         } else {
           const options = [...menu.querySelectorAll(optionsQuery)].filter(visible)
             .map(option => ({option, value: level(option)}))
-            .filter(item => Object.hasOwn(ranks, item.value))
+            .filter(item => explicit ? matches(item.value) : modelSelector(selector) ? item.value === 'high' : Object.hasOwn(ranks, item.value))
             .sort((a, b) => ranks[b.value] - ranks[a.value]);
           if (options.length) {
             const {option, value} = options[0];
@@ -149,7 +167,7 @@ globalThis.sweetiebotEnsureMaximumThinking = (() => {
         selector.click();
         pending.opened = Date.now();
       }
-      mark('Selecting maximum thinking before sending…');
+      mark('Selecting ' + requested + ' thinking before sending…');
       return false;
     }
     const controls = [...document.querySelectorAll(controlsQuery)].filter(visible)
@@ -162,18 +180,20 @@ globalThis.sweetiebotEnsureMaximumThinking = (() => {
       if (!state) { state = {attempts: 0, adjustments: 0}; states.set(selector, state); }
       const current = isModelSelector && selectedModel(selector);
       const modelConfirmed = current && state.model && compareVersions(current, state.model) === 0;
-      if (modelConfirmed && level(selector) === 'high') continue;
-      if (!isModelSelector && state.confirmed === level(selector)) continue;
+      const observed = level(selector);
+      const verified = state.confirmed === observed && state.preference === requested;
+      if (modelConfirmed && (explicit ? matches(observed) || verified : observed === 'high')) continue;
+      if (!isModelSelector && (verified || matches(observed))) continue;
       if (state.attempts++ >= 5) {
-        mark('The newest available model and High reasoning could not be confirmed. Check the model picker before sending manually.');
+        mark('The newest available model and ' + (explicit ? requested : 'High') + ' reasoning could not be confirmed. Check the model picker before sending manually.');
         return false;
       }
       state.adjustments = 0;
       pending = {selector, state, started: Date.now(), opened: Date.now(),
-        discoverModel: isModelSelector && !modelConfirmed,
+        requested, discoverModel: isModelSelector && !modelConfirmed,
         before: new Set(document.querySelectorAll('[role="menu"], [role="listbox"]'))};
       selector.click();
-      mark('Selecting maximum thinking before sending…');
+      mark('Selecting ' + requested + ' thinking before sending…');
       return false;
     }
     mark('');
