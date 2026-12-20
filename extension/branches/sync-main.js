@@ -61,7 +61,7 @@ async function refreshMain(repository, { defaultBranch, remote, checkBranch, use
 }
 
 // Prefer the Lindsey App for pushes. A repository without an installation
-// uses its normal Git transport while retaining Lindsey Pony commit attribution.
+// uses local Git identity and transport, with Lindsey credited as co-author.
 async function syncPublisher(root, remote, { enabled = separateAppsEnabled, transport = createLindseyTransport,
   run = exec, identity = syncIdentity, push = protectedGitPush } = {}) {
   if (!enabled()) return null;
@@ -69,11 +69,17 @@ async function syncPublisher(root, remote, { enabled = separateAppsEnabled, tran
   const repo = githubRepository(url);
   if (!repo) throw Error('Lindsey sync requires a GitHub publishing remote.');
   const auth = transport(repo);
+  let repositoryAccessDenied = false;
   const token = await auth.gitToken().catch(error => {
     if (error.code !== 'SWEETIEBOT_APP_REPOSITORY_ACCESS') throw error;
+    repositoryAccessDenied = true;
     return null;
   });
-  const author = token ? await identity({ token }) : LINDSEY_COMMIT_IDENTITY;
+  if (!repositoryAccessDenied && (typeof token !== 'string' || !token.trim())) {
+    throw Error('Lindsey App authentication did not return a Git token.');
+  }
+  const author = token ? await identity({ token }) : undefined;
+  const trailer = `Co-authored-by: ${LINDSEY_COMMIT_IDENTITY.name} <${LINDSEY_COMMIT_IDENTITY.email}>`;
   const publish = async (branch, sha) => {
     const refspec = `${sha}:refs/heads/${branch}`;
     const env = { ...process.env, GIT_TERMINAL_PROMPT: '0' };
@@ -95,10 +101,22 @@ async function syncPublisher(root, remote, { enabled = separateAppsEnabled, tran
   publish.usesApp = Boolean(token);
   publish.commit = async message => {
     try {
-      await run('git', ['commit', '-m', message], { cwd: root, timeout: 120000,
-        env: { ...process.env, GIT_TERMINAL_PROMPT: '0',
-          GIT_AUTHOR_NAME: author.name, GIT_AUTHOR_EMAIL: author.email,
-          GIT_COMMITTER_NAME: author.name, GIT_COMMITTER_EMAIL: author.email } });
+      const env = { ...process.env, GIT_TERMINAL_PROMPT: '0' };
+      if (author) Object.assign(env, {
+        GIT_AUTHOR_NAME: author.name, GIT_AUTHOR_EMAIL: author.email,
+        GIT_COMMITTER_NAME: author.name, GIT_COMMITTER_EMAIL: author.email
+      });
+      else {
+        const lines = message.trimEnd().split(/\r?\n/);
+        // Preserve other contributors and put the exact trailer last.
+        const existing = lines.findLastIndex(line => line === trailer);
+        if (existing !== -1) {
+          message = lines.filter((line, index) => line !== trailer || index === existing).join('\n');
+        } else {
+          message = message.trimEnd() + '\n\n' + trailer;
+        }
+      }
+      await run('git', ['commit', '-m', message], { cwd: root, timeout: 120000, env });
     } catch (error) { throw gitFailure(error, ['commit']); }
   };
   return publish;
