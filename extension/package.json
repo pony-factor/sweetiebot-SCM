@@ -58,6 +58,7 @@
     "onCommand:sweetiebot.createBranch",
     "onCommand:sweetiebot.publishBranch",
     "onCommand:sweetiebot.listBranchStrip",
+    "onCommand:sweetiebot.branchStripRepositoryId",
     "onCommand:sweetiebot.checkoutBranchStrip",
     "onCommand:sweetiebot.deleteBranch",
     "onCommand:sweetiebot.deleteEmptyBranch",

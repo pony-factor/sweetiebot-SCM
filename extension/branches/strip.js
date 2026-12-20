@@ -168,6 +168,12 @@ async function omitMergedBranches(root, branches, refText, mergedText, current, 
   return branches.filter((_, index) => visible[index]);
 }
 
+async function branchStripRepositoryId(root) {
+  // Linked worktrees and symlink aliases must share the same branch history.
+  const commonDir = await git(root, ['rev-parse', '--path-format=absolute', '--git-common-dir']);
+  return fs.realpath(commonDir).catch(() => path.resolve(commonDir));
+}
+
 async function listBranchStrip(repository, { defaultBranch, remote = 'origin', localOnly = false } = {}) {
   const root = repository.rootUri.fsPath;
   // Remote-tracking refs survive deletion upstream until a pruning fetch.
@@ -176,14 +182,12 @@ async function listBranchStrip(repository, { defaultBranch, remote = 'origin', l
     '--no-prune-tags', '--no-recurse-submodules', remote,
     `+refs/heads/*:refs/remotes/${remote}/*`]).then(() => true, () => false);
   const refPrefixes = ['refs/heads', ...(remoteAvailable ? [`refs/remotes/${remote}`] : [])];
-  const [refText, remoteUrl, gitCommonDir] = await Promise.all([
+  const [refText, remoteUrl, repositoryId] = await Promise.all([
     git(root, ['for-each-ref', '--sort=-committerdate',
       '--format=%(refname)%09%(committerdate:unix)%09%(objectname)', ...refPrefixes]),
     localOnly ? Promise.resolve('') : git(root, ['remote', 'get-url', remote]).catch(() => ''),
-    git(root, ['rev-parse', '--path-format=absolute', '--git-common-dir']).catch(() => root)
+    branchStripRepositoryId(root).catch(() => path.resolve(root))
   ]);
-  // Resolve symlink/case aliases so all worktrees use the same cache identity.
-  const repositoryId = await fs.realpath(gitCommonDir).catch(() => path.resolve(gitCommonDir));
   const baseRefs = [...(remoteAvailable ? [`refs/remotes/${remote}/${defaultBranch}`] : []),
     `refs/heads/${defaultBranch}`];
   let baseRef;
@@ -246,5 +250,5 @@ async function checkoutBranchStrip(repository, { branch, remote = 'origin', onOc
   });
 }
 
-module.exports = { groupBranchRefs, parseGitHubRemote, pullRequestCacheKey,
+module.exports = { groupBranchRefs, parseGitHubRemote, pullRequestCacheKey, branchStripRepositoryId,
   cachedPullRequestLookup, listBranchStrip, checkoutBranchStrip, pullRequestNames, omitMergedBranches, ghExecutable };
