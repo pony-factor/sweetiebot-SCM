@@ -57,7 +57,7 @@ const file = (data, keepOldParagraph = true) => paths.forEach(name => {
         assert.match(items.find(item => item.id === 'lindsey').label, /Resolve.*Lindsey/);
         const [choice] = items;
         assert.equal(choice.id, 'gemma');
-        assert.match(choice.description, /Default.*Ollama/);
+        assert.match(choice.description, /Ollama.*gemma4:26b.*Default/);
         assert.equal(choice.label, 'Gemma');
         return choice;
       },
@@ -208,6 +208,17 @@ const file = (data, keepOldParagraph = true) => paths.forEach(name => {
   await assert.rejects(requestLocalConflictReview('prompt', undefined, {
     request: async () => ({ done: true, done_reason: 'length', message: { content: '{}' } })
   }), { code: 'SWEETIEBOT_GEMMA_OUTPUT_LIMIT' });
+  await requestLocalConflictReview('synthetic', undefined, {
+    model: 'gemma4:31b',
+    request: async (_endpoint, route, payload) => {
+      assert.equal(route, '/api/chat');
+      assert.equal(payload.model, 'gemma4:31b');
+      return { done: true, message: { content: '{}' } };
+    }
+  });
+  await assert.rejects(requestLocalConflictReview('synthetic', undefined, {
+    model: 'gemma4:cloud', request: () => assert.fail('Cloud must not reach inference')
+  }), /supported local Gemma/);
   const snapshot = text => ({ mode: '100644', type: 'blob', text });
   const addition = 'Retain this added paragraph.';
   const intro = 'This is the introduction.\n\n';

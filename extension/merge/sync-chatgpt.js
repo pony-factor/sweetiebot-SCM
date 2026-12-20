@@ -277,8 +277,13 @@ function combineRunDecisions(decisions) {
 }
 
 async function prepareChatGPTSyncPreview(vscode, repository, { branch, head, target, defaultBranch, migrations = [], strategy, targetRef },
-  root, output, setReceipt, { provider = 'web', requestLocal = requestLocalConflictReview } = {}) {
+  root, output, setReceipt, { provider = 'web', requestLocal } = {}) {
   const local = provider === 'local-gemma';
+  if (local && !requestLocal) {
+    const selectedModel = require('./sync-local-gemma').conflictModel(vscode);
+    requestLocal = (prompt, signal, options) =>
+      requestLocalConflictReview(prompt, signal, { ...options, model: selectedModel });
+  }
   let localProof;
   if (local) {
     const git = (...args) => exec('git', args, { cwd: root, timeout: 15000, maxBuffer: 8 * 1024 * 1024 });

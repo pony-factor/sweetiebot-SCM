@@ -77,8 +77,10 @@ Review the file diffs and approve or cancel in the editor.
 For an active merge, Apply writes only the reviewed working-tree files. In a
 branch sync, Apply and sync can commit and push only through the existing
 publication and outgoing-object checks. If the local model, evidence, or audit is
-unavailable, nothing is applied. The existing Lindsey option and other Codex and
-automatic bulk repair settings are unchanged.
+unavailable, nothing is applied. In Lindsey’s conflict picker, Ollama comes
+first and shows the chosen Gemma tag. ChatGPT and Codex stay available.
+The dashboard’s local runner verifies both PR refs and previews changes in an
+isolated checkout. It never commits or pushes. The CI repair runner is separate.
 
 **Resolve and sync with Lindsey** offers the full PR repair in ChatGPT when an
 open pull request matches the branch and incoming revision. The review

@@ -1,4 +1,5 @@
 'use strict';
+const { CONFLICT_MODELS, conflictModel, conflictRunner } = require('./sync-local-gemma');
 
 const fs = require('node:fs');
 const path = require('node:path');
@@ -420,6 +421,8 @@ function startMergeDashboard(vscode, rawSelection, token, { fetchImpl = globalTh
       autoFixCi: vscode.workspace?.getConfiguration('sweetiebot')?.get('mergeAutoFixCi', true) === true,
       autoFixConflicts: vscode.workspace?.getConfiguration('sweetiebot')?.get('mergeAutoFixConflicts', false) === true,
       autoFixCiMethod: vscode.workspace?.getConfiguration('sweetiebot')?.get('mergeAutoFixCiMethod', 'web') === 'codex' ? 'codex' : 'web',
+      conflictRunner: conflictRunner(vscode),
+      conflictModel: conflictModel(vscode), conflictModels: CONFLICT_MODELS,
       selectedNumber: persistence.selectedNumber(),
       timestampMode: configuredTimelineMode(vscode),
       showPrCommits: vscode.workspace?.getConfiguration('sweetiebot')?.get('mergeShowPrCommits', true) !== false,
@@ -773,7 +776,8 @@ function startMergeDashboard(vscode, rawSelection, token, { fetchImpl = globalTh
           addEvent(pr, 'updated', 'Automatic ' + kind + ' repair canceled · preference disabled');
           return;
         }
-        const method = vscode.workspace?.getConfiguration('sweetiebot')?.get('mergeAutoFixCiMethod', 'web') === 'codex' ? 'codex' : 'web';
+        const method = conflict ? conflictRunner(vscode)
+          : vscode.workspace?.getConfiguration('sweetiebot')?.get('mergeAutoFixCiMethod', 'web') === 'codex' ? 'codex' : 'web';
         const option = manualBlockerActions(snapshot).find(action => action.id === (ci ? 'fix-checks' : 'resolve-conflicts'));
         if (!option) return;
         const opened = await launchAction(vscode, context, rootUri, selection.repository, snapshot,
@@ -784,7 +788,8 @@ function startMergeDashboard(vscode, rawSelection, token, { fetchImpl = globalTh
         }
         addEvent(pr, opened === false ? 'updated' : 'action',
           opened === false ? 'Automatic ' + kind + ' repair was not opened'
-            : 'Automatic ' + kind + (method === 'codex' ? ' repair opened with Codex' : ' repair prompt sent to ChatGPT') +
+            : 'Automatic ' + kind + (method === 'ollama' ? ' reviewed with Ollama · ' + conflictModel(vscode)
+              : method === 'codex' ? ' repair opened with Codex' : ' repair prompt sent to ChatGPT') +
               ' · merge remains blocked until checks pass',
           ci ? checks.names.join(', ').slice(0, 1000) : 'Resolve compatible intentions from the PR and current base.');
       })().catch(failure => {
@@ -822,6 +827,16 @@ function startMergeDashboard(vscode, rawSelection, token, { fetchImpl = globalTh
     if (message?.type === 'refresh') return refresh({ force: true });
     if (message?.type === 'select-pr') {
       if (Number.isSafeInteger(message.number) && byNumber.has(message.number)) persistence.select(message.number);
+      return;
+    }
+    if (['conflict-runner', 'conflict-model'].includes(message?.type)) {
+      const choosingModel = message.type === 'conflict-model';
+      if (!(choosingModel ? CONFLICT_MODELS : ['ollama', 'web', 'codex']).includes(message.value)) return;
+      try {
+        await vscode.workspace.getConfiguration('sweetiebot').update(
+          choosingModel ? 'ollamaConflictModel' : 'mergeConflictRunner', message.value, vscode.ConfigurationTarget.Global);
+      } catch (failure) { error = 'Could not save conflict runner preference: ' + failure.message; }
+      publish();
       return;
     }
     if (['auto-fix-ci', 'auto-fix-conflicts', 'auto-fix-ci-method'].includes(message?.type)) {
@@ -890,7 +905,7 @@ function startMergeDashboard(vscode, rawSelection, token, { fetchImpl = globalTh
       return;
     }
     if (message.type === 'blocker-action') {
-      if (launchingActions.has(pr.number) || !['web', 'codex', 'kefania'].includes(message.engine || 'web')) return;
+      if (launchingActions.has(pr.number) || !['web', 'codex', 'kefania', 'ollama'].includes(message.engine || 'web')) return;
       launchingActions.add(pr.number);
       error = '';
       let reactionSelection;
@@ -914,6 +929,8 @@ function startMergeDashboard(vscode, rawSelection, token, { fetchImpl = globalTh
         const option = [...blockerOptions(snapshot), ...manualBlockerActions(localRepair ? { ...snapshot, snapshotChanged: true } : snapshot)].find(item => item.id === message.actionId && item.key === message.optionKey);
         if (!option) throw Error('That implementation option changed. Refresh the report and choose again.');
         const engine = option.engine || message.engine || 'web';
+        if (engine === 'ollama' && (option.id !== 'resolve-conflicts' || option.reaction || fresh.mergeable !== false || fresh.mergeable_state !== 'dirty'))
+          throw Error('Ollama needs a current, confirmed Git conflict.');
         if (option.reaction) {
           const comment = notes.inlineComments.find(comment => (!option.commentId || comment.id === option.commentId) && parseReportOptions(comment.body).some(candidate => candidate.id === (option.sourceId || option.id) && candidate.prompt === option.prompt && candidate.reaction === option.reaction));
           if (!comment) throw Error('The code thread for this choice is no longer available.');
@@ -922,7 +939,7 @@ function startMergeDashboard(vscode, rawSelection, token, { fetchImpl = globalTh
           reactionSelection = { snapshot, comment, engine };
         } else {
           const opened = await launchAction(vscode, context, rootUri, selection.repository, snapshot, option, engine);
-          if (opened !== false) addEvent(pr, 'action', 'Opened ' + (engine === 'kefania' ? 'Kefania conflict repair' : engine === 'web' ? 'ChatGPT' : 'Codex branch workspace') + ': ' + option.label);
+          if (opened !== false) addEvent(pr, 'action', 'Opened ' + (engine === 'ollama' ? 'Ollama · ' + conflictModel(vscode) : engine === 'kefania' ? 'Kefania conflict repair' : engine === 'web' ? 'ChatGPT' : 'Codex branch workspace') + ': ' + option.label);
         }
       } catch (failure) {
         error = 'Could not start the selected implementation: ' + failure.message;
@@ -958,7 +975,7 @@ function startMergeDashboard(vscode, rawSelection, token, { fetchImpl = globalTh
       clearTimer(timer); actualInterval = refreshInterval();
       timer = setTimer(() => { void refresh(); }, actualInterval);
     }
-    if (['mergePostSummaries', 'mergePostStatusUpdates', 'mergeAutoFixCi', 'mergeAutoFixConflicts', 'mergeAutoFixCiMethod', 'mergeTimelineTimestampMode', 'mergeShowPrCommits', 'mergeSidebarWidthPercent', 'mergeTimelineHeightPercent']
+    if (['mergePostSummaries', 'mergePostStatusUpdates', 'mergeAutoFixCi', 'mergeAutoFixConflicts', 'mergeAutoFixCiMethod', 'mergeConflictRunner', 'ollamaConflictModel', 'mergeTimelineTimestampMode', 'mergeShowPrCommits', 'mergeSidebarWidthPercent', 'mergeTimelineHeightPercent']
       .some(key => event.affectsConfiguration('sweetiebot.' + key))) publish();
   });
   panel.onDidDispose(() => {

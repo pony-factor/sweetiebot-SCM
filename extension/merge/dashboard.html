@@ -105,6 +105,11 @@ main{padding:18px 22px 32px;overflow:auto;min-width:0}
 .runner-switch{position:relative;isolation:isolate;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));width:182px;padding:3px;border:1px solid var(--vscode-widget-border,#666);border-radius:999px;background:var(--vscode-input-background,var(--vscode-editorWidget-background))}
 .runner-switch::before{content:"";position:absolute;z-index:0;left:3px;top:3px;width:calc((100% - 6px)/2);height:calc(100% - 6px);border-radius:999px;background:var(--vscode-button-background,#0e639c);transition:transform 190ms ease}
 .runner-switch[data-engine="codex"]::before{transform:translateX(100%)}
+.runner-switch.local-conflict-runner{grid-template-columns:repeat(3,minmax(0,1fr));width:255px}
+.runner-switch.local-conflict-runner::before{width:calc((100% - 6px)/3)}
+.runner-switch.local-conflict-runner[data-engine="web"]::before{transform:translateX(100%)}
+.runner-switch.local-conflict-runner[data-engine="codex"]::before{transform:translateX(200%)}
+.runner-control{flex-wrap:wrap}
 .runner-option{position:relative;z-index:1;border:0;border-radius:999px;background:transparent;padding:5px 8px;min-height:29px;color:var(--vscode-foreground);font-weight:500;text-align:center;white-space:nowrap}
 .runner-option[aria-pressed="true"]{color:var(--vscode-button-foreground,#fff);font-weight:650}
 .runner-option:focus-visible{outline-offset:2px}
@@ -724,19 +729,37 @@ __RATE_LIMIT_FORMATTER__
       const destination = show('div', 'runner-control', undefined, heading);
       show('span', 'muted', 'Run with', destination);
       const runner = show('div', 'runner-switch', undefined, destination);
-      runner.dataset.engine = actionEngine;
+      const localConflict = plan.kind === 'conflict';
+      let selectedEngine = localConflict ? (model.conflictRunner || 'ollama') : actionEngine;
+      runner.dataset.engine = selectedEngine;
+      if (localConflict) runner.classList.add('local-conflict-runner');
       runner.setAttribute('role', 'group');
       runner.setAttribute('aria-label', 'Run with');
       const runnerButtons = [];
       let workspaceRow;
-      for (const [value, label] of [['web', 'ChatGPT'], ['codex', 'Codex']]) {
+      const engines = [...(localConflict ? [['ollama', 'Ollama']] : []), ['web', 'ChatGPT'], ['codex', 'Codex']];
+      let modelPicker;
+      if (localConflict) {
+        modelPicker = show('select', 'runner-model', undefined, destination);
+        modelPicker.setAttribute('aria-label', 'Ollama conflict model');
+        for (const tag of model.conflictModels || []) show('option', '', tag, modelPicker).value = tag;
+        modelPicker.value = model.conflictModel || 'gemma4:26b';
+        modelPicker.hidden = selectedEngine !== 'ollama';
+        modelPicker.addEventListener('change', () => vscode.postMessage({type: 'conflict-model', value: modelPicker.value}));
+      }
+      for (const [value, label] of engines) {
         const button = show('button', 'runner-option', label, runner);
         button.type = 'button';
-        button.setAttribute('aria-pressed', String(actionEngine === value));
+        button.setAttribute('aria-pressed', String(selectedEngine === value));
         runnerButtons.push([value, button]);
         button.addEventListener('click', () => {
-          actionEngine = value;
-          vscode.postMessage({ type: 'auto-fix-ci-method', method: value });
+          selectedEngine = value;
+          if (localConflict) vscode.postMessage({type: 'conflict-runner', value});
+          else {
+            actionEngine = value;
+            vscode.postMessage({type: 'auto-fix-ci-method', method: value});
+          }
+          if (modelPicker) modelPicker.hidden = value !== 'ollama';
           runner.dataset.engine = value;
           for (const [engine, control] of runnerButtons) control.setAttribute('aria-pressed', String(engine === value));
           if (workspaceRow) workspaceRow.hidden = value !== 'codex';
@@ -750,15 +773,18 @@ __RATE_LIMIT_FORMATTER__
         const button = show('button', style, (emoji ? emoji + ' ' : '') + option.label, row);
         button.disabled = Boolean(pr.actionPending);
         button.addEventListener('click', () => vscode.postMessage({ type: 'blocker-action', number: pr.number,
-          headSha: pr.currentHead, baseRef: pr.currentBase || pr.base, actionId: option.id, optionKey: option.key, engine: option.engine || actionEngine }));
+          headSha: pr.currentHead, baseRef: pr.currentBase || pr.base, actionId: option.id, optionKey: option.key, engine: option.engine || selectedEngine }));
         if (option.description) show('div', 'muted', option.description, row);
         if (option.recommended) show('div', 'action-recommended', 'Recommended · ' + (option.description || 'Based on the current review'), row);
         return row;
       };
-      for (const option of plan.actions || []) addAction(option);
+      for (const option of plan.actions || []) {
+        if (localConflict && selectedEngine === 'ollama' && option.engine === 'kefania') continue;
+        addAction(option);
+      }
       if (plan.workspaceAction) {
         workspaceRow = addAction(plan.workspaceAction, 'workspace-only');
-        workspaceRow.hidden = actionEngine !== 'codex';
+        workspaceRow.hidden = selectedEngine !== 'codex';
       }
       if (pr.actionPending) show('p', 'muted', 'Opening the requested task…', choices);
     }
