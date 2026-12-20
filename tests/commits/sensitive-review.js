@@ -155,6 +155,16 @@ async function checkPanelLifecycle() {
   const reloaded = makeHost();
   assert.equal(await reloaded.show(repository, original, undefined, auto), false);
   assert.equal(await reloaded.show(linked, original, undefined, auto), false);
+  const revisit = { ...auto, revisit: true };
+  assert.equal(await reloaded.show(repository, original, undefined, revisit), true,
+    'entering a checkout can reacquire its persisted presentation lease');
+  assert.equal(reloaded.panels.at(-1).options.preserveFocus, true);
+  assert.equal(await first.show(repository, original, undefined, revisit), false,
+    'a second host cannot open the same review while its lease is held');
+  reloaded.panels.at(-1).dispose();
+  assert.equal(await reloaded.show(repository, original, undefined, auto), false,
+    'revisiting does not reset the durable one-time automatic marker');
+  assert.equal(authorizations, 0, 'presentation does not authorize publication');
 
   const next = record('2'.repeat(32));
   live.set(repository.fsPath, next);
