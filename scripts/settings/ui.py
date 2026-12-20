@@ -483,7 +483,8 @@ SETTINGS = (
     Setting("mergeAutoFixConflicts", "sweetiebot.merge-auto-fix-conflicts", "Automatically repair merge conflicts", "Open one repair task per confirmed conflict after the runner defers it.", "Lindsey"),
     Setting("mergeConflictRunner", "sweetiebot.merge-conflict-runner", "Conflict runner", "Ollama defaults to isolated local review. ChatGPT and Codex are explicit alternatives. Does not change the CI repair runner.", "Lindsey", "select", ("ollama", "web", "codex")),
     Setting("ollamaConflictModel", "sweetiebot.ollama-conflict-model", "Ollama conflict model", "Choose the installed Gemma model for conflict review.", "Lindsey", "select", ("gemma4:26b", "gemma4:31b")),
-    Setting("gptWebThinkingEffort", "sweetiebot.gpt-web-thinking-effort", "GPT Web thinking effort", "Choose the effort for Sweetiebot browser workflows without changing newest-model selection.", "Lindsey", "select", ("maximum", "standard", "high", "extra-high")),
+    Setting("gptWebMode", "sweetiebot.gpt-web-mode", "GPT Web response mode", "Thinking uses the saved reasoning effort. Instant must be available and confirmed before sending.", "GPT Web", "select", ("thinking", "instant")),
+    Setting("gptWebThinkingEffort", "sweetiebot.gpt-web-thinking-effort", "GPT Web thinking effort", "Choose the effort for Sweetiebot browser workflows without changing newest-model selection.", "GPT Web", "select", ("maximum", "standard", "high", "extra-high")),
     Setting("mergeAutoFixCiMethod", "sweetiebot.merge-auto-fix-ci-method", "Automatic repair runner", "Choose GPT web or the isolated Codex branch workspace for repairs.", "Lindsey", "select", ("web", "codex")),
     Setting("mergePostSummaries", "sweetiebot.merge-post-summaries", "Post AI merge summaries to GitHub", "Opt in to a concise summary on each selected PR after its merge is verified. Local explanations always remain available. Off by default.", "Lindsey"),
     Setting("mergeShowPrCommits", "sweetiebot.merge-show-pr-commits", "Show PR commits in bulk merge", "Display the selected PR’s commit-history graph in Lindsey’s bulk-merge details. Hide it to give the diff the full width without changing merge behavior. On by default.", "Lindsey"),
@@ -1254,7 +1255,7 @@ def read_build_committed_at() -> int | None:
 SIDEBAR_CATEGORIES = (
     ("Source Control & Commits", ("Message bar", "Source control", "Commits", "Sensitive Content Protection")),
     ("Branches & Workspaces", ("Branch names",)),
-    ("AI & Spellcheck", ("Local Inference", "AI", "Spellchecker", "Search")),
+    ("AI & Spellcheck", ("Local Inference", "AI", "GPT Web", "Spellchecker", "Search")),
     ("GitHub & Pull Requests", ("Pull requests", "Codex Pony Review", "Kefania", "AI GitHub Account", "Lindsey", "GitHub", "GitHub Apps")),
     ("Interface & Customization", ("Codex", "Window", "Browser")),
     ("System & Diagnostics", ("Initialization", "Diagnostics")),

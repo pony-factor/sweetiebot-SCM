@@ -83,9 +83,11 @@ const { chatgptPullRequestUrl } = require('../../extension/codex/chatgpt-project
   const closed = [];
   const vscode = {window:{tabGroups:{all:[group],async close(tab){closed.push(tab);group.tabs=group.tabs.filter(item=>item!==tab);}}},commands:{async executeCommand(){group.tabs.push(workflowTab);}}};
   let openedUrl;
+  let mode = "thinking";
   vscode.workspace = {getConfiguration: namespace => {
     assert.equal(namespace, 'sweetiebot');
     return {get: key => {
+      if (key === 'gptWebMode') return mode;
       assert.equal(key, 'gptWebThinkingEffort');
       return 'standard';
     }};
@@ -107,5 +109,11 @@ const { chatgptPullRequestUrl } = require('../../extension/codex/chatgpt-project
   await close(); await close();
   assert.deepEqual(closed,[workflowTab], 'Close only the owned intermediate tab, once');
   assert.deepEqual(group.tabs,[userTab,anotherTab]);
+  mode = "instant";
+  await openWorkflow(vscode, draftUrl);
+  assert.equal(openedUrl.hash, draftUrl.hash + '&sweetiebot_mode=instant');
+  assert.equal(new URLSearchParams(openedUrl.hash.slice(1)).has('sweetiebot_effort'), false);
+  await openWorkflow(vscode, new URL('https://chatgpt.com/#external=1'));
+  assert.equal(openedUrl.hash, '#external=1');
   console.log('Independent workflow budget and tab ownership checks passed.');
 })().catch(error=>{console.error(error);process.exitCode=1;});

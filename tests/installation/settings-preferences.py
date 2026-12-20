@@ -202,6 +202,7 @@ class SettingsPreferencesTests(unittest.TestCase):
         values["mergeAutoFixCiMethod"] = ["codex"]
         values["mergeConflictRunner"] = ["ollama"]
         values["ollamaConflictModel"] = ["gemma4:31b"]
+        values["gptWebMode"] = ["instant"]
         values["gptWebThinkingEffort"] = ["standard"]
         payload = configurator.extension_settings_payload(configurator.parse_submission(values))
         self.assertFalse(payload["vscodeSettings"]["caseOnlyRenameDetection"])
@@ -211,6 +212,19 @@ class SettingsPreferencesTests(unittest.TestCase):
         self.assertEqual(payload["vscodeSettings"]["mergeConflictRunner"], "ollama")
         self.assertEqual(payload["vscodeSettings"]["ollamaConflictModel"], "gemma4:31b")
         self.assertEqual(payload["vscodeSettings"]["gptWebThinkingEffort"], "standard")
+        self.assertEqual(payload["vscodeSettings"]["gptWebMode"], "instant")
+
+    def test_gpt_web_has_its_own_ai_settings_page(self):
+        current = dict(install.DEFAULT_SETTINGS)
+        self.assertEqual(current["gptWebThinkingEffort"], "maximum")
+        self.assertEqual(current["gptWebMode"], "thinking")
+        setting = next(item for item in configurator.SETTINGS if item.name == "gptWebThinkingEffort")
+        self.assertEqual(setting.section, "GPT Web")
+        page = configurator.render_form(current, [], "Ready", "test-token", "Save")
+        ai, web, spellchecker = (page.index(f">{name}</button>") for name in ("AI", "GPT Web", "Spellchecker"))
+        self.assertLess(ai, web)
+        self.assertLess(web, spellchecker)
+        self.assertEqual(page.count('name="gptWebThinkingEffort"'), 1)
 
     def test_ai_reviewer_has_independent_tab_and_validates_login(self):
         values = form_values()

@@ -4,7 +4,7 @@ const fs = require('node:fs');
 const vm = require('node:vm');
 const source = fs.readFileSync(require('node:path').join(__dirname, '../../assets/browser/maximize-thinking.js'), 'utf8');
 
-function fixture({slider = false, blocked = false, generic = false, modelLabel = false, preference} = {}) {
+function fixture({slider = false, blocked = false, generic = false, modelLabel = false, preference, responseMode, hasInstant = true} = {}) {
   let now = 0, opened, current = 0;
   const status = new Map();
   const element = (text, attrs = {}) => ({textContent: text, isConnected: true,
@@ -66,7 +66,7 @@ function fixture({slider = false, blocked = false, generic = false, modelLabel =
     };
     return option;
   });
-  const modelEfforts = ['Instant', 'Standard', 'High', 'Extra High'].map(value => {
+  const modelEfforts = ['Instant', 'Standard', 'High', 'Extra High'].filter(value => hasInstant || value !== 'Instant').map(value => {
     const option = element(value);
     option.click = () => {
       if (blocked) return;
@@ -111,7 +111,7 @@ function fixture({slider = false, blocked = false, generic = false, modelLabel =
   vm.runInNewContext(source, context);
   const ensure = context.sweetiebotEnsureMaximumThinking;
   return {ensure, effort, time, controls, status, model, modelOptions, modelOpens: () => modelOpens, current: () => current,
-    tick(ms = 600) {now += ms; return ensure(preference);}, opened: () => opened};
+    tick(ms = 600) {now += ms; return ensure(preference, responseMode);}, opened: () => opened};
 }
 for (const generic of [false, true]) {
   const f = fixture({generic});
@@ -181,3 +181,19 @@ assert.equal(delayed.ensure(), true);
 delayed.effort.trigger.textContent = 'Instant';
 assert.equal(delayed.ensure(), false, 'Recheck if the selected effort changes before Send');
 console.log('Maximum thinking: newest enabled model, High, sliders, menus, delayed hydration, ignored selection, and setting changes passed.');
+
+const instant = fixture({preference: 'extra-high', responseMode: 'instant'});
+instant.model.textContent = '6.2 High';
+instant.modelOptions[1].setAttribute('aria-disabled', 'false');
+assert.equal(instant.tick(), false);
+let instantReady = false;
+for (let i = 0; i < 20 && !instantReady; i++) instantReady = instant.tick();
+assert.equal(instantReady, true);
+assert.equal(instant.model.textContent, '6.10 Instant');
+assert.equal(instant.time.options[0].getAttribute('aria-checked'), 'true', 'Do not apply Thinking effort in Instant mode');
+instant.model.textContent = '6.10 High';
+assert.equal(instant.tick(), false, 'Do not send in a mode that replaced Instant');
+const noInstant = fixture({responseMode: 'instant', hasInstant: false});
+noInstant.model.textContent = '6.2 High';
+for (let i = 0; i < 20; i++) assert.equal(noInstant.tick(), false);
+assert.match(noInstant.status.get('sweetiebot-thinking-status').textContent, /Instant is unavailable/);

@@ -23,28 +23,39 @@ assert.equal(helpers.scmToolkitActivityMinutes('Ordinary user text 6m'), null);
   const submit = fs.readFileSync(path.join(root, 'assets/browser/pull-request-submit.js'), 'utf8');
   const loop = submit.slice(submit.indexOf('  const normalize = text =>'),
     submit.indexOf('\n}\nscmToolkitStartPullRequestWorkflow();'));
-  for (const edited of [false, true]) {
-    let now = 100, clicks = 0, queued;
+  for (const [responseMode, effort, edited] of [
+    ['thinking', 'high', false], ['thinking', 'high', true],
+    ['instant', null, false], ['instant', null, true],
+  ]) {
+    let now = 100, clicks = 0, queued, modeReady = true;
     const messages = [];
     const composer = {value: 'Owned prompt', getClientRects: () => [1]};
     const button = {getClientRects: () => [1], getAttribute: () => null,
       click() { if (++clicks === 2) composer.value = ''; }};
     const window = {location: new URL('https://chatgpt.com/'), sessionStorage: {removeItem() {}}};
-    const context = {window, URL, prompt: 'Owned prompt', effort: 'high', fragmentLaunch: true,
+    const context = {window, URL, prompt: 'Owned prompt', responseMode, effort, fragmentLaunch: true,
       composerIsolated: false, inserting: false, launch: window.location, reportPrompt() {},
       initialSubmitted: false, Date: {now: () => now},
       setTimeout(fn) {queued = fn;}, clearTimeout() {},
       history: {replaceState() {}},
       document: {readyState: 'complete', addEventListener() {}, removeEventListener() {},
         querySelectorAll: () => messages, querySelector: selector => selector === '#prompt-textarea' ? composer : button}};
-    context.sweetiebotEnsureMaximumThinking = effort => { assert.equal(effort, 'high'); return true; };
+    context.sweetiebotEnsureMaximumThinking = (actualEffort, actualMode) => {
+      assert.equal(actualEffort, effort);
+      assert.equal(actualMode, responseMode);
+      return modeReady;
+    };
     vm.runInNewContext(loop, context);
     now += 750; queued();
     now += 750; queued();
     assert.equal(clicks, 1);
     assert.equal(context.initialSubmitted, false, 'A click is not submission confirmation');
     if (edited) composer.value = 'User changed this draft';
+    modeReady = false;
     now += 2100; queued();
+    assert.equal(clicks, 1, 'Retry must not send until the requested mode is reconfirmed');
+    modeReady = true;
+    queued();
     if (edited) assert.equal(clicks, 1, 'Never resend user-edited text');
     else {
       now += 750; queued();
@@ -68,7 +79,7 @@ assert.equal(helpers.scmToolkitActivityMinutes('Ordinary user text 6m'), null);
     querySelectorAll: () => messages, querySelector: selector => selector === '#prompt-textarea' ? visibleComposer
       : selector.startsWith('[contenteditable') ? undefined : button};
   vm.runInNewContext(loop, {URL, window: {location: launch}, launch,
-    prompt: 'Owned prompt', effort: 'high', fragmentLaunch: true, composerIsolated: false,
+    prompt: 'Owned prompt', responseMode: 'thinking', effort: 'high', fragmentLaunch: true, composerIsolated: false,
     initialSubmitted: false, reportPrompt: value => reports.push(value),
     Date: {now: () => now}, setTimeout(fn) { queued = fn; }, clearTimeout() {},
     history: {replaceState() {}}, sweetiebotEnsureMaximumThinking: () => modelReady, document});

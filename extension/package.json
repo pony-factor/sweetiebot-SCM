@@ -1119,6 +1119,13 @@
           "default": "gemma4:26b", "scope": "application",
           "description": "Installed local Ollama model for Sweetiebot conflict review."
         },
+        "sweetiebot.gptWebMode": {
+          "type": "string",
+          "enum": ["thinking", "instant"],
+          "default": "thinking",
+          "scope": "application",
+          "description": "Response mode for marked Sweetiebot GPT Web workflows. Instant must be confirmed before automatic Send."
+        },
         "sweetiebot.gptWebThinkingEffort": {
           "type": "string",
           "enum": ["maximum", "standard", "high", "extra-high"],
