@@ -70,15 +70,16 @@ async function run() {
   // Exercise actual Git commits through the App writer, mocking only network
   // authorization/publication and the external conflict proposal service.
   for (const strategy of ['merge', 'squash']) {
-    for (const scenario of ['clean', 'no-installation', 'conflict', 'browser', 'cancel', 'edited', 'index-changed']) {
+    for (const scenario of ['clean', 'no-installation', 'no-installation-browser', 'transport-error', 'conflict', 'browser', 'cancel', 'edited', 'index-changed']) {
       const { root, git, repository, options } = setup();
       try {
-        const missingApp = scenario === 'no-installation';
-        const conflicts = scenario !== 'clean' && !missingApp;
+        const missingApp = scenario.startsWith('no-installation');
+        const browser = scenario.endsWith('browser');
+        const conflicts = !['clean', 'no-installation', 'transport-error'].includes(scenario);
         if (conflicts) {
           git('switch', 'main');
           fs.writeFileSync(path.join(root, 'shared.txt'), 'main change\n');
-          if (scenario === 'browser') {
+          if (browser) {
             fs.writeFileSync(path.join(root, 'keep.txt'), 'main variant\n');
             fs.unlinkSync(path.join(root, 'old.txt'));
           }
@@ -86,7 +87,7 @@ async function run() {
           git('update-ref', 'refs/remotes/origin/main', git('rev-parse', 'main'));
           git('switch', 'topic');
           fs.writeFileSync(path.join(root, 'shared.txt'), 'topic change\n');
-          if (scenario === 'browser') {
+          if (browser) {
             fs.writeFileSync(path.join(root, 'keep.txt'), 'topic variant\n');
             fs.appendFileSync(path.join(root, 'old.txt'), 'topic edit\n');
           }
@@ -102,6 +103,7 @@ async function run() {
             return { name: 'lindsey-fixture[bot]', email: '123+lindsey-fixture[bot]@users.noreply.github.com' };
           },
           transport: () => ({ gitToken: async () => {
+            if (scenario === 'transport-error') throw Error('GitHub transport unavailable');
             if (missingApp) throw Object.assign(Error('Installation missing'), { code: 'SWEETIEBOT_APP_REPOSITORY_ACCESS' });
             return 'fixture-token';
           } }),
@@ -126,7 +128,7 @@ async function run() {
         const result = syncBranch(repository, { ...options, strategy, createPublisher,
           reviewConflicts: async (_, details) => {
             assert.equal(details.publishingRepository, 'owner/repo');
-            return { lindsey: preparePreview, browser: ['browser', 'cancel'].includes(scenario) };
+            return { lindsey: preparePreview, browser: browser || scenario === 'cancel' };
           },
           resolveConflicts: async (checkout, preview) => {
             assert.equal(checkout, repository);
@@ -145,7 +147,7 @@ async function run() {
               git('add', 'unreviewed');
             }
             const files = [{ path: 'shared.txt', sha256: createHash('sha256').update(contents).digest('hex') }];
-            if (scenario !== 'browser') return { files };
+            if (!browser) return { files };
             const kept = 'topic variant\n';
             fs.writeFileSync(path.join(root, 'keep.txt'), kept);
             files.push({ path: 'keep.txt', sha256: createHash('sha256').update(kept).digest('hex') });
@@ -161,7 +163,11 @@ async function run() {
             ] };
           }
         });
-        if (['edited', 'index-changed'].includes(scenario)) {
+        if (scenario === 'no-installation-browser') {
+          await assert.rejects(result, /needs verified App access/);
+        } else if (scenario === 'transport-error') {
+          await assert.rejects(result, /GitHub transport unavailable/);
+        } else if (['edited', 'index-changed'].includes(scenario)) {
           await assert.rejects(result, /changed/);
         } else {
           assert.equal(await result, scenario === 'cancel' ? false : 'topic');
@@ -177,11 +183,11 @@ async function run() {
           if (scenario === 'cancel') assert.equal(repository.inputBox.value, 'Human draft');
           continue;
         }
-        const name = missingApp ? 'Lindsey Pony' : 'lindsey-fixture[bot]';
-        const email = missingApp ? '346700433+sync@users.noreply.github.com' : '123+lindsey-fixture[bot]@users.noreply.github.com';
+        const name = missingApp ? 'Human Author' : 'lindsey-fixture[bot]';
+        const email = missingApp ? 'human@example.invalid' : '123+lindsey-fixture[bot]@users.noreply.github.com';
         assert.equal(git('show', '-s', '--format=%an%x00%ae%x00%cn%x00%ce'), [name, email, name, email].join('\x00'));
         if (missingApp) assert(!fs.existsSync(path.join(root, '.git', 'sweetiebot-sync-reports')));
-        if (scenario === 'browser') {
+        if (browser) {
           assert.equal(git('rev-parse', 'HEAD~3'), before);
           assert.equal(git('show', '-s', '--format=%s', 'HEAD'), '🔄 Sync branch to main');
           assert.equal(git('show', '-s', '--format=%B', 'HEAD~2'),
@@ -193,7 +199,8 @@ async function run() {
         } else assert.equal(git('rev-parse', 'HEAD^'), before);
         assert.equal(git('status', '--porcelain'), '');
         assert.equal(git('show', '-s', '--format=%P').split(' ').length, strategy === 'merge' ? 2 : 1);
-        assert(!git('log', '-1', '--format=%B').includes('Co-authored-by:'), 'Routine automation invents no assistant credits');
+        assert.deepEqual(git('log', '-1', '--format=%B').split('\n').filter(line => line.startsWith('Co-authored-by:')),
+          missingApp ? ['Co-authored-by: Lindsey Pony <346700433+sync@users.noreply.github.com>'] : []);
         if (scenario === 'conflict') {
           assert.match(git('log', '-1', '--format=%B'), /Resolve conflicts/);
           assert.equal(fs.readFileSync(path.join(root, 'shared.txt'), 'utf8'), 'main change\ntopic change\n');

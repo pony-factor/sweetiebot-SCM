@@ -145,8 +145,15 @@ the local PR preflight or publication retries once in `gh` CLI mode using the
 user's stored local GitHub CLI login. Inherited `GH_TOKEN` and `GITHUB_TOKEN`
 are cleared for that retry, and Sweetiebot neither reads nor logs the personal
 token. If the CLI is not authenticated, run `gh auth login` locally. Other App
-errors still fail closed; Lindsey's authentication is unchanged. A PR opened
+errors still fail closed. A PR opened
 using this fallback belongs to the personal GitHub account rather than the App.
+
+When GitHub confirms Lindsey has no installation access to the selected
+repository, ordinary Sync uses the configured local Git identity, signing,
+and push transport for its sync commit and adds the Lindsey Pony co-author
+trailer. The fallback does not create reviewed per-file commits, which require
+a verified Lindsey App author. Configuration and connection failures still
+stop sync instead of selecting local identity.
 
 Kefania's local `src/local-pr.js` is invoked in its existing `cli` transport
 mode with this short-lived installation token via `GH_TOKEN`. This bypasses

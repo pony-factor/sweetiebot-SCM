@@ -1526,7 +1526,10 @@ async function syncBranch(repository, { branch, defaultBranch, remote, strategy 
         }
         if (conflictChoice.browser || proposal.decisions !== undefined) {
           const decisions = validateDecisions(proposal.decisions);
-          if (!publish.author || decisions.length !== paths.length || decisions.some(item => !paths.includes(item.path))) {
+          if (!publish.author) {
+            throw Error('Lindsey needs verified App access to create the reviewed per-file commits. No sync commit was created.');
+          }
+          if (decisions.length !== paths.length || decisions.some(item => !paths.includes(item.path))) {
             throw Error('Lindsey needs a verified author and one decision for each conflicted file.');
           }
           resolution = { paths, decisions, targetSha };
