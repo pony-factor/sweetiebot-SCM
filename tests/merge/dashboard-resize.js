@@ -98,8 +98,14 @@ console.log('Dashboard drag, keyboard, cancellation, saved layout and resize che
 // A locally deferred PR can still be clean on GitHub. The header must agree
 // with the actionable blocker list, including after a later merge or closure.
 const dashboardHtml = fs.readFileSync(require.resolve('../../extension/merge/dashboard.html'), 'utf8');
-assert.match(dashboardHtml, /\[\['web', 'ChatGPT'\], \['codex', 'Codex'\]\]/,
-  'Lindsey labels the web runner ChatGPT without changing its engine value');
+const runnerChoices = dashboardHtml.match(/const engines = ([^\n]+);/)?.[1];
+assert.ok(runnerChoices, 'Inspect the actual runner choices');
+const choicesFor = localConflict => JSON.parse(JSON.stringify(
+  vm.runInNewContext(runnerChoices, { localConflict }, { timeout: 1000 })));
+assert.deepEqual(choicesFor(false), [['web', 'ChatGPT'], ['codex', 'Codex']],
+  'Keep the existing labels and engine values outside conflict review');
+assert.deepEqual(choicesFor(true), [['ollama', 'Ollama'], ['web', 'ChatGPT'], ['codex', 'Codex']],
+  'Offer Ollama first only in the conflict runner');
 assert.doesNotMatch(dashboardHtml, /GPT web/, 'Do not restore the old runner label');
 const dashboardController = fs.readFileSync(require.resolve('../../extension/merge/dashboard.js'), 'utf8');
 assert.doesNotMatch(dashboardController, /'GPT web'/,

@@ -180,8 +180,60 @@ function implementationEngine(engine, option, appEnabled = require('../github/ap
   return engine === 'web' && option.id !== 'suggest-options' && (option.automatic || appEnabled) ? 'kefania' : engine;
 }
 
+async function openOllamaConflict(vscode, root, repository, pr, {
+  git = defaultGit, baseDirectory = independentWorkspaceParent(),
+  preview = require('./lindsey-conflicts').prepareActiveLocalMerge,
+} = {}) {
+  if (!/^[a-z0-9_.-]+\/[a-z0-9_.-]+$/i.test(repository)
+      || !repository.split('/').every(part => part !== '.' && part !== '..')
+      || ![pr.headSha, pr.baseSha].every(sha => /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(sha || '')))
+    throw Error('Ollama review needs the exact PR head and base.');
+  await git(root, ['check-ref-format', 'refs/heads/' + pr.head]);
+  await git(root, ['check-ref-format', 'refs/heads/' + pr.base]);
+  const directory = await createWorkspaceDirectory(baseDirectory, repository.split('/')[1]);
+  const checkout = path.join(directory, repository.split('/')[1]);
+  let keep = false;
+  try {
+    await git(root, ['clone', '--local', '--no-hardlinks', '--no-checkout', '--', root, checkout]);
+    await git(checkout, ['remote', 'set-url', 'origin', 'https://github.com/' + repository + '.git']);
+    const headRef = 'refs/sweetiebot/conflict-head', baseRef = 'refs/sweetiebot/conflict-base';
+    await git(checkout, ['fetch', '--quiet', '--no-tags', 'origin',
+      'refs/heads/' + pr.head + ':' + headRef, 'refs/heads/' + pr.base + ':' + baseRef]);
+    if (await git(checkout, ['rev-parse', headRef]) !== pr.headSha
+        || await git(checkout, ['rev-parse', baseRef]) !== pr.baseSha)
+      throw Error('The PR revisions changed before Ollama review. Refresh and choose again.');
+    await git(checkout, ['checkout', '--quiet', '-B', pr.head, pr.headSha]);
+    try {
+      await git(checkout, ['-c', 'user.name=Sweetiebot Review', '-c', 'user.email=noreply@localhost',
+        'merge', '--no-ff', '--no-commit', pr.baseSha]);
+    } catch (error) {
+      if (await git(checkout, ['rev-parse', '--verify', 'MERGE_HEAD']).catch(() => '') !== pr.baseSha
+          || !await git(checkout, ['ls-files', '-u'])) throw error;
+    }
+    if (!await git(checkout, ['ls-files', '-u'])) throw Error('Git found no unresolved conflicts at these revisions.');
+    const isolated = { rootUri: vscode.Uri.file(checkout), status: async () => {} };
+    const { generatePreview } = require('./lindsey-conflicts');
+    const applied = await preview(vscode, isolated,
+      (api, repo, options) => generatePreview(api, repo, { ...options, onApplied: count => count }));
+    if (applied > 0) {
+      keep = true;
+      const action = 'Open isolated checkout';
+      void vscode.window.showInformationMessage('Ollama applied the reviewed changes only in an isolated checkout. Nothing was pushed.', action)
+        .then(choice => choice === action && vscode.commands.executeCommand('vscode.openFolder', isolated.rootUri, true))
+        .catch(() => {});
+    }
+    return { baseSha: pr.baseSha, applied: keep };
+  } finally {
+    if (!keep) await fs.rm(directory, { recursive: true, force: true });
+  }
+}
+
 async function launchBlockerAction(vscode, context, rootUri, repository, pr, option, engine) {
   if (!rootUri?.fsPath) throw Error('The selected repository workspace is unavailable.');
+  if (engine === 'ollama') {
+    if (option.id !== 'resolve-conflicts') throw Error('Ollama is available for verified Git conflicts, not CI repair or implementation choices.');
+    return openOllamaConflict(vscode, rootUri.fsPath, repository, pr);
+  }
   engine = implementationEngine(engine, option);
   const prompt = blockerPrompt(repository, pr, option, engine, {
     postStatusUpdates: vscode.workspace?.getConfiguration?.('sweetiebot')?.get('mergePostStatusUpdates', false) === true
@@ -203,4 +255,4 @@ async function launchBlockerAction(vscode, context, rootUri, repository, pr, opt
 }
 
 module.exports = { parseReportOptions, stripReportOptions, blockerOptions, manualBlockerActions, dashboardActionPlan, blockerPrompt,
-  reportOptionsInstructions, launchBlockerAction, openCodexBranch, implementationEngine };
+  reportOptionsInstructions, launchBlockerAction, openCodexBranch, openOllamaConflict, implementationEngine };

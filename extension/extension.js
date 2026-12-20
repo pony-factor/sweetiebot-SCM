@@ -161,6 +161,8 @@ async function ensureSettingsServer(context, openBrowserWhenReady = false, welco
       mergePostStatusUpdates: scm.get('mergePostStatusUpdates', false),
       mergeAutoFixCi: scm.get('mergeAutoFixCi', true),
       mergeAutoFixConflicts: scm.get('mergeAutoFixConflicts', false),
+      mergeConflictRunner: scm.get('mergeConflictRunner', 'ollama'),
+      ollamaConflictModel: scm.get('ollamaConflictModel', 'gemma4:26b'),
       gptWebThinkingEffort: scm.get('gptWebThinkingEffort', 'maximum'),
       mergeAutoFixCiMethod: scm.get('mergeAutoFixCiMethod', "web"),
       singleRepositoryPerWindow: scm.get('singleRepositoryPerWindow', true),

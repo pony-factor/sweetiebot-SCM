@@ -1108,6 +1108,16 @@
           "scope": "application",
           "description": "Open one repair task per confirmed conflicting PR head and base after the merge runner defers it. Preserve both intended behaviors and leave human implementation choices manual."
         },
+        "sweetiebot.mergeConflictRunner": {
+          "type": "string", "enum": ["ollama", "web", "codex"],
+          "default": "ollama", "scope": "application",
+          "description": "Lindsey conflict runner; independent of the CI repair runner. Ollama prepares an isolated preview and never pushes."
+        },
+        "sweetiebot.ollamaConflictModel": {
+          "type": "string", "enum": ["gemma4:26b", "gemma4:31b"],
+          "default": "gemma4:26b", "scope": "application",
+          "description": "Installed local Ollama model for Sweetiebot conflict review."
+        },
         "sweetiebot.gptWebThinkingEffort": {
           "type": "string",
           "enum": ["maximum", "standard", "high", "extra-high"],

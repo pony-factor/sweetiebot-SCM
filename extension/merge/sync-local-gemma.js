@@ -6,6 +6,15 @@ const { MODEL } = require('../codex/local-review-preview');
 const { stripMarkdownFences } = require('./sync-audit');
 
 const LOCAL = 'http://127.0.0.1:11434';
+const CONFLICT_MODELS = Object.freeze([MODEL, 'gemma4:31b']);
+function conflictModel(vscode) {
+  const value = vscode?.workspace?.getConfiguration?.('sweetiebot')?.get?.('ollamaConflictModel', MODEL);
+  return CONFLICT_MODELS.includes(value) ? value : MODEL;
+}
+function conflictRunner(vscode) {
+  const value = vscode?.workspace?.getConfiguration?.('sweetiebot')?.get?.('mergeConflictRunner', 'ollama');
+  return ['web', 'codex'].includes(value) ? value : 'ollama';
+}
 const MAX_CONTEXT = 65536;
 const OUTPUT_TOKENS = 6000;
 // Conservative one UTF-8 byte per input token, with room for the chat template.
@@ -76,18 +85,19 @@ function localProposalSchema({ repository, head, target, paths, ids = [], review
   } };
 }
 
-async function requestLocalConflictReview(prompt, signal, { format = 'json', request = requestJson } = {}) {
+async function requestLocalConflictReview(prompt, signal, { format = 'json', request = requestJson, model = MODEL } = {}) {
+  if (!CONFLICT_MODELS.includes(model)) throw Error('Select a supported local Gemma conflict model.');
   const context = assertLocalConflictFits(prompt);
   let response;
   try {
     response = await request(LOCAL, '/api/chat', {
-      model: MODEL, format, stream: false, think: false,
+      model, format, stream: false, think: false,
       messages: [{ role: 'user', content: prompt + JSON_INSTRUCTION }],
       options: { temperature: 0, num_ctx: context, num_predict: OUTPUT_TOKENS }
     }, 180000, 'interactive', signal, 'review');
   } catch (error) {
     if (signal?.aborted) throw error;
-    throw Error('Local Gemma 4 conflict review is unavailable. No proposal was applied and no web fallback was used.');
+    throw Error('Local Ollama conflict review is unavailable for ' + model + '. No proposal was applied and no web fallback was used.');
   }
   const raw = response?.message?.content;
   if (response?.done_reason === 'length' || (typeof raw === 'string' && Buffer.byteLength(raw) > MAX_RESPONSE_BYTES)) {
@@ -197,5 +207,5 @@ function isJson(value) {
   catch { return false; }
 }
 
-module.exports = { requestLocalConflictReview, localProposalSchema, assertLocalConflictFits,
+module.exports = { CONFLICT_MODELS, conflictModel, conflictRunner, requestLocalConflictReview, localProposalSchema, assertLocalConflictFits,
   branchPathManifest, planLocalConflictRuns, localStructureFindings };

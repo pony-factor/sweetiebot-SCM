@@ -202,7 +202,7 @@ async function applyPreview(repository, temporary, manifest, semanticPaths = [])
   return files.length;
 }
 
-async function generatePreview(vscode, repository, { sync = false, lindsey, run = exec, findScript = lindseyScript, semanticPaths = [] } = {}) {
+async function generatePreview(vscode, repository, { sync = false, lindsey, run = exec, findScript = lindseyScript, semanticPaths = [], onApplied } = {}) {
   const root = repository.rootUri?.fsPath;
   if (!root) throw new Error('No local Git repository selected.');
   const temporary = await fs.mkdtemp(path.join(os.tmpdir(), 'sweetiebot-lindsey-'));
@@ -264,6 +264,7 @@ async function generatePreview(vscode, repository, { sync = false, lindsey, run 
       ...(decisions ? { decisions } : {}) };
     void vscode.window.showInformationMessage(
       'Applied Lindsey proposals to ' + applied + ' file(s). Review, stage and commit the results yourself.');
+    if (onApplied) return onApplied(applied);
     return undefined;
   } finally {
     try { await receipt?.dispose(); }
@@ -288,8 +289,8 @@ async function prepareActiveLocalMerge(vscode, repository, propose = generatePre
 
 async function offerConflictRecoveryOptions(vscode, repository, propose = generatePreview) {
   const choice = await vscode.window.showQuickPick([
-    { id: 'lindsey', label: '$(sparkle) Resolve with Lindsey', description: 'Review proposals before writing any files' },
-    { id: 'gemma', label: 'Gemma', description: 'Review conflicts with local Ollama before writing any files' },
+    { id: 'gemma', label: 'Gemma', description: 'Ollama · ' + require('./sync-local-gemma').conflictModel(vscode) + ' · Default · Review locally before writing any files' },
+    { id: 'lindsey', label: '$(sparkle) Resolve with Lindsey (GPT Web)', description: 'Explicit web alternative; review proposals before writing any files' },
     { id: 'review', label: '$(diff) Review conflicts', description: 'Inspect conflicted files in Source Control' },
     { id: 'manual', label: '$(tools) Resolve manually', description: 'Open the merge editor' },
     { id: 'output', label: '$(output) Show Git output', description: 'Inspect Git diagnostics' },
