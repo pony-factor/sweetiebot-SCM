@@ -82,8 +82,9 @@ globalThis.sweetiebotEnsureMaximumThinking = (() => {
     high: ['high', 'extended'],
     'extra-high': ['extra high', 'xhigh', 'heavy'],
   };
-  const ensure = (effort = 'maximum') => {
-    const explicit = Object.hasOwn(effortLabels, effort) ? effortLabels[effort] : undefined;
+  const ensure = (effort = 'maximum', responseMode = 'thinking') => {
+    const instant = responseMode === 'instant';
+    const explicit = instant ? ['instant'] : Object.hasOwn(effortLabels, effort) ? effortLabels[effort] : undefined;
     const matches = value => explicit?.includes(value) ?? false;
     const requested = explicit?.[0] ?? 'maximum';
     // New chats can inherit Work mode, with a separate model picker.
@@ -102,6 +103,12 @@ globalThis.sweetiebotEnsureMaximumThinking = (() => {
     if (pending) {
       const {selector, state} = pending;
       const menu = findMenu(selector);
+      if (instant && Date.now() - pending.started > 3000) {
+        finish(menu);
+        state.attempts = 5;
+        mark('Instant is unavailable or could not be confirmed. No message was sent.');
+        return false;
+      }
       if (pending.discoverModel) {
         const current = selectedModel(selector);
         if (pending.model && current && compareVersions(current, pending.model) === 0) {
@@ -126,13 +133,14 @@ globalThis.sweetiebotEnsureMaximumThinking = (() => {
             pending.opened = Date.now();
           }
         }
-        mark('Selecting the newest available ChatGPT model before setting ' + requested + ' reasoning…');
+        mark(instant ? 'Selecting the newest available ChatGPT model before choosing Instant…' :
+          'Selecting the newest available ChatGPT model before setting ' + requested + ' reasoning…');
         return false;
       }
       if (pending.target && (level(selector) === pending.target || matches(level(selector)))) finish(menu);
       else if (menu) {
         const slider = menu.querySelector('[role="slider"][aria-valuemax][aria-valuenow]');
-        if (slider) {
+        if (slider && !instant) {
           const maximum = Number(slider.getAttribute('aria-valuemax'));
           const current = Number(slider.getAttribute('aria-valuenow'));
           if (Number.isFinite(maximum) && Number.isFinite(current)) {
@@ -152,6 +160,8 @@ globalThis.sweetiebotEnsureMaximumThinking = (() => {
           }
         } else {
           const options = [...menu.querySelectorAll(optionsQuery)].filter(visible)
+            .filter(option => !instant || /^instant$/i.test(label(option)) ||
+              numberedModel.exec(label(option))?.[3]?.toLowerCase() === 'instant')
             .map(option => ({option, value: level(option)}))
             .filter(item => explicit ? matches(item.value) : modelSelector(selector) ? item.value === 'high' : Object.hasOwn(ranks, item.value))
             .sort((a, b) => ranks[b.value] - ranks[a.value]);
@@ -167,14 +177,19 @@ globalThis.sweetiebotEnsureMaximumThinking = (() => {
         selector.click();
         pending.opened = Date.now();
       }
-      mark('Selecting ' + requested + ' thinking before sending…');
+      mark(instant ? 'Waiting for the ChatGPT picker to confirm Instant before sending…' :
+        'Selecting ' + requested + ' thinking before sending…');
       return false;
     }
     const controls = [...document.querySelectorAll(controlsQuery)].filter(visible)
       .filter(control => level(control));
     const modelControl = controls.find(modelSelector);
-    if (!modelControl) { mark('Waiting for the ChatGPT model picker before sending…'); return false; }
-    for (const selector of [modelControl, ...controls.filter(control => !modelSelector(control))]) {
+    if (!modelControl) {
+      mark(instant ? 'The ChatGPT model picker is unavailable. Instant has not been confirmed; no message was sent.' :
+        'Waiting for the ChatGPT model picker before sending…');
+      return false;
+    }
+    for (const selector of instant ? [modelControl] : [modelControl, ...controls.filter(control => !modelSelector(control))]) {
       const isModelSelector = selector === modelControl;
       let state = states.get(selector);
       if (!state) { state = {attempts: 0, adjustments: 0}; states.set(selector, state); }
@@ -182,10 +197,12 @@ globalThis.sweetiebotEnsureMaximumThinking = (() => {
       const modelConfirmed = current && state.model && compareVersions(current, state.model) === 0;
       const observed = level(selector);
       const verified = state.confirmed === observed && state.preference === requested;
-      if (modelConfirmed && (explicit ? matches(observed) || verified : observed === 'high')) continue;
+      if (modelConfirmed && (instant ? observed === 'instant' :
+        explicit ? matches(observed) || verified : observed === 'high')) continue;
       if (!isModelSelector && (verified || matches(observed))) continue;
       if (state.attempts++ >= 5) {
-        mark('The newest available model and ' + (explicit ? requested : 'High') + ' reasoning could not be confirmed. Check the model picker before sending manually.');
+        mark(instant ? 'Instant is unavailable or could not be confirmed. No message was sent.' :
+          'The newest available model and ' + (explicit ? requested : 'High') + ' reasoning could not be confirmed. Check the model picker before sending manually.');
         return false;
       }
       state.adjustments = 0;
@@ -193,7 +210,8 @@ globalThis.sweetiebotEnsureMaximumThinking = (() => {
         requested, discoverModel: isModelSelector && !modelConfirmed,
         before: new Set(document.querySelectorAll('[role="menu"], [role="listbox"]'))};
       selector.click();
-      mark('Selecting ' + requested + ' thinking before sending…');
+      mark(instant ? 'Waiting for the ChatGPT picker to confirm Instant before sending…' :
+        'Selecting ' + requested + ' thinking before sending…');
       return false;
     }
     mark('');

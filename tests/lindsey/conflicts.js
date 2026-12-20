@@ -167,7 +167,7 @@ async function run() {
       Uri: { file: value => value, joinPath: path.join, from: value => value },
       workspace: {
         getConfiguration: () => ({ get: (key, fallback) => {
-          if (key === 'gptWebThinkingEffort') return fallback;
+          if (key === 'gptWebMode' || key === 'gptWebThinkingEffort') return fallback;
           assert.equal(key, 'chatgptProjectUrl');
           return 'https://chatgpt.com/g/g-p-fixture/project';
         } }),

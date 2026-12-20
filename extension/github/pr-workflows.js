@@ -84,12 +84,15 @@ async function openWorkflow(vscode, url, { openToSide = false, viewColumn } = {}
   const flags = new URLSearchParams(destination.hash.slice(1));
   if (destination.origin === 'https://chatgpt.com' && (flags.get('sweetiebot_merge') === '1' || flags.get('sweetiebot_pr') === '1')) {
     destination.searchParams.set('sweetiebot_launch', randomUUID());
-    const effort = vscode.workspace?.getConfiguration?.('sweetiebot')?.get?.('gptWebThinkingEffort', 'maximum');
-    const selectedEffort = ['standard', 'high', 'extra-high'].includes(effort) ? effort : undefined;
-    if (selectedEffort || flags.has('sweetiebot_effort')) {
+    const settings = vscode.workspace?.getConfiguration?.('sweetiebot');
+    const instant = settings?.get?.('gptWebMode', 'thinking') === 'instant';
+    const effort = settings?.get?.('gptWebThinkingEffort', 'maximum');
+    const selectedEffort = !instant && ['standard', 'high', 'extra-high'].includes(effort) ? effort : undefined;
+    if (instant || selectedEffort || flags.has('sweetiebot_effort') || flags.has('sweetiebot_mode')) {
       // Keep the prompt and unrelated fragment fields byte-for-byte unchanged.
       const rawFields = destination.hash.slice(1).split('&')
-        .filter(field => !new URLSearchParams(field).has('sweetiebot_effort'));
+        .filter(field => !['sweetiebot_mode', 'sweetiebot_effort'].some(key => new URLSearchParams(field).has(key)));
+      if (instant) rawFields.push('sweetiebot_mode=instant');
       if (selectedEffort) rawFields.push('sweetiebot_effort=' + selectedEffort);
       destination.hash = rawFields.join('&');
     }
