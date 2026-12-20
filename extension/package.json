@@ -443,21 +443,22 @@
         },
         {
           "command": "sweetiebot.launchDevelopment",
-          "when": "!isWeb && isWorkspaceTrusted",
+          "when": "scmProvider == git && !isWeb && isWorkspaceTrusted",
           "group": "navigation@74"
         },
         {
           "command": "sweetiebot.openExperimentWorkspace",
-          "when": "!isWeb",
+          "when": "scmProvider == git && !isWeb",
           "group": "navigation@75"
         },
         {
           "command": "sweetiebot.spellcheckFilenames",
+          "when": "scmProvider == git",
           "group": "navigation@90"
         },
         {
           "command": "sweetiebot.respondToAiReview",
-          "when": "!isWeb",
+          "when": "scmProvider == git && !isWeb",
           "group": "navigation@80"
         },
         {

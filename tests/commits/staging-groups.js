@@ -24,6 +24,20 @@ test('Increase Stage is an inline plus only on Sweetiebot stage 1 and 2 rows', (
     ['stage1', 'stage2']);
 });
 
+test('Git toolbar actions keep their order and stay off the staging-groups header', () => {
+  const { menus } = require('../../extension/package.json').contributes;
+  const expected = [
+    ['launchDevelopment', 'navigation@74', 'scmProvider == git && !isWeb && isWorkspaceTrusted'],
+    ['openExperimentWorkspace', 'navigation@75', 'scmProvider == git && !isWeb'],
+    ['respondToAiReview', 'navigation@80', 'scmProvider == git && !isWeb'],
+    ['spellcheckFilenames', 'navigation@90', 'scmProvider == git']
+  ];
+  for (const [name, group, when] of expected) {
+    assert.deepEqual(menus['scm/title'].filter(item => item.command === `sweetiebot.${name}`),
+      [{ command: `sweetiebot.${name}`, when, group }]);
+  }
+});
+
 async function fixture(run) {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'sweetiebot-stage-test-'));
   const git = (...args) => execFileSync('git', ['-C', root, ...args], { encoding: 'utf8' }).trim();
