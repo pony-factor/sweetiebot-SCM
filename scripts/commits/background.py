@@ -1300,6 +1300,38 @@ def adopt_published_fast_forward(job, remote_tip):
             return True
 
 
+# Match the public local attribution in extension/github/app-commit-identity.js.
+LINDSEY_SYNC_AUTHOR = ("Lindsey Pony", "346700433+sync@users.noreply.github.com")
+GITHUB_SYNC_REMOTE = re.compile(
+    r"(?:https://github\.com/|ssh://git@github\.com/|git@github\.com:)"
+    r"[A-Za-z0-9-]+/[A-Za-z0-9_.-]+/?\Z", re.IGNORECASE)
+
+
+def background_sync_github_remote(remote, env):
+    if not isinstance(remote, str) or not remote or remote.startswith("-"):
+        return False
+    result = git('remote', 'get-url', '--push', '--all', remote, check=False, env=env)
+    urls = result.stdout.splitlines()
+    return result.returncode == 0 and len(urls) == 1 and bool(GITHUB_SYNC_REMOTE.fullmatch(urls[0]))
+
+
+def background_sync_commit_environment(remote, env, signed):
+    """Set only unsigned generated Git authorship; never select App credentials."""
+    if signed:
+        return env
+    mode = env.get('SWEETIEBOT_BOT_IDENTITY_MODE') or core.git_config_string(
+        'sweetiebot.github-app-identity-mode', 'legacy')
+    if mode != 'separate-apps':
+        return env
+    signing = git('config', '--type=bool', '--get', 'commit.gpgsign', check=False, env=env)
+    if signing.returncode not in (0, 1) or signing.stdout.strip() not in ('', 'false'):
+        return env
+    if not background_sync_github_remote(remote, env):
+        return env
+    name, email = LINDSEY_SYNC_AUTHOR
+    return {**env, 'GIT_AUTHOR_NAME': name, 'GIT_AUTHOR_EMAIL': email}
+
+
 def merge_for_background_push(meta, job, before, remote_tip, env, check_worktrees):
     """Merge the exact queued push tip with Git when Lindsey is unavailable."""
     preview = git('merge-tree', '--write-tree', '--name-only', '-z', before, remote_tip,
@@ -1332,9 +1364,11 @@ def merge_for_background_push(meta, job, before, remote_tip, env, check_worktree
             raise RuntimeError('Git sync is waiting for your uncommitted changes. '
                                'Commit or stash them before retrying; your files are preserved.')
         args = ['commit-tree', tree, '-p', before, '-p', remote_tip]
-        if latest['sign'] or commit_has_signature(before):
+        signed = latest['sign'] or commit_has_signature(before)
+        if signed:
             args.append('-S')
-        after = git(*args, '-m', '🔀 Merge upstream changes before pushing', env=env)
+        commit_env = background_sync_commit_environment(job['remote'], env, signed)
+        after = git(*args, '-m', '🔀 Merge upstream changes before pushing', env=commit_env)
         updates = [dict(directory=entry['directory'], values={'publish_sha': after})
                    for entry, _ in pushing_jobs]
         write_journal(meta / TRANSACTION, dict(branch=job['branch'], before=before,

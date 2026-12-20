@@ -191,6 +191,13 @@ identity. This does not change the actual authenticated `lindsey-pony[bot]`
 App actor, rename its GitHub account, or replace a verified original human
 Git author on human-authored merges. Existing commits are not rewritten.
 
+An unsigned reconciliation commit created by the background queue after a
+non-fast-forward push also uses this Lindsey Git author when Separate Apps
+mode is selected and the configured push remote is GitHub. Its Git committer
+and push credentials remain the user's existing ones. Signed reconciliation,
+legacy mode, and non-GitHub destinations keep their existing Git identity.
+The queued changes themselves keep their original authors.
+
 ## What this does not change
 
 - **ChatGPT-based bulk merging** remains a separate user-authenticated workflow:

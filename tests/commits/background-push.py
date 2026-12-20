@@ -218,6 +218,55 @@ class BackgroundCommitPushTests(BackgroundCommitFixture):
     def test_git_merges_clean_divergence_and_pushes(self):
         self.check_divergent_push(conflict=False, dirty=False)
 
+    def test_separate_apps_attributes_only_unsigned_github_sync_merge(self):
+        with patch.dict(os.environ, {'SWEETIEBOT_BOT_IDENTITY_MODE': 'separate-apps'}), \
+                patch.object(worker, 'background_sync_github_remote', return_value=True) as github:
+            self.check_divergent_push(conflict=False, dirty=False, descendants=True)
+        self.assertTrue(github.called)
+        self.assertEqual(self.git('show', '-s', '--format=%an <%ae>', 'HEAD'),
+                         'Lindsey Pony <346700433+sync@users.noreply.github.com>')
+        self.assertEqual(self.git('show', '-s', '--format=%cn <%ce>', 'HEAD'),
+                         self.git('show', '-s', '--format=%cn <%ce>', 'HEAD^1'))
+        self.assertEqual(self.git('show', '-s', '--format=%an <%ae>', 'HEAD^1'),
+                         self.git('var', 'GIT_AUTHOR_IDENT').rsplit(' ', 2)[0])
+
+    def test_legacy_keeps_user_identity_even_for_github_sync_merge(self):
+        with patch.dict(os.environ, {'SWEETIEBOT_BOT_IDENTITY_MODE': 'legacy'}), \
+                patch.object(worker, 'background_sync_github_remote', return_value=True) as github:
+            self.check_divergent_push(conflict=False, dirty=False)
+        github.assert_not_called()
+        self.assertEqual(self.git('show', '-s', '--format=%an <%ae>', 'HEAD'),
+                         self.git('show', '-s', '--format=%an <%ae>', 'HEAD^1'))
+
+    def test_signed_separate_apps_sync_keeps_verified_user_identity(self):
+        with patch.dict(os.environ, {'SWEETIEBOT_BOT_IDENTITY_MODE': 'separate-apps'}), \
+                patch.object(worker, 'background_sync_github_remote', return_value=True) as github:
+            self.check_divergent_push(conflict=False, dirty=False, signed=True)
+        github.assert_not_called()
+        self.assertEqual(self.git('show', '-s', '--format=%an <%ae>', 'HEAD'),
+                         self.git('show', '-s', '--format=%an <%ae>', 'HEAD^1'))
+
+    def test_sync_author_lookup_rejects_uncertain_destinations_and_signing(self):
+        env = {'SWEETIEBOT_BOT_IDENTITY_MODE': 'separate-apps'}
+        for urls, expected in [
+            ('https://github.com/example/repo.git\n', True),
+            ('git@github.com:example/repo.git\n', True),
+            ('https://github.com.example.invalid/example/repo.git\n', False),
+            ('https://github.com/example/repo.git\nhttps://example.invalid/second.git\n', False),
+            ('/tmp/local\n', False),
+        ]:
+            with self.subTest(urls=urls), patch.object(worker, 'git', return_value=
+                    subprocess.CompletedProcess([], 0, urls, '')):
+                self.assertEqual(worker.background_sync_github_remote('origin', env), expected)
+        with patch.object(worker, 'git', return_value=subprocess.CompletedProcess([], 0, 'true\n', '')), \
+                patch.object(worker, 'background_sync_github_remote', return_value=True) as github:
+            self.assertIs(worker.background_sync_commit_environment('origin', env, False), env)
+            github.assert_not_called()
+        with patch.object(worker.core, 'git_config_string', return_value='separate-apps'), \
+                patch.object(worker, 'git', return_value=subprocess.CompletedProcess([], 1, '', '')), \
+                patch.object(worker, 'background_sync_github_remote', return_value=False):
+            self.assertEqual(worker.background_sync_commit_environment('origin', {}, False), {})
+
     def test_git_merges_all_finalized_queued_descendants(self):
         self.check_divergent_push(conflict=False, dirty=False, descendants=True)
 
