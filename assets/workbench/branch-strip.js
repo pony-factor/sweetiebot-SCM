@@ -83,6 +83,9 @@ function scmToolkitCreateBranchStrip(widget, commands, notifications, settings, 
     scroll.className = 'scm-toolkit-branch-strip-scroll';
     scroll.setAttribute('aria-label', 'Branches');
     scroll.setAttribute('tabindex', '0');
+    const rows = doc.createElement('div');
+    rows.className = 'scm-toolkit-branch-strip-rows';
+    scroll.append(rows);
     const nativeButton = doc.createElement('button');
     nativeButton.type = 'button';
     nativeButton.className = 'scm-toolkit-branch-strip-native codicon codicon-ellipsis';
@@ -100,30 +103,37 @@ function scmToolkitCreateBranchStrip(widget, commands, notifications, settings, 
     let repository, branch, base, pickerReady = false, panelMode = false, disposed = false;
     let generation = 0, refreshedAt = 0, refreshedRepository = '';
     let refreshTimer, pending = false, knownBranches = [], lastFeaturedCount = 0;
-    let lastPrStatus = 'unavailable', lastRemoteStatus = 'available', lastScrolledBranch, showingLoading = false;
+    let lastPrStatus = 'unavailable', lastRemoteStatus = 'available', showingLoading = false;
     let renderedLocalPreview = false, pendingPaste = null;
-    let recentKey = '', recentBranches = Object.create(null), lastRecordedBranch = '';
-    const rememberBranch = repositoryId => {
-        if (!repositoryId) return;
-        const key = `sweetiebot.branchRecent.v1:${repositoryId}`;
-        if (recentKey !== key) {
-            recentKey = key;
-            lastRecordedBranch = '';
-            try {
-                const stored = JSON.parse(win.localStorage.getItem(key) || '{}');
-                recentBranches = stored && typeof stored === 'object' && !Array.isArray(stored)
-                    ? stored : Object.create(null);
-            } catch { recentBranches = Object.create(null); }
-        }
-        if (!branch || lastRecordedBranch === branch) return;
-        recentBranches[branch] = Date.now();
-        lastRecordedBranch = branch;
-        const recent = Object.entries(recentBranches)
-            .filter(([, stamp]) => Number.isFinite(Number(stamp)))
+    let repositoryIdRequest, recentRepositoryId;
+    const recentKey = id => `sweetiebot.branchRecent.v1:${id}`;
+    const readRecentBranches = id => {
+        try {
+            return Object.assign(Object.create(null), JSON.parse(win.localStorage.getItem(recentKey(id)) || '{}'));
+        } catch { return Object.create(null); }
+    };
+    const rememberBranch = (id, name, stamp) => {
+        if (!id || !name) return;
+        const visits = readRecentBranches(id);
+        visits[name] = Math.max(Number(visits[name]) || 0, stamp);
+        const recent = Object.entries(visits)
+            .filter(([, time]) => Number.isFinite(Number(time)))
             .sort((a, b) => Number(b[1]) - Number(a[1])).slice(0, 60);
-        recentBranches = Object.fromEntries(recent);
-        try { win.localStorage.setItem(key, JSON.stringify(recentBranches)); }
-        catch { /* Still maintain in-memory recency if browser storage is unavailable. */ }
+        try { win.localStorage.setItem(recentKey(id), JSON.stringify(Object.fromEntries(recent))); }
+        catch { /* Storage can be disabled. */ }
+    };
+    const recordVisit = async () => {
+        const uri = repository, name = branch, stamp = Date.now();
+        if (!uri || !name || !doc.hasFocus()) return;
+        try {
+            repositoryIdRequest ??= commands.executeCommand('sweetiebot.branchStripRepositoryId', uri);
+            const id = await repositoryIdRequest;
+            if (disposed || repository !== uri) return;
+            recentRepositoryId = id;
+            rememberBranch(id, name, stamp);
+        } catch {
+            if (repository === uri) repositoryIdRequest = undefined;
+        }
     };
     let opened = false;
     trigger.setAttribute('aria-haspopup', 'dialog');
@@ -144,20 +154,23 @@ function scmToolkitCreateBranchStrip(widget, commands, notifications, settings, 
         // Establish the final width before measuring wrapped notes and rows.
         const initial = scmToolkitBranchStripPlacement(rect, win.innerWidth, win.innerHeight, 360);
         bar.style.width = `${initial.width}px`;
-        bar.style.height = 'auto';
-        bar.style.maxHeight = 'none';
         const placement = scmToolkitBranchStripPlacement(rect, win.innerWidth, win.innerHeight,
-            header.getBoundingClientRect().height + scroll.scrollHeight + 2);
+            header.getBoundingClientRect().height + rows.getBoundingClientRect().height + 2);
         for (const property of ['width', 'height', 'left', 'top']) {
             bar.style[property] = `${placement[property]}px`;
         }
-        bar.style.maxHeight = `${placement.height}px`;
     };
 
-    const render = (list, featuredCount, prStatus, remoteStatus = lastRemoteStatus) => {
+    const render = (list, featuredCount, prStatus, remoteStatus = lastRemoteStatus, preserveScroll = true) => {
+        const recentBranches = readRecentBranches(recentRepositoryId);
         const filtered = scmToolkitFilterBranchStrip(list, featuredCount, filterInput.value);
         list = scmToolkitSortBranchStrip(filtered.branches, recentBranches);
-        const previousScroll = scroll.scrollTop;
+        const previousScroll = preserveScroll ? scroll.scrollTop : 0;
+        const viewportTop = scroll.getBoundingClientRect().top;
+        const anchor = previousScroll && [...rows.children].find(row =>
+            row.dataset.branch && row.getBoundingClientRect().bottom > viewportTop);
+        const anchorOffset = anchor && anchor.getBoundingClientRect().top - viewportTop;
+        let replacementAnchor;
         const fragment = doc.createDocumentFragment();
         if (remoteStatus === 'loading' || prStatus === 'loading') {
             const note = doc.createElement('span');
@@ -188,6 +201,8 @@ function scmToolkitCreateBranchStrip(widget, commands, notifications, settings, 
             }
             const button = doc.createElement('button');
             button.type = 'button';
+            button.dataset.branch = item.name;
+            if (anchor && item.name === anchor.dataset.branch) replacementAnchor = button;
             button.className = 'scm-toolkit-branch-strip-item';
             const isCurrent = item.name === branch;
             button.classList.toggle('current', isCurrent);
@@ -238,12 +253,11 @@ function scmToolkitCreateBranchStrip(widget, commands, notifications, settings, 
             label.textContent = filterInput.value.trim() ? 'No matching branches' : 'No branches found';
             fragment.append(label);
         }
-        scroll.replaceChildren(fragment);
+        rows.replaceChildren(fragment);
         if (opened) position();
-        if (!filterInput.value.trim() && lastScrolledBranch !== branch) {
-            lastScrolledBranch = branch;
-            scroll.querySelector('[aria-current="true"]')
-                ?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+        if (replacementAnchor) {
+            scroll.scrollTop += replacementAnchor.getBoundingClientRect().top
+                - scroll.getBoundingClientRect().top - anchorOffset;
         } else {
             scroll.scrollTop = previousScroll;
         }
@@ -263,8 +277,8 @@ function scmToolkitCreateBranchStrip(widget, commands, notifications, settings, 
         if (showingLoading) return;
         if (renderedLocalPreview) {
             render(knownBranches.filter(item => item.local).map(item => ({ ...item, origin: false })),
-                0, 'loading', 'loading');
-        } else render(knownBranches, lastFeaturedCount, lastPrStatus);
+                0, 'loading', 'loading', false);
+        } else render(knownBranches, lastFeaturedCount, lastPrStatus, lastRemoteStatus, false);
     };
     filterInput.addEventListener('input', event => {
         pendingPaste = event.inputType === 'insertFromPaste' ? filterInput.value : null;
@@ -301,7 +315,7 @@ function scmToolkitCreateBranchStrip(widget, commands, notifications, settings, 
                 const local = await commands.executeCommand('sweetiebot.listBranchStrip', uri,
                     { remote: settings.remote, defaultBranch: base, localOnly: true });
                 if (!active()) return;
-                rememberBranch(local?.repositoryId);
+                recentRepositoryId = local?.repositoryId ?? recentRepositoryId;
                 showingLoading = false;
                 knownBranches = Array.isArray(local?.branches) ? local.branches : [];
                 lastFeaturedCount = local?.featuredCount ?? 0;
@@ -323,7 +337,7 @@ function scmToolkitCreateBranchStrip(widget, commands, notifications, settings, 
             const result = await commands.executeCommand('sweetiebot.listBranchStrip', uri,
                 { remote: settings.remote, defaultBranch: base });
             if (!active()) return;
-            rememberBranch(result?.repositoryId);
+            recentRepositoryId = result?.repositoryId ?? recentRepositoryId;
             const unchanged = scmToolkitBranchStripSameSnapshot(
                 knownBranches, lastFeaturedCount, lastPrStatus, lastRemoteStatus, result);
             knownBranches = Array.isArray(result?.branches) ? result.branches : [];
@@ -357,17 +371,12 @@ function scmToolkitCreateBranchStrip(widget, commands, notifications, settings, 
         if (pending || !repository) return;
         pending = true;
         const repo = repository;
+        const id = recentRepositoryId;
         for (const el of scroll.querySelectorAll('button')) el.disabled = true;
         try {
             await commands.executeCommand('sweetiebot.checkoutBranchStrip', repo,
                 { branch: name, remote: settings.remote });
-            if (recentKey) {
-                recentBranches[name] = Date.now();
-                lastRecordedBranch = name;
-                try { win.localStorage.setItem(recentKey, JSON.stringify(recentBranches)); }
-                catch { /* Recency remains available during this session. */ }
-            }
-            lastScrolledBranch = undefined;
+            rememberBranch(id, name, Date.now());
             refreshedAt = 0;
             close(true);
         } catch (error) {
@@ -402,7 +411,7 @@ function scmToolkitCreateBranchStrip(widget, commands, notifications, settings, 
         const repositoryChanged = repository?.toString() !== uri?.toString()
             || base !== defaultBranch;
         const branchChanged = branch !== currentBranch;
-        repository = uri;
+        if (repositoryChanged) repository = uri;
         branch = currentBranch;
         base = defaultBranch;
         pickerReady = hasNativePicker;
@@ -411,9 +420,11 @@ function scmToolkitCreateBranchStrip(widget, commands, notifications, settings, 
             close();
             refreshedAt = 0;
             knownBranches = [];
-            scroll.replaceChildren();
-            lastScrolledBranch = undefined;
+            rows.replaceChildren();
+            recentRepositoryId = undefined;
+            repositoryIdRequest = undefined;
         }
+        if (repositoryChanged || branchChanged) void recordVisit();
         if (!showingLoading && branchChanged && knownBranches.length) {
             render(knownBranches, lastFeaturedCount, lastPrStatus);
         }
@@ -433,7 +444,11 @@ function scmToolkitCreateBranchStrip(widget, commands, notifications, settings, 
     const focus = () => {
         if (syncPlacement()) void refresh();
     };
-    win.addEventListener('focus', focus);
+    const windowFocused = () => {
+        void recordVisit();
+        focus();
+    };
+    win.addEventListener('focus', windowFocused);
     const dismiss = event => {
         if (opened && !bar.contains(event.target) && !trigger.contains(event.target)) close();
     };
@@ -463,8 +478,8 @@ function scmToolkitCreateBranchStrip(widget, commands, notifications, settings, 
                     const cachedLocal = knownBranches.filter(item => item.local)
                         .map(item => ({ ...item, origin: false }));
                     renderedLocalPreview = true;
-                    render(cachedLocal, 0, 'loading', 'loading');
-                } else scroll.textContent = 'Loading local branches…';
+                    render(cachedLocal, 0, 'loading', 'loading', false);
+                } else rows.textContent = 'Loading local branches…';
                 position();
                 void refresh(true);
                 filterInput.focus();
@@ -476,7 +491,7 @@ function scmToolkitCreateBranchStrip(widget, commands, notifications, settings, 
             disposed = true;
             win.clearInterval(refreshTimer);
             observer.disconnect();
-            win.removeEventListener('focus', focus);
+            win.removeEventListener('focus', windowFocused);
             doc.removeEventListener('pointerdown', dismiss, true);
             doc.removeEventListener('keydown', escape, true);
             win.removeEventListener('resize', resized);

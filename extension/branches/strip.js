@@ -169,6 +169,7 @@ async function omitMergedBranches(root, branches, refText, mergedText, current, 
 }
 
 async function branchStripRepositoryId(root) {
+  // Linked worktrees and symlink aliases must share the same branch history.
   const commonDir = await git(root, ['rev-parse', '--path-format=absolute', '--git-common-dir']);
   return fs.realpath(commonDir).catch(() => path.resolve(commonDir));
 }

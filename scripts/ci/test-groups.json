@@ -463,6 +463,7 @@
       "tests": [
         "ui/browser-storage.js",
         "ui/command-aliases.js",
+        "branches/strip/browser.js",
         "commits/button-browser.js",
         "ui/compact-window.js",
         "spellcheck/draft-spellcheck-controls.js",
