@@ -223,9 +223,15 @@ test('standalone bridge shares the real stage model, rejects stale views and com
     let enabled = true;
     let standalone = true, changeConfig, visibleProviders = 0;
     let requests = 0;
+    const diffs = [];
+    const uriFor = (file, scheme = 'file') => ({
+      file, scheme, toString: () => scheme + ':' + file,
+      with: ({ scheme: next }) => uriFor(file, next)
+    });
     const vscode = {
       extensions: { getExtension: () => ({ activate: async () => ({ getAPI: () => ({
-        repositories: [repo], onDidOpenRepository: disposable, onDidCloseRepository: disposable
+        repositories: [repo], onDidOpenRepository: disposable, onDidCloseRepository: disposable,
+        toGitUri: (uri, ref) => ({ ...uri, ref, scheme: 'git' })
       }) }) }) },
       scm: { createSourceControl: () => {
         visibleProviders++;
@@ -234,11 +240,19 @@ test('standalone bridge shares the real stage model, rejects stale views and com
       } },
       window: { showErrorMessage(message) { throw Error(message); } },
       workspace: { getConfiguration: () => ({ get: () => enabled }),
+        registerTextDocumentContentProvider(_scheme, provider) {
+          assert.equal(provider.provideTextDocumentContent(), '');
+          return disposable();
+        },
         onDidChangeConfiguration(handler) { changeConfig = handler; return disposable(); } },
-      Uri: { joinPath: (base, ...parts) => ({ toString: () => base + '/' + parts.join('/') }) },
+      Uri: { joinPath: (base, ...parts) => uriFor(parts.join('/')) },
       commands: {
         registerCommand(name, handler) { commands.set(name, handler); return disposable(); },
         async executeCommand(name, uri, options) {
+          if (name === 'vscode.diff') {
+            diffs.push([uri, options]);
+            return;
+          }
           assert.equal(name, 'sweetiebot.queueCommit');
           assert.equal(uri, rootUri);
           assert.equal(options.push, false);
@@ -271,6 +285,18 @@ test('standalone bridge shares the real stage model, rejects stale views and com
     assert.equal(visibleProviders, 1);
     assert.deepEqual(await model(), two);
     assert.deepEqual(groups.map(group => group.resourceStates.length), [1, 2, 0]);
+    const action = groups[1].resourceStates[0].command;
+    assert.equal(action.command, 'sweetiebot.openStagedGroupDiff');
+    await commands.get(action.command)(...action.arguments);
+    assert.deepEqual(diffs[0].map(uri => [uri.file, uri.ref]), [
+      ['second.txt', git('rev-parse', 'HEAD')], ['second.txt', '']
+    ]);
+    assert.equal(git('show', ':second.txt'), 'second staged');
+    await model({ type: 'diff', token: two.token, key: 'third.txt' });
+    assert.equal(diffs[1][0].scheme, 'sweetiebot-empty-staged-diff');
+    assert.equal(diffs[1][1].ref, '');
+    await assert.rejects(model({ type: 'diff', token: one.token, key: 'first.txt' }), /changed/);
+    assert.equal(diffs.length, 2);
     standalone = true;
     changeConfig(configuration);
     assert.equal(visibleProviders, 0);
