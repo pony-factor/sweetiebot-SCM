@@ -65,9 +65,12 @@ function renderStageGroups() {
     const group = stageEntries.get(number);
     for (const entry of group) {
       const row = document.createElement("li");
-      const label = document.createElement("span");
+      const label = document.createElement("button");
+      label.className = "stage-file";
       label.textContent = entry.paths.join(" → ");
-      label.title = label.textContent;
+      label.title = "Open staged diff: " + label.textContent;
+      label.disabled = busy;
+      label.addEventListener("click", () => send("stageDiff", { token, key: entry.key }));
       const actions = document.createElement("div");
       actions.className = "stage-actions";
       for (const [direction, name, symbol, allowed] of [

@@ -26,6 +26,8 @@ li span { overflow-wrap: anywhere; min-width: 0; }
 summary { cursor: pointer; font-weight: 600; padding: 5px 0; }
 #worktreeCount { color: var(--vscode-descriptionForeground); font-weight: normal; }
 
+.stage-file { flex: 1; min-width: 0; text-align: left; overflow-wrap: anywhere; }
+.stage-file:not(:hover) { background: transparent; color: var(--vscode-foreground); }
 .stage-actions { display: flex; flex: 0 0 auto; gap: 3px; }
 .stage-commit { align-items: stretch; }
 .stage-commit select { width: auto; flex: 1; min-width: 95px; padding: 3px 6px; }

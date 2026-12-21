@@ -9,6 +9,7 @@ const { promisify } = require('node:util');
 
 const execute = promisify(execFile);
 const providerId = 'sweetiebot.stagingGroups';
+const openDiffCommand = 'sweetiebot.openStagedGroupDiff';
 const nativeBridgeKey = Symbol.for('sweetiebot.nativeStaging.v1');
 
 async function git(root, args, index) {
@@ -251,6 +252,8 @@ async function registerStagingGroups(vscode, context, { standaloneEnabled = () =
       state.resources.set(uri.toString(), entry);
       groups[number - 1].push({
         resourceUri: uri,
+        command: { command: openDiffCommand, title: 'Open Staged Diff',
+          arguments: [state.repo.rootUri, entry.key] },
         decorations: { tooltip: entry.paths.join(' → ') + ' (staged)' }
       });
     }
@@ -325,6 +328,19 @@ async function registerStagingGroups(vscode, context, { standaloneEnabled = () =
     .update(JSON.stringify([state.snapshot.head, state.snapshot.branch, [...state.assignments].sort()]))
     .update(state.snapshot.raw).digest('hex');
 
+  function openStagedDiff(state, key) {
+    const entry = state.snapshot.entries.find(candidate => candidate.key === key);
+    if (!entry) throw new Error('That file is no longer staged; refresh and retry.');
+    const root = state.repo.rootUri;
+    const left = vscode.Uri.joinPath(root, ...entry.paths[0].split('/'));
+    const right = vscode.Uri.joinPath(root, ...entry.paths.at(-1).split('/'));
+    const empty = uri => uri.with({ scheme: 'sweetiebot-empty-staged-diff', query: '', fragment: '' });
+    return vscode.commands.executeCommand('vscode.diff',
+      entry.status === 'A' ? empty(left) : api.toGitUri(left, state.snapshot.head),
+      entry.status === 'D' ? empty(right) : api.toGitUri(right, ''),
+      entry.paths.join(' → ') + ' (Staged)');
+  }
+
   async function model(uri, request) {
     const state = stateAt(uri);
     if (!state || state.closed || !enabled(vscode, state.repo.rootUri)) {
@@ -350,9 +366,11 @@ async function registerStagingGroups(vscode, context, { standaloneEnabled = () =
           demote: number > 1 };
       }) };
     }
+    if (request?.type === 'nativeDiff') return openStagedDiff(state, request.key);
     if (request?.token !== token) {
       throw new Error('The branch, staged changes, or group assignments changed; refresh and retry.');
     }
+    if (request.type === 'diff') return openStagedDiff(state, request.key);
     if (request.type === 'move') {
       return moveKeys(state, [request.key], request.direction);
     }
@@ -461,6 +479,11 @@ async function registerStagingGroups(vscode, context, { standaloneEnabled = () =
   }
 
   context.subscriptions.push(
+    vscode.workspace.registerTextDocumentContentProvider('sweetiebot-empty-staged-diff', {
+      provideTextDocumentContent: () => ''
+    }),
+    vscode.commands.registerCommand(openDiffCommand, (uri, key) =>
+      model(uri, { type: 'nativeDiff', key }).catch(report)),
     vscode.commands.registerCommand('sweetiebot.stagingGroupsModel', model),
     vscode.commands.registerCommand('sweetiebot.commitFirstStagingGroup', uri => commitFirst(uri).catch(report)),
     vscode.commands.registerCommand('sweetiebot.moveStagingGroup', (...args) => move(1, true, ...args).catch(report)),

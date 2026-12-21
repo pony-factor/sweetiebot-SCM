@@ -52,6 +52,8 @@ test("standalone renders three stages and sends only scoped stage actions", () =
   assert.equal(controls(2)[1].disabled, true);
   assert.equal(controls(4)[2].disabled, true);
   assert.equal(controls(6)[0].disabled, true);
+  group.children[2].children[0].children[0].click();
+  assert.deepEqual({ ...messages.at(-1) }, { type: "stageDiff", root, token: "snapshot", key: "one" });
   controls(2)[0].click();
   assert.deepEqual({ ...messages.at(-1) }, { type: "stageMove", root, token: "snapshot", direction: 1, key: "one" });
   const commitControls = () => group.children[0].children;
