@@ -194,15 +194,13 @@ const stageNumber = (assignments, key) => {
   return Number.isInteger(number) && number >= 1 && number <= 3 ? number : 1;
 };
 
-function compactAssignments(entries, assignments) {
-  const occupied = [...new Set(entries.map(entry => stageNumber(assignments, entry.key)))]
-    .sort((a, b) => a - b);
-  const compacted = new Map();
+function retainAssignments(entries, assignments) {
+  const retained = new Map();
   for (const entry of entries) {
-    const number = occupied.indexOf(stageNumber(assignments, entry.key)) + 1;
-    if (number > 1) compacted.set(entry.key, number);
+    const number = stageNumber(assignments, entry.key);
+    if (number > 1) retained.set(entry.key, number);
   }
-  return compacted;
+  return retained;
 }
 
 // Match the native SCM tree's folder-first, numeric filename ordering.
@@ -229,18 +227,15 @@ function orderedEntries(entries, assignments) {
     a.key.localeCompare(b.key));
 }
 
-function shiftStage(entries, assignments, keys, direction = 1, useAnchor = true) {
+function shiftStage(entries, assignments, keys, direction = 1) {
   if (direction !== 1 && direction !== -1) throw new Error('Invalid stage direction.');
-  const current = compactAssignments(entries, assignments);
+  const current = retainAssignments(entries, assignments);
   const ordered = orderedEntries(entries, current);
   const selected = new Set(keys);
   if (!selected.size || [...selected].some(key => !ordered.some(entry => entry.key === key))) {
     throw new Error('Select existing staged files.');
   }
-  // The very first file anchors the stack. Promoting it inserts a boundary
-  // after that file and advances all files below it, preserving their order.
-  const anchor = useAnchor && direction === 1 && selected.size === 1 && selected.has(ordered[0].key);
-  const targets = anchor ? ordered.slice(1) : ordered.filter(entry => selected.has(entry.key));
+  const targets = ordered.filter(entry => selected.has(entry.key));
   if (targets.some(entry => stageNumber(current, entry.key) + direction > 3)) {
     throw new Error('The staging stack is already at its three-stage limit.');
   }
@@ -253,7 +248,7 @@ function shiftStage(entries, assignments, keys, direction = 1, useAnchor = true)
     if (number === 1) next.delete(entry.key);
     else next.set(entry.key, number);
   }
-  return compactAssignments(entries, next);
+  return retainAssignments(entries, next);
 }
 
 function firstNonemptyGroup(entries, assignments) {
@@ -296,10 +291,10 @@ async function registerStagingGroups(vscode, context, { standaloneEnabled = () =
       state.assignments = new Map(context.workspaceState.get(keyFor(state), []));
     }
     state.snapshot = next;
-    const compacted = compactAssignments(next.entries, state.assignments);
-    const changed = compacted.size !== state.assignments.size ||
-      [...compacted].some(([key, number]) => state.assignments.get(key) !== number);
-    state.assignments = compacted;
+    const retained = retainAssignments(next.entries, state.assignments);
+    const changed = retained.size !== state.assignments.size ||
+      [...retained].some(([key, number]) => state.assignments.get(key) !== number);
+    state.assignments = retained;
     state.resources.clear();
     const groups = [[], [], []];
     for (const entry of orderedEntries(next.entries, state.assignments)) {
@@ -348,7 +343,7 @@ async function registerStagingGroups(vscode, context, { standaloneEnabled = () =
           'Sweetiebot Staging Groups (native Git commits all)', state.repo.rootUri);
         state.provider.inputBox.visible = false;
         state.groups = [1, 2, 3].map(number => {
-          const group = state.provider.createResourceGroup('stage' + number, 'Staged Changes ' + number);
+          const group = state.provider.createResourceGroup('stage' + number, 'Staged ' + number);
           group.hideWhenEmpty = true;
           return group;
         });
@@ -413,18 +408,18 @@ async function registerStagingGroups(vscode, context, { standaloneEnabled = () =
       const { entries } = state.snapshot;
       const assignments = state.assignments;
       const ordered = orderedEntries(entries, assignments);
-      const last = ordered.at(-1);
-      const highest = last ? stageNumber(assignments, last.key) : 1;
-      return { token, entries: ordered.map((entry, index) => {
+      return { token, entries: ordered.map(entry => {
         const number = stageNumber(assignments, entry.key);
         return { key: entry.key, paths: entry.paths, number,
-          promote: index === 0 ? ordered.length > 1 && highest < 3 : number < 3,
-          demote: number > 1 };
+          promote: number < 3, demote: number > 1, revert: entry.status !== 'D' };
       }) };
     }
     if (request?.type === 'nativeDiff') return openStagedDiff(state, request.key);
     if (request?.token !== token) {
       throw new Error('The branch, staged changes, or group assignments changed; refresh and retry.');
+    }
+    if (request.type === 'unstage' || request.type === 'revert') {
+      return changePaths(state, [request.key], request.type);
     }
     if (request.type === 'diff') return openStagedDiff(state, request.key);
     if (request.type === 'move') {
@@ -432,24 +427,71 @@ async function registerStagingGroups(vscode, context, { standaloneEnabled = () =
     }
     if (request.type === 'commit' && [1, 2, 3].includes(request.number) &&
         typeof request.message === 'string' && request.message.trim()) {
-      return commit(state, request.number, false, request.message);
+      return commit(state, request.number, request.message);
     }
     throw new Error('Invalid staging group action.');
   }
 
-  async function move(direction, useAnchor, ...resources) {
+  function nativeSelection(resources) {
     const selection = resources.flat();
     if (!selection.length) return;
     const uris = selection.map(resource => resource?.resourceUri?.toString());
     if (uris.some(uri => !uri)) throw new Error('Select staged files or folders from one repository.');
     const state = [...repositories.values()].find(candidate =>
-      uris.length && uris.every(uri => candidate.resources.has(uri)));
+      uris.every(uri => candidate.resources.has(uri)));
     if (!state?.snapshot) throw new Error('Select staged files or folders from one repository.');
-    if (state.busy) return;
-    return moveKeys(state, uris.map(uri => state.resources.get(uri).key), direction, useAnchor);
+    return { state, keys: uris.map(uri => state.resources.get(uri).key) };
   }
 
-  async function moveKeys(state, keys, direction, useAnchor = true) {
+  async function move(direction, ...resources) {
+    const selection = nativeSelection(resources);
+    if (selection && !selection.state.busy) return moveKeys(selection.state, selection.keys, direction);
+  }
+
+  async function changeNative(action, ...resources) {
+    const selection = nativeSelection(resources);
+    if (selection) return changePaths(selection.state, selection.keys, action);
+  }
+
+  async function changePaths(state, keys, action) {
+    if (state.busy || !state.snapshot) return;
+    if (vscode.workspace.isTrusted === false) throw new Error('Trust the workspace before changing files.');
+    const root = state.repo.rootUri.fsPath;
+    const expected = state.snapshot;
+    const entries = [...new Set(keys)].map(key => expected.entries.find(entry => entry.key === key));
+    if (!entries.length || entries.some(entry => !entry)) throw new Error('Select existing staged files.');
+    const check = async () => {
+      if (state.closed || !enabled(vscode, state.repo.rootUri) ||
+          !sameSnapshot(expected, await snapshot(root))) throw new Error('The staged content changed; select the files again.');
+      await ensureOrdinaryCommit(root);
+    };
+    state.busy = true;
+    try {
+      await check();
+      if (action === 'unstage') {
+        await git(root, ['restore', '--staged', '--', ...entries.flatMap(entry => entry.paths)]);
+        return;
+      }
+      if (entries.some(entry => entry.status === 'D')) throw new Error('A staged deletion has no staged version to restore.');
+      const paths = entries.map(entry => entry.paths.at(-1));
+      const workingDiff = () => git(root, ['diff', '--binary', '--no-ext-diff', '--no-textconv', '--', ...paths]);
+      const before = await workingDiff();
+      if (!before.length) return;
+      const choice = await vscode.window.showWarningMessage(
+        'Revert unstaged edits to ' + paths.join(', ') + '? The staged versions will be kept.',
+        { modal: true }, 'Revert Unstaged Edits');
+      if (choice !== 'Revert Unstaged Edits') return;
+      await check();
+      if (!before.equals(await workingDiff())) throw new Error('The working files changed; review them before reverting.');
+      await git(root, ['restore', '--worktree', '--no-recurse-submodules', '--', ...paths]);
+    } finally {
+      state.busy = false;
+      try { await state.repo.status(); }
+      finally { await refresh(state); }
+    }
+  }
+
+  async function moveKeys(state, keys, direction) {
     const expected = state.snapshot;
     state.busy = true;
     try {
@@ -458,7 +500,7 @@ async function registerStagingGroups(vscode, context, { standaloneEnabled = () =
           !state.snapshot || !sameSnapshot(expected, current) || !sameSnapshot(expected, state.snapshot)) {
         throw new Error('The staged content changed; select the files again.');
       }
-      const next = shiftStage(current.entries, state.assignments, keys, direction, useAnchor);
+      const next = shiftStage(current.entries, state.assignments, keys, direction);
       if (next.size === state.assignments.size &&
           [...next].every(([key, number]) => state.assignments.get(key) === number)) return;
       state.assignments = next;
@@ -469,12 +511,7 @@ async function registerStagingGroups(vscode, context, { standaloneEnabled = () =
     }
   }
 
-  function commitNative(group, codex = false) {
-    const state = [...repositories.values()].find(candidate => candidate.groups.includes(group));
-    if (state) return commit(state, state.groups.indexOf(group) + 1, codex);
-  }
-
-  async function commit(state, number, codex = false, explicitDraft) {
+  async function commit(state, number, explicitDraft) {
     if (!state?.snapshot || state.busy) return;
     const expected = state.snapshot;
     const entries = expected.entries.filter(entry => (state.assignments.get(entry.key) || 1) === number);
@@ -493,7 +530,7 @@ async function registerStagingGroups(vscode, context, { standaloneEnabled = () =
         paths: entries.flatMap(entry => entry.paths), parent: expected.head, fullTree
       };
       const result = await vscode.commands.executeCommand(
-        codex ? 'sweetiebot.commitWithCodex' : 'sweetiebot.queueCommit', root, {
+        'sweetiebot.queueCommit', root, {
           message: draft, groupSelection, expectedBranch: expected.branch.replace(/^refs\/heads\//, ''),
           ...(explicitDraft === undefined ? { followPushCheckbox: true } : { push: false, followPushCheckbox: false })
         });
@@ -571,12 +608,12 @@ async function registerStagingGroups(vscode, context, { standaloneEnabled = () =
       model(uri, { type: 'nativeDiff', key }).catch(report)),
     vscode.commands.registerCommand('sweetiebot.stagingGroupsModel', model),
     vscode.commands.registerCommand('sweetiebot.commitFirstStagingGroup', uri => commitFirst(uri).catch(report)),
-    vscode.commands.registerCommand('sweetiebot.moveStagingGroup', (...args) => move(1, true, ...args).catch(report)),
-    vscode.commands.registerCommand('sweetiebot.demoteStagingGroup', (...args) => move(-1, true, ...args).catch(report)),
-    vscode.commands.registerCommand('sweetiebot.moveStagingFolder', (...args) => move(1, false, ...args).catch(report)),
-    vscode.commands.registerCommand('sweetiebot.demoteStagingFolder', (...args) => move(-1, false, ...args).catch(report)),
-    vscode.commands.registerCommand('sweetiebot.commitStagingGroup', group => Promise.resolve(commitNative(group)).catch(report)),
-    vscode.commands.registerCommand('sweetiebot.commitStagingGroupWithCodex', group => Promise.resolve(commitNative(group, true)).catch(report)),
+    vscode.commands.registerCommand('sweetiebot.moveStagingGroup', (...args) => move(1, ...args).catch(report)),
+    vscode.commands.registerCommand('sweetiebot.demoteStagingGroup', (...args) => move(-1, ...args).catch(report)),
+    vscode.commands.registerCommand('sweetiebot.moveStagingFolder', (...args) => move(1, ...args).catch(report)),
+    vscode.commands.registerCommand('sweetiebot.demoteStagingFolder', (...args) => move(-1, ...args).catch(report)),
+    vscode.commands.registerCommand('sweetiebot.unstageGroupedFiles', (...args) => changeNative('unstage', ...args).catch(report)),
+    vscode.commands.registerCommand('sweetiebot.revertGroupedFiles', (...args) => changeNative('revert', ...args).catch(report)),
     api.onDidOpenRepository(open),
     api.onDidCloseRepository(close),
     vscode.workspace.onDidChangeConfiguration(event => {
@@ -593,4 +630,4 @@ async function registerStagingGroups(vscode, context, { standaloneEnabled = () =
   for (const repo of api.repositories) open(repo);
 }
 
-module.exports = { commitGroup, snapshot, stageForEmptyGroups, firstNonemptyGroup, compactAssignments, orderedEntries, shiftStage, registerStagingGroups };
+module.exports = { commitGroup, snapshot, stageForEmptyGroups, firstNonemptyGroup, retainAssignments, orderedEntries, shiftStage, registerStagingGroups };
