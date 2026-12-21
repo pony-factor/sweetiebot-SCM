@@ -43,6 +43,28 @@ from tests.fixtures.installer_support import (
 
 
 class WindowAndGitTransformTests(unittest.TestCase):
+    def test_native_staging_patch_round_trips_both_git_layouts(self):
+        marker = "/* sweetiebot-native-staging:start */"
+        for index, scm, worktree in [
+            ("_indexGroup", "_sourceControl", "_workingTreeGroup"),
+            ("indexGroup", "sourceControl", "workingTreeGroup"),
+        ]:
+            source = (
+                'class GitGroups{constructor(scm){this.' + scm + '=scm,'
+                'this.' + index + '=this.' + scm + '.createResourceGroup("index","Staged Changes"),'
+                'this.' + worktree + '=this.' + scm + '.createResourceGroup("workingTree","Changes")}}'
+                'class RepoApi{#r;constructor(r){this.#r=r,this.rootUri=v.Uri.file(this.#r.root),'
+                'this.inputBox=new Input(this.#r),this.state=new State(this.#r)}}'
+            )
+            patched = install.transform_git_staging_groups(source)
+            self.assertEqual(patched.count(marker), 2)
+            self.assertEqual(install.transform_git_staging_groups(patched), patched)
+            self.assertEqual(install.transform_git_staging_groups(patched, remove=True), source)
+            subprocess.run(["node", "--check"], input=patched, text=True, check=True)
+        self.assertEqual(install.transform_git_staging_groups("unknown build"), "unknown build")
+        with self.assertRaisesRegex(ValueError, "Incomplete native staging groups patch"):
+            install.transform_git_staging_groups(marker)
+
     def test_checkout_editor_guard_patches_single_and_batch_opens(self):
         native = (
             'class EditorService{'

@@ -17,7 +17,7 @@ test('Increase Stage is an inline plus only on Sweetiebot stage 1 and 2 rows', (
     .filter(item => item.command === command.command);
   assert.equal(action.group, 'inline@1');
   const [provider, group] = action.when.split(' && ');
-  assert.equal(provider, 'scmProvider == sweetiebot.stagingGroups');
+  assert.equal(provider, '(scmProvider == sweetiebot.stagingGroups || scmProvider == git)');
   assert.equal(group, 'scmResourceGroup =~ /^stage[12]$/');
   const stagedGroup = new RegExp(group.split('/')[1]);
   assert.deepEqual(['stage1', 'stage2', 'stage3', 'index', 'workingTree'].filter(id => stagedGroup.test(id)),
@@ -63,10 +63,10 @@ test('collapsed folder actions are offered only for eligible Sweetiebot stages',
   const { menus } = require('../../extension/package.json').contributes;
   assert.deepEqual(menus['scm/resourceFolder/context'], [
     { command: 'sweetiebot.moveStagingFolder',
-      when: 'scmProvider == sweetiebot.stagingGroups && scmResourceGroup =~ /^stage[12]$/',
+      when: '(scmProvider == sweetiebot.stagingGroups || scmProvider == git) && scmResourceGroup =~ /^stage[12]$/',
       group: 'inline@1' },
     { command: 'sweetiebot.demoteStagingFolder',
-      when: 'scmProvider == sweetiebot.stagingGroups && scmResourceGroup =~ /^stage[23]$/',
+      when: '(scmProvider == sweetiebot.stagingGroups || scmProvider == git) && scmResourceGroup =~ /^stage[23]$/',
       group: 'inline@2' }
   ]);
 });
@@ -333,4 +333,40 @@ test('nested stage groups use folder-first numeric tree order for the stack anch
   const rename = { key: 'old.txt\0z/nested/new.txt', paths: ['old.txt', 'z/nested/new.txt'] };
   const renamedEntries = [entries[0], rename];
   assert.equal(orderedEntries(renamedEntries, new Map())[0], rename);
+});
+
+test('the native staging bridge replaces only index presentation and preserves Git state', async () => {
+  const vm = require('node:vm');
+  const source = await fs.readFile(path.join(__dirname, '../../scripts/installation/native-staging.js'), 'utf8');
+  const create = vm.runInNewContext('(' + source + ')');
+  const created = [];
+  const scm = { createResourceGroup: (id, label) => {
+    const group = { id, label, resourceStates: [], hideWhenEmpty: false };
+    created.push(group);
+    return group;
+  } };
+  const index = scm.createResourceGroup('index', 'Staged Changes');
+  const a = { resourceUri: 'file:///a' };
+  const b = { resourceUri: 'file:///b' };
+  const c = { resourceUri: 'file:///c' };
+  index.resourceStates = [a, b, c];
+  const model = { indexGroup: index };
+  const key = Symbol.for('sweetiebot.nativeStaging.v1');
+  create(model, index, scm, 'indexGroup', key);
+  const working = scm.createResourceGroup('workingTree', 'Changes');
+  const bridge = model[key];
+  bridge.render([[a], [b], [c]]);
+  assert.deepEqual(created.filter(group => !group.hideWhenEmpty || group.resourceStates.length)
+    .map(group => group.label), ['Staged 3', 'Staged 2', 'Staged 1', 'Changes']);
+  assert.deepEqual(model.indexGroup.resourceStates, [a, b, c]);
+  assert.equal(index.resourceStates.length, 0);
+  assert.equal(working.resourceStates.length, 0);
+  model.indexGroup.resourceStates = [a, b];
+  assert.deepEqual(index.resourceStates, [a, b]);
+  assert.equal(bridge.groups.every(group => !group.resourceStates.length), true);
+  bridge.render([[a], [b], []]);
+  assert.equal(index.resourceStates.length, 0);
+  bridge.render();
+  assert.deepEqual(index.resourceStates, [a, b]);
+  assert.equal(index.hideWhenEmpty, false);
 });
