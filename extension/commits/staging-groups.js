@@ -41,11 +41,11 @@ function parseEntries(raw) {
   return entries;
 }
 
-async function snapshot(root) {
+async function snapshot(root, index) {
   const head = (await git(root, ['rev-parse', '--verify', 'HEAD'])).toString().trim();
   const branch = (await git(root, ['symbolic-ref', '--quiet', 'HEAD'])).toString().trim();
   const raw = await git(root, ['diff', '--cached', '--raw', '-z', '--abbrev=64',
-    '--find-renames', '--no-relative', '--']);
+    '--find-renames', '--no-relative', '--'], index);
   return { head, branch, raw, entries: parseEntries(raw) };
 }
 
@@ -68,6 +68,62 @@ async function ensureOrdinaryCommit(root) {
   }
   if ((await git(root, ['ls-files', '--unmerged', '-z'])).length) {
     throw new Error('Resolve index conflicts before committing a staging group.');
+  }
+}
+
+// Work from the real index and Git's literal paths, not a possibly stale SCM view.
+async function stageForEmptyGroups(root, expected, trackedOnly) {
+  if (expected.entries.length || !sameSnapshot(expected, await snapshot(root))) {
+    throw new Error('The branch or staged changes changed; press Commit again.');
+  }
+  await ensureOrdinaryCommit(root);
+  const tracked = split(await git(root, ['diff', '--name-only', '--no-renames', '--no-relative', '-z', '--']));
+  const untracked = trackedOnly ? [] :
+    split(await git(root, ['ls-files', '--others', '--exclude-standard', '--full-name', '-z']));
+  const paths = [...new Set([...tracked, ...untracked])];
+  if (!paths.length) return null;
+  const index = (await git(root, ['rev-parse', '--path-format=absolute',
+    '--git-path', 'index'])).toString().trim();
+  const lockPath = index + '.lock';
+  let lock;
+  let temporary;
+  try {
+    try {
+      lock = await fs.open(lockPath, 'wx');
+    } catch (error) {
+      if (error.code === 'EEXIST') throw new Error('Git is busy; retry when its index is unlocked.');
+      throw error;
+    }
+    await ensureOrdinaryCommit(root);
+    if (!sameSnapshot(expected, await snapshot(root))) {
+      throw new Error('The branch or staged changes changed; press Commit again.');
+    }
+    temporary = await fs.mkdtemp(path.join(os.tmpdir(), 'sweetiebot-smart-stage-'));
+    const alternate = path.join(temporary, 'index');
+    await fs.copyFile(index, alternate);
+    // Lock the real index while Git stages only the candidate paths in a copy.
+    // No partial or unexpected staging is written if validation fails.
+    await git(root, ['add', '-A', '--', ...paths], alternate);
+    const staged = await snapshot(root, alternate);
+    if (staged.head !== expected.head || staged.branch !== expected.branch ||
+        !equalPaths(new Set(staged.entries.flatMap(entry => entry.paths)), paths) ||
+        !sameSnapshot(expected, await snapshot(root))) {
+      throw new Error('Staged content changed during Smart Commit; nothing was queued. Review Source Control and retry.');
+    }
+    await fs.copyFile(alternate, lockPath);
+    await lock.close();
+    await fs.rename(lockPath, index);
+    lock = undefined;
+    return staged;
+  } finally {
+    try {
+      if (temporary) await fs.rm(temporary, { recursive: true, force: true });
+    } finally {
+      if (lock) {
+        try { await lock.close(); }
+        finally { await fs.unlink(lockPath); }
+      }
+    }
   }
 }
 
@@ -470,10 +526,39 @@ async function registerStagingGroups(vscode, context, { standaloneEnabled = () =
     if (!state.snapshot || state.closed || !enabled(vscode, state.repo.rootUri)) {
       throw new Error('Cannot read staging groups; refresh Source Control and retry.');
     }
-    const number = firstNonemptyGroup(state.snapshot.entries, state.assignments);
+    if (state.busy) return;
+    let number = firstNonemptyGroup(state.snapshot.entries, state.assignments);
     if (number === undefined) {
-      vscode.window.showInformationMessage('No staged changes in Sweetiebot staging groups.');
-      return;
+      const config = vscode.workspace.getConfiguration('git', state.repo.rootUri);
+      if (!config.get('enableSmartCommit', false)) {
+        vscode.window.showInformationMessage('No staged changes in Sweetiebot staging groups.');
+        return;
+      }
+      const expected = state.snapshot;
+      let staged;
+      state.busy = true;
+      try {
+        await state.repo.status();
+        if (state.closed || disposed || !enabled(vscode, state.repo.rootUri) ||
+            !config.get('enableSmartCommit', false)) {
+          throw new Error('Staging groups or Smart Commit became unavailable; retry from Source Control.');
+        }
+        if (state.repo.state.indexChanges.length) {
+          throw new Error('The staged changes changed; press Commit again.');
+        }
+        staged = await stageForEmptyGroups(state.repo.rootUri.fsPath, expected,
+          config.get('smartCommitChanges', 'all') === 'tracked');
+        await state.repo.status();
+        await refresh(state);
+        if (!staged) return;
+        if (state.closed || disposed || !enabled(vscode, state.repo.rootUri) ||
+            !state.snapshot || !sameSnapshot(staged, state.snapshot)) {
+          throw new Error('Staged content changed during Smart Commit; nothing was queued. Review Source Control and retry.');
+        }
+        number = firstNonemptyGroup(state.snapshot.entries, state.assignments);
+      } finally {
+        state.busy = false;
+      }
     }
     return commit(state, number);
   }
@@ -508,4 +593,4 @@ async function registerStagingGroups(vscode, context, { standaloneEnabled = () =
   for (const repo of api.repositories) open(repo);
 }
 
-module.exports = { commitGroup, snapshot, firstNonemptyGroup, compactAssignments, orderedEntries, shiftStage, registerStagingGroups };
+module.exports = { commitGroup, snapshot, stageForEmptyGroups, firstNonemptyGroup, compactAssignments, orderedEntries, shiftStage, registerStagingGroups };

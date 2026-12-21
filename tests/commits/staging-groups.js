@@ -6,7 +6,7 @@ const { execFileSync } = require('node:child_process');
 const fs = require('node:fs/promises');
 const os = require('node:os');
 const path = require('node:path');
-const { commitGroup, snapshot, firstNonemptyGroup, compactAssignments, orderedEntries, shiftStage } = require('../../extension/commits/staging-groups');
+const { commitGroup, snapshot, stageForEmptyGroups, firstNonemptyGroup, compactAssignments, orderedEntries, shiftStage } = require('../../extension/commits/staging-groups');
 
 test('Increase Stage is an inline plus only on Sweetiebot stage 1 and 2 rows', () => {
   const contributes = require('../../extension/package.json').contributes;
@@ -369,4 +369,119 @@ test('the native staging bridge replaces only index presentation and preserves G
   bridge.render();
   assert.deepEqual(index.resourceStates, [a, b]);
   assert.equal(index.hideWhenEmpty, false);
+});
+
+test('Smart Commit on an empty index stages only tracked edits in tracked mode', () => fixture(async ({ root, git, write }) => {
+  await write('first.txt', 'tracked edit\n');
+  await write('untracked.txt', 'excluded\n');
+  const result = await stageForEmptyGroups(root, await snapshot(root), true);
+  assert.deepEqual(result.entries.map(entry => entry.paths), [['first.txt']]);
+  assert.equal(git('status', '--porcelain'), 'M  first.txt\n?? untracked.txt');
+}));
+
+test('Smart Commit in all mode stages literal candidate names, including untracked files', () => fixture(async ({ root, write }) => {
+  await write('first.txt', 'tracked edit\n');
+  await write('[literal].txt', 'included\n');
+  const result = await stageForEmptyGroups(root, await snapshot(root), false);
+  assert.deepEqual(result.entries.flatMap(entry => entry.paths).sort(), ['[literal].txt', 'first.txt']);
+}));
+
+test('Smart Commit is a no-op with no eligible changes and refuses a stale or populated index', () => fixture(async ({ root, git, write }) => {
+  const empty = await snapshot(root);
+  assert.equal(await stageForEmptyGroups(root, empty, false), null);
+  await write('untracked.txt', 'exclude in tracked mode\n');
+  assert.equal(await stageForEmptyGroups(root, empty, true), null);
+  await write('first.txt', 'external staged edit\n');
+  git('add', 'first.txt');
+  await assert.rejects(stageForEmptyGroups(root, empty, false), /staged changes changed/);
+  await assert.rejects(stageForEmptyGroups(root, await snapshot(root), false), /staged changes changed/);
+  assert.equal(git('status', '--porcelain'), 'M  first.txt\n?? untracked.txt');
+}));
+
+test('Smart Commit leaves an externally locked index and working changes untouched', () => fixture(async ({ root, git, write }) => {
+  const expected = await snapshot(root);
+  await write('first.txt', 'fixture change\n');
+  const lock = path.join(root, '.git', 'index.lock');
+  await fs.writeFile(lock, 'owned by another Git operation');
+  await assert.rejects(stageForEmptyGroups(root, expected, false), /Git is busy/);
+  assert.equal(await fs.readFile(lock, 'utf8'), 'owned by another Git operation');
+  assert.equal(git('diff', '--cached', '--name-only'), '');
+  assert.equal(git('diff', '--name-only'), 'first.txt');
+}));
+
+test('F10 group provider scopes Smart Commit, keeps existing stage precedence, and aborts an index race', async t => {
+  const { registerStagingGroups } = require('../../extension/commits/staging-groups');
+  for (const [mode, expected] of [
+    ['all-default', ['first.txt', 'untracked.txt']], ['tracked', ['first.txt']],
+    ['disabled', []], ['populated', ['second.txt']], ['raced', []],
+  ]) {
+    await t.test(mode, () => fixture(async ({ root, git, write }) => {
+      await write('first.txt', 'unstaged candidate\n');
+      await write('untracked.txt', 'untracked candidate\n');
+      if (mode === 'populated') {
+        await write('second.txt', 'previously staged\n');
+        git('add', 'second.txt');
+      }
+      const rootUri = { fsPath: root, scheme: 'file', toString: () => 'file://' + root };
+      const disposable = () => ({ dispose() {} });
+      let refreshes = 0;
+      const repo = {
+        rootUri, inputBox: { value: 'Keep this draft' },
+        state: { onDidChange: disposable, indexChanges: [] },
+        async status() {
+          if (++refreshes === 2 && mode === 'raced') {
+            await write('old.txt', 'external change during handoff\n');
+            git('add', 'old.txt');
+          }
+        }
+      };
+      const calls = [], warnings = [], information = [], commands = new Map();
+      const vscode = {
+        extensions: { getExtension: () => ({ activate: async () => ({ getAPI: () => ({
+          repositories: [repo], onDidOpenRepository: disposable, onDidCloseRepository: disposable
+        }) }) }) },
+        workspace: {
+          getConfiguration: () => ({ get(key, fallback) {
+            if (key === 'stagingGroups') return true;
+            if (key === 'enableSmartCommit') return mode !== 'disabled';
+            if (key === 'smartCommitChanges' && mode === 'tracked') return 'tracked';
+            return fallback;
+          } }),
+          registerTextDocumentContentProvider: disposable, onDidChangeConfiguration: disposable,
+        },
+        Uri: { joinPath: (_root, ...segments) => ({ toString: () => segments.join('/') }) },
+        window: {
+          showErrorMessage: message => warnings.push(message),
+          showInformationMessage: message => information.push(message)
+        },
+        commands: {
+          registerCommand(name, run) { commands.set(name, run); return disposable(); },
+          async executeCommand(name, uri, options) {
+            assert.equal(name, 'sweetiebot.queueCommit');
+            assert.equal(uri, rootUri);
+            assert.equal(options.followPushCheckbox, true);
+            assert.equal(options.groupSelection.parent, git('rev-parse', 'HEAD'));
+            assert.equal(options.groupSelection.fullTree, git('write-tree'));
+            calls.push(options.groupSelection.paths);
+            return { cancelled: true };
+          }
+        }
+      };
+      const ctx = { subscriptions: [], workspaceState: { get: (_key, fallback) => fallback, update: async () => {} } };
+      await registerStagingGroups(vscode, ctx, { standaloneEnabled: () => true });
+      await commands.get('sweetiebot.commitFirstStagingGroup')(rootUri);
+      assert.deepEqual(calls, expected.length ? [expected] : []);
+      assert.equal(repo.inputBox.value, 'Keep this draft');
+      assert.equal(information.length, Number(mode === 'disabled'));
+      assert.equal(warnings.length, Number(mode === 'raced'));
+      if (mode === 'raced') {
+        assert.match(warnings[0], /nothing was queued/i);
+        assert.deepEqual(git('diff', '--cached', '--name-only').split('\n'), ['first.txt', 'old.txt', 'untracked.txt']);
+      } else {
+        assert.deepEqual(git('diff', '--cached', '--name-only').split('\n').filter(Boolean), expected);
+      }
+      assert.equal(await fs.access(path.join(root, '.git', 'index.lock')).then(() => true, () => false), false);
+      for (const subscription of ctx.subscriptions) subscription.dispose();
+    }));
+  }
 });
