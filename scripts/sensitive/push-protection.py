@@ -785,10 +785,24 @@ def verify_outgoing(real_git, url, payload, *, expected_review=None, request_fin
                             and current_review(real_git, previous) and checkout == previous['presentation']['checkout']))
                       and previous.get('authorizedUntil', 0) > time.time())
         if expected_review and (expected_review != record['id'] or not authorized):
-            if (previous and previous.get('id') == expected_review and expected_review != record['id']
-                    and size_findings_only(previous['findings'])):
-                save_scan_review(path, record)
-            raise ProtectionIncomplete('the authorized review no longer matches this push')
+            old_scope = (previous or {}).get('presentation') or {}
+            this_scope = record.get('presentation') or {}
+            same_attempt = bool(attempt and old_scope.get('attempt') == attempt and
+                                old_scope.get('checkout', [])[1:] == this_scope.get('checkout', [])[1:] and
+                                this_scope.get('checkout') and all(old_scope.get(key) == this_scope.get(key) for key in
+                                    ('attempt', 'background', 'destination', 'remote', 'refs')))
+            shown_review = None
+            if previous and previous.get('id') == expected_review:
+                if same_attempt and (result['findings'] or result['issues']):
+                    # Keep this invocation blocked, but let the owning checkout
+                    # review the exact new scan. New records carry no approval.
+                    save_scan_review(path, record)
+                    shown_review = record['id']
+                elif expected_review != record['id'] and size_findings_only(previous['findings']):
+                    save_scan_review(path, record)
+            detail = 'open Review Sensitive Push to review the current publication' if shown_review else 'retry to scan the current publication'
+            raise ProtectionIncomplete('the authorized review no longer matches this push; ' + detail,
+                                       shown_review)
         if not result['findings'] and not result['issues']:
             if previous and previous.get('plan') == plan:
                 path.unlink(missing_ok=True)
