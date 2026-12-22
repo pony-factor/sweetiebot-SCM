@@ -637,6 +637,41 @@ class PublicationTests(BackgroundCommitFixture):
                 self.assertNotEqual(read_review(storage)['id'], review['id'])
                 self.assert_blocked(subprocess.run([*command, 'a' * 64], capture_output=True, text=True))
 
+    def test_changed_approved_push_surfaces_fresh_unauthorized_review(self):
+        self.git('commit', '-qm', 'Public baseline')
+        base = self.git('rev-parse', 'HEAD')
+        self.assertEqual(self.push('origin', 'main').returncode, 0)
+        demo = self.repo / 'fixture.txt'
+        demo.write_text('password=' + SYNTHETIC + '\n')
+        self.git('add', demo.name)
+        self.git('commit', '-qm', 'Synthetic sensitive change')
+        storage = review_path('/usr/bin/git')
+        attempt = 'a' * 32
+        with patch.dict(os.environ, SWEETIEBOT_BACKGROUND_PUSH_ATTEMPT=attempt):
+            self.assert_blocked(self.push('origin', 'main'))
+            previous = read_review(storage)
+            review_action('/usr/bin/git', 'authorize', previous['id'], attempt)
+            self.git('commit', '--allow-empty', '-qm', 'Changed publication tip')
+            with patch.dict(os.environ, SWEETIEBOT_EXPECTED_PUSH_REVIEW=previous['id']):
+                # A pull through the same adapter ignores push-only authorization.
+                adapter = [sys.executable, str(ROOT / 'scripts/sensitive/push-protection.py'),
+                           '--git', '/usr/bin/git']
+                pull = subprocess.run([*adapter, 'pull', '--tags', 'origin', 'main'],
+                                      capture_output=True, text=True)
+                self.assertEqual(pull.returncode, 0, pull.stderr)
+                self.assertEqual(read_review(storage)['id'], previous['id'])
+                held = self.push('origin', 'main')
+                self.assert_blocked(held)
+            current = read_review(storage)
+            self.assertNotEqual(current['id'], previous['id'])
+            self.assertNotIn('authorizedUntil', current)
+            self.assertNotIn('authorizedAttempt', current)
+            self.assertIn(current['id'], held.stderr)
+            self.assertEqual(self.git('ls-remote', 'origin', 'refs/heads/main').split()[0], base)
+            review_action('/usr/bin/git', 'authorize', current['id'], attempt)
+            with patch.dict(os.environ, SWEETIEBOT_EXPECTED_PUSH_REVIEW=current['id']):
+                self.assertEqual(self.push('origin', 'main').returncode, 0)
+
     def test_incomplete_review_cannot_be_authorized(self):
         (self.repo / 'unknown.bin').write_bytes(b'\0opaque synthetic input')
         self.git('add', 'unknown.bin')
