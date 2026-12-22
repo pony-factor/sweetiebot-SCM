@@ -32,9 +32,9 @@ test("standalone renders three stages and sends only scoped stage actions", () =
   });
   const root = "/repo";
   const state = { type: "state", roots: [root], root, branch: "work", detached: false,
-    files: [{ file: "one", staged: true }], grouped: true,
+    files: [{ file: "one", staged: true, changed: true }], grouped: true,
     stages: { token: "snapshot", entries: [
-      { key: "one", paths: ["one"], number: 1, promote: true, demote: false },
+      { key: "one", paths: ["one"], number: 1, promote: true, demote: false, revert: true },
       { key: "old\0new", paths: ["old", "new"], number: 2, promote: true, demote: true },
       { key: "three", paths: ["three"], number: 3, promote: false, demote: true }
     ] }
@@ -46,16 +46,20 @@ test("standalone renders three stages and sends only scoped stage actions", () =
   assert.equal(byId("push").disabled, false);
   const group = byId("stageGroups");
   assert.deepEqual([group.children[1], group.children[3], group.children[5]].map(el => el.textContent),
-    ["Staged Changes 1", "Staged Changes 2", "Staged Changes 3"]);
+    ["Staged 3", "Staged 2", "Staged 1"]);
   const controls = i => group.children[i].children[0].children[1].children;
-  assert.equal(controls(2)[0].attributes["aria-label"], "Increase Stage for one");
-  assert.equal(controls(2)[1].disabled, true);
-  assert.equal(controls(4)[2].disabled, true);
-  assert.equal(controls(6)[0].disabled, true);
-  group.children[2].children[0].children[0].click();
+  assert.equal(controls(6)[0].attributes["aria-label"], "Increase Stage for one");
+  assert.equal(controls(6)[1].disabled, true);
+  assert.equal(controls(4)[2].disabled, false);
+  assert.equal(controls(2)[0].disabled, true);
+  group.children[6].children[0].children[0].click();
   assert.deepEqual({ ...messages.at(-1) }, { type: "stageDiff", root, token: "snapshot", key: "one" });
-  controls(2)[0].click();
+  controls(6)[0].click();
   assert.deepEqual({ ...messages.at(-1) }, { type: "stageMove", root, token: "snapshot", direction: 1, key: "one" });
+  controls(6)[3].click();
+  assert.deepEqual({ ...messages.at(-1) }, { type: "stageRevert", root, token: "snapshot", key: "one" });
+  controls(4)[2].click();
+  assert.deepEqual({ ...messages.at(-1) }, { type: "stageUnstage", root, token: "snapshot", key: "old\0new" });
   const commitControls = () => group.children[0].children;
   assert.equal(commitControls()[0].attributes["aria-label"], "Stage to commit");
   assert.equal(commitControls()[0].value, "1");
@@ -67,9 +71,9 @@ test("standalone renders three stages and sends only scoped stage actions", () =
   commitControls()[1].click();
   assert.deepEqual({ ...messages.at(-1) }, { type: "stageCommit", root, token: "snapshot", number: 2, message: "scope" });
   receive({ ...state, stages: { ...state.stages, entries: state.stages.entries.filter(entry => entry.number !== 2) } });
-  assert.equal(commitControls()[0].value, "2");
+  assert.equal(commitControls()[0].value, "1");
   assert.equal(commitControls()[0].children[1].disabled, true);
-  assert.equal(commitControls()[1].disabled, true);
+  assert.equal(commitControls()[1].disabled, false);
   receive({ ...state, branch: "new" });
   assert.equal(commitControls()[0].value, "1");
   receive({ ...state, stages: undefined });

@@ -108,9 +108,9 @@ function activate(context, options = {}) {
             }
             if (message.type === "stage" || message.type === "unstage") {
               await git.change(root, message.type, message.file);
-            } else if (["stageMove", "stageCommit", "stageDiff"].includes(message.type)) {
+            } else if (["stageMove", "stageCommit", "stageDiff", "stageUnstage", "stageRevert"].includes(message.type)) {
               if (!grouping(root)) throw new Error("Enable Three staging groups before using a staging group.");
-              const type = message.type === "stageMove" ? "move" : message.type === "stageDiff" ? "diff" : "commit";
+              const type = message.type.slice("stage".length).toLowerCase();
               const result = await stageModel(root, { type, token: message.token, key: message.key,
                 direction: message.direction, number: message.number, message: message.message });
               if (type === "commit") {

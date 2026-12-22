@@ -27,7 +27,7 @@ function renderStageGroups() {
     stageScope = scope;
     selectedStage = undefined;
   }
-  if (selectedStage === undefined) selectedStage = numbers.find(number => stageEntries.get(number).length);
+  if (!stageEntries.get(selectedStage)?.length) selectedStage = numbers.find(number => stageEntries.get(number).length);
   const controls = document.createElement("div");
   controls.className = "actions stage-commit";
   const target = document.createElement("select");
@@ -43,7 +43,7 @@ function renderStageGroups() {
   target.disabled = busy || !entries.length;
   target.value = selectedStage === undefined ? "" : String(selectedStage);
   const commit = document.createElement("button");
-  commit.textContent = "Commit Stage";
+  commit.textContent = "Commit";
   function updateCommit() {
     commit.disabled = busy || !stageEntries.get(selectedStage)?.length ||
       files.some(file => file.conflict) || !$("message").value.trim();
@@ -57,9 +57,9 @@ function renderStageGroups() {
   updateCommit();
   controls.append(target, commit);
   parent.append(controls);
-  for (const number of numbers) {
+  for (const number of [...numbers].reverse()) {
     const title = document.createElement("h3");
-    title.textContent = "Staged Changes " + number;
+    title.textContent = "Staged " + number;
     const list = document.createElement("ul");
     list.setAttribute("aria-label", title.textContent);
     const group = stageEntries.get(number);
@@ -87,9 +87,14 @@ function renderStageGroups() {
       const unstage = document.createElement("button");
       unstage.textContent = "Unstage";
       unstage.setAttribute("aria-label", "Unstage " + label.textContent);
-      unstage.disabled = busy || entry.paths.length !== 1;
-      unstage.addEventListener("click", () => send("unstage", { file: entry.paths[0] }));
-      actions.append(unstage);
+      unstage.disabled = busy;
+      unstage.addEventListener("click", () => send("stageUnstage", { token, key: entry.key }));
+      const revert = document.createElement("button");
+      revert.textContent = "Revert";
+      revert.setAttribute("aria-label", "Revert unstaged edits to " + label.textContent);
+      revert.disabled = busy || !entry.revert || !files.some(file => file.file === entry.paths.at(-1) && file.changed);
+      revert.addEventListener("click", () => send("stageRevert", { token, key: entry.key }));
+      actions.append(unstage, revert);
       row.append(label, actions);
       list.append(row);
     }
