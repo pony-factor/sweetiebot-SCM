@@ -2,11 +2,12 @@
 
 from contextlib import contextmanager
 from dataclasses import asdict, replace
-import fcntl
+import file_lock as fcntl
 from functools import lru_cache
 import hashlib
 import json
 import os
+import platform
 from pathlib import Path
 import sqlite3
 import stat
@@ -42,7 +43,7 @@ def path_fingerprint(path):
 def engine_revision():
     root = script_directory(__file__)
     files = tuple(hashlib.sha256(source_path(root, name).read_bytes()).hexdigest() for name in ENGINE_FILES)
-    return key_for(os.uname().sysname, os.uname().release, *files)
+    return key_for(platform.system(), platform.release(), *files)
 
 
 def evidence_rows(report):
@@ -69,14 +70,13 @@ class ScanCache:
             revision = engine_revision()
             self.root.mkdir(mode=0o700, parents=True, exist_ok=True)
             info = self.root.lstat()
-            if (not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or
-                    stat.S_IMODE(info.st_mode) & 0o077):
+            if (not stat.S_ISDIR(info.st_mode) or not fcntl.private(info)):
                 return self
             filename = self.root / 'evidence.sqlite'
-            descriptor = os.open(filename, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
+            descriptor = fcntl.open_file(filename, os.O_CREAT | os.O_RDWR | getattr(os, "O_NONBLOCK", 0), 0o600)
             with os.fdopen(descriptor, 'rb') as file:
                 info = os.fstat(file.fileno())
-                if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
+                if not stat.S_ISREG(info.st_mode) or not fcntl.private(info):
                     return self
             self.db = sqlite3.connect(filename, timeout=2)
             self.db.execute('PRAGMA journal_mode=WAL')
@@ -142,8 +142,8 @@ class ScanCache:
     def lock(self, lane, key):
         try:
             bucket = int(key[:4], 16) % LOCK_BUCKETS
-            descriptor = os.open(self.root / f'{lane}-{bucket:03}.lock',
-                                 os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
+            descriptor = fcntl.open_file(self.root / f'{lane}-{bucket:03}.lock',
+                                 os.O_CREAT | os.O_RDWR | getattr(os, "O_NONBLOCK", 0), 0o600)
         except OSError:
             yield False
             return

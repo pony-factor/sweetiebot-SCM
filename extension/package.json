@@ -733,7 +733,7 @@
         "sweetiebot.windowName": {
           "type": "string",
           "default": "",
-          "description": "Custom window name shown by macOS and window switchers using VS Code title variables. Blank follows window.title independently of the heading."
+          "description": "Custom window name shown by the system and window switchers using VS Code title variables. Blank follows window.title independently of the heading."
         },
         "sweetiebot.windowShowModifiedStatus": {
           "type": "boolean",
@@ -761,7 +761,7 @@
           "type": "boolean",
           "default": true,
           "scope": "window",
-          "description": "Keep macOS and its display awake and postpone the automatic screensaver while Codex is working. Releases protection when all tasks finish."
+          "description": "Keep the computer and display awake while Codex is working. Releases protection when all tasks finish."
         },
         "sweetiebot.workspaceSearch.embeddingModel": {
           "type": "string",

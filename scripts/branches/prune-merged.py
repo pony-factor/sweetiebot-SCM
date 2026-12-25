@@ -14,6 +14,7 @@ for _sb_parent in _sb_path(__file__).resolve().parents:
         break
 
 import argparse
+from platform_paths import sweetiebot_data
 import json
 import os
 import re
@@ -315,7 +316,7 @@ def record_managed_workspace_merge(repo, repository, branch, oid, number, defaul
         return
     root = Path(repo).resolve()
     group = root.parent
-    base = (Path.home() / "Library/Application Support/Sweetiebot/Workspaces").resolve()
+    base = (sweetiebot_data() / "Workspaces").resolve()
     if ((group.parent != base and group.parent.parent != base)
             or group.parent.is_symlink() or group.is_symlink() or root.is_symlink()):
         return

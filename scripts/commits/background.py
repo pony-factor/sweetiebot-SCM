@@ -14,7 +14,7 @@ for _sb_parent in _sb_path(__file__).resolve().parents:
         break
 
 
-import fcntl
+import file_lock as fcntl
 import hashlib
 import json
 import os
@@ -380,6 +380,8 @@ def captured_chain(marker, branch, *, allow_extension=False, allow_finalized_adv
 
 def write_journal(path, value):
     _write_journal(path, value)
+    if os.name == "nt":
+        return  # Windows cannot open a directory with os.open.
     descriptor = os.open(path.parent, os.O_RDONLY)
     try:
         os.fsync(descriptor)
@@ -388,8 +390,7 @@ def write_journal(path, value):
 
 
 def jobs_home():
-    return Path(os.environ.get('SWEETIEBOT_COMMIT_JOBS',
-        '~/Library/Application Support/Sweetiebot/commit-jobs')).expanduser()
+    return core.commit_jobs_directory()
 
 
 def git(*args, check=True, **kwargs):
@@ -520,7 +521,7 @@ def work_pony(directory):
         previous_cwd = os.getcwd()
         try:
             os.chdir(job['root'])
-            if git('rev-parse', '--absolute-git-dir') != job['gitdir']:
+            if Path(git('rev-parse', '--absolute-git-dir')) != Path(job['gitdir']):
                 raise RuntimeError('Repository metadata changed.')
             with repository_lock(job['gitdir']):
                 if queue_entries(Path(job['gitdir']) / MARKER) or (Path(job['gitdir']) / 'sweetiebot-async-commit.json').exists():
@@ -557,6 +558,15 @@ def work_pony(directory):
 
 
 def install_agent(script):
+    if sys.platform == 'win32':
+        from windows_tasks import configure_task
+        try:
+            configure_task(LABEL, script, '--resume', 1)
+        except (OSError, RuntimeError, subprocess.SubprocessError):
+            # The current worker and VS Code startup recovery remain available
+            # when an account cannot register scheduled tasks.
+            log_event('background_commit', 'worker_start_pending', outcome='retry')
+        return
     if sys.platform != 'darwin':
         return
     agent = Path.home() / 'Library/LaunchAgents' / (LABEL + '.plist')
@@ -1488,7 +1498,7 @@ def reconcile_published_jobs(meta):
                 env.setdefault('GIT_SSH_COMMAND', 'ssh -oBatchMode=yes')
                 def query(*args, **kwargs):
                     return git(*args, cwd=job['root'], env=env, **kwargs)
-                if query('rev-parse', '--absolute-git-dir') != str(meta):
+                if Path(query('rev-parse', '--absolute-git-dir')) != meta:
                     continue
                 if (query('show', '-s', '--format=%T', job['sha']) != job['tree']
                         or query('show', '-s', '--format=%P', job['sha']) != job['parent']):
@@ -1635,7 +1645,7 @@ def work(directory, commit_only=False):
         try:
             os.chdir(job['root'])
             marker = Path(job['gitdir']) / MARKER
-            if git('rev-parse', '--absolute-git-dir') != job['gitdir']:
+            if Path(git('rev-parse', '--absolute-git-dir')) != Path(job['gitdir']):
                 raise RuntimeError('Repository metadata changed.')
             entries = queue_entries(marker)
             if not entries and job['phase'] in ('preparing', 'queued'):

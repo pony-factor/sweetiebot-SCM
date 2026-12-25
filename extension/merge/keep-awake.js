@@ -1,5 +1,8 @@
 'use strict';
 
+const { componentPath } = require('../ui/component-path');
+const { spawnWindowsAwake } = require(componentPath('codex', 'awake-command.js'));
+
 // Browser-based Lindsey work does not emit Codex turn notifications.
 function createMergeKeepAwake({ platform = process.platform, pid = process.pid,
   spawn = require('node:child_process').spawn, schedule = setTimeout, cancel = clearTimeout,
@@ -14,11 +17,12 @@ function createMergeKeepAwake({ platform = process.platform, pid = process.pid,
     previous?.kill();
   }
   function refresh() {
-    if (disposed || !active || platform !== 'darwin' || now() - lastProgress >= idleMs) { stop(); return; }
+    if (disposed || !active || !['darwin', 'win32'].includes(platform) || now() - lastProgress >= idleMs) { stop(); return; }
     if (child) return;
     cancel(timer);
     try {
-      const spawned = spawn('/usr/bin/caffeinate', ['-d', '-i', '-u', '-t', '30', '-w', String(pid)], { stdio: 'ignore' });
+      const spawned = platform === 'win32' ? spawnWindowsAwake(spawn) :
+        spawn('/usr/bin/caffeinate', ['-d', '-i', '-u', '-t', '30', '-w', String(pid)], { stdio: 'ignore' });
       child = spawned;
       spawned.on('error', () => { if (child === spawned) child = undefined; });
       spawned.on('exit', () => { if (child === spawned) child = undefined; });

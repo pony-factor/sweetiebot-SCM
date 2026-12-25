@@ -21,6 +21,24 @@ ipc = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(ipc)
 
 
+@unittest.skipUnless(sys.platform == "win32", "Windows named pipes")
+class WindowsInferenceTests(unittest.TestCase):
+    def test_trusted_manager_restarts_and_preserves_the_request_contract(self):
+        with tempfile.TemporaryDirectory() as folder, patch.dict(os.environ, {
+                "LOCALAPPDATA": folder, "SWEETIEBOT_INFERENCE_ROOT_PID": str(os.getpid())}):
+            root = ipc.trusted_launch_root()
+            self.assertTrue(ipc.is_trusted_descendant(os.getpid(), *root))
+            self.assertFalse(ipc.is_trusted_descendant(os.getpid(), root[0], "expired"))
+            result = ipc.request_manager("inference.residency", {}, timeout=5)
+            self.assertIn("models", result)
+            self.assertEqual(ipc.request("inference.residency", {}, timeout=5), result)
+            ipc.restart_manager()
+            time.sleep(1.5)
+            self.assertEqual(ipc.request_manager("inference.residency", {}, timeout=5), result)
+            ipc.restart_manager()
+
+
+@unittest.skipIf(sys.platform == "win32", "POSIX socket transport")
 class InferenceIPCTests(unittest.TestCase):
     def setUp(self):
         directory = tempfile.TemporaryDirectory(dir='/tmp', prefix='sweetie-ipc-test-')

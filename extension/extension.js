@@ -251,7 +251,7 @@ async function ensureSettingsServer(context, openBrowserWhenReady = false, welco
   ], {
     // This server survives extension repairs; its cwd must not be a replaceable install folder.
     cwd: os.homedir(),
-    env: { ...process.env, PYTHONDONTWRITEBYTECODE: '1' },
+    env: { ...process.env, PYTHONDONTWRITEBYTECODE: '1', PYTHONUTF8: '1' },
     stdio: ['ignore', 'pipe', 'pipe']
   });
   configuratorProcess = child;

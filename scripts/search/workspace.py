@@ -40,11 +40,11 @@ LEGACY_EXTENSION_PATTERNS = ("jfwooten4.scm-toolkit-workspace-search-*",)
 
 
 def extension_version() -> str:
-    return json.loads((SOURCE / "package.json").read_text())["version"]
+    return json.loads((SOURCE / "package.json").read_text(encoding="utf-8"))["version"]
 
 
 def extension_identity() -> str:
-    package = json.loads((SOURCE / "package.json").read_text())
+    package = json.loads((SOURCE / "package.json").read_text(encoding="utf-8"))
     return f'{package["publisher"]}.{package["name"]}'
 
 
@@ -60,7 +60,7 @@ def extension_destination(extensions_dir: Path | None = None) -> Path:
 
 def render_package(settings: dict[str, object] | None = None) -> dict[str, object]:
     settings = load_settings() if settings is None else settings
-    package = json.loads((SOURCE / "package.json").read_text())
+    package = json.loads((SOURCE / "package.json").read_text(encoding="utf-8"))
     contributes = package["contributes"]
     workspace_view = contributes["views"]["scm"][0]
     companion_views = contributes["views"]["scm"][1:]
@@ -219,6 +219,8 @@ def source_files(root: Path | None = None) -> dict[Path, Path]:
     files[Path("sensitive-context.py")] = importaliases.source_path(here, "sensitive-context.py")
     files[Path("sensitive-media.py")] = importaliases.source_path(here, "sensitive-media.py")
     files[Path("sensitive-media.swift")] = importaliases.source_path(here, "sensitive-media.swift")
+    if os.name == "nt":
+        files[Path("sensitive-media.ps1")] = importaliases.source_path(here, "sensitive-media.ps1")
     files[Path("sensitive-scan.py")] = importaliases.source_path(here, "sensitive-scan.py")
     files[Path("sensitive-cache.py")] = importaliases.source_path(here, "sensitive-cache.py")
     files[Path("sensitive-audit.py")] = importaliases.source_path(here, "sensitive-audit.py")
@@ -312,7 +314,7 @@ def remove_legacy_extensions(extensions_dir: Path | None = None, *, check=False)
     root = Path(extensions_dir) if extensions_dir is not None else default_extensions_dir()
     stale = sorted({path for pattern in LEGACY_EXTENSION_PATTERNS for path in root.glob(pattern)})
     registry = root / "extensions.json"
-    entries = json.loads(registry.read_text()) if registry.exists() else []
+    entries = json.loads(registry.read_text(encoding="utf-8")) if registry.exists() else []
     kept = [entry for entry in entries if entry.get("identifier", {}).get("id", "").lower()
             != "jfwooten4.scm-toolkit-workspace-search"]
     changed = bool(stale) or kept != entries

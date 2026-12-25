@@ -1,6 +1,6 @@
 # Sweetiebot SCM
 
-Sweetiebot extends **Visual Studio Code on macOS** with Source Control controls, managed Git worktrees, local Ollama features, semantic workspace search, and GitHub pull-request workflows. It builds around the installed VS Code Git extension rather than replacing Git.
+Sweetiebot extends **Visual Studio Code on macOS and Windows** with Source Control controls, managed Git worktrees, local Ollama features, semantic workspace search, and GitHub pull-request workflows. It builds around the installed VS Code Git extension rather than replacing Git.
 
 **Start with the Sweetiebot Settings gear beside the Source Control message field.**
 
@@ -9,6 +9,23 @@ VS Code settings now use the `sweetiebot.*` prefix instead of `scmToolkit.*`. At
 ## Artwork
 
 The bulk-merge completion page displays the full cannon illustration by [Cerberus (@fcolumnare)](https://x.com/fcolumnare/status/1952740544443998252) as its window background. The bundled image is `assets/imgs/bulk-merge-cannon.jpeg`; other source credits are documented in [assets/imgs/README.md](assets/imgs/README.md). Third-party artwork is excluded from this repository's AGPL-3.0 license, and inclusion does not imply the artist granted a license.
+
+## Windows installation
+
+Install Git for Windows, Python 3.10 or newer, and desktop VS Code. Make sure `git`, `python`, and `code` are on PATH. Close VS Code before applying the patches. Double-click `scripts/install.cmd` or run these commands from PowerShell in the checkout.
+
+```powershell
+python scripts/install.py --check
+python scripts/install.py
+```
+
+The installer uses the VS Code installation selected by `code.cmd`. For a different installation, pass `--app` with the directory containing `Code.exe`. Restart VS Code and open Source Control. Automatic Codex patching targets the registered stable release. Keep VS Code's Git executable set to Git for Windows. Sweetiebot runs its Python wrapper through Python on Windows.
+
+Windows uses the shared Ollama queue, including model prewarming, cancellation, memory admission, and residency reporting. Enable local-only Ollama with `OLLAMA_NO_CLOUD=1`. The model picker is at `~/.local/bin/scm-toolkit-models.pyw` and requires Python's Tk support. Windows uses Ollama for local inference. Core ML and the Apple Neural Engine require Apple hardware.
+
+Windows Task Scheduler handles background commit recovery and optional repository sync. GitHub App keys use Windows Data Protection for the signed-in account. Workspace Search and sensitive-content scanning use Windows OCR for PDF pages and images. OCR requires a Windows recognition language. The isolated Brave profile uses a separate sign-in and a snapshot of the checkout.
+
+Run `python scripts/install.py --uninstall` with VS Code closed to remove the installation.
 
 ## Docs
 > [!IMPORTANT]
@@ -136,7 +153,7 @@ The Git wrapper is installed as `~/.local/bin/scm-toolkit-git`. If setting `git.
 
 Commit instructions are read from `~/.config/sweetiebot/commit-instructions.md`; the shared starter lives at `assets/commit-instructions.md`. They guide the title style without changing what was actually staged. The model can generate descriptions on the default branch; detailed descriptions on other branches are a separate opt-in setting.
 
-**Commit and Commit & Push save locally before title generation.** Sweetiebot uses a temporary title for blank messages, finalizes titles in order, and pushes only after finalization when requested. A macOS login agent can recover unfinished work while VS Code is closed if the Mac is awake and the user remains logged in. Use the recorded recovery information before modifying a branch with unresolved placeholder jobs. Recovery safeguards also cover unfinished legacy jobs.
+**Commit and Commit & Push save locally before title generation.** Sweetiebot uses a temporary title for blank messages, finalizes titles in order, and pushes only after finalization when requested. A macOS login agent or a Windows scheduled task can recover unfinished work while VS Code is closed if the computer is awake and the user remains logged in. Use the recorded recovery information before modifying a branch with unresolved placeholder jobs. Recovery safeguards also cover unfinished legacy jobs.
 
 Git hooks, GPG signing, staged/unstaged selection, and remote branch rules still apply. A preflight checks GitHub size limits for automatically generated commits. An oversized individual file requires explicit action; GitHub's diff-view limits are warnings rather than evidence that a commit is safe to split. **Normalize staged whitespace** controls eligible added-line trailing whitespace and final newlines independently of title generation.
 
@@ -184,7 +201,7 @@ VS Code can initially open managed workspaces in **Restricted Mode**. Sweetiebot
 
 ### Sync and cleanup
 
-**Automatically pull clean branches** uses guarded fast-forward behavior when possible, without silently merging divergent history. **Sync recent repositories every 15 minutes** is a separate opt-in macOS background job for eligible clean main checkouts; it skips unpublished edits and divergent branches.
+**Automatically pull clean branches** uses guarded fast-forward behavior when possible, without silently merging divergent history. **Sync recent repositories every 15 minutes** is a separate opt-in background job for eligible clean main checkouts; it skips unpublished edits and divergent branches.
 
 Automatic merged-branch and managed-workspace cleanup are independent settings. Cleanup requires an eligible clean worktree and verified merge evidence; dirty workspaces, unknown files, or other active references prevent deletion. It does not scan arbitrary user directories for removal. Inspect **Output → Sweetiebot Workspace Cleanup** for the recorded result. Do not manually delete registered Git worktrees without using Git's worktree commands.
 
@@ -283,6 +300,6 @@ PYTHONPATH=scripts python3 -m unittest discover -s tests -t . -p '*.py'
 python3 scripts/install.py --check
 ```
 
-The installer compatibility check needs a suitable macOS VS Code installation; it is not a portable CI test on Linux. Refer to [the scripts guide](scripts/README.md) and current workflows for further test commands.
+The installer compatibility check needs a supported desktop VS Code installation; it is not a portable CI test on Linux. Refer to [the scripts guide](scripts/README.md) and current workflows for further test commands.
 
 The settings definitions live in `scripts/settings/ui.py` with persisted Git settings in `scripts/settings/store.py`. Keep this README focused on installation, navigation, and everyday behavior. Git history retains the old, release-by-release implementation details without presenting them as current user instructions.

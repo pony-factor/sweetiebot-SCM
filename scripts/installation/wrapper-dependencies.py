@@ -74,6 +74,12 @@ def runtime_sources(directory):
             if not resource.is_file():
                 raise RuntimeError(f"Git wrapper resource is missing: {filename}")
             sources[filename] = resource
+    if "sensitive_media" in modules:
+        helper = source_path(directory, "sensitive-media.ps1")
+        if helper.is_file():
+            sources["sensitive-media.ps1"] = helper
+        elif os.name == "nt":
+            raise RuntimeError("Windows media helper is missing.")
     return dict(sorted(sources.items()))
 
 

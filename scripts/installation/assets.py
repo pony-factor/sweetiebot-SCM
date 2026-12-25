@@ -50,7 +50,7 @@ def runtime_files(source_root: Path, *, allow_missing: bool = False) -> dict[Pat
     Partial updater fixtures may omit extension/; real installs may not.
     """
     root = Path(source_root)
-    if root.is_symlink():
+    if root.is_symlink() or getattr(root, "is_junction", lambda: False)():
         raise ValueError(f"Invalid symlinked extension source directory: {root}")
     if allow_missing and not root.exists():
         return {}
@@ -61,7 +61,7 @@ def runtime_files(source_root: Path, *, allow_missing: bool = False) -> dict[Pat
         relative = source.relative_to(root)
         if not include_runtime_relative(relative):
             continue
-        if source.is_symlink():
+        if source.is_symlink() or getattr(source, "is_junction", lambda: False)():
             raise ValueError(f"Refusing symlinked extension asset: {source}")
         if source.is_file():
             files[relative] = source

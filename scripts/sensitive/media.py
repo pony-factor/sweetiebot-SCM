@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from contextlib import nullcontext
 from dataclasses import dataclass, replace
-import fcntl
 import hashlib
 from io import BytesIO
 import json
@@ -18,6 +17,15 @@ import time
 from xml.etree import ElementTree
 from zipfile import BadZipFile, ZipFile
 
+if __name__ == "__main__":
+    folder = Path(__file__).resolve().parent
+    if not (folder / "importaliases.py").is_file():
+        folder = folder.parent
+    sys.path.insert(0, str(folder))
+    import importaliases
+    importaliases.install()
+
+import file_lock as fcntl
 from importaliases import script_directory, source_path
 from sensitive_context import ContextUnavailable, LocalOllama, reuse_inference
 from sensitive_cache import evidence_report, evidence_rows
@@ -157,6 +165,14 @@ class NativeMedia:
         return binary
 
     def extract(self, kind, data, offset=0):
+        if sys.platform == "win32":
+            helper = source_path(script_directory(__file__), "sensitive-media.ps1")
+            powershell = Path(os.environ["SystemRoot"]) / "System32/WindowsPowerShell/v1.0/powershell.exe"
+            args = [str(powershell), "-NoProfile", "-NonInteractive", "-File", str(helper),
+                    "-Kind", kind, "-Offset", str(offset)]
+            if self.render_images:
+                args.append("-Render")
+            return self.run_extractor(args, data)
         args = [str(self.executable()), kind]
         if offset:
             args.extend(('--offset', str(offset)))
@@ -452,3 +468,33 @@ def scan_visuals(visuals, model, endpoint, recover, report, *, evidence=None):
         report.issues.add('vision-time-limit')
     except (OSError, RuntimeError, ValueError, TypeError):
         report.issues.add('vision-ollama-unavailable')
+
+
+def extract_document(path):
+    """Read bounded local document text for Workspace Search without inspecting metadata."""
+    path = Path(path)
+    with path.open('rb') as stream:
+        data = stream.read(MEDIA_BYTES + 1)
+    if len(data) > MEDIA_BYTES:
+        return ''
+    kind = media_kind(str(path), data)
+    if kind == 'office':
+        return '\n'.join(office_xml(content)[0]
+                         for _, content, embedded, metadata in archive_members(data, set())
+                         if not embedded and not metadata)
+    if kind == 'pdf' and sys.platform == 'win32':
+        native = NativeMedia(Path.home(), time.monotonic() + 25, False)
+        pages = []
+        offset = 0
+        while offset < 100:
+            result = native.extract(kind, data, offset)
+            pages.extend(page.get('ocr', '') for page in result['pages'])
+            if 'nextOffset' not in result:
+                break
+            offset = result['nextOffset']
+        return '\n'.join(pages)
+    return ''
+
+
+if __name__ == "__main__" and len(sys.argv) == 3 and sys.argv[1] == "--extract-document":
+    sys.stdout.buffer.write(extract_document(sys.argv[2]).encode("utf-8"))

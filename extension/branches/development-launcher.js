@@ -85,7 +85,7 @@ async function launchIsolatedBrave(vscode, root, repository, config, run = promi
   const args = [path.join(__dirname, 'seed-brave-profile.py'), root, repository, config.url];
   if (source) args.push(source);
   try {
-    await run('python3', args, { timeout: 30000 });
+    await run(require('../ui/python-runtime').resolvePythonExecutable(), args, { timeout: 30000 });
   } catch (error) {
     const message = error.stderr?.trim();
     if ([
@@ -98,16 +98,30 @@ async function launchIsolatedBrave(vscode, root, repository, config, run = promi
   }
 }
 
-async function openRegularBrave(vscode, root, url, run = promisify(execFile)) {
+async function openRegularBrave(vscode, root, url, run = promisify(execFile), platform = process.platform) {
   const action = await vscode.window.showQuickPick([
     { label: 'Open test page', description: 'Use the regular Brave profile with this checkout already loaded', kind: 'open' },
     { label: 'Set up checkout in Brave', description: 'Copy the checkout path and open Brave Extensions', kind: 'setup' }
   ], { placeHolder: 'Use your existing Brave settings and sign-ins' });
+  const open = async target => {
+    if (platform !== 'win32') return run('/usr/bin/open', ['-a', 'Brave Browser', target]);
+    for (const folder of [process.env.LOCALAPPDATA, process.env.ProgramFiles, process.env['ProgramFiles(x86)']]) {
+      if (!folder) continue;
+      const brave = path.join(folder, 'BraveSoftware', 'Brave-Browser', 'Application', 'brave.exe');
+      if (await fs.stat(brave).then(stat => stat.isFile(), () => false)) {
+        const child = require('node:child_process').spawn(brave, [target], { detached: true, stdio: 'ignore' });
+        await new Promise((resolve, reject) => { child.once('spawn', resolve); child.once('error', reject); });
+        child.unref();
+        return;
+      }
+    }
+    throw new Error('Brave Browser is not installed.');
+  };
   if (action?.kind === 'open') {
-    await run('/usr/bin/open', ['-a', 'Brave Browser', url]);
+    await open(url);
   } else if (action?.kind === 'setup') {
     await vscode.env.clipboard.writeText(root);
-    await run('/usr/bin/open', ['-a', 'Brave Browser', 'brave://extensions/']);
+    await open('brave://extensions/');
     vscode.window.showInformationMessage(
       'Checkout path copied. In Brave Extensions, disable the other copy of this extension, then use Load unpacked to select the checkout. Launch the preset again to open the test page.');
   }
@@ -173,7 +187,7 @@ function registerDevelopmentLauncher(vscode, context) {
       { label: 'Localhost server', kind: 'server', description: 'Run a command and open a local URL when ready' },
       { label: 'Custom process', kind: 'process', description: 'Run a command in a task terminal' }
     ];
-    if (process.platform === 'darwin' && extension)
+    if (['darwin', 'win32'].includes(process.platform) && extension)
       choices.unshift(
         { label: 'Isolated Brave extension', kind: 'brave', description: 'Test this checkout with the repository’s separate Brave profile' },
         { label: 'Regular Brave profile', kind: 'brave', braveProfile: 'regular', description: 'Use existing Brave extensions, settings, and sign-ins' }
@@ -187,6 +201,7 @@ function registerDevelopmentLauncher(vscode, context) {
       const url = new URL(input);
       if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password) throw new Error('Enter an HTTP(S) URL without credentials.');
       if (browser === 'regular') return { kind: 'brave', url: url.href, braveProfile: 'regular' };
+      if (process.platform === 'win32') return { kind: 'brave', url: url.href, copyBraveCookies: false };
       const modes = [
         { label: 'Separate sign-in (default)', description: 'Keep the checkout profile independent', copyBraveCookies: false },
         { label: 'Copy normal Brave login cookies', description: 'Seed a fresh repository profile, including your ChatGPT sign-in', copyBraveCookies: true }
@@ -254,8 +269,8 @@ function registerDevelopmentLauncher(vscode, context) {
         await context.globalState.update(key, config);
       }
       if (config.kind === 'brave') {
-        if (process.platform !== 'darwin' || ![2, 3].includes((await readJson(root, 'manifest.json'))?.manifest_version))
-          throw new Error('The Brave preset requires a macOS browser-extension checkout.');
+        if (!['darwin', 'win32'].includes(process.platform) || ![2, 3].includes((await readJson(root, 'manifest.json'))?.manifest_version))
+          throw new Error('The Brave preset requires a browser-extension checkout.');
         if (config.braveProfile === 'regular') {
           await openRegularBrave(vscode, root, config.url);
           return;

@@ -6,7 +6,6 @@ from contextvars import ContextVar
 import ctypes
 import errno
 import hashlib
-import fcntl
 import json
 import math
 import os
@@ -19,6 +18,12 @@ import subprocess
 import sys
 import threading
 import time
+
+if Path(__file__).resolve().parent.name == "inference":
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import importaliases
+importaliases.install()
+import file_lock as fcntl
 
 VERSION = 1
 MAX_FRAME = 16 * 1024 * 1024
@@ -330,6 +335,9 @@ def process_info(pid):
     if type(pid) is not int or pid <= 0:
         return None
     try:
+        if sys.platform == 'win32':
+            import windows_manager
+            return windows_manager.process_info(pid)
         if sys.platform.startswith('linux'):
             raw = (Path('/proc') / str(pid) / 'stat').read_text(encoding='utf-8')
             end = raw.rfind(')')
@@ -650,6 +658,8 @@ def request_cancelled():
     try:
         # The protocol permits exactly one request per connection. Readability
         # after its frame means EOF, reset, or unexpected additional input.
+        if os.name == "nt":
+            return connection.poll(0)
         return bool(select.select([connection], [], [], 0)[0])
     except (OSError, ValueError):
         return True
@@ -798,6 +808,9 @@ def serve_forever(server, handlers, stop, timeout=DEFAULT_TIMEOUT, *, authorize,
 
 def request(operation, payload, timeout=DEFAULT_TIMEOUT, *, socket_path=None):
     """Return the operation result unchanged; consumers own output validation."""
+    if os.name == "nt":
+        import windows_manager
+        return windows_manager.request(operation, payload, timeout)
     message = {'version': VERSION, 'operation': operation, 'payload': payload}
     if not valid_request(message):
         raise IPCError('Invalid inference IPC request')
@@ -901,6 +914,9 @@ def serve_restart_control(server, stop, trusted_root):
 
 def restart_manager(*, socket_path=None, trusted_root=None):
     """Request a graceful restart of an existing manager in this launch tree."""
+    if os.name == "nt":
+        import windows_manager
+        return windows_manager.restart()
     root = trusted_root if trusted_root is not None else trusted_launch_root()
     if not is_trusted_descendant(os.getpid(), *root):
         raise IPCError("The inference manager belongs to another launch tree")
@@ -986,6 +1002,9 @@ def ensure_manager(*, socket_path=None, command=None, startup_timeout=5,
 def request_manager(operation, payload, timeout=DEFAULT_TIMEOUT, *, socket_path=None,
                     startup_timeout=5, command=None):
     """Ensure the trusted launch tree's manager is listening, then dispatch once."""
+    if os.name == "nt":
+        import windows_manager
+        return windows_manager.request(operation, payload, timeout, startup_timeout)
     trusted_root = trusted_launch_root() if command is None else None
     path = Path(socket_path) if socket_path is not None else endpoint(trusted_root)
     path = ensure_manager(

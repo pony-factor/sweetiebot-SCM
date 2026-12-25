@@ -21,7 +21,7 @@ const scanner = () => {
 function pythonExecutable() {
   const runtime = path.join(__dirname, '../ui/python-runtime.js');
   if (existsSync(runtime)) return require(runtime).resolvePythonExecutable();
-  return process.env.SWEETIEBOT_PUSH_PYTHON || 'python3';
+  return process.env.SWEETIEBOT_PUSH_PYTHON || (process.platform === 'win32' ? 'python' : 'python3');
 }
 
 const defaultGit = () => process.env.SCM_TOOLKIT_REAL_GIT || (existsSync('/usr/bin/git') ? '/usr/bin/git' : 'git');

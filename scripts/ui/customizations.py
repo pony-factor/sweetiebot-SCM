@@ -53,13 +53,13 @@ def promotions(source, enabled):
         source = before + after
     if not enabled:
         return source
-    payload = (codex_composer.ASSET.parent.parent / 'hide/promotions.js').read_text()
+    payload = (codex_composer.ASSET.parent.parent / 'hide/promotions.js').read_text(encoding="utf-8")
     return source + PROMOTIONS_START + codex_composer.runtime_payload('promotion filter', payload) + PROMOTIONS_END
 
 
 def webview_modules(index):
     modules = ModuleScripts()
-    modules.feed(index.read_text())
+    modules.feed(index.read_text(encoding="utf-8"))
     return [index.parent / 'assets' / name for name in dict.fromkeys(modules.names)]
 
 
@@ -73,7 +73,7 @@ def window_label(source, label):
     if label == 'Codex':
         return source
     label = codex_label._validate_label(label)
-    payload = (codex_composer.ASSET.parent.parent / 'window-label.js').read_text().replace(
+    payload = (codex_composer.ASSET.parent.parent / 'window-label.js').read_text(encoding="utf-8").replace(
         '__SCM_TOOLKIT_CODEX_WINDOW_LABEL__', json.dumps(label))
     return source + LABEL_START + codex_composer.runtime_payload('window label', payload) + LABEL_END
 
@@ -84,7 +84,7 @@ def plan(extension, settings, companion=None):
 
     def add(path, transform):
         path = Path(path)
-        old, current = patches.get(path, (path.read_text() if path.exists() else None, None))
+        old, current = patches.get(path, (path.read_text(encoding="utf-8") if path.exists() else None, None))
         if current is None:
             current = old
         patches[path] = (old, transform(current))
@@ -131,24 +131,24 @@ def plan(extension, settings, companion=None):
     companion = Path(companion) if companion is not None else workspace_search.extension_destination()
     if (companion / 'package.json').is_file():
         add(companion / 'package.json', lambda old: workspace_search.transform_view_manifest(old, settings))
-        add(companion / 'media/efs.svg', lambda _: workspace_search.source_files()[Path('media/efs.svg')].read_text())
+        add(companion / 'media/efs.svg', lambda _: workspace_search.source_files()[Path('media/efs.svg')].read_text(encoding="utf-8"))
     return [(path, old, new) for path, (old, new) in patches.items() if old != new]
 
 
 def apply(patches):
     for path, old, _ in patches:
-        if (path.read_text() if path.exists() else None) != old:
+        if (path.read_text(encoding="utf-8") if path.exists() else None) != old:
             raise RuntimeError('Installed UI changed during validation; retry.')
     written = []
     try:
         for path, old, new in patches:
             path.parent.mkdir(parents=True, exist_ok=True)
             written.append((path, old))
-            path.write_text(new)
+            path.write_text(new, encoding="utf-8", newline="")
     except OSError:
         for path, old in reversed(written):
             if old is None:
                 path.unlink(missing_ok=True)
             else:
-                path.write_text(old)
+                path.write_text(old, encoding="utf-8", newline="")
         raise

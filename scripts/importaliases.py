@@ -10,6 +10,7 @@ from pathlib import Path
 # Source-only groups retain the established flat runtime/import names.
 CODEX_SOURCES = frozenset({
     "codex-button-icon.py",
+    "codex-bundles.py",
     "codex-cannon.py",
     "codex-colors.py",
     "codex-composer-layout.py",
@@ -50,6 +51,7 @@ GROUPED_SOURCES = {
     "sensitive-local.py": "sensitive/local.py",
     "sensitive-media.py": "sensitive/media.py",
     "sensitive-media.swift": "sensitive/media.swift",
+    "sensitive-media.ps1": "sensitive/media.ps1",
     "sensitive-policy-settings.py": "sensitive/policy-settings.py",
     "sensitive-policy.py": "sensitive/policy.py",
     "sensitive-scan.py": "sensitive/scan.py",
@@ -57,6 +59,7 @@ GROUPED_SOURCES = {
     "push-protection.py": "sensitive/push-protection.py",
     "inference-ipc.py": "inference/ipc.py",
     "inference-manager.py": "inference/manager.py",
+    "windows-manager.py": "inference/windows-manager.py",
     "inference-model-aliases.py": "models/aliases.py",
     "inference-request-schema.json": "inference/request-schema.json",
     "inference-runner-identity.py": "inference/request-runner-identity.py",

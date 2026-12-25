@@ -32,12 +32,13 @@ const sandbox = vm.createContext({
   setTimeout(fn, delay) { delays.push(delay); timers.set(++timerId, fn); return timerId; },
   clearTimeout(id) { timers.delete(id); },
   require(name) {
-    if (name === 'path') return path;
+    if (name === 'path') return path.posix;
     if (name === 'os') return { homedir() { return '/test-home'; } };
     if (name === 'fs') return {
       existsSync(file) { assert.equal(file, '/test-home/.config/sweetiebot/pause-app-repair'); return paused; },
       unlinkSync(file) { assert.equal(file, '/test-home/.config/sweetiebot/pause-app-repair'); paused = false; }
     };
+    if (name === '../ui/python-runtime') return { resolvePythonExecutable() { return 'python3'; } };
     if (name === '../ui/runtime-revision') return { runtimeRevision() { return revision; } };
     if (name === '../ui/extension-cache') return { invalidateUserExtensionCache() { invalidations++; return true; } };
     if (name === '../ui/reload-guard') return require('../../extension/ui/reload-guard');

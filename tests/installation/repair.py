@@ -27,6 +27,10 @@ from tests.installation.install import GIT_MODEL_FIXTURE, workbench_fixture
 
 class RepairTests(unittest.TestCase):
     def setUp(self):
+        # These fixtures exercise the macOS exec and application bundle layout.
+        platform = patch.object(repair, "WINDOWS", False)
+        platform.start()
+        self.addCleanup(platform.stop)
         self.real_restore_core = repair.restore_core
         core = patch.object(repair, 'restore_core')
         self.restore_core = core.start()
@@ -34,6 +38,14 @@ class RepairTests(unittest.TestCase):
         jobs = patch.object(install, 'resume_stalled_background_jobs', return_value=False)
         jobs.start()
         self.addCleanup(jobs.stop)
+
+    def test_windows_install_holds_lock_until_child_finishes(self):
+        with tempfile.TemporaryDirectory() as directory, patch.object(repair, "WINDOWS", True), \
+                patch.object(repair, "sweetiebot_data", return_value=Path(directory)), \
+                patch.object(repair, "prepare_update", return_value=None), \
+                patch.object(repair.subprocess, "call", return_value=0) as child:
+            self.assertEqual(repair.repair(["--app", "C:/VS Code"]), 0)
+            self.assertEqual(child.call_args.args[0][-3:], ["--repair", "--app", "C:/VS Code"])
 
     def test_local_core_repair_precedes_remote_check(self):
         events = []
@@ -65,13 +77,14 @@ class RepairTests(unittest.TestCase):
     def test_repair_restores_workbench_and_stale_runtime_tools(self):
         with tempfile.TemporaryDirectory() as directory, ExitStack() as stack:
             root = Path(directory)
+            stack.enter_context(patch.object(Path, 'home', return_value=root))
             js, css = root / 'workbench.js', root / 'workbench.css'
             js.write_text(workbench_fixture())
             css.write_text('base')
             # Test the native Git patch against a temporary application bundle
             # rather than relying on a macOS VS Code installation in CI.
             app = root / 'Code.app'
-            git_extension = app / 'Contents/Resources/app/extensions/git/dist/main.js'
+            git_extension = install.app_resources(app) / 'extensions/git/dist/main.js'
             git_extension.parent.mkdir(parents=True)
             git_extension.write_text(
                 'class Repository{async commit(e,t=Object.create(null)){'
@@ -87,6 +100,8 @@ class RepairTests(unittest.TestCase):
             )
             stack.enter_context(patch('sys.argv', ['install.py', '--repair', '--app', str(app)]))
             stack.enter_context(patch.object(install, 'application_paths', side_effect=lambda _app: ('test', [js, css])))
+            stack.enter_context(patch.object(install, "registered_codex_extension", return_value=None))
+            stack.enter_context(patch.object(install, "migrate_legacy_git_settings"))
             stack.enter_context(patch.object(install, 'load_settings', return_value=dict(toolkit_settings.DEFAULT_SETTINGS)))
             stack.enter_context(patch.object(install.github_pr, 'patch_files', return_value=[]))
             stack.enter_context(patch.object(install.browser_pr, 'patch_files', return_value=[]))
@@ -133,7 +148,8 @@ class RepairTests(unittest.TestCase):
             picker_path.write_text('stale installed picker')
             install.main()
             self.assertEqual(picker_path.read_bytes(), (install.HERE / 'models' / 'picker.py').read_bytes())
-            self.assertTrue(picker_path.stat().st_mode & 0o111)
+            if os.name != "nt":
+                self.assertTrue(picker_path.stat().st_mode & 0o111)
 
     def test_bundled_repair_has_workbench_assets(self):
         sources = workspace_search.source_files()
@@ -253,16 +269,19 @@ class RepairTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory, patch.object(Path, 'home', return_value=Path(directory)):
             root = Path(directory)
             app = root / 'Code.app'
-            product = app / 'Contents/Resources/app/product.json'
+            product = install.app_resources(app) / 'product.json'
             product.parent.mkdir(parents=True)
             product.write_text('{"nameShort":"Code"}')
             cache = root / 'Library/Application Support/Code/CachedExtensions'
             cache.mkdir(parents=True)
             (cache / 'user').write_text('old manifest scan')
             (cache / 'builtin').write_text('preserved')
-            install.invalidate_extension_cache(app)
+            with patch.object(install, 'user_data', return_value=cache.parent.parent):
+                install.invalidate_extension_cache(app)
             self.assertFalse((cache / 'user').exists())
             self.assertTrue((cache / 'builtin').exists())
+            if os.name == 'nt':
+                return
             (cache / 'user').symlink_to(cache / 'builtin')
             install.invalidate_extension_cache(app)
             self.assertTrue((cache / 'user').is_symlink())

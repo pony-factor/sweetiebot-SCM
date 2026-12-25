@@ -22,7 +22,9 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
+from platform_paths import sweetiebot_data
 
 SERVICE = b"com.sweetiebot.github-apps"
 ROLES = {"kefania", "lindsey"}
@@ -62,13 +64,55 @@ def app_status():
                       "slug": slug,
                       "keyStored": git_setting(role + "-app-keychain") == "true"}
     return {"mode": git_setting("github-app-identity-mode") or "legacy",
-            "keychainAvailable": sys.platform == "darwin",
+            "keychainAvailable": sys.platform in ("darwin", "win32"),
             "apps": apps}
+
+
+def windows_protect(data, *, decrypt=False):
+    """Use the current Windows user's DPAPI profile, without prompts or plaintext files."""
+    class Blob(ctypes.Structure):
+        _fields_ = [("size", ctypes.c_uint32), ("data", ctypes.c_void_p)]
+
+    buffer = ctypes.create_string_buffer(data)
+    source = Blob(len(data), ctypes.addressof(buffer))
+    result = Blob()
+    crypt = ctypes.windll.crypt32
+    operation = crypt.CryptUnprotectData if decrypt else crypt.CryptProtectData
+    if not operation(ctypes.byref(source), None, None, None, None, 1, ctypes.byref(result)):
+        raise RuntimeError("Windows could not access the protected App key.")
+    try:
+        return ctypes.string_at(result.data, result.size)
+    finally:
+        ctypes.memset(result.data, 0, result.size)
+        ctypes.windll.kernel32.LocalFree(ctypes.c_void_p(result.data))
+
+
+def windows_key_path(role):
+    if role not in ROLES:
+        raise ValueError("Unknown App role.")
+    directory = sweetiebot_data() / "GitHub Apps"
+    path = directory / (role + ".dpapi")
+    if directory.is_symlink() or path.is_symlink():
+        raise RuntimeError("Invalid App key location.")
+    return path
+
+
+def save_windows_key(role, data):
+    path = windows_key_path(role)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    encrypted = windows_protect(data)
+    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as stream:
+        temporary = Path(stream.name)
+        stream.write(encrypted)
+    try:
+        temporary.replace(path)
+    finally:
+        temporary.unlink(missing_ok=True)
 
 
 def store_key(role, key):
     """Pass key bytes directly to Keychain Services, never argv, files or logs."""
-    if role not in ROLES or sys.platform != "darwin":
+    if role not in ROLES or sys.platform not in ("darwin", "win32"):
         raise ValueError("Secure App credential storage currently requires macOS Keychain.")
     data = key.encode("utf-8")
     if len(data) > 32768 or not re.fullmatch(
@@ -82,6 +126,8 @@ try {
 """, input=data, capture_output=True, timeout=10)
     if validation.returncode:
         raise ValueError("Choose a valid RSA GitHub App private key (2048 bits or larger).")
+    if sys.platform == "win32":
+        return save_windows_key(role, data)
     security = ctypes.CDLL("/System/Library/Frameworks/Security.framework/Security")
     core = ctypes.CDLL("/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation")
     pointer = ctypes.c_void_p
@@ -123,7 +169,8 @@ def save_app(values):
     git_setting(role + "-app-slug", slug)
     if key:
         git_setting(role + "-app-keychain", "true")
-    return {"message": "App settings saved." + (" Private key stored in macOS Keychain." if key else ""),
+    storage = "Windows user protection" if sys.platform == "win32" else "macOS Keychain"
+    return {"message": "App settings saved." + (f" Private key stored with {storage}." if key else ""),
             **app_status()}
 
 
@@ -176,3 +223,15 @@ check().then(
         # Authentication module emits fixed, credential-free messages.
         raise RuntimeError(payload.get("error", "App authentication failed."))
     return {"message": "Connected as " + payload["login"] + " for " + repository + "."}
+
+
+if __name__ == "__main__" and sys.platform == "win32":
+    if len(sys.argv) != 3 or sys.argv[1] != "--read-protected-key":
+        raise SystemExit(2)
+    try:
+        path = windows_key_path(sys.argv[2])
+        if path.stat().st_size > 65536:
+            raise ValueError("Invalid protected key.")
+        sys.stdout.buffer.write(windows_protect(path.read_bytes(), decrypt=True))
+    except (OSError, RuntimeError, ValueError):
+        raise SystemExit(1) from None

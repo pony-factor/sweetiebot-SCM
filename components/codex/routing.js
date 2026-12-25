@@ -7,6 +7,7 @@ const os = require("node:os");
 const { randomBytes, timingSafeEqual } = require("node:crypto");
 
 const PREFIX = "celestai-route-";
+const WINDOWS_PIPE = "\\\\.\\pipe\\celestai-route-";
 const MAX_BYTES = 700000;
 const TTL = 60 * 60 * 1000;
 const TIMEOUT = 35000;
@@ -20,10 +21,10 @@ function matchesToken(expected, received) {
 }
 
 async function createRoute(target, backend) {
-  if (!targetValid(target) || process.platform === "win32" || typeof process.getuid !== "function") throw Error("Local route unavailable");
-  const parent = await fs.realpath(os.tmpdir());
-  const directory = await fs.mkdtemp(path.join(parent, PREFIX));
-  const socketPath = path.join(directory, "chat.sock");
+  const windows = process.platform === "win32";
+  if (!targetValid(target) || (!windows && typeof process.getuid !== "function")) throw Error("Local route unavailable");
+  const directory = windows ? null : await fs.mkdtemp(path.join(await fs.realpath(os.tmpdir()), PREFIX));
+  const socketPath = windows ? WINDOWS_PIPE + randomBytes(32).toString("hex") : path.join(directory, "chat.sock");
   const token = randomBytes(32).toString("hex");
   const sockets = new Set();
   let closed = false, timer, server;
@@ -32,11 +33,14 @@ async function createRoute(target, backend) {
     closed = true;
     clearTimeout(timer);
     for (const socket of sockets) socket.destroy();
-    if (server?.listening) server.close(() => { void fs.rm(directory, { recursive: true, force: true }).catch(() => {}); });
-    else void fs.rm(directory, { recursive: true, force: true }).catch(() => {});
+    const cleanup = () => {
+      if (directory) void fs.rm(directory, { recursive: true, force: true }).catch(() => {});
+    };
+    if (server?.listening) server.close(cleanup);
+    else cleanup();
   };
   try {
-    await fs.chmod(directory, 0o700);
+    if (directory) await fs.chmod(directory, 0o700);
     if (Buffer.byteLength(socketPath) > 100) throw Error("Local socket path is too long");
     server = net.createServer(socket => {
       if (closed || sockets.size >= 4) { socket.destroy(); return; }
@@ -75,7 +79,7 @@ async function createRoute(target, backend) {
       server.listen(socketPath, () => { server.removeListener("error", reject); resolve(); });
     });
     server.on("error", close);
-    await fs.chmod(socketPath, 0o600);
+    if (directory) await fs.chmod(socketPath, 0o600);
     timer = setTimeout(close, TTL);
     timer.unref();
     return { handle: { ...target, socketPath, token }, close, get closed() { return closed; } };
@@ -88,14 +92,19 @@ async function routeRequest(route, type, text, requestId) {
   if (!targetValid(route) || !tokenValid(route.token) || typeof route.socketPath !== "string" ||
       !["status", "send", "dispatch", "dispatchStatus"].includes(type) || (sends && !validText(text)) || (tracked && !validId(requestId))) return { status: "invalid" };
   try {
-    const parent = await fs.realpath(os.tmpdir());
-    const directory = path.dirname(route.socketPath);
-    if (path.dirname(directory) !== parent || !/^celestai-route-[A-Za-z0-9]+$/.test(path.basename(directory)) ||
-        path.basename(route.socketPath) !== "chat.sock") return { status: "invalid" };
-    const [dir, socket] = await Promise.all([fs.lstat(directory), fs.lstat(route.socketPath)]);
-    const uid = process.getuid();
-    if (!dir.isDirectory() || dir.uid !== uid || (dir.mode & 0o077) !== 0 ||
-        !socket.isSocket() || socket.uid !== uid || (socket.mode & 0o077) !== 0) return { status: "unavailable" };
+    if (process.platform === "win32") {
+      if (!route.socketPath.startsWith(WINDOWS_PIPE) ||
+          !tokenValid(route.socketPath.slice(WINDOWS_PIPE.length))) return { status: "invalid" };
+    } else {
+      const parent = await fs.realpath(os.tmpdir());
+      const directory = path.dirname(route.socketPath);
+      if (path.dirname(directory) !== parent || !/^celestai-route-[A-Za-z0-9]+$/.test(path.basename(directory)) ||
+          path.basename(route.socketPath) !== "chat.sock") return { status: "invalid" };
+      const [dir, socket] = await Promise.all([fs.lstat(directory), fs.lstat(route.socketPath)]);
+      const uid = process.getuid();
+      if (!dir.isDirectory() || dir.uid !== uid || (dir.mode & 0o077) !== 0 ||
+          !socket.isSocket() || socket.uid !== uid || (socket.mode & 0o077) !== 0) return { status: "unavailable" };
+    }
     const payload = JSON.stringify({ token: route.token, cwd: route.cwd, threadId: route.threadId, type, ...(sends ? { text } : {}), ...(tracked ? { requestId } : {}) }) + "\n";
     if (Buffer.byteLength(payload) > MAX_BYTES) return { status: "invalid" };
     return await new Promise(resolve => {

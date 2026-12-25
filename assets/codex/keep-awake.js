@@ -1,6 +1,6 @@
 // Observe activity inside the Codex host without reading conversation contents.
 function scmToolkitRegisterCodexKeepAwake(connection, vscode, defaultEnabled) {
-    if (process.platform !== 'darwin') return { dispose() {} };
+    if (!['darwin', 'win32'].includes(process.platform)) return { dispose() {} };
     const { spawn } = require('child_process');
     const active = new Map();
     let child;
@@ -24,7 +24,8 @@ function scmToolkitRegisterCodexKeepAwake(connection, vscode, defaultEnabled) {
         try {
             // User activity also postpones the screensaver. Renew before its
             // bounded assertion expires; -w releases it after a host crash.
-            const spawned = spawn('/usr/bin/caffeinate', ['-d', '-i', '-u', '-t', '30', '-w', String(process.pid)], { stdio: 'ignore' });
+            const spawned = process.platform === 'win32' ? spawnWindowsAwake(spawn) :
+                spawn('/usr/bin/caffeinate', ['-d', '-i', '-u', '-t', '30', '-w', String(process.pid)], { stdio: 'ignore' });
             child = spawned;
             renewal = setTimeout(() => {
                 stop();
@@ -33,11 +34,11 @@ function scmToolkitRegisterCodexKeepAwake(connection, vscode, defaultEnabled) {
             renewal.unref?.();
             spawned.on('error', () => {
                 if (child === spawned) child = undefined;
-                void vscode.window.showWarningMessage('Unable to keep this Mac awake while Codex works.');
+                void vscode.window.showWarningMessage('Unable to keep this computer awake while Codex works.');
             });
             spawned.on('exit', () => { if (child === spawned) child = undefined; });
         } catch {
-            void vscode.window.showWarningMessage('Unable to keep this Mac awake while Codex works.');
+            void vscode.window.showWarningMessage('Unable to keep this computer awake while Codex works.');
         }
     };
     const reset = () => { active.clear(); stop(); };

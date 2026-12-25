@@ -13,6 +13,7 @@ for _sb_parent in _sb_path(__file__).resolve().parents:
         break
 
 from importaliases import script_directory
+from codex_bundles import bundles
 
 
 import json
@@ -186,9 +187,9 @@ def transform(source, kind, enabled=True):
             source = source.replace(original, replacement, 1)
     else:
         raise ValueError('Unknown Codex queued-edit adapter kind.')
-    helper = (ASSETS / 'queued-edit-bridge.js').read_text()
+    helper = (ASSETS / 'queued-edit-bridge.js').read_text(encoding="utf-8")
     if kind == 'rows':
-        helper += runtime_payload('queued-message editing', (ASSETS / 'queued-edit.js').read_text())
+        helper += runtime_payload('queued-message editing', (ASSETS / 'queued-edit.js').read_text(encoding="utf-8"))
     return source + START + '/* edits:' + json.dumps(edits) + ' */\n' + helper + END
 
 
@@ -198,8 +199,7 @@ def patch_files(extension_path=None, enabled=True):
     if not candidates:
         return []
     found = {'store': [], 'rows': []}
-    for path in sorted((candidates[0] / 'webview/assets').rglob('*.js')):
-        source = path.read_text()
+    for path, source in bundles(candidates[0] / 'webview/assets', recursive=True):
         if 'beginEdit:' in source and 'restoreEdit:' in source and 'visibleMessages:' in source and '.getTurnCoordinator()' in source:
             found['store'].append((path, source))
         elif ('composer.queuedMessage.preview.trigger.label' in source and 'defaultMessage:' in source

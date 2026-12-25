@@ -1,7 +1,9 @@
 # Sweetiebot scripts
 
 Run commands from the repository root unless a command explicitly says otherwise.
-The installer launcher is [`install.command`](install.command), which can be
+On Windows, double-click [install.cmd](install.cmd) or run `python scripts/install.py` from the checkout. The launcher accepts the same options as the Python installer.
+
+The macOS installer launcher is [`install.command`](install.command), which can be
 double-clicked on macOS or run with `bash scripts/install.command`. It builds
 `Sweetiebot Installer.app` in the **repository root**, using the canonical source.
 

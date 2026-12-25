@@ -12,6 +12,7 @@ for _sb_parent in _sb_path(__file__).resolve().parents:
         break
 
 import io
+import sys
 import json
 import subprocess
 from pathlib import Path
@@ -25,6 +26,8 @@ import wrapper_dependencies
 
 
 def archive(entries):
+    if 'scripts/install.py' in entries:
+        entries = {'scripts/platform-paths.py': 'platform helper', **entries}
     output = io.BytesIO()
     with tarfile.open(fileobj=output, mode='w') as files:
         for name, contents in entries.items():
@@ -217,7 +220,7 @@ class UpdateTests(unittest.TestCase):
             self.assertEqual(actual, allowed)
             installed = update.source_files(root)
             for relative in allowed:
-                self.assertEqual((root / relative).read_text(), entries[str(relative)])
+                self.assertEqual((root / relative).read_text(), entries[relative.as_posix()])
                 self.assertEqual(
                     installed[Path("codex-customizations") / relative], root / relative,
                 )
@@ -446,7 +449,7 @@ class UpdateTests(unittest.TestCase):
             # Model a complete published runtime, not only the historically
             # hard-coded three modules. The updater checks every local import.
             script_dir = Path(update.__file__).resolve().parent
-            payload.update({source.relative_to(script_dir.parent).as_posix(): source.read_text()
+            payload.update({source.relative_to(script_dir.parent).as_posix(): source.read_text(encoding="utf-8")
                             for source in wrapper_dependencies.wrapper_files(script_dir, Path('git-wrapper')).values()})
             destination = extensions / 'pony-factor.sweetiebot-scm-0.3.2'
             installed = destination / 'codex-customizations'
@@ -488,12 +491,15 @@ class UpdateTests(unittest.TestCase):
             legacy = root / '.local/bin/git-auto-title'
             legacy.parent.mkdir(parents=True)
             legacy.write_text('old standalone wrapper')
-            self.assertIsNotNone(prepare())
-            legacy.unlink()
-            legacy.symlink_to(wrapper)
-            self.assertIsNotNone(prepare())
-            legacy.with_name(legacy.name + '-spellcheck.py').symlink_to(helper)
-            self.assertIsNone(prepare())
+            if sys.platform == 'win32':
+                self.assertIsNone(prepare())
+            else:
+                self.assertIsNotNone(prepare())
+                legacy.unlink()
+                legacy.symlink_to(wrapper)
+                self.assertIsNotNone(prepare())
+                legacy.with_name(legacy.name + '-spellcheck.py').symlink_to(helper)
+                self.assertIsNone(prepare())
             for target in [destination / 'commits' / 'spellcheck' / 'post-commit-notice.js', destination / 'ai-commit.py', wrapper, helper, async_helper]:
                 expected = target.read_bytes()
                 target.write_text('stale runtime')
@@ -501,7 +507,8 @@ class UpdateTests(unittest.TestCase):
                 target.write_bytes(expected)
                 self.assertIsNone(prepare())
             helper.chmod(0o644)
-            self.assertIsNotNone(prepare())
+            if sys.platform != "win32":
+                self.assertIsNotNone(prepare())
             helper.chmod(0o755)
             self.assertIsNone(prepare())
             self.assertIsNotNone(prepare(force=True))

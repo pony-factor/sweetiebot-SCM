@@ -54,7 +54,8 @@ class AiWrapperTests(unittest.TestCase):
             sources = wrapper_dependencies.wrapper_files(install.HERE, destination)
             for target, source in sources.items():
                 self.assertEqual(target.read_bytes(), source.read_bytes())
-                self.assertTrue(target.stat().st_mode & 0o111)
+                if os.name != "nt":
+                    self.assertTrue(target.stat().st_mode & 0o111)
             wrapper_dependencies.validate_imports(destination.parent)
             backend = destination.with_name("coreml-backend.py")
             self.assertEqual(backend.read_bytes(), (install.HERE / "inference" / "coreml-backend.py").read_bytes())
@@ -70,7 +71,8 @@ class AiWrapperTests(unittest.TestCase):
             self.assertEqual(diagnostics.read_bytes(), (install.HERE / "diagnostics" / "runtime.py").read_bytes())
             async_worker = destination.with_name("sweetiebot-async-commit.py")
             self.assertEqual(async_worker.read_bytes(), (install.HERE / "commits" / "async.py").read_bytes())
-            self.assertTrue(destination.stat().st_mode & 0o111)
+            if os.name != "nt":
+                self.assertTrue(destination.stat().st_mode & 0o111)
             self.assertFalse(install.sync_ai_wrapper(check=True, destination=destination))
 
     def test_missing_transitive_dependencies_are_detected_and_repaired(self):
@@ -137,7 +139,7 @@ class AiWrapperTests(unittest.TestCase):
             install.sync_ai_wrapper(destination=destination)
             repo = Path(tmp) / "repo"
             repo.mkdir()
-            real_git = os.environ.get("SCM_TOOLKIT_REAL_GIT", "/usr/bin/git")
+            real_git = os.environ.get("SCM_TOOLKIT_REAL_GIT", "git" if os.name == "nt" else "/usr/bin/git")
             def git(*args):
                 return subprocess.run([real_git, *args], cwd=repo, check=True,
                                       text=True, capture_output=True)
@@ -172,10 +174,13 @@ class AiWrapperTests(unittest.TestCase):
             destination = Path(tmp) / "bin" / "scm-toolkit-git"
             install.sync_ai_wrapper(destination=destination)
             legacy = destination.with_name("git-auto-title")
-            legacy.symlink_to(destination)
+            if os.name == "nt":
+                legacy = destination
+            else:
+                legacy.symlink_to(destination)
             repo = Path(tmp) / "repo"
             repo.mkdir()
-            real_git = os.environ.get("SCM_TOOLKIT_REAL_GIT", "/usr/bin/git")
+            real_git = os.environ.get("SCM_TOOLKIT_REAL_GIT", "git" if os.name == "nt" else "/usr/bin/git")
 
             def git(*args):
                 return subprocess.run([real_git, *args], cwd=repo, check=True,
@@ -195,7 +200,7 @@ class AiWrapperTests(unittest.TestCase):
             # Both the canonical executable and the old VS Code git.path alias
             # must delegate file-only restoration to Git without importing the
             # missing settings module or losing the current commit.
-            for wrapper in (destination, legacy):
+            for wrapper in dict.fromkeys((destination, legacy)):
                 file.write_text("modified", encoding="utf-8")
                 restored = subprocess.run(
                     [sys.executable, str(wrapper), "checkout", "-q", "--", "file.txt"],
@@ -247,6 +252,10 @@ class AiWrapperTests(unittest.TestCase):
             helper = legacy.with_name(legacy.name + "-spellcheck.py")
             primary_helper = primary.with_name(primary.name + "-spellcheck.py")
             self.assertEqual(primary.read_bytes(), expected)
+            if os.name == "nt":
+                self.assertEqual(legacy.read_text(encoding="utf-8"), "stale wrapper")
+                self.assertFalse(helper.exists())
+                return
             self.assertTrue(legacy.is_symlink())
             self.assertEqual(legacy.resolve(), primary.resolve())
             self.assertTrue(helper.is_symlink())
@@ -319,7 +328,8 @@ class AiWrapperTests(unittest.TestCase):
                 destination.read_bytes(),
                 (install.HERE / "models" / "picker.py").read_bytes(),
             )
-            self.assertTrue(destination.stat().st_mode & 0o111)
+            if os.name != "nt":
+                self.assertTrue(destination.stat().st_mode & 0o111)
 
     def test_disabling_model_picker_removes_installed_copy(self):
         with tempfile.TemporaryDirectory() as tmp:

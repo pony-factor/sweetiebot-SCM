@@ -13,7 +13,7 @@ for _sb_parent in _sb_path(__file__).resolve().parents:
         break
 
 import json
-import fcntl
+import file_lock as fcntl
 import os
 from pathlib import Path
 import subprocess
@@ -56,7 +56,7 @@ class BackgroundCommitFixture(unittest.TestCase):
         self.temp.cleanup()
 
     def git(self, *args, **kwargs):
-        return subprocess.check_output(['/usr/bin/git', *args], text=True, **kwargs).strip()
+        return subprocess.check_output([worker.core.REAL_GIT, *args], text=True, **kwargs).strip()
 
     def assert_no_placeholder_titles(self, *revisions):
         subjects = self.git('log', '--format=%s', *revisions).splitlines()
@@ -73,11 +73,11 @@ class BackgroundCommitFixture(unittest.TestCase):
 
     def approved_snapshot(self):
         """Model the validated metrics emitted by the VS Code preflight."""
-        raw = subprocess.check_output(['/usr/bin/git', 'diff', '--cached', '--no-ext-diff', '--no-color'])
+        raw = subprocess.check_output([worker.core.REAL_GIT, 'diff', '--cached', '--no-ext-diff', '--no-color'])
         names = [name for name in self.git('diff', '--cached', '--name-only', '-z').split('\x00') if name]
         files = [{'path': name, 'size': int(self.git('cat-file', '-s', ':' + name))}
                  for name in names]
-        parent = subprocess.run(['/usr/bin/git', 'rev-parse', '--verify', 'HEAD'],
+        parent = subprocess.run([worker.core.REAL_GIT, 'rev-parse', '--verify', 'HEAD'],
                                 capture_output=True, text=True).stdout.strip()
         lines = raw.count(b'\n') + int(bool(raw) and not raw.endswith(b'\n'))
         return {
@@ -285,7 +285,7 @@ class BackgroundCommitFixture(unittest.TestCase):
             self.assertEqual((self.repo / 'story.txt').read_bytes(), b'later unstaged\x00change\n')
         self.assertFalse((self.repo / '.git' / 'MERGE_HEAD').exists())
         with self.assertRaisesRegex(RuntimeError, expected) as blocked:
-            worker.wait_for_background('/usr/bin/git', [])
+            worker.wait_for_background(worker.core.REAL_GIT, [])
         self.assertIn('repo (main):', str(blocked.exception))
         with patch.object(worker, 'push_needs_sync', side_effect=AssertionError('Must not retry')):
             worker.work(directory)

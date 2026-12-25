@@ -34,7 +34,7 @@ class AppSettingsTests(unittest.TestCase):
                 patch.object(github_apps.ctypes, 'CDLL') as native:
             with self.assertRaisesRegex(ValueError, 'valid RSA'):
                 github_apps.store_key('kefania', '-----BEGIN PRIVATE KEY-----\nAAAA\n-----END PRIVATE KEY-----')
-        self.assertEqual(run.call_args.args[0][0], '/opt/homebrew/bin/node')
+        self.assertEqual(Path(run.call_args.args[0][0]), Path('/opt/homebrew/bin/node'))
         self.assertNotIn('AAAA', ' '.join(run.call_args.args[0]))
         native.assert_not_called()
 

@@ -103,7 +103,7 @@ def manifest_path(extension_path=None):
         if not path.is_file():
             continue
         try:
-            manifest = json.loads(path.read_text())
+            manifest = json.loads(path.read_text(encoding="utf-8"))
         except (ValueError, OSError):
             continue
         if (str(manifest.get("publisher", "")).lower(), manifest.get("name")) == ("openai", "chatgpt"):
@@ -118,5 +118,5 @@ def patch_file(extension_path=None, label="Codex", remove=False):
         if label != "Codex" and not remove:
             raise ValueError("The installed OpenAI Codex extension manifest was not found.")
         return None
-    original = path.read_text()
+    original = path.read_text(encoding="utf-8")
     return (path, original, transform(original, label, remove=remove))

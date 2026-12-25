@@ -1,7 +1,7 @@
 """Launch a repository's isolated Brave profile, with optional cookie seeding."""
 
 from contextlib import closing
-import fcntl
+import shutil
 import os
 from pathlib import Path
 import re
@@ -10,6 +10,9 @@ import subprocess
 import sys
 import tempfile
 import time
+
+if os.name != "nt":
+    import fcntl
 
 
 COOKIE_PATHS = ("Network/Cookies", "Cookies")
@@ -69,6 +72,15 @@ def seed(source_profile, target_root, running):
 
 
 def browser_running(root):
+    if os.name == "nt":
+        query = ("$p = Get-CimInstance Win32_Process -Filter \"Name='brave.exe'\" -ErrorAction Stop; "
+                 "if ($p.CommandLine -like ('*--user-data-dir=' + $env:SWEETIEBOT_PROFILE + '*')) { exit 0 }; exit 1")
+        result = subprocess.run([str(Path(os.environ["SystemRoot"]) / "System32/WindowsPowerShell/v1.0/powershell.exe"),
+                                 "-NoProfile", "-NonInteractive", "-Command", query],
+                                env=dict(os.environ, SWEETIEBOT_PROFILE=str(root)), capture_output=True, timeout=10)
+        if result.stderr:
+            raise RuntimeError("Could not verify the test browser is stopped.")
+        return result.returncode == 0
     # macOS pgrep uses POSIX ERE. Escape only ERE metacharacters.
     flag = "--user-data-dir=" + str(root)
     pattern = re.sub(r"([.\\^$*+?{}\[\]|()])", r"\\\1", flag) + r"([[:space:]]|$)"
@@ -83,6 +95,29 @@ def prepare_extension(root, extension, running):
     manifest = root / "manifest.json"
     if not manifest.is_file():
         raise RuntimeError("The selected checkout no longer has an extension manifest.")
+    if os.name == "nt":
+        marker = extension / ".sweetiebot-source"
+        if running:
+            if not marker.is_file() or marker.read_text(encoding="utf-8") != str(root):
+                raise RuntimeError("Quit this repository's test Brave before switching checkouts.")
+            return
+        with tempfile.TemporaryDirectory(prefix=".extension-", dir=extension.parent) as workspace:
+            staging = Path(workspace) / "next"
+            def ignore(folder, entries):
+                return [name for name in entries if name.startswith(".") or
+                        (Path(folder) / name).is_symlink() or getattr(Path(folder) / name, "is_junction", lambda: False)()]
+            shutil.copytree(root, staging, ignore=ignore)
+            (staging / ".sweetiebot-source").write_text(str(root), encoding="utf-8")
+            previous = Path(workspace) / "previous"
+            if extension.exists():
+                extension.rename(previous)
+            try:
+                staging.rename(extension)
+            except OSError:
+                if previous.exists():
+                    previous.rename(extension)
+                raise
+        return
     try:
         current = (extension / "manifest.json").readlink()
     except FileNotFoundError:
@@ -119,7 +154,14 @@ def launch(root, repository, url, source=None, *, running=browser_running, run=s
     extension = repository / "extension"
     with (repository / ".launch.lock").open("ab") as lease:
         try:
-            fcntl.flock(lease.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+            if os.name == "nt":
+                import msvcrt
+                try:
+                    msvcrt.locking(lease.fileno(), msvcrt.LK_NBLCK, 1)
+                except OSError as error:
+                    raise BlockingIOError from error
+            else:
+                fcntl.flock(lease.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             raise RuntimeError("This repository's test Brave is already launching.") from None
         active = running(profile)
@@ -128,10 +170,24 @@ def launch(root, repository, url, source=None, *, running=browser_running, run=s
             seed(source, profile, running)
         # Wait until the browser has claimed the profile before another window
         # can change the checkout behind its running extension.
-        run(["/usr/bin/open", "-na", "Brave Browser", "--args",
+        command = ["/usr/bin/open", "-na", "Brave Browser", "--args"]
+        if os.name == "nt":
+            roots = (os.environ.get(key) for key in ("LOCALAPPDATA", "ProgramFiles", "ProgramFiles(x86)"))
+            paths = (Path(folder) / "BraveSoftware/Brave-Browser/Application/brave.exe" for folder in roots if folder)
+            binary = next((path for path in paths if path.is_file()), None)
+            if not binary:
+                raise RuntimeError("Brave Browser is not installed.")
+            command = [str(binary)]
+            if run is subprocess.run:
+                run = subprocess.Popen
+        args = [*command,
              "--user-data-dir=" + str(profile), "--disable-extensions-except=" + str(extension),
              "--load-extension=" + str(extension), "--no-first-run", "--no-default-browser-check",
-             "--new-window", url], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+             "--new-window", url]
+        options = {"stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL}
+        if os.name != "nt":
+            options["check"] = True
+        run(args, **options)
         for _ in range(50):
             if running(profile):
                 return

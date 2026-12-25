@@ -19,7 +19,6 @@ async function sendFromOtherProcess(route, text, type = "send", requestId) {
 }
 
 async function main() {
-  if (process.platform === "win32") return;
   let available = true;
   const received = [], tracked = [];
   const route = await createRoute({ cwd: "/trusted/workspace", threadId: "thread-a" }, {
@@ -30,9 +29,14 @@ async function main() {
     dispatchStatus: requestId => ({ status: "terminal", receipt: { requestId, threadId: "thread-a", turnId: "turn-b", completion: "completed" } })
   });
   try {
-    const stat = await fs.lstat(route.handle.socketPath);
-    assert.ok(stat.isSocket());
-    assert.equal(stat.mode & 0o077, 0);
+    if (process.platform === "win32") {
+      assert.match(route.handle.socketPath, /celestai-route-[a-f0-9]{64}$/);
+      assert.equal((await routeRequest({ ...route.handle, socketPath: "other" }, "status")).status, "invalid");
+    } else {
+      const stat = await fs.lstat(route.handle.socketPath);
+      assert.ok(stat.isSocket());
+      assert.equal(stat.mode & 0o077, 0);
+    }
     assert.deepEqual(await sendFromOtherProcess(route.handle, "A separate process"), { status: "admitted", threadId: "thread-a", turnId: "turn-a" });
     assert.deepEqual(received, ["A separate process"]);
     assert.equal((await routeRequest(route.handle, "status")).session.threadId, "thread-a");

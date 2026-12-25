@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Serialize automatic app repairs across VS Code windows on macOS."""
+"""Serialize automatic app repairs across VS Code windows."""
 
 import sys as _sb_sys
 from pathlib import Path as _sb_path
@@ -14,7 +14,8 @@ for _sb_parent in _sb_path(__file__).resolve().parents:
         break
 
 
-import fcntl
+import file_lock as fcntl
+from platform_paths import sweetiebot_data
 import os
 import sys
 import subprocess
@@ -23,6 +24,7 @@ import time
 from pathlib import Path
 from update import ReleaseRejected, prepare_update
 
+WINDOWS = os.name == "nt"
 RETRY_LATER = 75
 # All VS Code windows for this user share the update lock and successful check time.
 CHECK_INTERVAL_SECONDS = 60 * 60
@@ -57,7 +59,8 @@ def restore_core(arguments):
 
 def repair(arguments, *, install=False, rebuild=False):
     install = install or rebuild
-    lock_dir = Path.home() / 'Library/Caches/dev.ponyfactor.sweetiebot'
+    lock_dir = (sweetiebot_data() / 'Cache' if WINDOWS
+                else Path.home() / 'Library/Caches/dev.ponyfactor.sweetiebot')
     lock_dir.mkdir(parents=True, exist_ok=True)
     with (lock_dir / 'repair.lock').open('a') as lock:
         try:
@@ -136,6 +139,9 @@ def repair(arguments, *, install=False, rebuild=False):
             mark(checked)
         # Exec retains the lock until the installer exits, including if the host
         # terminates the repair on shutdown or timeout.
+        if WINDOWS:
+            return subprocess.call([sys.executable, str(Path(__file__).with_name('install.py')),
+                                    *([] if install else ['--repair']), *arguments])
         os.set_inheritable(lock.fileno(), True)
         os.execv(sys.executable, [sys.executable,
             str(Path(__file__).with_name('install.py')), *([] if install else ['--repair']), *arguments])

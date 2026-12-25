@@ -89,13 +89,13 @@ def stylesheet_path(extension_path=None):
         index = candidate / 'webview/index.html'
         if index.is_file():
             links = _StylesheetLinks()
-            links.feed(index.read_text())
+            links.feed(index.read_text(encoding="utf-8"))
             referenced = list(dict.fromkeys(assets / name for name in links.names))
             if len(referenced) == 1 and referenced[0].is_file():
                 return referenced[0]
         matches = []
         for path in assets.glob('*.css'):
-            css = path.read_text()
+            css = path.read_text(encoding="utf-8")
             if START in css or (':root[data-codex-window-type=extension]' in css and '.bg-composer-primary{' in css):
                 matches.append(path)
         if len(matches) == 1:
@@ -138,13 +138,13 @@ def transform(css, settings, remove=False):
         f'{{ color: {dot_color} !important; background-color: color-mix(in srgb, {dot_color} 18%, transparent) !important; '
         f'box-shadow: inset 0 0 0 1px color-mix(in srgb, {dot_color} 72%, transparent) !important; }}',
     ])
-    rules.append((script_directory(__file__).parent / 'assets/codex/queue-rail.css').read_text())
+    rules.append((script_directory(__file__).parent / 'assets/codex/queue-rail.css').read_text(encoding="utf-8"))
     if not settings.get('codexShowQueuedDelete', True):
         rules.append(f'{scope} [data-scm-toolkit-queue-id] button[aria-label="Delete queued message"] {{ display: none !important; }}')
     if settings.get('codexShowQueuePause', False):
         rules.append(f'{scope} {{ --scm-toolkit-queue-pause-display: flex; }}')
     if settings.get('codexFlatComposer', False):
-        rules.append((script_directory(__file__).parent / 'assets/codex/flat-composer.css').read_text())
+        rules.append((script_directory(__file__).parent / 'assets/codex/flat-composer.css').read_text(encoding="utf-8"))
     if settings.get('codexHideAccessLabel', False):
         # Keep the current mode in the accessibility tree via aria-describedby.
         # The icon is a sibling of the value, so it stays visible and clickable.

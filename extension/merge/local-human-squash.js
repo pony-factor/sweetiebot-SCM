@@ -803,7 +803,7 @@ async function humanSquashMerge(repository, number, {
         for (const group of ['lindsey', 'github-pr']) {
           progress('testing-integration', { description: group });
           try {
-            await exec('python3', ['scripts/ci/test-runner.py', 'run', group],
+            await exec(require('../ui/python-runtime').resolvePythonExecutable(), ['scripts/ci/test-runner.py', 'run', group],
               { cwd: temp, timeout: 5 * 60 * 1000, maxBuffer: 4 * 1024 * 1024 });
           } catch (error) {
             return { merged: false, additionalFiles, status: 'checks_failed', number,

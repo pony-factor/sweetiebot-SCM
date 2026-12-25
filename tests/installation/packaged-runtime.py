@@ -47,7 +47,7 @@ class PackagedRuntimeTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             for relative, source in workspace_search.source_files().items():
-                if len(relative.parts) == 1 and relative.suffix in {'.py', '.json', '.swift'}:
+                if len(relative.parts) == 1 and relative.suffix in {'.py', '.json', '.swift', '.ps1'}:
                     (root / relative).write_bytes(source.read_bytes())
             wrapper_dependencies.validate_imports(root)
 
@@ -253,9 +253,17 @@ assert.equal(typeof require(componentPath("scm", "pull-requests")).services, "fu
 
             external = root / "private.txt"
             external.write_text("outside")
-            (source / "unexpected-link").symlink_to(external)
-            with self.assertRaisesRegex(ValueError, "symlinked"):
-                extension_assets.runtime_files(source)
+            link = source / "unexpected-link"
+            if sys.platform == "win32":
+                from unittest.mock import patch
+                with patch.object(Path, "is_symlink", lambda path: path == link):
+                    link.touch()
+                    with self.assertRaisesRegex(ValueError, "symlinked"):
+                        extension_assets.runtime_files(source)
+            else:
+                link.symlink_to(external)
+                with self.assertRaisesRegex(ValueError, "symlinked"):
+                    extension_assets.runtime_files(source)
 
     def test_signed_installer_rejects_a_missing_extension_manifest(self):
         import build_installer_app

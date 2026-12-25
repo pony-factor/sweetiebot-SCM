@@ -7,10 +7,10 @@ from contextlib import contextmanager
 from datetime import datetime, timezone
 import hashlib
 import json
-import fcntl
 import os
 from pathlib import Path
-import pwd
+if os.name != "nt":
+    import pwd
 import re
 import select
 import stat
@@ -25,7 +25,9 @@ if Path(__file__).resolve().parent.name == 'ollama' and (Path(__file__).resolve(
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import importaliases
 importaliases.install()
+import file_lock as fcntl
 from model_residency import reconcile_ollama_memory_bytes
+from platform_paths import pipe_readable, sweetiebot_data, windows_memory
 
 WAIT_SECONDS = 300
 MODEL_KEEP_ALIVE = json.loads(importaliases.source_path(importaliases.script_directory(__file__), "model-keep-alive.json").read_text(encoding="utf-8"))["default"]
@@ -199,9 +201,9 @@ def write_diagnostic(directory, **fields):
             handle = open_lock(path)
             try:
                 if os.fstat(handle).st_size + len(data) > DIAGNOSTIC_BYTES:
-                    os.replace(path, directory / "inference.jsonl.1")
                     os.close(handle)
                     handle = None
+                    os.replace(path, directory / "inference.jsonl.1")
                     handle = open_lock(path)
                 os.lseek(handle, 0, os.SEEK_END)
                 os.write(handle, data)
@@ -220,16 +222,16 @@ def read_inference_diagnostics(directory=None):
     records = []
     try:
         info = directory.lstat()
-        if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
+        if not stat.S_ISDIR(info.st_mode) or not fcntl.private(info):
             return records
     except OSError:
         return records
     for path in (directory / "inference.jsonl", directory / "inference.jsonl.1"):
         try:
-            fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0))
+            fd = fcntl.open_file(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0))
             with os.fdopen(fd, "rb") as handle:
                 info = os.fstat(handle.fileno())
-                if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077 or info.st_size > DIAGNOSTIC_BYTES:
+                if not stat.S_ISREG(info.st_mode) or not fcntl.private(info) or info.st_size > DIAGNOSTIC_BYTES:
                     continue
                 data = handle.read(DIAGNOSTIC_BYTES + 1)
             if len(data) > DIAGNOSTIC_BYTES:
@@ -370,12 +372,11 @@ def observed_memory(models):
 def previous_resident_identities(directory):
     """Read the preceding private, bounded observation, not installed tags."""
     try:
-        fd = os.open(directory / "residency.json", os.O_RDONLY |
+        fd = fcntl.open_file(directory / "residency.json", os.O_RDONLY |
                      getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0))
         with os.fdopen(fd, "rb") as handle:
             info = os.fstat(handle.fileno())
-            if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid()
-                    or info.st_mode & 0o077 or info.st_size > RESIDENCY_BYTES):
+            if (not stat.S_ISREG(info.st_mode) or not fcntl.private(info) or info.st_size > RESIDENCY_BYTES):
                 return None
             data = handle.read(RESIDENCY_BYTES + 1)
         if len(data) > RESIDENCY_BYTES:
@@ -473,13 +474,12 @@ def residency_preference(model, directory=None):
     fd = None
     try:
         info = directory.lstat()
-        if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
+        if not stat.S_ISDIR(info.st_mode) or not fcntl.private(info):
             return MODEL_KEEP_ALIVE
-        fd = os.open(directory / "model-residency-preferences.json",
-                     os.O_RDONLY | os.O_NONBLOCK | getattr(os, "O_NOFOLLOW", 0))
+        fd = fcntl.open_file(directory / "model-residency-preferences.json",
+                     os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_NOFOLLOW", 0))
         info = os.fstat(fd)
-        if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid()
-                or info.st_mode & 0o077 or info.st_size > MODEL_LIMIT_BYTES):
+        if (not stat.S_ISREG(info.st_mode) or not fcntl.private(info) or info.st_size > MODEL_LIMIT_BYTES):
             return MODEL_KEEP_ALIVE
         with os.fdopen(fd, "rb", closefd=False) as stream:
             raw = stream.read(MODEL_LIMIT_BYTES + 1)
@@ -584,7 +584,9 @@ def reservation_mib(endpoint, payload):
 
 
 def available_memory_bytes():
-    """Single macOS memory-pressure probe for inference and model selection."""
+    """Available physical memory for inference and model selection."""
+    if os.name == "nt":
+        return windows_memory()[1]
     try:
         result = subprocess.run(["/usr/bin/memory_pressure", "-Q"], capture_output=True,
                                 text=True, timeout=2, check=False)
@@ -620,19 +622,22 @@ def active_model_state(directory):
         fd = open_lock(entry)
         try:
             if try_lock(fd):
+                os.close(fd)
+                fd = None
                 entry.unlink(missing_ok=True)
             else:
                 weights.append(int(match[1]))
                 # Older helpers leave an empty file. Unknown metadata must
                 # not be mistaken for an interactive reservation.
-                metadata = os.pread(fd, 67, 0)
+                metadata = fcntl.pread(fd, 67, 0)
                 if metadata != b"0" and not re.fullmatch(rb"0 [0-9a-f]{64}", metadata):
                     noninteractive += 1
                 match_model = re.fullmatch(rb"[012] ([0-9a-f]{64})", metadata)
                 key = match_model[1].decode("ascii") if match_model else ""
                 models[key] = models.get(key, 0) + 1
         finally:
-            os.close(fd)
+            if fd is not None:
+                os.close(fd)
     return weights, noninteractive, models
 
 
@@ -647,15 +652,15 @@ def active_reservations(directory):
 def global_active_limit(directory):
     """Read the shared account preference; missing means the historical default."""
     try:
-        fd = os.open(directory / GLOBAL_LIMIT_FILE,
-                     os.O_RDONLY | os.O_NONBLOCK | getattr(os, "O_NOFOLLOW", 0))
+        fd = fcntl.open_file(directory / GLOBAL_LIMIT_FILE,
+                     os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_NOFOLLOW", 0))
     except FileNotFoundError:
         return MAX_ACTIVE
     except OSError:
         return 1
     try:
         info = os.fstat(fd)
-        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
+        if not stat.S_ISREG(info.st_mode) or not fcntl.private(info):
             return 1
         value = os.read(fd, 33).strip()
         if info.st_size > 32 or not re.fullmatch(rb"[0-9]{1,2}", value):
@@ -695,7 +700,8 @@ def write_backend_capabilities(directory, parallelism):
             prefix=".backend-capabilities-", delete=False,
         ) as stream:
             temporary = Path(stream.name)
-            os.fchmod(stream.fileno(), 0o600)
+            if os.name != "nt":
+                os.fchmod(stream.fileno(), 0o600)
             json.dump(payload, stream, separators=(",", ":"))
             stream.flush()
             os.fsync(stream.fileno())
@@ -713,16 +719,14 @@ def read_backend_capabilities(directory):
     capability_fd = lock_fd = None
     try:
         directory_info = directory.lstat()
-        if (not stat.S_ISDIR(directory_info.st_mode) or directory_info.st_uid != os.getuid()
-                or directory_info.st_mode & 0o077):
+        if (not stat.S_ISDIR(directory_info.st_mode) or not fcntl.private(directory_info)):
             return None
-        capability_fd = os.open(
+        capability_fd = fcntl.open_file(
             directory / BACKEND_CAPABILITIES_FILE,
-            os.O_RDONLY | os.O_NONBLOCK | getattr(os, "O_NOFOLLOW", 0),
+            os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_NOFOLLOW", 0),
         )
         info = os.fstat(capability_fd)
-        if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid()
-                or info.st_mode & 0o077 or info.st_size > 256):
+        if (not stat.S_ISREG(info.st_mode) or not fcntl.private(info) or info.st_size > 256):
             return None
         raw = os.read(capability_fd, 257)
         if len(raw) > 256:
@@ -736,13 +740,12 @@ def read_backend_capabilities(directory):
                 or type(payload.get("parallelism")) is not int
                 or not 1 <= payload["parallelism"] <= MAX_CONFIGURED_ACTIVE):
             return None
-        lock_fd = os.open(
+        lock_fd = fcntl.open_file(
             directory / ".ollama-start-11434.lock",
-            os.O_RDWR | os.O_NONBLOCK | getattr(os, "O_NOFOLLOW", 0),
+            os.O_RDWR | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_NOFOLLOW", 0),
         )
         lock_info = os.fstat(lock_fd)
-        if (not stat.S_ISREG(lock_info.st_mode) or lock_info.st_uid != os.getuid()
-                or lock_info.st_mode & 0o077):
+        if (not stat.S_ISREG(lock_info.st_mode) or not fcntl.private(lock_info)):
             return None
         if try_lock(lock_fd):
             return None
@@ -788,16 +791,15 @@ def _model_limits(directory, parallelism):
     limits = {COREML_MODEL_KEY: 1}
     named = {}
     try:
-        fd = os.open(directory / MODEL_LIMIT_FILE,
-                     os.O_RDONLY | os.O_NONBLOCK | getattr(os, "O_NOFOLLOW", 0))
+        fd = fcntl.open_file(directory / MODEL_LIMIT_FILE,
+                     os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_NOFOLLOW", 0))
     except FileNotFoundError:
         return limits, fallback, named
     except OSError:
         return limits, 1, {}
     try:
         info = os.fstat(fd)
-        if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid()
-                or info.st_mode & 0o077 or info.st_size > MODEL_LIMIT_BYTES):
+        if (not stat.S_ISREG(info.st_mode) or not fcntl.private(info) or info.st_size > MODEL_LIMIT_BYTES):
             return {COREML_MODEL_KEY: 1}, 1, {}
         raw = os.read(fd, MODEL_LIMIT_BYTES + 1)
         if len(raw) > MODEL_LIMIT_BYTES:
@@ -830,8 +832,7 @@ def read_concurrency_limits(directory=None):
     directory = Path(directory) if directory is not None else scheduler_directory()
     try:
         info = directory.lstat()
-        if (not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid()
-                or info.st_mode & 0o077):
+        if (not stat.S_ISDIR(info.st_mode) or not fcntl.private(info)):
             return None
     except FileNotFoundError:
         pass
@@ -862,7 +863,7 @@ def model_available(key, models, limits, fallback):
 
 
 def ticket_model(fd):
-    raw = os.pread(fd, 64, TICKET_MODEL_OFFSET)
+    raw = fcntl.pread(fd, 64, TICKET_MODEL_OFFSET)
     return raw.decode("ascii") if re.fullmatch(rb"[0-9a-f]{64}", raw) else ""
 
 
@@ -873,17 +874,17 @@ def context_class(context_tokens):
 
 
 def ticket_context_class(fd):
-    raw = os.pread(fd, 16, TICKET_CONTEXT_OFFSET).rstrip(b"\0")
+    raw = fcntl.pread(fd, 16, TICKET_CONTEXT_OFFSET).rstrip(b"\0")
     return context_class(int(raw)) if re.fullmatch(rb"[0-9]{1,10}", raw) else ""
 
 
 def ticket_reservation(fd):
-    raw = os.pread(fd, 16, TICKET_RESERVATION_OFFSET).rstrip(b"\0")
+    raw = fcntl.pread(fd, 16, TICKET_RESERVATION_OFFSET).rstrip(b"\0")
     return int(raw) if re.fullmatch(rb"[0-9]{1,10}", raw) else None
 
 
 def ticket_context_bypasses(fd):
-    raw = os.pread(fd, 8, TICKET_BYPASSES_OFFSET).rstrip(b"\0")
+    raw = fcntl.pread(fd, 8, TICKET_BYPASSES_OFFSET).rstrip(b"\0")
     return min(int(raw), MAX_CONTEXT_BYPASSES) if re.fullmatch(rb"[0-9]{1,2}", raw) else 0
 
 
@@ -922,7 +923,7 @@ def read_memory_budget(directory=None):
     except OSError:
         pass
     else:
-        if stat.S_ISDIR(info.st_mode) and info.st_uid == os.getuid() and not info.st_mode & 0o077:
+        if stat.S_ISDIR(info.st_mode) and fcntl.private(info):
             try:
                 fd = open_lock(directory / "queue.lock")
                 try:
@@ -966,6 +967,8 @@ def can_admit(weights, requested, available, priority="interactive", *,
 
 
 def scheduler_directory():
+    if os.name == "nt":
+        return sweetiebot_data() / "ollama-scheduler"
     # Resolve the OS account rather than a repository, window, or job path.
     return Path(pwd.getpwuid(os.getuid()).pw_dir) / "Library/Application Support/Sweetiebot/ollama-scheduler"
 
@@ -973,7 +976,7 @@ def scheduler_directory():
 def private_directory(directory):
     directory.mkdir(mode=0o700, parents=True, exist_ok=True)
     info = directory.lstat()
-    if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
+    if not stat.S_ISDIR(info.st_mode) or not fcntl.private(info):
         raise PermissionError("Sweetiebot's Ollama scheduler directory must be private and owned by the current user.")
 
 
@@ -981,10 +984,10 @@ def open_lock(path, exclusive=False):
     flags = os.O_CREAT | os.O_RDWR | getattr(os, "O_NOFOLLOW", 0)
     if exclusive:
         flags |= os.O_EXCL
-    fd = os.open(path, flags, 0o600)
+    fd = fcntl.open_file(path, flags, 0o600)
     try:
         info = os.fstat(fd)
-        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
+        if not stat.S_ISREG(info.st_mode) or not fcntl.private(info):
             raise PermissionError("Invalid Sweetiebot Ollama scheduler lock.")
         return fd
     except BaseException:
@@ -1012,11 +1015,11 @@ def try_lock(fd, shared=False):
 
 def _write_control(fd, state, source, operation, priority):
     metadata = f"{state} {source} {operation} {priority}".encode("ascii")
-    os.pwrite(fd, metadata.ljust(CONTROL_FLAG_OFFSET, b"\0"), 0)
+    fcntl.pwrite(fd, metadata.ljust(CONTROL_FLAG_OFFSET, b"\0"), 0)
 
 
 def _control_requested(fd):
-    return fd is not None and os.pread(fd, 1, CONTROL_FLAG_OFFSET) == b"1"
+    return fd is not None and fcntl.pread(fd, 1, CONTROL_FLAG_OFFSET) == b"1"
 
 
 @contextmanager
@@ -1026,13 +1029,14 @@ def _live_control(path):
     The caller holds the queue guard. Only the request owner holds the record's
     lifetime lock; an unlocked record belongs to an already departed request.
     """
-    fd = os.open(path, os.O_RDWR | getattr(os, "O_NOFOLLOW", 0) | os.O_NONBLOCK)
+    fd = fcntl.open_file(path, os.O_RDWR | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0))
     try:
         info = os.fstat(fd)
-        if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid()
-                or info.st_mode & 0o077):
+        if (not stat.S_ISREG(info.st_mode) or not fcntl.private(info)):
             yield None
         elif try_lock(fd):
+            os.close(fd)
+            fd = None
             path.unlink(missing_ok=True)
             yield None
         elif info.st_size != CONTROL_FLAG_OFFSET + 1:
@@ -1040,12 +1044,13 @@ def _live_control(path):
         else:
             yield fd
     finally:
-        os.close(fd)
+        if fd is not None:
+            os.close(fd)
 
 
 def _control_record(path, fd):
     try:
-        data = os.pread(fd, CONTROL_FLAG_OFFSET + 1, 0)
+        data = fcntl.pread(fd, CONTROL_FLAG_OFFSET + 1, 0)
         state, source, operation, priority = data[:CONTROL_FLAG_OFFSET].rstrip(b"\0").decode("ascii").split(" ")
         if (state not in ("queued", "admitted") or source not in DIAGNOSTIC_SOURCES
                 or operation not in INFERENCE_ENDPOINTS or priority not in PRIORITY_ORDER
@@ -1099,7 +1104,7 @@ def cancel_inference_request(request_id, directory=None):
             with _live_control(path) as fd:
                 if fd is None or _control_record(path, fd) is None:
                     return False
-                os.pwrite(fd, b"1", CONTROL_FLAG_OFFSET)
+                fcntl.pwrite(fd, b"1", CONTROL_FLAG_OFFSET)
                 return True
         except FileNotFoundError:
             return False
@@ -1108,11 +1113,11 @@ def cancel_inference_request(request_id, directory=None):
 @contextmanager
 def _diagnostic_lock(path):
     """Open existing private lock metadata without creating or reading it."""
-    fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+    fd = fcntl.open_file(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
                  | getattr(os, "O_NONBLOCK", 0))
     try:
         info = os.fstat(fd)
-        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
+        if not stat.S_ISREG(info.st_mode) or not fcntl.private(info):
             raise PermissionError("Invalid scheduler diagnostic lock.")
         yield fd
     finally:
@@ -1134,7 +1139,7 @@ def read_inference_load(directory=None):
         return idle
     except OSError:
         return unknown
-    if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
+    if not stat.S_ISDIR(info.st_mode) or not fcntl.private(info):
         return unknown
     try:
         # Serialize the brief observation with admissions and other readers.
@@ -1184,7 +1189,7 @@ def read_group(directory, now):
     try:
         fd = open_lock(directory / "last-group")
         try:
-            data = os.pread(fd, 128, 0).decode("ascii")
+            data = fcntl.pread(fd, 128, 0).decode("ascii")
         finally:
             os.close(fd)
         key, count, stamp = data.split()
@@ -1276,13 +1281,13 @@ def read_runner_sharing(records, directory=None):
     unknown = {"observedAt": None, "runners": None}
     try:
         info = directory.lstat()
-        if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
+        if not stat.S_ISDIR(info.st_mode) or not fcntl.private(info):
             return unknown
-        fd = os.open(directory / "residency.json",
+        fd = fcntl.open_file(directory / "residency.json",
                      os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0))
         with os.fdopen(fd, "rb") as handle:
             info = os.fstat(handle.fileno())
-            if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
+            if not stat.S_ISREG(info.st_mode) or not fcntl.private(info):
                 return unknown
             data = handle.read(RESIDENCY_BYTES + 1)
         if len(data) > RESIDENCY_BYTES:
@@ -1338,18 +1343,18 @@ def write_residency_hint(fd, stamp):
     try:
         if ticket_model(fd):
             hint = (" " + str(stamp)).encode("ascii") if stamp else b""
-            os.pwrite(fd, hint.ljust(TICKET_MODEL_OFFSET - 64, b"\x00"), 64)
+            fcntl.pwrite(fd, hint.ljust(TICKET_MODEL_OFFSET - 64, b"\x00"), 64)
         else:
             os.ftruncate(fd, 64)
             if stamp:
-                os.pwrite(fd, (" " + str(stamp)).encode("ascii"), 64)
+                fcntl.pwrite(fd, (" " + str(stamp)).encode("ascii"), 64)
     except OSError:
         pass
 
 
 def read_residency_hint(fd, now):
     try:
-        raw = os.pread(fd, 33, 64).rstrip(b"\x00")
+        raw = fcntl.pread(fd, 33, 64).rstrip(b"\x00")
         if not raw.startswith(b" ") or not raw[1:].isdigit():
             return False
         return 0 <= now - int(raw[1:]) <= RESIDENCY_HINT_NS
@@ -1359,7 +1364,7 @@ def read_residency_hint(fd, now):
 
 def ticket_group(fd):
     try:
-        data = os.pread(fd, 65, 0).decode("ascii")
+        data = fcntl.pread(fd, 65, 0).decode("ascii")
         key = data[:64]
         return key if GROUP_KEY.fullmatch(key) and (len(data) == 64 or data[64] in " \x00") else ""
     except (OSError, UnicodeError):
@@ -1375,11 +1380,14 @@ def live_tickets(directory, mine=None):
         fd = open_lock(entry)
         try:
             if entry != mine and try_lock(fd):
+                os.close(fd)
+                fd = None
                 entry.unlink(missing_ok=True)
                 continue
             yield entry, TICKET_PRIORITIES[int(match[1])], int(match[2]), fd
         finally:
-            os.close(fd)
+            if fd is not None:
+                os.close(fd)
 
 
 def check_queue_capacity(directory, priority):
@@ -1488,7 +1496,7 @@ def record_context_admission(directory, selected, selected_class, *, eligible=la
     try:
         bypasses = ticket_context_bypasses(fd)
         if bypasses < MAX_CONTEXT_BYPASSES:
-            os.pwrite(fd, str(bypasses + 1).encode("ascii"), TICKET_BYPASSES_OFFSET)
+            fcntl.pwrite(fd, str(bypasses + 1).encode("ascii"), TICKET_BYPASSES_OFFSET)
     finally:
         os.close(fd)
 
@@ -1600,7 +1608,7 @@ def request_slot(priority="interactive", *, wait_timeout=WAIT_SECONDS,
                 control_fd = open_lock(control_path, exclusive=True)
                 fcntl.flock(control_fd, fcntl.LOCK_EX)
                 _write_control(control_fd, "queued", source, operation, priority)
-                os.pwrite(control_fd, b"0", CONTROL_FLAG_OFFSET)
+                fcntl.pwrite(control_fd, b"0", CONTROL_FLAG_OFFSET)
                 control["fd"] = control_fd
             arrival = time.monotonic_ns()
             rank = TICKET_PRIORITIES.index(priority)
@@ -1610,9 +1618,9 @@ def request_slot(priority="interactive", *, wait_timeout=WAIT_SECONDS,
             if group_key:
                 os.write(ticket_fd, group_key.encode("ascii"))
             if model_key:
-                os.pwrite(ticket_fd, model_key.encode("ascii"), TICKET_MODEL_OFFSET)
-            os.pwrite(ticket_fd, str(context_tokens).encode("ascii"), TICKET_CONTEXT_OFFSET)
-            os.pwrite(ticket_fd, str(reserve_mib).encode("ascii"), TICKET_RESERVATION_OFFSET)
+                fcntl.pwrite(ticket_fd, model_key.encode("ascii"), TICKET_MODEL_OFFSET)
+            fcntl.pwrite(ticket_fd, str(context_tokens).encode("ascii"), TICKET_CONTEXT_OFFSET)
+            fcntl.pwrite(ticket_fd, str(reserve_mib).encode("ascii"), TICKET_RESERVATION_OFFSET)
         # A ticket is the first observable lifecycle state. Log outside the
         # queue guard so best-effort diagnostics cannot delay other admissions.
         report("inference_queued", "queued", now=started)
@@ -1673,9 +1681,9 @@ def request_slot(priority="interactive", *, wait_timeout=WAIT_SECONDS,
                                                      eligible=eligible)
                             if control_fd is not None:
                                 _write_control(control_fd, "admitted", source, operation, priority)
-                            ticket.unlink()
                             os.close(ticket_fd)
                             ticket_fd = None
+                            ticket.unlink()
                             ticket = None
                             break
                         os.close(active_fd)
@@ -1708,28 +1716,37 @@ def request_slot(priority="interactive", *, wait_timeout=WAIT_SECONDS,
         if control_fd is not None:
             try:
                 with guard(directory):
+                    os.close(control_fd)
+                    control_fd = None
                     control_path.unlink(missing_ok=True)
             except OSError:
                 pass
             finally:
                 control.pop("fd", None)
-                os.close(control_fd)
+                if control_fd is not None:
+                    os.close(control_fd)
         if reservation_fd is not None:
             try:
                 with guard(directory):
+                    os.close(reservation_fd)
+                    reservation_fd = None
                     reservation.unlink(missing_ok=True)
             except OSError:
                 pass
             finally:
-                os.close(reservation_fd)
+                if reservation_fd is not None:
+                    os.close(reservation_fd)
         if active_fd is not None:
             os.close(active_fd)
         if ticket_fd is not None:
             try:
                 with guard(directory):
+                    os.close(ticket_fd)
+                    ticket_fd = None
                     ticket.unlink(missing_ok=True)
             finally:
-                os.close(ticket_fd)
+                if ticket_fd is not None:
+                    os.close(ticket_fd)
         finished_at = time.monotonic_ns()
         memory = None
         runner_id = None
@@ -1956,7 +1973,10 @@ def main():
         metadata = None
     # The extension holds stdin open during its HTTP request. Parent exit
     # closes the pipe even if its request was still queued.
-    cancelled = lambda: bool(select.select([sys.stdin], [], [], 0)[0])
+    if os.name == "nt":
+        cancelled = lambda: pipe_readable(sys.stdin.fileno())
+    else:
+        cancelled = lambda: bool(select.select([sys.stdin], [], [], 0)[0])
     load_metrics = {}
     control = {}
     try:
@@ -1972,7 +1992,8 @@ def main():
             # completion or disconnects. Never treat a cancellation request as
             # evidence that the provider has already stopped.
             notified = False
-            while not select.select([sys.stdin], [], [], 0.1)[0]:
+            while not cancelled():
+                time.sleep(0.1)
                 if not notified and _control_requested(control.get("fd")):
                     print("cancel", flush=True)
                     notified = True
@@ -1988,7 +2009,7 @@ def main():
                 raise ClientAbandoned()
     except QueuedControlCancelled:
         return CONTROL_CANCELLED_EXIT
-    except (ClientFailed, ClientAbandoned, ClientCancelled):
+    except (ClientFailed, ClientAbandoned, ClientCancelled, InterruptedError):
         return 0
     except QueueFullError as error:
         print(str(error), file=sys.stderr)

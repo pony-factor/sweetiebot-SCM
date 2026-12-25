@@ -117,7 +117,7 @@ def _normalize_packs(values: object, context: str) -> list[dict[str, object]]:
 
 def load_catalog(path: Path | None = None) -> dict[str, object]:
     source = CATALOG_PATH if path is None else Path(path)
-    payload = json.loads(source.read_text())
+    payload = json.loads(source.read_text(encoding="utf-8"))
     if not isinstance(payload, dict) or payload.get("version") != 1:
         raise ValueError("branch-name-packs.json must use schema version 1.")
     return {

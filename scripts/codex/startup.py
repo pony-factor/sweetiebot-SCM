@@ -71,7 +71,7 @@ def patch_file(extension_path=None, remove=False):
     path = candidates[0] / 'out/extension.js'
     if not path.is_file():
         return None
-    old = path.read_text()
+    old = path.read_text(encoding="utf-8")
     try:
         return path, old, transform(old, remove)
     except ValueError:

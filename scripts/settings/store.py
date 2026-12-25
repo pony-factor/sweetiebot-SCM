@@ -16,15 +16,19 @@ for _sb_parent in _sb_path(__file__).resolve().parents:
 
 
 import subprocess
+import sys
+from contextvars import ContextVar
 from pathlib import Path
 
+from platform_paths import sweetiebot_data
 from codex_composer_layout import DEFAULT_LAYOUT_JSON as CODEX_LAYOUT_DEFAULT_JSON
 from message_bar import DEFAULT_MESSAGE_BAR_LAYOUT_JSON, MESSAGE_BAR_VISIBILITY_SETTINGS, parse_message_bar_layout
 
 
 DEFAULT_PLACEHOLDER_PREFIX = "hoof_"
 PLACEHOLDER_PREFIX_PATTERN = r"[A-Za-z][A-Za-z0-9_-]{0,14}_"
-DEFAULT_WORKBENCH_CSS_PATH = "~/Library/Application Support/Sweetiebot/workbench.css"
+DEFAULT_WORKBENCH_CSS_PATH = (str(sweetiebot_data() / "workbench.css") if sys.platform == "win32"
+                              else "~/Library/Application Support/Sweetiebot/workbench.css")
 
 
 DEFAULT_SETTINGS = {
@@ -241,11 +245,28 @@ DEFAULT_SETTINGS = {
 def _global_config(*args):
     return subprocess.run(
         ["git", "config", "--global", *args],
-        capture_output=True, text=True, cwd=Path.home(),
+        capture_output=True, text=True, encoding="utf-8", cwd=Path.home(),
     )
 
 
+_settings_snapshot = ContextVar("settings_snapshot", default=None)
+
+
 def _read_global_setting(key, *options):
+    snapshot = _settings_snapshot.get()
+    if snapshot is not None:
+        lookup = key.lower()
+        if lookup not in snapshot and lookup.startswith("sweetiebot."):
+            lookup = "scm-toolkit." + lookup[len("sweetiebot."):]
+        if lookup not in snapshot:
+            return subprocess.CompletedProcess([], 1, "", "")
+        value = snapshot[lookup]
+        if not options:
+            return subprocess.CompletedProcess([], 0, value or "", "")
+        if value is None or value.lower() in ("true", "yes", "on", "1"):
+            return subprocess.CompletedProcess([], 0, "true", "")
+        if value.lower() in ("false", "no", "off", "0", ""):
+            return subprocess.CompletedProcess([], 0, "false", "")
     result = _global_config(*options, "--get", key)
     # Read-only validation and the configurator preview must also work before
     # the installer has migrated the user's preferences.
@@ -292,7 +313,7 @@ def migrate_legacy_git_settings():
     for filename, key in sorted(origins):
         removed = subprocess.run(
             ["git", "config", "--file", filename, "--unset-all", key],
-            capture_output=True, text=True, cwd=Path.home(),
+            capture_output=True, text=True, encoding="utf-8", cwd=Path.home(),
         )
         if removed.returncode not in (0, 5):
             raise RuntimeError(f"Unable to remove migrated {key}: {removed.stderr.strip()}")
@@ -335,6 +356,28 @@ def resolve_workbench_css_path(value):
 
 
 def load_settings():
+    # Avoid hundreds of Git for Windows process launches per settings refresh.
+    if sys.platform != "win32":
+        return _load_settings()
+    try:
+        result = _global_config("--null", "--list")
+    except FileNotFoundError:
+        return _load_settings()
+    if result.returncode:
+        return _load_settings()
+    values = {}
+    for record in result.stdout.split("\0"):
+        key, separator, value = record.partition("\n")
+        if key:
+            values[key.lower()] = value if separator else None
+    token = _settings_snapshot.set(values)
+    try:
+        return _load_settings()
+    finally:
+        _settings_snapshot.reset(token)
+
+
+def _load_settings():
     settings = {}
     for name, default in DEFAULT_SETTINGS.items():
         git_key = SETTING_KEYS[name]
@@ -403,7 +446,7 @@ def persist_message_bar_layout(settings):
         return
     result = subprocess.run(
         ["git", "config", "--global", key, str(settings["messageBarLayout"])],
-        capture_output=True, text=True, cwd=Path.home(),
+        capture_output=True, text=True, encoding="utf-8", cwd=Path.home(),
     )
     if result.returncode != 0:
         raise RuntimeError("Unable to save the message bar layout: " + result.stderr.strip())

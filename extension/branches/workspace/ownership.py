@@ -11,7 +11,21 @@ import time
 def process_identity(pid):
     # Python's Windows os.kill(pid, 0) can terminate the process.
     if sys.platform == "win32":
-        return "unknown"
+        import ctypes
+        kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel.OpenProcess.restype = ctypes.c_void_p
+        handle = kernel.OpenProcess(0x1000, False, pid)
+        if not handle:
+            return None if ctypes.get_last_error() == 87 else "unknown"
+        try:
+            created, exited, kernel_time, user_time = (ctypes.c_uint64() for _ in range(4))
+            if not kernel.GetProcessTimes(ctypes.c_void_p(handle), ctypes.byref(created),
+                                          ctypes.byref(exited), ctypes.byref(kernel_time),
+                                          ctypes.byref(user_time)):
+                return "unknown"
+            return None if exited.value else str(created.value)
+        finally:
+            kernel.CloseHandle(ctypes.c_void_p(handle))
     try:
         result = subprocess.run(
             ["ps", "-o", "lstart=", "-p", str(pid)],
@@ -82,7 +96,11 @@ def transact(db, request):
     for checkout in request["checkouts"]:
         root, git_dir = checkout["root"], checkout["directory"]
         stat = os.stat(git_dir)
-        if [stat.st_dev, stat.st_ino] != checkout["identity"] or not os.path.isdir(root):
+        # Node exposes the low 32 bits of the volume serial on Windows.
+        identity_parts = [stat.st_dev, stat.st_ino]
+        if sys.platform == "win32":
+            identity_parts = [stat.st_dev & 0xffffffff, str(stat.st_ino)]
+        if identity_parts != checkout["identity"] or not os.path.isdir(root):
             raise RuntimeError("The checkout changed during ownership acquisition.")
         # Read HEAD inside the transaction so an in-place Sweetiebot checkout
         # protected by a maintenance claim cannot race the main exception.

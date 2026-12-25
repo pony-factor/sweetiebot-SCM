@@ -131,7 +131,7 @@ function permissionPathLabel(value) {
   if (special.kind === "minimal") return ":minimal";
   if (special.kind === "project_roots") return ":workspace_roots" + (subpath ? "/" + subpath : "");
   if (special.kind === "tmpdir") return ":tmpdir";
-  if (special.kind === "slash_tmp") return "/tmp";
+  if (special.kind === "slash_tmp") return process.platform === "win32" ? require("node:os").tmpdir() : "/tmp";
   if (special.kind === "unknown" && typeof special.path === "string" && special.path.length > 0 && special.path.length <= 4096 &&
       !/[\u0000-\u001f\u007f]/.test(special.path)) return special.path + (subpath ? "/" + subpath : "");
   return null;

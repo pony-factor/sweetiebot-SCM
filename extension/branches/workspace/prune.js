@@ -264,7 +264,8 @@ async function cleanUnownedWorktree(group, name, io, run, dryRun, {
   baseDirectory = path.dirname(path.dirname(group)), alive = isAlive
 } = {}) {
   const cwd = path.join(group, name);
-  if (await run('git', ['rev-parse', '--show-toplevel'], cwd) !== cwd) return false;
+  const root = await run('git', ['rev-parse', '--show-toplevel'], cwd);
+  if (!root || path.normalize(root) !== path.normalize(cwd)) return false;
   const common = await run('git', ['rev-parse', '--path-format=absolute', '--git-common-dir'], cwd);
   if (!common || path.basename(common) !== '.git') return false;
   const original = path.dirname(common);
@@ -282,7 +283,7 @@ async function cleanUnownedWorktree(group, name, io, run, dryRun, {
     const worktrees = await run('git', ['worktree', 'list', '--porcelain'], original);
     return worktrees?.split('\n\n').some(block => {
       const lines = block.split('\n');
-      return lines.includes('worktree ' + cwd) && lines.includes('HEAD ' + head)
+      return lines.includes('worktree ' + cwd.split(path.sep).join('/')) && lines.includes('HEAD ' + head)
         && lines.includes(branch ? 'branch refs/heads/' + branch : 'detached');
     });
   };
@@ -542,7 +543,8 @@ async function releaseClosedWorktree(group, {
       const referenced = () => hasSavedWorkspaceReference(io,
         siblings.filter(candidate => candidate !== group), cwd);
       if (await referenced()) return false;
-      if (await run('git', ['rev-parse', '--show-toplevel'], cwd) !== cwd) return false;
+      const root = await run('git', ['rev-parse', '--show-toplevel'], cwd);
+      if (!root || path.normalize(root) !== path.normalize(cwd)) return false;
       const common = await run('git', ['rev-parse', '--path-format=absolute', '--git-common-dir'], cwd);
       if (!common || path.basename(common) !== '.git') return false;
       const original = path.dirname(common);
@@ -560,7 +562,7 @@ async function releaseClosedWorktree(group, {
       const list = await run('git', ['worktree', 'list', '--porcelain'], original);
       if (!list || !list.split('\n\n').some(block => {
         const lines = block.split('\n');
-        return lines.includes('worktree ' + cwd) && lines.includes('branch refs/heads/' + branch);
+        return lines.includes('worktree ' + cwd.split(path.sep).join('/')) && lines.includes('branch refs/heads/' + branch);
       })) return false;
 
       // The source may have reopened while Git was being inspected. No force

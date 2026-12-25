@@ -46,16 +46,16 @@ const { parseArgs, localUrl, checkoutId, repositoryKey, suggestedArgs, waitForRe
     }
   };
   const run = async (...args) => calls.push(args);
-  await openRegularBrave(regularBrave, '/a repo', 'https://chatgpt.com/', run);
+  await openRegularBrave(regularBrave, '/a repo', 'https://chatgpt.com/', run, 'darwin');
   assert.deepEqual(calls, []);
   regularBrave.window.showQuickPick = async choices => choices.find(choice => choice.kind === 'setup');
-  await openRegularBrave(regularBrave, '/a repo', 'https://chatgpt.com/', run);
+  await openRegularBrave(regularBrave, '/a repo', 'https://chatgpt.com/', run, 'darwin');
   assert.deepEqual(calls.splice(0), [
     ['clipboard', '/a repo'],
     ['/usr/bin/open', ['-a', 'Brave Browser', 'brave://extensions/']]
   ]);
   regularBrave.window.showQuickPick = async choices => choices.find(choice => choice.kind === 'open');
-  await openRegularBrave(regularBrave, '/a repo', 'https://chatgpt.com/', run);
+  await openRegularBrave(regularBrave, '/a repo', 'https://chatgpt.com/', run, 'darwin');
   assert.deepEqual(calls.splice(0), [['/usr/bin/open', ['-a', 'Brave Browser', 'https://chatgpt.com/']]]);
   const profile = await fs.mkdtemp(path.join(os.tmpdir(), 'sweetiebot-brave-seed-'));
   try {
@@ -84,7 +84,7 @@ const { parseArgs, localUrl, checkoutId, repositoryKey, suggestedArgs, waitForRe
     await launchIsolatedBrave(host, '/a repo', repository, { url: 'https://chatgpt.com/', copyBraveCookies: true }, runner);
     assert.equal(asked, 3);
     assert.equal(calls.length, 1);
-    assert.equal(calls[0][0], 'python3');
+    assert.equal(calls[0][0], require('../../extension/ui/python-runtime').resolvePythonExecutable());
     assert.deepEqual(calls[0][1].slice(1), ['/a repo', repository, 'https://chatgpt.com/']);
   } finally { await fs.rm(profile, { recursive: true, force: true }); }
 

@@ -2,6 +2,14 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const { createGit, parseStatus, environment, literal } = require("../../../components/scm/git");
+const python = process.env.SWEETIEBOT_PYTHON || (process.platform === "win32" ? "python" : "python3");
+function wrapperCalls(calls) {
+  return calls.map(call => {
+    if (process.platform !== "win32" || call[0] !== python) return call;
+    assert.deepEqual(call.slice(1, 3), ["-X", "utf8"]);
+    return call.slice(3);
+  }).filter(call => call[0] === "/wrapper");
+}
 test("porcelain preserves paths and separates index, worktree, and conflicts", () => {
   const [mixed, untracked, conflict, removed] = parseStatus("MM a b\nc\0?? --file\0UU conflict\0D  removed\0");
   assert.equal(mixed.file, "a b\nc");
@@ -27,7 +35,7 @@ test("writes use the wrapper, and no implicit staging or force push occurs", asy
   await git.change("/repo", "unstage", "a*b");
   await git.commit("/repo", "message");
   await git.push("/repo");
-  assert.deepEqual(calls.filter(call => call[0] === "/wrapper"), [
+  assert.deepEqual(wrapperCalls(calls), [
     ["/wrapper", "add", "--", ":(literal)a*b"],
     ["/wrapper", "restore", "--staged", "--", ":(literal)a*b"],
     ["/wrapper", "commit", "-m", "message"],
@@ -54,7 +62,7 @@ test("branch switching and publishing use protected wrapper with exact ref", asy
   await git.switchBranch("/repo", "new-topic", true);
   await git.publish("/repo", "origin");
   await assert.rejects(git.switchBranch("/repo", "--force"), /Invalid branch/);
-  assert.deepEqual(calls.filter(call => call[0] === "/wrapper"), [
+  assert.deepEqual(wrapperCalls(calls), [
     ["/wrapper", "switch", "--no-guess", "topic"],
     ["/wrapper", "switch", "-c", "new-topic"],
     ["/wrapper", "push", "--set-upstream", "origin", "refs/heads/main:refs/heads/main"]
@@ -71,8 +79,8 @@ test("AI draft uses installed engine and rejects changed index", async () => {
   let indexReads = 0, changeIndex = false;
   const git = createGit({ wrapper: "/wrapper", checkWrapper: async () => {},
     run: async (exe, args) => {
-      if (exe === "python3") {
-        assert.equal(args[1], "/wrapper");
+      if (exe === python) {
+        assert.equal(args.at(-1), "/wrapper");
         return { stdout: JSON.stringify({ title: "Generated title", description: "Details" }) };
       }
       const outputs = { status: "M  file\0", "symbolic-ref": "main\n", "rev-parse": "main\n",

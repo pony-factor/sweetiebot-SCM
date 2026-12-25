@@ -11,6 +11,7 @@ for _sb_parent in _sb_path(__file__).resolve().parents:
         import importaliases
         importaliases.install()
         break
+from platform_paths import app_resources
 
 from pathlib import Path
 import re
@@ -54,7 +55,7 @@ def transform_window_recovery(source, remove=False):
     if len(matches) != 1:
         raise ValueError('Unsupported VS Code window recovery dialog.')
     match = matches[0]
-    formatter = ASSET.parent.parent.joinpath('workbench', 'window-crash-message.js').read_text().strip()
+    formatter = ASSET.parent.parent.joinpath('workbench', 'window-crash-message.js').read_text(encoding="utf-8").strip()
     addition = (
         CRASH_START + ',...(' + formatter + ')'
         f'(this._win?.getTitle(),{match["failure"]},{match["detail"]},process.platform)'
@@ -97,7 +98,7 @@ def transform_storage(source, remove=False):
     global_insertion = (
         GLOBAL_STORAGE_START + ',sweetiebotUseNative=false){if(!sweetiebotUseNative){'
         + f'let sweetiebotSession={factory["electron"]}.fromPartition("persist:sweetiebot-browser");'
-        + '(' + ASSET.with_name('session-persistence.js').read_text() + ')(sweetiebotSession);'
+        + '(' + ASSET.with_name('session-persistence.js').read_text(encoding="utf-8") + ')(sweetiebotSession);'
         + f'return {cls}._bySession.get(sweetiebotSession)??{factory["service"]}.createInstance('
         + f'{cls},"sweetiebot-pr",sweetiebotSession,"global"{factory["extra"]})}}' + GLOBAL_STORAGE_END
     )
@@ -125,7 +126,7 @@ def transform_background(source, remove=False):
         return source
     if source.count(BACKGROUND_ANCHOR) != 1:
         raise ValueError('Unsupported Integrated Browser background lifecycle.')
-    insertion = BACKGROUND_START + ';' + BACKGROUND_ASSET.read_text() + BACKGROUND_END
+    insertion = BACKGROUND_START + ';' + BACKGROUND_ASSET.read_text(encoding="utf-8") + BACKGROUND_END
     return source.replace(BACKGROUND_ANCHOR, 'this.setupEventListeners()' + insertion + '}static{this.MAX_CONSOLE_LOG_ENTRIES=', 1)
 
 
@@ -140,14 +141,14 @@ def transform(source, remove=False):
         return source
     if 'vscode:browserView:preloadReady' not in source:
         raise ValueError('Unsupported Integrated Browser preload.')
-    return source + START + THINKING_ASSET.read_text() + '\n' + ASSET.read_text() + '\n' + SPELLCHECK_ASSET.read_text() + END
+    return source + START + THINKING_ASSET.read_text(encoding="utf-8") + '\n' + ASSET.read_text(encoding="utf-8") + '\n' + SPELLCHECK_ASSET.read_text(encoding="utf-8") + END
 
 
 def patch_files(app, remove=False):
-    path = app / 'Contents/Resources/app/out/vs/platform/browserView/electron-browser/preload-browserView.js'
-    old = path.read_text()
-    main = app / 'Contents/Resources/app/out/mainImpl.js'
-    main_old = main.read_text()
+    path = app_resources(app) / 'out/vs/platform/browserView/electron-browser/preload-browserView.js'
+    old = path.read_text(encoding="utf-8")
+    main = app_resources(app) / 'out/mainImpl.js'
+    main_old = main.read_text(encoding="utf-8")
     main_new = transform_storage(transform_background(main_old, remove), remove)
     return [(path, old, transform(old, remove)),
             (main, main_old, transform_window_recovery(main_new, remove))]

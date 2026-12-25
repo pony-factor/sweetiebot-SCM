@@ -31,6 +31,18 @@ STICKY_LINK_0180 = ('href:pr.url,title:pr.url,"data-vscode-context":JSON.stringi
 
 
 class GitHubPRTests(unittest.TestCase):
+    def test_checkout_preserves_source_trust_guard(self):
+        source = ('class Checkout {async checkoutExistingPullRequestBranch(repo,pr,status){}'
+                  'async fetchAndCheckout(repo,remotes,pr,status){}}'
+                  'class Review {async switch(pr){var a,b;if(!await trusted(pr)){'
+                  'v.window.showErrorMessage(v.l10n.t("Untrusted #{0}",pr.number));return}'
+                  'this._switchedToPullRequest=pr;await this._folderRepoManager.fetchAndCheckout(pr,{})}}'
+                  'const pick=()=>v.commands.executeCommand("pr.pick");')
+        patched = github_pr.transform_checkout(source)
+        review = patched.split("async switch(pr)", 1)[1]
+        self.assertLess(review.index("await trusted(pr)"), review.index("sweetiebot.checkoutBranchStrip"))
+        self.assertEqual(github_pr.transform_checkout(patched, remove=True), source)
+
     def test_checkout_routes_both_pr_entry_points_without_native_git(self):
         source = ('class Checkout { async fetchAndCheckout(repo,remotes,pr,progress){nativeCalls++;}'
                   'async checkoutExistingPullRequestBranch(repo,pr,progress){nativeCalls++;return false;} }'
@@ -70,7 +82,7 @@ PATCHED
  assert.equal(nativeCalls,0,'Failed routing never falls back to native checkout');
 })().catch(error=>{console.error(error);process.exitCode=1});
 '''.replace('PATCHED', patched)
-        subprocess.run(['node', '-e', script], check=True)
+        subprocess.run(['node', '-'], input=script.encode('utf-8'), check=True)
 
     def test_refresh_helper_loads_without_sweetiebot_modules_on_host(self):
         script = '''
@@ -83,7 +95,7 @@ assert.equal(typeof helper.installPullRequestRefresh, 'function');
 assert.equal(typeof helper.checkFolderMergeEligibility, 'function');
 helper.checkFolderMergeEligibility({}, '').then(result => assert.equal(result.eligible, false));
 '''.replace('HELPER', json.dumps(github_pr.bundled_refresh_helper()))
-        subprocess.run(['node', '-e', script], check=True)
+        subprocess.run(['node', '-'], input=script.encode('utf-8'), check=True)
 
     def test_new_build_tree_handlers_survive_unsupported_optional_cleanup(self):
         source = ('s.window.createTreeView("pr:github",{treeDataProvider:this,showCollapseAll:!0,canSelectMany:ji(),manageCheckboxStateManually:!0});'
@@ -171,7 +183,7 @@ assert.equal(format({message:'API rate limit exceeded'}), 'GitHub API rate limit
 assert.equal(errors.length, 6);
 assert(errors.includes('API rate limit exceeded'));
 '''.replace('REPLACEMENT', replacement)
-        subprocess.run(['node', '-e', script], check=True)
+        subprocess.run(['node', '-'], input=script.encode('utf-8'), check=True)
 
     def test_tree_refresh_is_reversible_idempotent_and_guarded(self):
         source = 's.window.createTreeView("pr:github",{treeDataProvider:this,showCollapseAll:!0,manageCheckboxStateManually:!0});' + 'a=>{this.prsTreeModel.forceClearCache(),this.refreshAllQueryResults(!0)}'
@@ -299,7 +311,7 @@ assert.equal(nativeTitle.href,url,'shared title without callback keeps native na
 assert.equal(nativeTitle.onClick,undefined);
 nativeTitle.onKeyDown({key:'Enter',preventDefault(){throw new Error('native navigation was blocked')}});
 '''.replace('PATCHED', patched)
-        subprocess.run(['node', '-e', script], check=True)
+        subprocess.run(['node', '-'], input=script.encode('utf-8'), check=True)
 
     def test_number_link_uses_one_opener_and_retains_keyboard_support(self):
         patched = github_pr.transform(LINK, 'webview').split(github_pr.START)[0]
@@ -316,4 +328,4 @@ after.onKeyDown({key:'Escape'});assert.equal(opens,2);
 assert.equal(after.role,'link');assert.equal(after.tabIndex,0);
 assert.equal(after.title,url);assert.equal(after['data-vscode-context'],JSON.stringify(context));
 '''.replace('BEFORE', LINK).replace('AFTER', patched)
-        subprocess.run(['node', '-e', script], check=True)
+        subprocess.run(['node', '-'], input=script.encode('utf-8'), check=True)

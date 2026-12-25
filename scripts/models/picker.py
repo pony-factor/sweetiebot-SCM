@@ -20,7 +20,7 @@ import subprocess
 import sys
 import urllib.request
 
-REAL_GIT = os.environ.get("SCM_TOOLKIT_REAL_GIT", "/usr/bin/git")
+REAL_GIT = os.environ.get("SCM_TOOLKIT_REAL_GIT", "git" if os.name == "nt" else "/usr/bin/git")
 OLLAMA_BASE = "http://127.0.0.1:11434"
 class NoOllamaRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
@@ -75,6 +75,10 @@ def set_git_config(key: str, value: str) -> None:
 
 
 def system_memory_gib() -> float | None:
+    if os.name == "nt":
+        from platform_paths import windows_memory
+        total, _ = windows_memory()
+        return total / 1024**3 if total else None
     try:
         result = subprocess.run(
             ["/usr/sbin/sysctl", "-n", "hw.memsize"],
@@ -161,6 +165,32 @@ def run_applescript(script: str) -> str:
 
 
 def choose_from_list(title: str, prompt: str, choices: list[str], default: str) -> str:
+    if os.name == "nt":
+        import tkinter as tk
+        from tkinter import ttk
+        window = tk.Tk()
+        window.title(title)
+        window.resizable(False, False)
+        selected = tk.StringVar(value=default)
+        result = ""
+
+        def accept():
+            nonlocal result
+            result = selected.get().strip()
+            window.destroy()
+
+        ttk.Label(window, text=prompt, wraplength=440, padding=16).pack()
+        combo = ttk.Combobox(window, textvariable=selected, values=choices, width=54)
+        combo.pack(padx=16, fill="x")
+        combo.focus_set()
+        buttons = ttk.Frame(window, padding=16)
+        buttons.pack(fill="x")
+        ttk.Button(buttons, text="Cancel", command=window.destroy).pack(side="right")
+        ttk.Button(buttons, text="Select", command=accept).pack(side="right", padx=8)
+        window.bind("<Return>", lambda event: accept())
+        window.bind("<Escape>", lambda event: window.destroy())
+        window.mainloop()
+        return result
     items = ", ".join(applescript_string(item) for item in [*choices, "Other..."])
     default_item = default if default in choices else choices[0]
     script = (
@@ -186,6 +216,10 @@ def choose_from_list(title: str, prompt: str, choices: list[str], default: str) 
 
 
 def show_message(title: str, message: str) -> None:
+    if os.name == "nt":
+        from tkinter import messagebox
+        messagebox.showinfo(title, message)
+        return
     script = (
         f"display alert {applescript_string(title)} "
         f"message {applescript_string(message)} "
@@ -247,7 +281,7 @@ def main() -> None:
     ]
     message = (
         f"Primary: {primary_choice}\nLow-memory fallback: {low_choice}\n\n"
-        "Saved to the [scm-toolkit] section of ~/.gitconfig."
+        "Saved to the [sweetiebot] section of ~/.gitconfig."
     )
     if missing:
         pulls = "\n".join(f"ollama pull {model}" for model in dict.fromkeys(missing))

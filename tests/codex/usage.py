@@ -73,6 +73,16 @@ class CodexUsageTests(unittest.TestCase):
                                  text=True, capture_output=True)
         self.assertEqual(checked.returncode, 0, checked.stderr)
 
+    def test_async_direct_calls_in_windows_bundle(self):
+        source = (ASYNC_FIXTURE.replace("(0,tw.c)(f)", "tw.c(f)")
+                  .replace("(0,d.Ul)(usage.Ix)", "d.Ul(usage.Ix)")
+                  .replace("(0,format.reset)(stamp)", "format.reset(stamp)"))
+        patched = codex_usage.transform(source, pie_indicator=True, model_bridge=True)
+        self.assertIn("tw.c(scmToolkitUsageProps.conversationId)", patched)
+        self.assertIn("d.Ul(usage.Ix)?.data", patched)
+        self.assertIn("scm-toolkit-menu-reset", patched)
+        self.assertEqual(codex_usage.transform(patched, enabled=False), source)
+
     def test_async_model_bridge_captures_code_setting_for_external_model(self):
         patched = codex_usage.transform(
             ASYNC_FIXTURE, pie_indicator=False, reset_countdown=False, model_bridge=True)

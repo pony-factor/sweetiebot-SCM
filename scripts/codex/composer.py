@@ -16,6 +16,7 @@ for _sb_parent in _sb_path(__file__).resolve().parents:
         break
 
 from importaliases import script_directory
+from codex_bundles import bundles
 
 
 import argparse
@@ -63,8 +64,7 @@ def modern_composer_bundle(extension_path: Path) -> Path | None:
     """Find the composer in builds that load it as a Webpack async chunk."""
     chunks = extension_path / 'webview/assets/async'
     matches = []
-    for path in chunks.glob('*.js'):
-        source = path.read_text()
+    for path, source in bundles(chunks):
         if ('data-composer-navigation-target' in source
                 and 'composer.placeholder.localFollowUp.locally' in source
                 and 'data-selected-reasoning-effort' in source):
@@ -118,7 +118,7 @@ def transform_placeholders(source: str, settings: dict) -> str:
     if edits:
         metadata = json.dumps(edits, ensure_ascii=True).replace('*', '\\u002a')
         source += PLACEHOLDER_START + metadata + PLACEHOLDER_END
-        payload = (ASSET.parent.parent / 'placeholders.js').read_text().replace(
+        payload = (ASSET.parent.parent / 'placeholders.js').read_text(encoding="utf-8").replace(
             '__SCM_TOOLKIT_PLACEHOLDERS__', json.dumps([
                 str(settings.get(name, '')).strip()
                 for name in ('codexNewChatPlaceholder', 'codexFollowUpPlaceholder')
@@ -151,8 +151,8 @@ def transform(source: str) -> str:
 
 def clipboard_module(bundle_path: Path) -> str | None:
     """Resolve Codex's native app-service facade without depending on its build hash."""
-    matches = [path for path in bundle_path.parent.glob('*.js')
-               if re.search(r'export\{[^}]*\bas appServices\b', path.read_text())]
+    matches = [path for path, source in bundles(bundle_path.parent)
+               if re.search(r'export\{[^}]*\bas appServices\b', source)]
     if len(matches) != 1:
         # Browser clipboard remains available on an explicit user action.
         return None
@@ -239,14 +239,14 @@ def transform_layout(source: str, inline: bool = True, paste_button: bool = Fals
     queue_edit = clipboard_queue_edit(source) if paste_button and 'composer.queue' in source else None
     if is_composer or re.search(EDITOR_ANCHOR, source) or queue_edit:
         if wing_button and is_composer:
-            source += WING_START + ';\n' + runtime_payload('send wing', WING_ASSET.read_text()) + WING_END
+            source += WING_START + ';\n' + runtime_payload('send wing', WING_ASSET.read_text(encoding="utf-8")) + WING_END
         if interrupt_send and is_composer:
-            source += INTERRUPT_START + ';\n' + runtime_payload('send interrupt', INTERRUPT_ASSET.read_text()) + INTERRUPT_END
+            source += INTERRUPT_START + ';\n' + runtime_payload('send interrupt', INTERRUPT_ASSET.read_text(encoding="utf-8")) + INTERRUPT_END
         if inline and is_composer:
-            source += LAYOUT_START + ';\n' + runtime_payload('composer layout', ASSET.read_text()) + LAYOUT_END
+            source += LAYOUT_START + ';\n' + runtime_payload('composer layout', ASSET.read_text(encoding="utf-8")) + LAYOUT_END
         if composer_layout is not None and is_composer:
             from codex_composer_layout import parse_layout
-            payload = CUSTOM_ASSET.read_text().replace(
+            payload = CUSTOM_ASSET.read_text(encoding="utf-8").replace(
                 "__SCM_TOOLKIT_COMPOSER_LAYOUT__", json.dumps(parse_layout(composer_layout)))
             source += CUSTOM_START + ";\n" + runtime_payload("composer custom layout", payload) + CUSTOM_END
         if paste_button:
@@ -268,7 +268,7 @@ def transform_layout(source: str, inline: bool = True, paste_button: bool = Fals
                 original, replacement = queue_edit
                 source = source.replace(original, replacement, 1)
                 edits.append([original, replacement])
-            payload = PASTE_ASSET.read_text().replace(
+            payload = PASTE_ASSET.read_text(encoding="utf-8").replace(
                 'null /* scm-toolkit-native-clipboard */',
                 json.dumps(native_clipboard_module) + ' /* scm-toolkit-native-clipboard */')
             if not is_composer:
@@ -285,8 +285,7 @@ def patch_files(extension_path: Path | None = None, inline: bool | None = None, 
         else sorted((Path.home() / ".vscode/extensions").glob("openai.chatgpt-*"), reverse=True)
     )
     for candidate in candidates:
-        for path in sorted((candidate / "webview/assets").rglob("*.js")):
-            original = path.read_text()
+        for path, original in bundles(candidate / "webview/assets", recursive=True):
             if inline is None:
                 if START in original:
                     yield path, original, transform(original)
@@ -306,7 +305,7 @@ def repair(extension_path: Path | None = None) -> list[Path]:
     """Validate every affected bundle first, then remove the retired patch."""
     patches = list(patch_files(extension_path))
     for path, original, _ in patches:
-        if path.read_text() != original:
+        if path.read_text(encoding="utf-8") != original:
             raise RuntimeError(f"Codex bundle changed during validation: {path}")
 
     written: list[tuple[Path, str]] = []

@@ -19,7 +19,7 @@ for _sb_parent in _sb_path(__file__).resolve().parents:
 
 
 from contextlib import contextmanager
-import fcntl
+import file_lock as fcntl
 import fnmatch
 import json
 import os
@@ -276,6 +276,21 @@ def current_branch(real_git, global_args):
 def alive(pid):
     if not isinstance(pid, int) or pid <= 0:
         return False
+    if os.name == "nt":
+        # os.kill(pid, 0) terminates a Windows process.
+        import ctypes
+        kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel.OpenProcess.restype = ctypes.c_void_p
+        handle = kernel.OpenProcess(0x1000, False, pid)
+        if not handle:
+            return ctypes.get_last_error() != 87
+        try:
+            status = ctypes.c_ulong()
+            if not kernel.GetExitCodeProcess(ctypes.c_void_p(handle), ctypes.byref(status)):
+                return True
+            return status.value == 259
+        finally:
+            kernel.CloseHandle(ctypes.c_void_p(handle))
     try:
         os.kill(pid, 0)
         return True
