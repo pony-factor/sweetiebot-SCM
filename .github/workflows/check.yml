@@ -479,7 +479,7 @@ jobs:
       - name: Verify native named-pipe inference and restart
         run: python tests/search/inference-ipc.py WindowsInferenceTests -v
       - name: Verify shared Ollama memory admission and residency
-        run: python -m unittest -v tests.commits.ollama-concurrency.SystemMemoryReserveTests tests.commits.ollama-concurrency.InferencePriorityPreferenceTests tests.commits.ollama-concurrency.SharedSchedulerTests.test_model_cap_across_processes tests.commits.ollama-concurrency.SharedSchedulerTests.test_configurable_system_memory_reserve_changes_admission tests.commits.ollama-concurrency.SharedSchedulerTests.test_residency_reconciles_external_loads_evictions_and_restarts
+        run: python -m unittest -v tests.commits.ollama-concurrency.SystemMemoryReserveTests tests.commits.ollama-concurrency.InferencePriorityPreferenceTests tests.commits.ollama-concurrency.SharedSchedulerTests.test_model_cap_across_processes tests.commits.ollama-concurrency.SharedSchedulerTests.test_configurable_system_memory_reserve_changes_admission tests.commits.ollama-concurrency.SharedSchedulerTests.test_residency_reconciles_external_loads_evictions_and_restarts tests.commits.ollama-concurrency.SharedSchedulerTests.test_diagnostics_rotation_and_malformed_record_rejection
 
   macos-native-prompt-transport:
     name: macOS native browser transport (Electron 43 and 45)
