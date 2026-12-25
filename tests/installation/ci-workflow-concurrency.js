@@ -143,6 +143,10 @@ for (const job of requiredJobs) {
 const windows = workflow.split(/^  windows-functionality:\s*$/m)[1]?.split(/^  [a-z][a-z0-9-]*:\s*$/m)[0];
 assert.ok(windows, 'Native Windows checks must exist');
 assert.match(windows, /^    runs-on: windows-latest$/m);
+assert.doesNotMatch(windows, /GIT_CONFIG_GLOBAL:\s*NUL/, 'Checkout needs a writable isolated Git configuration');
+assert.match(windows, /GIT_CONFIG_GLOBAL=.*RUNNER_TEMP.*GITHUB_ENV/);
+assert.ok(windows.indexOf('Isolate the writable Git configuration') < windows.indexOf('actions/checkout@v4'),
+  'Git configuration must be isolated before checkout');
 assert.match(windows, /tests\.installation\.wrappers/);
 assert.match(windows, /tests\/commits\/push-protection\.py/);
 assert.match(windows, /tests\/branches\/worktree-ownership\.js/);

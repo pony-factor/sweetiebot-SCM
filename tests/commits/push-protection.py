@@ -4,6 +4,7 @@ from pathlib import Path
 import json
 import os
 import select
+import stat
 import subprocess
 import sys
 import time
@@ -129,6 +130,9 @@ class PublicationTests(BackgroundCommitFixture):
         self.assertEqual(self.push('origin', 'main').returncode, 0)
         baseline = self.git('rev-parse', 'HEAD')
         config = self.root / 'audit-policy'
+        if os.name == 'nt':
+            # Exercise Sweetiebot's policy rather than Git for Windows' path limit.
+            self.git('config', '--local', 'core.longpaths', 'true')
         names = ['fixture.PFX', 'samples/.SSH/fictional.txt', '.env.production',
                  'a' * 130 + '/' + 'b' * 130 + '/fixture.txt', 'fixture-large.dat']
         for name in names:
@@ -366,7 +370,15 @@ class PublicationTests(BackgroundCommitFixture):
         raw = storage.read_text()  # This temporary fixture record must contain metadata only.
         self.assertNotIn(demo.name, raw)
         self.assertNotIn(SYNTHETIC, raw)
-        self.assertEqual(storage.stat().st_mode & 0o777, 0o600)
+        metadata = storage.lstat()
+        self.assertTrue(stat.S_ISREG(metadata.st_mode))
+        self.assertEqual(storage.resolve().parent, (self.repo / '.git').resolve())
+        if os.name == 'nt':
+            # Windows st_mode does not describe the file ACL. Keep the
+            # metadata-only assertions and check that this is not a reparse point.
+            self.assertFalse(metadata.st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT)
+        else:
+            self.assertEqual(metadata.st_mode & 0o777, 0o600)
         review = read_review(storage)
         self.assertFalse(review['issues'])
         self.assertIn(f"Sweetiebot push review: {review['id']}\n", blocked.stderr)
