@@ -13,6 +13,7 @@ for _sb_parent in _sb_path(__file__).resolve().parents:
         break
 
 from importaliases import script_directory
+from codex_bundles import bundles
 
 
 import json
@@ -101,14 +102,14 @@ def transform(source, kind, enabled=True):
     edits = [(original, replacement), *queue]
     for old, new in edits:
         source = source.replace(old, new, 1)
-    helper = (ASSETS / f'context-{kind}.js').read_text()
+    helper = (ASSETS / f'context-{kind}.js').read_text(encoding="utf-8")
     if kind == 'webview':
-        helper = (ASSETS / 'composer/focus.js').read_text() + '\n' + (ASSETS / 'rate-limit-continuation.js').read_text() + '\n' + helper
+        helper = (ASSETS / 'composer/focus.js').read_text(encoding="utf-8") + '\n' + (ASSETS / 'rate-limit-continuation.js').read_text(encoding="utf-8") + '\n' + helper
     if kind == 'host':
         direction = HERE.parent / 'extension/branches/experiment/direction.js'
-        helper += '\n' + direction.read_text().split('module.exports = ', 1)[1]
-        helper += '\n' + (ASSETS / 'workspace-handoff-host.js').read_text()
-    helper += '\n' + (ASSETS / f'permissions-{kind}.js').read_text()
+        helper += '\n' + direction.read_text(encoding="utf-8").split('module.exports = ', 1)[1]
+        helper += '\n' + (ASSETS / 'workspace-handoff-host.js').read_text(encoding="utf-8")
+    helper += '\n' + (ASSETS / f'permissions-{kind}.js').read_text(encoding="utf-8")
     result = (source + START + '/* edit:' + json.dumps(edits) + ' */\n'
               + helper + END)
     return codex_drafts.transform_host(result) if had_drafts else result
@@ -128,8 +129,7 @@ def patch_files(extension_path=None, enabled=True):
             raise ValueError('The Codex extension host bundle was not found.')
         return []
     webviews = []
-    for path in (extension / 'webview/assets').glob('*.js'):
-        text = path.read_text()
+    for path, text in bundles(extension / 'webview/assets'):
         if START in text or ('acquireVsCodeApi()' in text and WEBVIEW_ANCHOR.search(text)):
             webviews.append(path)
     if len(webviews) != 1:
@@ -138,6 +138,6 @@ def patch_files(extension_path=None, enabled=True):
         return []
     results = []
     for path, kind in [(host, 'host'), (webviews[0], 'webview')]:
-        old = path.read_text()
+        old = path.read_text(encoding="utf-8")
         results.append((path, old, transform(old, kind, enabled)))
     return results

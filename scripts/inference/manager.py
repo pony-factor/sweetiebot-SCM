@@ -652,6 +652,10 @@ def serve(socket_path=None, trusted_root_pid=None, trusted_root_start=None):
     if not inference_ipc.process_matches(trusted_root_pid, trusted_root_start):
         raise RuntimeError("The trusted inference launch process is unavailable")
     trusted_root = (trusted_root_pid, trusted_root_start)
+    if _sb_sys.platform == "win32":
+        import windows_manager
+        wake = WakeRecovery()
+        return windows_manager.serve(trusted_root, handlers(wake), wake, MANAGER_TIMEOUT)
     path = Path(socket_path) if socket_path is not None else inference_ipc.endpoint(trusted_root)
     stop = stop_event()
 

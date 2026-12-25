@@ -15,7 +15,7 @@ for _sb_parent in _sb_path(__file__).resolve().parents:
 
 APP_PANEL = '''
 <p>Install both Apps on your organization and include the repositories they will use.
-Save each App’s ID and PEM private key below. Keys stay in macOS Keychain and
+Save each App’s ID and PEM private key below. Keys use macOS Keychain or Windows user protection and
 are never displayed again. Environment variables override saved settings.</p>
 <div class="setting field-row"><span><strong>Repository to check</strong>
 <small>Checks authenticate without creating a PR, comment or merge.</small></span>
@@ -111,8 +111,8 @@ async function loadApps() {
       slug.value = app.slug;
       key.disabled = !status.keychainAvailable;
       const keyStatus = card.querySelector('[data-key-status]');
-      keyStatus.textContent = !status.keychainAvailable ? 'Key import requires macOS; environment configuration is supported.'
-        : app.keyStored ? 'Saved in Keychain. Choose a PEM to replace it.' : 'No key saved yet.';
+      keyStatus.textContent = !status.keychainAvailable ? 'Key import requires macOS or Windows; environment configuration is supported.'
+        : app.keyStored ? 'Saved securely. Choose a PEM to replace it.' : 'No key saved yet.';
       function installLink() {
         const link = card.querySelector('[data-install]');
         if (/^[a-z0-9](?:[a-z0-9-]{0,98}[a-z0-9])?$/.test(slug.value)) {
@@ -132,7 +132,7 @@ async function loadApps() {
           }
           const result = await appRequest('/save', {role, id:id.value, slug:slug.value, key:pem});
           key.value = '';
-          keyStatus.textContent = result.apps[role].keyStored ? 'Saved in Keychain. Choose a PEM to replace it.' : 'No key saved yet.';
+          keyStatus.textContent = result.apps[role].keyStored ? 'Saved securely. Choose a PEM to replace it.' : 'No key saved yet.';
           output.textContent = result.message;
         } catch (error) { output.textContent = error.message; }
         finally { pem = ''; save.disabled = check.disabled = false; }

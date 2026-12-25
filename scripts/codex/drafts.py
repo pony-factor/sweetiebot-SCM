@@ -13,6 +13,7 @@ for _sb_parent in _sb_path(__file__).resolve().parents:
         break
 
 from importaliases import script_directory
+from codex_bundles import bundles
 
 
 import json
@@ -63,7 +64,7 @@ def transform_host(source, enabled=True, *, keep_ide_context=False):
         (',true' if keep_ide_context else '') + '),', 1)
     return (source.replace(original, replacement, 1) + HOST_START +
             '/* edit:' + json.dumps([original, replacement]) + ' */\n' +
-            (ASSETS / 'drafts-host.js').read_text() + HOST_END)
+            (ASSETS / 'drafts-host.js').read_text(encoding="utf-8") + HOST_END)
 
 
 def transform_webview(source, enabled=True, *, keep_ide_context=False):
@@ -78,7 +79,7 @@ def transform_webview(source, enabled=True, *, keep_ide_context=False):
         return source
     if not re.search(r'acquireVsCodeApi\(\)', source):
         raise ValueError('Unsupported Codex webview draft bootstrap.')
-    payload = (ASSETS / 'drafts-webview.js').read_text()
+    payload = (ASSETS / 'drafts-webview.js').read_text(encoding="utf-8")
     if keep_ide_context:
         payload = payload.replace('const keepIdeContext = false;', 'const keepIdeContext = true;', 1)
     return WEB_START + payload + '\n' + WEB_END + source
@@ -94,8 +95,8 @@ def patch_files(extension_path, enabled=True, *, keep_ide_context=False):
     host = root / 'out/extension.js'
     if not host.is_file():
         return []
-    webviews = [p for p in (root / 'webview/assets').glob('*.js')
-                if WEB_START in p.read_text() or 'acquireVsCodeApi()' in p.read_text()]
+    webviews = [p for p, text in bundles(root / 'webview/assets')
+                if WEB_START in text or 'acquireVsCodeApi()' in text]
     if len(webviews) != 1:
         if enabled:
             raise ValueError('Unsupported Codex draft webview: ambiguous bootstrap.')
@@ -106,7 +107,7 @@ def patch_files(extension_path, enabled=True, *, keep_ide_context=False):
         raise ValueError('Unsupported Codex attachment composer: ambiguous state module.')
     if composers:
         paths.append((composers[0], transform_attachments))
-    return [(p, p.read_text(), transform(p.read_text(), enabled, **(
+    return [(p, p.read_text(encoding="utf-8"), transform(p.read_text(encoding="utf-8"), enabled, **(
         {} if transform is transform_attachments else {'keep_ide_context': keep_ide_context}
     ))) for p, transform in paths]
 
@@ -154,4 +155,4 @@ def transform_attachments(source, enabled=True):
             raise ValueError('Unsupported Codex attachment composer anchor.')
         source = source.replace(original, replacement, 1)
     return (source + ATTACH_START + '/* edits:' + json.dumps(edits) + ' */\n' +
-            (ASSETS / 'composer/attachments.js').read_text() + ATTACH_END)
+            (ASSETS / 'composer/attachments.js').read_text(encoding="utf-8") + ATTACH_END)

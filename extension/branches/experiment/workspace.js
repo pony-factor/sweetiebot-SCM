@@ -12,7 +12,8 @@ const { copyRemotes } = require('../new-workspace');
 const experimentDirection = require('./direction');
 
 const OPEN_EXPERIMENT_COMMAND = 'sweetiebot.openExperimentWorkspace';
-const EXPERIMENT_PARENT = '/var/tmp/Sweetiebot';
+const EXPERIMENT_PARENT = process.platform === 'win32'
+  ? path.join(process.env.LOCALAPPDATA, 'Sweetiebot', 'Experiments') : '/var/tmp/Sweetiebot';
 const execFileAsync = promisify(execFile);
 
 async function runGit(args) {
@@ -31,7 +32,7 @@ function inside(root, target) {
 async function verifyPrivateParent(baseDirectory, io) {
   const stat = await io.lstat(baseDirectory);
   if (!stat.isDirectory() || stat.isSymbolicLink() ||
-      (stat.mode & 0o077) !== 0 ||
+      (process.platform !== "win32" && (stat.mode & 0o077) !== 0) ||
       (typeof process.getuid === 'function' && stat.uid !== process.getuid())) {
     throw new Error('The experimental workspace parent must be a private directory owned by you (mode 0700): ' + baseDirectory);
   }

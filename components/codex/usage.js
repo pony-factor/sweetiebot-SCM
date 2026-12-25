@@ -1,5 +1,7 @@
 "use strict";
 
+const { spawnWindowsAwake } = require("./awake-command");
+
 const label = value => typeof value === "string" && !/[\x00-\x1f\x7f]/.test(value) ? value.slice(0, 120) : "";
 const integer = value => Number.isSafeInteger(value) && value >= 0 ? value : null;
 
@@ -56,10 +58,11 @@ function createTurnKeepAwake({ platform = process.platform, pid = process.pid,
     try { previous?.kill(); } catch { /* The assertion is time bounded. */ }
   }
   function refresh() {
-    if (disposed || !active || platform !== "darwin") { stop(); return; }
+    if (disposed || !active || !["darwin", "win32"].includes(platform)) { stop(); return; }
     if (timer !== undefined) return;
     try {
-      const spawned = spawn("/usr/bin/caffeinate", ["-d", "-i", "-u", "-t", "30", "-w", String(pid)], { stdio: "ignore" });
+      const spawned = platform === "win32" ? spawnWindowsAwake(spawn) :
+        spawn("/usr/bin/caffeinate", ["-d", "-i", "-u", "-t", "30", "-w", String(pid)], { stdio: "ignore" });
       child = spawned;
       const ended = () => { if (child === spawned) child = undefined; };
       spawned.on("error", ended);

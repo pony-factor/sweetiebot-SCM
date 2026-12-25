@@ -3415,7 +3415,9 @@ function scmToolkitCreateControls(widget, observe, commands, notifications, conf
                 // built-in branch picker remains the source of truth.
                 const command = items[0];
                 currentCommand = command;
-                currentRepositoryArgument = command?.arguments?.[0];
+                // The first status command can carry a branch name or a serialized
+                // source control handle. Sweetiebot commands expect the checkout URI.
+                currentRepositoryArgument = provider.rootUri ?? command?.arguments?.[0];
 
                 if (
                     currentRepositoryArgument

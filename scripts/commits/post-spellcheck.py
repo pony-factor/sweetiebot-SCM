@@ -32,7 +32,7 @@ try:
 except ImportError:
     ollama_scheduler = None
 
-REAL_GIT = os.environ.get("SCM_TOOLKIT_REAL_GIT", "/usr/bin/git")
+REAL_GIT = os.environ.get("SCM_TOOLKIT_REAL_GIT", "git" if os.name == "nt" else "/usr/bin/git")
 CORE_PATH = os.path.expanduser(
     os.environ.get(
         "SCM_TOOLKIT_COMMIT_CORE",

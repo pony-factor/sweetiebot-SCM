@@ -35,14 +35,14 @@ def transform_webview(source, remove=False):
     if WEBVIEW_START in source:
         before, remainder = source.split(WEBVIEW_START, 1)
         installed, after = remainder.split(WEBVIEW_END, 1)
-        if installed != ASSET.read_text():
+        if installed != ASSET.read_text(encoding="utf-8"):
             raise ValueError('Installed GitHub PR reaction hover patch changed; refusing to remove it.')
         source = before + after
     if remove:
         return source
     if 'comment-reactions' not in source:
         raise ValueError('Unsupported GitHub PR reaction webview: missing reaction anchor.')
-    return source + WEBVIEW_START + ASSET.read_text() + WEBVIEW_END
+    return source + WEBVIEW_START + ASSET.read_text(encoding="utf-8") + WEBVIEW_END
 
 
 def transform_csp(source, remove=False):

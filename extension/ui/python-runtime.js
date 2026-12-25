@@ -23,12 +23,13 @@ function resolvePythonExecutable(
     }
   }
 
+  const paths = platform === 'win32' ? path.win32 : path.posix;
   const names = platform === 'win32'
     ? ['python.exe', 'python3.exe']
     : ['python3', 'python'];
-  for (const directory of String(env.PATH || '').split(path.delimiter).filter(Boolean)) {
+  for (const directory of String(env.PATH || '').split(paths.delimiter).filter(Boolean)) {
     for (const name of names) {
-      const candidate = path.join(directory, name);
+      const candidate = paths.join(directory, name);
       if (exists(candidate)) return candidate;
     }
   }

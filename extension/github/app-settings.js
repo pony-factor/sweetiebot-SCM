@@ -37,7 +37,22 @@ function decodeKeychainPassword(stdout) {
 }
 
 async function readKeychainKey(role) {
-  if (process.platform !== 'darwin') throw new Error('GitHub App Keychain storage requires macOS.');
+  if (!['kefania', 'lindsey'].includes(role)) throw new Error('Unknown App role.');
+  if (process.platform === 'win32') {
+    const path = require('node:path');
+    const fs = require('node:fs');
+    const { resolvePythonExecutable } = require('../ui/python-runtime');
+    const installed = path.join(__dirname, '..', 'github-apps.py');
+    const script = fs.existsSync(installed) ? installed : path.join(__dirname, '../../scripts/github/apps.py');
+    try {
+      const { stdout } = await exec(resolvePythonExecutable(), ['-I', script, '--read-protected-key', role],
+        { encoding: 'utf8', timeout: 10000, maxBuffer: 65536, windowsHide: true });
+      return stdout.trim();
+    } catch {
+      throw new Error('Could not unlock the ' + role + ' App key for this Windows account.');
+    }
+  }
+  if (process.platform !== 'darwin') throw new Error('GitHub App credential storage is unavailable.');
   try {
     const { stdout } = await exec('/usr/bin/security',
       ['find-generic-password', '-s', SERVICE, '-a', role, '-w'],

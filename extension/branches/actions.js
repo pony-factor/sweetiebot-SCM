@@ -1698,14 +1698,14 @@ function registerBranchCommands(vscode, context) {
       return false;
     }
   }));
-  const resolveRepository = async uri => {
+  const resolveRepository = async (uri, optional = false) => {
     await assertWindowOwnership(vscode);
     const extension = vscode.extensions.getExtension('vscode.git');
     if (!extension) throw new Error('The VS Code Git extension is unavailable.');
     const git = await extension.activate();
     const repositoryUri = vscode.Uri.from(uri?.rootUri ?? uri);
     const repository = git.getAPI(1).getRepository(repositoryUri);
-    if (!repository) throw new Error('The selected Git repository is unavailable.');
+    if (!repository && !optional) throw new Error('The selected Git repository is unavailable.');
     return repository;
   };
 
@@ -1732,7 +1732,8 @@ function registerBranchCommands(vscode, context) {
       if (createsBranch && creatingBranch) return undefined;
       if (createsBranch) creatingBranch = true;
       try {
-        const repository = await resolveRepository(uri);
+        const repository = await resolveRepository(uri, command === 'sweetiebot.autoPullClean');
+        if (!repository) return false;
         if (command === 'sweetiebot.deleteBranch') {
           const trial = await findExperimentWorkspace(vscode, repository.rootUri?.fsPath);
           if (trial) {

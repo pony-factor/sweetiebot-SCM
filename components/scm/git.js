@@ -45,6 +45,7 @@ function literal(file) {
 function createGit({ run = execute, wrapper = process.env.SCM_TOOLKIT_AI_WRAPPER_PATH ||
     path.join(os.homedir(), ".local", "bin", "scm-toolkit-git"),
     checkWrapper = file => access(file, constants.X_OK) } = {}) {
+  const python = process.env.SWEETIEBOT_PYTHON || (process.platform === "win32" ? "python" : "python3");
   async function call(root, args, write = false) {
     const executable = write ? wrapper : (process.env.SCM_TOOLKIT_REAL_GIT || "git");
     if (write) {
@@ -52,7 +53,8 @@ function createGit({ run = execute, wrapper = process.env.SCM_TOOLKIT_AI_WRAPPER
       try { await checkWrapper(executable); }
       catch { throw new Error("Sweetiebot Git wrapper is unavailable; install or repair it before changing a repository."); }
     }
-    const { stdout } = await run(executable, args, {
+    const usePython = write && process.platform === "win32";
+    const { stdout } = await run(usePython ? python : executable, usePython ? ["-X", "utf8", executable, ...args] : args, {
       cwd: root, env: environment(), timeout: write ? 540000 : 15000, maxBuffer: 8 * 1024 * 1024
     });
     return stdout;
@@ -186,7 +188,9 @@ function createGit({ run = execute, wrapper = process.env.SCM_TOOLKIT_AI_WRAPPER
     try { await checkWrapper(wrapper); }
     catch { throw new Error("Install or repair the Sweetiebot Git wrapper before generating a title."); }
     const before = await snapshot(root);
-    const result = await run("python3", [path.join(__dirname, "generate-title.py"), wrapper], {
+    const args = [path.join(__dirname, "generate-title.py"), wrapper];
+    if (process.platform === "win32") args.unshift("-X", "utf8");
+    const result = await run(python, args, {
       cwd: root, env: environment(), timeout: 540000, maxBuffer: 1024 * 1024
     });
     if (await snapshot(root) !== before) throw new Error("Staged changes or branch changed during generation. Try again.");

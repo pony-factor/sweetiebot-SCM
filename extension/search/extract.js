@@ -15,6 +15,14 @@ const TEXT_EXTENSIONS = new Set([
 const TEXTUTIL_EXTENSIONS = new Set(['.doc', '.docx', '.odt', '.rtf']);
 const METADATA_EXTENSIONS = new Set(['.key', '.numbers', '.pages']);
 const PDF_EXTENSION = '.pdf';
+const WINDOWS_DOCUMENTS = new Set(['.docx', '.docm', '.odt', '.pptx', '.pptm', '.xlsx', '.xlsm', '.ods', '.odp']);
+async function extractWindowsDocument(uri) {
+  const { resolvePythonExecutable } = require('../ui/python-runtime');
+  const installed = path.join(__dirname, '..', 'sensitive-media.py');
+  const helper = require('node:fs').existsSync(installed)
+    ? installed : path.join(__dirname, '../../scripts/sensitive/media.py');
+  return commandText(resolvePythonExecutable(), ['-I', helper, '--extract-document', uri.fsPath], 30000);
+}
 const PDFKIT_JXA = `
 ObjC.import('Foundation');
 ObjC.import('PDFKit');
@@ -57,6 +65,7 @@ async function extractPdf(uri) {
     '-enc', 'UTF-8', '-eol', 'unix', '-nopgbrk', uri.fsPath, '-'
   ]);
   if (pdftotext) return pdftotext;
+  if (process.platform === 'win32') return extractWindowsDocument(uri);
 
   if (process.platform === 'darwin') {
     const pdfKit = await commandText(
@@ -74,6 +83,7 @@ async function extractDocument(uri) {
   if (uri.scheme !== 'file') return '';
   const ext = path.extname(uri.fsPath).toLowerCase();
   if (ext === PDF_EXTENSION) return extractPdf(uri);
+  if (process.platform === 'win32' && WINDOWS_DOCUMENTS.has(ext)) return extractWindowsDocument(uri);
   if (TEXTUTIL_EXTENSIONS.has(ext)) {
     const converted = await commandText('/usr/bin/textutil', ['-convert', 'txt', '-stdout', uri.fsPath]);
     if (converted) return converted;
@@ -104,7 +114,9 @@ async function extractText(uri, size, maxFileSizeMB) {
   // PDFs are binary even when their header and object table look mostly ASCII.
   // Never fall through to raw UTF-8 decoding: failed extraction would otherwise
   // index PDF syntax/compressed streams as garbage search passages.
-  if (ext === PDF_EXTENSION) return extractDocument(uri);
+  if (ext === PDF_EXTENSION || (process.platform === 'win32' && WINDOWS_DOCUMENTS.has(ext))) {
+    return extractDocument(uri);
+  }
 
   if (TEXTUTIL_EXTENSIONS.has(ext) || METADATA_EXTENSIONS.has(ext)) {
     const external = await extractDocument(uri);

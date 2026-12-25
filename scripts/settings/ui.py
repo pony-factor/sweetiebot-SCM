@@ -380,7 +380,7 @@ SETTINGS = (
     Setting("codexCoauthorName", "sweetiebot.codex-coauthor-name", "Commit co-author name", "Display name written into the Co-authored-by trailer; defaults to Codex.", "Message bar", "coauthor_name"),
     Setting("codexCoauthorEmail", "sweetiebot.codex-coauthor-email", "Commit co-author email", "Email in the Co-authored-by trailer. To link a GitHub account, enter an address associated with that account.", "Message bar", "coauthor_email"),
     Setting("codexCommitContext", "sweetiebot.codex-commit-context", "Local commit messages from Codex text", "When the co-author commit message is blank, use this window's current conversation and staged changes with local Ollama. Codex keeps running.", "AI"),
-    Setting("codexKeepAwake", "sweetiebot.codex-keep-awake", "Keep awake while Codex works", "Keep macOS and its display awake and postpone the automatic screensaver while Codex tasks are running. Enabled by default; VS Code's Codex Keep Awake setting can override it.", "Codex"),
+    Setting("codexKeepAwake", "sweetiebot.codex-keep-awake", "Keep awake while Codex works", "Keep the computer and display awake while Codex tasks are running. Enabled by default; VS Code's Codex Keep Awake setting can override it.", "Codex"),
     Setting("experimentalCodexSidebar", "sweetiebot.experimental-codex-sidebar", "Experimental Codex App Server sidebar", "Enable the separate read-only Codex Chats sidebar in trusted local workspaces. The official Codex sidebar remains unchanged. Off by default.", "Codex"),
     Setting("experimentalCodexSharedServer", "sweetiebot.experimental-codex-shared-server", "Experimental shared Codex App Server", "Share one local App Server across experimental CelestAI tabs in a trusted workspace. Requires reviewed Codex 0.177.3 protocol metadata. Off by default; disable to use isolated per-tab processes.", "Codex"),
     Setting("codexWindowLabel", "sweetiebot.codex-window-label", "Codex window label", "Rename the Codex sidebar and its Activity Bar / secondary sidebar title, e.g. CelestAI. Use Codex to restore its original label; apply with app repair and reload VS Code.", "Codex", "text"),
@@ -403,7 +403,7 @@ SETTINGS = (
     Setting("customWorkbenchCssPath", "sweetiebot.custom-workbench-css-path", "Custom workbench CSS file", "Path to a local .css file. Sweetiebot reads it again on every rebuild or repair. Leave blank to disable custom CSS.", "Window", "optional_text"),
     Setting("newWorkspaceWindowButton", "sweetiebot.new-workspace-window-button", "Show new-workspace-window button", "Show the title-bar button that opens the same repository folders in a new workspace window.", "Window"),
     Setting("windowHeading", "sweetiebot.window-heading", "Title-bar heading", "Leave blank to follow VS Code's window.title setting. Use VS Code title variables, e.g. ${rootName} (${activeRepositoryBranchName}). This changes the visible heading independently of the window name.", "Window", "optional_text"),
-    Setting("windowName", "sweetiebot.window-name", "Window name", "Name shown in macOS and window switchers. Leave blank to follow VS Code's window.title setting. Use the same title variables as the heading; Pushing is added automatically while publication is pending.", "Window", "optional_text"),
+    Setting("windowName", "sweetiebot.window-name", "Window name", "Name shown in system window switchers. Leave blank to follow VS Code's window.title setting. Use the same title variables as the heading; Pushing is added automatically while publication is pending.", "Window", "optional_text"),
     Setting("windowShowModifiedStatus", "sweetiebot.window-show-modified-status", "Show modified editor status", "Allow VS Code to display Modified or other active editor state in window titles. Disable to hide this status.", "Window"),
     Setting("windowShowPushingStatus", "sweetiebot.window-show-pushing-status", "Show pushing status", "Append Pushing while a background push is pending. Disable to hide the label without changing the actual push.", "Window"),
     Setting("cmdClickCloseOthers", "sweetiebot.cmd-click-close-others", "Cmd-click closes other tabs", "Hold Command while clicking a tab's X to keep that tab open and close the other editors in its group.", "Browser"),
@@ -588,7 +588,7 @@ def validate_models(settings: dict) -> None:
     required = ["workspaceSearchEmbeddingModel"]
     if settings.get("workspaceSearchAskOllama") and settings.get("workspaceSearchChatModel"):
         required.append("workspaceSearchChatModel")
-    if settings.get("aiCommit") and settings.get("aiBackend", "ollama") == "ollama":
+    if settings.get("aiCommit") and (sys.platform == "win32" or settings.get("aiBackend", "ollama") == "ollama"):
         required.extend(["aiCommitModel", "aiCommitLowMemoryModel"])
     if settings.get("spellcheckManualCommit"):
         required.append("spellcheckModel")
@@ -1307,6 +1307,7 @@ def render_form(
             _setting_control(setting, current.get(setting.name, ""))
             for setting in SETTINGS
             if setting.section == section and setting.kind != "sensitive_policies"
+            and not (sys.platform == "win32" and (setting.name.startswith("aiCoreml") or setting.name == "aiBackend"))
         )
         if section == "Sensitive Content Protection":
             controls = render_policy_settings(current.get("sensitiveContentPolicies", "{}")) + (
@@ -1336,7 +1337,8 @@ def render_form(
                 + CONCURRENCY_LIMITS_PANEL
                 + "".join(
                     f'<div class="settings-group"><h3>{heading}</h3>'
-                    + "".join(_setting_control(by_name[name], current.get(name, "")) for name in names)
+                    + "".join(_setting_control(by_name[name], current.get(name, "")) for name in names
+                              if sys.platform != "win32" or (name != "aiBackend" and not name.startswith("aiCoreml")))
                     + '</div>'
                     for heading, names in groups
                 )
@@ -2771,15 +2773,13 @@ def run_configurator(
         print(json.dumps({"url": url}), flush=True)
     stopped = threading.Event()
     if parent_pid:
+        from sweetiebot_async_commit import alive
+
         def watch_parent():
             while not stopped.wait(1):
-                try:
-                    os.kill(parent_pid, 0)
-                except ProcessLookupError:
+                if not alive(parent_pid):
                     server.shutdown()
                     return
-                except PermissionError:
-                    pass
         threading.Thread(target=watch_parent, daemon=True).start()
     try:
         server.serve_forever(poll_interval=0.1)

@@ -26,6 +26,7 @@ from ollama_scheduler import (read_concurrency_limits, read_inference_diagnostic
                               probe_running_models, reconcile_running_models,
                               read_memory_budget)
 import inference_ipc
+from platform_paths import commit_jobs_directory
 
 MARKER = "sweetiebot-background-commit.json"
 MAX_FILE_BYTES = 2 * 1024 * 1024
@@ -41,9 +42,7 @@ def _json(path):
 
 
 def _active_jobs():
-    home = Path(os.environ.get(
-        "SWEETIEBOT_COMMIT_JOBS",
-        "~/Library/Application Support/Sweetiebot/commit-jobs")).expanduser()
+    home = commit_jobs_directory()
     jobs, known_queues = [], {}
     for path in sorted(home.glob("*/job.json"))[:500]:
         if path.parent.is_symlink():
@@ -125,7 +124,7 @@ def resident_models():
     coreml = None
     try:
         # Do not launch a manager for a read-only dashboard.
-        socket = inference_ipc.endpoint(inference_ipc.trusted_launch_root())
+        socket = None if os.name == "nt" else inference_ipc.endpoint(inference_ipc.trusted_launch_root())
         result = inference_ipc.request("inference.residency", {}, timeout=0.5,
                                        socket_path=socket)
         names = result.get("models") if isinstance(result, dict) else None

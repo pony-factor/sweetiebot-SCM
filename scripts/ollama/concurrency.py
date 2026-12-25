@@ -16,7 +16,7 @@ for _sb_parent in _sb_path(__file__).resolve().parents:
 
 
 import argparse
-import fcntl
+import file_lock as fcntl
 import json
 import os
 from pathlib import Path
@@ -185,6 +185,19 @@ def recover(url, timeout, state_directory=None):
         # Share the locked open file description with the detached server.
         # Closing this caller's descriptor (even on timeout or process exit)
         # must not permit another launch while the child is still alive.
+        if os.name == "nt":
+            # Windows record locks are process-owned. Hold the startup lock
+            # until readiness and leave parallelism unverified after handoff.
+            process = subprocess.Popen([binary, "serve"], cwd=home, env=environment,
+                                       stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                       stderr=subprocess.DEVNULL, creationflags=subprocess.CREATE_NO_WINDOW)
+            while (remaining := deadline - time.monotonic()) > 0:
+                if ready(url, min(0.5, remaining)):
+                    return
+                if process.poll() is not None:
+                    break
+                time.sleep(min(0.1, remaining))
+            raise OllamaUnavailable("ollama_unreachable", "Could not start the local Ollama service.")
         process = subprocess.Popen([binary, "serve"], cwd=home, env=environment,
                                    stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                                    stderr=subprocess.DEVNULL, start_new_session=True,

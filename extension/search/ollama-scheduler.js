@@ -28,14 +28,19 @@ function residencyPreference(model, directory) {
   let fd;
   try {
     const account = os.userInfo();
-    directory ??= path.join(account.homedir, 'Library/Application Support/Sweetiebot/ollama-scheduler');
+    const windows = process.platform === 'win32';
+    directory ??= windows
+      ? path.join(process.env.LOCALAPPDATA, 'Sweetiebot', 'ollama-scheduler')
+      : path.join(account.homedir, 'Library/Application Support/Sweetiebot/ollama-scheduler');
     const owner = fs.lstatSync(directory);
-    if (!owner.isDirectory() || owner.uid !== account.uid || owner.mode & 0o077) return MODEL_KEEP_ALIVE;
-    fd = fs.openSync(path.join(directory, 'model-residency-preferences.json'),
+    if (!owner.isDirectory() || (!windows && (owner.uid !== account.uid || owner.mode & 0o077))) return MODEL_KEEP_ALIVE;
+    const policyPath = path.join(directory, 'model-residency-preferences.json');
+    if (windows && fs.lstatSync(policyPath).isSymbolicLink()) return MODEL_KEEP_ALIVE;
+    fd = fs.openSync(policyPath,
       fs.constants.O_RDONLY | fs.constants.O_NONBLOCK | (fs.constants.O_NOFOLLOW ?? 0));
     const info = fs.fstatSync(fd);
     const limit = 65536;
-    if (!info.isFile() || info.uid !== account.uid || info.mode & 0o077 || info.size > limit) return MODEL_KEEP_ALIVE;
+    if (!info.isFile() || (!windows && (info.uid !== account.uid || info.mode & 0o077)) || info.size > limit) return MODEL_KEEP_ALIVE;
     const buffer = Buffer.alloc(limit + 1);
     let length = 0;
     while (length < buffer.length) {

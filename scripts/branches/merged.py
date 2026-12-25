@@ -22,6 +22,9 @@ import sys
 import tempfile
 
 
+REAL_GIT = os.environ.get("SCM_TOOLKIT_REAL_GIT", "git" if os.name == "nt" else "/usr/bin/git")
+
+
 def run(*args, input=None, env=None, check=True):
     result = subprocess.run(args, input=input, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                             env=env, timeout=60)
@@ -31,7 +34,7 @@ def run(*args, input=None, env=None, check=True):
 
 
 def git(*args, **kwargs):
-    return run('/usr/bin/git', *args, **kwargs)
+    return run(REAL_GIT, *args, **kwargs)
 
 
 def value(*args):
@@ -101,7 +104,7 @@ def guard_push_arguments(args, global_args=()):
     branch = refspec.split(':')[-1].lstrip('+') if refspec else None
     if branch == 'HEAD':
         branch = None
-    root = run('/usr/bin/git', *global_args, 'rev-parse', '--show-toplevel').stdout.decode().strip()
+    root = run(REAL_GIT, *global_args, 'rev-parse', '--show-toplevel').stdout.decode().strip()
     previous = os.getcwd()
     try:
         os.chdir(root)
@@ -210,7 +213,7 @@ if __name__ == '__main__':
             print(json.dumps(names()))
         elif action == '--completed-base':
             import background_commit as bg
-            print(json.dumps(bg.completed_branch_base('/usr/bin/git', [], args[0])))
+            print(json.dumps(bg.completed_branch_base(REAL_GIT, [], args[0])))
         else:
             raise RuntimeError('Unknown merged-branch action.')
     except Exception as error:

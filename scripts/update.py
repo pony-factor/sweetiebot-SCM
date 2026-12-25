@@ -76,7 +76,7 @@ def extract_sources(archive, destination):
 
 def installed_sources_match(candidate, extensions_dir):
     """Verify bundled sources and the files actually executed by VS Code/Git."""
-    package = json.loads((candidate / "extension/package.json").read_text())
+    package = json.loads((candidate / "extension/package.json").read_text(encoding="utf-8"))
     destination = extensions_dir / f'{package["publisher"]}.{package["name"]}-{package["version"]}'
     for relative, source in source_files(candidate).items():
         if not source.is_file():
@@ -88,7 +88,7 @@ def installed_sources_match(candidate, extensions_dir):
             if target.is_symlink() or not target.is_file():
                 return False
             try:
-                installed = json.loads(target.read_text())
+                installed = json.loads(target.read_text(encoding="utf-8"))
             except (OSError, ValueError):
                 return False
             if any(installed.get(key) != package.get(key) for key in ("publisher", "name", "version", "main")):
@@ -111,7 +111,7 @@ def installed_sources_match(candidate, extensions_dir):
     if pony_source.is_file() and (pony_target.is_symlink() or not pony_target.is_file()
             or pony_target.read_bytes() != pony_source.read_bytes()):
         return False
-    if importaliases.source_path(candidate / "scripts", "ai-commit.py").is_file() and legacy != wrapper and (legacy.exists() or legacy.is_symlink()):
+    if os.name != "nt" and importaliases.source_path(candidate / "scripts", "ai-commit.py").is_file() and legacy != wrapper and (legacy.exists() or legacy.is_symlink()):
         for alias, target in ((legacy, wrapper), (legacy.with_name(legacy.name + "-spellcheck.py"), wrapper.with_name(wrapper.name + "-spellcheck.py"))):
             if not alias.is_symlink() or alias.resolve() != target.resolve():
                 return False
@@ -154,7 +154,7 @@ def release_retains_extension_html(candidate):
         script = importaliases.source_path(candidate / "scripts", name)
         if not script.is_file():
             return False
-        source = script.read_text()
+        source = script.read_text(encoding="utf-8")
         if '".html"' not in source and not (
                 shared and "from extension_assets import" in source and marker in source):
             return False
@@ -210,6 +210,8 @@ def prepare_update(cache, extensions_dir=None, *, force=False, require_release=F
     if not all((candidate / "scripts" / name).is_file()
                for name in ("update.py", "repair.py", "install.py")):
         return reject("the update package is missing installer scripts.")
+    if os.name == "nt" and not (candidate / "scripts/platform-paths.py").is_file():
+        return reject("the release predates Windows support.")
     # Older releases load this HTML during extension activation but omit it
     # from update archives and bundled repair sources. Do not replace a working
     # bootstrap with one that will remove the asset on its next repair.
@@ -228,20 +230,20 @@ def prepare_update(cache, extensions_dir=None, *, force=False, require_release=F
     local_profile = importaliases.source_path(Path(__file__).resolve().parent, 'browser-pr.py')
     published_profile = importaliases.source_path(candidate / 'scripts', 'browser-pr.py')
     if (preserve_preview and local_profile.is_file()
-            and SHARED_PROFILE_MARKER in local_profile.read_text()
+            and SHARED_PROFILE_MARKER in local_profile.read_text(encoding="utf-8")
             and (not published_profile.is_file()
-                 or SHARED_PROFILE_MARKER not in published_profile.read_text())):
+                 or SHARED_PROFILE_MARKER not in published_profile.read_text(encoding="utf-8"))):
         print('Published release predates shared browser sign-ins; keeping the installed preview.', flush=True)
         return None
     local_repair = Path(__file__).with_name('repair.py')
     published_repair = candidate / 'scripts/repair.py'
-    if (preserve_preview and '--core-only' in local_repair.read_text()
-            and '--core-only' not in published_repair.read_text()):
+    if (preserve_preview and '--core-only' in local_repair.read_text(encoding="utf-8")
+            and '--core-only' not in published_repair.read_text(encoding="utf-8")):
         print('Published release predates local-first app recovery; keeping the installed preview.', flush=True)
         return None
     if not installer_imports(candidate):
         return reject("the update package did not pass installer preflight.")
-    if (not force and marker.exists() and marker.read_text().strip() == revision
+    if (not force and marker.exists() and marker.read_text(encoding="utf-8").strip() == revision
             and installed_sources_match(candidate, extensions_dir or default_extensions_dir())):
         return None
     return candidate / "scripts/install.py", revision

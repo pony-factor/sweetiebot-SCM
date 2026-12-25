@@ -109,7 +109,7 @@ def bundled_refresh_helper():
     root = script_directory(__file__).parent / 'extension'
 
     def bundle(path):
-        source = path.read_text()
+        source = path.read_text(encoding="utf-8")
 
         def dependency(match):
             target = (path.parent / (match.group(1) + '.js')).resolve()
@@ -239,13 +239,24 @@ def transform_checkout(source, remove=False):
     for method in re.finditer(r'async switch\(([\w$]+)\)\{', source):
         body = source[method.end():method.end() + 1800]
         if ('this._switchedToPullRequest' in body and
-                'this._folderRepoManager.checkoutExistingPullRequestBranch(' in body):
+                ('this._folderRepoManager.checkoutExistingPullRequestBranch(' in body or
+                 'this._folderRepoManager.fetchAndCheckout(' in body)):
             switches.append(method)
     if len(switches) != 1:
         raise ValueError('Unsupported GitHub PR checkout build: expected review switch anchor.')
     method = switches[0]
     pr = method[1]
     original = method.group()
+    body = source[method.end():method.end() + 1800]
+    # New review managers first validate the source repository. Keep that
+    # check ahead of the handoff and fail closed on an unfamiliar guard.
+    if 'if(!await ' in body[:400]:
+        guarded = re.match(
+            rf'var [\w$,]+;if\(!await [\w$]+\({re.escape(pr)}\)\)'
+            rf'\{{[\w$]+\.window\.showErrorMessage\((?:[^{{}}]|\{{\d+\}})*\);return\}}', body)
+        if guarded is None:
+            raise ValueError('Unsupported GitHub PR checkout build: unknown trust check.')
+        original += guarded.group()
     command = (vscode[1] + '.commands.executeCommand("sweetiebot.checkoutBranchStrip",'
                + 'this._repository.rootUri,{pullRequest:{number:' + pr + '.number,head:'
                + pr + '.head,base:' + pr + '.base}})')
@@ -265,7 +276,7 @@ def patch_files(extension_path=None, remove=False):
             path = extension / 'dist' / filename
             if not path.is_file():
                 continue
-            old = path.read_text()
+            old = path.read_text(encoding="utf-8")
             markers = (CHECKOUT_START, START, REFRESH_START, DESCRIPTION_START, github_pr_reactions.CSP_START, github_pr_reactions.WEBVIEW_START)
             if remove and not any(marker in old for marker in markers):
                 continue

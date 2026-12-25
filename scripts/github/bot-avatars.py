@@ -3,6 +3,7 @@
 import json
 import re
 from pathlib import Path
+from platform_paths import app_resources
 
 START = "\n/* sweetiebot-github-history-avatars:start */\n"
 END = "\n/* sweetiebot-github-history-avatars:end */\n"
@@ -178,17 +179,17 @@ def transform(source, remove=False):
 
 
 def patch_files(app, remove=False):
-    extension = Path(app) / "Contents/Resources/app/extensions/github"
+    extension = app_resources(app) / "extensions/github"
     manifest = extension / "package.json"
     if not manifest.is_file():
         return []
-    main = json.loads(manifest.read_text()).get("main")
+    main = json.loads(manifest.read_text(encoding="utf-8")).get("main")
     if not isinstance(main, str):
         return []
     path = extension / main
     if not path.resolve().is_relative_to(extension.resolve()) or not path.is_file():
         return []
-    old = path.read_text()
+    old = path.read_text(encoding="utf-8")
     if remove and START not in old and END not in old:
         return []
     try:

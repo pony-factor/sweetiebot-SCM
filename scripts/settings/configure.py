@@ -20,4 +20,4 @@ from toolkit_settings import load_settings
 
 if __name__ == "__main__":
     if run_configurator(load_settings()):
-        print("Saved Sweetiebot SCM settings. Run python3 scripts/install.py to apply them.")
+        print(f"Saved Sweetiebot SCM settings. Run {_sb_sys.executable} scripts/install.py to apply them.")

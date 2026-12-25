@@ -13,6 +13,8 @@ for _sb_parent in _sb_path(__file__).resolve().parents:
 
 import unittest
 import json
+import os
+import stat
 from concurrent.futures import ThreadPoolExecutor
 import subprocess
 import sys
@@ -462,6 +464,16 @@ class InferencePriorityPreferenceTests(unittest.TestCase):
 
 
 class SharedSchedulerTests(unittest.TestCase):
+    def assert_scheduler_record_file(self, directory, path):
+        metadata = path.lstat()
+        self.assertTrue(stat.S_ISREG(metadata.st_mode))
+        self.assertEqual(path.resolve().parent, directory.resolve())
+        if os.name == "nt":
+            # Windows st_mode only exposes the read-only attribute, not ACLs.
+            self.assertFalse(metadata.st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT)
+        else:
+            self.assertEqual(metadata.st_mode & 0o777, 0o600)
+
     def test_managed_backend_capabilities_require_the_live_startup_lease(self):
         with tempfile.TemporaryDirectory() as folder:
             directory = Path(folder)
@@ -686,7 +698,7 @@ class SharedSchedulerTests(unittest.TestCase):
                     directory, probe=lambda: {"models": list(models)})
                 path = directory / "residency.json"
                 self.assertEqual(json.loads(path.read_text()), snapshot)
-                self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+                self.assert_scheduler_record_file(directory, path)
                 return snapshot["models"]
             self.assertEqual(refresh(first), [first])
             self.assertEqual(refresh(first, alias, second), [alias, second, first])
@@ -896,7 +908,7 @@ class SharedSchedulerTests(unittest.TestCase):
                         pass
                 for name in ("inference.jsonl", "inference.jsonl.1"):
                     self.assertLessEqual((directory / name).stat().st_size, 1024)
-                    self.assertEqual((directory / name).stat().st_mode & 0o777, 0o600)
+                    self.assert_scheduler_record_file(directory, directory / name)
                 self.assertTrue(scheduler.read_inference_diagnostics(directory))
             path = directory / "inference.jsonl"
             valid = scheduler.read_inference_diagnostics(directory)[0]

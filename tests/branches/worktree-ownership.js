@@ -35,8 +35,9 @@ function host() {
 
 async function suite() {
   const temporary = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'sweetiebot-ownership-')));
-  const originalHome = process.env.HOME;
-  process.env.HOME = temporary;
+  const homeKey = process.platform === 'win32' ? 'USERPROFILE' : 'HOME';
+  const originalHome = process.env[homeKey];
+  process.env[homeKey] = temporary;
   const base = independentWorkspaceParent();
   const main = path.join(temporary, 'main');
   const group = path.join(base, 'repo', 'topic-amber');
@@ -58,7 +59,7 @@ async function suite() {
     git('-C', main, 'worktree', 'add', '-b', 'topic', topic);
     git('-C', supplemental, 'switch', '-c', 'secondary');
     await fs.mkdir(path.join(topic, 'subdirectory'));
-    await fs.symlink(topic, alias);
+    await fs.symlink(topic, alias, process.platform === 'win32' ? 'junction' : 'dir');
     await Promise.all([saved, alternate].map(file => fs.writeFile(file, '{}')));
 
     // An extension host can inherit incomplete Git command-line config.
@@ -191,8 +192,8 @@ async function suite() {
       child.kill('SIGKILL');
       await exited;
     }));
-    if (originalHome === undefined) delete process.env.HOME;
-    else process.env.HOME = originalHome;
+    if (originalHome === undefined) delete process.env[homeKey];
+    else process.env[homeKey] = originalHome;
     await fs.rm(temporary, { recursive: true, force: true });
   }
 }

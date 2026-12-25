@@ -10,7 +10,10 @@ const REQUEST_PARENT_TRUST_COMMAND = 'sweetiebot.requestIndependentWorkspaceTrus
 let firstRunInFlight;
 
 function independentWorkspaceParent() {
-  return path.join(os.homedir(), 'Library', 'Application Support', 'Sweetiebot', 'Workspaces');
+  const data = process.platform === 'win32'
+    ? path.join(os.homedir(), 'AppData', 'Local')
+    : path.join(os.homedir(), 'Library', 'Application Support');
+  return path.join(data, 'Sweetiebot', 'Workspaces');
 }
 
 // The workbench opens VS Code's native resource-trust dialog for the fixed

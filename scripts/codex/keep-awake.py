@@ -60,8 +60,10 @@ def transform(source, enabled=True, remove=False):
     original = match.group(0)
     replacement = original.replace('.push(',
         f'.push(scmToolkitRegisterCodexKeepAwake({match["connection"]},{next(iter(vscode))},{str(enabled).lower()}),', 1)
+    helper = script_directory(__file__).parent / 'components/codex/awake-command.js'
+    windows = helper.read_text(encoding="utf-8").split('module.exports =', 1)[0]
     return (source.replace(original, replacement, 1) + START
-            + '/* edit:' + json.dumps([original, replacement]) + ' */\n' + ASSET.read_text() + END)
+            + '/* edit:' + json.dumps([original, replacement]) + ' */\n' + windows + ASSET.read_text(encoding="utf-8") + END)
 
 
 def patch_file(extension_path=None, enabled=True, remove=False):
@@ -72,5 +74,5 @@ def patch_file(extension_path=None, enabled=True, remove=False):
     path = candidates[0] / 'out/extension.js'
     if not path.is_file():
         return None
-    old = path.read_text()
+    old = path.read_text(encoding="utf-8")
     return path, old, transform(old, enabled, remove)

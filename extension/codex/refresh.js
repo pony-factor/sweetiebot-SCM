@@ -4,6 +4,7 @@ const { spawn } = require('child_process');
 const path = require('path');
 const fs = require('fs');
 const os = require('os');
+const { resolvePythonExecutable } = require('../ui/python-runtime');
 const { runtimeRevision } = require('../ui/runtime-revision');
 const { invalidateUserExtensionCache } = require('../ui/extension-cache');
 const { reloadBlockReason, rememberAutomaticReload } = require('../ui/reload-guard');
@@ -15,7 +16,7 @@ const RETRY_DELAYS_MS = [15000, 60000, 300000];
 // Extension installs can finish after Sweetiebot starts, so a repair followed
 // by an extension change must be reconciled before reloading the window.
 function registerCodexRefresh(vscode, context, beforeReload = async () => {}) {
-  if (process.platform !== 'darwin' || vscode.env.remoteName) return;
+  if (!['darwin', 'win32'].includes(process.platform) || vscode.env.remoteName) return;
   const output = vscode.window.createOutputChannel('Sweetiebot app repair');
   let child, timer, settleTimer, disposed = false, pending = false, reloadRevision;
   let extensionGeneration = 0;
@@ -114,11 +115,14 @@ function registerCodexRefresh(vscode, context, beforeReload = async () => {}) {
     const generation = extensionGeneration;
     const script = vscode.Uri.joinPath(context.extensionUri,
       'codex-customizations', 'scripts', 'repair.py').fsPath;
-    const args = [script, '--app', path.resolve(vscode.env.appRoot, '../../..')];
+    const app = process.platform === 'win32'
+      ? path.dirname(process.execPath)
+      : path.resolve(vscode.env.appRoot, '../../..');
+    const args = [script, '--app', app];
     if (codexPath) args.push('--codex-extension', codexPath);
-    child = spawn('python3', args, {
+    child = spawn(resolvePythonExecutable(), args, {
       cwd: context.extensionPath,
-      env: { ...process.env, PYTHONDONTWRITEBYTECODE: '1' },
+      env: { ...process.env, PYTHONDONTWRITEBYTECODE: '1', PYTHONUTF8: '1' },
       stdio: ['ignore', 'pipe', 'pipe']
     });
     const running = child;
@@ -128,7 +132,7 @@ function registerCodexRefresh(vscode, context, beforeReload = async () => {}) {
       timedOut = true;
       output.appendLine('Automatic repair timed out; it will retry later.');
       running.kill();
-    }, 90000);
+    }, process.platform === "win32" ? 300000 : 90000);
     const finish = code => {
       if (finished) return;
       finished = true;
@@ -141,7 +145,7 @@ function registerCodexRefresh(vscode, context, beforeReload = async () => {}) {
         return;
       }
       if (code !== 0 || timedOut) {
-        output.appendLine('Repair did not complete. Check the error above; macOS App Management permission or support for this app version may be required.');
+        output.appendLine('Repair did not complete. Check the error above; Check write access to VS Code and support for this app version.');
       }
       // A new extension version may have landed while Python was running.
       // In that case, repair the newly selected extension before any reload.

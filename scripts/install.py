@@ -12,6 +12,7 @@ for _sb_parent in _sb_path(__file__).resolve().parents:
         import importaliases
         importaliases.install()
         break
+from platform_paths import app_resources, application_root, user_data
 
 
 import argparse
@@ -28,6 +29,7 @@ import workspace_search
 import wrapper_dependencies
 import ollama_concurrency
 import codex_colors
+import codex_bundles
 import codex_label
 import codex_composer
 import codex_queued_edit
@@ -94,7 +96,7 @@ def sync_ai_wrapper(remove=False, check=False, destination=None):
         wrapper_dependencies.validate_imports(HERE)
     primary_files = wrapper_dependencies.wrapper_files(HERE, primary)
 
-    manage_legacy = destination is None or primary == ai_wrapper_path()
+    manage_legacy = os.name != "nt" and (destination is None or primary == ai_wrapper_path())
     legacy = legacy_ai_wrapper_path()
     legacy_links = []
     if manage_legacy and legacy != primary and (legacy.exists() or legacy.is_symlink()):
@@ -118,7 +120,7 @@ def sync_ai_wrapper(remove=False, check=False, destination=None):
             continue
         expected = source.read_bytes()
         current = target.read_bytes() if target.exists() else None
-        executable = target.exists() and bool(target.stat().st_mode & 0o111)
+        executable = target.exists() and (os.name == "nt" or bool(target.stat().st_mode & 0o111))
         needs_update = current != expected or not executable
         changed |= needs_update
         if needs_update and not check:
@@ -185,7 +187,7 @@ def resume_stalled_background_jobs():
 
 def ai_model_picker_path():
     configured = os.environ.get(
-        "SCM_TOOLKIT_MODEL_PICKER_PATH", "~/.local/bin/scm-toolkit-models"
+        "SCM_TOOLKIT_MODEL_PICKER_PATH", "~/.local/bin/scm-toolkit-models" + (".pyw" if os.name == "nt" else "")
     )
     return Path(configured).expanduser()
 
@@ -208,7 +210,7 @@ def sync_model_picker(enabled=True, remove=False, check=False, destination=None)
 
     expected = source.read_bytes()
     current = destination.read_bytes() if destination.exists() else None
-    executable = destination.exists() and bool(destination.stat().st_mode & 0o111)
+    executable = destination.exists() and (os.name == "nt" or bool(destination.stat().st_mode & 0o111))
     changed = current != expected or not executable
 
     if changed and not check:
@@ -1205,7 +1207,7 @@ def codex_transcript_countdown_edits(js):
 
 def codex_rate_limit_script(sticker_enabled=True, cannon_enabled=False):
     """Embed user-private cached artwork or bundled Twilight in the local Codex webview."""
-    script = (CODEX_ASSETS / "rate-limit-controls.js").read_text()
+    script = (CODEX_ASSETS / "rate-limit-controls.js").read_text(encoding="utf-8")
     placeholder = '"__SCM_TOOLKIT_TWILIGHT_STOP_IMAGE__"'
     enabled_placeholder = '"__SCM_TOOLKIT_RATE_LIMIT_STICKER_ENABLED__"'
     if script.count(placeholder) != 1 or script.count(enabled_placeholder) != 1:
@@ -1227,7 +1229,7 @@ def codex_rate_limit_script(sticker_enabled=True, cannon_enabled=False):
         image = (CODEX_ASSETS.parent / 'imgs/activity-cannon.png').read_bytes()
         script += ('\nglobalThis.scmToolkitActivityCannonEnabled=true;globalThis.scmToolkitActivityCannonImage='
                    + json.dumps('data:image/png;base64,' + base64.b64encode(image).decode('ascii')) + ';\n'
-                   + (CODEX_ASSETS / 'activity-cannon.js').read_text())
+                   + (CODEX_ASSETS / 'activity-cannon.js').read_text(encoding="utf-8"))
     return script
 
 
@@ -1408,7 +1410,7 @@ def transform_codex(js, enabled=False, hide_promotions=False, hide_timestamps=Fa
             + "/* edit:"
             + json.dumps({"edits": edits})
             + " */\n"
-            + (CODEX_ASSETS / "countdown.js").read_text()
+            + (CODEX_ASSETS / "countdown.js").read_text(encoding="utf-8")
             + CODEX_END
         )
 
@@ -1427,7 +1429,7 @@ def transform_codex(js, enabled=False, hide_promotions=False, hide_timestamps=Fa
     if not remove and hide_reset_times:
         js += (
             CODEX_HIDE_RESET_START
-            + (CODEX_ASSETS / "hide/reset-times.js").read_text()
+            + (CODEX_ASSETS / "hide/reset-times.js").read_text(encoding="utf-8")
             + CODEX_HIDE_RESET_END
         )
 
@@ -1437,7 +1439,7 @@ def transform_codex(js, enabled=False, hide_promotions=False, hide_timestamps=Fa
     if not remove and hide_timestamps:
         js += (
             CODEX_TIMESTAMPS_START
-            + (CODEX_ASSETS / "hide/chat-timestamps.js").read_text().replace(
+            + (CODEX_ASSETS / "hide/chat-timestamps.js").read_text(encoding="utf-8").replace(
                 '__SCM_TOOLKIT_ACTIVITY_CANNON__',
                 'data:image/png;base64,' + base64.b64encode(
                     (HERE.parent / 'assets/imgs/activity-cannon.png').read_bytes()).decode('ascii'))
@@ -1447,17 +1449,17 @@ def transform_codex(js, enabled=False, hide_promotions=False, hide_timestamps=Fa
     if not remove and hide_dictation:
         js += (
             CODEX_DICTATION_START
-            + (CODEX_ASSETS / "hide/dictation.js").read_text()
+            + (CODEX_ASSETS / "hide/dictation.js").read_text(encoding="utf-8")
             + CODEX_DICTATION_END
         )
 
     if not remove and short_model_labels:
-        js += CODEX_LABELS_START + (CODEX_ASSETS / "short-model-labels.js").read_text() + CODEX_LABELS_END
+        js += CODEX_LABELS_START + (CODEX_ASSETS / "short-model-labels.js").read_text(encoding="utf-8") + CODEX_LABELS_END
 
     if not remove and window_label != "Codex":
         # Use the manifest's already-validated, single-line custom label.
         label = codex_label._validate_label(window_label)
-        script = (CODEX_ASSETS / "window-label.js").read_text().replace(
+        script = (CODEX_ASSETS / "window-label.js").read_text(encoding="utf-8").replace(
             "__SCM_TOOLKIT_CODEX_WINDOW_LABEL__", json.dumps(label, ensure_ascii=True)
         )
         js += CODEX_WINDOW_LABEL_START + script + CODEX_WINDOW_LABEL_END
@@ -1492,7 +1494,7 @@ def transform_git_staging_groups(source, remove=False):
     key = 'Symbol.for("sweetiebot.nativeStaging.v1")'
     match = creates[0]
     args = f'this,this.{match["index"]},this.{match["scm"]},"{match["index"]}",{key}'
-    body = Path(__file__).with_name('installation').joinpath('native-staging.js').read_text().strip()
+    body = Path(__file__).with_name('installation').joinpath('native-staging.js').read_text(encoding="utf-8").strip()
     # Both insertions are removable markers; no stock bytes are replaced.
     insertions = [
         (match.end(), start + '(' + body + ')(' + args + '),' + end),
@@ -1696,7 +1698,7 @@ def transform_git_offline_notifications(source, remove=False):
     match = matches[0]
     command, error = match.groups()
     # Share the workbench's transport classifier across the two runtimes.
-    picker = (WORKBENCH_ASSETS / 'picker.js').read_text()
+    picker = (WORKBENCH_ASSETS / 'picker.js').read_text(encoding="utf-8")
     classifier = re.search(r'function scmToolkitGitRemoteUnavailable\(error\) \{\n.*?\n\}', picker, re.DOTALL)
     if not classifier:
         raise ValueError('Missing Git remote failure classifier.')
@@ -1899,21 +1901,21 @@ def transform(js, css, remove=False, settings=None):
         + "/* edits:"
         + json.dumps(changes)
         + " */\n"
-        + (WORKBENCH_ASSETS / "picker.js").read_text()
+        + (WORKBENCH_ASSETS / "picker.js").read_text(encoding="utf-8")
         + "\n"
-        + (WORKBENCH_ASSETS / "graph-commit-actions.js").read_text()
+        + (WORKBENCH_ASSETS / "graph-commit-actions.js").read_text(encoding="utf-8")
         + "\n"
-        + (WORKBENCH_ASSETS / "branch-strip.js").read_text()
+        + (WORKBENCH_ASSETS / "branch-strip.js").read_text(encoding="utf-8")
         + "\n"
-        + (WORKBENCH_ASSETS / "message-bar.js").read_text()
+        + (WORKBENCH_ASSETS / "message-bar.js").read_text(encoding="utf-8")
         + "\n"
-        + (WORKBENCH_ASSETS / "live-runtime.js").read_text()
+        + (WORKBENCH_ASSETS / "live-runtime.js").read_text(encoding="utf-8")
         + "\n"
-        + (WORKBENCH_ASSETS / "checkout-editor.js").read_text()
+        + (WORKBENCH_ASSETS / "checkout-editor.js").read_text(encoding="utf-8")
         + END
     )
-    toolkit_css = (WORKBENCH_ASSETS / "picker.css").read_text()
-    toolkit_css += "\n" + (WORKBENCH_ASSETS / "branch-strip.css").read_text()
+    toolkit_css = (WORKBENCH_ASSETS / "picker.css").read_text(encoding="utf-8")
+    toolkit_css += "\n" + (WORKBENCH_ASSETS / "branch-strip.css").read_text(encoding="utf-8")
     file_icon_color = codex_colors.validate_color(settings.get("fileIconColor", ""))
     if file_icon_color:
         # Use the icon's alpha as a mask so the tint preserves the theme's artwork.
@@ -1925,15 +1927,15 @@ def transform(js, css, remove=False, settings=None):
             '</filter></svg>'
         )
         encoded = base64.b64encode(svg.encode("ascii")).decode("ascii")
-        toolkit_css += "\n" + (WORKBENCH_ASSETS / "file-icon-color.css").read_text().replace(
+        toolkit_css += "\n" + (WORKBENCH_ASSETS / "file-icon-color.css").read_text(encoding="utf-8").replace(
             "__FILE_ICON_FILTER__", f'url("data:image/svg+xml;base64,{encoded}#tint")'
         )
     if settings.get("hideSCMProgress", True):
-        toolkit_css += "\n" + (WORKBENCH_ASSETS / "hide-progress.css").read_text()
+        toolkit_css += "\n" + (WORKBENCH_ASSETS / "hide-progress.css").read_text(encoding="utf-8")
     if settings.get("hideBottomPanelControls", False):
-        toolkit_css += "\n" + (WORKBENCH_ASSETS / "hide-bottom-panel-controls.css").read_text()
+        toolkit_css += "\n" + (WORKBENCH_ASSETS / "hide-bottom-panel-controls.css").read_text(encoding="utf-8")
     if not settings["filledButtons"]:
-        toolkit_css += "\n" + (WORKBENCH_ASSETS / "outlined-buttons.css").read_text()
+        toolkit_css += "\n" + (WORKBENCH_ASSETS / "outlined-buttons.css").read_text(encoding="utf-8")
     css += START + toolkit_css + END
     return js, css
 
@@ -1993,9 +1995,9 @@ def sync_live_components(workbench_dir, remove=False, check=False):
 
 
 def application_paths(app_path):
-    app = app_path / "Contents/Resources/app"
+    app = app_resources(app_path)
     package = app / "package.json"
-    version = json.loads(package.read_text())["version"]
+    version = json.loads(package.read_text(encoding="utf-8"))["version"]
     workbench = app / "out/vs/workbench"
     return version, [
         workbench / "workbench.desktop.main.js",
@@ -2036,7 +2038,7 @@ def codex_bundle_matches(text):
 
 def _codex_registry_entries(extensions):
     try:
-        installed = json.loads((extensions / "extensions.json").read_text())
+        installed = json.loads((extensions / "extensions.json").read_text(encoding="utf-8"))
     except (FileNotFoundError, json.JSONDecodeError):
         return []
     return [entry for entry in installed
@@ -2055,7 +2057,7 @@ def _codex_registry_entry(extensions, extension_path):
 
 def _codex_extension_is_stable(extension_path, metadata=None):
     try:
-        package = json.loads((Path(extension_path) / "package.json").read_text())
+        package = json.loads((Path(extension_path) / "package.json").read_text(encoding="utf-8"))
     except (FileNotFoundError, json.JSONDecodeError):
         return False
     if package.get("preview") is True:
@@ -2076,7 +2078,7 @@ def codex_bundle_paths(extension_path=None):
         if not assets.is_dir():
             continue
         for path in assets.glob("*.js"):
-            text = path.read_text()
+            text = path.read_text(encoding="utf-8")
             if codex_bundle_matches(text) or codex_image_drop.START in text:
                 matches.append(path)
     return sorted(matches)
@@ -2085,18 +2087,18 @@ def codex_bundle_paths(extension_path=None):
 def codex_bundle_path(extension_path=None):
     paths = codex_bundle_paths(extension_path)
     # Compatibility for callers needing one bundle: prefer the usage UI.
-    return max(paths, key=lambda path: 'codex.rateLimitUpsellBanner.dismiss' in path.read_text(), default=None)
+    return max(paths, key=lambda path: 'codex.rateLimitUpsellBanner.dismiss' in path.read_text(encoding="utf-8"), default=None)
 
 def write_pair(paths, new_contents, old_contents):
     written = []
     try:
         for path, content, original in zip(paths, new_contents, old_contents):
             written.append((path, original))
-            path.write_text(content)
+            path.write_text(content, encoding="utf-8", newline="")
     except OSError:
         for path, original in written:
             try:
-                path.write_text(original)
+                path.write_text(original, encoding="utf-8", newline="")
             except OSError:
                 pass
         raise
@@ -2133,11 +2135,11 @@ def apply_custom_workbench_css(css, source_path=DEFAULT_WORKBENCH_CSS_PATH, *, r
 def invalidate_extension_cache(app):
     """Discard only VS Code's manifest scan so the next reload sees new labels."""
     try:
-        product = json.loads((app / 'Contents/Resources/app/product.json').read_text())
+        product = json.loads((app_resources(app) / 'product.json').read_text(encoding="utf-8"))
         name = product.get('nameShort')
         if not isinstance(name, str) or not name or Path(name).name != name or name in ('.', '..'):
             return
-        cache = Path.home() / 'Library/Application Support' / name / 'CachedExtensions/user'
+        cache = user_data() / name / 'CachedExtensions/user'
         if not cache.is_symlink() and cache.is_file():
             cache.unlink()
     except (OSError, ValueError) as error:
@@ -2146,7 +2148,7 @@ def invalidate_extension_cache(app):
 
 def plan_workbench(app, settings, *, remove=False):
     version, paths = application_paths(app)
-    old = [path.read_text() for path in paths]
+    old = [path.read_text(encoding="utf-8") for path in paths]
     new = list(transform(*old, remove=remove, settings=settings))
     new[1] = apply_custom_workbench_css(
         new[1], settings.get("customWorkbenchCssPath", DEFAULT_WORKBENCH_CSS_PATH),
@@ -2162,7 +2164,7 @@ def repair_workbench(app, settings, *, check=False):
     if check:
         print(f"Validated SCM workbench repair for VS Code {version}; no files changed.")
         return
-    if old != [path.read_text() for path in paths]:
+    if old != [path.read_text(encoding="utf-8") for path in paths]:
         raise RuntimeError("VS Code changed during validation; retry the command.")
     if old != new:
         backup = Path(tempfile.mkdtemp(prefix="sweetiebot-scm-repair-"))
@@ -2184,7 +2186,7 @@ def repair_browser(app, *, check=False):
     else:
         paths, old, new = map(list, zip(*patches))
         if not check and old != new:
-            if old != [path.read_text() for path in paths]:
+            if old != [path.read_text(encoding="utf-8") for path in paths]:
                 raise RuntimeError("VS Code changed during validation; retry the command.")
             backup = Path(tempfile.mkdtemp(prefix="sweetiebot-browser-repair-"))
             for path in paths:
@@ -2214,7 +2216,7 @@ def repair_core(app, settings, *, check=False):
         if avatar_patches:
             paths, old, new = map(list, zip(*avatar_patches))
             if not check and old != new:
-                if old != [path.read_text() for path in paths]:
+                if old != [path.read_text(encoding="utf-8") for path in paths]:
                     raise RuntimeError("VS Code changed during validation; retry the command.")
                 backup = Path(tempfile.mkdtemp(prefix="sweetiebot-avatar-repair-"))
                 for path in paths:
@@ -2242,11 +2244,16 @@ def registered_codex_extension(extensions):
 
 def plan_codex_patches(args, settings):
     """Plan optional Codex edits without changing the independent app plan."""
-    paths, old, new = [], [], []
     # VS Code can retain an older build whose directory sorts above the active
     # build when the numeric build number gains a digit.
     extensions = Path.home() / ".vscode/extensions"
     extension_path = args.codex_extension or registered_codex_extension(extensions)
+    if extension_path is None and os.name == "nt":
+        if args.uninstall:
+            return [], [], []
+        if _codex_registry_entries(extensions):
+            raise ValueError("No stable Codex extension was found in the VS Code registry.")
+        raise ValueError("No active Codex extension was found.")
     if args.codex_extension is not None:
         entry = _codex_registry_entry(extensions, extension_path)
         has_manifest = (Path(extension_path) / "package.json").is_file()
@@ -2255,6 +2262,12 @@ def plan_codex_patches(args, settings):
                     extension_path, entry.get("metadata") if entry else None)):
             raise ValueError("The selected OpenAI Codex extension is a pre-release; use the stable extension.")
 
+    with codex_bundles.bundle_index(extension_path if os.name == "nt" else None):
+        return _plan_codex_patches(args, settings, extension_path)
+
+
+def _plan_codex_patches(args, settings, extension_path):
+    paths, old, new = [], [], []
     label_patch = codex_label.patch_file(
         extension_path,
         label=settings["codexWindowLabel"],
@@ -2270,7 +2283,7 @@ def plan_codex_patches(args, settings):
                       if extension_path is not None else None)
     color_path = codex_colors.stylesheet_path(extension_path)
     if color_path is not None:
-        color_old = color_path.read_text()
+        color_old = color_path.read_text(encoding="utf-8")
         color_new = codex_colors.transform(color_old, settings, remove=args.uninstall)
         paths.append(color_path)
         old.append(color_old)
@@ -2290,7 +2303,7 @@ def plan_codex_patches(args, settings):
         color_index = (extension_path / 'webview/index.html' if async_composer is not None
                        else color_path.parent.parent / 'index.html')
         if color_index.is_file():
-            index_old = color_index.read_text()
+            index_old = color_index.read_text(encoding="utf-8")
             paths.append(color_index)
             old.append(index_old)
             new.append(codex_colors.webview_appearance(index_old, color_new, remove=args.uninstall))
@@ -2448,7 +2461,7 @@ def plan_codex_patches(args, settings):
         print(f"Warning: {message} Skipping optional Codex customizations.")
     for codex_path in codex_paths:
         existing_index = paths.index(codex_path) if codex_path in paths else None
-        codex_old = new[existing_index] if existing_index is not None else codex_path.read_text()
+        codex_old = new[existing_index] if existing_index is not None else codex_path.read_text(encoding="utf-8")
         try:
             codex_new = transform_codex(
                 codex_old,
@@ -2493,7 +2506,7 @@ def plan_codex_patches(args, settings):
             index = paths.index(promotions_entry)
             new[index] = ui_customizations.promotions(new[index], enabled)
         else:
-            before = promotions_entry.read_text()
+            before = promotions_entry.read_text(encoding="utf-8")
             after = ui_customizations.promotions(before, enabled)
             if before != after:
                 paths.append(promotions_entry)
@@ -2515,8 +2528,8 @@ def main():
     parser.add_argument(
         "--app",
         type=Path,
-        default=Path("/Applications/Visual Studio Code.app"),
-        help="Path to the Visual Studio Code application bundle",
+        default=application_root(),
+        help="VS Code installation directory containing Code.exe or the macOS application bundle",
     )
     parser.add_argument("--uninstall", action="store_true", help="Remove the toolkit patch")
     parser.add_argument("--check", action="store_true", help="Validate without writing")
@@ -2647,8 +2660,8 @@ def install_toolkit(args, settings):
     )
 
     if not args.codex_only:
-        git_extension = args.app / 'Contents/Resources/app/extensions/git/dist/main.js'
-        git_old = git_extension.read_text()
+        git_extension = app_resources(args.app) / 'extensions/git/dist/main.js'
+        git_old = git_extension.read_text(encoding="utf-8")
         paths.append(git_extension)
         old.append(git_old)
         git_new = git_old
@@ -2706,10 +2719,14 @@ def install_toolkit(args, settings):
 
     if not args.check:
         if not args.codex_only:
+            if os.name == "nt" and args.uninstall:
+                from windows_tasks import configure_task
+                for label in ("dev.ponyfactor.sweetiebot-commits", "dev.ponyfactor.sweetiebot-cloud-repos"):
+                    configure_task(label, None, None, 0, enabled=False)
             workspace_search.remove_legacy_extensions()
         if old != list(new):
-            if old != [path.read_text() for path in paths]:
-                changed = [str(path) for path, expected in zip(paths, old) if path.read_text() != expected]
+            if old != [path.read_text(encoding="utf-8") for path in paths]:
+                changed = [str(path) for path, expected in zip(paths, old) if path.read_text(encoding="utf-8") != expected]
                 raise RuntimeError("VS Code changed during validation; retry the command. Changed assets: " + ', '.join(changed))
             write_pair(paths, new, old)
         if not args.codex_only:
@@ -2745,18 +2762,22 @@ def install_toolkit(args, settings):
         print("Browser session changes require a full VS Code quit and restart after installation; Reload Window is not sufficient.")
     if not args.codex_only and not args.repair:
         if args.uninstall:
-            print("Clear VS Code git.path if it still points to the removed SCM toolkit wrapper.")
+            if os.name != "nt":
+                print("Clear VS Code git.path if it still points to the removed SCM toolkit wrapper.")
         else:
             print(f"AI commit wrapper: {wrapper_path}")
+            if os.name == "nt":
+                print("Windows uses the installed Git executable for VS Code git.path.")
             if settings["aiModelPicker"]:
                 print(f"AI model picker: {model_picker_path}")
             else:
                 print("AI model picker: disabled by sweetiebot.ai-model-picker")
             print(f"Workspace Search extension: {workspace_search.extension_destination()}")
-            print(
-                "Set VS Code git.path to that absolute path and "
-                "git.useEditorAsCommitInput to true."
-            )
+            if os.name != "nt":
+                print(
+                    "Set VS Code git.path to that absolute path and "
+                    "git.useEditorAsCommitInput to true."
+                )
 
 
 if __name__ == "__main__":

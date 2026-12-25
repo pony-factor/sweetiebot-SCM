@@ -3,9 +3,8 @@
 from __future__ import annotations
 
 from collections import defaultdict
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from dataclasses import asdict, replace
-import fcntl
 import hashlib
 from io import BytesIO
 import json
@@ -28,8 +27,10 @@ if _script_dir.name == 'sensitive' and (_script_dir.parent / 'importaliases.py')
 sys.path.insert(0, str(_script_dir))
 import importaliases
 importaliases.install()
+import file_lock as fcntl
 
 from sensitive_commit_scan import SAFE_ENV, read_rules, scan_gitleaks
+from platform_paths import pipe_readable
 from sensitive_cache import ObjectScanner, ScanCache, object_fingerprint
 from sensitive_context import classify
 from sensitive_media import MEDIA_BYTES, media_kind, scan_media, scan_visuals
@@ -161,14 +162,20 @@ def git_paths(real_git, args, env, revisions=()):
         input.write(b''.join(oid + b'\n' for oid in revisions))
         input.seek(0)
         with subprocess.Popen([real_git, *args], env=env, stdin=input, stdout=subprocess.PIPE,
-                              stderr=subprocess.DEVNULL) as process, selectors.DefaultSelector() as selector:
-            selector.register(process.stdout, selectors.EVENT_READ)
+                              stderr=subprocess.DEVNULL) as process, (
+                                  nullcontext() if os.name == "nt" else selectors.DefaultSelector()) as selector:
+            if selector is not None:
+                selector.register(process.stdout, selectors.EVENT_READ)
             deadline = time.monotonic() + 30
             output = bytearray()
             try:
                 while True:
-                    if not selector.select(max(0, deadline - time.monotonic())):
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0 or (selector is not None and not selector.select(remaining)):
                         raise ProtectionIncomplete('the outgoing path scan timed out')
+                    if selector is None and not pipe_readable(process.stdout.fileno()):
+                        time.sleep(min(0.01, remaining))
+                        continue
                     block = os.read(process.stdout.fileno(), 65536)
                     if not block:
                         break
@@ -556,7 +563,7 @@ def review_path(real_git):
 
 @contextmanager
 def review_lock(path):
-    fd = os.open(path.with_suffix('.lock'), os.O_CREAT | os.O_RDWR | getattr(os, 'O_NOFOLLOW', 0), 0o600)
+    fd = fcntl.open_file(path.with_suffix('.lock'), os.O_CREAT | os.O_RDWR | getattr(os, 'O_NOFOLLOW', 0), 0o600)
     with os.fdopen(fd, 'r+b') as stream:
         fcntl.flock(stream, fcntl.LOCK_EX)
         yield
@@ -564,7 +571,7 @@ def review_lock(path):
 
 def read_review(path):
     try:
-        descriptor = os.open(path, os.O_RDONLY | getattr(os, 'O_NOFOLLOW', 0))
+        descriptor = fcntl.open_file(path, os.O_RDONLY | getattr(os, 'O_NOFOLLOW', 0))
         with os.fdopen(descriptor, encoding='utf-8') as stream:
             data = stream.read(2 * 1024 * 1024 + 1)
         if len(data) <= 2 * 1024 * 1024:
@@ -672,21 +679,29 @@ def hold_review_panel(real_git, identifier, attempt, mode):
     ui.mkdir(mode=0o700, exist_ok=True)
     if ui.is_symlink():
         return
-    fd = os.open(ui / 'panel.lock', os.O_CREAT | os.O_RDWR | getattr(os, 'O_NOFOLLOW', 0), 0o600)
+    fd = fcntl.open_file(ui / 'panel.lock', os.O_CREAT | os.O_RDWR | getattr(os, 'O_NOFOLLOW', 0), 0o600)
     token = attempt.encode('ascii')
 
     def is_active():
         record = read_review(path) or {}
         return (record.get('presentation') or {}).get('attempt') == attempt
 
-    with os.fdopen(fd, 'r+b') as lease, selectors.DefaultSelector() as host:
-        host.register(sys.stdin.buffer, selectors.EVENT_READ)
+    selector = nullcontext() if os.name == "nt" else selectors.DefaultSelector()
+    with os.fdopen(fd, 'r+b') as lease, selector as host:
+        if host is not None:
+            host.register(sys.stdin.buffer, selectors.EVENT_READ)
+
+        def disconnected(delay):
+            if host is not None:
+                return bool(host.select(delay))
+            time.sleep(delay)
+            return pipe_readable(sys.stdin.fileno())
         while True:
             try:
                 fcntl.flock(lease, fcntl.LOCK_EX | fcntl.LOCK_NB)
                 break
             except BlockingIOError:
-                if os.pread(fd, len(token), 0) == token or host.select(0.1) or not is_active():
+                if fcntl.pread(fd, len(token), 0) == token or disconnected(0.1) or not is_active():
                     return
         try:
             info = path.stat()
@@ -696,18 +711,18 @@ def hold_review_panel(real_git, identifier, attempt, mode):
         record = current_review(real_git, read_review(path))
         if not record or record['id'] != identifier or record['presentation']['attempt'] != attempt:
             return
-        os.pwrite(fd, token, 0)
+        fcntl.pwrite(fd, token, 0)
         # Claim before presentation. Closing a tab or losing its host never
         # refunds the automatic presentation for this publication attempt.
         try:
-            marker = os.open(ui / attempt, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+            marker = fcntl.open_file(ui / attempt, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
         except FileExistsError:
             if mode == 'auto':
                 return
         else:
             os.close(marker)
         print('claimed', flush=True)
-        while not host.select(0.5):
+        while not disconnected(0.5):
             # The report is atomically replaced when another attempt takes over.
             # Release before a second window can render the replacement.
             try:
@@ -1113,7 +1128,7 @@ def protected_arguments(real_git, args, directory, env, cwd=None):
     launcher = ' '.join(shlex.quote(str(value)) for value in
                         (sys.executable, Path(__file__).resolve(), '--hook', real_git, str(directory),
                          'skip' if skip else 'run', json.dumps(checkout)))
-    hook.write_text(f'{HOOK_HEADER}exec {launcher} "$@"\n', encoding='utf-8')
+    hook.write_text(f'{HOOK_HEADER}exec {launcher} "$@"\n', encoding='utf-8', newline='')
     hook.chmod(0o700)
     # On-demand pushes can publish submodules before the superproject hook.
     return [*args[:index], '-c', 'core.hooksPath=' + str(directory), 'push', '--verify',
@@ -1134,7 +1149,7 @@ def git_adapter(real_git):
         executable = Path(directory) / 'git'
         launcher = ' '.join(shlex.quote(str(value)) for value in
                             (sys.executable, Path(__file__).resolve(), '--git', real_git))
-        executable.write_text(f'#!/bin/sh\nexec {launcher} "$@"\n', encoding='utf-8')
+        executable.write_text(f'#!/bin/sh\nexec {launcher} "$@"\n', encoding='utf-8', newline='')
         executable.chmod(0o700)
         yield executable
 
@@ -1170,7 +1185,17 @@ def hook(real_git, directory, original_policy, remote, url, originating_checkout
             original = Path(os.fsdecode(git_read(
                 real_git, ['rev-parse', '--git-common-dir'], env, timeout=10).strip())) / 'hooks/pre-push'
         if original.is_file() and os.access(original, os.X_OK):
-            return subprocess.run([str(original.resolve()), remote, url], input=payload, check=False).returncode
+            command = [str(original.resolve()), remote, url]
+            if os.name == "nt":
+                git = shutil.which(real_git)
+                if not git:
+                    raise ProtectionIncomplete("Git for Windows could not be located")
+                shell = next((root / "bin/sh.exe" for root in Path(git).parents
+                              if (root / "bin/sh.exe").is_file()), None)
+                if not shell:
+                    raise ProtectionIncomplete("The Git for Windows hook shell is unavailable")
+                command.insert(0, str(shell))
+            return subprocess.run(command, input=payload, check=False).returncode
     return 0
 
 

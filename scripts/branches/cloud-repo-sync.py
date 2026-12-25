@@ -15,7 +15,8 @@ for _sb_parent in _sb_path(__file__).resolve().parents:
 
 import argparse
 from contextlib import ExitStack
-import fcntl
+import file_lock as fcntl
+from platform_paths import sweetiebot_data
 import json
 import os
 from pathlib import Path
@@ -25,10 +26,10 @@ import sys
 
 LABEL = "dev.ponyfactor.sweetiebot-cloud-repos"
 FLAG = "sweetiebot.cloud-repository-sync"
-STATE = Path.home() / "Library/Application Support/Sweetiebot/Repository Sync"
+STATE = sweetiebot_data() / "Repository Sync"
 REGISTRY = STATE / "repositories.json"
 ROOTS = (Path.home() / "GitHub",
-         Path.home() / "Library/Application Support/Sweetiebot/Workspaces")
+         sweetiebot_data() / "Workspaces")
 AGENT = Path.home() / "Library/LaunchAgents" / (LABEL + ".plist")
 INTERVAL = 15 * 60
 
@@ -185,6 +186,9 @@ def run():
 
 
 def configure(on):
+    if sys.platform == "win32":
+        from windows_tasks import configure_task
+        configure_task(LABEL, Path(__file__).resolve(), "--run", INTERVAL // 60, enabled=on)
     command("git", "config", "--global", FLAG, "true" if on else "false")
     if sys.platform != "darwin":
         return

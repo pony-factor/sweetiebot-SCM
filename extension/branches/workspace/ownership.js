@@ -48,7 +48,11 @@ async function checkoutAt(location) {
     if (error.code === 128 && /not a git repository|must be run in a work tree/.test(error.stderr)) return null;
     throw error;
   }
-  const [root, directory] = await Promise.all(output.replace(/\n$/, '').split('\n').map(file => fs.realpath(file)));
+  const [root, directory] = await Promise.all(output.trimEnd().split(/\r?\n/).map(file => fs.realpath(file)));
+  if (process.platform === 'win32') {
+    const { dev, ino } = await fs.stat(directory, { bigint: true });
+    return { root, directory, identity: [Number(dev & 0xffffffffn), ino.toString()] };
+  }
   const { dev, ino } = await fs.stat(directory);
   return { root, directory, identity: [dev, ino] };
 }
@@ -59,7 +63,7 @@ async function checkoutList(locations) {
 }
 
 async function transact(request, file = database()) {
-  const child = exec(resolvePythonExecutable(), [path.join(__dirname, 'ownership.py'), file], { timeout: 20000 });
+  const child = exec(resolvePythonExecutable(), ['-X', 'utf8', path.join(__dirname, 'ownership.py'), file], { timeout: 20000 });
   child.child.stdin.on('error', () => {});
   child.child.stdin.end(JSON.stringify({ pid: process.pid, ...request }));
   const { stdout } = await child;

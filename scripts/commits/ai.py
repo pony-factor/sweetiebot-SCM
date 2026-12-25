@@ -18,7 +18,8 @@ from difflib import SequenceMatcher
 from contextlib import contextmanager
 from contextvars import ContextVar
 from functools import wraps, lru_cache
-import fcntl
+import file_lock as fcntl
+from platform_paths import commit_jobs_directory
 import secrets
 import json
 import os
@@ -63,7 +64,7 @@ except ImportError as exc:
     BOOTSTRAP_IMPORT_ERRORS.append(str(exc))
     inference_ipc = None
 
-REAL_GIT = os.environ.get("SCM_TOOLKIT_REAL_GIT", "/usr/bin/git")
+REAL_GIT = os.environ.get("SCM_TOOLKIT_REAL_GIT", "git" if os.name == "nt" else "/usr/bin/git")
 GIT_GLOBAL_ARGS: list[str] = []
 OLLAMA_BASE = "http://127.0.0.1:11434"
 class NoOllamaRedirect(urllib.request.HTTPRedirectHandler):
@@ -106,13 +107,6 @@ class OllamaConnectionError(RuntimeError):
         self.reason = reason
         self.retryable = retryable
         self.http_status = http_status
-
-
-def commit_jobs_directory():
-    return Path(os.environ.get(
-        "SWEETIEBOT_COMMIT_JOBS",
-        "~/Library/Application Support/Sweetiebot/commit-jobs",
-    )).expanduser()
 
 
 def remaining_generation_time():
@@ -895,7 +889,7 @@ def normalize_staged_final_newlines(selected_paths=None) -> list[str]:
     root = git_bytes("rev-parse", "--show-toplevel")
     if root.returncode != 0:
         raise RuntimeError("could not locate the working tree")
-    worktree_root = os.fsdecode(root.stdout.rstrip(b"\n"))
+    worktree_root = os.fsdecode(root.stdout.rstrip(b"\r\n"))
 
     def repo_git(*args: str, input_data: bytes | None = None):
         return git_bytes("-C", worktree_root, "--literal-pathspecs", *args, input_data=input_data)
@@ -1617,6 +1611,8 @@ def emoji_for_change(title: str, files: list[str]) -> str:
 
 
 def configured_backends() -> tuple[str, ...]:
+    if os.name == "nt":
+        return ("ollama",)
     preference = os.environ.get("SWEETIEBOT_AI_BACKEND") or git_config_string(
         "sweetiebot.ai-backend", "ollama")
     backends = tuple(dict.fromkeys(part.strip() for part in preference.split(",")))
@@ -2683,6 +2679,12 @@ def post_commit_spellcheck_enabled() -> bool:
         return True
 
 
+def delegate_git(args):
+    if os.name == "nt":
+        raise SystemExit(subprocess.call([REAL_GIT, *args]))
+    os.execv(REAL_GIT, [REAL_GIT, *args])
+
+
 def main() -> None:
     global GIT_GLOBAL_ARGS
 
@@ -2766,7 +2768,7 @@ def main() -> None:
 
     found = git_command_index(argv)
     if found is None:
-        os.execv(REAL_GIT, [REAL_GIT, *argv])
+        delegate_git(argv)
     index, subcommand = found
 
     GIT_GLOBAL_ARGS = argv[:index]
@@ -2782,7 +2784,7 @@ def main() -> None:
         reset_options = argv[index + 1:argv.index("--", index + 1)]
         if not any(option in {"--hard", "--soft", "--merge", "--keep"}
                    for option in reset_options):
-            os.execv(REAL_GIT, [REAL_GIT, *argv])
+            delegate_git(argv)
     if subcommand == "checkout" and "--" in argv[index + 1:]:
         # Explicit pathspec checkout restores files without changing a ref.
         # Keep it available when a partially installed wrapper is missing
@@ -2792,7 +2794,7 @@ def main() -> None:
         separator = args.index("--")
         if args[separator + 1:] and all(
                 option in {"-q", "--quiet"} for option in args[:separator]):
-            os.execv(REAL_GIT, [REAL_GIT, *argv])
+            delegate_git(argv)
     if BOOTSTRAP_IMPORT_ERRORS and subcommand in {
             "commit", "push", "pull", "merge", "rebase", "reset",
             "switch", "checkout", "cherry-pick"
@@ -2881,7 +2883,7 @@ def main() -> None:
             print(f"{BLOCK_PREFIX}: {detail}.", file=sys.stderr)
             raise SystemExit(1) from None
     if subcommand != "commit":
-        os.execv(REAL_GIT, [REAL_GIT, *argv])
+        delegate_git(argv)
     commit_args = argv[index + 1 :]
 
     manual_staged_commit = has_manual_staged_message(commit_args)
@@ -2891,7 +2893,7 @@ def main() -> None:
         and feature_enabled()
     )
     if not (manual_staged_commit or automatic_staged_commit):
-        os.execv(REAL_GIT, [REAL_GIT, *argv])
+        delegate_git(argv)
 
     if staged_whitespace_enabled():
         try:
@@ -2902,11 +2904,11 @@ def main() -> None:
 
     if manual_staged_commit:
         # Keep the user's exact message and skip AI generation after normalizing.
-        os.execv(REAL_GIT, [REAL_GIT, *argv])
+        delegate_git(argv)
 
     stat, diff, files = staged_diff()
     if not stat and not diff:
-        os.execv(REAL_GIT, [REAL_GIT, *argv])
+        delegate_git(argv)
 
     try:
         split_groups = github_split_groups(files)
@@ -2930,7 +2932,7 @@ def main() -> None:
     if description:
         message_args.extend(["-m", description])
     if not spellcheck_enabled:
-        os.execv(REAL_GIT, [REAL_GIT, *argv, *message_args])
+        delegate_git([*argv, *message_args])
 
     spellcheck = None
     paths = []

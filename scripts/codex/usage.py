@@ -13,6 +13,7 @@ for _sb_parent in _sb_path(__file__).resolve().parents:
         break
 
 from importaliases import script_directory
+from codex_bundles import bundles
 
 
 import json
@@ -96,7 +97,7 @@ def api_location_component(js, composer_start, composer, native_icon, jsx, query
         rf'asset:({IDENTIFIER}\.{IDENTIFIER})\}}\),'
         rf'{IDENTIFIER}\[\d+\]=[^;]{{0,320}};let {re.escape(native_icon)}={IDENTIFIER};',
         composer)
-    reader = query.removeprefix('(0,').split(')(', 1)[0]
+    reader = query.removeprefix('(0,').split(')(', 1)[0].split('(', 1)[0]
     reader_module = reader.split('.', 1)[0]
     loader = re.search(
         rf'\b{re.escape(reader_module)}=({IDENTIFIER})\("[\w$]+"\)', js[:composer_start])
@@ -121,7 +122,7 @@ def api_location_component(js, composer_start, composer, native_icon, jsx, query
 def model_location_component(jsx, model_hook):
     return (
         'function SweetiebotModelRunLocation({nativeTrigger,conversationId,baseTrigger,...props}){'
-        f'const scmToolkitActiveMode=(0,{model_hook[1]}.c)(conversationId)?.activeMode;'
+        f'const scmToolkitActiveMode={model_hook}(conversationId)?.activeMode;'
         'const scmToolkitSettings=scmToolkitActiveMode?.settings;'
         'const scmToolkitModels=globalThis.scmToolkitActiveCodexModels'
         '??(globalThis.scmToolkitActiveCodexModels=Object.create(null));'
@@ -148,7 +149,7 @@ def async_usage_edits(js, pie_indicator, reset_countdown, reset_time_pie, hide_r
     edits = []
     if pie_indicator or auth_signal or model_bridge:
         model_hook = re.search(
-            rf'\{{activeMode:{IDENTIFIER}\}}=\(0,({IDENTIFIER})\.c\)\({IDENTIFIER}\)', js)
+            rf'\{{activeMode:{IDENTIFIER}\}}=(\(0,{IDENTIFIER}\.c\)|{IDENTIFIER}\.c)\({IDENTIFIER}\)', js)
         composer_starts = list(re.finditer(
             rf'(?:let|const|var) {IDENTIFIER}=\(0,{IDENTIFIER}\.memo\)\(function\(',
             js[:trigger.start()]))
@@ -158,7 +159,7 @@ def async_usage_edits(js, pie_indicator, reset_countdown, reset_time_pie, hide_r
         if pie_indicator and (model_hook is None or conversation is None):
             raise ValueError('Unsupported Codex build: selected composer model could not be identified.')
         query = re.search(
-            rf'\{{data:({IDENTIFIER})\}}=(\(0,{IDENTIFIER}\.{IDENTIFIER}\)\({IDENTIFIER}\.{IDENTIFIER}\)),'
+            rf'\{{data:({IDENTIFIER})\}}=((?:\(0,{IDENTIFIER}\.{IDENTIFIER}\)|{IDENTIFIER}\.{IDENTIFIER})\({IDENTIFIER}\.{IDENTIFIER}\)),'
             rf'({IDENTIFIER})=void 0===\1\?null:\1,({IDENTIFIER})=\3\?\.plan_type', js)
         if pie_indicator and query is None:
             raise ValueError('Unsupported Codex build: async composer usage query could not be identified.')
@@ -167,7 +168,7 @@ def async_usage_edits(js, pie_indicator, reset_countdown, reset_time_pie, hide_r
         component = (
             'function SweetiebotUsage(scmToolkitUsageProps){'
             f'const scmToolkitUsageData={query[2]}?.data;'
-            f'const scmToolkitSelectedModel=(0,{model_hook[1]}.c)(scmToolkitUsageProps.conversationId)?.activeMode?.settings?.model;'
+            f'const scmToolkitSelectedModel={model_hook[1]}(scmToolkitUsageProps.conversationId)?.activeMode?.settings?.model;'
             'const scmToolkitUsagePercent=scmToolkitRemainingUsage(scmToolkitUsageData,scmToolkitSelectedModel);'
             f'return scmToolkitUsagePercent==null?scmToolkitUsageProps.fallback:(0,{jsx}.jsx)(`scm-toolkit-usage-meter`,'
             '{percent:scmToolkitUsagePercent,"weekly-percent":scmToolkitWeeklyRemainingUsage(scmToolkitUsageData,scmToolkitSelectedModel)??"unavailable"});'
@@ -188,7 +189,7 @@ def async_usage_edits(js, pie_indicator, reset_countdown, reset_time_pie, hide_r
                     f'({native_trigger},{{', f'(SweetiebotRunLocation,{{nativeTrigger:{native_trigger},nativeIcon:{native_icon},', 1)
         model_location = bool(model_bridge and model_hook and conversation)
         if model_location:
-            component = model_location_component(jsx, model_hook) + component
+            component = model_location_component(jsx, model_hook[1]) + component
         if component:
             edits.append((composer_start[0], component + composer_start[0]))
             if model_location:
@@ -210,6 +211,10 @@ def async_usage_edits(js, pie_indicator, reset_countdown, reset_time_pie, hide_r
             rf'({IDENTIFIER})=null==({IDENTIFIER})\?null:\(0,{IDENTIFIER}\.{IDENTIFIER}\)\(\2\),'
             rf'({IDENTIFIER})\[0\]=({IDENTIFIER})\.resetsAt', js)
         if reset is None:
+            reset = re.search(
+                rf'({IDENTIFIER})=null==({IDENTIFIER})\?null:{IDENTIFIER}\.{IDENTIFIER}\(\2\),'
+                rf'({IDENTIFIER})\[0\]=({IDENTIFIER})\.resetsAt', js)
+        if reset is None:
             raise ValueError('Unsupported Codex build: async usage reset could not be identified.')
         timestamp = 'null' if hide_reset_times else (
             f'null=={reset[2]}?null:(0,{jsx}.jsx)(`scm-toolkit-menu-reset`,{{'
@@ -223,7 +228,7 @@ def async_usage_edits(js, pie_indicator, reset_countdown, reset_time_pie, hide_r
 def hide_reset_runtime():
     # The installer may also add reset hiding to this same ES module.
     # Keep this copy's helper declarations out of the shared module scope.
-    return ';(() => {\n' + HIDE_ASSET.read_text() + '\n})();\n'
+    return ';(() => {\n' + HIDE_ASSET.read_text(encoding="utf-8") + '\n})();\n'
 
 
 def transform(js, enabled=True, hide_reset_times=False, pie_indicator=False, reset_countdown=True,
@@ -260,7 +265,7 @@ def transform(js, enabled=True, hide_reset_times=False, pie_indicator=False, res
             if js.count(original) != 1:
                 raise ValueError('Unsupported Codex build: async composer usage anchor is ambiguous.')
             js = js.replace(original, replacement, 1)
-        asset = 'const scmToolkitPreserveRunLocation = true;\n' + ASSET.read_text()
+        asset = 'const scmToolkitPreserveRunLocation = true;\n' + ASSET.read_text(encoding="utf-8")
         return js + START + '/* edits:' + json.dumps(edits) + ' */\n' + asset + END
 
     if not (pie_indicator or reset_countdown or reset_time_pie or hide_reset_times) and cloud_tasks:
@@ -276,7 +281,7 @@ def transform(js, enabled=True, hide_reset_times=False, pie_indicator=False, res
             js = js.replace(original, replacement, 1)
         asset = 'const scmToolkitHideUsageResetTimes = true;\n'
         asset += f'const scmToolkitCloudTasks = {str(bool(cloud_tasks)).lower()};\n'
-        asset += ASSET.read_text() + '\n' + hide_reset_runtime()
+        asset += ASSET.read_text(encoding="utf-8") + '\n' + hide_reset_runtime()
         return js + START + '/* edits:' + json.dumps(edits) + ' */\n' + asset + END
 
     functions = list(re.finditer(rf'function ({IDENTIFIER})\(', js))
@@ -342,7 +347,7 @@ def transform(js, enabled=True, hide_reset_times=False, pie_indicator=False, res
         if js.count(original) != 1:
             raise ValueError('Unsupported Codex build: composer usage anchor is ambiguous.')
         js = js.replace(original, replacement, 1)
-    asset = f'const scmToolkitCloudTasks = {str(bool(cloud_tasks)).lower()};\n' + ASSET.read_text()
+    asset = f'const scmToolkitCloudTasks = {str(bool(cloud_tasks)).lower()};\n' + ASSET.read_text(encoding="utf-8")
     asset = f'const scmToolkitUsageResetCountdown = {str(bool(reset_countdown)).lower()};\n' + asset
     if hide_reset_times:
         asset = 'const scmToolkitHideUsageResetTimes = true;\n' + asset
@@ -359,8 +364,7 @@ def patch_files(extension_path=None, enabled=True, hide_reset_times=False, pie_i
         assets = candidate / 'webview/assets'
         async_bundles = []
         auth_signals = set()
-        for path in sorted((assets / 'async').glob('*.js')):
-            original = path.read_text()
+        for path, original in bundles(assets / 'async'):
             if START in original or is_async_usage_bundle(original):
                 async_bundles.append((path, original))
             if enabled and 'chatGptAuthenticatedAccountId$:' in original:
@@ -372,7 +376,7 @@ def patch_files(extension_path=None, enabled=True, hide_reset_times=False, pie_i
                 cloud_tasks, auth_signal, model_bridge,
             )
         for path in assets.glob('composer-utility-bar-*.js'):
-            original = path.read_text()
+            original = path.read_text(encoding="utf-8")
             if START in original or 'id:`composer.mode.local`' in original:
                 yield path, original, transform(
                     original, enabled, hide_reset_times, pie_indicator, reset_countdown, reset_time_pie,
