@@ -18,6 +18,7 @@ importaliases.install()
 from push_protection import (BLOCK_PREFIX, SELF_TEST_SCOPES, assess, navigate_review, publication_environment,
                              current_review, read_review, review_action, review_path, review_previews, run_git_push)
 from sensitive_policy import FILE_POLICY_LIMITS, POLICY_KEY, destination_scopes
+from platform_paths import pipe_readable
 import background_commit as worker
 from tests.fixtures.background_commit_support import BackgroundCommitFixture
 
@@ -329,7 +330,7 @@ class PublicationTests(BackgroundCommitFixture):
 
     def test_preserves_repository_hook_for_clean_push_and_can_skip_only_repository_hook(self):
         hook = self.repo / '.git' / 'hooks' / 'pre-push'
-        hook.write_text('#!/bin/sh\nread -r source local target remote || exit 2\necho "synthetic hook rejection" >&2\nexit 1\n')
+        hook.write_text('#!/bin/sh\nread -r source local target remote || exit 2\necho "synthetic hook rejection" >&2\nexit 1\n', encoding='utf-8', newline='')
         hook.chmod(0o700)
         self.git('commit', '-qm', 'Clean initial commit')
         rejected = self.push('origin', 'main')
@@ -461,7 +462,14 @@ class PublicationTests(BackgroundCommitFixture):
                                        stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
             self.addCleanup(process.wait, timeout=10)
             self.addCleanup(lambda: process.kill() if process.poll() is None else None)
-            self.assertTrue(select.select([process.stdout], [], [], 10)[0], 'Timed out waiting for the panel lease')
+            if os.name == 'nt':
+                deadline = time.monotonic() + 10
+                while not pipe_readable(process.stdout.fileno()) and time.monotonic() < deadline:
+                    time.sleep(0.01)
+                readable = pipe_readable(process.stdout.fileno())
+            else:
+                readable = bool(select.select([process.stdout], [], [], 10)[0])
+            self.assertTrue(readable, 'Timed out waiting for the panel lease')
             self.assertEqual(process.stdout.readline(), 'claimed\n')
             return process
 

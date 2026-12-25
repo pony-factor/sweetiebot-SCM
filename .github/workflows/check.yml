@@ -441,6 +441,43 @@ jobs:
         run: node --test tests/search/case-only-renames.js
 
 
+  windows-functionality:
+    name: Windows functionality, worktrees, packaging, and publication
+    needs: inventory
+    runs-on: windows-latest
+    timeout-minutes: 30
+    env:
+      PYTHONPATH: scripts;tests
+      PYTHONUTF8: "1"
+      GIT_CONFIG_NOSYSTEM: "1"
+      GIT_CONFIG_GLOBAL: NUL
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Resolve the installed Python runtime
+        run: node tests/installation/python-runtime.js
+      - name: Install and repair packaged runtime in disposable fixtures
+        run: python -m unittest -v tests.installation.wrappers tests.installation.packaged-runtime tests.installation.repair.RepairTests.test_windows_install_holds_lock_until_child_finishes tests.installation.repair.RepairTests.test_repair_restores_workbench_and_stale_runtime_tools
+      - name: Verify Git wrapper command routing
+        run: node --test tests/components/scm/git.js
+      - name: Verify publication protection with disposable Git repositories
+        run: python tests/commits/push-protection.py -v
+      - name: Verify native worktree ownership across extension hosts
+        run: node tests/branches/worktree-ownership.js
+      - name: Verify native named-pipe Codex routing
+        run: node tests/components/codex/routing.js
+      - name: Verify native named-pipe inference and restart
+        run: python tests/search/inference-ipc.py WindowsInferenceTests -v
+      - name: Verify shared Ollama memory admission and residency
+        run: python -m unittest -v tests.commits.ollama-concurrency.SystemMemoryReserveTests tests.commits.ollama-concurrency.InferencePriorityPreferenceTests tests.commits.ollama-concurrency.SharedSchedulerTests.test_model_cap_across_processes tests.commits.ollama-concurrency.SharedSchedulerTests.test_configurable_system_memory_reserve_changes_admission tests.commits.ollama-concurrency.SharedSchedulerTests.test_residency_reconciles_external_loads_evictions_and_restarts
+
   macos-native-prompt-transport:
     name: macOS native browser transport (Electron 43 and 45)
     needs: inventory
@@ -594,6 +631,7 @@ jobs:
       - bot-app-identities
       - packaged-runtime
       - macos-functionality
+      - windows-functionality
       - macos-native-prompt-transport
       - native-prompt-transport
     runs-on: ubuntu-latest

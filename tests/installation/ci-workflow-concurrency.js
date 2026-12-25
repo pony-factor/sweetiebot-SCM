@@ -133,12 +133,22 @@ const requiredJobs = [
   'bot-app-identities',
   'packaged-runtime',
   'macos-functionality',
+  'windows-functionality',
   'macos-native-prompt-transport',
   'native-prompt-transport',
 ];
 for (const job of requiredJobs) {
   assert.ok(workflow.includes('  ' + job + ':\n'), 'Required job must exist: ' + job);
 }
+const windows = workflow.split(/^  windows-functionality:\s*$/m)[1]?.split(/^  [a-z][a-z0-9-]*:\s*$/m)[0];
+assert.ok(windows, 'Native Windows checks must exist');
+assert.match(windows, /^    runs-on: windows-latest$/m);
+assert.match(windows, /tests\.installation\.wrappers/);
+assert.match(windows, /tests\/commits\/push-protection\.py/);
+assert.match(windows, /tests\/branches\/worktree-ownership\.js/);
+assert.match(windows, /tests\/search\/inference-ipc\.py WindowsInferenceTests/);
+assert.match(windows, /tests\/components\/codex\/routing\.js/);
+assert.doesNotMatch(windows, /continue-on-error: true/, 'Windows regressions must fail the required gate');
 const gate = workflow.split(/^  required-checks:\s*$/m)[1];
 assert.ok(gate, 'The stable required-checks job must exist');
 assert.match(gate, /^    name: Required CI checks$/m, 'Branch protection needs a stable check name');
