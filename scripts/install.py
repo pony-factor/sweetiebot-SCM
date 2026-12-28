@@ -18,6 +18,7 @@ from platform_paths import app_resources, application_root, user_data
 import argparse
 import hashlib
 import base64
+from contextlib import nullcontext
 import json
 import os
 import re
@@ -152,6 +153,37 @@ def sync_ai_wrapper(remove=False, check=False, destination=None):
     return changed
 
 
+def background_runtime_needs_refresh():
+    """An existing detached runtime may remain stale even after every job completes."""
+    import background_commit
+
+    target = background_commit.jobs_home() / "runtime"
+    if not target.is_dir():
+        return False
+    expected = wrapper_dependencies.runtime_sources(HERE)
+    expected.update({
+        "pony-git-publish.js": HERE.parent / "extension/commits/pony/publish.js",
+        "push-protection.js": HERE.parent / "extension/commits/push-protection.js",
+    })
+    return any(not (target / name).is_file()
+               or (target / name).read_bytes() != source.read_bytes()
+               for name, source in expected.items())
+
+
+def background_update_guard(args, wrapper):
+    if os.name != "nt" or args.codex_only:
+        return nullcontext()
+    import background_commit
+    from windows_tasks import quiesce_commit_worker
+
+    runtime = background_commit.jobs_home() / "runtime/background-commit.py"
+    scripts = [runtime, wrapper.with_name("background-commit.py"),
+               importaliases.source_path(HERE, "background-commit.py")]
+    scripts.extend(path / "background-commit.py" for path in
+                   workspace_search.installed_versions(workspace_search.default_extensions_dir()))
+    return quiesce_commit_worker(background_commit.LABEL, runtime, scripts, removing=args.uninstall)
+
+
 def resume_stalled_background_jobs():
     """Restore a detached runtime left stale by earlier installations."""
     import background_commit
@@ -172,16 +204,17 @@ def resume_stalled_background_jobs():
                 and job.get("phase") not in ("done", "cancelled")):
             pending = True
             break
-    if not pending:
+    if not pending and not background_runtime_needs_refresh():
         return False
 
-    # The already-installed LaunchAgent runs this detached copy, not the
-    # freshly installed wrapper. Refresh it before resuming old journals.
+    # The login agent runs this detached copy, not the freshly installed wrapper.
+    # Refresh it even when there are no pending jobs to launch.
     script = background_commit.runtime()
     wrapper_dependencies.validate_imports(script.parent)
-    subprocess.Popen([sys.executable, str(script), "--resume"],
-                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                     stderr=subprocess.DEVNULL, start_new_session=True, close_fds=True)
+    if pending:
+        subprocess.Popen([sys.executable, str(script), "--resume"],
+                         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                         stderr=subprocess.DEVNULL, start_new_session=True, close_fds=True)
     return True
 
 
@@ -2730,6 +2763,7 @@ def install_toolkit(args, settings):
         for path, previous, updated in zip(paths, old, new)
     )
 
+    runtime_changed = not args.codex_only and not args.uninstall and background_runtime_needs_refresh()
     if (
         old == list(new)
         and not wrapper_changed
@@ -2737,6 +2771,7 @@ def install_toolkit(args, settings):
         and not workspace_search_changed
         and not legacy_changed
         and not components_changed
+        and not runtime_changed
     ):
         if not args.check and not args.uninstall and not args.codex_only:
             ollama_concurrency.migrate_if_needed()
@@ -2748,36 +2783,37 @@ def install_toolkit(args, settings):
         return
 
     if not args.check:
-        if not args.codex_only:
-            if os.name == "nt" and args.uninstall:
+        with background_update_guard(args, wrapper_path):
+            if not args.codex_only:
+                workspace_search.remove_legacy_extensions()
+            if old != list(new):
+                if old != [path.read_text(encoding="utf-8") for path in paths]:
+                    changed = [str(path) for path, expected in zip(paths, old) if path.read_text(encoding="utf-8") != expected]
+                    raise RuntimeError("VS Code changed during validation; retry the command. Changed assets: " + ', '.join(changed))
+                write_pair(paths, new, old)
+            if not args.codex_only:
+                sync_live_components(workbench_paths[0].parent, remove=args.uninstall)
+                sync_ai_wrapper(remove=args.uninstall, destination=wrapper_path)
+                workspace_search.sync_extension(remove=args.uninstall, settings=settings)
+                if not args.uninstall:
+                    ollama_concurrency.migrate_if_needed()
+                if not args.uninstall and resume_stalled_background_jobs():
+                    print("Refreshed the Sweetiebot background runtime and resumed any unfinished commits.")
+            if refresh_picker:
+                sync_model_picker(
+                    enabled=settings["aiModelPicker"],
+                    remove=args.uninstall,
+                    destination=model_picker_path,
+                )
+            if workspace_search_changed or any(
+                path.name == 'package.json' and previous != updated
+                for path, previous, updated in zip(paths, old, new)
+            ) or not args.repair:
+                invalidate_extension_cache(args.app)
+            if not args.codex_only and os.name == "nt" and args.uninstall:
                 from windows_tasks import configure_task
-                for label in ("dev.ponyfactor.sweetiebot-commits", "dev.ponyfactor.sweetiebot-cloud-repos"):
+                for label in ("dev.ponyfactor.sweetiebot-cloud-repos", "dev.ponyfactor.sweetiebot-commits"):
                     configure_task(label, None, None, 0, enabled=False)
-            workspace_search.remove_legacy_extensions()
-        if old != list(new):
-            if old != [path.read_text(encoding="utf-8") for path in paths]:
-                changed = [str(path) for path, expected in zip(paths, old) if path.read_text(encoding="utf-8") != expected]
-                raise RuntimeError("VS Code changed during validation; retry the command. Changed assets: " + ', '.join(changed))
-            write_pair(paths, new, old)
-        if not args.codex_only:
-            sync_live_components(workbench_paths[0].parent, remove=args.uninstall)
-            sync_ai_wrapper(remove=args.uninstall, destination=wrapper_path)
-            workspace_search.sync_extension(remove=args.uninstall, settings=settings)
-            if not args.uninstall:
-                ollama_concurrency.migrate_if_needed()
-            if not args.uninstall and resume_stalled_background_jobs():
-                print("Refreshed and resumed unfinished Sweetiebot background commits.")
-        if refresh_picker:
-            sync_model_picker(
-                enabled=settings["aiModelPicker"],
-                remove=args.uninstall,
-                destination=model_picker_path,
-            )
-        if workspace_search_changed or any(
-            path.name == 'package.json' and previous != updated
-            for path, previous, updated in zip(paths, old, new)
-        ) or not args.repair:
-            invalidate_extension_cache(args.app)
 
     if not args.check and not args.uninstall and not args.codex_only:
         persist_message_bar_layout(settings)

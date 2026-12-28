@@ -52,6 +52,63 @@ class WindowAndGitTransformTests(unittest.TestCase):
                 parsed = windows_tasks.parse_task_query(output)
                 self.assertEqual(parsed.findtext(".//{*}Interval"), "PT1M")
 
+    def test_windows_update_pauses_only_owned_task_until_workers_finish(self):
+        sid = "S-1-5-21"
+        script = Path("worker.py")
+        with patch.object(windows_tasks.sys, "executable", "C:/Python/python.exe"):
+            task = windows_tasks.task_definition(sid, script, "--resume", 1)
+        events = []
+
+        def run(args, **kwargs):
+            events.append(args[1:])
+            return types.SimpleNamespace(returncode=0, stdout=task)
+
+        with patch.object(windows_tasks, "task_identity", return_value=("schtasks", "owned", sid, {})), \
+                patch.object(windows_tasks.subprocess, "run", side_effect=run), \
+                patch.object(windows_tasks, "background_worker_count", side_effect=[2, 1, 0]) as count, \
+                patch.object(windows_tasks.time, "sleep"):
+            with windows_tasks.quiesce_commit_worker("label", script, [script]):
+                events.append(["refresh"])
+            self.assertEqual(count.call_count, 3)
+        self.assertEqual(events, [
+            ["/query", "/tn", "owned", "/xml"], ["/change", "/tn", "owned", "/disable"],
+            ["refresh"], ["/change", "/tn", "owned", "/enable"],
+        ])
+
+    def test_windows_update_timeout_restores_schedule_without_refresh(self):
+        sid = "S-1-5-21"
+        script = Path("worker.py")
+        with patch.object(windows_tasks.sys, "executable", "C:/Python/python.exe"):
+            task = windows_tasks.task_definition(sid, script, "--resume", 1)
+        with patch.object(windows_tasks, "task_identity", return_value=("schtasks", "owned", sid, {})), \
+                patch.object(windows_tasks.subprocess, "run", return_value=types.SimpleNamespace(returncode=0, stdout=task)) as run, \
+                patch.object(windows_tasks, "background_worker_count", return_value=1):
+            with self.assertRaisesRegex(RuntimeError, "background work is still running"):
+                with windows_tasks.quiesce_commit_worker("label", script, [script], timeout=0):
+                    self.fail("A busy worker must not be replaced")
+            self.assertEqual(run.call_args_list[-1].args[0], ["schtasks", "/change", "/tn", "owned", "/enable"])
+
+    def test_windows_update_preserves_disabled_or_custom_task(self):
+        sid = "S-1-5-21"
+        script = Path("worker.py")
+        with patch.object(windows_tasks.sys, "executable", "C:/Python/python.exe"):
+            root = windows_tasks.parse_task_query(windows_tasks.task_definition(sid, script, "--resume", 1))
+        settings = root.find(".//{*}Settings")
+        windows_tasks.xml.SubElement(settings, "Enabled").text = "false"
+        with patch.object(windows_tasks, "task_identity", return_value=("schtasks", "owned", sid, {})), \
+                patch.object(windows_tasks.subprocess, "run") as run, \
+                patch.object(windows_tasks, "background_worker_count", return_value=0):
+            run.return_value = types.SimpleNamespace(returncode=0, stdout=windows_tasks.xml.tostring(root, encoding="utf-16"))
+            with windows_tasks.quiesce_commit_worker("label", script, [script]):
+                pass
+            self.assertEqual(run.call_count, 1)
+            root.find(".//{*}Arguments").text = "custom-worker"
+            run.return_value.stdout = windows_tasks.xml.tostring(root, encoding="utf-16")
+            with self.assertRaisesRegex(RuntimeError, "customized"):
+                with windows_tasks.quiesce_commit_worker("label", script, [script]):
+                    self.fail("Must not touch an unrelated task")
+            self.assertEqual(run.call_count, 2)
+
     def test_windows_git_console_patch_round_trip(self):
         source = 'a.spawn(i,["--version"]);a.spawn(this.path,e,t)'
         with unittest.mock.patch.object(install.os, 'name', 'nt'):

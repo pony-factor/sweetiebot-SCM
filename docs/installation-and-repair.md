@@ -165,6 +165,8 @@ Installation validates the full import set before replacing managed files and
 repairs missing files on the next run. The legacy `git-auto-title` path remains
 a compatibility symlink.
 
+On Windows, updates pause the existing Sweetiebot commit scheduled task and wait for its running managed workers to finish before refreshing the wrapper and detached runtime. The installer does not kill active commits or pushes; a 60-second wait timeout leaves the jobs and original schedule intact and stops the update. The detached runtime is refreshed even when its queue is empty. Fully close VS Code before a manual update so older extension hosts cannot queue new work while the installation is being replaced; an automatic repair should be retried after active background work settles. Reload all existing windows to replace old extension hosts.
+
 If Git reports missing wrapper modules, run `python3 scripts/install.py` from
 an up-to-date checkout. Index-only `git reset HEAD -- <paths>` works without
 optional commit-recovery imports, while ref-changing operations still fail
