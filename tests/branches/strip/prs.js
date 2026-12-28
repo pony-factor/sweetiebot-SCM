@@ -44,6 +44,50 @@ const page = (nodes, hasNextPage) => ({ data: { repository: { pullRequests: {
   }
   assert.equal(await pullRequestNames('offline', 'https://github.com/example/repo',
     async () => { throw new Error('offline'); }), null);
+  // Windows installations may have no gh executable or CLI login. A granted
+  // VS Code GitHub session must still drive the real branch status lookup.
+  let session, apiCalls = 0, cliCalls = 0;
+  const vscode = { authentication: { getSession: async (provider, scopes, options) => {
+    assert.equal(provider, 'github');
+    assert.equal(options.silent, true);
+    assert(!options.createIfNone, 'Background branch refresh must never prompt');
+    return session;
+  } } };
+  const noCli = async () => { cliCalls++; throw Error('gh missing'); };
+  const request = async (url, options) => {
+    apiCalls++;
+    assert.equal(url, 'https://api.github.com/graphql');
+    assert.equal(options.redirect, 'error');
+    assert.equal(options.headers.Authorization, 'Bearer ' + session.accessToken);
+    const body = JSON.parse(options.body);
+    assert.equal(body.variables.owner, 'example');
+    assert.equal(body.variables.name, 'repo');
+    assert(body.query.startsWith('query('));
+    return { ok: true, json: async () => body.variables.endCursor === null
+      ? page([pr(1)], true) : page([{ ...pr(2), state: 'OPEN' }], false) };
+  };
+  const authLookup = (root, fetchImpl = request, url = 'https://github.com/example/repo.git') =>
+    pullRequestNames(root, url, noCli, root, { vscode, fetchImpl });
+  assert.equal(await authLookup('windows'), null, 'Unavailable before sign-in');
+  session = { id: 'session-one', account: { id: 'one' }, scopes: ['repo'], accessToken: 'fixture-one' };
+  const authenticated = await authLookup('windows');
+  assert.equal(authenticated.size, 2);
+  assert.equal(authenticated.get('topic-2').state, 'OPEN');
+  assert.equal(apiCalls, 2, 'Use all GraphQL pages');
+  assert.equal(cliCalls, 1, 'Skip CLI after VS Code sign-in even with cached failure');
+  await authLookup('windows');
+  assert.equal(apiCalls, 2, 'Cache for current session only');
+  session = { ...session, id: 'session-two', account: { id: 'two' }, accessToken: 'fixture-two' };
+  await authLookup('windows');
+  assert.equal(apiCalls, 4, 'Do not reuse another account’s cached PR results');
+  assert.equal(await authLookup('enterprise', () => { throw Error('must not send token'); },
+    'https://example.invalid/example/repo.git'), null);
+  assert.equal(cliCalls, 2, 'Keep existing CLI behavior for other hosts');
+  assert.equal(await authLookup('duplicate-cursor', async () => ({ ok: true, json: async () => page([pr(1)], true) })), null);
+  assert.equal(await authLookup('partial-error', async (url, options) => ({ ok: true, json: async () =>
+    JSON.parse(options.body).variables.endCursor === null ? page([pr(1)], true) : { errors: [{ message: 'unavailable' }] } })), null);
+  session = undefined;
+  assert.equal(await authLookup('windows'), null, 'Sign-out does not reuse authenticated cache');
   // A cache key shared by two linked worktrees must also coalesce in-flight
   // requests, without making stale or failed metadata persist indefinitely.
   let hits = 0;

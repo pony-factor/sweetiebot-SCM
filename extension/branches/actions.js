@@ -1900,7 +1900,7 @@ function registerBranchCommands(vscode, context) {
       // before the first local-only branch listing.
       const defaultBranch = options.defaultBranch ||
         await resolveDefaultBranch(repository, options.remote || 'origin');
-      return listBranchStrip(repository, { ...options, defaultBranch });
+      return listBranchStrip(repository, { ...options, defaultBranch, vscode });
     }),
     vscode.commands.registerCommand('sweetiebot.checkoutBranchStrip', async (uri, options = {}) => {
       try {

@@ -6,6 +6,8 @@ const fs = require('node:fs/promises');
 const path = require('node:path');
 const { worktreeLocations } = require('./worktree-registry');
 const { promisify } = require('node:util');
+const { githubSession } = require('../github/session');
+const { githubUserAPI } = require('../github/user-api');
 
 const runFile = promisify(execFile);
 const PR_QUERY = `query($owner: String!, $name: String!, $endCursor: String) {
@@ -104,24 +106,65 @@ function ghExecutable() {
     .find(candidate => existsSync(candidate)) || 'gh';
 }
 
-async function pullRequestNames(root, remoteUrl, execute = runFile, commonDirectory = root) {
+// Reuse the account already authorized in VS Code without requiring gh.exe.
+// Keep the token in the extension host, and only send it to GitHub.com.
+async function branchPullRequestSession(vscode, repository) {
+  if (!vscode?.authentication || !/^github\.com\/[A-Za-z0-9-]+\/[A-Za-z0-9_.-]+$/i.test(repository || '')) return null;
+  try {
+    const session = await githubSession(vscode, { interactive: false });
+    return session?.accessToken ? session : null;
+  } catch { return null; }
+}
+
+async function readPullRequestPages(session, owner, name, fetchImpl) {
+  const signal = AbortSignal.timeout(30000);
+  const request = githubUserAPI(session.accessToken,
+    (url, options) => fetchImpl(url, { ...options, signal, redirect: 'error' }));
+  const pages = [], cursors = new Set();
+  let endCursor = null;
+  while (true) {
+    const page = await request('graphql', { method: 'POST', body: {
+      query: PR_QUERY, variables: { owner, name, endCursor }
+    } });
+    const connection = page?.data?.repository?.pullRequests;
+    const info = connection?.pageInfo;
+    if (!Array.isArray(connection?.nodes) || typeof info?.hasNextPage !== 'boolean') return null;
+    pages.push(page);
+    if (!info.hasNextPage) return pages;
+    if (typeof info.endCursor !== 'string' || !info.endCursor || cursors.has(info.endCursor)) return null;
+    cursors.add(info.endCursor);
+    endCursor = info.endCursor;
+  }
+}
+
+async function pullRequestNames(root, remoteUrl, execute = runFile, commonDirectory = root,
+  { vscode, fetchImpl = globalThis.fetch } = {}) {
   const repository = parseGitHubRemote(remoteUrl);
   const cacheKey = pullRequestCacheKey(commonDirectory, remoteUrl);
   if (!cacheKey) return null;
-  return cachedPullRequestLookup(cacheKey, async () => {
+  const session = await branchPullRequestSession(vscode, repository);
+  // Separate the VS Code account's cached results from CLI results, including
+  // an unavailable result cached before the user authorized the extension.
+  const identity = session ? `vscode:${session.account?.id || ''}:${session.id || ''}` : 'cli';
+  return cachedPullRequestLookup(`${cacheKey}\n${identity}`, async () => {
     let value = null;
     try {
-    const [host, owner, name] = repository.split('/');
-    const { stdout } = await execute(ghExecutable(), [
-      'api', 'graphql', '--hostname', host, '--paginate', '--slurp',
-      '-F', `owner=${owner}`, '-F', `name=${name}`, '-f', `query=${PR_QUERY}`
-    ], {
-      windowsHide: true,
-      cwd: root, timeout: 30000, maxBuffer: 2 * 1024 * 1024,
-      env: { ...process.env, GH_PROMPT_DISABLED: '1', GIT_TERMINAL_PROMPT: '0' }
-    });
-    const pages = JSON.parse(stdout);
-    // Require a complete scan before inferring that any branch has no PR.
+      const [host, owner, name] = repository.split('/');
+      let pages;
+      if (session) {
+        pages = await readPullRequestPages(session, owner, name, fetchImpl);
+      } else {
+        const { stdout } = await execute(ghExecutable(), [
+          'api', 'graphql', '--hostname', host, '--paginate', '--slurp',
+          '-F', `owner=${owner}`, '-F', `name=${name}`, '-f', `query=${PR_QUERY}`
+        ], {
+          windowsHide: true,
+          cwd: root, timeout: 30000, maxBuffer: 2 * 1024 * 1024,
+          env: { ...process.env, GH_PROMPT_DISABLED: '1', GIT_TERMINAL_PROMPT: '0' }
+        });
+        pages = JSON.parse(stdout);
+      }
+      // Require a complete scan before inferring that any branch has no PR.
       if (Array.isArray(pages) && pages.length && pages.every((page, index) =>
         !page.errors?.length && Array.isArray(page.data?.repository?.pullRequests?.nodes)
         && page.data.repository.pullRequests.pageInfo?.hasNextPage === (index < pages.length - 1))) {
@@ -176,7 +219,7 @@ async function branchStripRepositoryId(root) {
   return fs.realpath(commonDir).catch(() => path.resolve(commonDir));
 }
 
-async function listBranchStrip(repository, { defaultBranch, remote = 'origin', localOnly = false } = {}) {
+async function listBranchStrip(repository, { defaultBranch, remote = 'origin', localOnly = false, vscode, fetchImpl } = {}) {
   const root = repository.rootUri.fsPath;
   // Remote-tracking refs survive deletion upstream until a pruning fetch.
   // Only advertise remote branches after confirming their current state.
@@ -202,7 +245,7 @@ async function listBranchStrip(repository, { defaultBranch, remote = 'origin', l
   const [mergedText, prNames] = await Promise.all([
     baseRef ? git(root, ['for-each-ref', `--merged=${baseRef}`,
       '--format=%(refname)', 'refs/heads', `refs/remotes/${remote}`]).catch(() => '') : '',
-    localOnly ? Promise.resolve(null) : pullRequestNames(root, remoteUrl, runFile, repositoryId)
+    localOnly ? Promise.resolve(null) : pullRequestNames(root, remoteUrl, runFile, repositoryId, { vscode, fetchImpl })
   ]);
   const prKnown = !localOnly && Boolean(prNames && baseRef);
   const classified = groupBranchRefs(refText, mergedText, prNames || new Set(),
