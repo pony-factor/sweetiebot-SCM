@@ -14,7 +14,7 @@ for _sb_parent in _sb_path(__file__).resolve().parents:
         break
 
 import argparse
-from platform_paths import sweetiebot_data
+from platform_paths import sweetiebot_data, background_process_options
 import json
 import os
 import re
@@ -58,6 +58,7 @@ def run(command, cwd=None, timeout=30):
         timeout=timeout,
         check=False,
         env={**os.environ, 'GIT_TERMINAL_PROMPT': '0', 'GH_PROMPT_DISABLED': '1'},
+        **background_process_options(),
     )
 
 

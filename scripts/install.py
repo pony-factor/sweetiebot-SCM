@@ -12,7 +12,7 @@ for _sb_parent in _sb_path(__file__).resolve().parents:
         import importaliases
         importaliases.install()
         break
-from platform_paths import app_resources, application_root, user_data
+from platform_paths import app_resources, application_root, user_data, background_process_options
 
 
 import argparse
@@ -214,7 +214,8 @@ def resume_stalled_background_jobs():
     if pending:
         subprocess.Popen([sys.executable, str(script), "--resume"],
                          stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                         stderr=subprocess.DEVNULL, start_new_session=True, close_fds=True)
+                         stderr=subprocess.DEVNULL, start_new_session=True, close_fds=True,
+                         **background_process_options())
     return True
 
 
@@ -1506,9 +1507,11 @@ BACKGROUND_GIT_END = '/* sweetiebot-background-commit:end */'
 def transform_git_windows_hide(source, remove=False):
     """Hide Windows consoles for native Git discovery and repository commands."""
     probe = '/* sweetiebot-git-probe */,{windowsHide:true}'
-    command = '/* sweetiebot-git-command */windowsHide:true,...'
+    legacy = '/* sweetiebot-git-command */windowsHide:true,...'
+    command = '/* sweetiebot-git-command */...'
     source = source.replace(probe, '')
-    source = re.sub(r'\{' + re.escape(command) + r'([A-Za-z_$][\w$]*)\}', r'\1', source)
+    source = re.sub(r'\{' + re.escape(legacy) + r'([A-Za-z_$][\w$]*)\}', r'\1', source)
+    source = re.sub(r'\{' + re.escape(command) + r'([A-Za-z_$][\w$]*),windowsHide:true\}', r'\1', source)
     if remove or os.name != 'nt':
         return source
     ident = r'[A-Za-z_$][\w$]*'
@@ -1518,7 +1521,7 @@ def transform_git_windows_hide(source, remove=False):
         return source
     launch = launches[0]
     options = launch[1]
-    source = source[:launch.start(1)] + '{' + command + options + '}' + source[launch.end(1):]
+    source = source[:launch.start(1)] + '{' + command + options + ',windowsHide:true}' + source[launch.end(1):]
     return re.sub(rf'(\.spawn\({ident},\["--version"\])\)', lambda match: match[1] + probe + ')', source)
 
 

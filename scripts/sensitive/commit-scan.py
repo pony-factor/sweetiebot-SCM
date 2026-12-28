@@ -9,6 +9,7 @@ import os
 from pathlib import Path
 import re
 import subprocess
+from platform_paths import background_process_options
 import sys
 import tempfile
 
@@ -34,7 +35,7 @@ SAFE_ENV = {'GIT_NO_LAZY_FETCH': '1', 'GIT_NO_REPLACE_OBJECTS': '1',
 
 def scan_git(executable, env, *args, input=None):
     result = subprocess.run([executable, *args], input=input, stdout=subprocess.PIPE,
-                            stderr=subprocess.DEVNULL, env=env, timeout=12, check=False)
+                            stderr=subprocess.DEVNULL, env=env, timeout=12, check=False, **background_process_options())
     if result.returncode:
         raise RuntimeError('Git snapshot unavailable.')
     return result.stdout
@@ -126,7 +127,7 @@ def scan_gitleaks(binary, config, root, sha, entries, env, report, *, revisions=
             output = Path(directory) / 'metadata.tsv'
             args.extend(('--report-template', str(template), '--report-path', str(output)))
             result = subprocess.run(detector_command(args), cwd=directory, env=gitleaks_env, stdout=subprocess.DEVNULL,
-                                    stderr=subprocess.PIPE, timeout=20, check=False)
+                                    stderr=subprocess.PIPE, timeout=20, check=False, **background_process_options())
             if result.stderr and result.returncode in (0, 42):
                 # Some Gitleaks versions exit successfully after a Git source error.
                 report.issues.add('gitleaks-incomplete')
@@ -279,7 +280,7 @@ def scan_in_subprocess(script, sha, parent, model='', vision_model='', *, scopes
     try:
         result = subprocess.run([sys.executable, str(script), '--scan-sensitive-snapshot', sha, parent, model, vision_model, *scopes],
                                 stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                                timeout=SCAN_TIMEOUT + MEDIA_SECONDS + TOTAL_SECONDS + VISION_SECONDS, check=False)
+                                timeout=SCAN_TIMEOUT + MEDIA_SECONDS + TOTAL_SECONDS + VISION_SECONDS, check=False, **background_process_options())
         if result.returncode == 0:
             return json.loads(result.stdout.splitlines()[-1])
         output = result.stdout

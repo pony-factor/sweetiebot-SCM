@@ -25,6 +25,7 @@ import re
 import secrets
 import shutil
 import subprocess
+from platform_paths import background_process_options
 import sys
 import threading
 import time
@@ -802,12 +803,12 @@ def check_ai_reviewer(account: str) -> dict:
     options = dict(capture_output=True, text=True, timeout=15, check=True)
     try:
         token = subprocess.run(["gh", "auth", "token", "--hostname", "github.com", "--user", account],
-                               env=env, **options).stdout.strip()
+                               env=env, **options, **background_process_options()).stdout.strip()
         if not token or any(char.isspace() for char in token):
             raise RuntimeError("GitHub CLI returned no usable credential.")
         verified_env = dict(env, GH_TOKEN=token, GH_HOST="github.com")
         login = subprocess.run(["gh", "api", "user", "--hostname", "github.com", "--jq", ".login"],
-                               env=verified_env, **options).stdout.strip()
+                               env=verified_env, **options, **background_process_options()).stdout.strip()
     except (OSError, subprocess.SubprocessError):
         raise RuntimeError("Could not verify this account. Use Set up account to sign in with GitHub CLI.") from None
     if login.lower() != account.lower():
@@ -830,7 +831,7 @@ def setup_ai_reviewer(account: str, report: Callable[[dict], None]) -> dict:
     # gh makes the newly authorized account active by default.
     active_command = [gh, "auth", "status", "--active", "--hostname", "github.com",
                       "--json", "hosts", "--jq", '.hosts["github.com"][0].login // empty']
-    current = subprocess.run(active_command, env=env, capture_output=True, text=True, timeout=15).stdout.strip()
+    current = subprocess.run(active_command, env=env, capture_output=True, text=True, timeout=15, **background_process_options()).stdout.strip()
     with subprocess.Popen([gh, "auth", "login", "--hostname", "github.com", "--web", "--clipboard"],
                           env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                           stderr=subprocess.STDOUT, text=True) as process:
@@ -854,10 +855,10 @@ def setup_ai_reviewer(account: str, report: Callable[[dict], None]) -> dict:
             if process.poll() is None:
                 process.kill()
 
-    active = subprocess.run(active_command, env=env, capture_output=True, text=True, timeout=15).stdout.strip()
+    active = subprocess.run(active_command, env=env, capture_output=True, text=True, timeout=15, **background_process_options()).stdout.strip()
     if GITHUB_LOGIN.fullmatch(current) and current.lower() != active.lower():
         restored = subprocess.run([gh, "auth", "switch", "--hostname", "github.com", "--user", current],
-                                  env=env, capture_output=True, timeout=15)
+                                  env=env, capture_output=True, timeout=15, **background_process_options())
         if restored.returncode != 0:
             raise RuntimeError(f"GitHub CLI could not restore {current} as the active account.")
     try:
@@ -879,6 +880,7 @@ def save_settings(settings: dict[str, bool | str]) -> None:
             capture_output=True,
             text=True,
             cwd=Path.home(),
+            **background_process_options(),
         )
         if result.returncode not in (0, 1):
             raise RuntimeError(result.stderr.strip() or f"Unable to read {setting.git_key}")
@@ -894,6 +896,7 @@ def save_settings(settings: dict[str, bool | str]) -> None:
                 capture_output=True,
                 text=True,
                 cwd=Path.home(),
+                **background_process_options(),
             )
             if result.returncode != 0:
                 raise RuntimeError(result.stderr.strip() or f"Unable to write {setting.git_key}")
@@ -906,7 +909,7 @@ def save_settings(settings: dict[str, bool | str]) -> None:
                 args += ["--unset-all", setting.git_key]
             else:
                 args += ["--replace-all", setting.git_key, old_value]
-            subprocess.run(args, capture_output=True, text=True, cwd=Path.home())
+            subprocess.run(args, capture_output=True, text=True, cwd=Path.home(), **background_process_options())
         raise
 
 

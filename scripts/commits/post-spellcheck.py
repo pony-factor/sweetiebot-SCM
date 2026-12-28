@@ -23,6 +23,7 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
+from platform_paths import background_process_options
 import time
 import sys
 from types import ModuleType
@@ -149,6 +150,7 @@ def git_run(global_args: list[str], *args: str, text: bool = False) -> subproces
         check=False,
         capture_output=True,
         text=text,
+        **background_process_options(),
     )
 
 
@@ -286,6 +288,7 @@ def request_inkwell(command: list[str], path: str, content: str, ranges: list[tu
         result = subprocess.run(
             command, input=json.dumps(request, ensure_ascii=False).encode("utf-8"),
             stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, check=False, timeout=600,
+            **background_process_options(),
         )
     if result.returncode != 0:
         raise RuntimeError("Inkwell could not review the Markdown.")
@@ -585,6 +588,7 @@ def spawn_post_commit(global_args: list[str], paths: list[str], committed_head: 
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
         start_new_session=True,
+        **background_process_options(),
     )
 
 

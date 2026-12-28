@@ -9,7 +9,7 @@ function runSpellcheck(script, cwd, subject, { spellcheck = true, professionalEm
     if (spellcheck) args.push(manual ? '--manual-spellcheck-subject' : '--spellcheck-subject');
     if (professionalEmoji) args.push('--professional-emoji');
     const child = spawn(resolvePythonExecutable(), args, {
-      cwd,
+      windowsHide: true, cwd,
       stdio: ['pipe', 'pipe', 'pipe'],
       env: {
         ...process.env,
