@@ -2055,11 +2055,14 @@ def _codex_registry_entry(extensions, extension_path):
     return None
 
 
-def _codex_extension_is_stable(extension_path, metadata=None):
+def _codex_extension_is_stable(extension_path, metadata=None, *, allow_prerelease=False):
     try:
         package = json.loads((Path(extension_path) / "package.json").read_text(encoding="utf-8"))
     except (FileNotFoundError, json.JSONDecodeError):
         return False
+    if allow_prerelease:
+        return (isinstance(package, dict) and package.get("publisher") == "openai"
+                and package.get("name") == "chatgpt")
     if package.get("preview") is True:
         return False
     metadata = metadata or {}
@@ -2231,13 +2234,13 @@ def repair_core(app, settings, *, check=False):
         print("Sweetiebot core repair complete.", flush=True)
 
 
-def registered_codex_extension(extensions):
+def registered_codex_extension(extensions, *, allow_prerelease=False):
     for entry in _codex_registry_entries(extensions):
         location = entry.get("relativeLocation", "")
         if location.startswith("openai.chatgpt-") and Path(location).name == location:
             candidate = extensions / location
             if (candidate / "package.json").is_file() and _codex_extension_is_stable(
-                    candidate, entry.get("metadata")):
+                    candidate, entry.get("metadata"), allow_prerelease=allow_prerelease):
                 return candidate
     return None
 
@@ -2247,19 +2250,23 @@ def plan_codex_patches(args, settings):
     # VS Code can retain an older build whose directory sorts above the active
     # build when the numeric build number gains a digit.
     extensions = Path.home() / ".vscode/extensions"
-    extension_path = args.codex_extension or registered_codex_extension(extensions)
+    allow_prerelease = getattr(args, "allow_codex_prerelease", False)
+    extension_path = args.codex_extension or registered_codex_extension(
+        extensions, allow_prerelease=allow_prerelease)
     if extension_path is None and os.name == "nt":
         if args.uninstall:
             return [], [], []
         if _codex_registry_entries(extensions):
-            raise ValueError("No stable Codex extension was found in the VS Code registry.")
+            raise ValueError("No stable Codex extension was found in the VS Code registry. "
+                             "To validate a pre-release, use --codex-only --allow-codex-prerelease --check.")
         raise ValueError("No active Codex extension was found.")
     if args.codex_extension is not None:
         entry = _codex_registry_entry(extensions, extension_path)
         has_manifest = (Path(extension_path) / "package.json").is_file()
         if ((has_manifest or entry is not None)
                 and not _codex_extension_is_stable(
-                    extension_path, entry.get("metadata") if entry else None)):
+                    extension_path, entry.get("metadata") if entry else None,
+                    allow_prerelease=allow_prerelease)):
             raise ValueError("The selected OpenAI Codex extension is a pre-release; use the stable extension.")
 
     with codex_bundles.bundle_index(extension_path if os.name == "nt" else None):
@@ -2548,11 +2555,15 @@ def main():
         type=Path,
         help="Path to an OpenAI Codex VS Code extension directory",
     )
+    parser.add_argument("--allow-codex-prerelease", action="store_true",
+                        help="Allow a pre-release Codex build for explicit Codex-only operations")
     parser.add_argument("--ui-only", action="store_true", help="Update Codex UI and EFS view labels/icons without host or workbench patches")
     parser.add_argument("--repair", action="store_true", help="Repair app patches and refresh companion tools")
     parser.add_argument("--workbench-only", action="store_true", help="Restore only SCM workbench patches and live components, independently of Codex patches")
     parser.add_argument("--core-only", action="store_true", help="Restore SCM and shared browser profiles before checking optional integrations or remote updates")
     args = parser.parse_args()
+    if args.allow_codex_prerelease and not args.codex_only:
+        parser.error("--allow-codex-prerelease requires --codex-only")
     if args.core_only and (args.uninstall or args.configure or args.codex_only or args.ui_only or args.codex_extension or args.workbench_only):
         parser.error("--core-only cannot be combined with other scoped or uninstall operations")
     if args.workbench_only and (args.uninstall or args.configure or args.codex_only or args.ui_only or args.codex_extension):

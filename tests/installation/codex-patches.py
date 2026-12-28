@@ -81,6 +81,8 @@ class RegisteredCodexExtensionTests(unittest.TestCase):
                 "metadata": {"isPreReleaseVersion": True, "preRelease": True},
             }]))
             self.assertIsNone(install.registered_codex_extension(extensions))
+            self.assertEqual(install.registered_codex_extension(
+                extensions, allow_prerelease=True), preview)
 
     def test_explicit_pre_release_build_is_rejected(self):
         with tempfile.TemporaryDirectory() as home:
@@ -114,7 +116,7 @@ class RegisteredCodexExtensionTests(unittest.TestCase):
                 'function followUp(intl){return intl.formatMessage({id:"composer.placeholder.localFollowUp.locally",'
                 'defaultMessage:"Ask for changes",description:"Follow up"})}'
             )
-            composer.write_text(install.ui_customizations.promotions(native_composer, True))
+            composer.write_text(install.ui_customizations.promotions(native_composer, True), encoding="utf-8")
             translation = chunks / "456.def.js"
             translation.write_text('const messages={"composer.placeholder.localFollowUp.locally":"Ask for changes"};')
             args = types.SimpleNamespace(codex_extension=extension, uninstall=False, codex_only=True)
@@ -131,7 +133,7 @@ class RegisteredCodexExtensionTests(unittest.TestCase):
             self.assertIn('("Soar"/* scm-toolkit:codexFollowUpPlaceholder */)', planned[composer])
             self.assertIn(install.codex_composer.WING_START, planned[composer])
             for path, source in planned.items():
-                path.write_text(source)
+                path.write_text(source, encoding="utf-8")
             _, before, after = install.plan_codex_patches(args, settings)
             self.assertEqual(before, after)
             args.uninstall = True
