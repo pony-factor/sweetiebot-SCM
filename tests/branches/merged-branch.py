@@ -63,7 +63,18 @@ class MergedBranchTests(unittest.TestCase):
         self.directory.cleanup()
 
     def git(self, *args):
-        return subprocess.check_output(['/usr/bin/git', *args], stderr=subprocess.PIPE, text=True).strip()
+        return subprocess.check_output([feature.REAL_GIT, *args], stderr=subprocess.PIPE, text=True).strip()
+
+    def test_public_github_lookup_preserves_merged_branch_guard(self):
+        self.git('remote', 'set-url', 'origin', 'https://github.com/owner/repo.git')
+        pr = {'number': 61, 'merged_at': '2026-01-01', 'merge_commit_sha': self.merge_commit,
+              'base': {'ref': 'main'}, 'head': {'ref': 'old-topic', 'sha': self.merged_head,
+                                               'repo': {'full_name': 'owner/repo'}}}
+        with patch.object(feature.shutil, 'which', return_value=None), \
+                patch.object(feature.os, 'name', 'nt'), \
+                patch.object(feature, 'public_github_json', side_effect=[
+                    {'private': False, 'default_branch': 'main'}, [pr]]):
+            self.assertEqual(feature.merged_status('old-topic'), self.info)
 
     def commit(self, title):
         self.git('add', '.')
