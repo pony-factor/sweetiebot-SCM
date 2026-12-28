@@ -122,6 +122,17 @@ try {
 }
 assert.match(codexCompatibility, /^    - cron: ['"]23 10 \* \* \*['"]$/m, 'Release compatibility must run daily');
 
+// Both compatibility runtimes must execute the same existing history tests.
+const historyTests = [...workflow.matchAll(/tests\.commits\.background\.history\.BackgroundCommitHistoryTests\.(test_[a-z0-9_]+)/g)].map(match => match[1]);
+const uniqueHistoryTests = new Set(historyTests);
+const historySource = fs.readFileSync(path.join(__dirname, '../commits/background/history.py'), 'utf8');
+assert.equal(historyTests.length, 20, 'Both Python compatibility runs must invoke ten history tests');
+assert.equal(uniqueHistoryTests.size, 10, 'The history checks must remain distinct');
+for (const method of uniqueHistoryTests) {
+  assert.equal(historyTests.filter(name => name === method).length, 2);
+  assert.ok(historySource.includes('def ' + method + '('), 'History test is missing: ' + method);
+}
+
 const requiredJobs = [
   'python-compatibility',
   'inventory',
@@ -148,7 +159,7 @@ assert.match(windows, /GIT_CONFIG_GLOBAL=.*RUNNER_TEMP.*GITHUB_ENV/);
 assert.ok(windows.indexOf('Isolate the writable Git configuration') < windows.indexOf('actions/checkout@v4'),
   'Git configuration must be isolated before checkout');
 assert.match(windows, /tests\.installation\.wrappers/);
-assert.match(windows, /tests\/commits\/push-protection\.py/);
+assert.match(windows, /tests\/commits\/sensitive\/push-protection\.py/);
 assert.match(windows, /tests\/branches\/worktree-ownership\.js/);
 assert.match(windows, /tests\/search\/inference-ipc\.py WindowsInferenceTests/);
 assert.match(windows, /tests\/components\/codex\/routing\.js/);
