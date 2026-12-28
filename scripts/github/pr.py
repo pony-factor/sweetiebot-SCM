@@ -28,7 +28,7 @@ CHECKOUT_END = '\n/* sweetiebot-github-pr-checkout:end */\n'
 DESCRIPTION_START = '\n/* sweetiebot-github-pr-description:start */\n'
 DESCRIPTION_END = '\n/* sweetiebot-github-pr-description:end */\n'
 DESCRIPTION = re.compile(
-    r'async updateItemNow\(([\w$]+)\)\{var ([\w$]+),([\w$]+),([\w$]+);'
+    r'async updateItemNow\(([\w$]+)\)\{var [\w$]+,[\w$]+(?:,[\w$]+)?;'
     r'(?=(?:const [\w$]+=!!this\._item&&this\.getStackRecommendationKey\(this\._item\)'
     r'===this\.getStackRecommendationKey\(\1\);)?this\._item=\1,)'
 )
@@ -50,13 +50,13 @@ NUMBER_LINK = re.compile(
 )
 TITLE_LINK = re.compile(
     r'href:([\w$]+),title:\1,"data-vscode-context":([\w$]+)\?JSON\.stringify\(\2\):void 0,'
-    r'onClick:([\w$]+)\?([\w$]+)=>\{\4\.preventDefault\(\),\4\.stopPropagation\(\),\3\(\)\}:void 0'
+    r'onClick:([\w$]+)\?([\w$]+)=>\{\4\.preventDefault\(\),(?:\4\.stopPropagation\(\),)?\3\(\)\}:void 0'
 )
 STICKY_LINK = re.compile(
     r'href:([\w$]+)\.url,title:\1\.url,"data-vscode-context":JSON\.stringify\('
     r'\{url:\1\.url,preventDefaultContextMenuItems:!0,owner:\1\.owner,repo:\1\.repo,'
     r'number:\1\.number,"github:copyMenu":!0\}\),'
-    r'onClick:([\w$]+)\(([\w$]+)=>\{\3\.preventDefault\(\),\3\.stopPropagation\(\),'
+    r'onClick:([\w$]+)\(([\w$]+)=>\{\3\.preventDefault\(\),(?:\3\.stopPropagation\(\),)?'
     r'([\w$]+)\(\)\},"onClick"\)'
 )
 
@@ -290,7 +290,7 @@ def patch_files(extension_path=None, remove=False):
             except ValueError:
                 if START in old:
                     raise
-                print(f'Warning: unsupported GitHub PR {kind} cleanup in {path.name}; retaining independent tree and reaction repairs.')
+                print(f'Warning: unsupported GitHub PR {kind} cleanup in {extension.name}/dist/{filename}; retaining independent tree and reaction repairs.')
                 new = stripped
             if kind == 'host' and not remove:
                 try:
@@ -298,19 +298,19 @@ def patch_files(extension_path=None, remove=False):
                 except ValueError:
                     if CHECKOUT_START in old:
                         raise
-                    print(f'Warning: unsupported GitHub PR checkout in {path.name}; skipping workspace routing.')
+                    print(f'Warning: unsupported GitHub PR checkout in {extension.name}/dist/{filename}; skipping workspace routing.')
                 try:
                     new = transform_description(new)
                 except ValueError:
                     if DESCRIPTION_START in old:
                         raise
-                    print(f'Warning: unsupported GitHub PR description in {path.name}; skipping description hydration.')
+                    print(f'Warning: unsupported GitHub PR description in {extension.name}/dist/{filename}; skipping description hydration.')
                 try:
                     new = transform_refresh(new)
                 except ValueError:
                     if REFRESH_START in old:
                         raise
-                    print(f'Warning: unsupported GitHub PR tree in {path.name}; skipping automatic refresh.')
+                    print(f'Warning: unsupported GitHub PR tree in {extension.name}/dist/{filename}; skipping automatic refresh.')
             if not remove:
                 try:
                     new = (github_pr_reactions.transform_csp(new) if kind == 'host'
@@ -320,6 +320,6 @@ def patch_files(extension_path=None, remove=False):
                               else github_pr_reactions.WEBVIEW_START)
                     if marker in old:
                         raise
-                    print(f'Warning: unsupported GitHub PR reaction asset {path.name}; skipping hover profiles.')
+                    print(f'Warning: unsupported GitHub PR reaction asset {extension.name}/dist/{filename}; skipping hover profiles.')
             edits.append((path, old, new))
     return edits
