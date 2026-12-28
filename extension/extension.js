@@ -65,6 +65,7 @@ const WELCOME_SHOWN_KEY = 'scmToolkit.welcomeTourShown';
 const INDEX_SYNC_INTERVAL_MS = 2 * 60 * 1000;
 let configuratorProcess;
 let configuratorURL;
+let pendingSettingsOpen;
 
 async function stopSettingsServer() {
   const child = configuratorProcess;
@@ -126,6 +127,9 @@ function syncWindowSettingsToConfigurator() {
 
 async function ensureSettingsServer(context, openBrowserWhenReady = false, welcome = false) {
   if (configuratorProcess && configuratorProcess.exitCode === null) {
+    if (openBrowserWhenReady && !configuratorURL) {
+      pendingSettingsOpen = { welcome };
+    }
     if (openBrowserWhenReady && configuratorURL) {
       if (await openSettingsBrowser(configuratorURL, configuratorProcess, welcome)) {
         await context.globalState.update(SETTINGS_PAGE_OPENED_KEY, true);
@@ -250,12 +254,14 @@ async function ensureSettingsServer(context, openBrowserWhenReady = false, welco
     ...persistedSettingsSessionArgs(context)
   ], {
     // This server survives extension repairs; its cwd must not be a replaceable install folder.
+    windowsHide: true,
     cwd: os.homedir(),
     env: { ...process.env, PYTHONDONTWRITEBYTECODE: '1', PYTHONUTF8: '1' },
     stdio: ['ignore', 'pipe', 'pipe']
   });
   configuratorProcess = child;
   configuratorURL = undefined;
+  pendingSettingsOpen = openBrowserWhenReady ? { welcome } : undefined;
   let output = '';
   let stderr = '';
   let rebuildReloadRequested = false;
@@ -342,7 +348,9 @@ async function ensureSettingsServer(context, openBrowserWhenReady = false, welco
         if (parsed.protocol !== 'http:' || parsed.hostname !== '127.0.0.1' || !parsed.port) continue;
         configuratorURL = url;
         void (context.workspaceState || context.globalState).update(SETTINGS_SESSION_URL_KEY, url);
-        if (openBrowserWhenReady) {
+        if (pendingSettingsOpen) {
+          const { welcome } = pendingSettingsOpen;
+          pendingSettingsOpen = undefined;
           void openSettingsBrowser(url, child, welcome).then(opened => {
             if (opened) {
               void context.globalState.update(SETTINGS_PAGE_OPENED_KEY, true);
@@ -359,6 +367,7 @@ async function ensureSettingsServer(context, openBrowserWhenReady = false, welco
     if (configuratorProcess !== child) return;
     configuratorProcess = undefined;
     configuratorURL = undefined;
+    pendingSettingsOpen = undefined;
   };
   child.on('error', error => {
     clear();

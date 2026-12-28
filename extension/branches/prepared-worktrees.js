@@ -26,7 +26,7 @@ function timing(stage, started) {
   output?.appendLine(stage + ': ' + Math.round(performance.now() - started) + ' ms');
 }
 async function git(args) {
-  return (await exec('git', args, { timeout: 120000,
+  return (await exec('git', args, { windowsHide: true, timeout: 120000,
     env: { ...process.env, GIT_TERMINAL_PROMPT: '0' } })).stdout.trim();
 }
 function config(vscode) {

@@ -57,6 +57,7 @@ function conflictText(bytes) {
 
 async function readConflicts(root, { head, target, migrations = [] }) {
   const { stdout } = await exec('git', ['ls-files', '-u', '-z'], {
+    windowsHide: true,
     cwd: root, encoding: 'buffer', timeout: 15000, maxBuffer: 1024 * 1024
   });
   if (!isUtf8(stdout)) throw Error('ChatGPT conflict review requires UTF-8 file paths.');
@@ -91,7 +92,7 @@ async function readConflicts(root, { head, target, migrations = [] }) {
     // Structural and binary conflicts use exact object identities, including
     // absent sides. The independent audit tracks those same mode/blob IDs.
     const readBlob = async stage => entries.has(stage) ? (await exec('git',
-      ['cat-file', 'blob', entries.get(stage).sha], { cwd: root, encoding: 'buffer',
+      ['cat-file', 'blob', entries.get(stage).sha], { windowsHide: true, cwd: root, encoding: 'buffer',
         timeout: 15000, maxBuffer: maxBlobBytes })).stdout : null;
     const stageEntries = Object.fromEntries(['base', 'ours', 'theirs'].map((side, index) =>
       [side, entries.get(String(index + 1)) || null]));
@@ -124,6 +125,7 @@ async function readConflicts(root, { head, target, migrations = [] }) {
     files.set(name, { text, hunks, originalSha, candidateMode });
   }
   const git = async (...args) => (await exec('git', args, {
+    windowsHide: true,
     cwd: root, encoding: 'utf8', timeout: 15000, maxBuffer: 2 * 1024 * 1024
   })).stdout.trim();
   const related = await migrationReviewPaths(git, migrations);
@@ -286,7 +288,7 @@ async function prepareChatGPTSyncPreview(vscode, repository, { branch, head, tar
   }
   let localProof;
   if (local) {
-    const git = (...args) => exec('git', args, { cwd: root, timeout: 15000, maxBuffer: 8 * 1024 * 1024 });
+    const git = (...args) => exec('git', args, { windowsHide: true, cwd: root, timeout: 15000, maxBuffer: 8 * 1024 * 1024 });
     const pinned = await git('rev-parse', '--verify', 'HEAD');
     const squash = strategy === 'squash';
     let incomingRef = 'MERGE_HEAD';
@@ -397,6 +399,7 @@ async function prepareChatGPTSyncPreview(vscode, repository, { branch, head, tar
         const paths = original.paths.filter(name => selected.has(name));
         const text = paths.length ? (await exec('git', ['--literal-pathspecs', 'diff', '--no-ext-diff',
           '--no-textconv', '--no-color', '--no-renames', branchEvidence.ancestor, revision, '--', ...paths], {
+          windowsHide: true,
           cwd: root, encoding: 'utf8', timeout: 15000, maxBuffer: 16 * 1024 * 1024
         })).stdout : '';
         return { ...original, text, includedPatchPaths: paths, scoped: paths.length !== original.paths.length };
@@ -426,7 +429,7 @@ async function prepareChatGPTSyncPreview(vscode, repository, { branch, head, tar
     for (const revision of [head, target]) {
       const { stdout } = await exec('git',
         ['diff', '--no-ext-diff', '--no-textconv', '--find-renames', '--name-status', '-z', ancestor, revision],
-        { cwd: root, timeout: 15000, maxBuffer: 8 * 1024 * 1024 });
+        { windowsHide: true, cwd: root, timeout: 15000, maxBuffer: 8 * 1024 * 1024 });
       const fields = stdout.split('\0');
       for (let i = 0; i < fields.length - 1;) {
         const status = fields[i++], from = fields[i++];

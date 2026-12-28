@@ -12,7 +12,7 @@ const { displayName } = require('../codex/pony-profile');
 const run = promisify(execFile);
 
 async function repositorySessions(root) {
-  const { stdout } = await run('git', ['rev-parse', '--absolute-git-dir'], { cwd: root, timeout: 10000 });
+  const { stdout } = await run('git', ['rev-parse', '--absolute-git-dir'], { windowsHide: true, cwd: root, timeout: 10000 });
   return path.join(stdout.trim(), 'sweetiebot-pr-sessions');
 }
 
@@ -105,7 +105,7 @@ async function pullRequestRepository(vscode, context, uri, remote, { openReposit
     if (root.fsPath !== draftRoot) throw new Error('The PR workspace belongs to a different checkout.');
     if (typeof remote !== 'string' || !remote) throw new Error('Select a Git remote.');
     const { stdout } = await run('git', ['remote', 'get-url', '--push', '--', remote],
-      { cwd: draftRoot, timeout: 10000 });
+      { windowsHide: true, cwd: draftRoot, timeout: 10000 });
     return { root, remoteUrl: stdout.trim() };
   }
   const extension = vscode.extensions.getExtension('vscode.git');
@@ -169,7 +169,7 @@ async function launchSyncPullRequestRepair(vscode, context, root, selection, syn
 }
 
 async function refreshSyncedCheckout(root, { remote, head, branch }, sha) {
-  const git = async (...args) => (await run('git', args, { cwd: root, timeout: 20000,
+  const git = async (...args) => (await run('git', args, { windowsHide: true, cwd: root, timeout: 20000,
     env: { ...process.env, GIT_TERMINAL_PROMPT: '0' } })).stdout.trim();
   const unchanged = async () => await git('symbolic-ref', '--short', 'HEAD') === branch &&
     await git('rev-parse', 'HEAD') === head && !await git('status', '--porcelain');
@@ -558,8 +558,8 @@ async function resumePRSession(vscode, context) {
         typeof task.prompt !== 'string' || !task.prompt.trim() || task.prompt.length > 24000) {
       throw Error('Invalid Codex implementation workspace request.');
     }
-    const head = await run('git', ['rev-parse', 'HEAD'], { cwd: root.fsPath, timeout: 10000 });
-    const branch = await run('git', ['symbolic-ref', '--short', 'HEAD'], { cwd: root.fsPath, timeout: 10000 });
+    const head = await run('git', ['rev-parse', 'HEAD'], { windowsHide: true, cwd: root.fsPath, timeout: 10000 });
+    const branch = await run('git', ['symbolic-ref', '--short', 'HEAD'], { windowsHide: true, cwd: root.fsPath, timeout: 10000 });
     if (head.stdout.trim() !== task.headSha || branch.stdout.trim() !== task.head) {
       throw Error('The Codex branch workspace changed before its task started.');
     }

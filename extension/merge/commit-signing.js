@@ -61,7 +61,7 @@ async function attributedCommitTree({ directory, tree, parents, messageFile, ide
   const env = { ...process.env,
     GIT_AUTHOR_NAME: identity.author.name, GIT_AUTHOR_EMAIL: identity.author.email,
     GIT_COMMITTER_NAME: identity.committer.name, GIT_COMMITTER_EMAIL: identity.committer.email };
-  return (await exec('git', args, { env, timeout: 120000, maxBuffer: 4 * 1024 * 1024 })).stdout.trim();
+  return (await exec('git', args, { windowsHide: true, env, timeout: 120000, maxBuffer: 4 * 1024 * 1024 })).stdout.trim();
 }
 
 async function verifyLocalCommitIdentity(git, sha, identity) {

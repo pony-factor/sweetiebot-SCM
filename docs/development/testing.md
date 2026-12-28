@@ -10,9 +10,11 @@ From the repo root:
 python3 scripts/ci/test-runner.py verify
 PYTHONPATH=scripts python3 -m unittest discover -s tests -t . -p '*.py'
 python3 scripts/ci/test-runner.py run efs-search
-# macOS with compatible VS Code only:
+# macOS or Windows with compatible VS Code:
 python3 scripts/install.py --check
 ```
+
+On Windows, use `python scripts/install.py --codex-only --allow-codex-prerelease --check` to validate the registered Codex pre-release with VS Code open. After validation, quit VS Code fully and omit `--check` to install. Use the same flags with `--uninstall` to remove the customizations. Automatic repair selects stable builds.
 
 Node and browser jobs may require additional dependencies and Playwright/Chromium; see CI. Linux CI cannot validate macOS signing, permissions, workbench injection or window geometry. Do not report a test as passing merely because its file exists.
 

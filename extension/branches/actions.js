@@ -43,7 +43,7 @@ async function asyncCommitPending(repository, { background = true, refs = ['HEAD
     const script = existsSync(installedScript) ? installedScript : path.join(__dirname, '../../scripts/commits/background.py');
     const { stdout } = await promisify(execFile)(resolvePythonExecutable(), [
       script, background ? '--pending' : '--pending-legacy', ...refs
-    ], { cwd: root, timeout: 10000 });
+    ], { windowsHide: true, cwd: root, timeout: 10000 });
     const pending = JSON.parse(stdout);
     return typeof pending === 'boolean' ? pending : true;
   } catch {
@@ -62,7 +62,7 @@ async function requireFinalizedCommit(repository, options) {
 async function spellcheckPushGateFile(repository) {
   const root = repository.rootUri?.fsPath;
   if (!root) return null;
-  const { stdout } = await promisify(execFile)('git', ['rev-parse', '--absolute-git-dir'], { cwd: root, timeout: 10000 });
+  const { stdout } = await promisify(execFile)('git', ['rev-parse', '--absolute-git-dir'], { windowsHide: true, cwd: root, timeout: 10000 });
   const gitdir = stdout.trim();
   return path.isAbsolute(gitdir) ? path.join(gitdir, POST_COMMIT_GATE) : null;
 }
@@ -86,6 +86,7 @@ async function armSpellcheckPushGate(repository, token = randomUUID()) {
     let previousHead = '';
     try {
       previousHead = (await promisify(execFile)('git', ['rev-parse', '--verify', 'HEAD'], {
+        windowsHide: true,
         cwd: repository.rootUri.fsPath, timeout: 10000
       })).stdout.trim();
     } catch { /* An unborn repository has no HEAD yet. */ }
@@ -150,6 +151,7 @@ async function gitConfig(repository, key, fallback) {
   try {
     const stdout = await readRepositoryGitSetting(async args =>
       (await promisify(execFile)('git', args, {
+        windowsHide: true,
         cwd: repository.rootUri.fsPath, timeout: 10000
       })).stdout, key);
     return stdout.trim() || fallback;
@@ -169,6 +171,7 @@ async function resolveDefaultBranch(repository, remote = 'origin') {
   const cached = resolvedDefaultBranches.get(repository);
   if (cached?.remote === remote && cached.expires > Date.now()) return cached.name;
   const git = async args => (await promisify(execFile)('git', args, {
+    windowsHide: true,
     cwd, timeout: 10000, env: { ...process.env, GIT_TERMINAL_PROMPT: '0' }
   })).stdout.trim();
   let name;
@@ -234,6 +237,7 @@ async function automaticPullTarget(repository, head, remote) {
       if (root) {
         try {
           await promisify(execFile)('git', ['remote', 'get-url', 'upstream'], {
+            windowsHide: true,
             cwd: root, timeout: 10000
           });
           pullRemote = 'upstream';
@@ -258,7 +262,7 @@ async function automaticPullDivergence(repository, head, target) {
     const { stdout } = await promisify(execFile)('git', [
       'rev-list', '--left-right', '--count',
       `HEAD...refs/remotes/${target.remote}/${target.name}`
-    ], { cwd: repository.rootUri.fsPath, timeout: 10000 });
+    ], { windowsHide: true, cwd: repository.rootUri.fsPath, timeout: 10000 });
     const [ahead, behind] = stdout.trim().split(/\s+/).map(Number);
     if (!Number.isFinite(ahead) || !Number.isFinite(behind)) return undefined;
     return { ahead, behind };
@@ -269,6 +273,7 @@ async function automaticPullDivergence(repository, head, target) {
 
 async function fastForwardWorktree(root, head, incoming) {
   const git = (args, options) => promisify(execFile)('git', args, {
+    windowsHide: true,
     cwd: root, timeout: 120000, ...options
   });
   const merge = target => git(['merge', '--ff-only', '--no-autostash', target]);
@@ -308,7 +313,7 @@ async function fastForwardWorktree(root, head, incoming) {
 
     const { stdout: patch } = await git(['--literal-pathspecs', 'diff', ...diffOptions,
       '--binary', '--full-index', '--no-color', '--src-prefix=a/', '--dst-prefix=b/', head, tip, '--', ...overlap],
-    { encoding: 'buffer', maxBuffer: 32 * 1024 * 1024 });
+    { windowsHide: true, encoding: 'buffer', maxBuffer: 32 * 1024 * 1024 });
     const temporary = await mkdtemp(path.join(os.tmpdir(), 'sweetiebot-auto-pull-'));
     const patchFile = path.join(temporary, 'incoming.patch');
     let retainPatch = false;
@@ -376,7 +381,7 @@ async function autoPullClean(repository, { fetch = false, remote } = {}) {
     // An explicit opt-in permits this new merge commit. Existing commits retain
     // their identities, including any local descendants of the placeholder.
     await promisify(execFile)('git', ['merge', '--no-ff', '--no-edit', '-m',
-      '🔄 Reconcile finalized commit history', plan.remote], { cwd: root, timeout: 120000 });
+      '🔄 Reconcile finalized commit history', plan.remote], { windowsHide: true, cwd: root, timeout: 120000 });
     await repository.status();
     return true;
   }
@@ -399,8 +404,8 @@ async function autoPullDefaultWorktree(repository, openRoots = new Set(), attemp
   if (head.name === defaultBranch) return false;
 
   const exec = promisify(execFile);
-  const git = async (args, cwd = root) => (await exec('git', args, { cwd, timeout: 10000 })).stdout.trim();
-  const { stdout } = await exec('git', ['worktree', 'list', '--porcelain', '-z'], { cwd: root, timeout: 10000 });
+  const git = async (args, cwd = root) => (await exec('git', args, { windowsHide: true, cwd, timeout: 10000 })).stdout.trim();
+  const { stdout } = await exec('git', ['worktree', 'list', '--porcelain', '-z'], { windowsHide: true, cwd: root, timeout: 10000 });
   const worktree = worktreeLocations(stdout).get(defaultBranch);
   if (!worktree || openRoots.has(worktree) || attempted.has(worktree)) return false;
   attempted.add(worktree);
@@ -421,7 +426,7 @@ async function autoPullDefaultWorktree(repository, openRoots = new Set(), attemp
   const before = await git(['rev-parse', '--verify', ref]);
   const tip = await git(['rev-parse', '--verify', incoming]);
   if (before === tip) return false;
-  const fastForward = await exec('git', ['merge-base', '--is-ancestor', before, tip], { cwd: root, timeout: 10000 })
+  const fastForward = await exec('git', ['merge-base', '--is-ancestor', before, tip], { windowsHide: true, cwd: root, timeout: 10000 })
     .then(() => true, error => { if (error.code === 1) return false; throw error; });
   if (!fastForward || await asyncCommitPending(worktreeRepository, { refs: [ref] })) return false;
   const metadata = await git(['rev-parse', '--absolute-git-dir'], worktree);
@@ -438,7 +443,7 @@ async function cleanupMergedBranch(repository, branch) {
   const script = existsSync(installedScript) ? installedScript : path.join(__dirname, '../../scripts/branches/prune-merged.py');
   await promisify(execFile)(process.platform === 'win32' ? 'python' : 'python3', [
     script, '--force', '--repo', repository.rootUri.fsPath, `--branch=${branch}`
-  ], { timeout: 120000 });
+  ], { windowsHide: true, timeout: 120000 });
 }
 
 async function returnHome(repository, { defaultBranch = 'main' } = {}) {
@@ -524,6 +529,7 @@ async function stashLocalChanges(repository, command) {
   const cwd = repository.rootUri?.fsPath;
   if (!cwd) throw new Error('This repository has no local working directory for a Git stash.');
   const git = async args => (await promisify(execFile)('git', args, {
+    windowsHide: true,
     cwd, timeout: 120000, env: { ...process.env, GIT_TERMINAL_PROMPT: '0' }
   })).stdout.trim();
   const before = await git(['rev-parse', '-q', '--verify', 'refs/stash']).catch(() => '');
@@ -586,7 +592,7 @@ async function verifiedLocalBranchStart(repository, defaultBranch) {
     try {
       const { stdout } = await promisify(execFile)('git', [
         'rev-parse', '--verify', `refs/heads/${defaultBranch}^{commit}`
-      ], { cwd: root, timeout: 10000 });
+      ], { windowsHide: true, cwd: root, timeout: 10000 });
       if (stdout.trim()) return stdout.trim();
     } catch { /* Offline creation requires a real local base commit. */ }
   } else if (await repository.getBranch?.(defaultBranch)) {
@@ -669,6 +675,7 @@ async function syncDefaultBranchInBackground(repository, defaultBranch, remote) 
   const root = repository.rootUri?.fsPath;
   const run = promisify(execFile);
   const git = async (cwd, args) => (await run('git', args, {
+    windowsHide: true,
     cwd, timeout: 120000, env: { ...process.env, GIT_TERMINAL_PROMPT: '0', GIT_MERGE_AUTOEDIT: 'no' }
   })).stdout.trim();
   // Single-branch clones may have only the topic branch. Initialize the
@@ -745,7 +752,7 @@ async function syncDefaultBranchInBackground(repository, defaultBranch, remote) 
       await checkBranch();
       try {
         await retryConnection(() => protectedGitPush(run, ['push', remote, `${defaultBranch}:${upstream.slice(prefix.length)}`],
-          { cwd: worktree, env: { ...process.env, GIT_TERMINAL_PROMPT: '0' } }));
+          { windowsHide: true, cwd: worktree, env: { ...process.env, GIT_TERMINAL_PROMPT: '0' } }));
         return tip;
       } catch (error) {
         if (attempt >= 2 || !/non-fast-forward|fetch first/i.test(errorText(error))) throw error;
@@ -795,7 +802,7 @@ async function createBranch(repository, { defaultBranch, remote, names, isolateB
     if (!originalTip && hasGitMetadata) {
       // Git may have refreshed the HEAD name before its commit SHA.
       const { stdout } = await promisify(execFile)('git', ['rev-parse', 'HEAD'],
-        { cwd: root, timeout: 10000 });
+        { windowsHide: true, cwd: root, timeout: 10000 });
       originalTip = stdout.trim();
     }
     return withReservedBranchName(repository, () => availableBranchNames(repository, names, remote),
@@ -814,7 +821,7 @@ async function createBranch(repository, { defaultBranch, remote, names, isolateB
         await promisify(execFile)(resolvePythonExecutable(), [
           script, '--fork-verified', `refs/heads/${continueFromBranch}`,
           branch, `refs/heads/${continueFromBranch}`, originalTip
-        ], { cwd: root, timeout: 120000 });
+        ], { windowsHide: true, cwd: root, timeout: 120000 });
         await repository.status();
       } else {
         // API fixtures and virtual repositories retain the normal Git API path.
@@ -853,7 +860,7 @@ async function createBranch(repository, { defaultBranch, remote, names, isolateB
       'log', '-1', '--format=%s', '--extended-regexp',
       '--grep=^(placeholder_[0-9a-f]{16}|💭 Generate local commit message \\[[0-9a-f]{16}\\])$',
       `refs/heads/${defaultBranch}`
-    ], { cwd: repository.rootUri.fsPath, timeout: 10000 }).catch(error => {
+    ], { windowsHide: true, cwd: repository.rootUri.fsPath, timeout: 10000 }).catch(error => {
       if (error.code === 128) return { stdout: '' }; // Sync can create a missing local base ref.
       throw error;
     });
@@ -903,7 +910,7 @@ async function createBranch(repository, { defaultBranch, remote, names, isolateB
       } else if (forkScript) {
         await mutateCheckout(() => promisify(execFile)(resolvePythonExecutable(), [
           forkScript, '--fork-branch', `refs/heads/${defaultBranch}`, branch, `refs/heads/${original}`
-        ], { cwd: repository.rootUri.fsPath, timeout: 120000 }));
+        ], { windowsHide: true, cwd: repository.rootUri.fsPath, timeout: 120000 }));
         await repository.status();
       } else {
         await mutateCheckout(() => repository.createBranch(branch, true, start));
@@ -935,7 +942,7 @@ async function pushCommittedBranch(repository, { branch, remote, defaultBranch, 
     // Use Git directly so the native rejected-push recovery cannot merge the
     // branch while this background operation is only authorized to send.
     await protectedGitPush(promisify(execFile),
-      ['push', remote, refspec], { cwd: repository.rootUri.fsPath,
+      ['push', remote, refspec], { windowsHide: true, cwd: repository.rootUri.fsPath,
         env: { ...process.env, GIT_TERMINAL_PROMPT: '0' } });
   } }) {
   const ready = () => {
@@ -961,6 +968,7 @@ async function pushCommittedBranch(repository, { branch, remote, defaultBranch, 
 async function deletionHome(repository, defaultBranch, targetRef) {
   const root = repository.rootUri?.fsPath;
   const git = async (...args) => (await promisify(execFile)('git', args, {
+    windowsHide: true,
     cwd: root, timeout: 120000, env: { ...process.env, GIT_TERMINAL_PROMPT: '0' }
   })).stdout.trim();
   const listing = root ? await git('worktree', 'list', '--porcelain', '-z') : '';
@@ -1063,6 +1071,7 @@ async function deleteEmptyBranch(repository, { branch, defaultBranch, remote = '
   if (!repository.rootUri?.fsPath) throw new Error('A local Git repository is required.');
   const root = repository.rootUri.fsPath;
   const git = async (...args) => (await promisify(execFile)('git', args, {
+    windowsHide: true,
     cwd: root, timeout: 120000,
     env: { ...process.env, GIT_TERMINAL_PROMPT: '0' }
   })).stdout.trim();
@@ -1159,7 +1168,7 @@ async function deleteEmptyBranch(repository, { branch, defaultBranch, remote = '
   // Never delete a newer remote branch even if another user pushes meanwhile.
   if (remoteTip) {
     await protectedGitPush(promisify(execFile), ['push', `--force-with-lease=${remoteRef}:${remoteTip}`,
-      remote, `:${remoteRef}`], { cwd: root, env: { ...process.env, GIT_TERMINAL_PROMPT: '0' } });
+      remote, `:${remoteRef}`], { windowsHide: true, cwd: root, env: { ...process.env, GIT_TERMINAL_PROMPT: '0' } });
   }
   if (homeCheckout.detachedTip) {
     await verifyCurrent();
@@ -1183,6 +1192,7 @@ async function remoteBranchTip(repository, branch, remote = 'origin') {
   if (!repository.rootUri?.fsPath) throw new Error('A local Git repository is required.');
   const cwd = repository.rootUri.fsPath;
   const git = async (...args) => (await promisify(execFile)('git', args, {
+    windowsHide: true,
     cwd, timeout: 120000, env: { ...process.env, GIT_TERMINAL_PROMPT: '0' }
   })).stdout.trim();
   await git('check-ref-format', '--branch', branch);
@@ -1209,6 +1219,7 @@ async function deletePublishedBranch(repository, {
   if (!repository.rootUri?.fsPath) throw new Error('A local Git repository is required.');
   const cwd = repository.rootUri.fsPath;
   const git = async (...args) => (await promisify(execFile)('git', args, {
+    windowsHide: true,
     cwd, timeout: 120000, env: { ...process.env, GIT_TERMINAL_PROMPT: '0' }
   })).stdout.trim();
   await git('check-ref-format', '--branch', branch);
@@ -1268,7 +1279,7 @@ async function deletePublishedBranch(repository, {
   }
   // The remote must still point to the exact SHA confirmed by the user.
   await protectedGitPush(promisify(execFile), ['push', `--force-with-lease=${remoteRef}:${expectedRemoteTip}`,
-    remote, `:${remoteRef}`], { cwd, env: { ...process.env, GIT_TERMINAL_PROMPT: '0' } });
+    remote, `:${remoteRef}`], { windowsHide: true, cwd, env: { ...process.env, GIT_TERMINAL_PROMPT: '0' } });
   try {
     if (homeCheckout.detachedTip) {
       await checkActive();
@@ -1304,6 +1315,7 @@ async function deleteUnverifiedLocalBranch(repository, {
   if (!repository.rootUri?.fsPath) throw new Error('A local Git repository is required.');
   const cwd = repository.rootUri.fsPath;
   const git = async (...args) => (await promisify(execFile)('git', args, {
+    windowsHide: true,
     cwd, timeout: 120000, env: { ...process.env, GIT_TERMINAL_PROMPT: '0' }
   })).stdout.trim();
   await git('check-ref-format', '--branch', branch);
@@ -1340,6 +1352,7 @@ async function confirmUnverifiedLocalDeletion(vscode, repository, {
   if (!repository.rootUri?.fsPath) throw new Error('A local Git repository is required.');
   const cwd = repository.rootUri.fsPath;
   const git = async (...args) => (await promisify(execFile)('git', args, {
+    windowsHide: true,
     cwd, timeout: 120000, env: { ...process.env, GIT_TERMINAL_PROMPT: '0' }
   })).stdout.trim();
   await git('check-ref-format', '--branch', branch);
@@ -1378,7 +1391,7 @@ async function syncBranch(repository, { branch, defaultBranch, remote, strategy 
       const publish = await createPublisher(root, remote);
       await refreshMain(repository, { defaultBranch, remote: pull.remote, checkBranch });
       await checkBranch();
-      const sha = (await promisify(execFile)('git', ['rev-parse', 'HEAD'], { cwd: root })).stdout.trim();
+      const sha = (await promisify(execFile)('git', ['rev-parse', 'HEAD'], { windowsHide: true, cwd: root })).stdout.trim();
       if (publish) await publish(branch, sha);
       else await repository.push(remote, `${branch}:${defaultBranch}`);
       return branch;
@@ -1412,6 +1425,7 @@ async function syncBranch(repository, { branch, defaultBranch, remote, strategy 
   try {
     const root = repository.rootUri?.fsPath;
     const git = root ? async args => (await promisify(execFile)('git', args, {
+      windowsHide: true,
       cwd: root, timeout: 120000, env: {
         ...process.env, GIT_TERMINAL_PROMPT: '0', GIT_MERGE_AUTOEDIT: 'no'
       }
@@ -1423,7 +1437,7 @@ async function syncBranch(repository, { branch, defaultBranch, remote, strategy 
     const commit = message => publish ? publish.commit(message) : git(['commit', '-m', message]);
     let conflictChoice, resolved = false, resolution, batchConflictReview = false;
     const isAncestor = async (ancestor = target, descendant = 'HEAD') => promisify(execFile)('git',
-      ['merge-base', '--is-ancestor', ancestor, descendant], { cwd: root })
+      ['merge-base', '--is-ancestor', ancestor, descendant], { windowsHide: true, cwd: root })
       .then(() => true, error => {
         if (error.code === 1) return false;
         throw error;
@@ -1574,6 +1588,7 @@ async function syncBranch(repository, { branch, defaultBranch, remote, strategy 
       const temporary = await mkdtemp(path.join(os.tmpdir(), 'sweetiebot-sync-decisions-'));
       try {
         const isolatedGit = async (...args) => (await promisify(execFile)('git', args, {
+          windowsHide: true,
           cwd: root, timeout: 120000, env: { ...process.env, GIT_TERMINAL_PROMPT: '0',
             GIT_INDEX_FILE: path.join(temporary, 'index') }
         })).stdout.trimEnd();
@@ -1651,7 +1666,7 @@ async function syncBranch(repository, { branch, defaultBranch, remote, strategy 
         if (!await merge(['merge', '--squash', target], headBefore, expectedTree, migrations)) return false;
         await checkBranch();
         const staged = await promisify(execFile)('git',
-          ['diff', '--cached', '--quiet'], { cwd: root })
+          ['diff', '--cached', '--quiet'], { windowsHide: true, cwd: root })
           .then(() => false, error => {
             if (error.code === 1) return true;
             throw error;
@@ -2043,6 +2058,7 @@ function registerBranchCommands(vscode, context) {
           try {
             const stdout = await readRepositoryGitSetting(async args =>
               (await promisify(execFile)('git', args, {
+                windowsHide: true,
                 cwd: repository.rootUri.fsPath, timeout: 10000
               })).stdout, 'sweetiebot.auto-pull-clean', ['--bool']);
             if (stdout.trim() !== 'true') return;

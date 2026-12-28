@@ -18,6 +18,7 @@ const execFileAsync = promisify(execFile);
 
 async function runGit(args) {
   return (await execFileAsync('git', args, {
+    windowsHide: true,
     timeout: 120000, maxBuffer: 32 * 1024 * 1024, encoding: 'utf8',
     env: { ...process.env, GIT_TERMINAL_PROMPT: '0' }
   })).stdout;

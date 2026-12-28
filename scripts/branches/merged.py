@@ -20,6 +20,8 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import urllib.parse
+import urllib.request
 
 
 REAL_GIT = os.environ.get("SCM_TOOLKIT_REAL_GIT", "git" if os.name == "nt" else "/usr/bin/git")
@@ -41,6 +43,31 @@ def value(*args):
     return git(*args).stdout.decode().strip()
 
 
+def public_github_json(repository, suffix=''):
+    url = 'https://api.github.com/repos/' + urllib.parse.quote(repository) + suffix
+    try:
+        with urllib.request.urlopen(url, timeout=15) as response:
+            return json.load(response)
+    except (OSError, ValueError) as error:
+        raise RuntimeError('Unable to verify merged branches on GitHub. Install and sign in to GitHub CLI.') from error
+
+
+def public_merged_requests(repository, branch):
+    owner = repository.split('/')[0]
+    query = urllib.parse.urlencode({'state': 'closed', 'head': f'{owner}:{branch}', 'per_page': 100})
+    for pr in public_github_json(repository, '/pulls?' + query):
+        if not pr.get('merged_at'):
+            continue
+        head = pr['head']
+        source = head.get('repo') or {}
+        yield {
+            'number': pr['number'], 'headRefName': head['ref'], 'headRefOid': head['sha'],
+            'baseRefName': pr['base']['ref'], 'mergedAt': pr['merged_at'],
+            'isCrossRepository': source.get('full_name', '').casefold() != repository.casefold(),
+            'mergeCommit': {'oid': pr.get('merge_commit_sha')},
+        }
+
+
 def merged_status(branch=None, remote='origin'):
     branch = branch or value('symbolic-ref', '--quiet', '--short', 'HEAD')
     branch = branch.removeprefix('refs/heads/')
@@ -51,20 +78,31 @@ def merged_status(branch=None, remote='origin'):
                          url.stdout.decode().strip())
     if not match:
         return None
-    gh = shutil.which('gh') or '/opt/homebrew/bin/gh'
-    metadata = json.loads(run(gh, 'repo', 'view', match[1], '--json', 'defaultBranchRef').stdout)
-    default = (metadata.get('defaultBranchRef') or {}).get('name')
+    gh = shutil.which('gh')
+    if not gh and os.name != 'nt':
+        gh = '/opt/homebrew/bin/gh'
+    if gh:
+        metadata = json.loads(run(gh, 'repo', 'view', match[1], '--json', 'defaultBranchRef').stdout)
+        default = (metadata.get('defaultBranchRef') or {}).get('name')
+    else:
+        metadata = public_github_json(match[1])
+        default = metadata.get('default_branch')
+        if metadata.get('private') is not False or not default:
+            raise RuntimeError('Install and sign in to GitHub CLI to verify this repository.')
     if branch == default:
         return None
-    prs = json.loads(run(gh, 'pr', 'list', '--repo', match[1], '--head', branch,
-                         '--state', 'merged', '--limit', '30', '--json',
-                         'number,headRefName,headRefOid,baseRefName,isCrossRepository,mergeCommit,mergedAt').stdout)
+    if gh:
+        prs = json.loads(run(gh, 'pr', 'list', '--repo', match[1], '--head', branch,
+                             '--state', 'merged', '--limit', '30', '--json',
+                             'number,headRefName,headRefOid,baseRefName,isCrossRepository,mergeCommit,mergedAt').stdout)
+    else:
+        prs = public_merged_requests(match[1], branch)
     for pr in prs:
         if (pr.get('isCrossRepository') or pr.get('headRefName') != branch
                 or pr.get('baseRefName') != default or not pr.get('mergedAt')):
             continue
         head = pr.get('headRefOid')
-        if not head:
+        if not head and gh:
             detail = json.loads(run(gh, 'pr', 'view', str(pr['number']), '--repo', match[1],
                                     '--json', 'commits').stdout)
             commits = detail.get('commits') or []

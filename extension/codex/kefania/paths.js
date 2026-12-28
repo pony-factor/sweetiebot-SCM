@@ -9,6 +9,7 @@ const exec = promisify(execFile);
 
 async function git(args) {
   return (await exec('git', args, {
+    windowsHide: true,
     timeout: 5000, maxBuffer: 64 * 1024,
     env: { ...process.env, GIT_TERMINAL_PROMPT: '0' }
   })).stdout.trim();

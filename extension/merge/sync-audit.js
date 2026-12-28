@@ -12,6 +12,7 @@ const { auditTokens } = require('./local-api-evidence');
 const exec = promisify(execFile);
 const maxBuffer = 64 * 1024 * 1024;
 const gitBytes = async (root, args) => (await exec('git', args, {
+  windowsHide: true,
   cwd: root, encoding: 'buffer', maxBuffer,
   env: { ...process.env, GIT_TERMINAL_PROMPT: '0', GIT_PAGER: 'cat' }
 })).stdout;

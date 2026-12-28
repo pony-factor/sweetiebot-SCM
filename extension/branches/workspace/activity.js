@@ -38,6 +38,7 @@ async function findManagedGroups(vscode, {
 } = {}) {
   const rootOf = gitRoot || (async location =>
     (await exec('git', ['-C', location, 'rev-parse', '--show-toplevel'], {
+      windowsHide: true,
       timeout: 10000, env: gitEnvironment()
     })).stdout.trim());
   const groups = new Set();

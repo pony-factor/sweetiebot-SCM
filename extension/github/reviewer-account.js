@@ -61,7 +61,7 @@ async function gitCredentialIdentity(repositoryPath, repository, source = proces
   { fill = fillGitCredential, run = runFile } = {}) {
   if (!/^[\w.-]+\/[\w.-]+$/.test(repository || '')) throw new Error('Invalid GitHub repository for Git authentication.');
   const env = { ...cleanGhEnvironment(source), GIT_TERMINAL_PROMPT: '0' };
-  const options = { cwd: repositoryPath, env, timeout: 15000, maxBuffer: 1024 * 1024 };
+  const options = { windowsHide: true, cwd: repositoryPath, env, timeout: 15000, maxBuffer: 1024 * 1024 };
   try {
     const { stdout } = await fill('protocol=https\nhost=github.com\npath=' + repository + '.git\n\n', options);
     const token = stdout.match(/^password=([^\s]+)\r?$/m)?.[1];
@@ -74,7 +74,7 @@ async function gitCredentialIdentity(repositoryPath, repository, source = proces
 }
 
 async function reviewerIdentity(expected, run = runFile, source = process.env) {
-  const options = { env: cleanGhEnvironment(source), timeout: 15000, maxBuffer: 1024 * 1024 };
+  const options = { windowsHide: true, env: cleanGhEnvironment(source), timeout: 15000, maxBuffer: 1024 * 1024 };
   let account;
   try {
     account = (await run('git', ['config', '--global', '--get', ACCOUNT_KEY], options)).stdout.trim();

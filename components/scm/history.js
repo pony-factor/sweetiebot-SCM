@@ -74,6 +74,7 @@ function createHistory({ run = execute } = {}) {
   async function read(root, args, encoding = "utf8") {
     const { stdout } = await run(process.env.SCM_TOOLKIT_REAL_GIT || "git",
       ["--no-pager", "--no-replace-objects", ...args], {
+        windowsHide: true,
         cwd: root, env: { ...environment(), GIT_NO_LAZY_FETCH: "1", GIT_OPTIONAL_LOCKS: "0" },
         timeout: 20000, maxBuffer: 8 * 1024 * 1024, encoding
       });

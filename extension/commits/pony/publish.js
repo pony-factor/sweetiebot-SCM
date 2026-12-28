@@ -24,7 +24,7 @@ function webCoauthor(modelNumber) {
 }
 
 async function pendingDirectory(root, run) {
-  const { stdout } = await run(process.env.SCM_TOOLKIT_REAL_GIT || 'git', ['rev-parse', '--absolute-git-dir'], { cwd: root });
+  const { stdout } = await run(process.env.SCM_TOOLKIT_REAL_GIT || 'git', ['rev-parse', '--absolute-git-dir'], { windowsHide: true, cwd: root });
   return path.join(String(stdout).trim(), 'sweetiebot-pony-publish');
 }
 
@@ -84,6 +84,7 @@ async function publishPonyProfile(directory, pony, storedPath, { run = execute }
   const root = path.resolve(directory);
   const git = async (...args) => {
     const options = {
+      windowsHide: true,
       cwd: root, timeout: 30000, maxBuffer: 512 * 1024,
       env: { ...process.env, GIT_TERMINAL_PROMPT: '0' }
     };

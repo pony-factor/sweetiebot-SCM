@@ -25,7 +25,7 @@ async function createStackedBranch(vscode, repository, options, dependencies = {
   if (!names.length) throw new Error('No pony branch names are configured.');
   const execute = dependencies.execute || executeFile;
   const maintain = dependencies.maintainCheckout || withCheckoutMaintenance;
-  const run = (program, args) => execute(program, args, { cwd: root, timeout: 120000, env: environment });
+  const run = (program, args) => execute(program, args, { windowsHide: true, cwd: root, timeout: 120000, env: environment });
   const gh = ghExecutable();
 
   await repository.status();
@@ -106,7 +106,7 @@ async function linkPublishedStack(root, repositoryUrl, branch, parent, published
       || !/^\d+$/.test(publishedUrl.slice(prefix.length))) return false;
   const execute = dependencies.execute || executeFile;
   const gh = ghExecutable();
-  const run = args => execute(gh, args, { cwd: root, timeout: 120000, env: environment });
+  const run = args => execute(gh, args, { windowsHide: true, cwd: root, timeout: 120000, env: environment });
   const parentPR = JSON.parse(output(await run(['pr', 'view', parent, '--json', 'number,headRefName,state'])));
   const childPR = JSON.parse(output(await run(['pr', 'view', branch, '--json', 'number,headRefName,state'])));
   if (parentPR.headRefName !== parent || childPR.headRefName !== branch

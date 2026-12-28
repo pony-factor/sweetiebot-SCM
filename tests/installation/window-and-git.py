@@ -28,6 +28,7 @@ import build_installer_app
 import install
 import toolkit_settings
 import wrapper_dependencies
+import windows_tasks
 
 
 
@@ -43,6 +44,22 @@ from tests.fixtures.installer_support import (
 
 
 class WindowAndGitTransformTests(unittest.TestCase):
+    def test_windows_task_query_with_utf16_declaration_in_console_output(self):
+        task = windows_tasks.task_definition("S-1-5-21", Path("worker.py"), "--resume", 1)
+        text = task.decode("utf-16")
+        for output in (task, text.encode("utf-16-le"), text.encode("utf-16-be"), text.encode("ascii")):
+            with self.subTest(prefix=output[:4]):
+                parsed = windows_tasks.parse_task_query(output)
+                self.assertEqual(parsed.findtext(".//{*}Interval"), "PT1M")
+
+    def test_windows_git_console_patch_round_trip(self):
+        source = 'a.spawn(i,["--version"]);a.spawn(this.path,e,t)'
+        with unittest.mock.patch.object(install.os, 'name', 'nt'):
+            patched = install.transform_git_windows_hide(source)
+            self.assertEqual(patched.count('windowsHide:true'), 2)
+            self.assertEqual(install.transform_git_windows_hide(patched), patched)
+            self.assertEqual(install.transform_git_windows_hide(patched, remove=True), source)
+
     def test_native_staging_patch_round_trips_both_git_layouts(self):
         marker = "/* sweetiebot-native-staging:start */"
         for index, scm, worktree in [

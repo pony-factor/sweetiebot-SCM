@@ -6,7 +6,7 @@ const { parseGitHubRemote } = require('./strip');
 const exec = promisify(execFile);
 
 async function git(root, args) {
-  return (await exec('git', args, { cwd: root, timeout: 120000,
+  return (await exec('git', args, { windowsHide: true, cwd: root, timeout: 120000,
     env: { ...process.env, GIT_TERMINAL_PROMPT: '0' } })).stdout.trim();
 }
 

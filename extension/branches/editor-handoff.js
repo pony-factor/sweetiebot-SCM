@@ -56,7 +56,7 @@ function localFile(uri) {
 }
 
 async function allowCheckoutEditor(vscode, resources, run = async (root, args) =>
-  (await exec('git', ['-C', root, ...args], { timeout: 5000 })).stdout) {
+  (await exec('git', ['-C', root, ...args], { windowsHide: true, timeout: 5000 })).stdout) {
   if (switchingEditors.has(vscode) || !vscode.workspace.getConfiguration('sweetiebot').get('singleRepositoryPerWindow', true)) return true;
   const transition = openingHandoffEditors.get(vscode);
   const files = resources.map(localFile).filter(uri => uri && !transition?.has(uri.fsPath));

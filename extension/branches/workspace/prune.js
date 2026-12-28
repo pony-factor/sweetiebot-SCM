@@ -24,6 +24,7 @@ async function command(binary, args, cwd) {
     '/usr/local/bin/' + binary, '/usr/bin/' + binary]) {
     try {
       const result = await execFileAsync(executable, args, {
+        windowsHide: true,
         cwd, timeout: 60000, env: {
           ...process.env, GIT_TERMINAL_PROMPT: '0', GH_PROMPT_DISABLED: '1'
         }

@@ -15,7 +15,7 @@ function acceptableTitle(value) {
 async function stagedDiff(root, run = execFileAsync) {
   const {stdout} = await run('git', [
     'diff', '--cached', '--no-ext-diff', '--no-textconv', '--no-color', '--'
-  ], {cwd: root, encoding: 'utf8', timeout: 15000, maxBuffer: 4 * 1024 * 1024});
+  ], {windowsHide: true, cwd: root, encoding: 'utf8', timeout: 15000, maxBuffer: 4 * 1024 * 1024});
   if (!stdout.trim()) throw new Error('Stage changes before requesting a local commit title.');
   return stdout.slice(0, MAX_DIFF);
 }

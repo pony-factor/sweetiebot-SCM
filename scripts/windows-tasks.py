@@ -36,6 +36,18 @@ def task_definition(sid, script, action, minutes):
     return xml.tostring(task, encoding="utf-16", xml_declaration=True)
 
 
+def parse_task_query(output):
+    # schtasks can write console-encoded text to a pipe while retaining the
+    # task file's UTF-16 declaration. Parse decoded text in that case.
+    if output.startswith((b"\xff\xfe", b"\xfe\xff")):
+        return xml.fromstring(output)
+    if output.startswith(b"<\x00"):
+        return xml.fromstring(output.decode("utf-16-le"))
+    if output.startswith(b"\x00<"):
+        return xml.fromstring(output.decode("utf-16-be"))
+    return xml.fromstring(output.decode("oem" if os.name == "nt" else "utf-8"))
+
+
 def configure_task(label, script, action, minutes, *, enabled=True):
     system = Path(os.environ["SystemRoot"]) / "System32"
     account = subprocess.check_output([system / "whoami.exe", "/user", "/fo", "csv", "/nh"],
@@ -53,10 +65,7 @@ def configure_task(label, script, action, minutes, *, enabled=True):
         return
     definition = task_definition(sid, script, action, minutes)
     if current.returncode == 0:
-        output = current.stdout
-        if output.startswith(b"<") and b"\x00" in output[:20]:
-            output = output.decode("utf-16-le")
-        existing = xml.fromstring(output)
+        existing = parse_task_query(current.stdout)
         desired = xml.fromstring(definition)
         fields = ("Command", "Arguments", "WorkingDirectory", "Interval", "UserId", "LogonType")
         if all(existing.findtext(f".//{{*}}{field}") == desired.findtext(f".//{{*}}{field}")

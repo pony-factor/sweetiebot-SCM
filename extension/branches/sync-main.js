@@ -17,6 +17,7 @@ async function refreshMain(repository, { defaultBranch, remote, checkBranch, use
   const root = repository.rootUri?.fsPath;
   if (!root || !existsSync(require('node:path').join(root, '.git'))) return null;
   const git = async (args, cwd = root) => (await exec('git', args, {
+    windowsHide: true,
     cwd, timeout: 120000, env: { ...process.env, GIT_TERMINAL_PROMPT: '0' }
   })).stdout.trim();
   if (await git(['status', '--porcelain'])) throw Error('Commit or stash your changes before syncing the default branch.');
@@ -36,7 +37,7 @@ async function refreshMain(repository, { defaultBranch, remote, checkBranch, use
   const local = `refs/heads/${defaultBranch}`;
   const before = await git(['rev-parse', '--verify', local]).catch(() => null);
   if (before === tip) return local;
-  const ancestor = async (a, b) => exec('git', ['merge-base', '--is-ancestor', a, b], { cwd: root })
+  const ancestor = async (a, b) => exec('git', ['merge-base', '--is-ancestor', a, b], { windowsHide: true, cwd: root })
     .then(() => true, error => { if (error.code === 1) return false; throw error; });
   if (before && await ancestor(tip, before)) return local;
   if (before && !await ancestor(before, tip)) {
@@ -65,7 +66,7 @@ async function refreshMain(repository, { defaultBranch, remote, checkBranch, use
 async function syncPublisher(root, remote, { enabled = separateAppsEnabled, transport = createLindseyTransport,
   run = exec, identity = syncIdentity, push = protectedGitPush } = {}) {
   if (!enabled()) return null;
-  const url = (await run('git', ['remote', 'get-url', '--push', remote], { cwd: root })).stdout.trim();
+  const url = (await run('git', ['remote', 'get-url', '--push', remote], { windowsHide: true, cwd: root })).stdout.trim();
   const repo = githubRepository(url);
   if (!repo) throw Error('Lindsey sync requires a GitHub publishing remote.');
   const auth = transport(repo);
@@ -116,7 +117,7 @@ async function syncPublisher(root, remote, { enabled = separateAppsEnabled, tran
           message = message.trimEnd() + '\n\n' + trailer;
         }
       }
-      await run('git', ['commit', '-m', message], { cwd: root, timeout: 120000, env });
+      await run('git', ['commit', '-m', message], { windowsHide: true, cwd: root, timeout: 120000, env });
     } catch (error) { throw gitFailure(error, ['commit']); }
   };
   return publish;

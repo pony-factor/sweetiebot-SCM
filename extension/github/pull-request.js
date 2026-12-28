@@ -37,7 +37,7 @@ async function readLudicrousMode(run = promisify(execFile)) {
   try {
     const { stdout } = await run('git',
       ['config', '--global', '--type=bool', '--get', 'sweetiebot.ludicrous-mode'],
-      { cwd: homedir(), timeout: 3000, encoding: 'utf8' });
+      { windowsHide: true, cwd: homedir(), timeout: 3000, encoding: 'utf8' });
     return stdout.trim() === 'true';
   } catch { return false; }
 }
@@ -431,7 +431,7 @@ async function stackedPullRequestBase(root, branch, fallback, run = promisify(ex
   try {
     parent = (await run('git',
       ['config', '--local', '--get', `branch.${branch}.sweetiebot-stack-parent`],
-      { cwd: root, timeout: 10000 })).stdout.trim();
+      { windowsHide: true, cwd: root, timeout: 10000 })).stdout.trim();
   } catch (error) {
     if ([1, 128, 'ENOENT'].includes(error.code)) return fallback;
     throw error;
@@ -452,7 +452,7 @@ async function stackedPullRequestBase(root, branch, fallback, run = promisify(ex
   try {
     await run('git',
       ['merge-base', '--is-ancestor', `refs/heads/${parent}`, `refs/heads/${branch}`],
-      { cwd: root, timeout: 10000 });
+      { windowsHide: true, cwd: root, timeout: 10000 });
   } catch {
     throw new Error(`Restack ${branch} on ${parent} before opening its pull request.`);
   }
@@ -461,7 +461,7 @@ async function stackedPullRequestBase(root, branch, fallback, run = promisify(ex
 
 async function verifyPublishedBranch(root, branch, remote, run = promisify(execFile)) {
   const { stdout } = await run('git', ['ls-remote', '--heads', remote, `refs/heads/${branch}`],
-    { cwd: root, timeout: 20000 });
+    { windowsHide: true, cwd: root, timeout: 20000 });
   const head = stdout.split('\n').map(line => line.split(/\s+/))
     .find(([, ref]) => ref === `refs/heads/${branch}`);
   if (!head) {
