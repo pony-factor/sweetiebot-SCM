@@ -12,6 +12,7 @@ for _sb_parent in _sb_path(__file__).resolve().parents:
         importaliases.install()
         break
 
+import importlib
 import json
 import os
 from pathlib import Path
@@ -24,7 +25,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'scripts'))
 sys.path.insert(0, str(ROOT))
 import browser_pr
-from tests.pr.browser_pr.core import BrowserPullRequestPatchTests
+BrowserPullRequestPatchTests = importlib.import_module("tests.pr.browser-pr.core").BrowserPullRequestPatchTests
 
 
 def main():

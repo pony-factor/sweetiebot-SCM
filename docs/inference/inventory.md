@@ -101,15 +101,15 @@ migration rather than being replaced by a single global model selection.
 
 ## Verification and migration follow-up
 
-Existing coverage includes [commit generation](../../tests/commits/title-generation.py),
-[Core ML](../../tests/commits/coreml-backend.py),
-[worker lifecycle](../../tests/commits/ollama-concurrency.py),
-[manual spelling](../../tests/commits/manual-spellcheck.py),
+Existing coverage includes [commit generation](../../tests/commits/title/generation.py),
+[Core ML](../../tests/commits/inference/coreml-backend.py),
+[worker lifecycle](../../tests/commits/inference/ollama-concurrency.py),
+[manual spelling](../../tests/commits/spellcheck/manual.py),
 [filename spelling](../../tests/spellcheck/filename-spellcheck.js),
-[search](../../tests/search/workspace_search/core.js),
+[search](../../tests/search/workspace-search/core.js),
 [review reply](../../tests/pr/ai-review-reply.js),
-[sensitive text](../../tests/commits/sensitive-context.py),
-[sensitive media](../../tests/commits/sensitive-media.py), and
+[sensitive text](../../tests/commits/sensitive/context.py),
+[sensitive media](../../tests/commits/sensitive/media.py), and
 [settings model setup](../../tests/installation/model-setup.py).
 See the [CI test inventory](../../scripts/ci/test-groups.json).
 

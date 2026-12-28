@@ -36,5 +36,5 @@ wall-time accounting, warm-up exclusion, and error handling without requiring
 a model or GPU. The fixture is not a measurement of physical inference speed.
 
 ```sh
-python3 tests/commits/inference-throughput.py
+python3 tests/commits/inference/throughput.py
 ```
