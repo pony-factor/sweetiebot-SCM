@@ -6,12 +6,12 @@ const { execFile } = require('node:child_process');
 const { randomUUID } = require('node:crypto');
 const { setTimeout: pause } = require('node:timers/promises');
 const { promisify } = require('node:util');
-const { independentWorkspaceParent } = require('./trust');
+const { workspaceOwnershipDatabase } = require('./trust');
 const { resolvePythonExecutable } = require('../../ui/python-runtime');
 
 const exec = promisify(execFile);
 const windows = new WeakMap();
-const database = () => path.join(path.dirname(independentWorkspaceParent()), 'worktree-ownership.sqlite3');
+const database = () => workspaceOwnershipDatabase();
 
 function sanitizeGitEnvironment(environment = process.env) {
   // VS Code can inherit Git's inline-config protocol from a launcher or an

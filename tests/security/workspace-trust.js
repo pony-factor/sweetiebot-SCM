@@ -5,7 +5,7 @@ const path = require('node:path');
 const os = require('node:os');
 const {
   TRUST_SETUP_COMMAND, TRUST_SETUP_SEEN_KEY, REQUEST_PARENT_TRUST_COMMAND,
-  independentWorkspaceParent, showIndependentWorkspaceTrustSetup,
+  independentWorkspaceParent, workspaceOwnershipDatabase, showIndependentWorkspaceTrustSetup,
   promptForIndependentWorkspaceTrust, registerIndependentWorkspaceTrustCommand
 } = require('../../extension/branches/workspace/trust');
 
@@ -47,7 +47,19 @@ function fixture({ enabled = true, seen = false, selection = false } = {}) {
 
 (async () => {
   const baseDirectory = '/tmp/sweetiebot-trust-tests/Workspace Clones';
-  assert.equal(independentWorkspaceParent(), path.join(os.homedir(), 'Library', 'Application Support', 'Sweetiebot', 'Workspaces'));
+  assert.equal(independentWorkspaceParent('darwin', os.homedir()), path.join(os.homedir(), 'Library', 'Application Support', 'Sweetiebot', 'Workspaces'));
+  const windowsHome = 'C:\\Users\\Example Name';
+  const local = 'C:\\Users\\Example Name\\AppData\\Local';
+  const redirected = 'D:\\Redirected User Data';
+  const legacy = local + '\\Sweetiebot\\worktree-ownership.sqlite3';
+  assert.equal(independentWorkspaceParent('win32', windowsHome, local), local + '\\Sweetiebot\\Workspaces');
+  assert.equal(independentWorkspaceParent('win32', windowsHome, ''), local + '\\Sweetiebot\\Workspaces');
+  assert.equal(independentWorkspaceParent('win32', windowsHome, 'relative'), local + '\\Sweetiebot\\Workspaces');
+  assert.equal(independentWorkspaceParent('win32', windowsHome, redirected), redirected + '\\Sweetiebot\\Workspaces');
+  assert.equal(workspaceOwnershipDatabase('win32', windowsHome, local, () => true), legacy);
+  assert.equal(workspaceOwnershipDatabase('win32', windowsHome, redirected, () => false), redirected + '\\Sweetiebot\\worktree-ownership.sqlite3');
+  assert.equal(workspaceOwnershipDatabase('win32', windowsHome, redirected, file => file === legacy), legacy);
+  assert.throws(() => workspaceOwnershipDatabase('win32', windowsHome, redirected, () => true), /Two Sweetiebot worktree ownership registries/);
 
   const first = fixture();
   assert.equal(await showIndependentWorkspaceTrustSetup(first.vscode, first.context, {

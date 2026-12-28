@@ -20,5 +20,25 @@ vm.runInNewContext(source.slice(0, source.indexOf('function scmToolkitDeferActio
     assert.match(requests[0].message, /ALL existing and future repositories/);
     assert.match(requests[0].message, /Only approve/);
   }
+  for (const [localAppData, authority, expected] of [
+    ['C:\\Users\\Example Name\\AppData\\Local', '', '/C:/Users/Example Name/AppData/Local/Sweetiebot/Workspaces'],
+    ['D:\\Redirected User Data', '', '/D:/Redirected User Data/Sweetiebot/Workspaces'],
+    ['D:\\', '', '/D:/Sweetiebot/Workspaces'],
+    ['\\\\server\\Local App Data', 'server', '/Local App Data/Sweetiebot/Workspaces'],
+    ['', undefined, '/C:/Users/Example Name/AppData/Local/Sweetiebot/Workspaces'],
+    ['relative', undefined, '/C:/Users/Example Name/AppData/Local/Sweetiebot/Workspaces'],
+    ['D:', undefined, '/C:/Users/Example Name/AppData/Local/Sweetiebot/Workspaces']
+  ]) {
+    sandbox.vscode = { process: { platform: 'win32', env: { LOCALAPPDATA: localAppData } } };
+    const requests = [];
+    const home = { path: '/C:/Users/Example Name', with: value => ({ scheme: 'file', ...value }) };
+    const result = await sandbox.scmToolkitRequestIndependentWorkspaceTrust(home, {
+      async requestResourcesTrust(request) { requests.push(request); return false; }
+    }, '/attacker-controlled-path');
+    assert.equal(result, false);
+    assert.equal(requests.length, 1);
+    assert.equal(requests[0].uri.path, expected);
+    assert.equal(requests[0].uri.authority, authority);
+  }
   console.log('Native parent-folder trust request checks passed.');
 })().catch(error => { console.error(error); process.exitCode = 1; });
