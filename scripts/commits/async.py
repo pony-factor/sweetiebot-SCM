@@ -27,6 +27,7 @@ from pathlib import Path
 import re
 import secrets
 import subprocess
+from platform_paths import background_process_options
 import sys
 import tempfile
 import time
@@ -70,6 +71,9 @@ GATED_COMMANDS = {"commit", "push", "pull", "merge", "rebase", "reset", "switch"
 
 
 def command(real_git, global_args, *args, **kwargs):
+    # The foreground provisional commit still uses the calling terminal.
+    if kwargs.get('capture_output'):
+        kwargs = background_process_options(**kwargs)
     return subprocess.run([real_git, *global_args, *args], check=False, **kwargs)
 
 
@@ -516,6 +520,7 @@ def begin(real_git, global_args, commit_args, stat, diff, files,
                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                     stderr=subprocess.DEVNULL, start_new_session=True, close_fds=True,
                     cwd=git_text(real_git, global_args, "rev-parse", "--show-toplevel"),
+                    **background_process_options(),
                 )
                 job["pid"] = worker.pid
                 write_journal(journal, job)

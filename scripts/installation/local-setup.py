@@ -20,6 +20,7 @@ import os
 import re
 import shutil
 import subprocess
+from platform_paths import background_process_options
 import sys
 from pathlib import Path
 
@@ -77,6 +78,7 @@ def _git_value(key: str) -> str:
         capture_output=True,
         text=True,
         cwd=Path.home(),
+        **background_process_options(),
     )
     if result.returncode == 1:
         return ""
@@ -178,6 +180,7 @@ def configure_signing_key(fingerprint: str) -> str:
             capture_output=True,
             text=True,
             cwd=Path.home(),
+            **background_process_options(),
         )
         if result.returncode != 0:
             raise RuntimeError(result.stderr.strip() or f"Unable to configure {key}.")

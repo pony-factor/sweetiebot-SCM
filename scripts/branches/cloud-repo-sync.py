@@ -16,7 +16,7 @@ for _sb_parent in _sb_path(__file__).resolve().parents:
 import argparse
 from contextlib import ExitStack
 import file_lock as fcntl
-from platform_paths import sweetiebot_data
+from platform_paths import sweetiebot_data, background_process_options
 import json
 import os
 from pathlib import Path
@@ -52,7 +52,7 @@ def register(paths):
 def command(*args, check=True):
     env = dict(os.environ, GIT_TERMINAL_PROMPT="0", GH_PROMPT_DISABLED="1",
                GCM_INTERACTIVE="never")
-    result = subprocess.run(args, env=env, capture_output=True, text=True, timeout=180)
+    result = subprocess.run(args, env=env, capture_output=True, text=True, timeout=180, **background_process_options())
     if check and result.returncode:
         raise RuntimeError("GitHub or Git operation failed (no force update attempted)")
     return result
