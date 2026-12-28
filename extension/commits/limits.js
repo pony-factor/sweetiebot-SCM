@@ -22,7 +22,7 @@ const RENDERABLE_EXTENSIONS = new Set([
 
 function gitBuffer(cwd, args, input, indexFile) {
   return new Promise((resolve, reject) => {
-    const child = spawn('git', args, { cwd, stdio: ['pipe', 'pipe', 'pipe'],
+    const child = spawn('git', args, { windowsHide: true, cwd, stdio: ['pipe', 'pipe', 'pipe'],
       ...(indexFile ? { env: { ...process.env, GIT_INDEX_FILE: indexFile } } : {}) });
     const stdout = [];
     const stderr = [];
@@ -181,7 +181,7 @@ function evaluateCommitLimits({ files, blobs, rawDiff, diffMetrics }) {
 
 async function gitExitCode(cwd, args) {
   return new Promise((resolve, reject) => {
-    const child = spawn('git', args, { cwd, stdio: ['ignore', 'ignore', 'ignore'] });
+    const child = spawn('git', args, { windowsHide: true, cwd, stdio: ['ignore', 'ignore', 'ignore'] });
     child.on('error', reject);
     child.on('close', code => resolve(code ?? 1));
   });
@@ -332,6 +332,7 @@ async function stagedBlobSizes(cwd, files, indexFile) {
 function stagedDiffMetrics(cwd, indexFile) {
   return new Promise((resolve, reject) => {
     const child = spawn('git', ['diff', '--cached', '--no-ext-diff', '--no-textconv', '--no-color'], {
+      windowsHide: true,
       cwd, stdio: ['ignore', 'pipe', 'pipe'],
       ...(indexFile ? { env: { ...process.env, GIT_INDEX_FILE: indexFile } } : {})
     });

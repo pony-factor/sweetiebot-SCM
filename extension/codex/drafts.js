@@ -91,7 +91,7 @@ async function branchScopes(vscode) {
   return Promise.all((vscode.workspace.workspaceFolders || []).map(async folder => {
     const root = folder.uri?.fsPath;
     if (!root || folder.uri.scheme && folder.uri.scheme !== 'file') return [folder.uri?.toString?.(true), null];
-    const git = async args => (await exec('git', args, { cwd: root, timeout: 10000,
+    const git = async args => (await exec('git', args, { windowsHide: true, cwd: root, timeout: 10000,
       env: { ...process.env, GIT_TERMINAL_PROMPT: '0' } })).stdout.trim();
     try { return [folder.uri.toString(true), await git(['symbolic-ref', '--quiet', 'HEAD'])]; }
     catch (error) {

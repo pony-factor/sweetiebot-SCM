@@ -13,6 +13,7 @@ const { getPushAfterCommit, getDefaultPushAfterCommit, rememberPushEnabled, getW
 function enqueue(script, cwd, request, action = '--enqueue') {
   return new Promise((resolve, reject) => {
     const child = spawn(resolvePythonExecutable(), [script, action], {
+      windowsHide: true,
       cwd, stdio: ['pipe', 'pipe', 'pipe']
     });
     let stdout = '', stderr = '';
@@ -40,6 +41,7 @@ function normalizeStage(script, cwd, preserveWhitespace = false) {
     // Staged content is normalized before its final diff and limit inspection.
     const args = [script, '--prepare-stage', ...(preserveWhitespace ? ['--preserve-whitespace'] : [])];
     execFile(resolvePythonExecutable(), args, {
+      windowsHide: true,
       cwd, timeout: 120000
     }, (error, stdout, stderr) => {
       if (error) {
@@ -64,6 +66,7 @@ async function inspectGroup(vscode, root, tree) {
   try {
     const indexFile = path.join(directory, 'index');
     await promisify(execFile)('git', ['read-tree', tree], {
+      windowsHide: true,
       cwd: root.fsPath, env: { ...process.env, GIT_INDEX_FILE: indexFile }, timeout: 120000
     });
     return await vscode.commands.executeCommand('sweetiebot.checkCommitLimits', root, {
@@ -78,7 +81,7 @@ function readStatus(script, cwd, branch, publicationOnly = false) {
   return new Promise(resolve => {
     const args = publicationOnly ? ['--publication-review-status'] :
       branch === undefined ? ['--status'] : ['--pr-status', branch];
-    execFile(resolvePythonExecutable(), [script, ...args], { cwd, timeout: 10000 },
+    execFile(resolvePythonExecutable(), [script, ...args], { windowsHide: true, cwd, timeout: 10000 },
       (error, stdout) => {
         try { resolve(error ? null : JSON.parse(stdout)); } catch { resolve(null); }
       });
@@ -124,6 +127,7 @@ function registerBackgroundCommit(vscode, context, showSensitiveReview) {
   const script = vscode.Uri.joinPath(context.extensionUri, 'background-commit.py').fsPath;
   const resume = () => {
     const child = spawn(resolvePythonExecutable(), [script, '--resume'], {
+      windowsHide: true,
       detached: true, stdio: 'ignore'
     });
     child.on('error', () => {});
@@ -182,6 +186,7 @@ function registerBackgroundCommit(vscode, context, showSensitiveReview) {
     // Dismiss the specific blocked job without resetting notification identity.
     if (action !== 'dismiss-merged') seen.delete(root);
     const child = spawn(resolvePythonExecutable(), [script, '--' + action, ...(jobId ? [jobId] : [])], {
+      windowsHide: true,
       cwd: root, detached: true, stdio: ['ignore', 'ignore', 'pipe']
     });
     let stderr = '';
@@ -198,7 +203,7 @@ function registerBackgroundCommit(vscode, context, showSensitiveReview) {
     const expectedBranch = origin?.state.HEAD?.name;
     const expectedCommit = origin?.state.HEAD?.commit;
     const runControl = (action, job, value) => promisify(execFile)(resolvePythonExecutable(),
-      [script, action, job, value], { cwd: uri.fsPath, timeout: 10000 });
+      [script, action, job, value], { windowsHide: true, cwd: uri.fsPath, timeout: 10000 });
     const retry = status.sensitivePushReviewJob ? async (approved, id) => {
       if (approved) await runControl('--retry-reviewed-push', status.sensitivePushReviewJob, id);
     } : undefined;
@@ -494,7 +499,7 @@ function registerBackgroundCommit(vscode, context, showSensitiveReview) {
     if (root.scheme !== 'file' || !/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(sha ?? '')) return false;
     const { undone } = await new Promise((resolve, reject) => {
       execFile(resolvePythonExecutable(), [script, '--undo-pending', sha],
-        { cwd: root.fsPath, timeout: 30000 }, (error, stdout, stderr) => {
+        { windowsHide: true, cwd: root.fsPath, timeout: 30000 }, (error, stdout, stderr) => {
           if (error) return reject(new Error(stderr.trim() || error.message));
           try { resolve(JSON.parse(stdout)); } catch (parseError) { reject(parseError); }
         });

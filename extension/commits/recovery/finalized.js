@@ -8,7 +8,7 @@ const run = promisify(execFile);
 const PLACEHOLDER = /^(?:placeholder_[0-9a-f]{16}|💭 Generate local commit message \[[0-9a-f]{16}\])$/;
 
 async function recoveryPlan(root, branch, upstream) {
-  const git = async args => (await run('git', args, { cwd: root, timeout: 10000 })).stdout.trim();
+  const git = async args => (await run('git', args, { windowsHide: true, cwd: root, timeout: 10000 })).stdout.trim();
   const meta = await git(['rev-parse', '--absolute-git-dir']);
   if (['MERGE_HEAD', 'CHERRY_PICK_HEAD', 'REVERT_HEAD', 'rebase-merge', 'rebase-apply',
     'sweetiebot-async-commit.json', 'sweetiebot-background-commit.json']

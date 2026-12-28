@@ -141,6 +141,7 @@ async function run() {
   assert.equal(children.length, 0);
   assert.match(errors.pop(), /Update VS Code/);
   available = true;
+  await vm.runInContext('ensureSettingsServer(context, false)', sandbox);
   await open();
   await open();
   assert.equal(children.length, 1, 'Repeated clicks during startup must not start another server');
@@ -227,7 +228,8 @@ async function run() {
   children[0].emit('exit', 0);
   await open();
   assert.equal(children.length, 2, 'A finished settings session must be restartable');
-  assert.deepEqual(Array.from(children[1].spawnArgs).slice(-6), ['--parent-pid', String(process.pid), '--keybindings-file=/stable-home/Code/User/keybindings.json', '--port', '49152', '--token=test']);
+  const keybindings = require('node:path').join('/stable-home/Code/User', 'keybindings.json');
+  assert.deepEqual(Array.from(children[1].spawnArgs).slice(-6), ['--parent-pid', String(process.pid), '--keybindings-file=' + keybindings, '--port', '49152', '--token=test']);
   failOpen = true;
   children[1].stdout.emit('data', line + '\n');
   await tick();

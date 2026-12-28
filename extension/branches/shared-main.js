@@ -19,7 +19,8 @@ const { saveRepositoryDocuments, assertSavedRepositoryDocuments, moveRepositoryE
 const { registerWorktreeEditors, assertPeerEditorsSaved, notifyTransferredWorktree,
   refreshTransferredWorktree, TRANSFER_NOTICE } = require('./worktree-editors');
 
-const exec = promisify(execFile);
+const execute = promisify(execFile);
+const exec = (program, args, options) => execute(program, args, { windowsHide: true, ...options });
 const DELETION_RETURN = 'sweetiebot-deleted-branch.json';
 const MAIN_RETURN = 'sweetiebot-main-return.json';
 const FILE_TRANSFER = 'sweetiebot-pending-file-transfer.json';

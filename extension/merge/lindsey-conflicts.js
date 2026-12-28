@@ -19,6 +19,7 @@ const sha256 = data => createHash('sha256').update(data).digest('hex');
 const maxBlobBytes = 32 * 1024 * 1024;
 const missing = error => { if (error.code !== 'ENOENT') throw error; return null; };
 const git = async (cwd, args) => (await exec('git', args, {
+  windowsHide: true,
   cwd, timeout: 15000, maxBuffer: 1024 * 1024
 })).stdout.trim();
 

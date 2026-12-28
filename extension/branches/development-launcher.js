@@ -28,7 +28,7 @@ function checkoutId(root) {
 
 async function repositoryKey(root, remote) {
   if (remote) return remote;
-  const { stdout } = await promisify(execFile)('git', ['rev-parse', '--path-format=absolute', '--git-common-dir'], { cwd: root });
+  const { stdout } = await promisify(execFile)('git', ['rev-parse', '--path-format=absolute', '--git-common-dir'], { windowsHide: true, cwd: root });
   return fs.realpath(stdout.trim());
 }
 

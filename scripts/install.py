@@ -1470,6 +1470,25 @@ BACKGROUND_GIT_START = '/* sweetiebot-background-commit:start */'
 BACKGROUND_GIT_END = '/* sweetiebot-background-commit:end */'
 
 
+def transform_git_windows_hide(source, remove=False):
+    """Hide Windows consoles for native Git discovery and repository commands."""
+    probe = '/* sweetiebot-git-probe */,{windowsHide:true}'
+    command = '/* sweetiebot-git-command */windowsHide:true,...'
+    source = source.replace(probe, '')
+    source = re.sub(r'\{' + re.escape(command) + r'([A-Za-z_$][\w$]*)\}', r'\1', source)
+    if remove or os.name != 'nt':
+        return source
+    ident = r'[A-Za-z_$][\w$]*'
+    launches = list(re.finditer(rf'\.spawn\(this\.path,{ident},({ident})\)', source))
+    if len(launches) != 1:
+        print('Warning: unsupported native Git spawn layout. Skipping Windows console patch.')
+        return source
+    launch = launches[0]
+    options = launch[1]
+    source = source[:launch.start(1)] + '{' + command + options + '}' + source[launch.end(1):]
+    return re.sub(rf'(\.spawn\({ident},\["--version"\])\)', lambda match: match[1] + probe + ')', source)
+
+
 def transform_git_staging_groups(source, remove=False):
     """Expose native staging-group presentation without altering Git's logical index."""
     start = '/* sweetiebot-native-staging:start */'
@@ -2678,7 +2697,7 @@ def install_toolkit(args, settings):
         git_new = git_old
         for transform_git in (transform_git_background, transform_git_refresh, transform_git_history_attach,
                               transform_git_offline_notifications, transform_git_repository_limit,
-                              transform_git_staging_groups):
+                              transform_git_staging_groups, transform_git_windows_hide):
             git_new = transform_git(git_new, remove=args.uninstall)
         new.append(git_new)
         for avatar_path, avatar_old, avatar_new in github_bot_avatars.patch_files(args.app, remove=args.uninstall):

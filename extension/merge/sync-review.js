@@ -12,7 +12,7 @@ const SHA = /^[a-f0-9]{40}(?:[a-f0-9]{24})?$/i;
 const gh = ['/opt/homebrew/bin/gh', '/usr/local/bin/gh'].find(existsSync) || 'gh';
 
 async function git(root, args) {
-  return (await exec('git', args, { cwd: root, timeout: 20000,
+  return (await exec('git', args, { windowsHide: true, cwd: root, timeout: 20000,
     env: { ...process.env, GIT_TERMINAL_PROMPT: '0' } })).stdout.trim();
 }
 function githubRepository(url) {
@@ -26,7 +26,7 @@ async function collectSyncEvidence(root, { headSha, baseSha }) {
   const evidence = { headSha, baseSha, status: 'unavailable' };
   if (!root || !SHA.test(headSha || '') || !SHA.test(baseSha || '')) return evidence;
   const read = async (...args) => {
-    const { stdout } = await exec('git', args, { cwd: root, encoding: 'buffer',
+    const { stdout } = await exec('git', args, { windowsHide: true, cwd: root, encoding: 'buffer',
       maxBuffer: 64 * 1024 * 1024, env: { ...process.env, GIT_TERMINAL_PROMPT: '0' } });
     if (!require('node:buffer').isUtf8(stdout)) throw Error('Non-UTF-8 Git output');
     return stdout.toString('utf8');

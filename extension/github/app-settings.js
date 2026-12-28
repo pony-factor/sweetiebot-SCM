@@ -8,7 +8,7 @@ const SERVICE = 'com.sweetiebot.github-apps';
 function setting(name) {
   try {
     return execFileSync('git', ['config', '--global', '--get', 'sweetiebot.' + name],
-      { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 3000 }).trim();
+      { windowsHide: true, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 3000 }).trim();
   } catch { return ''; }
 }
 
@@ -56,7 +56,7 @@ async function readKeychainKey(role) {
   try {
     const { stdout } = await exec('/usr/bin/security',
       ['find-generic-password', '-s', SERVICE, '-a', role, '-w'],
-      { encoding: 'utf8', timeout: 30000, maxBuffer: 65536 });
+      { windowsHide: true, encoding: 'utf8', timeout: 30000, maxBuffer: 65536 });
     return decodeKeychainPassword(stdout);
   } catch {
     // exec errors may contain stdout; never expose them to the UI or logs.

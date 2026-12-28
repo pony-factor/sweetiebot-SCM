@@ -10,6 +10,7 @@ async function mergedBranchAction(repository, ...args) {
   const script = existsSync(path.join(__dirname, '../merged-branch.py'))
     ? path.join(__dirname, '../merged-branch.py') : path.join(__dirname, '../../scripts/branches/merged.py');
   const { stdout } = await promisify(execFile)(resolvePythonExecutable(), [script, ...args], {
+    windowsHide: true,
     cwd: repository.rootUri.fsPath, timeout: 120000
   });
   return JSON.parse(stdout);

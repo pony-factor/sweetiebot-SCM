@@ -121,6 +121,7 @@ function registerCodexRefresh(vscode, context, beforeReload = async () => {}) {
     const args = [script, '--app', app];
     if (codexPath) args.push('--codex-extension', codexPath);
     child = spawn(resolvePythonExecutable(), args, {
+      windowsHide: true,
       cwd: context.extensionPath,
       env: { ...process.env, PYTHONDONTWRITEBYTECODE: '1', PYTHONUTF8: '1' },
       stdio: ['ignore', 'pipe', 'pipe']

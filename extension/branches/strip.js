@@ -47,6 +47,7 @@ async function cachedPullRequestLookup(key, load, now = () => Date.now()) {
 
 async function git(root, args) {
   const { stdout } = await runFile('git', args, {
+    windowsHide: true,
     cwd: root, timeout: 12000, maxBuffer: 2 * 1024 * 1024,
     env: { ...process.env, GIT_TERMINAL_PROMPT: '0' }
   });
@@ -115,6 +116,7 @@ async function pullRequestNames(root, remoteUrl, execute = runFile, commonDirect
       'api', 'graphql', '--hostname', host, '--paginate', '--slurp',
       '-F', `owner=${owner}`, '-F', `name=${name}`, '-f', `query=${PR_QUERY}`
     ], {
+      windowsHide: true,
       cwd: root, timeout: 30000, maxBuffer: 2 * 1024 * 1024,
       env: { ...process.env, GH_PROMPT_DISABLED: '1', GIT_TERMINAL_PROMPT: '0' }
     });

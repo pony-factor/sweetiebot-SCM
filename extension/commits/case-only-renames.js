@@ -9,6 +9,7 @@ const execute = promisify(execFile);
 
 async function runGit(root, args) {
   const result = await execute('git', ['-C', root, '--literal-pathspecs', ...args], {
+    windowsHide: true,
     encoding:'utf8', maxBuffer:8 * 1024 * 1024, timeout:20000
   });
   return result.stdout;

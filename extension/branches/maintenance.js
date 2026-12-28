@@ -16,7 +16,7 @@ function registerBranchMaintenance(vscode, context) {
     if (!repositories.length) return;
     const script = vscode.Uri.joinPath(context.extensionUri, 'prune-merged-branches.py').fsPath;
     const args = [script, '--force', ...repositories.flatMap(repo => ['--repo', repo.rootUri.fsPath])];
-    const child = spawn(resolvePythonExecutable(), args, { stdio: ['ignore', 'pipe', 'pipe'] });
+    const child = spawn(resolvePythonExecutable(), args, { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
     running = child;
     child.stdout.on('data', chunk => output.append(String(chunk)));
     child.stderr.on('data', chunk => output.append(String(chunk)));

@@ -9,7 +9,7 @@ const SYNC_MAIN_SUBJECT = /^(?:🔄\s*)?Sync (?:brach|branch) to main(?:\s*\(#\d
 function filterSyncCommitSummariesEnabled() {
   try {
     return execFileSync('git', ['config', '--global', '--type=bool', '--get',
-      'sweetiebot.filter-sync-commit-summaries'], { encoding: 'utf8', timeout: 3000 }).trim() !== 'false';
+      'sweetiebot.filter-sync-commit-summaries'], { windowsHide: true, encoding: 'utf8', timeout: 3000 }).trim() !== 'false';
   } catch {
     return true;
   }
@@ -19,7 +19,7 @@ function omitBulletsForEmojiTitlesEnabled() {
   try {
     return execFileSync('git', ['config', '--global', '--type=bool', '--get',
       'sweetiebot.squash-omit-bullets-for-emoji-titles'],
-      { encoding: 'utf8', timeout: 3000 }).trim() === 'true';
+      { windowsHide: true, encoding: 'utf8', timeout: 3000 }).trim() === 'true';
   } catch {
     return false;
   }
@@ -27,7 +27,7 @@ function omitBulletsForEmojiTitlesEnabled() {
 function squashTrailerSeparatorStyle() {
   try {
     const value = execFileSync('git', ['config', '--global', '--get',
-      'sweetiebot.squash-trailer-separator-style'], { encoding: 'utf8', timeout: 3000 }).trim();
+      'sweetiebot.squash-trailer-separator-style'], { windowsHide: true, encoding: 'utf8', timeout: 3000 }).trim();
     return Object.hasOwn(SQUASH_SEPARATOR_STYLES, value) ? value : 'underscores';
   } catch {
     return 'underscores';

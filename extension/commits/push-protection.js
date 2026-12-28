@@ -72,6 +72,7 @@ async function protectedGitPush(run, args, options, git = defaultGit()) {
   const execute = async expectedReview => {
     try {
       return await run(pythonExecutable(), [scanner(), '--push', git, ...args], {
+        windowsHide: true,
         ...execution, timeout: 540000,
         env: { ...(execution.env ?? process.env), SWEETIEBOT_NATIVE_PUSH_ATTEMPT: attempt,
           ...(expectedReview && { SWEETIEBOT_EXPECTED_PUSH_REVIEW: expectedReview }) }
@@ -155,6 +156,7 @@ async function inspectGitPublicationPlan(run, options, git = defaultGit()) {
   const fingerprint = publicationFingerprint(route, verb, body);
   const args = [scanner(), '--inspect-plan', git, url, localSha, remoteSha, localRef, remoteRef, fingerprint];
   const execute = expectedReview => run(pythonExecutable(), args, {
+    windowsHide: true,
     cwd: root, timeout: 540000, maxBuffer: 2 * 1024 * 1024,
     env: expectedReview ? { ...environment, SWEETIEBOT_EXPECTED_PUSH_REVIEW: expectedReview } : environment
   });
@@ -309,14 +311,14 @@ function requireInspectablePublication() {
 function createReviewAccess(run, git = defaultGit(), launch = spawn) {
   const call = async (root, action, ...args) => {
     const result = await run(pythonExecutable(), [scanner(), action, git, ...args.map(String)],
-      { cwd: root, timeout: 540000, maxBuffer: 2 * 1024 * 1024 });
+      { windowsHide: true, cwd: root, timeout: 540000, maxBuffer: 2 * 1024 * 1024 });
     return JSON.parse(result.stdout);
   };
   const object = async (root, oid, kind, size) => {
     if (!/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(oid) || !['blob', 'commit', 'tag'].includes(kind)) {
       throw new Error('Invalid review snapshot object.');
     }
-    const options = { cwd: root, timeout: 15000, maxBuffer: 12 * 1024 * 1024,
+    const options = { windowsHide: true, cwd: root, timeout: 15000, maxBuffer: 12 * 1024 * 1024,
       env: { ...process.env, GIT_NO_REPLACE_OBJECTS: '1', GIT_NO_LAZY_FETCH: '1', GIT_ALLOW_PROTOCOL: '' } };
     const args = size ? ['cat-file', '-s', oid] : ['cat-file', kind, oid];
     const { stdout } = await run(defaultGit(), args, { ...options, ...(!size && { encoding: 'buffer' }) });
@@ -326,7 +328,7 @@ function createReviewAccess(run, git = defaultGit(), launch = spawn) {
     read: root => call(root, '--current-review'),
     hold: (root, id, attempt, automatic, lost) => new Promise(resolve => {
       const child = launch(pythonExecutable(), [scanner(), '--hold-review-panel', git, id, attempt,
-        automatic ? 'auto' : 'explicit'], { cwd: root, stdio: ['pipe', 'pipe', 'ignore'] });
+        automatic ? 'auto' : 'explicit'], { windowsHide: true, cwd: root, stdio: ['pipe', 'pipe', 'ignore'] });
       let claimed = false;
       const release = () => {
         claimed = false;
@@ -343,7 +345,7 @@ function createReviewAccess(run, git = defaultGit(), launch = spawn) {
       child.stdout.on('data', chunk => {
         received += chunk;
         if (!received.includes('\n')) return;
-        claimed = received === 'claimed\n';
+        claimed = received === 'claimed\n' || received === 'claimed\r\n';
         if (!claimed) release();
         resolve(claimed ? release : null);
       });
@@ -353,7 +355,7 @@ function createReviewAccess(run, git = defaultGit(), launch = spawn) {
         // This response is for the local panel only. Never propagate process errors
         // from this command, since execFile can attach captured source to them.
         const { stdout } = await run(pythonExecutable(), [scanner(), '--review-previews', git, id],
-          { cwd: root, timeout: 120000, maxBuffer: 256 * 1024 * 1024 });
+          { windowsHide: true, cwd: root, timeout: 120000, maxBuffer: 256 * 1024 * 1024 });
         const result = JSON.parse(stdout);
         if (Array.isArray(result?.findings) && Array.isArray(result.lines)) return result;
       } catch {}
@@ -382,7 +384,7 @@ function registerNativePushProtection(vscode, context, run, launch) {
       const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'sweetiebot-protected-push-'));
       try {
         const result = await run(pythonExecutable(),
-          [scanner(), '--prepare', git || defaultGit(), directory, ...args], { cwd: root.fsPath });
+          [scanner(), '--prepare', git || defaultGit(), directory, ...args], { windowsHide: true, cwd: root.fsPath });
         const protectedArgs = JSON.parse(result.stdout);
         leases.set(directory, true);
         return { directory, args: protectedArgs, attempt: randomBytes(16).toString('hex') };

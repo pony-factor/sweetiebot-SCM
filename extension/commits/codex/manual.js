@@ -10,6 +10,7 @@ const { isCodex, withModel, collapse } = require('../../codex/attribution');
 function generateMessage(script, cwd, context) {
   return new Promise((resolve, reject) => {
     const child = spawn(resolvePythonExecutable(), [script], {
+      windowsHide: true,
       cwd, stdio: ['pipe', 'pipe', 'pipe']
     });
     let stdout = '';
@@ -39,7 +40,7 @@ function generateMessage(script, cwd, context) {
 function normalizeStagedWhitespace(script, cwd) {
   return new Promise((resolve, reject) => {
     execFile(resolvePythonExecutable(), [script, '--normalize-staged-whitespace'],
-      { cwd, timeout: 30000 }, (error, _stdout, stderr) => {
+      { windowsHide: true, cwd, timeout: 30000 }, (error, _stdout, stderr) => {
         if (error) return reject(new Error(stderr?.trim() || pythonLaunchError(error).message));
         resolve();
       });
@@ -98,7 +99,7 @@ async function resolveCommitRepository(vscode, uri) {
 async function readCommitGitSetting(rootPath, name, fallback) {
   try {
     const stdout = await readRepositoryGitSetting(args => new Promise((resolve, reject) => {
-      execFile('git', args, { cwd: rootPath, timeout: 5000 },
+      execFile('git', args, { windowsHide: true, cwd: rootPath, timeout: 5000 },
         (error, output) => error ? reject(error) : resolve(output));
     }), name);
     return stdout.trim() || fallback;

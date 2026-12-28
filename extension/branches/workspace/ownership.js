@@ -43,7 +43,7 @@ async function checkoutAt(location) {
   }
   try {
     ({ stdout: output } = await exec('git', ['-C', location, 'rev-parse',
-      '--show-toplevel', '--absolute-git-dir'], { timeout: 10000, env }));
+      '--show-toplevel', '--absolute-git-dir'], { windowsHide: true, timeout: 10000, env }));
   } catch (error) {
     if (error.code === 128 && /not a git repository|must be run in a work tree/.test(error.stderr)) return null;
     throw error;
@@ -63,7 +63,7 @@ async function checkoutList(locations) {
 }
 
 async function transact(request, file = database()) {
-  const child = exec(resolvePythonExecutable(), ['-X', 'utf8', path.join(__dirname, 'ownership.py'), file], { timeout: 20000 });
+  const child = exec(resolvePythonExecutable(), ['-X', 'utf8', path.join(__dirname, 'ownership.py'), file], { windowsHide: true, timeout: 20000 });
   child.child.stdin.on('error', () => {});
   child.child.stdin.end(JSON.stringify({ pid: process.pid, ...request }));
   const { stdout } = await child;

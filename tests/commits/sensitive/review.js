@@ -406,7 +406,7 @@ async function checkPanelLifecycle() {
     const child = new EventEmitter();
     child.stdout = new PassThrough();
     child.stdin = new PassThrough();
-    queueMicrotask(() => child.stdout.write('claimed\n'));
+    queueMicrotask(() => child.stdout.write('claimed\r\n'));
     return child;
   };
   registerNativePushProtection(vscode, { subscriptions: [] }, runPush, launch);

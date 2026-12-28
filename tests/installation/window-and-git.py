@@ -43,6 +43,14 @@ from tests.fixtures.installer_support import (
 
 
 class WindowAndGitTransformTests(unittest.TestCase):
+    def test_windows_git_console_patch_round_trip(self):
+        source = 'a.spawn(i,["--version"]);a.spawn(this.path,e,t)'
+        with unittest.mock.patch.object(install.os, 'name', 'nt'):
+            patched = install.transform_git_windows_hide(source)
+            self.assertEqual(patched.count('windowsHide:true'), 2)
+            self.assertEqual(install.transform_git_windows_hide(patched), patched)
+            self.assertEqual(install.transform_git_windows_hide(patched, remove=True), source)
+
     def test_native_staging_patch_round_trips_both_git_layouts(self):
         marker = "/* sweetiebot-native-staging:start */"
         for index, scm, worktree in [

@@ -32,6 +32,7 @@ async function git(directory, ...args) {
   for (const key of Object.keys(env)) if (key.startsWith("GIT_")) delete env[key];
   try {
     return (await run("git", ["--no-optional-locks", "-C", directory, ...args], {
+      windowsHide: true,
       timeout: 30000, maxBuffer: 2 * 1024 * 1024,
       env: { ...env, GIT_TERMINAL_PROMPT: "0", GIT_OPTIONAL_LOCKS: "0" }
     })).stdout.trim();

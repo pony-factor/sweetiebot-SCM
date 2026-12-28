@@ -17,7 +17,7 @@ async function git(root, args, index) {
   delete env.GIT_INDEX_FILE;
   if (index) env.GIT_INDEX_FILE = index;
   return (await execute('git', ['-C', root, '--literal-pathspecs', ...args], {
-    env, encoding: 'buffer', maxBuffer: 64 * 1024 * 1024, timeout: 120000
+    windowsHide: true, env, encoding: 'buffer', maxBuffer: 64 * 1024 * 1024, timeout: 120000
   })).stdout;
 }
 

@@ -197,7 +197,7 @@ class WorkspaceSearchViewProvider {
   async findGitRoot(uri, isFolder = false) {
     const { stdout } = await execFileAsync('git',
       ['-C', isFolder ? uri.fsPath : path.dirname(uri.fsPath), 'rev-parse', '--show-toplevel'],
-      { timeout: 10000 });
+      { windowsHide: true, timeout: 10000 });
     return stdout.trim();
   }
 

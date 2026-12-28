@@ -66,7 +66,7 @@ async function humanSquashMerge(repository, number, {
     }
     const gitArgs = ['-c', 'core.hooksPath=/dev/null', '-c', 'core.fsmonitor=false',
       '-c', 'credential.helper=', '-c', 'credential.helper=!' + gh + ' auth git-credential', ...args];
-    const options = { timeout: 120000, maxBuffer: 4 * 1024 * 1024, env };
+    const options = { windowsHide: true, timeout: 120000, maxBuffer: 4 * 1024 * 1024, env };
     try {
       const pushing = args[0] === 'push' || (args[0] === '-C' && args[2] === 'push');
       return (await (pushing ? protectedGitPush(exec, gitArgs, { ...options, beforeReviewRetry })
@@ -804,7 +804,7 @@ async function humanSquashMerge(repository, number, {
           progress('testing-integration', { description: group });
           try {
             await exec(require('../ui/python-runtime').resolvePythonExecutable(), ['scripts/ci/test-runner.py', 'run', group],
-              { cwd: temp, timeout: 5 * 60 * 1000, maxBuffer: 4 * 1024 * 1024 });
+              { windowsHide: true, cwd: temp, timeout: 5 * 60 * 1000, maxBuffer: 4 * 1024 * 1024 });
           } catch (error) {
             return { merged: false, additionalFiles, status: 'checks_failed', number,
               sha: originalSha, previousHeadSha: originalSha, base, baseSha,

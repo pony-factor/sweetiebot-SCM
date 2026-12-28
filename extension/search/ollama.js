@@ -147,7 +147,7 @@ async function embedTexts(settings, texts, priority = 'background', request = re
 
 async function readGitConfig(key) {
   try {
-    const { stdout } = await execFileAsync('git', ['config', '--global', '--get', key], { timeout: 3000, encoding: 'utf8' });
+    const { stdout } = await execFileAsync('git', ['config', '--global', '--get', key], { windowsHide: true, timeout: 3000, encoding: 'utf8' });
     return String(stdout || '').trim();
   } catch { return ''; }
 }

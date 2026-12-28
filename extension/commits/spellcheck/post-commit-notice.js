@@ -78,11 +78,11 @@ async function generateReviewedCommitMessage(cwd, paths) {
 }
 
 async function gitAction(cwd, args) {
-  return (await execFileAsync('git', args, {cwd, timeout: 120000})).stdout;
+  return (await execFileAsync('git', args, {windowsHide: true, cwd, timeout: 120000})).stdout;
 }
 
 async function git(cwd, args) {
-  return (await execFileAsync('git', args, { cwd, timeout: 10000 })).stdout.trim();
+  return (await execFileAsync('git', args, { windowsHide: true, cwd, timeout: 10000 })).stdout.trim();
 }
 
 // The SCM toolbar and Settings use exactly the same global Git preference.
@@ -153,6 +153,7 @@ async function takeNotice(repository, dependencies = {}) {
 async function gitDiff(cwd, args) {
   // No artificial hunk or file-count cutoff: the preview shows the actual unstaged patch.
   return (await execFileAsync('git', args, {
+    windowsHide: true,
     cwd, timeout: 15000, maxBuffer: 64 * 1024 * 1024,
   })).stdout;
 }

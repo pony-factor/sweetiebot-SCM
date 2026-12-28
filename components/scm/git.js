@@ -55,6 +55,7 @@ function createGit({ run = execute, wrapper = process.env.SCM_TOOLKIT_AI_WRAPPER
     }
     const usePython = write && process.platform === "win32";
     const { stdout } = await run(usePython ? python : executable, usePython ? ["-X", "utf8", executable, ...args] : args, {
+      windowsHide: true,
       cwd: root, env: environment(), timeout: write ? 540000 : 15000, maxBuffer: 8 * 1024 * 1024
     });
     return stdout;
@@ -191,6 +192,7 @@ function createGit({ run = execute, wrapper = process.env.SCM_TOOLKIT_AI_WRAPPER
     const args = [path.join(__dirname, "generate-title.py"), wrapper];
     if (process.platform === "win32") args.unshift("-X", "utf8");
     const result = await run(python, args, {
+      windowsHide: true,
       cwd: root, env: environment(), timeout: 540000, maxBuffer: 1024 * 1024
     });
     if (await snapshot(root) !== before) throw new Error("Staged changes or branch changed during generation. Try again.");
