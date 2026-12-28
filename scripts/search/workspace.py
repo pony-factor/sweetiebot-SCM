@@ -22,6 +22,7 @@ import os
 import re
 import shutil
 import subprocess
+from platform_paths import background_process_options
 from pathlib import Path
 
 import file_lock
@@ -163,6 +164,7 @@ def build_revision_bytes(source: Path) -> bytes:
             metadata = subprocess.run(
                 ["git", "-C", str(root), "show", "-s", "--format=%H%n%ct", "HEAD"],
                 check=True, capture_output=True, text=True, timeout=5,
+                **background_process_options(),
             ).stdout.strip()
             revision, _, committed_at = metadata.partition("\n")
         except (OSError, subprocess.SubprocessError):

@@ -20,6 +20,7 @@ import json
 import os
 import shutil
 import subprocess
+from platform_paths import background_process_options
 import sys
 import tarfile
 import tempfile
@@ -52,6 +53,7 @@ def git(repository, *arguments):
     return subprocess.run(
         ["git", "-c", "core.hooksPath=/dev/null", "-C", str(repository), *arguments],
         check=True, capture_output=True, timeout=30,
+        **background_process_options(),
     ).stdout
 
 

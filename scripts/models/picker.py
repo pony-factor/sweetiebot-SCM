@@ -17,6 +17,7 @@ for _sb_parent in _sb_path(__file__).resolve().parents:
 import json
 import os
 import subprocess
+from platform_paths import background_process_options
 import sys
 import urllib.request
 
@@ -44,6 +45,7 @@ def git_config_string(key: str, default: str = "") -> str:
         check=False,
         capture_output=True,
         text=True,
+        **background_process_options(),
     )
     if result.returncode != 0:
         return default
@@ -57,6 +59,7 @@ def git_config_bool(key: str, default: bool) -> bool:
         check=False,
         capture_output=True,
         text=True,
+        **background_process_options(),
     )
     if result.returncode != 0:
         return default
@@ -69,6 +72,7 @@ def set_git_config(key: str, value: str) -> None:
         check=False,
         capture_output=True,
         text=True,
+        **background_process_options(),
     )
     if result.returncode != 0:
         raise RuntimeError(result.stderr.strip() or f"Unable to set {key}")

@@ -23,6 +23,7 @@ import plistlib
 import re
 import secrets
 import subprocess
+from platform_paths import background_process_options
 import sys
 import tempfile
 import shutil
@@ -394,6 +395,7 @@ def jobs_home():
 
 
 def git(*args, check=True, **kwargs):
+    kwargs = background_process_options(**kwargs)
     parsed = core.git_command_index(args)
     if parsed and parsed[1] == 'push':
         try:
@@ -539,7 +541,7 @@ def work_pony(directory):
                 env['SWEETIEBOT_PUSH_PYTHON'] = sys.executable
                 result = subprocess.run([job['node'], str(helper)],
                     input=json.dumps(dict(directory=job['root'], pony=job['pony'], path=job['path'])),
-                    capture_output=True, text=True, env=env, timeout=600)
+                    capture_output=True, text=True, env=env, timeout=600, **background_process_options())
                 if result.returncode:
                     # The helper emits only its controlled error messages, not raw Git output.
                     raise RuntimeError(result.stderr.strip() or 'Pony publication will retry.')
@@ -595,7 +597,7 @@ def prepare_staged_preflight(preserve_whitespace=False):
 
 def group_git(*args, env=None, input_data=None):
     result = subprocess.run([core.REAL_GIT, '--literal-pathspecs', *args],
-                            env=env, input=input_data, capture_output=True)
+                            env=env, input=input_data, capture_output=True, **background_process_options())
     if result.returncode:
         raise RuntimeError('Could not capture the selected staging group.')
     return result.stdout
@@ -1062,7 +1064,7 @@ def enqueue(request, start=True):
         try:
             subprocess.Popen([sys.executable, str(script), '--resume'], stdin=subprocess.DEVNULL,
                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                             start_new_session=True, close_fds=True)
+                             start_new_session=True, close_fds=True, **background_process_options())
         except OSError:
             # The registered agent will pick up the already accepted job.
             log_event('background_commit', 'worker_start_pending', outcome='retry',
@@ -1432,7 +1434,7 @@ def sync_with_lindsey(job, remote_tip):
         with git_adapter(core.REAL_GIT) as guarded_git:
             env['PATH'] = str(guarded_git.parent) + os.pathsep + env.get('PATH', '')
             result = subprocess.run([node, str(script), job['root'], before, remote_tip, str(guarded_git)],
-                                    capture_output=True, text=True, timeout=540, env=env)
+                                    capture_output=True, text=True, timeout=540, env=env, **background_process_options())
         if result.returncode:
             guarded = next((line for line in result.stderr.splitlines() if line.startswith(BLOCK_PREFIX)), '')
             if guarded:
@@ -2101,7 +2103,7 @@ def control(action, expected_id=None, expected_review=None):
 def launch_job(directory, script=None):
     return subprocess.Popen([sys.executable, str(script or Path(__file__).resolve()), '--work', str(directory)],
                             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                            stderr=subprocess.DEVNULL, start_new_session=True, close_fds=True)
+                            stderr=subprocess.DEVNULL, start_new_session=True, close_fds=True, **background_process_options())
 
 
 def drain_parallel(meta):
@@ -2288,7 +2290,7 @@ def request_push(request, start=True):
     if start:
         subprocess.Popen([sys.executable, str(Path(__file__).resolve()), '--resume'],
                          stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                         stderr=subprocess.DEVNULL, start_new_session=True, close_fds=True)
+                         stderr=subprocess.DEVNULL, start_new_session=True, close_fds=True, **background_process_options())
     return {'queued': True, **({'reviewRetry': True} if review_retry else {})}
 
 
@@ -2303,15 +2305,15 @@ def queue_plain_push(args, global_args=()):
         # rather than silently turning into a push of the current queued branch.
         configured = subprocess.run([core.REAL_GIT, *global_args, 'config', '--get-regexp',
                                      r'^(remote\..*\.push|remote\.pushDefault|branch\..*\.pushRemote)$'],
-                                    capture_output=True, text=True)
+                                    capture_output=True, text=True, **background_process_options())
         mode = subprocess.run([core.REAL_GIT, *global_args, 'config', '--get', 'push.default'],
-                              capture_output=True, text=True)
+                              capture_output=True, text=True, **background_process_options())
         if configured.returncode == 0 or (mode.returncode == 0 and mode.stdout.strip() not in ('simple', 'upstream')):
             return False
     if not global_args:
         return request_push(dict(zip(('remote', 'branch'), positional)))['queued']
     result = subprocess.run([core.REAL_GIT, *global_args, 'rev-parse', '--show-toplevel'],
-                            capture_output=True, text=True)
+                            capture_output=True, text=True, **background_process_options())
     if result.returncode:
         return False
     previous = os.getcwd()
@@ -2325,7 +2327,7 @@ def queue_plain_push(args, global_args=()):
 def completed_branch_base(real_git, global_args, ref):
     """Resolve a fixed commit without copying unfinished message ancestry."""
     def query(*args):
-        result = subprocess.run([real_git, *global_args, *args], capture_output=True, text=True)
+        result = subprocess.run([real_git, *global_args, *args], capture_output=True, text=True, **background_process_options())
         if result.returncode:
             raise RuntimeError('Could not resolve a completed branch base.')
         return result.stdout.strip()
@@ -2351,7 +2353,7 @@ def completed_branch_base(real_git, global_args, ref):
                 ordered.append(sha)
         for sha in ordered:
             contained = subprocess.run([real_git, *global_args, 'merge-base', '--is-ancestor', sha, candidate],
-                                       capture_output=True)
+                                       capture_output=True, **background_process_options())
             if contained.returncode == 1:
                 continue
             if contained.returncode:
@@ -2362,7 +2364,7 @@ def completed_branch_base(real_git, global_args, ref):
             candidate = parents[0]
         for sha in unfinished:
             result = subprocess.run([real_git, *global_args, 'merge-base', '--is-ancestor', sha, candidate],
-                                    capture_output=True)
+                                    capture_output=True, **background_process_options())
             if result.returncode != 1:
                 raise RuntimeError('The selected branch base contains an unfinished commit message.')
         return candidate
@@ -2370,7 +2372,7 @@ def completed_branch_base(real_git, global_args, ref):
 
 def wait_for_background(real_git, global_args, branch_base=None, refs=('HEAD',)):
     result = subprocess.run([real_git, *global_args, 'rev-parse', '--absolute-git-dir'],
-                            capture_output=True, text=True)
+                            capture_output=True, text=True, **background_process_options())
     if result.returncode:
         return
     marker = Path(result.stdout.strip()) / MARKER
@@ -2386,9 +2388,9 @@ def wait_for_background(real_git, global_args, branch_base=None, refs=('HEAD',))
     # A later enqueue or ref move must not change the history being copied.
     if branch_base:
         resolved = subprocess.run([real_git, *global_args, 'rev-parse', '--verify', branch_base + '^{commit}'],
-                                  capture_output=True, text=True)
+                                  capture_output=True, text=True, **background_process_options())
         current = subprocess.run([real_git, *global_args, 'symbolic-ref', '--quiet', 'HEAD'],
-                                 capture_output=True, text=True)
+                                 capture_output=True, text=True, **background_process_options())
         jobs = [record['job'] for record in dependencies]
         current_pending = any(not job or job.get('branch') == current.stdout.strip() for job in jobs)
         if (resolved.returncode == 0 and (branch_base != 'HEAD' or not current_pending)

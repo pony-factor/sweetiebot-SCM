@@ -2,6 +2,7 @@
 import os
 import re
 import shutil
+import subprocess
 import sys
 from pathlib import Path
 
@@ -67,3 +68,14 @@ def sweetiebot_data():
 def commit_jobs_directory():
     return Path(os.environ.get("SWEETIEBOT_COMMIT_JOBS",
                                sweetiebot_data() / "commit-jobs")).expanduser()
+
+def background_process_options(**options):
+    """Suppress Windows console creation for noninteractive child processes only.
+
+    A GUI-launched Python process has no console to inherit, even when VS Code
+    hid the Python process itself. Preserve all caller options and flags.
+    Do not use this helper for terminal passthrough or authentication prompts.
+    """
+    if sys.platform == "win32":
+        options["creationflags"] = options.get("creationflags", 0) | subprocess.CREATE_NO_WINDOW
+    return options

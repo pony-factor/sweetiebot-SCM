@@ -212,7 +212,7 @@ function reviewCurrentFile(context, document, body) {
   const script = path.join(context.extensionPath, 'post-commit-spellcheck.py');
   return new Promise((resolve, reject) => {
     const child = execFile(resolvePythonExecutable(), [script, '--review-current-file'], {
-      cwd: path.dirname(document.uri.fsPath), timeout: 660000, maxBuffer: 12 * 1024 * 1024,
+      windowsHide: true, cwd: path.dirname(document.uri.fsPath), timeout: 660000, maxBuffer: 12 * 1024 * 1024,
       env: {...process.env, SWEETIEBOT_INFERENCE_ROOT_PID: process.env.VSCODE_PID || String(process.pid)}
     }, (error, stdout) => {
       if (error) return reject(new Error('Inkwell could not review this file. Check the local checkout and model.'));
