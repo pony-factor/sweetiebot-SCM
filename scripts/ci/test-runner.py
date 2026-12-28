@@ -34,45 +34,45 @@ EXECUTION_UNAVAILABLE = 125  # Distinguish a failed spawn from a failed test.
 # Keep the suites in their existing exclusive CI groups; this is not a second run.
 INFERENCE_REGRESSIONS = {
     "Commit generation (foreground, background, async, and Codex context)": (
-        "commits/ai-commit.py",
-        "commits/title-generation.py",
-        "commits/title-validation.py",
-        "commits/emoji-and-context.py",
+        "commits/title/core.py",
+        "commits/title/generation.py",
+        "commits/title/validation.py",
+        "commits/title/emoji-and-context.py",
         "commits/async-commit.py",
-        "commits/background-commit.py",
+        "commits/background/core.py",
     ),
     "Core ML backend": (
-        "commits/coreml-backend.py",
+        "commits/inference/coreml-backend.py",
     ),
     "Draft and manual commit-subject spelling": (
-        "commits/manual-spellcheck.py",
-        "commits/spellcheck-preview.js",
+        "commits/spellcheck/manual.py",
+        "commits/spellcheck/preview.js",
     ),
     "Manual local text spelling and title suggestions": (
-        "commits/native-spellcheck-bridge.js",
-        "commits/chatgpt-commit-title.js",
+        "commits/spellcheck/native-bridge.js",
+        "commits/title/chatgpt.js",
     ),
     "Filename spelling": (
         "spellcheck/filename-spellcheck.js",
     ),
     "Workspace embeddings and Ask Ollama": (
-        "search/workspace_search/core.js",
-        "search/workspace_search/index.js",
-        "search/workspace_search/view.js",
+        "search/workspace-search/core.js",
+        "search/workspace-search/index.js",
+        "search/workspace-search/view.js",
     ),
     "Inline PR review replies": (
         "pr/ai-review-reply.js",
     ),
     "Sensitive text classification and push protection": (
-        "commits/sensitive-context.py",
+        "commits/sensitive/context.py",
         "commits/sensitive-scan.py",
-        "commits/push-protection.py",
+        "commits/sensitive/push-protection.py",
     ),
     "Sensitive media classification and native OCR": (
-        "commits/sensitive-media.py",
+        "commits/sensitive/media.py",
     ),
     "Post-commit Inkwell handoff": (
-        "commits/post_commit_spellcheck/core.py",
+        "commits/spellcheck/post/core.py",
     ),
     "Settings and standalone model selection": (
         "installation/model-setup.py",
@@ -85,7 +85,7 @@ INFERENCE_REGRESSIONS = {
         "search/inference-runner-identity.py",
         "search/inference-cold-start.py",
         "search/inference-interface-policy.py",
-        "commits/ollama-concurrency.py",
+        "commits/inference/ollama-concurrency.py",
         "security/inference-endpoints.js",
         "installation/packaged-runtime.py",
     ),
@@ -105,10 +105,14 @@ def inventory(verbose=False):
     groups = data["groups"]
     owners = {}
     problems = []
-    actual = {path.relative_to(ROOT / "tests").as_posix()
+    all_test_sources = {path.relative_to(ROOT / "tests").as_posix()
               for suffix in ("py", "js")
               for path in (ROOT / "tests").rglob(f"*.{suffix}")
-              if path.name != "__init__.py" and "fixtures" not in path.relative_to(ROOT / "tests").parts}
+              if path.name != "__init__.py"}
+    actual = {name for name in all_test_sources if "fixtures" not in Path(name).parts}
+    for name in sorted(all_test_sources):
+        if "_" in name:
+            problems.append(f"Use dashed test paths: {name}")
     redundant_prefixes = {"branches": "branch-", "codex": "codex-", "commits": "commit-", "github": "github-", "kefania": "kefania-", "lindsey": "lindsey-", "merge": "merge-", "pr": "pr-", "spellcheck": "spellcheck-"}
     for name in actual:
         category, filename = name.split("/", 1)
@@ -119,7 +123,7 @@ def inventory(verbose=False):
         if not spec.get("tests"):
             problems.append(f"{group} has no tests")
         for name in spec["tests"]:
-            if not re.fullmatch(r"(?:[a-z][a-z0-9_-]*/)+[A-Za-z0-9_-]+\.(?:py|js)", name):
+            if not re.fullmatch(r"(?:[a-z][a-z0-9-]*/)+[A-Za-z0-9-]+\.(?:py|js)", name):
                 problems.append(f"Invalid test name: {name}")
             if name in owners:
                 problems.append(f"{name} assigned to {owners[name]} and {group}")

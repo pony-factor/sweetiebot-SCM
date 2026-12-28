@@ -374,7 +374,7 @@ fourth background request queued. Run just this benchmark from the repository
 root:
 
 ```sh
-python3 tests/commits/ollama-concurrency.py SharedSchedulerTests.test_benchmark_individual_interactive_latency_under_background_load
+python3 tests/commits/inference/ollama-concurrency.py SharedSchedulerTests.test_benchmark_individual_interactive_latency_under_background_load
 ```
 
 Each `interactive-latency-benchmark` JSON line includes its condition, request
