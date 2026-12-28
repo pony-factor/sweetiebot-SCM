@@ -31,6 +31,59 @@ STICKY_LINK_0180 = ('href:pr.url,title:pr.url,"data-vscode-context":JSON.stringi
 
 
 class GitHubPRTests(unittest.TestCase):
+
+    def test_automatic_pr_matching_requires_exact_canonical_head_repository(self):
+        # These shapes come from the official 0.188.0 desktop/browser bundles.
+        # GraphQL's repo.name is actually the branch refName.
+        fixture = (
+            'const trustWarning="Trust was revoked for {0} while pull request #{1} is checked out.";'
+            'class GitHubRepository {async getPullRequestForBranch(branch,owner,throwOnError=!1){'
+            'const matches=this.rows.filter(pr=>pr.head&&compare(pr.head.repo.owner,owner)===0);'
+            'return matches.find(pr=>pr.state==="OPEN")??matches[0]}'
+            'async getStackCandidate(branch){return this.getPullRequestForBranch(branch,this.remote.owner,!0)}}'
+            'class FolderRepositoryManager {async bulk(repo,branch,metadata){'
+            'return await repo.getPullRequestForBranch(branch,metadata.owner.login)}'
+            'async lookup(other,ref,headMetadata){return await other.getPullRequestForBranch(ref,headMetadata.owner.login)}}'
+        )
+        patched = github_pr.transform_association(fixture)
+        self.assertEqual(github_pr.transform_association(patched), patched)
+        self.assertEqual(github_pr.transform_association(patched, remove=True), fixture)
+        self.assertIn('const trustWarning="Trust was revoked for {0} while pull request #{1} is checked out.";', patched)
+        with self.assertRaises(ValueError):
+            github_pr.transform_association(fixture + fixture)
+        with self.assertRaises(ValueError):
+            github_pr.transform_association(fixture.replace('repo.getPullRequestForBranch(branch,metadata.owner.login)', 'undefined', 1))
+        with self.assertRaises(ValueError):
+            github_pr.transform_association(patched.replace('sweetiebotExpectedHeadUrl){', 'changed){', 1))
+        old = fixture.replace('Trust was revoked for', 'Older extension')
+        self.assertEqual(github_pr.transform_association(old), old)
+        script = r'''
+const assert=require('node:assert/strict');
+const compare=(a,b)=>a.toLowerCase().localeCompare(b.toLowerCase());
+PATCHED
+(async()=>{
+ const repo=new GitHubRepository(), folder=new FolderRepositoryManager();
+ repo.remote={owner:'org',repositoryName:'actual-repo',normalizedHost:'https://github.com'};
+ const metadata={owner:{login:'org'},html_url:'https://github.com/org/actual-repo'};
+ const row=(url,state='OPEN',owner='org')=>({state,head:{repo:{cloneUrl:url,owner,name:'topic'}}});
+ const good=row('https://github.com/ORG/Actual-Repo/','CLOSED');
+ repo.rows=[row('https://github.com/org/wrong-repo'),row('https://other.example/org/actual-repo'),
+            row('https://github.com/org/actual-repo','OPEN','different-owner'),row(undefined),row(''),good];
+ assert.equal(await repo.getStackCandidate('topic'),good);
+ assert.equal(await folder.bulk(repo,'topic',metadata),good);
+ assert.equal(await folder.lookup(repo,'topic',metadata),good);
+ const fork=row('https://github.com/org/wrong-repo');
+ repo.rows.unshift(fork);
+ assert.equal(await folder.lookup(repo,'topic',{...metadata,html_url:'https://github.com/org/wrong-repo'}),fork,
+   'Actual forks still match when their verified repository is the expected one');
+ assert.equal(await folder.lookup(repo,'topic',{owner:{login:'org'}}),undefined);
+ assert.equal(await folder.lookup(repo,'topic',{...metadata,html_url:''}),undefined);
+ assert.equal(await folder.lookup(repo,'topic',{...metadata,html_url:'https://github.com/org/no-match'}),undefined);
+ assert.equal(trustWarning,'Trust was revoked for {0} while pull request #{1} is checked out.');
+})().catch(error=>{console.error(error);process.exitCode=1});
+'''.replace('PATCHED', patched)
+        subprocess.run(['node', '-'], input=script.encode('utf-8'), check=True)
+
     def test_checkout_preserves_source_trust_guard(self):
         source = ('class Checkout {async checkoutExistingPullRequestBranch(repo,pr,status){}'
                   'async fetchAndCheckout(repo,remotes,pr,status){}}'
