@@ -12,6 +12,7 @@ for _sb_parent in _sb_path(__file__).resolve().parents:
         break
 
 import io
+import os
 import sys
 import json
 import subprocess
@@ -28,6 +29,8 @@ import wrapper_dependencies
 def archive(entries):
     if 'scripts/install.py' in entries:
         entries = {'scripts/platform-paths.py': 'platform helper', **entries}
+        if 'scripts/workspace-search.py' not in entries:
+            entries.setdefault('scripts/search/workspace.py', 'install_extension(in_place=True)')
     output = io.BytesIO()
     with tarfile.open(fileobj=output, mode='w') as files:
         for name, contents in entries.items():
@@ -371,7 +374,7 @@ class UpdateTests(unittest.TestCase):
                 payload = {
                     'scripts/install.py': 'installer', 'scripts/repair.py': 'repair --core-only',
                     'scripts/update.py': 'FORMATS = {"extension": {".js", ".html"}}',
-                    'scripts/workspace-search.py': 'FORMATS = {"extension": {".js", ".html"}}',
+                    'scripts/workspace-search.py': 'FORMATS = {"extension": {".js", ".html"}}\ninstall_extension(in_place=True)',
                     'extension/codex/draft-handoff.js': 'handoff',
                     'extension/ui/draft-confirmation.html': '<html>confirmation</html>',
                     update.SHARED_PROFILE_SOURCE.as_posix(): update.SHARED_PROFILE_MARKER,
@@ -384,6 +387,22 @@ class UpdateTests(unittest.TestCase):
                 with patch.object(update, 'git', side_effect=[b'', b'abc\n', archive(payload)]):
                     result = update.prepare_update(root)
                 self.assertEqual(result is not None, broken is None)
+
+    @unittest.skipUnless(os.name == "nt", "Windows locks the running extension")
+    def test_automatic_update_preserves_in_place_windows_repair(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / 'upstream.git').mkdir()
+            payload = {'scripts/install.py': 'installer', 'scripts/update.py': 'updater',
+                       'scripts/repair.py': 'repair --core-only',
+                       update.THINKING_ASSET.as_posix(): 'thinking guard',
+                       update.SHARED_PROFILE_SOURCE.as_posix(): update.SHARED_PROFILE_MARKER,
+                       'scripts/search/workspace.py': 'shutil.rmtree(destination)'}
+            with patch.object(update, 'git', side_effect=[b'', b'abc\n', archive(payload)]):
+                self.assertIsNone(update.prepare_update(root))
+            del payload['scripts/search/workspace.py']
+            with patch.object(update, 'git', side_effect=[b'', b'abc\n', archive(payload)]):
+                self.assertIsNotNone(update.prepare_update(root))
 
     def test_automatic_update_cannot_drop_the_installed_thinking_guard(self):
         with tempfile.TemporaryDirectory() as directory:

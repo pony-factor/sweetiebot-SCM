@@ -233,18 +233,26 @@ const css = name => fs.readFileSync(path.join(__dirname, '../../assets/workbench
       container.style.removeProperty('margin');
       const wand = document.createElement('button');
       wand.className = 'scm-toolkit-settings';
-      wand.textContent = '🪄';
+      wand.innerHTML = '<span class="scm-toolkit-settings-icon">🪄</span>';
       container.append(wand);
       container.insertAdjacentHTML('afterend', `
         <div class="button-container">
           <div class="monaco-button-dropdown">
             <button class="monaco-button">Commit</button>
             <button class="monaco-button monaco-dropdown-button">Menu</button>
-            <button class="scm-toolkit-settings">🪄</button>
+            <button class="scm-toolkit-settings"><span class="scm-toolkit-settings-icon">🪄</span></button>
           </div>
         </div>
       `);
     });
+    await page.evaluate(() => document.body.classList.add('windows'));
+    const icons = await page.locator('.scm-toolkit-settings-icon').evaluateAll(nodes =>
+      nodes.map(node => {
+        const style = getComputedStyle(node);
+        return style.maskImage.startsWith('url("data:image/svg+xml,') &&
+          style.backgroundColor === style.color && node.offsetWidth === 16 && node.offsetHeight === 16;
+      }));
+    assert.deepEqual(icons, [true, true], 'Windows draws both wands independently of emoji support');
     for (const width of [320, 900]) {
       await page.locator('.scm-view').evaluate((node, width) => { node.style.width = width + 'px'; }, width);
       const action = await page.locator('#actions').boundingBox();

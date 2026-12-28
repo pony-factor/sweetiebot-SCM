@@ -13,6 +13,7 @@ for _sb_parent in _sb_path(__file__).resolve().parents:
         break
 
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -25,6 +26,22 @@ import wrapper_dependencies
 
 
 class PackagedRuntimeTests(unittest.TestCase):
+    @unittest.skipUnless(os.name == "nt", "Windows holds open files during repair")
+    def test_repair_restores_helpers_with_open_extension_file(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            destination = workspace_search.extension_destination(root)
+            destination.mkdir()
+            entry = destination / "extension.js"
+            entry.write_bytes((workspace_search.SOURCE / "extension.js").read_bytes())
+            settings = dict(toolkit_settings.DEFAULT_SETTINGS)
+            with entry.open("rb"):
+                workspace_search.sync_extension(extensions_dir=root, settings=settings)
+                for name in ("branches/workspace/ownership.py", "background-commit.py"):
+                    self.assertTrue((destination / name).is_file())
+            self.assertFalse(workspace_search.sync_extension(
+                extensions_dir=root, settings=settings, check=True))
+
     def test_all_git_wrapper_python_dependencies_are_packaged(self):
         scripts = Path(__file__).resolve().parents[2] / "scripts"
         runtime = wrapper_dependencies.runtime_sources(scripts)
