@@ -223,6 +223,13 @@ def prepare_update(cache, extensions_dir=None, *, force=False, require_release=F
     # its pre-Send thinking guard until the release contains that capability;
     # an explicit installer update may still replace the preview.
     preserve_preview = not (force or require_release)
+    if os.name == "nt" and preserve_preview:
+        # Older installers remove the running extension before renaming the
+        # replacement. Windows can lock the directory even after it is empty.
+        installer = importaliases.source_path(candidate / "scripts", "workspace-search.py")
+        if not installer.is_file() or "in_place=True" not in installer.read_text(encoding="utf-8"):
+            print("Published release predates in-place Windows repair; keeping the installed preview.", flush=True)
+            return None
     if (preserve_preview and (Path(__file__).resolve().parent.parent / THINKING_ASSET).is_file()
             and not (candidate / THINKING_ASSET).is_file()):
         print('Published release predates maximum thinking; keeping the installed preview.', flush=True)
