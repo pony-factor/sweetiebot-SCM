@@ -24,6 +24,7 @@ import shutil
 import subprocess
 from pathlib import Path
 
+import file_lock
 from toolkit_settings import load_settings, VSCODE_SETTINGS
 from extension_assets import runtime_files, script_runtime_files
 
@@ -360,6 +361,20 @@ def sync_extension(
         return changed
 
     root.mkdir(parents=True, exist_ok=True)
+    if os.name == "nt":
+        # An automatic repair can be running from the installed extension.
+        # Keep its directory available to every open extension host.
+        lock = root / f".{destination.name}.lock"
+        with os.fdopen(file_lock.open_file(lock, os.O_RDWR | os.O_CREAT), "r+b") as handle:
+            file_lock.flock(handle, file_lock.LOCK_EX)
+            if destination_matches(destination, settings=settings) and not stale:
+                return legacy_changed
+            return install_extension(destination, stale, settings, in_place=True)
+    return install_extension(destination, stale, settings, in_place=False)
+
+
+def install_extension(destination, stale, settings, *, in_place):
+    root = destination.parent
     for old in stale:
         if old.is_symlink():
             old.unlink()
@@ -371,13 +386,29 @@ def sync_extension(
     # Build from the exact managed inventory. Copying the entire source tree
     # would reintroduce ignored editor caches and temporary files.
     temp.mkdir()
-    for relative, source in source_files().items():
+    sources = source_files()
+    for relative, source in sources.items():
         if relative.parent != Path("."):
             (temp / relative.parent).mkdir(parents=True, exist_ok=True)
         if relative in (Path("package.json"), Path("build-revision.json"), Path("codex-customizations/scripts/build-revision.json")):
             (temp / relative).write_bytes(expected_bytes(relative, source, settings))
         else:
             shutil.copy2(source, temp / relative)
+    if in_place and destination.is_dir() and not destination.is_symlink():
+        for relative in sources:
+            target = destination / relative
+            staged = temp / relative
+            if target.is_file() and target.read_bytes() == staged.read_bytes():
+                continue
+            target.parent.mkdir(parents=True, exist_ok=True)
+            staged.replace(target)
+        for target in destination.rglob("*"):
+            relative = target.relative_to(destination)
+            if (target.is_file() and relative not in sources
+                    and "__pycache__" not in relative.parts and target.suffix not in {".pyc", ".pyo"}):
+                target.unlink()
+        shutil.rmtree(temp)
+        return True
     if destination.exists():
         if destination.is_symlink():
             destination.unlink()
@@ -415,7 +446,7 @@ def main() -> None:
             f'{settings["workspaceSearchLabel"]} from the Activity Bar.'
         )
     else:
-        print("Reload or restart Visual Studio Code, then open Source Control → Workspace Search.")
+        print("Reload or restart Visual Studio Code, then open Workspace Search in Source Control.")
 
 
 if __name__ == "__main__":
