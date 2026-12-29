@@ -104,6 +104,70 @@ async function openedRoot(result) {
     assert.equal(await fs.readFile(path.join(root, 'untracked.txt'), 'utf8'), 'untracked addition\n');
     await fs.writeFile(peerMarker, JSON.stringify(['unrelated.txt']));
 
+    // The exact five-second identity timeout is recoverable without changing
+    // the original workspace, guessing a Codex thread, or cleaning source files.
+    const timeoutMessage = 'Codex chat identification timed out. Reload this window and retry the branch switch.';
+    const timingOut = (location, message = timeoutMessage) => {
+      const source = editor(location);
+      source.workspace.workspaceFile = { scheme: 'file', fsPath: first.target };
+      source.workspace.updateWorkspaceFolders = () => assert.fail('Do not replace an unidentified chat workspace');
+      source.extensions = { getExtension: () => ({ async activate() {} }) };
+      source.commands.getCommands = async () => ['sweetiebot.codex.prepareWorkspaceHandoff'];
+      const execute = source.commands.executeCommand;
+      source.commands.executeCommand = async function (id, ...args) {
+        if (id === 'sweetiebot.codex.prepareWorkspaceHandoff') throw new Error(message);
+        return execute.call(this, id, ...args);
+      };
+      source.warnings = [];
+      source.window = { showWarningMessage: message => source.warnings.push(message),
+        tabGroups: { all: [], async close() { assert.fail('Do not close source editors on identity timeout'); } } };
+      return source;
+    };
+    const timedOut = timingOut(root);
+    assert.equal(await routeBranch(timedOut, { rootUri: { fsPath: root } },
+      { ...options, branch: 'identity-timeout', create: true }), true);
+    const fallbackOpen = timedOut.commands.calls.at(-1);
+    assert.equal(fallbackOpen[0], 'vscode.openFolder');
+    assert.deepEqual(fallbackOpen[2], { forceNewWindow: true });
+    assert.notEqual(fallbackOpen[1].fsPath, first.target);
+    const fallbackCheckout = await openedRoot({ target: fallbackOpen[1].fsPath });
+    assert.equal(git('-C', fallbackCheckout, 'branch', '--show-current'), 'identity-timeout');
+    assert.equal(git('-C', fallbackCheckout, 'status', '--porcelain'), '');
+    assert.equal(git('-C', root, 'status', '--porcelain'), initialStatus);
+    assert.equal(git('-C', root, 'diff', '--cached', '--binary'), initialIndex);
+    assert.equal(git('-C', root, 'branch', '--show-current'), 'main');
+    assert.equal(await openedRoot(first), root);
+    assert.equal(await fs.readFile(path.join(root, 'untracked.txt'), 'utf8'), 'untracked addition\n');
+    assert.equal(JSON.parse(await fs.readFile(path.join(path.dirname(fallbackCheckout), '.sweetiebot-workspace.json'), 'utf8')).kind,
+      'topic-worktree');
+    assert(!timedOut.commands.calls.some(call => /Handoff\.save|resumeWorkspaceHandoff/.test(call[0])));
+    assert.match(timedOut.warnings[0], /separate window.*Pending edits remain.*not moved/);
+
+    const reopenTimeout = timingOut(root);
+    assert.equal(await routeBranch(reopenTimeout, { rootUri: { fsPath: root } },
+      { ...options, branch: 'identity-timeout' }), true);
+    const reopened = reopenTimeout.commands.calls.at(-1);
+    assert.deepEqual(reopened[2], { forceNewWindow: true });
+    assert.equal(await openedRoot({ target: reopened[1].fsPath }), fallbackCheckout);
+    const fallbackHome = timingOut(fallbackCheckout);
+    assert.equal(await routeBranch(fallbackHome, { rootUri: { fsPath: fallbackCheckout } },
+      { ...options, branch: 'main' }), true);
+    assert.equal(await openedRoot({ target: fallbackHome.commands.calls.at(-1)[1].fsPath }), root);
+
+    const activeFailure = timingOut(root, 'Cannot identify the active Codex turn; the checkout was not switched.');
+    await assert.rejects(routeBranch(activeFailure, { rootUri: { fsPath: root } },
+      { ...options, branch: 'identity-timeout' }), /Cannot identify the active Codex turn/);
+    assert.equal(activeFailure.commands.calls.length, 0, 'Do not fall back after an active-turn safety failure');
+    const owner = createWindowOwner();
+    await owner.activate([fallbackCheckout], fallbackOpen[1].fsPath);
+    try {
+      const occupied = timingOut(root);
+      await assert.rejects(routeBranch(occupied, { rootUri: { fsPath: root } },
+        { ...options, branch: 'identity-timeout' }), { code: 'SWEETIEBOT_WORKTREE_OWNED' });
+      assert.equal(occupied.commands.calls.length, 0, 'Do not fall back to an occupied worktree');
+      assert.equal(occupied.warnings.length, 0);
+    } finally { await owner.release(); }
+
     const topicEditor = editor(root);
     const sourceTab = { input: { uri: { scheme: 'file', fsPath: path.join(root, 'file.txt') } }, isActive: true };
     let closedSourceTab = false;

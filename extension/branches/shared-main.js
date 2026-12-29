@@ -271,8 +271,8 @@ async function replaceRepository(vscode, root, destination, options) {
   if (!replaced) throw new Error('Open the selected repository as a workspace folder before switching worktrees.');
   return duringEditorCheckoutSwitch(vscode, async () => {
     return openFolders(vscode, folders, { ...options, async prepare(target) {
-      await require('./commit-drafts').preserveCommitDraft(vscode, root, destination, options.commitDraftValue);
       const handoff = await options.prepare?.(target);
+      await require('./commit-drafts').preserveCommitDraft(vscode, root, destination, options.commitDraftValue);
       const editorTransition = {};
       const editors = await moveRepositoryEditors(vscode, root, destination, { transition: editorTransition });
       return { handoff, editors, editorTransition };
@@ -487,6 +487,20 @@ async function finishFileTransfer(vscode, destination, gitDirectory, workspace, 
   }
 }
 
+// An unidentified Codex thread may still be running. Keep its window, workspace,
+// editors and files intact, and open only the selected checkout alongside it.
+// The ordinary ownership registry still reserves the destination.
+async function openAfterCodexIdentityTimeout(vscode, destination, options, pendingEdits = false) {
+  const result = await openFolders(vscode, [{ path: destination, name: path.basename(destination) }], {
+    ...options, forceNewWindow: true, prepare: async () => ({})
+  });
+  void vscode.window?.showWarningMessage?.(
+    'Codex chat identification timed out. Opened the selected branch in a separate window; ' +
+    'the original chat and checkout were preserved.' +
+    (pendingEdits ? ' Pending edits remain in the original checkout and were not moved.' : ''));
+  return result;
+}
+
 async function switchRepository(vscode, root, destination, options) {
   let handoff;
   try {
@@ -499,6 +513,9 @@ async function switchRepository(vscode, root, destination, options) {
       }
     });
   } catch (error) {
+    if (error.code === 'SWEETIEBOT_CODEX_IDENTITY_TIMEOUT' && !handoff) {
+      return openAfterCodexIdentityTimeout(vscode, destination, options);
+    }
     if (handoff) await vscode.commands.executeCommand('sweetiebot.codex.resumeWorkspaceHandoff',
       { ...handoff, destination: root }).catch(() => {});
     throw error;
@@ -659,6 +676,14 @@ async function routeBranch(vscode, repository, { branch, create = false, adoptEx
         }
         return handoff && { ...handoff, destination };
       }
+    }).catch(async error => {
+      if (error.code !== 'SWEETIEBOT_CODEX_IDENTITY_TIMEOUT' || handoff) throw error;
+      // The worktree already exists. Register it for managed cleanup but do
+      // not copy or remove pending files while the source chat may be active.
+      await fs.writeFile(path.join(directory, '.sweetiebot-workspace.json'), JSON.stringify({
+        version: 1, kind: 'topic-worktree', repositories: [path.basename(original)]
+      }, null, 2) + '\n');
+      return openAfterCodexIdentityTimeout(vscode, destination, { ...options, branch }, Boolean(recovery));
     });
     opened = true;
     // In VS Code, the active workspace observer owns cleanup. The outgoing

@@ -54,7 +54,18 @@ async function prepareCodexHandoff(vscode, from) {
   if (saved?.scope && attachments?.scope && (saved.scope !== attachments.scope || saved.generation !== attachments.generation)) {
     throw Error('The branch changed while capturing the Codex draft. Retry the checkout switch.');
   }
-  const plan = await vscode.commands.executeCommand('sweetiebot.codex.prepareWorkspaceHandoff', { from });
+  let plan;
+  try {
+    plan = await vscode.commands.executeCommand('sweetiebot.codex.prepareWorkspaceHandoff', { from });
+  } catch (error) {
+    // Only the read-only identity lookup timeout is eligible for opening a
+    // separate window. Do not mask failures to stop or identify an active turn.
+    // Match the installed host's existing message across extension versions.
+    if (error?.message === 'Codex chat identification timed out. Reload this window and retry the branch switch.') {
+      throw Object.assign(new Error(error.message), { code: 'SWEETIEBOT_CODEX_IDENTITY_TIMEOUT' });
+    }
+    throw error;
+  }
   const composerDrafts = saved?.atoms && handoffDraftAtoms(saved.atoms, plan?.threadId);
   const draft = composerDrafts && plan?.threadId ? null : saved?.draft ?? null;
   const attachmentDrafts = composerDrafts?.[attachmentsAtom] ?? (attachments?.enabled ? attachments.drafts : undefined);
