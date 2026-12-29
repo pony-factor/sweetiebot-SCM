@@ -123,6 +123,22 @@ class AiWrapperTests(unittest.TestCase):
                 self.assertTrue((home / "runtime/wrapper-dependencies.py").is_file())
                 wrapper_dependencies.validate_imports(home / "runtime")
 
+    def test_install_refreshes_stale_detached_runtime_without_pending_jobs(self):
+        import background_commit
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp) / "commit-jobs"
+            with patch.dict(os.environ, {"SWEETIEBOT_COMMIT_JOBS": str(home)}):
+                script = background_commit.runtime()
+                self.assertFalse(install.background_runtime_needs_refresh())
+                script.write_text("# old runtime")
+                self.assertTrue(install.background_runtime_needs_refresh())
+                with patch.object(wrapper_dependencies, "validate_imports") as validate, \
+                        patch.object(install.subprocess, "Popen") as launch:
+                    self.assertTrue(install.resume_stalled_background_jobs())
+                    validate.assert_called_once_with(home / "runtime")
+                    launch.assert_not_called()
+                self.assertFalse(install.background_runtime_needs_refresh())
+
     def test_install_ignores_untrusted_stale_job_entries(self):
         with tempfile.TemporaryDirectory() as tmp:
             home = Path(tmp) / "commit-jobs"

@@ -377,7 +377,9 @@ def main():
         assert page.eval_on_selector('#footer', 'el=>el.getBoundingClientRect().height<150 && el.getBoundingClientRect().width<200'), 'React cannot restore the oversized empty footer'
         # The new webview initially requests the live opt-in state; the
         # read request is harmless and does not mean work was submitted.
-        page.evaluate('window.messages=[]')
+        # The fixture's absolute reset is 10:26 PM; start before it regardless
+        # of the CI runner's wall clock or time zone.
+        page.evaluate('window.messages=[];Date.now=()=>new Date(2026,0,1,22,25,0).getTime()')
         page.add_script_tag(content=(ROOT / 'assets/codex/rate-limit-continuation.js').read_text())
         page.evaluate("scmToolkitInstallRateLimitContinuation({postMessage:m=>messages.push(m)},()=> 'test-thread')")
         assert page.get_by_role('button', name='Continue unanswered work at reset').count() == 0
