@@ -25,6 +25,8 @@ REFRESH_START = '\n/* sweetiebot-github-pr-refresh:start */\n'
 REFRESH_END = '\n/* sweetiebot-github-pr-refresh:end */\n'
 CHECKOUT_START = '\n/* sweetiebot-github-pr-checkout:start */\n'
 CHECKOUT_END = '\n/* sweetiebot-github-pr-checkout:end */\n'
+ASSOCIATION_START = '\n/* sweetiebot-github-pr-association:start */\n'
+ASSOCIATION_END = '\n/* sweetiebot-github-pr-association:end */\n'
 DESCRIPTION_START = '\n/* sweetiebot-github-pr-description:start */\n'
 DESCRIPTION_END = '\n/* sweetiebot-github-pr-description:end */\n'
 DESCRIPTION = re.compile(
@@ -266,6 +268,74 @@ def transform_checkout(source, remove=False):
     return source + CHECKOUT_START + '/* edit:' + json.dumps(edits) + ' */' + CHECKOUT_END
 
 
+def transform_association(source, remove=False):
+    """Prevent same-owner forks being mistaken for the branch's actual head repository.
+
+    The native fork-trust checks and explicit PR checkouts remain unchanged.
+    """
+    if source.count(ASSOCIATION_START) != source.count(ASSOCIATION_END) or source.count(ASSOCIATION_START) > 1:
+        raise ValueError('Incomplete GitHub PR association patch; refusing to overwrite it.')
+    if ASSOCIATION_START in source:
+        before, remainder = source.split(ASSOCIATION_START)
+        metadata, after = remainder.split(ASSOCIATION_END)
+        edits = json.loads(metadata.removeprefix('/* edits:').removesuffix(' */'))
+        source = before + after
+        for original, replacement in reversed(edits):
+            if source.count(replacement) != 1:
+                raise ValueError('GitHub PR association patch changed; refusing to overwrite it.')
+            source = source.replace(replacement, original, 1)
+    if remove or 'Trust was revoked for {0} while pull request #{1} is checked out.' not in source:
+        return source
+    ident = r'[\w$]+'
+    signature = list(re.finditer(r'async getPullRequestForBranch\((' + ident + r'),(' +
+                                 ident + r'),(' + ident + r')=!1\)\{', source))
+    if len(signature) != 1:
+        raise ValueError('Unsupported GitHub PR association build: expected one method.')
+    method = signature[0]
+    owner = method[2]
+    # The GraphQL adapter sets repo.name to refName, not repository name.
+    # Compare its canonical cloneUrl against the expected repository URL.
+    matches = list(re.finditer(
+        r'\.filter\((' + ident + r')=>\1\.head&&(' + ident + r')\(\1\.head\.repo\.owner,' +
+        re.escape(owner) + r'\)===0\)', source[method.end():method.end() + 2000]))
+    if len(matches) != 1:
+        raise ValueError('Unsupported GitHub PR association build: expected one head-owner filter.')
+    match = matches[0]
+    pr = match[1]
+    expected = 'sweetiebotExpectedHeadUrl'
+    original = match.group()
+    if source.count(original) != 1:
+        raise ValueError('Unsupported GitHub PR association build: ambiguous head-owner filter.')
+    comparison = (
+        '&&typeof ' + expected + '==="string"&&' + expected + '.length>0&&typeof ' + pr + '.head.repo.cloneUrl==="string"&&'
+        + pr + r'.head.repo.cloneUrl.replace(/\/+$/,"").toLowerCase()==='
+        + expected + r'.replace(/\/+$/,"").toLowerCase()'
+    )
+    if expected in source:
+        raise ValueError('Unsupported GitHub PR association build: conflicting identifier.')
+    edits = [(method.group(), method.group()[:-2] + ',' + expected + '){'),
+             (original, original[:-1] + comparison + ')')]
+    # All three upstream consumers must supply the canonical expected identity.
+    # Leave an unknown version unpatched rather than partially changing lookup.
+    stack = list(re.finditer(r'this\.getPullRequestForBranch\((' + ident + r'),this\.remote\.owner,!0\)', source))
+    remote = list(re.finditer(r'(' + ident + r')\.getPullRequestForBranch\((' + ident + r'),(' +
+                              ident + r')\.owner\.login\)', source))
+    if len(stack) != 1 or len(remote) != 2 or source.count('.getPullRequestForBranch(') != 3:
+        raise ValueError('Unsupported GitHub PR association build: expected all three callers.')
+    original = stack[0].group()
+    expected_url = (r'this.remote.normalizedHost.replace(/\/+$/,"")+"/"+this.remote.owner+"/"+'
+                    'this.remote.repositoryName')
+    edits.append((original, original[:-1] + ',' + expected_url + ')'))
+    for call in remote:
+        original = call.group()
+        edits.append((original, original[:-1] + ',!1,' + call[3] + '.html_url)'))
+    for original, replacement in edits:
+        if source.count(original) != 1:
+            raise ValueError('Unsupported GitHub PR association build: ambiguous edit.')
+        source = source.replace(original, replacement, 1)
+    return source + ASSOCIATION_START + '/* edits:' + json.dumps(edits) + ' */' + ASSOCIATION_END
+
+
 def patch_files(extension_path=None, remove=False):
     candidates = ([Path(extension_path)] if extension_path else
                   sorted((Path.home() / '.vscode/extensions').glob('github.vscode-pull-request-github-*')))
@@ -277,7 +347,7 @@ def patch_files(extension_path=None, remove=False):
             if not path.is_file():
                 continue
             old = path.read_text(encoding="utf-8")
-            markers = (CHECKOUT_START, START, REFRESH_START, DESCRIPTION_START, github_pr_reactions.CSP_START, github_pr_reactions.WEBVIEW_START)
+            markers = (CHECKOUT_START, START, REFRESH_START, DESCRIPTION_START, ASSOCIATION_START, github_pr_reactions.CSP_START, github_pr_reactions.WEBVIEW_START)
             if remove and not any(marker in old for marker in markers):
                 continue
             # Existing guarded patches must always unpatch cleanly. An unrelated
@@ -285,6 +355,8 @@ def patch_files(extension_path=None, remove=False):
             stripped = (github_pr_reactions.transform_csp(old, remove=True) if kind == 'host'
                         else github_pr_reactions.transform_webview(old, remove=True))
             stripped = transform_checkout(transform_description(transform_refresh(stripped, remove=True), remove=True), remove=True) if kind == 'host' else stripped
+            if kind == 'host':
+                stripped = transform_association(stripped, remove=True)
             try:
                 new = transform(stripped, kind, remove)
             except ValueError:
@@ -299,6 +371,12 @@ def patch_files(extension_path=None, remove=False):
                     if CHECKOUT_START in old:
                         raise
                     print(f'Warning: unsupported GitHub PR checkout in {path.name}; skipping workspace routing.')
+                try:
+                    new = transform_association(new)
+                except ValueError:
+                    if ASSOCIATION_START in old:
+                        raise
+                    print(f'Warning: unsupported GitHub PR association in {extension.name}/dist/{filename}; preserving native matching.')
                 try:
                     new = transform_description(new)
                 except ValueError:
