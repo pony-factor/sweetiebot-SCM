@@ -18,6 +18,7 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
+from platform_paths import background_process_options
 import sys
 import tempfile
 import urllib.parse
@@ -29,7 +30,7 @@ REAL_GIT = os.environ.get("SCM_TOOLKIT_REAL_GIT", "git" if os.name == "nt" else 
 
 def run(*args, input=None, env=None, check=True):
     result = subprocess.run(args, input=input, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                            env=env, timeout=60)
+                            env=env, timeout=60, **background_process_options())
     if check and result.returncode:
         raise RuntimeError(result.stderr.decode().strip() or 'Git operation failed.')
     return result

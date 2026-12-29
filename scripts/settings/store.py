@@ -20,7 +20,7 @@ import sys
 from contextvars import ContextVar
 from pathlib import Path
 
-from platform_paths import sweetiebot_data
+from platform_paths import sweetiebot_data, background_process_options
 from codex_composer_layout import DEFAULT_LAYOUT_JSON as CODEX_LAYOUT_DEFAULT_JSON
 from message_bar import DEFAULT_MESSAGE_BAR_LAYOUT_JSON, MESSAGE_BAR_VISIBILITY_SETTINGS, parse_message_bar_layout
 
@@ -246,6 +246,7 @@ def _global_config(*args):
     return subprocess.run(
         ["git", "config", "--global", *args],
         capture_output=True, text=True, encoding="utf-8", cwd=Path.home(),
+        **background_process_options(),
     )
 
 
@@ -314,6 +315,7 @@ def migrate_legacy_git_settings():
         removed = subprocess.run(
             ["git", "config", "--file", filename, "--unset-all", key],
             capture_output=True, text=True, encoding="utf-8", cwd=Path.home(),
+            **background_process_options(),
         )
         if removed.returncode not in (0, 5):
             raise RuntimeError(f"Unable to remove migrated {key}: {removed.stderr.strip()}")
@@ -447,6 +449,7 @@ def persist_message_bar_layout(settings):
     result = subprocess.run(
         ["git", "config", "--global", key, str(settings["messageBarLayout"])],
         capture_output=True, text=True, encoding="utf-8", cwd=Path.home(),
+        **background_process_options(),
     )
     if result.returncode != 0:
         raise RuntimeError("Unable to save the message bar layout: " + result.stderr.strip())

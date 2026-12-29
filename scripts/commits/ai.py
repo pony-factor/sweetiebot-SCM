@@ -19,7 +19,7 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from functools import wraps, lru_cache
 import file_lock as fcntl
-from platform_paths import commit_jobs_directory
+from platform_paths import commit_jobs_directory, background_process_options
 import secrets
 import json
 import os
@@ -191,6 +191,7 @@ def git_output(*args: str) -> str:
         text=True,
         encoding="utf-8",
         errors="replace",
+        **background_process_options(),
     )
     return result.stdout
 
@@ -204,6 +205,7 @@ def git_bytes(
         check=False,
         capture_output=True,
         input=input_data,
+        **background_process_options(),
     )
 
 
@@ -242,6 +244,7 @@ def git_config_bool(key: str, default: bool) -> bool:
         check=False,
         capture_output=True,
         text=True,
+        **background_process_options(),
     )
     if result.returncode != 0:
         return default
@@ -254,6 +257,7 @@ def git_config_string(key: str, default: str) -> str:
         check=False,
         capture_output=True,
         text=True,
+        **background_process_options(),
     )
     if result.returncode != 0:
         return default
@@ -1455,6 +1459,7 @@ def choose_bug_emoji(choices: list[str]) -> str:
             result = subprocess.run(
                 [REAL_GIT, *GIT_GLOBAL_ARGS, "config", "--local", "--replace-all", key, selected],
                 check=False, capture_output=True, text=True,
+                **background_process_options(),
             )
             if result.returncode:
                 log_event("commit_title", "branch_emoji_save_failed", outcome="fallback")
@@ -2830,13 +2835,13 @@ def main() -> None:
                 # message finalization, so its placeholder cannot escape repair.
                 from background_commit import fork_branch, MARKER, queue_entries
                 meta = subprocess.run([REAL_GIT, *GIT_GLOBAL_ARGS, 'rev-parse', '--absolute-git-dir'],
-                                      capture_output=True, text=True)
+                                      capture_output=True, text=True, **background_process_options())
                 if meta.returncode == 0 and queue_entries(Path(meta.stdout.strip()) / MARKER):
                     wait_for_completion(REAL_GIT, GIT_GLOBAL_ARGS)
-                    root = subprocess.check_output([REAL_GIT, *GIT_GLOBAL_ARGS, 'rev-parse', '--show-toplevel'], text=True).strip()
-                    head = subprocess.check_output([REAL_GIT, *GIT_GLOBAL_ARGS, 'symbolic-ref', '--quiet', 'HEAD'], text=True).strip()
+                    root = subprocess.check_output([REAL_GIT, *GIT_GLOBAL_ARGS, 'rev-parse', '--show-toplevel'], text=True, **background_process_options()).strip()
+                    head = subprocess.check_output([REAL_GIT, *GIT_GLOBAL_ARGS, 'symbolic-ref', '--quiet', 'HEAD'], text=True, **background_process_options()).strip()
                     source = subprocess.check_output([REAL_GIT, *GIT_GLOBAL_ARGS, 'rev-parse', '--verify',
-                                                      (args[2] if len(args) == 3 else 'HEAD') + '^{commit}'], text=True).strip()
+                                                      (args[2] if len(args) == 3 else 'HEAD') + '^{commit}'], text=True, **background_process_options()).strip()
                     # An explicit start point must already be finalized. Only
                     # implicit HEAD forks can subscribe to unfinished ancestry;
                     # copying a named provisional branch would strand its title.

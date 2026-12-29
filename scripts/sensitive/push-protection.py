@@ -30,7 +30,7 @@ importaliases.install()
 import file_lock as fcntl
 
 from sensitive_commit_scan import SAFE_ENV, read_rules, scan_gitleaks
-from platform_paths import pipe_readable
+from platform_paths import pipe_readable, background_process_options
 from sensitive_cache import ObjectScanner, ScanCache, object_fingerprint
 from sensitive_context import classify
 from sensitive_media import MEDIA_BYTES, media_kind, scan_media, scan_visuals
@@ -74,7 +74,7 @@ class ProtectionIncomplete(RuntimeError):
 
 def git_read(real_git, args, env, *, input=None, timeout=15, cwd=None):
     result = subprocess.run([real_git, *args], env=env, cwd=cwd, input=input, stdout=subprocess.PIPE,
-                            stderr=subprocess.DEVNULL, check=False, timeout=timeout)
+                            stderr=subprocess.DEVNULL, check=False, timeout=timeout, **background_process_options())
     if result.returncode:
         raise ProtectionIncomplete('could not read the outgoing Git objects')
     return result.stdout
@@ -162,7 +162,7 @@ def git_paths(real_git, args, env, revisions=()):
         input.write(b''.join(oid + b'\n' for oid in revisions))
         input.seek(0)
         with subprocess.Popen([real_git, *args], env=env, stdin=input, stdout=subprocess.PIPE,
-                              stderr=subprocess.DEVNULL) as process, (
+                              stderr=subprocess.DEVNULL, **background_process_options()) as process, (
                                   nullcontext() if os.name == "nt" else selectors.DefaultSelector()) as selector:
             if selector is not None:
                 selector.register(process.stdout, selectors.EVENT_READ)
@@ -1109,7 +1109,7 @@ def protected_arguments(real_git, args, directory, env, cwd=None):
     if recurse is None:
         for name, boolean in (('push.recurseSubmodules', ()), ('submodule.recurse', ('--type=bool',))):
             configured = subprocess.run([real_git, *args[:index], 'config', *boolean, '--get', name],
-                                        cwd=cwd, env=env, capture_output=True, text=True, timeout=10)
+                                        cwd=cwd, env=env, capture_output=True, text=True, timeout=10, **background_process_options())
             if configured.returncode == 0:
                 recurse = configured.stdout.strip().lower()
                 break
@@ -1165,7 +1165,7 @@ def hook(real_git, directory, original_policy, remote, url, originating_checkout
         # temporary hooksPath last. Preserve the preceding effective value.
         env = os.environ.copy()
         paths = subprocess.run([real_git, 'config', '--null', '--get-all', 'core.hooksPath'], env=env,
-                               capture_output=True, check=False, timeout=10)
+                               capture_output=True, check=False, timeout=10, **background_process_options())
         values = [part for part in paths.stdout.split(b'\0') if part]
         while values:
             candidate = Path(os.fsdecode(values[-1]))

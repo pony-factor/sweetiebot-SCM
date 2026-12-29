@@ -27,7 +27,7 @@ function registerCloudRepoSync(vscode, context) {
     previous = enabled;
     const child = spawn(resolvePythonExecutable(), [script, ...action,
       '--register', ...folders],
-      { stdio: ['ignore', 'ignore', 'pipe'] });
+      { windowsHide: true, stdio: ['ignore', 'ignore', 'pipe'] });
     let errors = '';
     child.stderr.on('data', data => { errors += String(data).slice(0, 1000); });
     child.on('error', error => output.appendLine('Configuration failed: ' + error.message));

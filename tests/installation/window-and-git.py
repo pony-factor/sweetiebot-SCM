@@ -59,6 +59,45 @@ class WindowAndGitTransformTests(unittest.TestCase):
             self.assertEqual(patched.count('windowsHide:true'), 2)
             self.assertEqual(install.transform_git_windows_hide(patched), patched)
             self.assertEqual(install.transform_git_windows_hide(patched, remove=True), source)
+            legacy = ('a.spawn(i,["--version"]/* sweetiebot-git-probe */,{windowsHide:true});'
+                      'a.spawn(this.path,e,{/* sweetiebot-git-command */windowsHide:true,...t})')
+            self.assertEqual(install.transform_git_windows_hide(legacy), patched)
+            self.assertEqual(install.transform_git_windows_hide(legacy, remove=True), source)
+        javascript = ('const assert = require("node:assert/strict"); '
+                      'const a = {spawn(program,args,opts){return opts;}}; '
+                      'const e = ["status"], t = {windowsHide:false,cwd:"repo"}; '
+                      'assert.deepEqual((function(){return ' + patched.split(";")[1] +
+                      ';}).call({path:"git"}),{windowsHide:true,cwd:"repo"});')
+        result = subprocess.run(["node", "-e", javascript], capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_windows_background_git_launches_preserve_foreground_passthrough(self):
+        import ai_commit
+        import background_commit
+        import platform_paths
+        import sweetiebot_async_commit
+        from types import SimpleNamespace
+        flag = 0x08000000
+        with patch.object(platform_paths.sys, "platform", "win32"), \
+             patch.object(subprocess, "CREATE_NO_WINDOW", flag, create=True), \
+             patch.object(subprocess, "run", return_value=SimpleNamespace(returncode=0, stdout="ok", stderr="")) as run, \
+             patch.object(subprocess, "Popen", return_value=SimpleNamespace(pid=123)) as launch:
+            self.assertEqual(platform_paths.background_process_options(creationflags=0x200,
+                env={"fixture":"preserved"}), {"creationflags":flag|0x200,"env":{"fixture":"preserved"}})
+            self.assertEqual(ai_commit.git_output("status"), "ok")
+            self.assertEqual(run.call_args.kwargs["creationflags"], flag)
+            self.assertEqual(background_commit.git("status", creationflags=0x200), "ok")
+            self.assertEqual(run.call_args.kwargs["creationflags"], flag|0x200)
+            background_commit.launch_job("fixture-job", script="fixture-script")
+            self.assertEqual(launch.call_args.kwargs["creationflags"], flag)
+            sweetiebot_async_commit.command("git", [], "status", capture_output=True)
+            self.assertEqual(run.call_args.kwargs["creationflags"], flag)
+            sweetiebot_async_commit.command("git", [], "commit", "-m", "foreground")
+            self.assertNotIn("creationflags", run.call_args.kwargs)
+        with patch.object(platform_paths.sys, "platform", "linux"):
+            self.assertEqual(platform_paths.background_process_options(creationflags=7), {"creationflags":7})
+            self.assertEqual(platform_paths.background_process_options(), {})
+
 
     def test_native_staging_patch_round_trips_both_git_layouts(self):
         marker = "/* sweetiebot-native-staging:start */"

@@ -73,7 +73,7 @@ async function runKefaniaAttempt(repositoryPath, input, { botOnly = false, perso
     repositoryPath, headRepository: input?.headRepository });
   return new Promise((resolve, reject) => {
     const child = spawn('node', [__filename, runner],
-      { cwd: repositoryPath, env, stdio: ['pipe', 'pipe', 'pipe'] });
+      { windowsHide: true, cwd: repositoryPath, env, stdio: ['pipe', 'pipe', 'pipe'] });
     let output = '', error = '';
     child.stdout.on('data', chunk => { output += chunk; });
     child.stderr.on('data', chunk => { error = (error + chunk).slice(-4000); });
@@ -131,7 +131,7 @@ async function runKefaniaPonyCache(repositoryPath, input) {
       resolve(result);
     };
     const child = spawn('node', [runner], {
-      cwd: repositoryPath,
+      windowsHide: true, cwd: repositoryPath,
       env: { ...stripAppSecrets(), PATH: [process.env.PATH, '/opt/homebrew/bin', '/usr/local/bin'].filter(Boolean).join(path.delimiter) },
       stdio: ['pipe', 'pipe', 'ignore']
     });
