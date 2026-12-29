@@ -11,6 +11,8 @@ for _sb_parent in _sb_path(__file__).resolve().parents:
         importaliases.install()
         break
 
+import contextlib
+import io
 import json
 import subprocess
 import tempfile
@@ -200,8 +202,9 @@ class Panel { getStackRecommendationKey(model){return model.number} PATCHED }
 '''
         stacked = source.replace('this._item=e,',
                                  'const same=!!this._item&&this.getStackRecommendationKey(this._item)===this.getStackRecommendationKey(e);this._item=e,')
-        for variant in (source, stacked):
-            with self.subTest(stacked=variant == stacked):
+        # Official 0.168–0.174 builds use two var declarations.
+        for variant in (source, stacked, source.replace('var t,i,r;', 'var t,i;')):
+            with self.subTest(variant=variant):
                 transformed = github_pr.transform_description(variant)
                 self.assertEqual(github_pr.transform_description(transformed), transformed)
                 self.assertEqual(github_pr.transform_description(transformed, remove=True), variant)
@@ -334,9 +337,6 @@ async function check(body, configured, deletes) {
 
     def test_shared_and_sticky_number_links_each_open_once_in_0180(self):
         source = 'const title=({' + TITLE_LINK_0180 + '}),sticky=({' + STICKY_LINK_0180 + '});'
-        patched = github_pr.transform(source, 'webview')
-        self.assertEqual(github_pr.transform(patched, 'webview'), patched)
-        self.assertEqual(github_pr.transform(patched, 'webview', remove=True), source)
         for invalid in (TITLE_LINK_0180, STICKY_LINK_0180, source + source):
             with self.assertRaises(ValueError):
                 github_pr.transform(invalid, 'webview')
@@ -363,8 +363,29 @@ const [nativeTitle]=links(undefined);
 assert.equal(nativeTitle.href,url,'shared title without callback keeps native navigation');
 assert.equal(nativeTitle.onClick,undefined);
 nativeTitle.onKeyDown({key:'Enter',preventDefault(){throw new Error('native navigation was blocked')}});
-'''.replace('PATCHED', patched)
-        subprocess.run(['node', '-'], input=script.encode('utf-8'), check=True)
+'''
+        # Official 0.168.0 used both number links without stopPropagation.
+        for variant in (source, source.replace('event.stopPropagation(),', '')):
+            with self.subTest(variant=variant):
+                patched = github_pr.transform(variant, 'webview')
+                self.assertEqual(github_pr.transform(patched, 'webview'), patched)
+                self.assertEqual(github_pr.transform(patched, 'webview', remove=True), variant)
+                subprocess.run(['node', '-'], input=script.replace('PATCHED', patched).encode('utf-8'), check=True)
+
+    def test_unknown_bundle_warnings_identify_extension_and_asset(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            extension = Path(temporary) / 'github.vscode-pull-request-github-unknown'
+            for filename in ('extension.js', 'browser/extension.js', 'webview-pr-description.js'):
+                asset = extension / 'dist' / filename
+                asset.parent.mkdir(parents=True, exist_ok=True)
+                asset.write_text('/* unknown bundle */')
+            warnings = io.StringIO()
+            with contextlib.redirect_stdout(warnings):
+                edits = github_pr.patch_files(extension)
+            self.assertEqual(len(edits), 3)
+            self.assertTrue(all(old == updated for _, old, updated in edits))
+            for filename in ('extension.js', 'browser/extension.js', 'webview-pr-description.js'):
+                self.assertIn(f'{extension.name}/dist/{filename};', warnings.getvalue())
 
     def test_number_link_uses_one_opener_and_retains_keyboard_support(self):
         patched = github_pr.transform(LINK, 'webview').split(github_pr.START)[0]
