@@ -8,9 +8,17 @@ function scmToolkitIsSingleRoot(workspace, roots) {
 function scmToolkitRequestIndependentWorkspaceTrust(localUserHome, requests) {
     // Derive the only permitted target inside the workbench. Command arguments
     // cannot redirect this request to a different folder or grant trust silently.
-    const uri = localUserHome.with({
-        path: localUserHome.path.replace(/\/$/, '') + '/Library/Application Support/Sweetiebot/Workspaces'
-    });
+    const nativeProcess = globalThis.vscode?.process;
+    let location = { path: localUserHome.path.replace(/\/$/, '') + '/Library/Application Support/Sweetiebot/Workspaces' };
+    if (nativeProcess?.platform === 'win32') {
+        const local = nativeProcess.env?.LOCALAPPDATA?.replace(/\\/g, '/');
+        const drive = local?.match(/^([A-Za-z]:)\//);
+        const unc = local?.match(/^\/\/([^/]+)(\/[^/]+(?:\/.*)?)$/);
+        if (drive) location = { authority: '', path: '/' + local.replace(/\/+$/, '') + '/Sweetiebot/Workspaces' };
+        else if (unc) location = { authority: unc[1], path: unc[2].replace(/\/+$/, '') + '/Sweetiebot/Workspaces' };
+        else location = { path: localUserHome.path.replace(/\/$/, '') + '/AppData/Local/Sweetiebot/Workspaces' };
+    }
+    const uri = localUserHome.with(location);
     return requests.requestResourcesTrust({
         uri,
         message: 'Sweetiebot uses this parent folder for independent workspaces. ' +

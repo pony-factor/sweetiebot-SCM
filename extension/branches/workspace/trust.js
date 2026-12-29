@@ -1,19 +1,42 @@
 'use strict';
 
 const fs = require('node:fs/promises');
+const { existsSync } = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 
 const TRUST_SETUP_COMMAND = 'sweetiebot.configureIndependentWorkspaceTrust';
-const TRUST_SETUP_SEEN_KEY = 'scmToolkit.independentWorkspaceTrustSetupSeen.v3';
+const TRUST_SETUP_SEEN_KEY = 'scmToolkit.independentWorkspaceTrustSetupSeen.' +
+  (process.platform === 'win32' ? 'v4' : 'v3');
 const REQUEST_PARENT_TRUST_COMMAND = 'sweetiebot.requestIndependentWorkspaceTrust';
 let firstRunInFlight;
 
-function independentWorkspaceParent() {
-  const data = process.platform === 'win32'
-    ? path.join(os.homedir(), 'AppData', 'Local')
-    : path.join(os.homedir(), 'Library', 'Application Support');
-  return path.join(data, 'Sweetiebot', 'Workspaces');
+function independentWorkspaceParent(platform = process.platform, home = os.homedir(),
+  localAppData = process.env.LOCALAPPDATA) {
+  if (platform === 'win32') {
+    // LOCALAPPDATA may be redirected. Match Python's workspace directory rather
+    // than assuming it is always underneath USERPROFILE.
+    const data = localAppData && /^(?:[A-Za-z]:[\\/]|[\\/]{2}[^\\/]+[\\/][^\\/]+)/.test(localAppData)
+      ? localAppData : path.win32.join(home, 'AppData', 'Local');
+    return path.win32.join(data, 'Sweetiebot', 'Workspaces');
+  }
+  return path.join(home, 'Library', 'Application Support', 'Sweetiebot', 'Workspaces');
+}
+
+function workspaceOwnershipDatabase(platform = process.platform, home = os.homedir(),
+  localAppData = process.env.LOCALAPPDATA, exists = existsSync) {
+  const parent = independentWorkspaceParent(platform, home, localAppData);
+  const paths = platform === 'win32' ? path.win32 : path;
+  const current = paths.join(paths.dirname(parent), 'worktree-ownership.sqlite3');
+  if (platform !== 'win32') return current;
+  // Preserve one ownership registry if a previously hardcoded HOME-relative
+  // location exists. Never copy a live SQLite database to a second location.
+  const legacy = paths.join(home, 'AppData', 'Local', 'Sweetiebot', 'worktree-ownership.sqlite3');
+  if (legacy.toLowerCase() !== current.toLowerCase() && exists(legacy)) {
+    if (exists(current)) throw new Error('Two Sweetiebot worktree ownership registries exist. Close all Sweetiebot windows and reconcile the registries before opening another checkout.');
+    return legacy;
+  }
+  return current;
 }
 
 // The workbench opens VS Code's native resource-trust dialog for the fixed
@@ -58,7 +81,7 @@ function registerIndependentWorkspaceTrustCommand(vscode, context) {
 }
 
 module.exports = {
-  TRUST_SETUP_COMMAND, TRUST_SETUP_SEEN_KEY, REQUEST_PARENT_TRUST_COMMAND, independentWorkspaceParent,
+  TRUST_SETUP_COMMAND, TRUST_SETUP_SEEN_KEY, REQUEST_PARENT_TRUST_COMMAND, independentWorkspaceParent, workspaceOwnershipDatabase,
   showIndependentWorkspaceTrustSetup, promptForIndependentWorkspaceTrust,
   registerIndependentWorkspaceTrustCommand
 };
