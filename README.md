@@ -27,6 +27,17 @@ Windows Task Scheduler handles background commit recovery and optional repositor
 
 Run `python scripts/install.py --uninstall` with VS Code closed to remove the installation.
 
+### Optional Swift development on Windows
+
+Swift runs natively on Windows; WSL is not required. Sweetiebot itself does not require Swift on Windows, but developers working on portable Swift code can install the toolchain. Enable Developer Mode in Windows Settings, then install the required Visual Studio C++ tools and Windows SDK, followed by Swift, from PowerShell:
+
+```powershell
+winget install --id Microsoft.VisualStudio.2022.Community --exact --force --custom "--add Microsoft.VisualStudio.Component.Windows11SDK.22621 --add Microsoft.VisualStudio.Component.VC.Tools.x86.x64 --add Microsoft.VisualStudio.Component.VC.Tools.ARM64" --source winget
+winget install --id Swift.Toolchain -e --source winget
+```
+
+If Visual Studio is already installed, use its installer to add any missing components instead. Restart VS Code, install the official Swift extension, and verify the toolchain in a new terminal with `swift --version`. See the [Swift Windows installation guide](https://www.swift.org/install/windows/) for current requirements. Apple-specific components, including Sweetiebot's Core ML bridge and macOS installer app, still require macOS.
+
 ## Docs
 > [!IMPORTANT]
 > Sweetiebot patches installed VS Code workbench files and certain supported extensions. VS Code updates may replace patches, unsupported versions may be refused, and VS Code can show an installation-integrity warning. Review changes before installing, and only trust repositories and workspace roots you control.
