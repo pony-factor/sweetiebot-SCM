@@ -10,7 +10,7 @@ TEST = "tests/branches/worktree-ownership.js"
 HELPER = "extension/branches/workspace/ownership.py"
 GUARD = "if not shared or action == \"maintenance\" or kind == \"maintenance\":"
 DEPENDENCIES = [
-    TEST, HELPER, "extension/ui/python-runtime.js",
+    TEST, HELPER, "extension/ui/python-runtime.js", "extension/ui/platform-paths.js",
     *("extension/branches/workspace/" + file for file in ("ownership.js", "layout.js", "trust.js", "prune.js")),
 ]
 
