@@ -28,7 +28,11 @@ test("standalone renders three stages and sends only scoped stage actions", () =
   vm.runInNewContext(fs.readFileSync(path.join(__dirname, "../../../components/scm/view.js"), "utf8"), {
     document: { createElement: element, getElementById: byId },
     window: { addEventListener(_name, listener) { receive = data => listener({ data }); } },
-    acquireVsCodeApi: () => ({ postMessage: value => messages.push(value), getState() {}, setState() {} })
+    acquireVsCodeApi: () => ({
+      postMessage: value => messages.push(value),
+      getState: () => ({ drafts: { '["/repo","work"]': "Old message" } }),
+      setState() {}
+    })
   });
   const root = "/repo";
   const state = { type: "state", roots: [root], root, branch: "work", detached: false,
@@ -40,6 +44,7 @@ test("standalone renders three stages and sends only scoped stage actions", () =
     ] }
   };
   receive(state);
+  assert.equal(byId("message").value, "");
   assert.equal(byId("plainStaged").hidden, true);
   assert.equal(byId("commit").hidden, true);
   assert.equal(byId("both").disabled, true);

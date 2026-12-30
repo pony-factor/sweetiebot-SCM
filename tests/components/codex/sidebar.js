@@ -132,7 +132,10 @@ function testRenderer() {
   assert.deepEqual(posted.at(-1), { type: "attachSelection", key: "b" });
   el("commit").onclick();
   assert.deepEqual(posted.at(-1), { type: "scm", action: "commit" });
-  receiveState([a, { ...b, scmAttributed: true }]);
+  receiveState([a, { ...b, scmAttributed: true, scmPending: true }]);
+  assert.equal(el("commitAttributed").disabled, true);
+  receiveState([{ ...a, configuring: true }, { ...b, scmAttributed: true }]);
+  assert.equal(el("commitAttributed").disabled, false);
   assert.equal(el("commitAttributed").hidden, false);
   el("commitAttributed").onclick();
   assert.deepEqual(posted.at(-1), { type: "scm", action: "commitAttributed", key: "b" });

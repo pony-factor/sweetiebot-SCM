@@ -272,7 +272,6 @@ async function replaceRepository(vscode, root, destination, options) {
   return duringEditorCheckoutSwitch(vscode, async () => {
     return openFolders(vscode, folders, { ...options, async prepare(target) {
       const handoff = await options.prepare?.(target);
-      await require('./commit-drafts').preserveCommitDraft(vscode, root, destination, options.commitDraftValue);
       const editorTransition = {};
       const editors = await moveRepositoryEditors(vscode, root, destination, { transition: editorTransition });
       return { handoff, editors, editorTransition };
@@ -554,9 +553,6 @@ async function routeBranch(vscode, repository, { branch, create = false, adoptEx
   if (!repository.rootUri?.fsPath || !branch || !vscode.workspace?.workspaceFolders?.length) return false;
   await assertWindowOwnership(vscode);
   const root = await fs.realpath(repository.rootUri.fsPath);
-  if (!Object.hasOwn(options, 'commitDraftValue') && typeof repository.inputBox?.value === 'string')
-    options.commitDraftValue = repository.inputBox.value;
-  await require('./commit-drafts').preserveCommitDraft(vscode, root, undefined, options.commitDraftValue);
   let original = await originalRepository(root, options);
   const current = await run(['-C', root, 'branch', '--show-current']);
   if (branch === 'main') {

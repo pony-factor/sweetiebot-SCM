@@ -403,7 +403,7 @@ function webviewMain(document = globalThis.document, window = globalThis.window,
     byId("close").disabled ||= Boolean(tab?.configuring || tab?.queueSaving || queue.length || tab?.recovery);
     for (const id of ["scm", "commit", "settings"]) byId(id).disabled = !available;
     byId("commitAttributed").hidden = !tab?.scmAttributed;
-    byId("commitAttributed").disabled = !available || !tab?.scmAttributed || tabs.some(t => t.busy || t.starting || t.configuring);
+    byId("commitAttributed").disabled = !available || !tab?.scmAttributed || Boolean(tab.scmPending);
   }
 
   byId("olderMessages").onclick = () => {
