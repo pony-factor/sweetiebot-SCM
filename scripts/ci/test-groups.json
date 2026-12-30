@@ -547,7 +547,8 @@
         "installation/runtime-revision.js",
         "installation/settings-namespace-migration.js",
         "installation/test-spellchecker-settings-label.py",
-        "installation/update.py"
+        "installation/update.py",
+        "installation/windows-storage.py"
       ],
       "syntax": [
         "extension/extension.js",
