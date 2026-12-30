@@ -586,13 +586,19 @@ def install_agent(script):
                        check=True, capture_output=True)
 
 
+def normalization_cleared_changes(paths, tree):
+    return bool(paths) and tree == git('rev-parse', 'HEAD^{tree}', check=False).stdout.strip()
+
+
 def prepare_staged_preflight(preserve_whitespace=False):
     """Capture the staged tree under the queue lock before size inspection."""
     meta = Path(git('rev-parse', '--absolute-git-dir'))
     with repository_lock(meta):
+        paths = []
         if not preserve_whitespace and core.staged_whitespace_enabled():
-            core.normalize_staged_final_newlines()
-        return {'stagedTree': git('write-tree')}
+            paths = core.normalize_staged_final_newlines()
+        tree = git('write-tree')
+        return {'stagedTree': tree, 'whitespaceOnly': normalization_cleared_changes(paths, tree)}
 
 
 def group_git(*args, env=None, input_data=None):
@@ -918,6 +924,7 @@ def enqueue(request, start=True):
                     'Review the staged selection and retry the commit.'
                 )
         normalized_tree = request.get('normalizedTree')
+        normalized_paths = []
         if normalized_tree is not None:
             # Only the exact approved index can skip a second normalization.
             # Legacy and direct callers continue normalizing inside enqueue.
@@ -928,7 +935,7 @@ def enqueue(request, start=True):
         elif group is not None:
             raise ValueError('A staging group requires normalized, approved preflight metadata.')
         elif request.get('skipSpellcheck') is not True and core.staged_whitespace_enabled():
-            core.normalize_staged_final_newlines()
+            normalized_paths = core.normalize_staged_final_newlines()
         tree = group_tree or git('write-tree')
         # Legacy normalization can modify the tree; never reuse its old
         # approval without another staged-tree verification.
@@ -943,6 +950,8 @@ def enqueue(request, start=True):
             if expected_tree is None:
                 raise ValueError('A staged-inspection snapshot requires an approved tree.')
             blob_sizes = validated_preflight_files(snapshot, tree, parent, group=group is not None)
+        if normalization_cleared_changes(normalized_paths, tree):
+            return {'queued': False, 'cancelled': True, 'reason': 'whitespace-normalized'}
         if defer_diff:
             baseline = git('rev-parse', parent + '^{tree}') if parent else git(
                 'hash-object', '-w', '-t', 'tree', '--stdin', input='')
