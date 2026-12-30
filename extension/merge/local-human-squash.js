@@ -8,6 +8,7 @@ const { promisify } = require('node:util');
 const fs = require('node:fs/promises');
 const os = require('node:os');
 const path = require('node:path');
+const { windowsDataDirectory } = require('../ui/platform-paths');
 const { existsSync } = require('node:fs');
 const { splitSquashTrailers, squashMessage, readCommits } = require('./squash-attribution');
 const { inspectResolutionPatch, safePatchPath } = require('./patch');
@@ -26,7 +27,8 @@ const { verifiedHumanAuthor, verifyCommit } = require('./human-squash-merge');
 const { configuredMergeActor } = require('../github/app-commit-identity');
 const { signingEnabled, commitIdentity, attributedCommitTree, verifyLocalCommitIdentity } = require('./commit-signing');
 
-function localSquashReceiptDirectory(platform = process.platform, home = os.homedir()) {
+function localSquashReceiptDirectory(platform = process.platform, home = os.homedir(), localAppData = process.env.LOCALAPPDATA) {
+  if (platform === 'win32') return path.win32.join(windowsDataDirectory(home, localAppData), 'local-squash-receipts');
   const support = platform === 'darwin'
     ? path.join(home, 'Library', 'Application Support', 'Sweetiebot')
     : path.join(home, '.config', 'sweetiebot');

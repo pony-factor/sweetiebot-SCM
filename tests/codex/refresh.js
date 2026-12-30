@@ -38,6 +38,7 @@ const sandbox = vm.createContext({
       existsSync(file) { assert.equal(file, '/test-home/.config/sweetiebot/pause-app-repair'); return paused; },
       unlinkSync(file) { assert.equal(file, '/test-home/.config/sweetiebot/pause-app-repair'); paused = false; }
     };
+    if (name === '../ui/platform-paths') return require('../../extension/ui/platform-paths');
     if (name === '../ui/python-runtime') return { resolvePythonExecutable() { return 'python3'; } };
     if (name === '../ui/runtime-revision') return { runtimeRevision() { return revision; } };
     if (name === '../ui/extension-cache') return { invalidateUserExtensionCache() { invalidations++; return true; } };

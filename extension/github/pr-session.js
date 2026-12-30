@@ -2,6 +2,7 @@
 
 const fs = require('node:fs/promises');
 const path = require('node:path');
+const { windowsDataDirectory } = require('../ui/platform-paths');
 const os = require('node:os');
 const { createHash, randomUUID } = require('node:crypto');
 const { execFile } = require('node:child_process');
@@ -200,7 +201,9 @@ async function launchSession(vscode, context, root, options, mergeUrl, mergeSele
   const sessions = await repositorySessions(folder);
   // Electron owns the encrypted browser data; never read or copy credentials.
   // All dedicated PR workspaces use this same persistent profile.
-  await fs.mkdir(path.join(os.homedir(), 'Library', 'Application Support', 'Sweetiebot', 'browserStorage'),
+  await fs.mkdir(process.platform === 'win32'
+    ? path.join(windowsDataDirectory(), 'browserStorage')
+    : path.join(os.homedir(), 'Library', 'Application Support', 'Sweetiebot', 'browserStorage'),
     { recursive: true, mode: 0o700 });
   await fs.mkdir(sessions, { recursive: true, mode: 0o700 });
   const directory = await fs.mkdtemp(path.join(sessions, 'session-'));

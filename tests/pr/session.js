@@ -55,6 +55,8 @@ const { openCodexBranch, launchBlockerAction, blockerOptions, manualBlockerActio
 
   const storage = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'sweetiebot-pr-session-')));
   const originalHome = os.homedir;
+  const originalLocal = process.env.LOCALAPPDATA;
+  if (process.platform === 'win32') process.env.LOCALAPPDATA = path.join(storage, 'Local Data');
   os.homedir = () => storage;
   try {
     const calls = [];
@@ -104,8 +106,11 @@ const { openCodexBranch, launchBlockerAction, blockerOptions, manualBlockerActio
     assert.equal(saved.settings['sweetiebot.startCompactPRSession'], true, 'PR drafting starts compact');
     assert.equal(saved.settings['sweetiebot.startExpandedMergeSession'], false, 'PR drafting does not auto-expand');
     assert.equal(saved.settings['workbench.browser.dataStorage'], 'workspace');
-    const browserStorage = path.join(storage, 'Library/Application Support/Sweetiebot/browserStorage');
-    assert.equal((await fs.stat(browserStorage)).mode & 0o777, 0o700);
+    const browserStorage = process.platform === 'win32'
+      ? path.join(process.env.LOCALAPPDATA, 'Sweetiebot', 'browserStorage')
+      : path.join(storage, 'Library/Application Support/Sweetiebot/browserStorage');
+    assert((await fs.stat(browserStorage)).isDirectory());
+    if (process.platform !== 'win32') assert.equal((await fs.stat(browserStorage)).mode & 0o777, 0o700);
     assert.equal(await sessionDirectory(source, context), undefined);
     assert.equal(path.dirname(path.dirname(workspaceUri.fsPath)), sessions, 'Saved workspace inherits repository trust');
     assert.equal(execFileSync('git', ['-C', root.fsPath, 'status', '--porcelain'], { encoding: 'utf8' }), '', 'Session files never appear in the working tree');
@@ -463,6 +468,8 @@ const { openCodexBranch, launchBlockerAction, blockerOptions, manualBlockerActio
   } finally {
     require('../../extension/merge/handoff-proxy').shutdownHandoffProxy();
     os.homedir = originalHome;
+    if (originalLocal === undefined) delete process.env.LOCALAPPDATA;
+    else process.env.LOCALAPPDATA = originalLocal;
     await fs.rm(storage, { recursive: true, force: true });
   }
 })().catch(error => { console.error(error); process.exitCode = 1; });

@@ -1,6 +1,14 @@
 # Installation, compatibility, and repair
 
-Sweetiebot augments **VS Code on macOS** by installing a companion extension plus guarded workbench/Codex patches. It is not solely a Marketplace extension.
+Sweetiebot augments **VS Code on macOS and Windows** by installing a companion extension plus guarded workbench/Codex patches. It is not solely a Marketplace extension.
+
+## Windows storage migration
+
+Windows uses `%LOCALAPPDATA%\Sweetiebot` for account-local application data, including workspaces, commit jobs, shared inference state, artwork, commit instructions, branch-name history, squash publication receipts, and automatic repair state. Logs are under `Logs` and caches under `Cache`. Git and VS Code configuration, and installed executable helpers, keep their respective existing locations.
+
+For an upgrade from an earlier Windows release, fully exit all VS Code windows, finish active commits and merges, and run `scripts/install.cmd` from outside VS Code. If automatic repair finds legacy storage, it defers the upgrade until this manual installation so old extension hosts cannot continue writing a second history or receipt directory. The installer waits for managed background commit workers and migrates only recognized app-owned files. `--check` and uninstall do not migrate storage.
+
+Existing commit instructions, history, pending squash receipts, the repair pause flag, artwork, caches, and the old `~/Library/Logs/Sweetiebot` log files (including rotated backups) are moved without replacing different existing files. Conflicting durable state stops the migration; reconcile both files before retrying. If current logs already exist, former logs are preserved under `Logs\legacy`, rather than merged into a live rotation. Explicit commit-instruction and log path overrides remain untouched. Unknown files, old lock files, worktrees, ownership databases, and browser credentials are not moved. The migration is retryable and does not delete a source until its destination is verified.
 
 ## Retiring the dedicated Ollama worker
 

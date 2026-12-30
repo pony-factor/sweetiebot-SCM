@@ -4,6 +4,7 @@ const fs = require('node:fs');
 const { createHash } = require('node:crypto');
 const path = require('node:path');
 const os = require('node:os');
+const { windowsDataDirectory } = require('../ui/platform-paths');
 const { spawn, execFile } = require('node:child_process');
 const { resolvePythonExecutable, pythonLaunchError } = require('../ui/python-runtime');
 
@@ -30,7 +31,7 @@ function residencyPreference(model, directory) {
     const account = os.userInfo();
     const windows = process.platform === 'win32';
     directory ??= windows
-      ? path.join(process.env.LOCALAPPDATA, 'Sweetiebot', 'ollama-scheduler')
+      ? path.win32.join(windowsDataDirectory(account.homedir), 'ollama-scheduler')
       : path.join(account.homedir, 'Library/Application Support/Sweetiebot/ollama-scheduler');
     const owner = fs.lstatSync(directory);
     if (!owner.isDirectory() || (!windows && (owner.uid !== account.uid || owner.mode & 0o077))) return MODEL_KEEP_ALIVE;

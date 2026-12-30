@@ -19,8 +19,8 @@ for _sb_parent in _sb_path(__file__).resolve().parents:
         break
 
 
+from platform_paths import private_artwork_directory
 import os
-import sys
 import tempfile
 from pathlib import Path
 
@@ -28,11 +28,7 @@ MAX_STICKER_BYTES = 2 * 1024 * 1024
 
 
 def sticker_path() -> Path:
-    if sys.platform == "darwin":
-        base = Path.home() / "Library" / "Application Support" / "Sweetiebot"
-    else:
-        base = Path(os.environ.get("XDG_DATA_HOME") or (Path.home() / ".local" / "share")) / "sweetiebot"
-    return base / "private" / "codex-rate-limit-sticker"
+    return private_artwork_directory() / "codex-rate-limit-sticker"
 
 
 def sticker_mime(data: bytes) -> str:

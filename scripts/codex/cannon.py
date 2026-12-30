@@ -17,6 +17,7 @@ for _sb_parent in _sb_path(__file__).resolve().parents:
         break
 
 
+from platform_paths import cache_directory
 import base64
 import hashlib
 import json
@@ -128,7 +129,7 @@ def adapt(script: str, css: str, png: bytes) -> str:
 def bundle(source_dir: Path | None = None, cache_root: Path | None = None) -> str:
     if source_dir is None and os.environ.get("SCM_TOOLKIT_FLAWLESS_SOURCE_DIR"):
         source_dir = Path(os.environ["SCM_TOOLKIT_FLAWLESS_SOURCE_DIR"]).expanduser()
-    cache_dir = (cache_root or Path("~/.cache/sweetiebot/flawless-cannon").expanduser()) / REVISION
+    cache_dir = (cache_root or (cache_directory() / "flawless-cannon")) / REVISION
     files = {name: read_resource(name, source_dir, cache_dir) for name in UPSTREAM}
     return adapt(
         files["js/chat/worked-duration.js"].decode("utf-8"),
