@@ -49,11 +49,11 @@ function normalizeStage(script, cwd, preserveWhitespace = false) {
         return;
       }
       try {
-        const { stagedTree } = JSON.parse(stdout);
+        const { stagedTree, whitespaceOnly } = JSON.parse(stdout);
         if (!/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(stagedTree ?? '')) {
           throw new Error('Could not verify the normalized staged tree.');
         }
-        resolve(stagedTree);
+        resolve(whitespaceOnly ? null : stagedTree);
       } catch (error) {
         reject(error);
       }
@@ -633,6 +633,10 @@ function registerBackgroundCommit(vscode, context, showSensitiveReview) {
       const preparedGroup = group
         ? await enqueue(script, root.fsPath, { ...group, preserveWhitespace: options.skipSpellcheck === true }, '--prepare-group') : undefined;
       const normalizedTree = preparedGroup?.tree ?? await normalizeStage(script, root.fsPath, options.skipSpellcheck === true);
+      if (normalizedTree === null) {
+        result = { cancelled: true, reason: 'whitespace-normalized' };
+        break;
+      }
       const limits = preparedGroup
         ? await inspectGroup(vscode, root, normalizedTree)
         : await vscode.commands.executeCommand('sweetiebot.checkCommitLimits', root, { captureTree: true });
@@ -664,7 +668,7 @@ function registerBackgroundCommit(vscode, context, showSensitiveReview) {
           normalizedTree, validatedSnapshot: limits.validatedSnapshot,
           ...(preparedGroup ? {groupSelection: preparedGroup} : {})
         });
-        if (result.queued === false) {
+        if (result.queued === false && !result.cancelled) {
           if (group) throw new Error('The selected group must be split into smaller staging groups before committing.');
           // The worker declined after a validated preflight. The direct Git
           // path can reuse approval only if the staged tree is still identical.
@@ -692,6 +696,12 @@ function registerBackgroundCommit(vscode, context, showSensitiveReview) {
           throw new Error('Resolve conflicts before queuing a commit.');
         }
       }
+    }
+    if (result.reason === 'whitespace-normalized') {
+      void vscode.window.showInformationMessage(
+        'Sweetiebot normalized whitespace and line endings. The files now match the last commit.'
+      );
+      await repository.status();
     }
     if (result.queued) {
       generationRevision.set(root.fsPath, (generationRevision.get(root.fsPath) || 0) + 1);
