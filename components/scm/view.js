@@ -63,6 +63,15 @@ function renderStageGroups() {
     const list = document.createElement("ul");
     list.setAttribute("aria-label", title.textContent);
     const group = stageEntries.get(number);
+    if (number < 3 && group.length) {
+      const advance = document.createElement("button");
+      advance.textContent = "+";
+      advance.title = "Move all files in Staged " + number + " to Staged " + (number + 1);
+      advance.setAttribute("aria-label", advance.title);
+      advance.disabled = busy;
+      advance.addEventListener("click", () => send("stageMove", { token, number, direction: 1 }));
+      title.append(advance);
+    }
     for (const entry of group) {
       const row = document.createElement("li");
       const label = document.createElement("button");
