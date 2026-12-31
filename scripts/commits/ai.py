@@ -1836,6 +1836,13 @@ def commit_model_inventory():
             return ollama_json("/api/tags", timeout=MODEL_INVENTORY_SECONDS)
         except OllamaConnectionError as exc:
             retry = exc.retryable and attempt < MODEL_INVENTORY_ATTEMPTS
+            # A detached worker can outlive the short-lived queue launcher.
+            # Keep a live shared manager, but retire an expired launch identity
+            # before retrying inventory and submitting any generation.
+            if retry and exc.reason == "inference_manager_unavailable":
+                root = os.environ.get("SWEETIEBOT_INFERENCE_ROOT_PID")
+                if root and root.isdecimal() and inference_ipc.process_info(int(root)) is None:
+                    os.environ["SWEETIEBOT_INFERENCE_ROOT_PID"] = str(os.getpid())
             log_event(
                 "commit_title", "model_discovery_failed", reason=exc.reason,
                 attempt=attempt, attempts=MODEL_INVENTORY_ATTEMPTS, http_status=exc.http_status,
