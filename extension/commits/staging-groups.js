@@ -423,6 +423,12 @@ async function registerStagingGroups(vscode, context, { standaloneEnabled = () =
     }
     if (request.type === 'diff') return openStagedDiff(state, request.key);
     if (request.type === 'move') {
+      if (request.key === undefined && [1, 2].includes(request.number) && request.direction === 1) {
+        const keys = state.snapshot.entries
+          .filter(entry => stageNumber(state.assignments, entry.key) === request.number)
+          .map(entry => entry.key);
+        return moveKeys(state, keys, 1);
+      }
       return moveKeys(state, [request.key], request.direction);
     }
     if (request.type === 'commit' && [1, 2, 3].includes(request.number) &&
@@ -444,6 +450,9 @@ async function registerStagingGroups(vscode, context, { standaloneEnabled = () =
   }
 
   async function move(direction, ...resources) {
+    const group = resources[0];
+    const owner = [...repositories.values()].find(state => state.groups.includes(group));
+    if (owner) resources = group.resourceStates;
     const selection = nativeSelection(resources);
     if (selection && !selection.state.busy) return moveKeys(selection.state, selection.keys, direction);
   }

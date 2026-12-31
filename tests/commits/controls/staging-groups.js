@@ -302,6 +302,12 @@ test('standalone bridge shares the real stage model, rejects stale views and com
     assert.equal(visibleProviders, 1);
     assert.deepEqual(await model(), two);
     assert.deepEqual(groups.map(group => group.resourceStates.length), [2, 1, 0]);
+    const move = commands.get('sweetiebot.moveStagingGroup');
+    await move(groups[0]);
+    assert.deepEqual(groups.map(group => group.resourceStates.length), [0, 3, 0]);
+    await commands.get('sweetiebot.demoteStagingGroup')(groups[1].resourceStates.filter(
+      resource => !resource.resourceUri.toString().endsWith('second.txt')));
+    assert.deepEqual(await model(), two);
     const action = groups[1].resourceStates[0].command;
     assert.equal(action.command, 'sweetiebot.openStagedGroupDiff');
     await commands.get(action.command)(...action.arguments);
@@ -337,8 +343,11 @@ test('standalone bridge shares the real stage model, rejects stale views and com
     ]);
     assert.equal(three.entries[0].promote, true);
     assert.equal(three.entries[2].promote, false);
+    await model({ type: 'move', token: three.token, number: 1, direction: 1 });
+    const advanced = await model();
+    assert.deepEqual(advanced.entries.map(entry => entry.number), [2, 2, 3]);
     assert.deepEqual(await fs.readFile(path.join(root, '.git', 'index')), before);
-    await model({ type: 'commit', token: three.token, number: 3, message: 'only stage three' });
+    await model({ type: 'commit', token: advanced.token, number: 3, message: 'only stage three' });
     assert.equal(requests, 1);
     assert.equal(git('show', 'HEAD:second.txt'), 'second staged');
     assert.equal(git('diff', '--cached', '--name-only'), 'first.txt\nthird.txt');

@@ -48,6 +48,11 @@ test("standalone renders three stages and sends only scoped stage actions", () =
   assert.deepEqual([group.children[1], group.children[3], group.children[5]].map(el => el.textContent),
     ["Staged 3", "Staged 2", "Staged 1"]);
   const controls = i => group.children[i].children[0].children[1].children;
+  assert.equal(group.children[1].children.length, 0);
+  const advance = group.children[5].children[0];
+  assert.equal(advance.textContent, "+");
+  advance.click();
+  assert.deepEqual({ ...messages.at(-1) }, { type: "stageMove", root, token: "snapshot", direction: 1, number: 1 });
   assert.equal(controls(6)[0].attributes["aria-label"], "Increase Stage for one");
   assert.equal(controls(6)[1].disabled, true);
   assert.equal(controls(4)[2].disabled, false);

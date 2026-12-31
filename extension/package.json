@@ -480,6 +480,13 @@
           "group": "inline@2"
         }
       ],
+      "scm/resourceGroup/context": [
+        {
+          "command": "sweetiebot.moveStagingGroup",
+          "when": "(scmProvider == sweetiebot.stagingGroups || scmProvider == git) && scmResourceGroup =~ /^stage[12]$/",
+          "group": "inline@1"
+        }
+      ],
       "scm/resourceState/context": [
         {
           "command": "sweetiebot.moveStagingGroup",
