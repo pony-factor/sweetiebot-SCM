@@ -1128,7 +1128,7 @@ def protected_arguments(real_git, args, directory, env, cwd=None):
     launcher = ' '.join(shlex.quote(str(value)) for value in
                         (sys.executable, Path(__file__).resolve(), '--hook', real_git, str(directory),
                          'skip' if skip else 'run', json.dumps(checkout)))
-    hook.write_text(f'{HOOK_HEADER}exec {launcher} "$@"\n', encoding='utf-8', newline='')
+    hook.write_bytes(f'{HOOK_HEADER}exec {launcher} "$@"\n'.encode('utf-8'))
     hook.chmod(0o700)
     # On-demand pushes can publish submodules before the superproject hook.
     return [*args[:index], '-c', 'core.hooksPath=' + str(directory), 'push', '--verify',
@@ -1149,7 +1149,7 @@ def git_adapter(real_git):
         executable = Path(directory) / 'git'
         launcher = ' '.join(shlex.quote(str(value)) for value in
                             (sys.executable, Path(__file__).resolve(), '--git', real_git))
-        executable.write_text(f'#!/bin/sh\nexec {launcher} "$@"\n', encoding='utf-8', newline='')
+        executable.write_bytes(f'#!/bin/sh\nexec {launcher} "$@"\n'.encode('utf-8'))
         executable.chmod(0o700)
         yield executable
 
