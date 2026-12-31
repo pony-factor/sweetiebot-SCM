@@ -21,6 +21,7 @@ for _sb_parent in _sb_path(__file__).resolve().parents:
         break
 
 
+from platform_paths import runtime_log_path
 from datetime import datetime, timezone
 import json
 import logging
@@ -54,9 +55,7 @@ SAFE_REASONS = frozenset({
 
 def log_path() -> Path:
     """Keep runtime logs outside Git checkouts and installed source directories."""
-    return Path(os.environ.get(
-        "SWEETIEBOT_LOG_FILE", "~/Library/Logs/Sweetiebot/sweetiebot.log"
-    )).expanduser()
+    return runtime_log_path()
 
 
 def _repository_name() -> str | None:

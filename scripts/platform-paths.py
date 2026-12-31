@@ -61,8 +61,32 @@ def pipe_readable(fd):
 
 def sweetiebot_data():
     if sys.platform == "win32":
-        return Path(os.environ["LOCALAPPDATA"]) / "Sweetiebot"
+        local = Path(os.environ.get("LOCALAPPDATA", ""))
+        return (local if local.is_absolute() else Path.home() / "AppData/Local") / "Sweetiebot"
     return user_data() / "Sweetiebot"
+
+
+def commit_instructions_path():
+    default = (sweetiebot_data() / "commit-instructions.md" if sys.platform == "win32"
+               else Path.home() / ".config/sweetiebot/commit-instructions.md")
+    return Path(os.environ.get("SCM_TOOLKIT_COMMIT_INSTRUCTIONS", default)).expanduser()
+
+
+def runtime_log_path():
+    default = (sweetiebot_data() / "Logs/sweetiebot.log" if sys.platform == "win32"
+               else Path.home() / "Library/Logs/Sweetiebot/sweetiebot.log")
+    return Path(os.environ.get("SWEETIEBOT_LOG_FILE", default)).expanduser()
+
+
+def cache_directory():
+    return (sweetiebot_data() / "Cache" if sys.platform == "win32"
+            else Path.home() / ".cache/sweetiebot")
+
+
+def private_artwork_directory():
+    if sys.platform in ("win32", "darwin"):
+        return sweetiebot_data() / "private"
+    return Path(os.environ.get("XDG_DATA_HOME") or (Path.home() / ".local/share")) / "sweetiebot/private"
 
 
 def commit_jobs_directory():

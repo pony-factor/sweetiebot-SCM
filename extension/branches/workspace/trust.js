@@ -4,6 +4,7 @@ const fs = require('node:fs/promises');
 const { existsSync } = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const { windowsDataDirectory } = require('../../ui/platform-paths');
 
 const TRUST_SETUP_COMMAND = 'sweetiebot.configureIndependentWorkspaceTrust';
 const TRUST_SETUP_SEEN_KEY = 'scmToolkit.independentWorkspaceTrustSetupSeen.' +
@@ -14,11 +15,7 @@ let firstRunInFlight;
 function independentWorkspaceParent(platform = process.platform, home = os.homedir(),
   localAppData = process.env.LOCALAPPDATA) {
   if (platform === 'win32') {
-    // LOCALAPPDATA may be redirected. Match Python's workspace directory rather
-    // than assuming it is always underneath USERPROFILE.
-    const data = localAppData && /^(?:[A-Za-z]:[\\/]|[\\/]{2}[^\\/]+[\\/][^\\/]+)/.test(localAppData)
-      ? localAppData : path.win32.join(home, 'AppData', 'Local');
-    return path.win32.join(data, 'Sweetiebot', 'Workspaces');
+    return path.win32.join(windowsDataDirectory(home, localAppData), 'Workspaces');
   }
   return path.join(home, 'Library', 'Application Support', 'Sweetiebot', 'Workspaces');
 }

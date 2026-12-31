@@ -110,7 +110,8 @@ def repair(arguments, *, install=False, rebuild=False):
             if not update:
                 break
             installer, revision = update
-            result = subprocess.run([sys.executable, str(installer), *arguments])
+            live_storage = {"env": {**os.environ, "SWEETIEBOT_LIVE_REPAIR": "1"}} if WINDOWS else {}
+            result = subprocess.run([sys.executable, str(installer), *arguments], **live_storage)
             if result.returncode == 0:
                 (lock_dir / 'installed-revision').write_text(revision + '\n')
                 try:

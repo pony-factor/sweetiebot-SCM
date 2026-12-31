@@ -41,7 +41,7 @@ Right-click the Sync Branch control and choose **Sync all open PRs with Lindseyâ
 
 The optional external Lindsey runner is discovered by [`extension/lindsey-bulk-merge.js`](../../extension/merge/lindsey-bulk-merge.js). **There is no local `scripts/bulk-merge.js` in Sweetiebot.** Its remote script and deployment must be managed separately.
 
-Local squash publication receipts prevent duplicate publication after a lost push acknowledgement. On macOS they live in `~/Library/Application Support/Sweetiebot/local-squash-receipts/`; other platforms use `~/.config/sweetiebot/local-squash-receipts/`. Complete or reconcile any pending local squash before upgrading to the new location. Previous receipts are not migrated or removed.
+Local squash publication receipts prevent duplicate publication after a lost push acknowledgement. On macOS they live in `~/Library/Application Support/Sweetiebot/local-squash-receipts/`; Windows uses `%LOCALAPPDATA%\Sweetiebot\local-squash-receipts`, and Linux uses `~/.config/sweetiebot/local-squash-receipts/`. Close all Sweetiebot windows before upgrading. The Windows installer migrates pending receipts, refusing conflicting copies instead of discarding publication evidence.
 
 ## One-click Lindsey handoffs and bulk conflict resolutions
 

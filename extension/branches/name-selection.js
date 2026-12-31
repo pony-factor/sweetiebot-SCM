@@ -5,12 +5,14 @@ const { randomInt, randomUUID } = require('node:crypto');
 const { mkdir, readFile, writeFile, rename, rm } = require('node:fs/promises');
 const os = require('node:os');
 const path = require('node:path');
+const { windowsDataDirectory } = require('../ui/platform-paths');
 const { resolvePythonExecutable } = require('../ui/python-runtime');
 
 const HISTORY_FILENAME = 'branch-name-history.json';
 
 // Keep persistent state alongside, not inside, managed Workspaces on macOS.
-function historyDirectory(platform = process.platform, home = os.homedir()) {
+function historyDirectory(platform = process.platform, home = os.homedir(), localAppData = process.env.LOCALAPPDATA) {
+  if (platform === 'win32') return windowsDataDirectory(home, localAppData);
   return platform === 'darwin'
     ? path.join(home, 'Library', 'Application Support', 'Sweetiebot')
     : path.join(home, '.config', 'sweetiebot');

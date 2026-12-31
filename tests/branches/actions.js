@@ -241,6 +241,8 @@ async function run() {
     const { execFileSync } = require('node:child_process');
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'sweetiebot-branch-rotation-'));
     const originalHome = os.homedir;
+    const originalLocal = process.env.LOCALAPPDATA;
+    if (process.platform === 'win32') process.env.LOCALAPPDATA = path.join(root, 'Local Data');
     os.homedir = () => root;
     try {
       execFileSync('git', ['init', '-b', 'main'], { cwd: root });
@@ -265,6 +267,8 @@ async function run() {
       assert.equal(calls.filter(call => call[0] === 'create').length, 4);
     } finally {
       os.homedir = originalHome;
+      if (originalLocal === undefined) delete process.env.LOCALAPPDATA;
+      else process.env.LOCALAPPDATA = originalLocal;
       fs.rmSync(root, { recursive: true, force: true });
     }
   }

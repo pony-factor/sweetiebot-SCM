@@ -4,6 +4,7 @@ const { spawn } = require('child_process');
 const path = require('path');
 const fs = require('fs');
 const os = require('os');
+const { windowsDataDirectory } = require('../ui/platform-paths');
 const { resolvePythonExecutable } = require('../ui/python-runtime');
 const { runtimeRevision } = require('../ui/runtime-revision');
 const { invalidateUserExtensionCache } = require('../ui/extension-cache');
@@ -25,7 +26,9 @@ function registerCodexRefresh(vscode, context, beforeReload = async () => {}) {
   let reloadLoopReported = false;
   const loadedRevision = runtimeRevision(vscode, context);
   // A shared stop flag also covers windows using another settings profile.
-  const paused = path.join(os.homedir(), '.config', 'sweetiebot', 'pause-app-repair');
+  const paused = process.platform === 'win32'
+    ? path.win32.join(windowsDataDirectory(), 'pause-app-repair')
+    : path.join(os.homedir(), '.config', 'sweetiebot', 'pause-app-repair');
   const enabled = () => !fs.existsSync(paused) && vscode.workspace.getConfiguration('sweetiebot').get('automaticAppRepair', true);
   const selectedCodexPath = () => vscode.extensions.getExtension('openai.chatgpt')?.extensionPath;
   const restartState = context.globalState || context.workspaceState;

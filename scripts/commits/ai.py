@@ -19,7 +19,7 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from functools import wraps, lru_cache
 import file_lock as fcntl
-from platform_paths import commit_jobs_directory, background_process_options
+from platform_paths import commit_instructions_path, commit_jobs_directory, background_process_options
 import secrets
 import json
 import os
@@ -1346,14 +1346,6 @@ DEFAULT_COMMIT_TITLE_PREFERENCE = (
     "Commit titles should start with one professional emoji that matches the change type, "
     "followed by a space and a concise imperative title."
 )
-
-
-def commit_instructions_path() -> Path:
-    configured = os.environ.get(
-        "SCM_TOOLKIT_COMMIT_INSTRUCTIONS",
-        "~/.config/sweetiebot/commit-instructions.md",
-    )
-    return Path(configured).expanduser()
 
 
 def emoji_priority_enabled() -> bool:

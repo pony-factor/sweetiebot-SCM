@@ -12,10 +12,10 @@ const {inspectGitPublicationPlan,guardRemotePublication}=require('../../extensio
 const testHome=path.join(os.tmpdir(),'sweetiebot-receipt-home');
 assert.equal(localSquashReceiptDirectory('darwin',testHome),
   path.join(testHome,'Library','Application Support','Sweetiebot','local-squash-receipts'));
-for(const platform of ['linux','win32']) {
-  assert.equal(localSquashReceiptDirectory(platform,testHome),
-    path.join(testHome,'.config','sweetiebot','local-squash-receipts'));
-}
+assert.equal(localSquashReceiptDirectory('linux',testHome),
+  path.join(testHome,'.config','sweetiebot','local-squash-receipts'));
+assert.equal(localSquashReceiptDirectory('win32','C:\\Users\\Example','D:\\Local Data'),
+  'D:\\Local Data\\Sweetiebot\\local-squash-receipts');
 assert.equal(localSquashReceiptDirectory(),localSquashReceiptDirectory(process.platform,os.homedir()));
 async function fixture({protectedBase=false,rules=[],failed=false,pending=false,race=false,advanceBase=false,humanOpener=false,kefaniaOpener=false,starlightOpener=false,otherOpenerType,prepared=false,failedOriginalOnly=false,lostAck=false,privateRepository=false,rulesUnavailable=false,rulesForbidden=false,requireSignedCommit=false,conflict=false,remainingIncoming=false,missingSigningKey=false,githubCannotVerifySignature=false,appMode=false,syncOnly=false,protectedHead=false,dependentPR=false,closeRetry=false,localSigningEnabled=false,userGraphQL=false,squashSetting=true,directLocal=false}={}) {
   const root=await fs.mkdtemp(path.join(os.tmpdir(),'lindsey-local-author-'));

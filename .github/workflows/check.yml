@@ -468,6 +468,10 @@ jobs:
         run: node tests/installation/python-runtime.js
       - name: Install and repair packaged runtime in disposable fixtures
         run: python -m unittest -v tests.installation.wrappers tests.installation.packaged-runtime tests.installation.repair.RepairTests.test_windows_install_holds_lock_until_child_finishes tests.installation.repair.RepairTests.test_repair_restores_workbench_and_stale_runtime_tools
+      - name: Verify Windows application storage migration
+        run: |
+          python tests/installation/windows-storage.py -v
+          node tests/branches/name-selection.js
       - name: Verify Git wrapper command routing
         run: node --test tests/components/scm/git.js
       - name: Verify publication protection with disposable Git repositories

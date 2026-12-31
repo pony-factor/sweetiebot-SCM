@@ -37,10 +37,12 @@ async function run() {
     const home = path.join(root, 'home');
     assert.equal(historyDirectory('darwin', home),
       path.join(home, 'Library', 'Application Support', 'Sweetiebot'));
-    for (const platform of ['linux', 'win32']) {
-      assert.equal(historyDirectory(platform, home), path.join(home, '.config', 'sweetiebot'));
-    }
+    assert.equal(historyDirectory('linux', home), path.join(home, '.config', 'sweetiebot'));
+    assert.equal(historyDirectory('win32', 'C:\\Users\\Example', 'D:\\Local Data'), 'D:\\Local Data\\Sweetiebot');
+    assert.equal(historyDirectory('win32', 'C:\\Users\\Example', ''), 'C:\\Users\\Example\\AppData\\Local\\Sweetiebot');
     const originalHome = os.homedir;
+    const originalLocal = process.env.LOCALAPPDATA;
+    if (process.platform === 'win32') process.env.LOCALAPPDATA = path.join(home, 'Local Data');
     os.homedir = () => home;
     try {
       assert.equal(await reserveBranchName(repository(a), pool, () => 0), 'alpha');
@@ -50,6 +52,8 @@ async function run() {
       assert.equal(await reserveBranchName(repository(b), pool, () => 0), 'beta');
     } finally {
       os.homedir = originalHome;
+      if (originalLocal === undefined) delete process.env.LOCALAPPDATA;
+      else process.env.LOCALAPPDATA = originalLocal;
     }
     assert.equal(await draw(a), 'alpha', 'Start a fresh global history');
     assert.equal(await draw(b), 'beta', 'Independent repositories share the same cycle');

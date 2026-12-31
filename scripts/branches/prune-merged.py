@@ -25,7 +25,8 @@ import time
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-CACHE_DIR = Path.home() / "Library/Caches/Sweetiebot"
+CACHE_DIR = (sweetiebot_data() / "Cache" if sys.platform == "win32"
+             else Path.home() / "Library/Caches/Sweetiebot")
 STAMP = CACHE_DIR / "last-merged-pr-prune"
 PRUNE_INTERVAL = 10 * 60
 MAX_PRS = 500

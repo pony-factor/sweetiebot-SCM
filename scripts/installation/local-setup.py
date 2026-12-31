@@ -20,17 +20,9 @@ import os
 import re
 import shutil
 import subprocess
-from platform_paths import background_process_options
+from platform_paths import commit_instructions_path, background_process_options
 import sys
 from pathlib import Path
-
-
-def commit_instructions_path() -> Path:
-    configured = os.environ.get(
-        "SCM_TOOLKIT_COMMIT_INSTRUCTIONS",
-        "~/.config/sweetiebot/commit-instructions.md",
-    )
-    return Path(configured).expanduser()
 
 
 def load_commit_instructions() -> str:

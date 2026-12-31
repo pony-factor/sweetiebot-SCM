@@ -2650,6 +2650,10 @@ def main():
             invalidate_extension_cache(args.app)
         print(f"UI customizations {'validated' if args.check else 'updated'}: {len(patches)} files. Reload only the intended test window to activate them.")
         return
+    if sys.platform == "win32" and args.configure:
+        import windows_storage
+        if windows_storage.migration_plan():
+            raise ValueError("Run scripts/install.cmd with VS Code closed before configuring migrated Windows storage.")
     if args.configure:
         from configurator import run_configurator
 
@@ -2657,8 +2661,31 @@ def main():
             print("Installation cancelled; no toolkit settings were changed.")
             return
         settings = load_settings()
+    migration = []
+    if sys.platform == "win32" and not (args.check or args.uninstall or args.codex_only):
+        import windows_storage
+        migration = windows_storage.migration_plan()
+        if migration:
+            if args.repair or os.environ.get("VSCODE_PID") or os.environ.get("SWEETIEBOT_LIVE_REPAIR"):
+                raise ValueError("Sweetiebot storage migration requires all VS Code windows to be closed. "
+                                 "Run scripts/install.cmd outside VS Code to migrate the existing files and logs.")
     try:
-        install_toolkit(args, settings)
+        if migration:
+            with background_update_guard(args, ai_wrapper_path()):
+                migration = windows_storage.migration_plan()
+                windows_storage.migrate(migration, retire=False)
+                args.storage_migration_guarded = True
+                try:
+                    install_toolkit(args, settings)
+                finally:
+                    args.storage_migration_guarded = False
+                retained = windows_storage.retire_sources(migration)
+                print(f"Migrated {len(migration) - len(retained)} Sweetiebot storage files to Local AppData.")
+                if retained:
+                    print("Some originals changed during installation and were retained; "
+                          "reconcile them before the next upgrade: " + ", ".join(map(str, retained)))
+        else:
+            install_toolkit(args, settings)
     except (ValueError, OSError) as error:
         if not args.uninstall and not args.codex_only:
             print(f"Warning: toolkit installation stopped. {error}", flush=True)
@@ -2786,7 +2813,8 @@ def install_toolkit(args, settings):
         return
 
     if not args.check:
-        with background_update_guard(args, wrapper_path):
+        with (nullcontext() if getattr(args, "storage_migration_guarded", False)
+              else background_update_guard(args, wrapper_path)):
             if not args.codex_only:
                 workspace_search.remove_legacy_extensions()
             if old != list(new):

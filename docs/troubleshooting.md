@@ -6,7 +6,7 @@ Use non-destructive inspection first; do not force-push, reset history, delete w
 | --- | --- | --- |
 | Patch missing after VS Code update | **Output → Sweetiebot app repair**, `python3 scripts/install.py --check`, permissions | Repair/reload only supported anchors |
 | Settings tab missing | Source Control gear, authenticated local configurator | Retry `python3 scripts/settings/configure.py`; inspect extension startup |
-| Ollama commit title fails | Local model, memory, staging and `~/Library/Logs/Sweetiebot/sweetiebot.log` | Keep staged changes; use manual title if necessary |
+| Ollama commit title fails | Local model, memory, staging and `%LOCALAPPDATA%\Sweetiebot\Logs\sweetiebot.log` (Windows) or `~/Library/Logs/Sweetiebot/sweetiebot.log` (macOS) | Keep staged changes; use manual title if necessary |
 | Background commit/push pending | Job finalization state, remote head and Git credentials | **Do not amend/reset/force-push** pending placeholder history |
 | Branch already checked out | `git worktree list --porcelain`, other VS Code windows | Focus owning worktree, never force checkout |
 | Cleanup skipped | **Output → Sweetiebot Workspace Cleanup**, dirty/active/unmerged evidence | Keep data until merge and cleanliness are verified |
