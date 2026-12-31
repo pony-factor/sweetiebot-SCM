@@ -48,8 +48,16 @@ test("standalone renders three stages and sends only scoped stage actions", () =
   assert.deepEqual([group.children[1], group.children[3], group.children[5]].map(el => el.textContent),
     ["Staged 3", "Staged 2", "Staged 1"]);
   const controls = i => group.children[i].children[0].children[1].children;
-  assert.equal(group.children[1].children.length, 0);
+  assert.deepEqual(group.children[1].children.map(button => button.textContent), ["−"]);
+  const back = group.children[3].children[1];
+  assert.equal(back.textContent, "−");
+  back.click();
+  assert.deepEqual({ ...messages.at(-1) }, { type: "stageMove", root, token: "snapshot", direction: -1, number: 2 });
   const advance = group.children[5].children[0];
+  const unstage = group.children[5].children[1];
+  assert.equal(unstage.textContent, "−");
+  unstage.click();
+  assert.deepEqual({ ...messages.at(-1) }, { type: "stageUnstage", root, token: "snapshot", number: 1 });
   assert.equal(advance.textContent, "+");
   advance.click();
   assert.deepEqual({ ...messages.at(-1) }, { type: "stageMove", root, token: "snapshot", direction: 1, number: 1 });

@@ -418,17 +418,18 @@ async function registerStagingGroups(vscode, context, { standaloneEnabled = () =
     if (request?.token !== token) {
       throw new Error('The branch, staged changes, or group assignments changed; refresh and retry.');
     }
+    if (request.key === undefined && [1, 2, 3].includes(request.number)) {
+      const keys = state.snapshot.entries
+        .filter(entry => stageNumber(state.assignments, entry.key) === request.number)
+        .map(entry => entry.key);
+      if (request.type === 'move') return moveKeys(state, keys, request.direction);
+      if (request.type === 'unstage' && request.number === 1) return changePaths(state, keys, 'unstage');
+    }
     if (request.type === 'unstage' || request.type === 'revert') {
       return changePaths(state, [request.key], request.type);
     }
     if (request.type === 'diff') return openStagedDiff(state, request.key);
     if (request.type === 'move') {
-      if (request.key === undefined && [1, 2].includes(request.number) && request.direction === 1) {
-        const keys = state.snapshot.entries
-          .filter(entry => stageNumber(state.assignments, entry.key) === request.number)
-          .map(entry => entry.key);
-        return moveKeys(state, keys, 1);
-      }
       return moveKeys(state, [request.key], request.direction);
     }
     if (request.type === 'commit' && [1, 2, 3].includes(request.number) &&
@@ -449,16 +450,19 @@ async function registerStagingGroups(vscode, context, { standaloneEnabled = () =
     return { state, keys: uris.map(uri => state.resources.get(uri).key) };
   }
 
-  async function move(direction, ...resources) {
+  function groupSelection(resources) {
     const group = resources[0];
     const owner = [...repositories.values()].find(state => state.groups.includes(group));
-    if (owner) resources = group.resourceStates;
-    const selection = nativeSelection(resources);
+    return nativeSelection(owner ? group.resourceStates : resources);
+  }
+
+  async function move(direction, ...resources) {
+    const selection = groupSelection(resources);
     if (selection && !selection.state.busy) return moveKeys(selection.state, selection.keys, direction);
   }
 
   async function changeNative(action, ...resources) {
-    const selection = nativeSelection(resources);
+    const selection = groupSelection(resources);
     if (selection) return changePaths(selection.state, selection.keys, action);
   }
 

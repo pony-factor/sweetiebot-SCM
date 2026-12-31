@@ -482,9 +482,19 @@
       ],
       "scm/resourceGroup/context": [
         {
+          "command": "sweetiebot.unstageGroupedFiles",
+          "when": "(scmProvider == sweetiebot.stagingGroups || scmProvider == git) && scmResourceGroup == stage1",
+          "group": "inline@2"
+        },
+        {
           "command": "sweetiebot.moveStagingGroup",
           "when": "(scmProvider == sweetiebot.stagingGroups || scmProvider == git) && scmResourceGroup =~ /^stage[12]$/",
           "group": "inline@1"
+        },
+        {
+          "command": "sweetiebot.demoteStagingGroup",
+          "when": "(scmProvider == sweetiebot.stagingGroups || scmProvider == git) && scmResourceGroup =~ /^stage[23]$/",
+          "group": "inline@2"
         }
       ],
       "scm/resourceState/context": [

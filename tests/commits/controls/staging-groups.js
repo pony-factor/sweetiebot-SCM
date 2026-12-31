@@ -357,6 +357,10 @@ test('standalone bridge shares the real stage model, rejects stale views and com
     await model({ type: 'unstage', token: afterCommit.token, key: 'first.txt' });
     assert.equal(git('diff', '--cached', '--name-only'), 'third.txt');
     assert.equal(git('diff', '--name-only'), 'first.txt\nsecond.txt');
+    await model({ type: 'move', token: (await model()).token, number: 2, direction: -1 });
+    await model({ type: 'unstage', token: (await model()).token, number: 1 });
+    assert.equal(git('diff', '--cached', '--name-only'), '');
+    assert.equal((await fs.readFile(path.join(root, 'third.txt'), 'utf8')).trim(), 'third staged');
     enabled = false;
     await assert.rejects(model(), /unavailable/);
   }));
