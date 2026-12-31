@@ -178,7 +178,7 @@
         "command": "sweetiebot.demoteStagingGroup",
         "title": "Decrease Stage",
         "category": "Sweetiebot",
-        "icon": "$(arrow-down)"
+        "icon": "$(remove)"
       },
       {
         "command": "sweetiebot.moveStagingFolder",
@@ -478,6 +478,11 @@
           "command": "sweetiebot.demoteStagingFolder",
           "when": "(scmProvider == sweetiebot.stagingGroups || scmProvider == git) && scmResourceGroup =~ /^stage[23]$/",
           "group": "inline@2"
+        },
+        {
+          "command": "sweetiebot.unstageGroupedFiles",
+          "when": "(scmProvider == sweetiebot.stagingGroups || scmProvider == git) && scmResourceGroup == stage1",
+          "group": "inline@2"
         }
       ],
       "scm/resourceGroup/context": [
@@ -510,13 +515,13 @@
         },
         {
           "command": "sweetiebot.unstageGroupedFiles",
-          "when": "(scmProvider == sweetiebot.stagingGroups || scmProvider == git) && scmResourceGroup =~ /^stage[123]$/",
-          "group": "inline@3"
+          "when": "(scmProvider == sweetiebot.stagingGroups || scmProvider == git) && scmResourceGroup == stage1",
+          "group": "inline@2"
         },
         {
           "command": "sweetiebot.revertGroupedFiles",
           "when": "(scmProvider == sweetiebot.stagingGroups || scmProvider == git) && scmResourceGroup =~ /^stage[123]$/",
-          "group": "inline@4"
+          "group": "navigation@48"
         },
         {
           "command": "sweetiebot.openFileOnGitHub",
