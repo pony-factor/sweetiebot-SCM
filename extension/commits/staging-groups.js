@@ -392,6 +392,12 @@ async function registerStagingGroups(vscode, context, { standaloneEnabled = () =
       entry.paths.join(' → ') + ' (Staged)');
   }
 
+  function stageKeys(state, number) {
+    return state.snapshot.entries
+      .filter(entry => stageNumber(state.assignments, entry.key) === number)
+      .map(entry => entry.key);
+  }
+
   async function model(uri, request) {
     const state = stateAt(uri);
     if (!state || state.closed || !enabled(vscode, state.repo.rootUri)) {
@@ -419,9 +425,7 @@ async function registerStagingGroups(vscode, context, { standaloneEnabled = () =
       throw new Error('The branch, staged changes, or group assignments changed; refresh and retry.');
     }
     if (request.key === undefined && [1, 2, 3].includes(request.number)) {
-      const keys = state.snapshot.entries
-        .filter(entry => stageNumber(state.assignments, entry.key) === request.number)
-        .map(entry => entry.key);
+      const keys = stageKeys(state, request.number);
       if (request.type === 'move') return moveKeys(state, keys, request.direction);
       if (request.type === 'unstage' && request.number === 1) return changePaths(state, keys, 'unstage');
     }
@@ -451,9 +455,18 @@ async function registerStagingGroups(vscode, context, { standaloneEnabled = () =
   }
 
   function groupSelection(resources) {
-    const group = resources[0];
-    const owner = [...repositories.values()].find(state => state.groups.includes(group));
-    return nativeSelection(owner ? group.resourceStates : resources);
+    const group = resources.flat()[0];
+    if (!Array.isArray(group?.resourceStates)) return nativeSelection(resources);
+
+    // A header identifies a stage. Its rendered rows can be a partial view.
+    const selection = nativeSelection(group.resourceStates);
+    if (!selection) return;
+    const { state, keys } = selection;
+    const number = state.groups.findIndex(candidate => candidate.id === group.id) + 1;
+    if (!number || keys.some(key => stageNumber(state.assignments, key) !== number)) {
+      throw new Error('The staging group changed; refresh and retry.');
+    }
+    return { state, keys: stageKeys(state, number) };
   }
 
   async function move(direction, ...resources) {

@@ -307,8 +307,11 @@ test('standalone bridge shares the real stage model, rejects stale views and com
     assert.deepEqual(await model(), two);
     assert.deepEqual(groups.map(group => group.resourceStates.length), [2, 1, 0]);
     const move = commands.get('sweetiebot.moveStagingGroup');
-    await move(groups[0]);
+    // A header can provide a separate group object with only visible rows.
+    const header = { id: groups[0].id, resourceStates: groups[0].resourceStates.slice(0, 1) };
+    await move(header);
     assert.deepEqual(groups.map(group => group.resourceStates.length), [0, 3, 0]);
+    await assert.rejects(move(header), /group changed/);
     await commands.get('sweetiebot.demoteStagingGroup')(groups[1].resourceStates.filter(
       resource => !resource.resourceUri.toString().endsWith('second.txt')));
     assert.deepEqual(await model(), two);
