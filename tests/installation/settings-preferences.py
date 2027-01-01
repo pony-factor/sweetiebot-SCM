@@ -47,9 +47,14 @@ class SettingsPreferencesTests(unittest.TestCase):
             "workspaceSearchOllamaUrl": "sweetiebot.workspace-search-ollama-url",
             "aiModelPicker": "sweetiebot.ai-model-picker",
         }
-        self.assertFalse(set(controls) & set(retired))
-        self.assertEqual({**controls, **retired}, toolkit_settings.SETTING_KEYS)
-        self.assertEqual(set(controls) | set(retired), set(toolkit_settings.DEFAULT_SETTINGS))
+        # Identity overrides are still operational, but deliberately Git-only.
+        advanced = {
+            "codexCoauthorName": "sweetiebot.codex-coauthor-name",
+            "codexCoauthorEmail": "sweetiebot.codex-coauthor-email",
+        }
+        self.assertFalse(set(controls) & (set(retired) | set(advanced)))
+        self.assertEqual({**controls, **retired, **advanced}, toolkit_settings.SETTING_KEYS)
+        self.assertEqual(set(controls) | set(retired) | set(advanced), set(toolkit_settings.DEFAULT_SETTINGS))
         package = json.loads((Path(__file__).parent.parent.parent / "extension/package.json").read_text())
         properties = set(package["contributes"]["configuration"]["properties"])
         exposed = {
