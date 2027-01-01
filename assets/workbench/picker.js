@@ -3267,12 +3267,23 @@ function scmToolkitCreateControls(widget, observe, commands, notifications, conf
                 refreshBranchControls();
                 widget.layout();
             }, () => {});
-            const resolveBase = async () => {
+            const resolveBase = async (missingAttempts = 0) => {
+                if (repositoryResolveToken !== resolutionToken) return;
                 try {
                     const branch = await commands.executeCommand('sweetiebot.resolveDefaultBranch', provider.rootUri, {
-                        remote: settings.remote
+                        remote: settings.remote, background: true
                     });
                     if (repositoryResolveToken !== resolutionToken) return;
+                    // Git can briefly unregister the checkout while switching workspaces.
+                    if (branch === null) {
+                        const delays = [250, 500, 1000, 2000];
+                        if (missingAttempts === delays.length) {
+                            notifications.error('The selected Git repository is unavailable.');
+                        }
+                        defaultBranchRetry = setTimeout(() => resolveBase(missingAttempts + 1),
+                            delays[missingAttempts] ?? 15000);
+                        return;
+                    }
                     if (typeof branch !== 'string' || !branch.trim()) {
                         throw new Error('The default branch is not available yet. Retrying…');
                     }
