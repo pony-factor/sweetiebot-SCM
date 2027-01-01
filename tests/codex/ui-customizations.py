@@ -84,13 +84,29 @@ class UiCustomizationTests(unittest.TestCase):
             root = Path(directory)
             existing, created = root / 'old.txt', root / 'new.txt'
             existing.write_text('original')
-            write = Path.write_text
-            def fail(path, content, *args, **kwargs):
-                if path == existing and content == 'changed':
+            write_text, write_bytes = Path.write_text, Path.write_bytes
+            failures = []
+
+            def fail_if_changed(path, content):
+                if path == existing and content in ('changed', b'changed'):
+                    failures.append(path)
                     raise OSError('simulated write failure')
-                return write(path, content, *args, **kwargs)
-            with patch.object(Path, 'write_text', fail), self.assertRaises(OSError):
+
+            def fail_text(path, content, *args, **kwargs):
+                fail_if_changed(path, content)
+                return write_text(path, content, *args, **kwargs)
+
+            def fail_bytes(path, content, *args, **kwargs):
+                fail_if_changed(path, content)
+                return write_bytes(path, content, *args, **kwargs)
+
+            # Exercise rollback regardless of whether the implementation writes
+            # strings or explicitly encoded UTF-8 bytes.
+            with patch.object(Path, 'write_text', fail_text), \
+                 patch.object(Path, 'write_bytes', fail_bytes), \
+                 self.assertRaisesRegex(OSError, 'simulated write failure'):
                 ui.apply([(created,None,'new'),(existing,'original','changed')])
+            self.assertEqual(failures, [existing])
             self.assertFalse(created.exists())
             self.assertEqual(existing.read_text(), 'original')
 
