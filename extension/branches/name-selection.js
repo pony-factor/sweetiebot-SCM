@@ -1,8 +1,11 @@
 'use strict';
 
-const { spawn } = require('node:child_process');
+const { spawn, execFile } = require('node:child_process');
+const { promisify } = require('node:util');
+const { independentWorkspaceParent } = require('./workspace/trust');
+const { workspaceBranchLabel } = require('./workspace/layout');
 const { randomInt, randomUUID } = require('node:crypto');
-const { mkdir, readFile, writeFile, rename, rm } = require('node:fs/promises');
+const { mkdir, readFile, readdir, writeFile, rename, rm } = require('node:fs/promises');
 const os = require('node:os');
 const path = require('node:path');
 const { windowsDataDirectory } = require('../ui/platform-paths');
@@ -123,11 +126,27 @@ async function withHistoryLock(directory, operation) {
   }
 }
 
-async function availableBranchNames(repository, names, remote) {
-  const refs = await repository.getRefs({ pattern: ['refs/heads', `refs/remotes/${remote}`] });
+async function availableBranchNames(repository, names, remote, execute = promisify(execFile)) {
+  const root = repository.rootUri?.fsPath;
+  const patterns = ['refs/heads', `refs/remotes/${remote}`];
+  const refs = await repository.getRefs({ pattern: patterns });
   const used = new Set(refs.flatMap(ref => [
     ref.name, ref.name?.startsWith(`${remote}/`) ? ref.name.slice(remote.length + 1) : ref.name
   ]));
+  if (root) {
+    // Include shared Git refs even when the editor's repository view is stale.
+    const { stdout } = await execute('git', ['for-each-ref', '--format=%(refname)', ...patterns],
+      { cwd: root, windowsHide: true, timeout: 10000 });
+    for (const ref of stdout.split('\n')) {
+      used.add(ref.replace(/^refs\/heads\//, '').replace(`refs/remotes/${remote}/`, ''));
+    }
+    const parent = path.join(independentWorkspaceParent(), path.basename(root));
+    const entries = await readdir(parent).catch(error => {
+      if (error.code === 'ENOENT') return [];
+      throw error;
+    });
+    for (const entry of entries) used.add(workspaceBranchLabel(entry));
+  }
   return [...new Set(names)].filter(name => !used.has(name));
 }
 

@@ -19,6 +19,12 @@ function branchLabel(branch) {
     .replace(/^[.-]+|[.-]+$/g, '').slice(0, 96) || 'branch';
 }
 
+function workspaceBranchLabel(entry) {
+  const suffix = entry.slice(entry.lastIndexOf('-') + 1);
+  if (!COLORS.includes(suffix)) return entry;
+  return entry.slice(0, -suffix.length - 1).replace(/-\d+$/, '');
+}
+
 function workspaceFileName(directory) {
   return path.basename(directory) + '.code-workspace';
 }
@@ -35,9 +41,11 @@ async function createWorkspaceDirectory(baseDirectory, repository, io = fs, {
   const prefix = branchLabel(branch);
   // Plain mkdir atomically reserves the name. Retry on collision without
   // overwriting existing workspaces; the color stays the final suffix.
+  const start = randomIndex(COLORS.length);
   for (let attempt = 0; attempt < 1000; attempt++) {
-    const color = COLORS[randomIndex(COLORS.length)];
-    const ordinal = attempt ? '-' + (attempt + 1) : '';
+    const color = COLORS[(start + attempt) % COLORS.length];
+    const group = Math.floor(attempt / COLORS.length);
+    const ordinal = group ? '-' + (group + 1) : '';
     const directory = path.join(parent, prefix + ordinal + '-' + color);
     try {
       await io.mkdir(directory);
@@ -59,4 +67,4 @@ async function isWorkspaceDirectory(io, group, baseDirectory) {
   catch { return false; }
 }
 
-module.exports = { createWorkspaceDirectory, isWorkspaceDirectory, workspaceFileName };
+module.exports = { createWorkspaceDirectory, isWorkspaceDirectory, workspaceFileName, workspaceBranchLabel };
