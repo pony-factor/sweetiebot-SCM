@@ -144,11 +144,11 @@ def apply(patches):
         for path, old, new in patches:
             path.parent.mkdir(parents=True, exist_ok=True)
             written.append((path, old))
-            path.write_text(new, encoding="utf-8", newline="")
+            path.write_bytes(new.encode("utf-8"))
     except OSError:
         for path, old in reversed(written):
             if old is None:
                 path.unlink(missing_ok=True)
             else:
-                path.write_text(old, encoding="utf-8", newline="")
+                path.write_bytes(old.encode("utf-8"))
         raise

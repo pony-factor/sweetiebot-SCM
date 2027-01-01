@@ -2152,11 +2152,11 @@ def write_pair(paths, new_contents, old_contents):
     try:
         for path, content, original in zip(paths, new_contents, old_contents):
             written.append((path, original))
-            path.write_text(content, encoding="utf-8", newline="")
+            path.write_bytes(content.encode("utf-8"))
     except OSError:
         for path, original in written:
             try:
-                path.write_text(original, encoding="utf-8", newline="")
+                path.write_bytes(original.encode("utf-8"))
             except OSError:
                 pass
         raise
