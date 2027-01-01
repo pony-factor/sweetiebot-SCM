@@ -92,17 +92,28 @@ Describe the staged change.
                 with self.assertRaisesRegex(RuntimeError, "Install.*model"):
                     ai_commit.generate_message("", "Binary files differ", ["icon.png"])
 
-    def test_priority_classifier_failure_uses_simple_message(self):
+    def test_priority_classifier_failure_keeps_the_validated_message(self):
         with patch.object(ai_commit, "commit_custom_instructions", return_value=self.instructions), \
                 patch.object(ai_commit, "installed_local_model_names", return_value={"local"}), \
                 patch.object(ai_commit, "selected_model", return_value=("local", False)), \
                 patch.object(ai_commit, "configured_models", return_value=("local", "small")), \
-                patch.object(ai_commit, "staged_file_context", return_value=""), \
-                patch.object(ai_commit, "select_priority_emoji", side_effect=RuntimeError("Cannot classify")), \
-                patch.object(ai_commit, "log_event") as logs:
-            self.assertEqual(ai_commit.generate_message("", "+Update handler", ["app.py"]),
-                             ("🔧 Update `app.py`", ""))
-            self.assertEqual(logs.call_args_list[-1].kwargs["reason"], "priority_validation_failed")
+                patch.object(ai_commit, "recent_subjects", return_value=""), \
+                patch.object(ai_commit, "ollama_json", return_value={
+                    "response": '{"subject":"Update handler limits","description":"Limit retries to three."}'
+                }) as generate, \
+                patch.object(ai_commit, "select_priority_emoji", side_effect=RuntimeError("Cannot classify")) as classify:
+            result = ai_commit.generate_message("1 file changed", "+Limit retries to three", ["app.py"],
+                include_description=True, conversation_context="Avoid duplicate requests",
+                file_context_override="M app.py", require_model=True)
+            self.assertEqual(result, ("🔧 Update handler limits", "Limit retries to three."))
+            generate.assert_called_once()
+            classify.assert_called_once()
+            context = classify.call_args.args[2]
+            evidence, subject = context.split("\nValidated subject: ")
+            self.assertIn(evidence, generate.call_args.args[1]["prompt"])
+            self.assertEqual(subject, "Update handler limits")
+            for detail in ["1 file changed", "M app.py", "Limit retries to three", "Avoid duplicate requests"]:
+                self.assertIn(detail, evidence)
 
     def test_priority_requests_share_budget_and_preserve_strict_mode(self):
         for strict in (False, True):
@@ -116,7 +127,8 @@ Describe the staged change.
                     if model_timeout < 45:
                         raise TimeoutError()
                     return {
-                        'manager_result': {'response': '{"result":"NO_MATCH"}'},
+                        'manager_result': {'response': '{"subject":"Update handler limits","description":""}'
+                                           if len(timeouts) == 1 else '{"result":"NO_MATCH"}'},
                         'queue_wait_ms': 0,
                     }
 
@@ -131,12 +143,9 @@ Describe the staged change.
                 stack.enter_context(patch.object(
                     ai_commit.inference_ipc, 'request_manager', side_effect=manager_request
                 ))
-                if strict:
-                    with self.assertRaisesRegex(RuntimeError, 'configured time budget'):
-                        ai_commit.generate_message('', '+Fix handler', ['app.py'], require_model=True)
-                else:
-                    self.assertEqual(ai_commit.generate_message('', '+Fix handler', ['app.py']),
-                                     ('🔧 Update ' + chr(96) + 'app.py' + chr(96), ''))
+                self.assertEqual(ai_commit.generate_message('', '+Update handler limits', ['app.py'],
+                                                            require_model=strict),
+                                 ('🔧 Update handler limits', ''))
                 self.assertEqual(timeouts, [45, 45, 45])
                 self.assertIsNone(ai_commit.GENERATION_DEADLINE.get())
 
@@ -144,7 +153,7 @@ Describe the staged change.
         with patch.object(ai_commit, "ollama_json", return_value={"response": '{"result":"MATCH"}'}) as generate, \
                 patch.object(ai_commit, "current_branch", return_value="main"), \
                 patch.object(ai_commit, "configured_default_branch", return_value="main"):
-            self.assertIn(ai_commit.select_priority_emoji("local", self.rules, "", "", "", ""), ["🐛", "🐞"])
+            self.assertIn(ai_commit.select_priority_emoji("local", self.rules, ""), ["🐛", "🐞"])
             self.assertEqual(generate.call_count, 1)
             self.assertNotIn("Pick one at random", generate.call_args.args[1]["prompt"])
 
@@ -153,19 +162,17 @@ Describe the staged change.
         with patch.object(ai_commit, "ollama_json", side_effect=[
                 {"response": '{"result":"MATCH"}'}, {"response": '{"emoji":"🦅"}'}]), \
                 patch.object(ai_commit, "current_branch", return_value="main"):
-            self.assertEqual(ai_commit.select_priority_emoji("local", rules, "", "+freedom()", "", ""), "🦅")
+            self.assertEqual(ai_commit.select_priority_emoji("local", rules, "+freedom()"), "🦅")
 
-    def test_classifier_keeps_file_operations_without_raw_codes_or_counts(self):
-        rules = ai_commit.emoji_priority_rules("Follow this priority list:\n- When deleting entire files, use 🗑️")
-        with patch.object(ai_commit, "ollama_json", return_value={"response": '{"result":"MATCH"}'}) as generate, \
-                patch.object(ai_commit, "current_branch", return_value="main"), \
-                patch.object(ai_commit, "configured_default_branch", return_value="main"):
-            ai_commit.select_priority_emoji("local", rules, "1 file changed", "+handler()",
-                                            "Change totals: 1 modified\nM\tapp.py", "")
-            prompt = generate.call_args.args[1]["prompt"]
-            self.assertIn("Modified existing file: app.py", prompt)
-            self.assertNotIn("Change totals", prompt)
-            self.assertNotIn("M\tapp.py", prompt)
+    def test_classifier_and_choice_receive_the_same_evidence(self):
+        rules = ai_commit.emoji_priority_rules("Follow this priority list:\n- When deleting files, use 🗑️ or 📦")
+        evidence = "1 file changed\nChange totals: 1 deleted\nD app.py\n-legacy handler"
+        with patch.object(ai_commit, "ollama_json", side_effect=[
+            {"response": '{"result":"MATCH"}'}, {"response": '{"emoji":"🗑️"}'}
+        ]) as generate:
+            self.assertEqual(ai_commit.select_priority_emoji("local", rules, evidence), "🗑️")
+            for call in generate.call_args_list:
+                self.assertIn(evidence, call.args[1]["prompt"])
 
     def select(self, matches, fallback_responses=()):
         responses = [{"response": json.dumps({"result": "MATCH" if matches[str(index)] else "NO_MATCH"})}
@@ -173,7 +180,7 @@ Describe the staged change.
         with patch.object(ai_commit, "ollama_json", side_effect=responses + list(fallback_responses)), \
                 patch.object(ai_commit, "current_branch", return_value="main"), \
                 patch.object(ai_commit, "configured_default_branch", return_value="main"):
-            return ai_commit.select_priority_emoji("local", self.rules, "", "+wire handler", "", "")
+            return ai_commit.select_priority_emoji("local", self.rules, "+wire handler")
 
     def test_first_matching_rule_wins_even_when_later_rules_match(self):
         self.assertIn(self.select({"0": True, "1": True, "2": True}), ["🐛", "🐞"])
@@ -194,7 +201,7 @@ Describe the staged change.
                     "🐞 Fix a different defect\\n".replace("\\n", "\n"),
                 ]) as git:
             selections = [
-                ai_commit.select_priority_emoji("local", self.rules, "", "+fix a bug", "", "")
+                ai_commit.select_priority_emoji("local", self.rules, "+fix a bug")
                 for _ in range(2)
             ]
         self.assertEqual(selections, ["🐞", "🐛"])
@@ -208,7 +215,7 @@ Describe the staged change.
                          {"response": '{"result":"NO_MATCH"}', "done_reason": "length"}]:
             with self.subTest(response=response), patch.object(ai_commit, "ollama_json", return_value=response) as generate:
                 with self.assertRaisesRegex(RuntimeError, "verify.*priority"):
-                    ai_commit.select_priority_emoji("local", self.rules, "", "", "", "")
+                    ai_commit.select_priority_emoji("local", self.rules, "")
                 self.assertEqual(generate.call_count, 3)
 
     def test_branch_bug_emoji_reused_from_branch_only(self):
@@ -223,7 +230,7 @@ Describe the staged change.
                 patch.object(ai_commit, "configured_default_branch", return_value="main"), \
                 patch.object(ai_commit, "git_output", side_effect=branch_git) as history, \
                 patch.object(ai_commit.secrets, "choice") as pick:
-            self.assertEqual(ai_commit.select_priority_emoji("local", self.rules, "", "", "", ""), "🐛")
+            self.assertEqual(ai_commit.select_priority_emoji("local", self.rules, ""), "🐛")
             pick.assert_not_called()
             self.assertEqual(history.call_count, 2)
 
@@ -276,13 +283,13 @@ Describe the staged change.
                                 ("recent_subjects", "➕ Add a handler")]:
                 stack.enter_context(patch.object(ai_commit, name, return_value=value))
             generate = stack.enter_context(patch.object(ai_commit, "ollama_json", side_effect=[
+                {"response": '{"subject":"➕ Add handler wiring","description":""}'},
                 {"response": '{"result":"NO_MATCH"}'},
                 {"response": '{"result":"MATCH"}'},
-                {"response": '{"subject":"➕ Add handler wiring","description":""}'},
             ]))
             self.assertEqual(ai_commit.generate_message("", "+connect(handler)", ["app.py"]),
                              ("🔩 Add handler wiring", ""))
-            classification_prompt = generate.call_args_list[0].args[1]["prompt"]
+            classification_prompt = generate.call_args_list[1].args[1]["prompt"]
             self.assertNotIn("➕", classification_prompt)
             self.assertNotIn("Recent repository subjects", classification_prompt)
 
