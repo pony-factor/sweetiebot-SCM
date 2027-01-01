@@ -633,11 +633,17 @@ class BranchNamePackTests(unittest.TestCase):
             )
 
         # These refer to characters already listed elsewhere or twice in IDW.
-        for alias in ("kingpin", "dauntless", "cadance", "mirror-universe-cadance"):
+        for alias in (
+            "kingpin", "dauntless", "cadance", "mirror-universe-cadance",
+            "moondancer", "twilight", "time-turner",
+        ):
             self.assertNotIn(alias, idw_names)
         self.assertIn("mr-kingpin", packs["g4-stallions"]["names"])
         self.assertIn("general-dauntless", idw_names)
         self.assertIn("princess-cadance", packs["g4-mares"]["names"])
+        self.assertIn("moon-dancer", packs["g4-mares"]["names"])
+        self.assertIn("twilight-sparkle", packs["g4-mares"]["names"])
+        self.assertIn("doctor-whooves", packs["g4-stallions"]["names"])
         # Do not offer the alternate-universe Princess Trixie as a branch name.
         self.assertNotIn("princess-trixie", idw_names)
 
