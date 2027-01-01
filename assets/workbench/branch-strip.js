@@ -391,7 +391,9 @@ function scmToolkitCreateBranchStrip(widget, commands, notifications, settings, 
         if (disposed) return false;
         const panel = widget.element.closest('.part.panel, .part.sidebar, .part.auxiliarybar');
         const view = widget.element.closest('.scm-view');
-        const eligible = Boolean(panel && view && repository && base && pickerReady
+        // The default branch resolves asynchronously. Show the loading row
+        // while refresh waits for it instead of falling back to native checkout.
+        const eligible = Boolean(panel && view && repository && pickerReady
             && settings.horizontalBranchSelector);
         panelMode = eligible;
         if (!eligible) {
@@ -408,15 +410,16 @@ function scmToolkitCreateBranchStrip(widget, commands, notifications, settings, 
     };
 
     const update = (uri, currentBranch, defaultBranch, hasNativePicker) => {
-        const repositoryChanged = repository?.toString() !== uri?.toString()
-            || base !== defaultBranch;
+        const repositoryChanged = repository?.toString() !== uri?.toString();
+        const baseChanged = base !== defaultBranch;
+        const resolvingBase = !base && defaultBranch && !repositoryChanged;
         const branchChanged = branch !== currentBranch;
         if (repositoryChanged) repository = uri;
         branch = currentBranch;
         base = defaultBranch;
         pickerReady = hasNativePicker;
         if (!syncPlacement()) return false;
-        if (repositoryChanged) {
+        if (repositoryChanged || (baseChanged && !resolvingBase)) {
             close();
             refreshedAt = 0;
             knownBranches = [];
@@ -428,7 +431,7 @@ function scmToolkitCreateBranchStrip(widget, commands, notifications, settings, 
         if (!showingLoading && branchChanged && knownBranches.length) {
             render(knownBranches, lastFeaturedCount, lastPrStatus);
         }
-        if (repositoryChanged || branchChanged || Date.now() - refreshedAt >= 20000) {
+        if (repositoryChanged || baseChanged || branchChanged || Date.now() - refreshedAt >= 20000) {
             void refresh();
         }
         return true;

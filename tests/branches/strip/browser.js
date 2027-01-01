@@ -16,12 +16,12 @@ const repositoryId = '/dev-docs/.git';
         <div class="part panel scm-view"><button>Pick branch</button></div></main>`
     }));
 
-    async function openWorkbench(branch) {
+    async function openWorkbench(branch, delayBase = false) {
       const page = await context.newPage();
       await page.goto('https://branch-picker.test/');
       await page.addStyleTag({ path: path.join(assets, 'branch-strip.css') });
       await page.addScriptTag({ path: path.join(assets, 'branch-strip.js') });
-      await page.evaluate(({ branch, repositoryId }) => {
+      await page.evaluate(({ branch, repositoryId, delayBase }) => {
         const trigger = document.querySelector('button');
         const makeBranch = (name, modified) => ({ name, modified, local: true });
         const branches = [makeBranch('main', 300), makeBranch('helia', 1),
@@ -36,13 +36,17 @@ const repositoryId = '/dev-docs/.git';
         } };
         const picker = scmToolkitCreateBranchStrip({ element: trigger }, commands, {},
           { horizontalBranchSelector: true, remote: 'origin' }, () => {}, trigger);
-        picker.update(`file:///dev-docs/${branch}`, branch, 'main', true);
-        trigger.onclick = () => picker.toggle();
-      }, { branch, repositoryId });
+        const uri = `file:///dev-docs/${branch}`;
+        window.resolveBase = () => picker.update(uri, branch, 'main', true);
+        picker.update(uri, branch, delayBase ? undefined : 'main', true);
+        trigger.onclick = () => {
+          if (!picker.toggle()) window.nativeOpened = true;
+        };
+      }, { branch, repositoryId, delayBase });
       return page;
     }
 
-    const main = await openWorkbench('main');
+    const main = await openWorkbench('main', true);
     await main.waitForFunction(id => JSON.parse(localStorage.getItem(`sweetiebot.branchRecent.v1:${id}`))?.main,
       repositoryId);
     const helia = await openWorkbench('helia');
@@ -50,6 +54,9 @@ const repositoryId = '/dev-docs/.git';
       repositoryId);
     await main.bringToFront();
     await main.getByRole('button', { name: 'Pick branch' }).click();
+    assert.equal(await main.evaluate(() => window.nativeOpened), undefined);
+    await main.getByText('Loading local branches…').waitFor();
+    await main.evaluate(() => window.resolveBase());
 
     const rows = main.locator('[data-branch]');
     await rows.first().waitFor();
