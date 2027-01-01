@@ -9,6 +9,16 @@ const {registerCommitDrafts,preserveCommitDraft}=require('../../../extension/bra
  const context={subscriptions:[],globalState:{get:key=>values.get(key),update:async(key,value)=>{if(value===undefined)values.delete(key);else values.set(key,value);}}};
  await registerCommitDrafts(vscode,context);
  const text=source.inputBox.value;
+ const main={rootUri:{fsPath:'/workspace/main'},inputBox:{value:'Main window’s own draft'}};
+ api.repositories.push(main);
+ await preserveCommitDraft(vscode,main.rootUri.fsPath,undefined,main.inputBox.value);
+ main.inputBox.value='';
+ await preserveCommitDraft(vscode,source.rootUri.fsPath,undefined,text);
+ opened(main);await new Promise(resolve=>setImmediate(resolve));
+ assert.equal(main.inputBox.value,'Main window’s own draft','Switching to main restores only main’s own draft');
+ const emptyMain={rootUri:{fsPath:'/workspace/other-main'},inputBox:{value:''}};
+ opened(emptyMain);await new Promise(resolve=>setImmediate(resolve));
+ assert.equal(emptyMain.inputBox.value,'','A destination without its own draft stays empty');
  await preserveCommitDraft(vscode,'/workspace/source', '/workspace/new',text);
  source.inputBox.value='';
  const destination={rootUri:{fsPath:'/workspace/new'},inputBox:{value:''}};
