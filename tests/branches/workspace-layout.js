@@ -19,7 +19,7 @@ const { createWorkspaceDirectory, workspaceFileName, isWorkspaceDirectory } =
     assert.equal(await isWorkspaceDirectory(fs, first, base), true);
 
     const second = await createWorkspaceDirectory(base, 'pony', fs, options);
-    assert.equal(path.basename(second), 'feature-nested-task-2-coral');
+    assert.equal(path.basename(second), 'feature-nested-task-crimson');
     assert.notEqual(first, second, 'An existing workspace is never reused');
 
     // Simultaneous requests cannot both claim the same folder.
@@ -27,7 +27,7 @@ const { createWorkspaceDirectory, workspaceFileName, isWorkspaceDirectory } =
       createWorkspaceDirectory(base, 'pony', fs, options)));
     assert.equal(new Set(concurrent).size, concurrent.length);
     for (const directory of concurrent) {
-      assert.match(path.basename(directory), /^feature-nested-task-(?:[2-9]-)?coral$/);
+      assert.match(path.basename(directory), /^feature-nested-task-(emerald|gold|indigo|ivory|jade)$/);
       assert.equal((await fs.lstat(directory)).isDirectory(), true);
     }
     const main = await createWorkspaceDirectory(base, 'pony', fs, { randomIndex });
@@ -38,7 +38,7 @@ const { createWorkspaceDirectory, workspaceFileName, isWorkspaceDirectory } =
     await fs.writeFile(occupied, 'personal file');
     const afterFile = await createWorkspaceDirectory(base, 'pony', fs,
       { branch: 'topic', randomIndex });
-    assert.equal(path.basename(afterFile), 'topic-2-coral');
+    assert.equal(path.basename(afterFile), 'topic-crimson');
     assert.equal(await fs.readFile(occupied, 'utf8'), 'personal file');
 
     const escaped = await createWorkspaceDirectory(base, 'pony', fs,

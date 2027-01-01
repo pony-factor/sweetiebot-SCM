@@ -54,7 +54,7 @@ async function createStackedBranch(vscode, repository, options, dependencies = {
     throw new Error('Stacked branch worktrees require gh-stack 0.2.0 or later. Run gh extension upgrade stack.');
   }
   const branch = await (dependencies.withName || withReservedBranchName)(repository,
-    () => availableBranchNames(repository, names, remote), dependencies.randomInt, async branch => {
+    () => availableBranchNames(repository, names, remote, execute), dependencies.randomInt, async branch => {
       await run('git', ['check-ref-format', '--branch', branch]);
       await repository.status();
       if (repository.state.HEAD?.name !== parent
