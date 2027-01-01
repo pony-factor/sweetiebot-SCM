@@ -63,14 +63,19 @@ function renderStageGroups() {
     const list = document.createElement("ul");
     list.setAttribute("aria-label", title.textContent);
     const group = stageEntries.get(number);
-    if (number < 3 && group.length) {
-      const advance = document.createElement("button");
-      advance.textContent = "+";
-      advance.title = "Move all files in Staged " + number + " to Staged " + (number + 1);
-      advance.setAttribute("aria-label", advance.title);
-      advance.disabled = busy;
-      advance.addEventListener("click", () => send("stageMove", { token, number, direction: 1 }));
-      title.append(advance);
+    for (const direction of [1, -1]) {
+      const target = number + direction;
+      if (!group.length || target > 3) continue;
+      const button = document.createElement("button");
+      button.textContent = direction === 1 ? "+" : "−";
+      button.title = target === 0 ? "Unstage all files in Staged 1" :
+        "Move all files in Staged " + number + " to Staged " + target;
+      button.setAttribute("aria-label", button.title);
+      button.disabled = busy;
+      button.addEventListener("click", () => target === 0
+        ? send("stageUnstage", { token, number })
+        : send("stageMove", { token, number, direction }));
+      title.append(button);
     }
     for (const entry of group) {
       const row = document.createElement("li");
@@ -82,28 +87,19 @@ function renderStageGroups() {
       label.addEventListener("click", () => send("stageDiff", { token, key: entry.key }));
       const actions = document.createElement("div");
       actions.className = "stage-actions";
-      for (const [direction, name, symbol, allowed] of [
-        [1, "Increase Stage", "+", entry.promote], [-1, "Decrease Stage", "−", entry.demote]
-      ]) {
+      for (const direction of [1, -1]) {
+        const target = number + direction;
+        if (target > 3) continue;
         const button = document.createElement("button");
-        button.textContent = symbol;
-        button.title = name;
-        button.setAttribute("aria-label", name + " for " + label.textContent);
-        button.disabled = busy || !allowed;
-        button.addEventListener("click", () => send("stageMove", { token, direction, key: entry.key }));
+        button.textContent = direction === 1 ? "+" : "−";
+        button.title = target === 0 ? "Unstage" : direction === 1 ? "Increase Stage" : "Decrease Stage";
+        button.setAttribute("aria-label", button.title + " for " + label.textContent);
+        button.disabled = busy;
+        button.addEventListener("click", () => target === 0
+          ? send("stageUnstage", { token, key: entry.key })
+          : send("stageMove", { token, direction, key: entry.key }));
         actions.append(button);
       }
-      const unstage = document.createElement("button");
-      unstage.textContent = "Unstage";
-      unstage.setAttribute("aria-label", "Unstage " + label.textContent);
-      unstage.disabled = busy;
-      unstage.addEventListener("click", () => send("stageUnstage", { token, key: entry.key }));
-      const revert = document.createElement("button");
-      revert.textContent = "Revert";
-      revert.setAttribute("aria-label", "Revert unstaged edits to " + label.textContent);
-      revert.disabled = busy || !entry.revert || !files.some(file => file.file === entry.paths.at(-1) && file.changed);
-      revert.addEventListener("click", () => send("stageRevert", { token, key: entry.key }));
-      actions.append(unstage, revert);
       row.append(label, actions);
       list.append(row);
     }

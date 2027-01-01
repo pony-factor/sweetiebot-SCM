@@ -67,6 +67,9 @@ test('collapsed folder actions are offered only for eligible Sweetiebot stages',
       group: 'inline@1' },
     { command: 'sweetiebot.demoteStagingFolder',
       when: '(scmProvider == sweetiebot.stagingGroups || scmProvider == git) && scmResourceGroup =~ /^stage[23]$/',
+      group: 'inline@2' },
+    { command: 'sweetiebot.unstageGroupedFiles',
+      when: '(scmProvider == sweetiebot.stagingGroups || scmProvider == git) && scmResourceGroup == stage1',
       group: 'inline@2' }
   ]);
 });
@@ -195,12 +198,13 @@ test('committing or unstaging prunes stale entries but preserves remaining stage
   assert.equal(firstNonemptyGroup(entries, retained), 2);
 });
 
-test('native stage rows expose advance, demote, unstage, and revert without group commit buttons', () => {
+test('native stage rows expose one-step controls and keep revert in the context menu', () => {
   const { menus, commands } = require('../../../extension/package.json').contributes;
   const actions = menus['scm/resourceState/context'];
-  for (const name of ['demoteStagingGroup', 'unstageGroupedFiles', 'revertGroupedFiles']) {
+  for (const name of ['demoteStagingGroup', 'unstageGroupedFiles']) {
     assert.match(actions.find(item => item.command === 'sweetiebot.' + name).group, /^inline/);
   }
+  assert.match(actions.find(item => item.command === 'sweetiebot.revertGroupedFiles').group, /^navigation/);
   assert.ok(!commands.some(item => /^sweetiebot\.commitStagingGroup/.test(item.command)));
   assert.ok(!(menus['scm/resourceGroup/context'] || []).some(item => /commitStagingGroup/.test(item.command)));
 });
@@ -357,6 +361,10 @@ test('standalone bridge shares the real stage model, rejects stale views and com
     await model({ type: 'unstage', token: afterCommit.token, key: 'first.txt' });
     assert.equal(git('diff', '--cached', '--name-only'), 'third.txt');
     assert.equal(git('diff', '--name-only'), 'first.txt\nsecond.txt');
+    await model({ type: 'move', token: (await model()).token, number: 2, direction: -1 });
+    await model({ type: 'unstage', token: (await model()).token, number: 1 });
+    assert.equal(git('diff', '--cached', '--name-only'), '');
+    assert.equal((await fs.readFile(path.join(root, 'third.txt'), 'utf8')).trim(), 'third staged');
     enabled = false;
     await assert.rejects(model(), /unavailable/);
   }));
