@@ -5,7 +5,7 @@ const { getPushAfterCommit } = require('../push-preference');
 
 const { spawn, execFile } = require('child_process');
 const { resolvePythonExecutable, pythonLaunchError } = require('../../ui/python-runtime');
-const { isCodex, withModel, collapse } = require('../../codex/attribution');
+const { isCodex, withModel, modelQualifier, collapse } = require('../../codex/attribution');
 
 function generateMessage(script, cwd, context) {
   return new Promise((resolve, reject) => {
@@ -119,7 +119,13 @@ function coauthorTrailer(name, email) {
 }
 
 function coauthorTrailerForModel(name, email, model) {
-  return coauthorTrailer(isCodex(name, email) ? withModel(name, model) : name, email);
+  const original = coauthorTrailer(name, email);
+  if (isCodex(name, email)) return coauthorTrailer(withModel(name, model), email);
+  const qualifier = modelQualifier(model);
+  if (!qualifier) return original;
+  const suffix = ' (' + qualifier + ')';
+  if (name.endsWith(suffix) || name.length + suffix.length > 100) return original;
+  return coauthorTrailer(name + suffix, email);
 }
 
 function withCoauthorTrailer(message, trailer) {
@@ -162,7 +168,10 @@ async function commitWithCodex(vscode, uri, options = {}) {
     }
     const parts = /^Co-authored-by: (.+?) <([^<>]+)>$/.exec(trailer);
     const standalone = Object.prototype.hasOwnProperty.call(options, 'standaloneModel');
-    if (isCodex(parts[1], parts[2])) {
+    // A configured identity describes this commit's agent. An explicit
+    // non-Codex trailer may instead be an unrelated existing credit; only
+    // qualify that one when the caller supplies its verified standalone model.
+    if (options.trailer === undefined || standalone || isCodex(parts[1], parts[2])) {
       const model = standalone ? options.standaloneModel : await activeCodexModel(vscode);
       trailer = coauthorTrailerForModel(parts[1], parts[2], model);
     }

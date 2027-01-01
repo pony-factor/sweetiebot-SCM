@@ -378,8 +378,6 @@ SETTINGS = (
     Setting("postCommitAction", "sweetiebot.post-commit-action", "Push after committing", "Checked pushes after committing; unchecked does nothing.", "Message bar", "push_checkbox"),
     Setting("skipGitHooks", "sweetiebot.skip-git-hooks", "Skip Git hooks", "Skip repository Git hooks, including pre-commit and pre-push checks, for Sweetiebot Git operations. Off by default.", "Source control"),
     Setting("codexCoauthor", "sweetiebot.codex-coauthor", "Co-author commit button", "Show the attributed commit action.", "Message bar"),
-    Setting("codexCoauthorName", "sweetiebot.codex-coauthor-name", "Commit co-author name", "Display name written into the Co-authored-by trailer; defaults to Codex.", "Message bar", "coauthor_name"),
-    Setting("codexCoauthorEmail", "sweetiebot.codex-coauthor-email", "Commit co-author email", "Email in the Co-authored-by trailer. To link a GitHub account, enter an address associated with that account.", "Message bar", "coauthor_email"),
     Setting("codexCommitContext", "sweetiebot.codex-commit-context", "Local commit messages from Codex text", "When the co-author commit message is blank, use this window's current conversation and staged changes with local Ollama. Codex keeps running.", "AI"),
     Setting("codexKeepAwake", "sweetiebot.codex-keep-awake", "Keep awake while Codex works", "Keep the computer and display awake while Codex tasks are running. Enabled by default; VS Code's Codex Keep Awake setting can override it.", "Codex"),
     Setting("experimentalCodexSidebar", "sweetiebot.experimental-codex-sidebar", "Experimental Codex App Server sidebar", "Enable the separate read-only Codex Chats sidebar in trusted local workspaces. The official Codex sidebar remains unchanged. Off by default.", "Codex"),
@@ -727,19 +725,6 @@ def parse_submission(values: dict[str, list[str]]) -> dict[str, bool | str]:
                 parsed["kefaniaShowCloseButton"] = value != "hidden"
                 parsed[setting.name] = "left" if value == "hidden" else value
                 continue
-            parsed[setting.name] = value
-            continue
-        if setting.kind == "coauthor_name":
-            if not value or len(value) > 100 or any(
-                ord(char) < 32 or ord(char) == 127 or char in "<>\u2028\u2029"
-                for char in value
-            ):
-                raise ValueError("Commit co-author name must be a single line (1–100 characters) without angle brackets.")
-            parsed[setting.name] = value
-            continue
-        if setting.kind == "coauthor_email":
-            if len(value) > 254 or not re.fullmatch(r"[^\s<>@]+@[^\s<>@]+", value):
-                raise ValueError("Commit co-author email must be a single valid name@domain address.")
             parsed[setting.name] = value
             continue
         if setting.kind == "placeholder_prefix":
