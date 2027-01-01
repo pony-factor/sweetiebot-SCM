@@ -1764,6 +1764,8 @@ function registerBranchCommands(vscode, context) {
         if (['sweetiebot.publishBranch', 'sweetiebot.pushCommittedBranch'].includes(command) && options.automatic === true
             && await require('./experiment/policy').deferExperimentPublish(repository.rootUri?.fsPath)) return false;
         const commitDraftValue = repository.inputBox?.value;
+        if (command === 'sweetiebot.createBranch' && repository.rootUri?.fsPath)
+          await require('./commit-drafts').preserveCommitDraft(vscode, repository.rootUri.fsPath, undefined, commitDraftValue);
         const attempt = async () => {
           await assertWindowOwnership(vscode);
           const remote = options?.remote || 'origin';
@@ -1832,7 +1834,7 @@ function registerBranchCommands(vscode, context) {
                 );
               },
               isolateBranch: (branch, start, fork) =>
-                routeBranch(vscode, repository, { branch, start, create: true, ...fork })
+                routeBranch(vscode, repository, { branch, start, create: true, ...fork, commitDraftValue })
             } : {}),
             ...(command === 'sweetiebot.syncBranch' && vscode.window ? {
               reviewConflicts: (repo, details) => reviewSyncConflicts(vscode, repo, details, {

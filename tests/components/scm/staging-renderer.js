@@ -24,14 +24,14 @@ test("standalone renders three stages and sends only scoped stage actions", () =
     return ids.get(id);
   };
   const messages = [];
-  let receive;
+  let receive, persisted;
   vm.runInNewContext(fs.readFileSync(path.join(__dirname, "../../../components/scm/view.js"), "utf8"), {
     document: { createElement: element, getElementById: byId },
     window: { addEventListener(_name, listener) { receive = data => listener({ data }); } },
     acquireVsCodeApi: () => ({
       postMessage: value => messages.push(value),
-      getState: () => ({ drafts: { '["/repo","work"]': "Old message" } }),
-      setState() {}
+      getState: () => ({ drafts: { '["/repo","work"]': "Saved work draft", "/repo": "Unscoped old draft" } }),
+      setState(value) { persisted = JSON.parse(JSON.stringify(value)); }
     })
   });
   const root = "/repo";
@@ -44,7 +44,13 @@ test("standalone renders three stages and sends only scoped stage actions", () =
     ] }
   };
   receive(state);
-  assert.equal(byId("message").value, "");
+  assert.equal(byId("message").value, "Saved work draft");
+  receive({ ...state, branch: "main" });
+  assert.equal(byId("message").value, "", "Do not import legacy unscoped drafts into main");
+  receive(state);
+  assert.equal(byId("message").value, "Saved work draft");
+  byId("message").value = "";
+  byId("message").events.input();
   assert.equal(byId("plainStaged").hidden, true);
   assert.equal(byId("commit").hidden, true);
   assert.equal(byId("both").disabled, true);
@@ -80,7 +86,12 @@ test("standalone renders three stages and sends only scoped stage actions", () =
   assert.equal(commitControls()[0].children[1].disabled, true);
   assert.equal(commitControls()[1].disabled, false);
   receive({ ...state, branch: "new" });
+  assert.equal(byId("message").value, "", "Another branch starts with its own empty draft");
   assert.equal(commitControls()[0].value, "1");
+  receive(state);
+  assert.equal(byId("message").value, "scope");
+  assert.equal(persisted.drafts['["/repo","work"]'], "scope");
+  receive({ ...state, branch: "new" });
   receive({ ...state, stages: undefined });
   assert.equal(byId("both").disabled, true);
   receive({ ...state, grouped: false });

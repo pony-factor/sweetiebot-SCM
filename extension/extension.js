@@ -528,6 +528,8 @@ async function activate(context) {
   })
     .catch(error => console.warn('Sweetiebot staging groups initialization:', error.message));
   registerGitGraphRelativeDates(vscode, context);
+  void require('./branches/commit-drafts').registerCommitDrafts(vscode, context)
+    .catch(error => console.warn('Sweetiebot commit draft restore:', error.message));
   registerCodexWorkspaceHandoff(vscode, context);
   registerCommitLimitCommand(vscode, context);
   registerSpellcheckPreviewCommand(vscode, context);

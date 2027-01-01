@@ -3,8 +3,9 @@ const vscode = acquireVsCodeApi();
 const $ = id => document.getElementById(id);
 let root, branch, detached = true, busy = false, files = [], branches = [], worktrees = [], managed = false;
 let grouped = false, stages, stageError, stageScope, selectedStage;
-const drafts = Object.create(null);
+const drafts = Object.assign(Object.create(null), vscode.getState()?.drafts || {});
 const draftKey = (repo, name) => JSON.stringify([repo, name]);
+const save = () => vscode.setState({ drafts });
 function send(type, extra = {}) { vscode.postMessage({ type, root, ...extra }); }
 function renderStageGroups() {
   $("plainStaged").hidden = grouped;
@@ -160,7 +161,7 @@ function render() {
 }
 $("repo").addEventListener("change", () => send("select", { root: $("repo").value }));
 $("message").addEventListener("input", () => {
-  if (root) { drafts[draftKey(root, branch)] = $("message").value; }
+  if (root) { drafts[draftKey(root, branch)] = $("message").value; save(); }
   render();
 });
 function closePicker() {
@@ -235,6 +236,8 @@ window.addEventListener("message", ({ data }) => {
   if (data?.type === "historyEnabled") { $("history").hidden = !data.value; return; }
   if (data.type === "state") {
     if (data.root !== root || data.branch !== branch) {
+      // A root-only legacy draft has no reliable branch identity.
+      // Keep scoped drafts persistent without injecting text into another branch.
       $("message").value = drafts[draftKey(data.root, data.branch)] || "";
       $("prStatus").textContent = "";
     }
@@ -260,10 +263,12 @@ window.addEventListener("message", ({ data }) => {
   } else if (data.type === "busy") busy = data.value;
   else if (data.type === "committed") {
     delete drafts[draftKey(data.root, data.branch)];
+    save();
     if (root === data.root && branch === data.branch) $("message").value = "";
   } else if (data.type === "suggested" && root === data.root && branch === data.branch) {
     $("message").value = data.draft;
     drafts[draftKey(root, branch)] = data.draft;
+    save();
   } else if (data.type === "prStatus" && root === data.root) {
     $("prStatus").textContent = data.text;
   } else if (data.type === "notice") {

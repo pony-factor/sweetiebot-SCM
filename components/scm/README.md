@@ -6,7 +6,7 @@ In a normal Sweetiebot installation, open Magic Settings → Source control and 
 
 For development, install or launch the Sweetiebot companion and enable the experimental features. The native views remain available. The component uses the companion's existing services when required.
 
-The first phase discovers Git roots from local workspace folders, lists staged and unstaged files, supports individual stage/unstage, and offers explicit commit, push, and commit-and-push actions. Commit drafts are retained per repository and branch while the webview is open. External edits appear on refresh or the visible-only poll.
+The first phase discovers Git roots from local workspace folders, lists staged and unstaged files, supports individual stage/unstage, and offers explicit commit, push, and commit-and-push actions. Commit drafts are retained per repository and branch in persistent webview state; switching to another branch restores only that branch’s own draft. External edits appear on refresh or the visible-only poll.
 
 Mutations require the existing Sweetiebot Git wrapper (default ~/.local/bin/scm-toolkit-git, or SCM_TOOLKIT_AI_WRAPPER_PATH). There is deliberately no fallback to unprotected Git writes. Push requires an existing upstream and uses the wrapper's normal push behavior; it never supplies force or upstream-changing flags. If push fails after a commit, the commit remains and the draft is cleared. Restricted Mode and virtual workspaces are not supported.
 
