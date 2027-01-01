@@ -26,8 +26,9 @@ const { createWorkspaceDirectory, workspaceFileName, isWorkspaceDirectory } =
     const concurrent = await Promise.all(Array.from({ length: 5 }, () =>
       createWorkspaceDirectory(base, 'pony', fs, options)));
     assert.equal(new Set(concurrent).size, concurrent.length);
+    assert.deepEqual(concurrent.map(directory => path.basename(directory)).sort(),
+      ['cyan', 'emerald', 'gold', 'indigo', 'ivory'].map(color => 'feature-nested-task-' + color));
     for (const directory of concurrent) {
-      assert.match(path.basename(directory), /^feature-nested-task-(emerald|gold|indigo|ivory|jade)$/);
       assert.equal((await fs.lstat(directory)).isDirectory(), true);
     }
     const main = await createWorkspaceDirectory(base, 'pony', fs, { randomIndex });
