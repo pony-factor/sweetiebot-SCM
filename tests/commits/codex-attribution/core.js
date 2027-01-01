@@ -11,12 +11,12 @@ for (const name of ['GPT-6', '6', 'GPT 6', 'GPT-6-Codex']) {
 }
 assert.equal(modelQualifier({name:'GPT-6',effort:'Light'}),'6 Low');
 assert.equal(modelQualifier({name:'GPT-6',effort:'XHigh'}),'6 XHigh');
-assert.equal(modelQualifier({name:'gpt-6.2-sol'}),'GPT 6.2');
-assert.equal(withModel('Codex',{name:'gpt-6.2-sol',effort:'medium'}),'Codex (GPT 6.2 Med)');
-assert.equal(modelQualifier({name:'gpt-6.2-sol',effort:'Med'}),'GPT 6.2 Med');
-assert.equal(modelQualifier({name:'gpt-6.2-sol',effort:'High'}),'GPT 6.2 High');
-assert.equal(modelQualifier({name:'gpt-5.6-luna',effort:'Low'}),'GPT 5.6 Low');
-assert.equal(modelQualifier({name:'gpt-6.2-astra',effort:'Extra High'}),'GPT 6.2 XHigh');
+assert.equal(modelQualifier({name:'gpt-6.2-sol'}),'GPT 6.2 Sol');
+assert.equal(withModel('Codex',{name:'gpt-6.2-sol',effort:'medium'}),'Codex (GPT 6.2 Sol Med)');
+assert.equal(modelQualifier({name:'gpt-6.2-sol',effort:'Med'}),'GPT 6.2 Sol Med');
+assert.equal(modelQualifier({name:'gpt-6.2-sol',effort:'High'}),'GPT 6.2 Sol High');
+assert.equal(modelQualifier({name:'gpt-5.6-luna',effort:'Low'}),'GPT 5.6 Luna Low');
+assert.equal(modelQualifier({name:'gpt-6.2-astra',effort:'Extra High'}),'GPT 6.2 Astra XHigh');
 assert.equal(modelQualifier({name:'ollama/qwen2.5:7b'}),'ollama/qwen2.5:7b');
 assert.equal(modelQualifier({name:'ollama/qwen2.5:7b',effort:'Max'}),'ollama/qwen2.5:7b Max');
 assert.equal(withModel('Codex',{name:'ollama/qwen2.5:7b'}),
