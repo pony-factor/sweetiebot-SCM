@@ -1740,8 +1740,11 @@ def ollama_json(path: str, payload: dict | None = None, timeout: int | None = No
         raise urllib.error.HTTPError(
             OLLAMA_BASE + path, status, "Local inference request failed", {}, None)
     if path == "/api/generate" and error in {"timeout", "transport", "backend"}:
+        if error == "timeout":
+            service = "Ollama" if backend == "ollama" else "Core ML"
+            raise UncertainInferenceOutcome(f"{service} timed out while generating the commit title.")
         raise UncertainInferenceOutcome(
-            "Local generation may have started; automatic replay is disabled."
+            "The local inference service did not return a commit title."
         )
     if inventory:
         if error == "ollama_missing":
@@ -2612,6 +2615,17 @@ def generate_message(
         if require_model:
             raise RuntimeError('Local commit generation exceeded its configured time budget. Try again or enter an explicit message.') from exc
         print('Sweetiebot: generation time budget exhausted; using fallback title', file=sys.stderr)
+        return fallback_message(files, include_description, file_context, diff)
+    except UncertainInferenceOutcome as exc:
+        if require_model:
+            raise
+        log_event("commit_title", "fallback_used", model=model, reason="request_failed",
+                  error_type=type(exc).__name__, outcome="fallback")
+        message = f"{exc} Using a summary of the staged changes instead."
+        warning = OLLAMA_WARNING.get()
+        if warning is not None:
+            warning(message)
+        print(f"Sweetiebot: {message}", file=sys.stderr)
         return fallback_message(files, include_description, file_context, diff)
     except RuntimeError as exc:
         if require_model:
