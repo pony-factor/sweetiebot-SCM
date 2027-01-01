@@ -11,7 +11,7 @@ const { createWorkspaceDirectory, workspaceFileName, isWorkspaceDirectory } =
   const temp = await fs.mkdtemp(path.join(os.tmpdir(), 'sweetiebot-workspace-layout-'));
   try {
     const base = path.join(temp, 'Workspaces');
-    const randomIndex = () => 4; // coral
+    const randomIndex = () => 6; // coral
     const options = { branch: 'feature/nested-task', randomIndex };
     const first = await createWorkspaceDirectory(base, 'pony', fs, options);
     assert.equal(path.basename(first), 'feature-nested-task-coral');
@@ -32,6 +32,18 @@ const { createWorkspaceDirectory, workspaceFileName, isWorkspaceDirectory } =
     }
     const main = await createWorkspaceDirectory(base, 'pony', fs, { randomIndex });
     assert.equal(path.basename(main), 'main-coral');
+
+    // Every new color participates in the same random workspace allocator.
+    for (const [index, color] of [[1, 'amethyst'], [5, 'cobalt'], [8, 'cyan']]) {
+      const directory = await createWorkspaceDirectory(base, 'pony', fs, {
+        branch: 'palette', randomIndex: count => {
+          assert.equal(count, 33);
+          return index;
+        }
+      });
+      assert.equal(path.basename(directory), 'palette-' + color);
+      assert.equal(workspaceFileName(directory), 'palette-' + color + '.code-workspace');
+    }
 
     // A colliding file must also be preserved (mkdir rejects EEXIST).
     const occupied = path.join(base, 'pony', 'topic-coral');
