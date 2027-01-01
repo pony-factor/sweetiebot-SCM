@@ -39,7 +39,10 @@ function modelQualifier(model) {
   const effort = typeof model.effort === 'string' ? model.effort.trim().toLowerCase() : '';
   const level = ({ low:'Low', light:'Low', medium:'Med', med:'Med', high:'High',
     'extra high':'XHigh', 'extra-high':'XHigh', uber:'XHigh', xhigh:'XHigh', 'x-high':'XHigh', max:'Max' })[effort] || '';
-  if (version) return version + (level ? ' ' + level : '');
+  const variant = /^GPT[- ](\d+(?:\.\d+){0,2})-([a-z]+)$/i.exec(name);
+  const label = version || (variant && 'GPT ' + variant[1] + ' ' +
+    variant[2][0].toUpperCase() + variant[2].slice(1).toLowerCase());
+  if (label) return label + (level ? ' ' + level : '');
   if (/^GPT[- ]?\d+(?:\.\d+){3,}(?:$|[- ])/i.test(name)) return '';
   if (!MODEL_ID.test(name) || !/[A-Za-z0-9]$/.test(name) || !/[0-9_.:@/+\-]/.test(name))
     return ''; // Reject control characters, trailer syntax, and non-model defaults.
