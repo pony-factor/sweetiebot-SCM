@@ -288,7 +288,7 @@ class BranchNamePackTests(unittest.TestCase):
         self.assertEqual(pets["label"], "G4 pets")
         self.assertEqual(set(pets["names"]), {
             "angel", "constance", "gummy", "harry-bear", "opalescence",
-            "owlowiscious", "peewee", "philomena", "tank", "winona",
+            "owloysius", "peewee", "philomena", "tank", "winona",
             "tiberius", "ripley", "albus", "quincy", "bunny",
             "ray", "boulder",
             "hummingway", "elizabeak", "henrita", "judy", "edgar",
