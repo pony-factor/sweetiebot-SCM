@@ -6,10 +6,11 @@ const { randomInt } = require('node:crypto');
 
 // Readable color suffixes replace opaque workspace UUIDs.
 const COLORS = Object.freeze([
-  'amber', 'aqua', 'azure', 'bronze', 'coral', 'crimson', 'emerald', 'gold',
-  'indigo', 'ivory', 'jade', 'lavender', 'lilac', 'lime', 'mint', 'navy',
-  'ochre', 'olive', 'peach', 'periwinkle', 'pink', 'plum', 'rose', 'ruby',
-  'saffron', 'scarlet', 'silver', 'teal', 'turquoise', 'violet'
+  'amber', 'amethyst', 'aqua', 'azure', 'bronze', 'cobalt', 'coral', 'crimson',
+  'cyan', 'emerald', 'gold', 'indigo', 'ivory', 'jade', 'lavender', 'lilac',
+  'lime', 'mint', 'navy', 'ochre', 'olive', 'peach', 'periwinkle', 'pink',
+  'plum', 'rose', 'ruby', 'saffron', 'scarlet', 'silver', 'teal', 'turquoise',
+  'violet'
 ]);
 
 function branchLabel(branch) {
