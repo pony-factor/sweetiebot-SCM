@@ -601,6 +601,53 @@ console.log('Confirmation Markdown, lightbox, image fallback, and close action c
   await context.refresh();
   assert.equal(getElementById('title').textContent,'Already merged');
   assert.equal(getElementById('merge-buttons').hidden,true);
+  // A PR initially open in this very window can be merged elsewhere.
+  const published={errors:{},result:{number:439,url:'https://github.com/pony-factor/sweetiebot-SCM/pull/439'},
+    pullRequestState:'open',ci:{state:'passed',message:'CI checks passed.'},localSignedMergeAvailable:true,mergeChoice:'SQUASH_AUTHOR_CHOICE_REQUIRED'};
+  layoutState=published;
+  await context.refresh();
+  assert.equal(getElementById('merge').disabled,false);
+  let finishOlderPoll;
+  context.fetch=async()=>new Promise(resolve=>{finishOlderPoll=resolve;});
+  const olderPoll=context.refresh();
+  layoutState={...published,pullRequestState:'closed',ci:undefined};
+  context.fetch=async()=>({ok:true,json:async()=>layoutState});
+  await context.refresh();
+  assert.equal(getElementById('title').textContent,'Closed without merging');
+  assert.equal(getElementById('merge-buttons').hidden,true);
+  assert.equal(getElementById('merge').disabled,true);
+  assert.equal(getElementById('merge-history').disabled,true);
+  assert.equal(getElementById('merge-local-signed').disabled,true);
+  assert.equal(getElementById('pr-number').hidden,false);
+  finishOlderPoll({ok:true,json:async()=>published});
+  await olderPoll;
+  assert.equal(getElementById('title').textContent,'Closed without merging','A delayed open response cannot re-enable merge controls');
+  context.fetch=async()=>{throw Error('Local status temporarily unavailable')};
+  await context.refresh();
+  assert.equal(getElementById('title').textContent,'Closed without merging','A local status error retains the confirmed lifecycle');
+  assert.equal(getElementById('merge').disabled,true);
+  layoutState=published;
+  context.fetch=async()=>({ok:true,json:async()=>layoutState});
+  await context.refresh();
+  assert.equal(getElementById('merge').disabled,false,'Reopened PR can be reviewed and merged explicitly again');
+  layoutState={...published,ci:{state:'loading',message:'Checking GitHub status'}};
+  await context.refresh();
+  assert.equal(getElementById('merge').disabled,true,'Initial status is checked before offering a merge');
+  layoutState={...published,ci:{state:'unavailable',message:'Could not load GitHub status'}};
+  await context.refresh();
+  assert.equal(getElementById('merge').disabled,true,'Unavailable live status does not present an active merge action');
+  layoutState={...published,pullRequestState:'merged',mergeResult:{merged:true,alreadyMerged:true}};
+  let unwantedPosts=0;
+  context.fetch=async(url,options)=>{
+    if(options?.method==='POST')unwantedPosts++;
+    return {ok:true,json:async()=>layoutState};
+  };
+  await context.refresh();
+  assert.equal(getElementById('title').textContent,'Already merged');
+  assert.equal(getElementById('merge-buttons').hidden,true);
+  assert.equal(getElementById('pr-number').href,published.result.url);
+  for(const id of ['merge','merge-history','merge-local-signed'])await getElementById(id).onclick();
+  assert.equal(unwantedPosts,0,'Stale click handlers cannot initiate a merge after a terminal status');
   console.log('Kefania title, number badge and publication status checks passed.');
 
   let merges=0, prompts=0;

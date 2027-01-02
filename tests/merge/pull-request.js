@@ -8,7 +8,7 @@ const path = require('node:path');
 const { execFile } = require('node:child_process');
 const run = require('node:util').promisify(execFile);
 const { githubApi } = require('../../extension/merge/pull-request');
-const { squashMergePullRequest } = require('../../extension/merge/pull-request');
+const { squashMergePullRequest, readPullRequestCI } = require('../../extension/merge/pull-request');
 
 (async () => {
   const originalPath = process.env.PATH;
@@ -281,6 +281,22 @@ const { squashMergePullRequest } = require('../../extension/merge/pull-request')
   }), { merged: true, alreadyMerged: true, sha: mergedElsewhere.merge_commit_sha,
     url: input.result.url, number: input.result.number, base: input.base });
   assert.deepEqual(mergeReads, [['repos/owner/repo/pulls/12']], 'An external merge requires only a PR read');
+  const pollReads=[];
+  const poll=pr=>readPullRequestCI(input.repository,input.result,async endpoint=>{
+    pollReads.push(endpoint);return pr;
+  });
+  assert.deepEqual(await poll({...mergedElsewhere,head:undefined}),{
+    pullRequestState:'merged',
+    mergeResult:{merged:true,alreadyMerged:true,sha:mergedElsewhere.merge_commit_sha,
+      url:input.result.url,number:input.result.number,base:input.base}
+  },'Externally merged PRs remain verifiable after the head branch disappears');
+  assert.deepEqual(await poll({...mergedElsewhere,merged:false,merged_at:null,head:undefined}),
+    {pullRequestState:'closed'},'Closed-but-unmerged is not a squash result');
+  assert.deepEqual(pollReads,['repos/owner/repo/pulls/12','repos/owner/repo/pulls/12'],
+    'Terminal status polling never requests CI or writes to GitHub');
+  await assert.rejects(poll({...mergedElsewhere,merge_commit_sha:null}),/verify.*state/);
+  await assert.rejects(poll({...mergedElsewhere,html_url:'https://github.com/owner/repo/pull/13'}),/verify.*selected/);
+
   for(const [update,message] of [
     [{state:'closed', merged:false, merge_commit_sha: 'b'.repeat(40)},'no longer open'],
     [{draft:true},'ready for review'],
