@@ -63,6 +63,11 @@ def function_end(source, opening):
     raise ValueError('Unsupported Codex queue store function boundary.')
 
 
+def brace_depth(source, opening, offset):
+    return sum(1 if token[0] == '{' else -1 if token[0] == '}' else 0
+               for token in BRACE_TOKEN.finditer(source, opening, offset))
+
+
 def coordinator_shape(body, matches):
     """Describe unsupported syntax without exposing native bundle text."""
     # Only punctuation and anonymous token classes leave the probe.
@@ -122,10 +127,13 @@ def transform(source, kind, enabled=True):
         # Every native coordinator access must be accounted for; do not
         # silently choose a partial or unrelated receiver from this hook.
         getter = None
-        if len(calls) != 1 or len(matches) != body.count('.getTurnCoordinator()'):
+        getters = list(NATIVE_GETTER.finditer(body))
+        nested_getters = [candidate for candidate in getters
+                          if brace_depth(body, declaration.end() - declaration.start() - 1,
+                                         candidate.start()) > 1]
+        if nested_getters or len(calls) != 1 or len(matches) != body.count('.getTurnCoordinator()'):
             # A direct native getter immediately preceding the store return is
             # authoritative, even when a returned action accesses a coordinator.
-            getters = list(NATIVE_GETTER.finditer(body))
             if len(getters) != 1:
                 raise ValueError('Unsupported Codex queue store capabilities: coordinator call shape; '
                                  + coordinator_shape(body, matches))
@@ -144,6 +152,24 @@ def transform(source, kind, enabled=True):
         if result is None and inline is None:
             raise ValueError('Unsupported Codex queue store capabilities: return expression shape.')
         coordinator = getter['name'] if getter is not None else '()=>'+call
+        nested_edit = None
+        if getter is not None and getter in nested_getters:
+            # The native memoized hook may construct its store in an anonymous
+            # factory. Capture the getter in that factory's lexical scope,
+            # rather than accidentally exporting a shadowing outer host ID.
+            returned = re.match(r';return\s*(\{threadKey:)', body[getter.end():])
+            if returned is None or result is None:
+                raise ValueError('Unsupported Codex queue store capabilities: nested coordinator return shape.')
+            opening = getter.end() + returned.start(1)
+            ending = function_end(body, opening)
+            native_store = body[opening:ending]
+            if ('visibleMessages:' not in native_store or 'actions:' not in native_store
+                    or not re.match(r';?\}', body[ending:]) or ending > result.start()):
+                raise ValueError('Unsupported Codex queue store capabilities: nested coordinator return shape.')
+            nested_edit = (declaration.start() + opening, native_store,
+                           ' scmToolkitBindQueueCoordinator(' + native_store + ',' + getter['name'] + ')')
+            # Only the returned store's thread key can identify its host.
+            host, coordinator = 'void 0', 'void 0'
         if result is not None:
             original = result[0]
             replacement = (result['prefix'] + 'scmToolkitRegisterQueueStore(' + declaration[2] + ',' + host + ','
@@ -158,6 +184,10 @@ def transform(source, kind, enabled=True):
         # Restrict replacement to the selected native hook's return expression.
         source = source[:offset] + replacement + source[offset + len(original):]
         edits.append([original, replacement])
+        if nested_edit is not None:
+            offset, original, replacement = nested_edit
+            source = source[:offset] + replacement + source[offset + len(original):]
+            edits.append([original, replacement])
     elif kind == 'rows':
         rows = [*LEGACY_ROW_PROPS.finditer(source), *MESSAGE_ROW_PROPS.finditer(source)]
         if len(rows) != 1:

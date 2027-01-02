@@ -134,6 +134,46 @@ class QueuedEditPatchTests(unittest.TestCase):
         subprocess.run(['node', '--input-type=module', '--check'], input=patched,
                        text=True, capture_output=True, check=True)
 
+    def test_memoized_native_factory_captures_its_own_getter_not_outer_host(self):
+        # Codex 26.1218 memoizes a store returned by an anonymous factory.
+        # The outer host and inner getter use the same minified identifier.
+        for getter in ('()=>manager(scope,host).getTurnCoordinator()',
+                       'async()=>manager(scope,host).getTurnCoordinator()'):
+            with self.subTest(getter=getter):
+                source = (
+                    'function hook(thread){let result,d=useHost(thread),scope=useScope(),'
+                    'key={threadId:thread,hostId:d};return cache.has(thread)?result=cache.get(thread):'
+                    '(result=function(scope,key,host,{messages,visibleMessages}){let d=' + getter + ';'
+                    'return{threadKey:key,messages:messages,visibleMessages:visibleMessages,'
+                    'actions:{get:actions.get,send:actions.send,beginEdit:actions.remove,restoreEdit:actions.restore,'
+                    'other:()=>other.getTurnCoordinator()}}}'
+                    '(scope,key,d,{messages:[],visibleMessages:[]}),cache.set(thread,result)),result}'
+                )
+                patched = patcher.transform(source, 'store')
+                self.assertIn('scmToolkitBindQueueCoordinator({threadKey:', patched)
+                self.assertIn('scmToolkitRegisterQueueStore(thread,void 0,result,void 0)', patched)
+                self.assertEqual(patcher.transform(patched, 'store'), patched)
+                self.assertEqual(patcher.transform(patched, 'store', False), source)
+                script = (
+                    'const cache=new Map(),coordinators=new Map();'
+                    'const useScope=()=>({}),useHost=thread=>thread+"-host";'
+                    'const manager=(scope,host)=>({getTurnCoordinator:()=>{'
+                    'let coordinator=coordinators.get(host);if(!coordinator)coordinators.set(host,coordinator={host});'
+                    'return coordinator}});'
+                    'const actions={get(){},send(){},remove(){},restore(){}};'
+                    + patched +
+                    ';const first=hook("first"),second=hook("second"),reused=hook("first");'
+                    'const adapter=globalThis.scmToolkitQueuedEditCurrent;'
+                    'if(first!==reused||first===second||adapter.actions!==first.actions'
+                    '||adapter.hostId!=="first-host"||adapter.threadId!=="first"'
+                    '||typeof adapter.coordinator!=="function")throw Error("wrong native adapter");'
+                    'if((await adapter.coordinator()).host!=="first-host")throw Error("wrong coordinator");'
+                    'const secondAdapter=globalThis.scmToolkitQueuedEditStores.get(JSON.stringify(["second-host","second"]));'
+                    'if((await secondAdapter.coordinator()).host!=="second-host")throw Error("shared wrong coordinator");'
+                )
+                subprocess.run(['node', '--input-type=module'], input=script,
+                               text=True, capture_output=True, check=True)
+
     def test_ambiguous_coordinator_receivers_are_refused(self):
         source = INLINE_STORE.replace('return{threadKey:', 'other.getTurnCoordinator();return{threadKey:')
         with self.assertRaisesRegex(ValueError, 'coordinator call shape') as error:

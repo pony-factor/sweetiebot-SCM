@@ -1,3 +1,13 @@
+// Capture the native getter where it is declared without mutating the store.
+function scmToolkitBindQueueCoordinator(store, coordinator) {
+    try {
+        if (typeof coordinator === 'function') {
+            const getters = globalThis.scmToolkitQueueCoordinators ??= new WeakMap();
+            getters.set(store, coordinator);
+        }
+    } catch {}
+    return store;
+}
 // Called from a guarded native store adapter, without running DOM work at import time.
 function scmToolkitRegisterQueueStore(threadId, hostId, store, coordinator) {
     try {
@@ -5,8 +15,16 @@ function scmToolkitRegisterQueueStore(threadId, hostId, store, coordinator) {
         if (!threadId || hostId == null || typeof store?.actions?.get !== 'function'
             || typeof store.actions.send !== 'function' || typeof store.actions.beginEdit !== 'function' || typeof store.actions.restoreEdit !== 'function') return store;
         const registry = globalThis.scmToolkitQueuedEditStores ??= new Map();
+        const key = JSON.stringify([hostId, threadId]);
+        coordinator = globalThis.scmToolkitQueueCoordinators?.get(store) ?? coordinator;
+        if (typeof coordinator !== 'function') {
+            const previous = registry.get(key);
+            registry.delete(key);
+            if (globalThis.scmToolkitQueuedEditCurrent === previous) globalThis.scmToolkitQueuedEditCurrent = null;
+            return store;
+        }
         const adapter = {threadId, hostId, actions:store.actions, coordinator};
-        registry.set(JSON.stringify([hostId, threadId]), adapter);
+        registry.set(key, adapter);
         globalThis.scmToolkitQueuedEditCurrent = adapter;
         // Notifications run after the native render has completed.
         queueMicrotask(() => { try { window.dispatchEvent(new CustomEvent('scm-toolkit-queue-store', {detail:adapter})); } catch {} });
