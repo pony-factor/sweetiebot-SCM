@@ -342,6 +342,87 @@ const {createDraftHandoff} = require('../../extension/codex/draft-handoff');
       assert.equal(updatedCI.ci.state, 'passed');
       assert.equal(updatedCI.mergeIssue, undefined, 'A fresh passing result clears the stale CI blocker');
     } finally { Date.now = realNow; }
+    // Exercise the same HTTP state poll used by the confirmation window.
+    // GitHub can close, reopen or merge a PR independently of this tab.
+    const externalId = '77177177-2222-4333-8444-555555555557';
+    const externalUrl = handoff.origin + '/kefania-draft/' + externalId;
+    const externalState = async () => (await fetch(externalUrl + '/state')).json();
+    const externalPost = (suffix, input = '{}') => fetch(externalUrl + suffix, {
+      method:'POST',headers:{Origin:handoff.origin,'Content-Type':'application/json'},body:input
+    });
+    let remote = {pullRequestState:'open',state:'passed',message:'CI checks passed.'};
+    let externalReads=0;
+    let externalMerges=0;
+    const unexpectedMerge=async()=>{externalMerges++;throw Error('Polling cannot merge');};
+    handoff.register(externalId,{
+      onReadCI:async()=>{externalReads++;if(remote instanceof Error)throw remote;return remote;},
+      onMerge:unexpectedMerge,onMergePreservingCommits:unexpectedMerge,onMergeLocalSigned:unexpectedMerge
+    });
+    assert.equal((await externalPost('',body)).status,200);
+    await externalState();
+    assert.equal((await externalState()).pullRequestState,'open');
+    try {
+      let now=realNow()+16000;
+      Date.now=()=>now;
+      remote={pullRequestState:'closed'};
+      await externalState();
+      let live=await externalState();
+      assert.equal(live.pullRequestState,'closed');
+      assert.equal(live.mergeResult,undefined);
+      assert.equal(live.ci,undefined);
+      for(const route of ['/merge','/merge-history','/merge-local-signed']){
+        const rejection=await externalPost(route);
+        assert.equal(rejection.status,409);
+        assert.match((await rejection.json()).error,/closed without merging/);
+      }
+      // Failed refresh must not erase the last verified closed state.
+      now+=16000;remote=Object.assign(Error('Network unavailable'),{status:503});
+      await externalState();
+      live=await externalState();
+      assert.equal(live.pullRequestState,'closed');
+      assert.equal(live.ci.state,'unavailable');
+      assert.equal((await externalPost('/merge')).status,409);
+      now+=16000;remote={pullRequestState:'open',state:'passed',message:'CI checks passed.'};
+      await externalState();
+      assert.equal((await externalState()).pullRequestState,'open','Reopening becomes visible after the next poll');
+      now+=16000;remote={pullRequestState:'merged',mergeResult:{
+        merged:true,alreadyMerged:true,sha:'d'.repeat(40),number:2,url:'https://github.com/owner/repo/pull/2'
+      }};
+      await externalState();
+      live=await externalState();
+      assert.equal(live.pullRequestState,'merged');
+      assert.deepEqual(live.mergeResult,remote.mergeResult);
+      assert.equal(live.ci,undefined);
+      for(const route of ['/merge','/merge-history','/merge-local-signed']){
+        const replay=await externalPost(route);
+        assert.equal(replay.status,200);
+        assert.deepEqual(await replay.json(),remote.mergeResult,'A stale click returns the verified merge result, never repeats a merge');
+      }
+      const completedReads=externalReads;
+      now+=16000;remote=Error('Unexpected request after merged');
+      await externalState();
+      assert.equal((await externalState()).mergeResult.merged,true);
+      assert.equal(externalReads,completedReads,'Verified merges stop polling GitHub');
+      assert.equal(externalMerges,0,'Neither the poll nor a stale click initiated any merge');
+    } finally {Date.now=realNow;}
+    // A status request that started before an explicit merge may resolve later.
+    const raceId = '77177177-2222-4333-8444-555555555558';
+    const raceUrl = handoff.origin + '/kefania-draft/' + raceId;
+    let resolveRead;
+    handoff.register(raceId,{
+      onReadCI:()=>new Promise(resolve=>{resolveRead=resolve;}),
+      onMerge:async()=>({merged:true,sha:'e'.repeat(40)})
+    });
+    const raceState=async()=>(await fetch(raceUrl+'/state')).json();
+    const racePost=(suffix,input='{}')=>fetch(raceUrl+suffix,{method:'POST',
+      headers:{Origin:handoff.origin,'Content-Type':'application/json'},body:input});
+    assert.equal((await racePost('',body)).status,200);
+    await raceState();
+    assert.equal((await racePost('/merge')).status,200);
+    resolveRead({pullRequestState:'closed'});
+    await new Promise(resolve=>setImmediate(resolve));
+    assert.equal((await raceState()).mergeResult.sha,'e'.repeat(40),'Late status cannot replace an explicitly verified merge');
+    assert.notEqual((await raceState()).pullRequestState,'closed');
     const privateId = '77177177-2222-4333-8444-555555555556';
     const privateUrl = handoff.origin + '/kefania-draft/' + privateId;
     const privateState = async () => (await fetch(privateUrl + '/state')).json();

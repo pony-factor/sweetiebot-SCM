@@ -56,13 +56,28 @@ function mergeFailure(error, stage) {
 }
 
 function refreshCI(state, now) {
-  if (!state.result || state.mergeResult || state.merging || typeof state.onReadCI !== 'function' ||
+  if (!state.result || state.mergeResult?.merged === true || state.merging || typeof state.onReadCI !== 'function' ||
       state.readingCI || now < state.nextCIRefresh) return;
   state.readingCI = true;
   state.ci ??= { state: 'loading', message: 'Checking CI status…' };
   const issue = state.mergeIssue;
   let retryAt = 0;
   void Promise.resolve().then(() => state.onReadCI(state.result)).then(ci => {
+    // A poll that started before an explicit merge cannot replace that
+    // operation's progress or its verified terminal result.
+    if (state.merging || state.mergeResult?.merged === true) return;
+    if (ci?.pullRequestState === 'merged' || ci?.pullRequestState === 'closed') {
+      state.pullRequestState = ci.pullRequestState;
+      if (ci.pullRequestState === 'merged') state.mergeResult = ci.mergeResult;
+      state.ci = undefined;
+      delete state.mergeIssue;
+      delete state.mergeChoice;
+      delete state.errors.merge;
+      delete state.errors.mergeHelp;
+      state.mergeHelpOpened = false;
+      return;
+    }
+    if (ci?.pullRequestState === 'open') state.pullRequestState = 'open';
     if (state.mergeIssue !== issue) return;
     state.ci = ci;
     if (ci && ['pending', 'failed', 'passed'].includes(ci.state) && issue?.kind.startsWith('ci-')) {
@@ -76,7 +91,7 @@ function refreshCI(state, now) {
     }
   }, error => {
     if (error?.rateLimited && Number.isFinite(error.retryAt)) retryAt = error.retryAt;
-    if (state.mergeIssue !== issue) return;
+    if (state.merging || state.mergeResult?.merged === true || state.mergeIssue !== issue) return;
     state.ci = { state: 'unavailable', message: error?.rateLimited
       ? 'GitHub rate limited CI status updates. Retrying when the limit resets.'
       : gitHubReadDenied(error) ? 'Could not load checks for the published PR. Check that your VS Code GitHub account can access this repository, or open the PR link in GitHub.'
@@ -131,7 +146,7 @@ async function createDraftHandoff(publish) {
     if (request.method === 'GET') {
       if (kind === 'artwork') return fail(405, 'Artwork references are collected by POST.');
       if (kind === 'state') refreshCI(state, now);
-      if (kind === 'state') return json(200, { draft: state.draft, draftStopped: state.draftStopped, waitingForCommits: state.waitingForCommits, pony: state.pony, profile: state.profile, ponyArt: state.ponyArt, artworkRefreshPending: Boolean(state.artworkRefreshPending), artwork: state.artwork, artworkEnabled: typeof state.onArtwork === 'function', result: state.result, mergeResult: state.mergeResult, merging: Boolean(state.merging), mergeProgress: state.mergeProgress, ci: state.ci, ponyCachePending: Boolean(state.ponyCachePending), errors: state.errors, mergeChoice: state.mergeChoice, localSignedMergeAvailable: typeof state.onMergeLocalSigned === 'function', mergeIssue: state.mergeIssue, mergeHelpOpening: Boolean(state.mergeHelpOpening), mergeHelpOpened: Boolean(state.mergeHelpOpened), mergeHelpAvailable: typeof state.onMergeHelp === 'function', publishing: Boolean(state.publishing), attempted: Boolean(state.attempted), autoPublish: state.autoPublish, closeAfterMerge: (typeof state.closeAfterMerge === 'function' ? await state.closeAfterMerge() : state.closeAfterMerge) === true, ludicrousMode: (typeof state.ludicrousMode === 'function' ? await state.ludicrousMode() : state.ludicrousMode) === true, showKefaniaCloseButton: (typeof state.showKefaniaCloseButton === 'function' ? await state.showKefaniaCloseButton() : state.showKefaniaCloseButton) !== false, appearance: typeof state.appearance === 'function' ? await state.appearance() : state.appearance, kefaniaCloseButtonPosition: normalizeKefaniaClosePosition(typeof state.kefaniaCloseButtonPosition === 'function' ? await state.kefaniaCloseButtonPosition() : state.kefaniaCloseButtonPosition) });
+      if (kind === 'state') return json(200, { draft: state.draft, draftStopped: state.draftStopped, waitingForCommits: state.waitingForCommits, pony: state.pony, profile: state.profile, ponyArt: state.ponyArt, artworkRefreshPending: Boolean(state.artworkRefreshPending), artwork: state.artwork, artworkEnabled: typeof state.onArtwork === 'function', result: state.result, pullRequestState: state.pullRequestState, mergeResult: state.mergeResult, merging: Boolean(state.merging), mergeProgress: state.mergeProgress, ci: state.ci, ponyCachePending: Boolean(state.ponyCachePending), errors: state.errors, mergeChoice: state.mergeChoice, localSignedMergeAvailable: typeof state.onMergeLocalSigned === 'function', mergeIssue: state.mergeIssue, mergeHelpOpening: Boolean(state.mergeHelpOpening), mergeHelpOpened: Boolean(state.mergeHelpOpened), mergeHelpAvailable: typeof state.onMergeHelp === 'function', publishing: Boolean(state.publishing), attempted: Boolean(state.attempted), autoPublish: state.autoPublish, closeAfterMerge: (typeof state.closeAfterMerge === 'function' ? await state.closeAfterMerge() : state.closeAfterMerge) === true, ludicrousMode: (typeof state.ludicrousMode === 'function' ? await state.ludicrousMode() : state.ludicrousMode) === true, showKefaniaCloseButton: (typeof state.showKefaniaCloseButton === 'function' ? await state.showKefaniaCloseButton() : state.showKefaniaCloseButton) !== false, appearance: typeof state.appearance === 'function' ? await state.appearance() : state.appearance, kefaniaCloseButtonPosition: normalizeKefaniaClosePosition(typeof state.kefaniaCloseButtonPosition === 'function' ? await state.kefaniaCloseButtonPosition() : state.kefaniaCloseButtonPosition) });
       if (kind === 'close' || kind === 'merge' || kind === 'merge-history' || kind === 'merge-local-signed' || kind === 'merge-help') return fail(405, 'Use the confirmation page controls.');
       response.writeHead(200, {'Content-Type':'text/html; charset=utf-8'}); response.end(page); return;
     }
@@ -139,6 +154,7 @@ async function createDraftHandoff(publish) {
     if (kind === 'merge' || kind === 'merge-history' || kind === 'merge-local-signed') {
       if (!state.result) return fail(409, 'Publish the pull request before merging.');
       if (state.mergeResult) return json(200, state.mergeResult);
+      if (state.pullRequestState === 'closed') return fail(409, 'Pull request is closed without merging. Reopen it on GitHub before merging.');
       if (state.merging) return fail(409, 'Merge already in progress.');
       const merge = kind === 'merge-history' ? state.onMergePreservingCommits : kind === 'merge-local-signed' ? state.onMergeLocalSigned : state.onMerge;
       if (kind === 'merge-history' && state.mergeChoice !== 'SQUASH_AUTHOR_CHOICE_REQUIRED') return fail(409, 'Review the squash attribution choice first.');
@@ -175,7 +191,7 @@ async function createDraftHandoff(publish) {
       } finally { state.merging = false; state.mergeProgress = undefined; }
     }
     if (kind === 'merge-help') {
-      if (!state.result || state.mergeResult || !state.mergeIssue) return fail(409, 'A merge blocker is required to review recovery options.');
+      if (!state.result || state.mergeResult || state.pullRequestState === 'closed' || !state.mergeIssue) return fail(409, 'A merge blocker is required to review recovery options.');
       if (state.mergeHelpOpening) return fail(409, 'Merge recovery options are already opening.');
       if (typeof state.onMergeHelp !== 'function') return fail(503, 'Merge recovery is not available in this workspace.');
       state.mergeHelpOpening = true;

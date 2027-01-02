@@ -18,12 +18,24 @@ async function readPullRequestCI(repository, result, request) {
     throw new Error('Cannot verify the selected pull request.');
   }
   const pr = await request(`repos/${repository}/pulls/${result.number}`);
-  if (pr.html_url !== result.url || !SHA.test(pr.head?.sha || '')) {
-    throw new Error('Cannot verify the pull-request head.');
+  if (pr.html_url !== result.url) throw new Error('Cannot verify the selected pull request.');
+  // Read lifecycle before the head: a merged PR may have had its branch
+  // deleted, and closed PRs do not need another round of CI requests.
+  if (pr.state === 'closed' && pr.merged === true && SHA.test(pr.merge_commit_sha || '')) {
+    return { pullRequestState: 'merged', mergeResult: {
+      merged: true, alreadyMerged: true, sha: pr.merge_commit_sha,
+      url: result.url, number: result.number, base: pr.base?.ref || result.base
+    } };
   }
-  if (pr.state !== 'open' || pr.merged_at) return null;
+  if (pr.state === 'closed' && pr.merged === false && !pr.merged_at) {
+    return { pullRequestState: 'closed' };
+  }
+  if (pr.state !== 'open' || pr.merged_at || pr.merged === true || !SHA.test(pr.head?.sha || '')) {
+    throw new Error('Cannot verify the current pull-request state and head.');
+  }
   const checks = await readMergeChecks(request, repository, pr.head.sha, { collectEvidence: true });
   return {
+    pullRequestState: 'open',
     state: checks.state,
     message: describeMergeChecks(checks),
     summary: describeMergeChecks(checks, { includeNames: false }),
