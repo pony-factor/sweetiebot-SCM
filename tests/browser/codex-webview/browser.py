@@ -922,6 +922,26 @@ def run():
             assert layout_page.eval_on_selector('.ComposerLayoutFooter_fixture', 'el=>el.scrollWidth<=el.clientWidth'), width
             assert layout_page.locator('textarea').input_value() == 'Retained draft'
             assert layout_page.locator('button').count() == 6
+
+        # A native IDE-context label must shrink before the Send button wraps.
+        layout_page.evaluate("""() => {
+            const parent = document.querySelector('[data-composer-navigation-target="attachments"]').parentElement;
+            parent.classList.add("contents");
+            parent.insertAdjacentHTML("beforeend", `<span class="relative flex flex-row-reverse" style="display:flex;flex-direction:row-reverse;position:relative;min-width:28px"><span class="@container/composer-control" style="display:block;width:104px;height:28px;max-width:100%"><button aria-label="Turn off IDE context" style="position:absolute;right:0">I</button></span></span>`);
+        }""")
+        layout_page.wait_for_selector(".scm-toolkit-layout-ide-context")
+        for width in (560, 271):
+            layout_page.eval_on_selector(".ComposerLayoutFooter_fixture", "(el,w)=>el.style.width=w+'px'", width)
+            assert layout_page.evaluate("""() => {
+                const footer = document.querySelector(".ComposerLayoutFooter_fixture");
+                const rect = selector => document.querySelector(selector).getBoundingClientRect();
+                const add = rect('[data-composer-navigation-target="attachments"]');
+                const ide = rect(".scm-toolkit-layout-ide-context");
+                const clip = rect("#scm-toolkit-codex-clipboard-submit");
+                const send = rect('[aria-label="Send"]');
+                return Math.abs(add.top-clip.top)<1 && Math.abs(ide.top-clip.top)<1 && Math.abs(send.top-clip.top)<1 && ide.right<=clip.left && clip.right<=send.left && footer.scrollWidth===footer.clientWidth;
+            }"""), width
+        layout_page.locator(".scm-toolkit-layout-ide-context").evaluate("(el)=>el.remove()")
         editor = layout_page.locator('textarea')
         editor.fill('')
         assert editor.evaluate('el => el.matches(":placeholder-shown") && document.activeElement === el')
