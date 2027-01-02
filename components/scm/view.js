@@ -242,12 +242,9 @@ window.addEventListener("message", ({ data }) => {
   if (data?.type === "historyEnabled") { $("history").hidden = !data.value; return; }
   if (data.type === "state") {
     if (data.root !== root || data.branch !== branch) {
-      $("message").value = drafts[draftKey(data.root, data.branch)] || drafts[data.root] || "";
-      if (data.root && Object.hasOwn(drafts, data.root)) {
-        drafts[draftKey(data.root, data.branch)] = $("message").value;
-        delete drafts[data.root];
-        save();
-      }
+      // A root-only legacy draft has no reliable branch identity.
+      // Keep scoped drafts persistent without injecting text into another branch.
+      $("message").value = drafts[draftKey(data.root, data.branch)] || "";
       $("prStatus").textContent = "";
     }
     root = data.root;

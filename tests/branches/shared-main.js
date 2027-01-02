@@ -7,6 +7,7 @@ const { execFileSync } = require('node:child_process');
 const { createWindowOwner } = require('../../extension/branches/workspace/ownership');
 const { openIndependentWorkspace } = require('../../extension/branches/new-workspace');
 const { maintain } = require('../../extension/branches/prepared-worktrees');
+const { registerCommitDrafts } = require('../../extension/branches/commit-drafts');
 const { routeBranch, mainRoot, originalRepository, reconnectManagedMain, recordDeletedBranchReturn, reconnectDeletedBranch } = require('../../extension/branches/shared-main');
 const { registerManagedWindowActivity, stopManagedWindowActivity } =
   require('../../extension/branches/workspace/activity');
@@ -221,8 +222,32 @@ async function openedRoot(result) {
     await fs.writeFile(path.join(topic, 'file.txt'), 'private topic edit\n');
     assert.equal(await fs.readFile(path.join(root, 'file.txt'), 'utf8'), 'committed main\n');
     const returning = editor(topic);
-    assert.equal(await routeBranch(returning, { rootUri: { fsPath: topic } }, { ...options, branch: 'main' }), true);
+    const draftValues = new Map();
+    const draftRepository = { rootUri: { fsPath: topic }, inputBox: { value: 'Private topic draft' } };
+    let openedDraftRepository;
+    const draftGit = {
+      repositories: [draftRepository],
+      onDidOpenRepository(listener) { openedDraftRepository = listener; return { dispose() {} }; }
+    };
+    returning.extensions = { getExtension: id => id === 'vscode.git' ? ({ activate: async () => ({ getAPI: () => draftGit }) }) : undefined };
+    returning.window = { showWarningMessage: message => assert.fail(message) };
+    await registerCommitDrafts(returning, {
+      subscriptions: [],
+      globalState: {
+        get: key => draftValues.get(key),
+        update: async (key, value) => value === undefined ? draftValues.delete(key) : draftValues.set(key, value)
+      }
+    });
+    assert.equal(await routeBranch(returning, draftRepository, { ...options, branch: 'main' }), true);
     assert.equal(await openedRoot({ target: returning.commands.calls.at(-1)[1].fsPath }), root);
+    const mainDraftRepository = { rootUri: { fsPath: root }, inputBox: { value: '' } };
+    openedDraftRepository(mainDraftRepository);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(mainDraftRepository.inputBox.value, '', 'Returning to shared main must not copy a topic draft');
+    draftRepository.inputBox.value = '';
+    openedDraftRepository(draftRepository);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(draftRepository.inputBox.value, 'Private topic draft', 'Reopening topic restores its own draft');
     assert.equal(await fs.readFile(path.join(topic, 'file.txt'), 'utf8'), 'private topic edit\n', 'Returning home preserves private topic edits');
     const reopening = editor(root);
     await routeBranch(reopening, { rootUri: { fsPath: root } }, { ...options, branch: 'topic', existingOnly: true });

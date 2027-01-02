@@ -179,26 +179,34 @@ class SettingsControlsTests(unittest.TestCase):
         self.assertIn('name="inkwellCheckout"', page)
         self.assertIn("Inkwell SO checkout", page)
 
-    def test_commit_coauthor_identity_can_be_changed_safely(self):
+    def test_commit_coauthor_identity_is_an_advanced_git_override(self):
         values = form_values()
-        self.assertEqual(configurator.parse_submission(values)["codexCoauthorName"], "Codex")
-        self.assertEqual(configurator.parse_submission(values)["codexCoauthorEmail"], "noreply@openai.com")
+        # Stale forms must not overwrite advanced Git configuration.
         values["codexCoauthorName"] = ["Contributor Bot"]
         values["codexCoauthorEmail"] = ["123+bot[bot]@users.noreply.github.com"]
         parsed = configurator.parse_submission(values)
-        self.assertEqual(parsed["codexCoauthorName"], "Contributor Bot")
-        page = configurator.render_form(parsed, [], "Ready", "test-token", "Save")
-        self.assertIn('name="codexCoauthorName" value="Contributor Bot"', page)
-        self.assertIn('name="codexCoauthorEmail" value="123+bot[bot]@users.noreply.github.com"', page)
-        for bad in ("", "Bad <Name>", "Bad\\nCo-authored-by: Intruder <x@y>", "N" * 101):
-            values["codexCoauthorName"] = [bad]
-            with self.assertRaisesRegex(ValueError, "co-author name"):
-                configurator.parse_submission(values)
-        values["codexCoauthorName"] = ["Contributor Bot"]
-        for bad in ("", "no-at-sign", "a@b\\nCo-authored-by: Intruder <x@y>", "a <a@b>"):
-            values["codexCoauthorEmail"] = [bad]
-            with self.assertRaisesRegex(ValueError, "co-author email"):
-                configurator.parse_submission(values)
+        for name in ("codexCoauthorName", "codexCoauthorEmail"):
+            self.assertNotIn(name, parsed)
+            self.assertNotIn(name, {setting.name for setting in configurator.SETTINGS})
+        page = configurator.render_form(dict(parsed, **{
+            "codexCoauthorName": "Contributor Bot",
+            "codexCoauthorEmail": "123+bot[bot]@users.noreply.github.com"
+        }), [], "Ready", "test-token", "Save")
+        self.assertNotIn('name="codexCoauthorName"', page)
+        self.assertNotIn('name="codexCoauthorEmail"', page)
+        self.assertNotIn("Commit co-author name", page)
+        self.assertNotIn("Commit co-author email", page)
+        self.assertEqual(toolkit_settings.DEFAULT_SETTINGS["codexCoauthorName"], "Codex")
+        self.assertEqual(toolkit_settings.DEFAULT_SETTINGS["codexCoauthorEmail"], "noreply@openai.com")
+        self.assertEqual(toolkit_settings.SETTING_KEYS["codexCoauthorName"], "sweetiebot.codex-coauthor-name")
+        self.assertEqual(toolkit_settings.SETTING_KEYS["codexCoauthorEmail"], "sweetiebot.codex-coauthor-email")
+        with patch("configurator.shutil.which", return_value="/usr/bin/git"), \
+             patch("configurator.subprocess.run", return_value=SimpleNamespace(returncode=0, stdout="", stderr="")) as run:
+            configurator.save_settings(parsed)
+        for call in run.call_args_list:
+            self.assertNotIn("sweetiebot.codex-coauthor-name", call.args[0])
+            self.assertNotIn("sweetiebot.codex-coauthor-email", call.args[0])
+        configurator.extension_settings_payload(parsed)
 
     def test_pull_request_refresh_interval_validation(self):
         values = form_values()

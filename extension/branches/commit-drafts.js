@@ -37,6 +37,8 @@ async function preserveCommitDraft(vscode,source,destination,capturedValue) {
   const value=typeof capturedValue==='string'?capturedValue:repository?.inputBox?.value;
   if(typeof value!=='string')return;
   await state.storage.update(key(source),value?{value}:undefined);
+  // A destination is supplied only for a newly created topic worktree.
+  // Navigation into an existing checkout must not seed its independent draft.
   if(!destination||!value||path.resolve(destination)===path.resolve(source))return;
   const target=state.storage.get(key(destination));
   if(typeof target?.value==='string'&&target.value)return;

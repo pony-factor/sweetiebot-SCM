@@ -230,6 +230,7 @@ function registerExperimentalCodex(vscode, context, makeServer,
       cwd: t.cwd, savedDraft: t.savedDraft || "", queue: (t.queue || []).map(q => ({ id: q.id, text: q.text })), queuePaused: Boolean(t.queuePaused), queueSaving: Boolean(t.queueSaving), recovery: Boolean(t.recovery?.uncertain),
       canQueue: Boolean(t.verified && !t.connecting && !t.configuring && !t.queueSaving && !t.writeMode && !t.attachments?.length && !t.selectedSkillKey && t.server && !t.server.closed && !t.recovery?.uncertain && canEnqueue(t.queue || [], "x")),
       canResumeQueue: Boolean(!t.busy && !t.starting && !t.configuring && !t.queueSaving && t.server && !t.server.closed && !t.writeMode && !t.attachments?.length && (t.queuePaused && t.queue?.length || t.recovery?.uncertain)), reconnectable: Boolean(t.threadId && !t.busy && (!t.server || t.server.closed)), messages: t.messages.map(({ files, approvalCommand, ...m }) => ({ ...m, files: files?.map(f => f.path) })),
+      scmPending,
       scmAttributed: Boolean(t.scmReceipt && !t.scmReceipt.consumed),
       model: t.model?.label || "Current model", effort: t.effort || "Current effort", writeMode: Boolean(t.writeMode),
       attachments: (t.attachments || []).map(a => a.name), hasDiff: Boolean(t.diff), configuring: Boolean(t.configuring)
@@ -1441,20 +1442,35 @@ function registerExperimentalCodex(vscode, context, makeServer,
     const cwd = workspaceCwd();
     if (!command || !cwd || scmPending) return;
     scmPending = true;
+    render();
     try {
       const uri = vscode.workspace.workspaceFolders[0].uri;
       if (action === "commitAttributed") {
         const tab = tabs.get(key), receipt = tab?.scmReceipt;
-        if (!tab || !receipt || receipt.consumed || !idle(tab) || [...tabs.values()].some(t => t.busy || t.starting || t.configuring)) return;
+        const ready = () => tab && live(tab) && receipt && tab.scmReceipt === receipt && !receipt.consumed &&
+          !tab.configuring && ![...tabs.values()].some(t => t.busy || t.starting);
+        if (!ready()) {
+          void vscode.window.showWarningMessage("Wait for active turns to finish and select a completed Codex turn before committing.");
+          return;
+        }
         const checkout = await readRepository(vscode, cwd);
-        if (!sameCheckout(receipt.checkout, checkout) || !checkout.paths.length) return;
+        if (!sameCheckout(receipt.checkout, checkout)) {
+          void vscode.window.showWarningMessage("The repository, branch or HEAD no longer matches this Codex turn. Review the changes in Source Control.");
+          return;
+        }
+        if (!checkout.paths.length) {
+          void vscode.window.showInformationMessage("There are no changes to commit.");
+          return;
+        }
         const accepted = await vscode.window.showWarningMessage("Commit with attribution from this CelestAI conversation?", { modal: true, detail: "Workspace: " + cwd + "\nBranch: " + checkout.branch + "\nThread: " + receipt.threadId + "\nTurn: " + receipt.turnId + "\nModel: " + (receipt.model?.name || "Unverified; generic Codex credit") + "\nReview the staged changes first. Your normal commit and push preferences apply." }, "Continue");
-        if (accepted !== "Continue" || !live(tab) || tab.scmReceipt !== receipt || receipt.consumed || [...tabs.values()].some(t => t.busy || t.starting || t.configuring)) return;
+        if (accepted !== "Continue") return;
         const fresh = await readRepository(vscode, cwd);
-        if (!sameCheckout(checkout, fresh) || !live(tab) || tab.scmReceipt !== receipt || receipt.consumed || [...tabs.values()].some(t => t.busy || t.starting || t.configuring)) return;
-        receipt.consumed = true;
-        try { await vscode.commands.executeCommand(command, uri, { standaloneModel: receipt.model, expectedBranch: fresh.branch, expectedHead: fresh.head, codexCommitContext: false, allowGeneratedMessage: true }); }
-        finally { render(); }
+        if (!ready() || !sameCheckout(checkout, fresh) || !fresh.paths.length) {
+          void vscode.window.showWarningMessage("The Codex turn or checkout changed during confirmation. Review the changes before committing.");
+          return;
+        }
+        const result = await vscode.commands.executeCommand(command, uri, { standaloneModel: receipt.model, expectedBranch: fresh.branch, expectedHead: fresh.head, codexCommitContext: false, allowGeneratedMessage: true });
+        if (result?.queued || result?.committed) receipt.consumed = true;
       } else if (action === "commit") {
         const accepted = await vscode.window.showWarningMessage("Run the existing Sweetiebot commit workflow for this workspace? Your normal commit and push preferences apply.", { modal: true }, "Continue");
         if (accepted !== "Continue" || workspaceCwd() !== cwd) return;

@@ -1,6 +1,6 @@
 'use strict';
 const assert = require('node:assert/strict');
-const {registerCodexCommitCommand} = require('../../../extension/commits/codex/manual');
+const {registerCodexCommitCommand,coauthorTrailerForModel} = require('../../../extension/commits/codex/manual');
 
 async function run() {
   const commands = new Map(), calls = [];
@@ -69,6 +69,34 @@ async function run() {
   await commit(root,{message:'',trailer:basic,standaloneModel:null,allowGeneratedMessage:true});
   assert.equal(calls.at(-1).trailer,basic);
   assert.equal(modelReads,3,'Standalone attribution never reads the official composer');
+  await commit(root,{message:'Custom standalone',trailer:'Co-authored-by: Contributor Bot <bot@example.org>',standaloneModel:{name:'gpt-6.2-sol',effort:'Med'}});
+  assert.equal(calls.at(-1).message,'Custom standalone\n\nCo-authored-by: Contributor Bot (GPT 6.2 Sol Med) <bot@example.org>');
+  assert.equal(modelReads,3);
+  const customEmail = 'bot@example.org';
+  const model = {name:'gpt-6.2-sol',effort:'Med'};
+  assert.equal(coauthorTrailerForModel('Contributor Bot',customEmail,model),
+    'Co-authored-by: Contributor Bot (GPT 6.2 Sol Med) <bot@example.org>');
+  assert.equal(coauthorTrailerForModel('Contributor Bot (GPT 6.2 Sol Med)',customEmail,model),
+    'Co-authored-by: Contributor Bot (GPT 6.2 Sol Med) <bot@example.org>');
+  assert.equal(coauthorTrailerForModel('Contributor Bot',customEmail,{name:'unknown'}),
+    'Co-authored-by: Contributor Bot <bot@example.org>');
+  assert.equal(coauthorTrailerForModel('X'.repeat(99),customEmail,model),
+    'Co-authored-by: '+'X'.repeat(99)+' <bot@example.org>');
+  assert.throws(()=>coauthorTrailerForModel('Bad\nName',customEmail,model),/Invalid co-author/);
+  assert.throws(()=>coauthorTrailerForModel('Contributor Bot','bad address',model),/Invalid co-author/);
+  const fs = require('node:fs'), os = require('node:os'), path = require('node:path');
+  const {execFileSync} = require('node:child_process');
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(),'custom-coauthor-'));
+  try {
+    execFileSync('git',['init','-q',directory]);
+    execFileSync('git',['-C',directory,'config','sweetiebot.codex-coauthor-name','Contributor Bot']);
+    execFileSync('git',['-C',directory,'config','sweetiebot.codex-coauthor-email',customEmail]);
+    root.fsPath=directory;
+    selectedModel=model;
+    await commit(root,{message:'Configured custom identity'});
+    assert.equal(calls.at(-1).message,'Configured custom identity\n\nCo-authored-by: Contributor Bot (GPT 6.2 Sol Med) <bot@example.org>');
+    assert.equal(modelReads,4,'A configured custom identity also reads the active model');
+  } finally { fs.rmSync(directory,{recursive:true,force:true}); }
   console.log('Durable Codex trailer consolidation checks passed');
 }
 run().catch(error=>{console.error(error);process.exitCode=1});

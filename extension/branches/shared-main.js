@@ -272,7 +272,11 @@ async function replaceRepository(vscode, root, destination, options) {
   return duringEditorCheckoutSwitch(vscode, async () => {
     return openFolders(vscode, folders, { ...options, async prepare(target) {
       const handoff = await options.prepare?.(target);
-      await require('./commit-drafts').preserveCommitDraft(vscode, root, destination, options.commitDraftValue);
+      // Only an explicitly created topic receives the draft accompanying its
+      // pending edits. Ordinary navigation (especially shared main) restores
+      // the destination's own draft instead of copying another window's text.
+      await require('./commit-drafts').preserveCommitDraft(vscode, root,
+        options.transferCommitDraft ? destination : undefined, options.commitDraftValue);
       const editorTransition = {};
       const editors = await moveRepositoryEditors(vscode, root, destination, { transition: editorTransition });
       return { handoff, editors, editorTransition };
@@ -505,7 +509,7 @@ async function switchRepository(vscode, root, destination, options) {
   let handoff;
   try {
     return await replaceRepository(vscode, root, destination, {
-      ...options, forceNewWindow: false,
+      ...options, forceNewWindow: false, transferCommitDraft: false,
       async prepare() {
         await saveRepositoryDocuments(vscode, root);
         handoff = await prepareCodexHandoff(vscode, root);
@@ -656,7 +660,7 @@ async function routeBranch(vscode, repository, { branch, create = false, adoptEx
     }
     phase = performance.now();
     const openedWorkspace = await replaceRepository(vscode, root, destination, {
-      ...options, branch, forceNewWindow: false,
+      ...options, branch, forceNewWindow: false, transferCommitDraft: create,
       async prepare(target) {
         handoff = await prepareCodexHandoff(vscode, root);
         if (pendingFiles) await copyPendingFiles(root, destination, directory, pendingFiles);

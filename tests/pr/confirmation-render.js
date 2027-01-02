@@ -285,6 +285,30 @@ lightbox.close();
 assert.equal(context.imageSourcePage('https://derpicdn.net/img/download/2022/9/26/2954957__safe.png'),'https://derpibooru.org/images/2954957');
 assert.equal(context.imageSourcePage('https://static.manebooru.art/img/2021/12/25/4017785/large.png'),'https://manebooru.art/images/4017785');
 assert.equal(context.imageSourcePage('https://example.com/img/2021/12/25/4017785/large.png'),'https://example.com/img/2021/12/25/4017785/large.png','Unknown hosts are not guessed');
+const randomGallery=[
+  {url:'https://example.com/one.png',source:'https://example.com/one',credit:'First artist'},
+  {url:'https://example.com/two.png',source:'https://example.com/two',credit:'Second artist'},
+  {url:'https://example.com/three.png',source:'https://example.com/three',credit:'Third artist'},
+];
+vm.runInContext('globalThis.oldRandom=Math.random; globalThis.draws=[0.9,0.2,0.5]; Math.random=()=>draws.shift()',context);
+const renderRandomGallery=entries=>{
+  const start=pendingImages.length;
+  context.imageIndex('A pony profile.',{packId:'g4-mares',slug:'pony-test'},entries);
+  const batch=pendingImages.slice(start);
+  for(const item of batch){item.naturalWidth=300;item.onload();}
+  return batch;
+};
+const randomImages=renderRandomGallery(randomGallery);
+assert.equal(images.children[0].children[1].textContent,'Second artist','The smallest random rank is first');
+images.children[0].children[0].fire('click');
+assert.equal(getElementById('lightbox-source').href,'https://example.com/two','Random order preserves source credit');
+lightbox.close();
+randomImages[1].onerror();
+assert.equal(images.children[0].children[1].textContent,'Third artist','A failed lead uses the next loaded backup');
+renderRandomGallery([...randomGallery].reverse());
+assert.equal(images.children[0].children[1].textContent,'Second artist','Existing ranks survive refresh and polling order changes');
+assert.equal(vm.runInContext('draws.length',context),0);
+vm.runInContext('Math.random=oldRandom',context);
 const duplicatePostStart=pendingImages.length;
 context.imageIndex('[![Large](https://derpicdn.net/large.png)](https://derpibooru.org/images/42)\n[![Medium](https://derpicdn.net/medium.png)](https://www.derpibooru.org/42?ref=gallery)\n[![Different](https://derpicdn.net/different.png)](https://derpibooru.org/images/43)');
 for(const item of pendingImages.slice(duplicatePostStart)){item.naturalWidth=400;item.onload();}
