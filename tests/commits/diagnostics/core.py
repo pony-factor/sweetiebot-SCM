@@ -39,13 +39,16 @@ class CommitDiagnosticsTests(unittest.TestCase):
         self.addCleanup(instructions.stop)
 
     def test_opt_in_title_explanation_uses_same_ollama_request(self):
-        response = json.dumps({
-            "subject": "🔧 Improve parser validation",
-            "description": "",
-            "explanation": "Validation changes motivated the parser wording.",
-        })
         for enabled in (False, True):
             with self.subTest(enabled=enabled), ExitStack() as stack:
+                response_fields = {
+                    "subject": "Improve parser validation",
+                    "description": "",
+                    "emoji": "🔧",
+                }
+                if enabled:
+                    response_fields["explanation"] = "Validation changes motivated the parser wording."
+                response = json.dumps(response_fields)
                 for name, value in [
                     ("installed_local_model_names", {"local"}),
                     ("selected_model", ("local", False)),
@@ -53,10 +56,12 @@ class CommitDiagnosticsTests(unittest.TestCase):
                     ("staged_file_context", ""),
                     ("recent_subjects", ""),
                     ("emoji_priority_enabled", False),
-                    ("emoji_for_change", "🔧"),
                     ("title_explanations_enabled", enabled),
                 ]:
                     stack.enter_context(patch.object(ai_commit, name, return_value=value))
+                fallback_emoji = stack.enter_context(patch.object(
+                    ai_commit, "emoji_for_change", return_value="🎨"
+                ))
                 generate = stack.enter_context(patch.object(
                     ai_commit, "ollama_json", return_value={"response": response}
                 ))
@@ -69,7 +74,10 @@ class CommitDiagnosticsTests(unittest.TestCase):
                 payload = generate.call_args.args[1]
                 self.assertEqual("explanation" in payload["format"]["properties"], enabled)
                 self.assertEqual("explanation field" in payload["prompt"], enabled)
-                self.assertEqual(payload["format"]["required"], ["subject", "description"])
+                self.assertEqual(payload["format"]["required"], ["subject", "description", "emoji"])
+                self.assertIn("🔧", payload["format"]["properties"]["emoji"]["enum"])
+                self.assertFalse(payload["format"]["additionalProperties"])
+                fallback_emoji.assert_not_called()
                 complete = [call.kwargs for call in events.call_args_list
                             if call.args[1] == "generation_completed"]
                 self.assertEqual(len(complete), 1)
