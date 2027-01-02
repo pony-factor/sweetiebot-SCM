@@ -193,14 +193,57 @@ def verify_composer_toolbar(browser):
             "__SCM_TOOLKIT_COMPOSER_LAYOUT__", json.dumps({"left": left, "right": right, "hidden": hidden})))
         page.wait_for_selector("#footer.scm-toolkit-custom-layout-controlled")
         ide = page.get_by_role("button", name="Turn off IDE context")
-        assert ide.is_visible()
-        assert page.locator("#ide-box").bounding_box()["width"] == 126
-        if "attachments" in left and "attachments" not in hidden:
-            assert abs(page.locator("#plus").bounding_box()["x"] - page.locator("#footer").bounding_box()["x"] - 8) <= 1
-            assert page.locator("#ide-box").evaluate("el => getComputedStyle(el).order") == "3"
-            assert page.get_by_role("button", name="Clipboard").evaluate("el => getComputedStyle(el).order") == "4"
-        else:
-            assert page.locator("#ide-box").evaluate("el => getComputedStyle(el).order") == "0"
+        ide_box = page.locator("#ide-box")
+        left_attachments = "attachments" in left and "attachments" not in hidden
+        for width in (260, 291, 340, 640):
+            page.set_viewport_size({"width": width, "height": 600})
+            assert ide.is_visible() and ide.is_enabled()
+            footer_box = page.locator("#footer").bounding_box()
+            wrapper = ide_box.bounding_box()
+            button = ide.bounding_box()
+            # The controlled IDE box can shrink to the native label. The
+            # button must remain completely inside its wrapper and footer.
+            assert button["width"] > 0
+            assert button["x"] >= wrapper["x"] - 1
+            assert button["x"] + button["width"] <= wrapper["x"] + wrapper["width"] + 1
+            assert wrapper["width"] <= 126 + 1
+            assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+            controls = [ide, page.get_by_role("button", name="Model"),
+                        page.get_by_role("button", name="Clipboard"),
+                        page.get_by_role("button", name="Send")]
+            if "attachments" not in hidden:
+                controls.append(page.locator("#plus"))
+            boxes = []
+            for control in controls:
+                assert control.is_visible() and control.is_enabled()
+                box = control.bounding_box()
+                assert box["x"] >= footer_box["x"] - 1
+                assert box["x"] + box["width"] <= footer_box["x"] + footer_box["width"] + 1
+                assert box["y"] >= footer_box["y"] - 1
+                assert box["y"] + box["height"] <= footer_box["y"] + footer_box["height"] + 1
+                for other in boxes:
+                    overlap_x = min(box["x"] + box["width"], other["x"] + other["width"]) - max(box["x"], other["x"])
+                    overlap_y = min(box["y"] + box["height"], other["y"] + other["height"]) - max(box["y"], other["y"])
+                    assert overlap_x <= 1 or overlap_y <= 1
+                boxes.append(box)
+            if left_attachments:
+                if width == 291:
+                    assert wrapper["width"] < 126
+                assert abs(page.locator("#plus").bounding_box()["x"] - footer_box["x"] - 8) <= 1
+                assert ide_box.evaluate("el => getComputedStyle(el).order") == "3"
+                assert page.get_by_role("button", name="Clipboard").evaluate("el => getComputedStyle(el).order") == "4"
+            else:
+                assert ide_box.evaluate("el => getComputedStyle(el).order") == "0"
+                assert abs(wrapper["width"] - 126) <= 1
+        # A resized measurement wrapper must not impair keyboard activation.
+        page.evaluate("""() => {
+          window.ideActivations = 0;
+          document.querySelector("#ide-box button").addEventListener("click", () => window.ideActivations++);
+        }""")
+        ide.focus()
+        assert ide.evaluate("el => el === document.activeElement")
+        page.keyboard.press("Enter")
+        assert page.evaluate("window.ideActivations") == 1
         page.close()
 
 
@@ -922,6 +965,26 @@ def run():
             assert layout_page.eval_on_selector('.ComposerLayoutFooter_fixture', 'el=>el.scrollWidth<=el.clientWidth'), width
             assert layout_page.locator('textarea').input_value() == 'Retained draft'
             assert layout_page.locator('button').count() == 6
+
+        # A native IDE-context label must shrink before the Send button wraps.
+        layout_page.evaluate("""() => {
+            const parent = document.querySelector('[data-composer-navigation-target="attachments"]').parentElement;
+            parent.classList.add("contents");
+            parent.insertAdjacentHTML("beforeend", `<span class="relative flex flex-row-reverse" style="display:flex;flex-direction:row-reverse;position:relative;min-width:28px"><span class="@container/composer-control" style="display:block;width:104px;height:28px;max-width:100%"><button aria-label="Turn off IDE context" style="position:absolute;right:0">I</button></span></span>`);
+        }""")
+        layout_page.wait_for_selector(".scm-toolkit-layout-ide-context")
+        for width in (560, 271):
+            layout_page.eval_on_selector(".ComposerLayoutFooter_fixture", "(el,w)=>el.style.width=w+'px'", width)
+            assert layout_page.evaluate("""() => {
+                const footer = document.querySelector(".ComposerLayoutFooter_fixture");
+                const rect = selector => document.querySelector(selector).getBoundingClientRect();
+                const add = rect('[data-composer-navigation-target="attachments"]');
+                const ide = rect(".scm-toolkit-layout-ide-context");
+                const clip = rect("#scm-toolkit-codex-clipboard-submit");
+                const send = rect('[aria-label="Send"]');
+                return Math.abs(add.top-clip.top)<1 && Math.abs(ide.top-clip.top)<1 && Math.abs(send.top-clip.top)<1 && ide.right<=clip.left && clip.right<=send.left && footer.scrollWidth===footer.clientWidth;
+            }"""), width
+        layout_page.locator(".scm-toolkit-layout-ide-context").evaluate("(el)=>el.remove()")
         editor = layout_page.locator('textarea')
         editor.fill('')
         assert editor.evaluate('el => el.matches(":placeholder-shown") && document.activeElement === el')

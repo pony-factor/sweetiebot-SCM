@@ -35,7 +35,7 @@
     `.scm-toolkit-custom-layout-controlled .scm-toolkit-layout-aligned:has(> ${measuredControl}){flex:1 1 0px!important;max-inline-size:max-content;}`,
     // The model trigger is positioned inside a wider box that measures its full label.
     `.scm-toolkit-custom-layout-controlled .scm-toolkit-model-left > ${measuredControl} > :has(> ${modelSelector}){justify-content:flex-start;}`,
-    ".scm-toolkit-custom-layout-controlled .scm-toolkit-layout-ide-context{order:var(--scm-toolkit-ide-context-order)!important;}",
+    ".scm-toolkit-custom-layout-controlled .scm-toolkit-layout-ide-context{order:var(--scm-toolkit-ide-context-order)!important;flex:1 1 0px!important;max-inline-size:max-content;}",
     ".scm-toolkit-custom-layout-controlled .scm-toolkit-layout-resume:not(button){inline-size:max-content!important;min-inline-size:0!important;max-inline-size:100%;}",
     ".scm-toolkit-custom-layout-controlled .scm-toolkit-layout-right-start{margin-inline-start:auto!important;}"
   ].join("\n");
