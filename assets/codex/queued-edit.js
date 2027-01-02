@@ -21,6 +21,7 @@
         }
         emit() { this.notify(this); }
         async hold() {
+            if (typeof this.adapter.coordinator !== 'function') throw Error('Queue editing is unavailable in this Codex version.');
             const coordinator = await this.adapter.coordinator();
             if (typeof coordinator?.deferAutomaticTurns !== 'function') throw Error('Queue editing is unavailable in this Codex version.');
             this.lease = await coordinator.deferAutomaticTurns(this.adapter.threadId);

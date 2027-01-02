@@ -55,6 +55,9 @@ vm.runInNewContext(fs.readFileSync(require('node:path').join(__dirname, '../../a
 const nativeStore={actions:{get(){},send(){},beginEdit(){},restoreEdit(){}}};
 assert.equal(bridgeSandbox.register('thread','local',nativeStore,()=>{}),nativeStore);
 assert.equal(bridgeSandbox.register('thread','local',{},()=>{}).constructor,Object);
+assert.equal(bridgeSandbox.register('thread','local',nativeStore,'local'),nativeStore);
+assert.equal(bridgeSandbox.scmToolkitQueuedEditCurrent,null);
+assert.equal(bridgeSandbox.scmToolkitQueuedEditStores.size,0);
 let nativeRefs=0; const cleanup=()=>{}; const nativeRef=()=>{nativeRefs++;return cleanup;};
 const bound=bridgeSandbox.ref(nativeRef,'id','local');
 assert.equal(bound,bridgeSandbox.ref(nativeRef,'id','local'),'keeps native ref identity stable');
@@ -103,6 +106,18 @@ assert.equal(bridgeSandbox.ref(nativeObjectRef,'id','local'),nativeObjectRef);
     const j=fixture(); j.adapter.coordinator=async()=>({});
     const unsupported=new QueueEdit(j.adapter,'a',j.storage); await unsupported.begin();
     assert.equal(unsupported.phase,'error'); assert.equal(j.removals,0);
+    const shadowed=fixture(); shadowed.adapter.coordinator='local';
+    const wrongScope=new QueueEdit(shadowed.adapter,'a',shadowed.storage);
+    await wrongScope.begin();
+    assert.equal(wrongScope.phase,'error');
+    assert.equal(wrongScope.error,'Queue editing is unavailable in this Codex version.');
+    assert.equal(shadowed.removals,0); assert.equal(shadowed.holds,0);
+    assert.equal(shadowed.data.size,0);
+    assert.deepEqual(shadowed.messages.map(m=>m.id),['a','b','c']);
+    const pause=new hooks.QueuePause(shadowed.adapter);
+    await pause.toggle();
+    assert.equal(pause.error,'Queue pause is unavailable in this Codex version.');
+    assert.equal(shadowed.holds,0);
 
     const k=fixture(), beforeReload=new QueueEdit(k.adapter,'b',k.storage);
     beforeReload.owner='same-window'; await beforeReload.begin(); beforeReload.update('recover this');

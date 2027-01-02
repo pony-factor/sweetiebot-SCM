@@ -42,7 +42,7 @@ const actions = {
   queue.splice(next<0?queue.length:next,0,message);renderQueue();return {status:'queued',messageId:message.id};
  }
 };
-const coordinator=()=>({deferAutomaticTurns(){held++;return {[Symbol.dispose](){held--;dispatchQueued();}};}});
+const coordinator=async()=>({deferAutomaticTurns(){held++;return {[Symbol.dispose](){held--;dispatchQueued();}};}});
 window.renderQueue = () => {
  let list=document.getElementById('list');
  if(!queue.length){const rail=list?.parentElement;setTimeout(()=>{if(!queue.length){rail?.remove();detachedRails++;}},0);}
@@ -54,7 +54,9 @@ window.renderQueue = () => {
    if(!row){row=document.createElement('div');const preview=document.createElement('div');preview.setAttribute('data-scm-toolkit-queue-preview','');preview.tabIndex=0;preview.textContent=m.text;preview.addEventListener('click',()=>nativePreviews++);row.append(preview);scmToolkitQueueRowRef(()=>{},m.id,'local')(row);list.append(row);}
   }
  }
- scmToolkitRegisterQueueStore('thread','local',{messages:queue,actions},coordinator);
+ // The native memoized factory binds an inner async getter to its store.
+ const store=scmToolkitBindQueueCoordinator({threadKey:{threadId:'thread',hostId:'local'},messages:queue,actions},coordinator);
+ scmToolkitRegisterQueueStore('thread',undefined,store,undefined);
 };
 renderQueue();
 '''
