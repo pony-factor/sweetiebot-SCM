@@ -73,14 +73,21 @@ async function ensureOrdinaryCommit(root) {
 
 // Work from the real index and Git's literal paths, not a possibly stale SCM view.
 async function stageForEmptyGroups(root, expected, trackedOnly) {
-  if (expected.entries.length || !sameSnapshot(expected, await snapshot(root))) {
+  if (expected.entries.length) throw new Error('The staged changes changed; press Commit again.');
+  return stageUnstagedFiles(root, expected, trackedOnly);
+}
+
+async function stageUnstagedFiles(root, expected, trackedOnly = false) {
+  if (!sameSnapshot(expected, await snapshot(root))) {
     throw new Error('The branch or staged changes changed; press Commit again.');
   }
   await ensureOrdinaryCommit(root);
   const tracked = split(await git(root, ['diff', '--name-only', '--no-renames', '--no-relative', '-z', '--']));
   const untracked = trackedOnly ? [] :
     split(await git(root, ['ls-files', '--others', '--exclude-standard', '--full-name', '-z']));
-  const paths = [...new Set([...tracked, ...untracked])];
+  // A file already in a stage must keep its exact index version.
+  const existing = new Set(expected.entries.flatMap(entry => entry.paths));
+  const paths = [...new Set([...tracked, ...untracked])].filter(file => !existing.has(file));
   if (!paths.length) return null;
   const index = (await git(root, ['rev-parse', '--path-format=absolute',
     '--git-path', 'index'])).toString().trim();
@@ -105,10 +112,14 @@ async function stageForEmptyGroups(root, expected, trackedOnly) {
     // No partial or unexpected staging is written if validation fails.
     await git(root, ['add', '-A', '--', ...paths], alternate);
     const staged = await snapshot(root, alternate);
+    const stagedKeys = new Set(staged.entries.map(entry => entry.key));
     if (staged.head !== expected.head || staged.branch !== expected.branch ||
-        !equalPaths(new Set(staged.entries.flatMap(entry => entry.paths)), paths) ||
+        !equalPaths(new Set(staged.entries.flatMap(entry => entry.paths)), [...existing, ...paths]) ||
+        expected.entries.some(entry => !stagedKeys.has(entry.key)) ||
         !sameSnapshot(expected, await snapshot(root))) {
-      throw new Error('Staged content changed during Smart Commit; nothing was queued. Review Source Control and retry.');
+      throw new Error(expected.entries.length
+        ? 'Staged content changed during stage promotion. Review Source Control and retry.'
+        : 'Staged content changed during Smart Commit; nothing was queued. Review Source Control and retry.');
     }
     await fs.copyFile(alternate, lockPath);
     await lock.close();
@@ -392,6 +403,12 @@ async function registerStagingGroups(vscode, context, { standaloneEnabled = () =
       entry.paths.join(' → ') + ' (Staged)');
   }
 
+  function stageKeys(state, number) {
+    return state.snapshot.entries
+      .filter(entry => stageNumber(state.assignments, entry.key) === number)
+      .map(entry => entry.key);
+  }
+
   async function model(uri, request) {
     const state = stateAt(uri);
     if (!state || state.closed || !enabled(vscode, state.repo.rootUri)) {
@@ -419,10 +436,8 @@ async function registerStagingGroups(vscode, context, { standaloneEnabled = () =
       throw new Error('The branch, staged changes, or group assignments changed; refresh and retry.');
     }
     if (request.key === undefined && [1, 2, 3].includes(request.number)) {
-      const keys = state.snapshot.entries
-        .filter(entry => stageNumber(state.assignments, entry.key) === request.number)
-        .map(entry => entry.key);
-      if (request.type === 'move') return moveKeys(state, keys, request.direction);
+      const keys = stageKeys(state, request.number);
+      if (request.type === 'move') return moveKeys(state, keys, request.direction, request.number);
       if (request.type === 'unstage' && request.number === 1) return changePaths(state, keys, 'unstage');
     }
     if (request.type === 'unstage' || request.type === 'revert') {
@@ -451,14 +466,23 @@ async function registerStagingGroups(vscode, context, { standaloneEnabled = () =
   }
 
   function groupSelection(resources) {
-    const group = resources[0];
-    const owner = [...repositories.values()].find(state => state.groups.includes(group));
-    return nativeSelection(owner ? group.resourceStates : resources);
+    const group = resources.flat()[0];
+    if (!Array.isArray(group?.resourceStates)) return nativeSelection(resources);
+
+    // A header identifies a stage. Its rendered rows can be a partial view.
+    const selection = nativeSelection(group.resourceStates);
+    if (!selection) return;
+    const { state, keys } = selection;
+    const number = state.groups.findIndex(candidate => candidate.id === group.id) + 1;
+    if (!number || keys.some(key => stageNumber(state.assignments, key) !== number)) {
+      throw new Error('The staging group changed; refresh and retry.');
+    }
+    return { state, keys: stageKeys(state, number), number };
   }
 
   async function move(direction, ...resources) {
     const selection = groupSelection(resources);
-    if (selection && !selection.state.busy) return moveKeys(selection.state, selection.keys, direction);
+    if (selection && !selection.state.busy) return moveKeys(selection.state, selection.keys, direction, selection.number);
   }
 
   async function changeNative(action, ...resources) {
@@ -504,7 +528,7 @@ async function registerStagingGroups(vscode, context, { standaloneEnabled = () =
     }
   }
 
-  async function moveKeys(state, keys, direction) {
+  async function moveKeys(state, keys, direction, groupNumber) {
     const expected = state.snapshot;
     state.busy = true;
     try {
@@ -516,8 +540,14 @@ async function registerStagingGroups(vscode, context, { standaloneEnabled = () =
       const next = shiftStage(current.entries, state.assignments, keys, direction);
       if (next.size === state.assignments.size &&
           [...next].every(([key, number]) => state.assignments.get(key) === number)) return;
+      const refill = groupNumber === 1 && direction === 1;
+      if (refill) {
+        if (vscode.workspace.isTrusted === false) throw new Error('Trust the workspace before changing files.');
+        await stageUnstagedFiles(state.repo.rootUri.fsPath, current);
+      }
       state.assignments = next;
       await context.workspaceState.update(keyFor(state), [...next]);
+      if (refill) await state.repo.status();
     } finally {
       state.busy = false;
       await refresh(state);

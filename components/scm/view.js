@@ -69,6 +69,7 @@ function renderStageGroups() {
       const button = document.createElement("button");
       button.textContent = direction === 1 ? "+" : "−";
       button.title = target === 0 ? "Unstage all files in Staged 1" :
+        number === 1 ? "Move Staged 1 to Staged 2 and stage remaining files in Staged 1" :
         "Move all files in Staged " + number + " to Staged " + target;
       button.setAttribute("aria-label", button.title);
       button.disabled = busy;

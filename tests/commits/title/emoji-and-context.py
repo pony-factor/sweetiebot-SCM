@@ -92,101 +92,38 @@ Describe the staged change.
                 with self.assertRaisesRegex(RuntimeError, "Install.*model"):
                     ai_commit.generate_message("", "Binary files differ", ["icon.png"])
 
-    def test_priority_classifier_failure_uses_simple_message(self):
-        with patch.object(ai_commit, "commit_custom_instructions", return_value=self.instructions), \
-                patch.object(ai_commit, "installed_local_model_names", return_value={"local"}), \
-                patch.object(ai_commit, "selected_model", return_value=("local", False)), \
-                patch.object(ai_commit, "configured_models", return_value=("local", "small")), \
-                patch.object(ai_commit, "staged_file_context", return_value=""), \
-                patch.object(ai_commit, "select_priority_emoji", side_effect=RuntimeError("Cannot classify")), \
-                patch.object(ai_commit, "log_event") as logs:
-            self.assertEqual(ai_commit.generate_message("", "+Update handler", ["app.py"]),
-                             ("🔧 Update `app.py`", ""))
-            self.assertEqual(logs.call_args_list[-1].kwargs["reason"], "priority_validation_failed")
-
-    def test_priority_requests_share_budget_and_preserve_strict_mode(self):
-        for strict in (False, True):
-            with self.subTest(strict=strict), ExitStack() as stack:
-                clock, timeouts = [0.0], []
-
-                def manager_request(_operation, request, timeout):
-                    model_timeout = request['timeout']
-                    timeouts.append(model_timeout)
-                    clock[0] += model_timeout
-                    if model_timeout < 45:
-                        raise TimeoutError()
-                    return {
-                        'manager_result': {'response': '{"result":"NO_MATCH"}'},
-                        'queue_wait_ms': 0,
-                    }
-
-                for name, value in [('commit_custom_instructions', self.instructions),
-                                    ('installed_local_model_names', {'local'}),
-                                    ('selected_model', ('local', False)),
-                                    ('configured_models', ('local', 'small')),
-                                    ('staged_file_context', ''), ('commit_fallback_enabled', True),
-                                    ('git_config_string', 'http://127.0.0.1:11434')]:
-                    stack.enter_context(patch.object(ai_commit, name, return_value=value))
-                stack.enter_context(patch.object(ai_commit.time, 'monotonic', side_effect=lambda: clock[0]))
-                stack.enter_context(patch.object(
-                    ai_commit.inference_ipc, 'request_manager', side_effect=manager_request
-                ))
-                if strict:
-                    with self.assertRaisesRegex(RuntimeError, 'configured time budget'):
-                        ai_commit.generate_message('', '+Fix handler', ['app.py'], require_model=True)
-                else:
-                    self.assertEqual(ai_commit.generate_message('', '+Fix handler', ['app.py']),
-                                     ('🔧 Update ' + chr(96) + 'app.py' + chr(96), ''))
-                self.assertEqual(timeouts, [45, 45, 45])
-                self.assertIsNone(ai_commit.GENERATION_DEADLINE.get())
-
-    def test_first_match_stops_evaluation_before_later_rules(self):
-        with patch.object(ai_commit, "ollama_json", return_value={"response": '{"result":"MATCH"}'}) as generate, \
-                patch.object(ai_commit, "current_branch", return_value="main"), \
-                patch.object(ai_commit, "configured_default_branch", return_value="main"):
-            self.assertIn(ai_commit.select_priority_emoji("local", self.rules, "", "", "", ""), ["🐛", "🐞"])
-            self.assertEqual(generate.call_count, 1)
-            self.assertNotIn("Pick one at random", generate.call_args.args[1]["prompt"])
+    def test_invalid_emoji_keeps_validated_message_without_a_second_request(self):
+        for value in (None, ["🔩"], "🏆", "🔩🔩"):
+            with self.subTest(value=value), ExitStack() as stack:
+                for name, result in [
+                    ("commit_custom_instructions", self.instructions),
+                    ("installed_local_model_names", {"local"}),
+                    ("configured_models", ("local", "small")),
+                    ("recent_subjects", ""),
+                    ("title_explanations_enabled", True),
+                ]:
+                    stack.enter_context(patch.object(ai_commit, name, return_value=result))
+                response = {"subject": "Update handler limits", "description": "Limit retries to three.",
+                            "emoji": value, "explanation": "The handler now limits retries."}
+                generate = stack.enter_context(patch.object(ai_commit, "ollama_json",
+                    return_value={"response": json.dumps(response)}))
+                result = ai_commit.generate_message("1 file changed", "+Limit retries to three", ["app.py"],
+                    include_description=True, conversation_context="Avoid duplicate requests",
+                    file_context_override="M app.py", require_model=True)
+                self.assertEqual(result, ("🔧 Update handler limits", "Limit retries to three."))
+                generate.assert_called_once()
+                request = generate.call_args.args[1]
+                self.assertEqual(set(request["format"]["properties"]), {"subject", "description", "emoji", "explanation"})
+                for detail in ["1 file changed", "M app.py", "Limit retries to three", "Avoid duplicate requests"]:
+                    self.assertIn(detail, request["prompt"])
 
     def test_contextual_choices_follow_the_matching_rule_instead_of_randomizing(self):
         rules = ai_commit.emoji_priority_rules("Follow this priority list:\n- When writing about freedom, use 🕊️ for policy and 🦅 for code")
-        with patch.object(ai_commit, "ollama_json", side_effect=[
-                {"response": '{"result":"MATCH"}'}, {"response": '{"emoji":"🦅"}'}]), \
-                patch.object(ai_commit, "current_branch", return_value="main"):
-            self.assertEqual(ai_commit.select_priority_emoji("local", rules, "", "+freedom()", "", ""), "🦅")
-
-    def test_classifier_keeps_file_operations_without_raw_codes_or_counts(self):
-        rules = ai_commit.emoji_priority_rules("Follow this priority list:\n- When deleting entire files, use 🗑️")
-        with patch.object(ai_commit, "ollama_json", return_value={"response": '{"result":"MATCH"}'}) as generate, \
-                patch.object(ai_commit, "current_branch", return_value="main"), \
-                patch.object(ai_commit, "configured_default_branch", return_value="main"):
-            ai_commit.select_priority_emoji("local", rules, "1 file changed", "+handler()",
-                                            "Change totals: 1 modified\nM\tapp.py", "")
-            prompt = generate.call_args.args[1]["prompt"]
-            self.assertIn("Modified existing file: app.py", prompt)
-            self.assertNotIn("Change totals", prompt)
-            self.assertNotIn("M\tapp.py", prompt)
-
-    def select(self, matches, fallback_responses=()):
-        responses = [{"response": json.dumps({"result": "MATCH" if matches[str(index)] else "NO_MATCH"})}
-                     for index in range(3)]
-        with patch.object(ai_commit, "ollama_json", side_effect=responses + list(fallback_responses)), \
-                patch.object(ai_commit, "current_branch", return_value="main"), \
-                patch.object(ai_commit, "configured_default_branch", return_value="main"):
-            return ai_commit.select_priority_emoji("local", self.rules, "", "+wire handler", "", "")
-
-    def test_first_matching_rule_wins_even_when_later_rules_match(self):
-        self.assertIn(self.select({"0": True, "1": True, "2": True}), ["🐛", "🐞"])
-        self.assertEqual(self.select({"0": False, "1": True, "2": True}), "🔩")
-
-    def test_fallback_selects_best_permitted_emoji_only_after_specific_rules_miss(self):
-        matches = {"0": False, "1": False, "2": False}
-        responses = [{"response": '{"emoji":"🎉"}'}, {"response": '{"emoji":"➕"}'}]
-        self.assertEqual(self.select(matches, responses), "➕")
+        self.assertEqual(ai_commit.select_priority_emoji(rules, "🦅"), "🦅")
+        self.assertEqual(ai_commit.select_priority_emoji(self.rules, "➕"), "➕")
 
     def test_main_bug_emoji_is_chosen_afresh_for_each_commit(self):
-        with patch.object(ai_commit, "ollama_json", return_value={"response": '{"result":"MATCH"}'}), \
-                patch.object(ai_commit, "current_branch", return_value="main"), \
+        with patch.object(ai_commit, "current_branch", return_value="main"), \
                 patch.object(ai_commit, "configured_default_branch", return_value="main"), \
                 patch.object(ai_commit.secrets, "choice", side_effect=["🐞", "🐛"]) as pick, \
                 patch.object(ai_commit, "git_output", side_effect=[
@@ -194,7 +131,7 @@ Describe the staged change.
                     "🐞 Fix a different defect\\n".replace("\\n", "\n"),
                 ]) as git:
             selections = [
-                ai_commit.select_priority_emoji("local", self.rules, "", "+fix a bug", "", "")
+                ai_commit.select_priority_emoji(self.rules, "🐛")
                 for _ in range(2)
             ]
         self.assertEqual(selections, ["🐞", "🐛"])
@@ -202,14 +139,9 @@ Describe the staged change.
         self.assertEqual(pick.call_args_list[1].args[0], ["🐛"])
         self.assertEqual(git.call_count, 2)
 
-    def test_missing_string_and_truncated_classifications_block_instead_of_falling_back(self):
-        for response in [{"response": '{}'},
-                         {"response": '{"result":false}'},
-                         {"response": '{"result":"NO_MATCH"}', "done_reason": "length"}]:
-            with self.subTest(response=response), patch.object(ai_commit, "ollama_json", return_value=response) as generate:
-                with self.assertRaisesRegex(RuntimeError, "verify.*priority"):
-                    ai_commit.select_priority_emoji("local", self.rules, "", "", "", "")
-                self.assertEqual(generate.call_count, 3)
+    def test_forbidden_emoji_is_not_accepted(self):
+        rules = ai_commit.emoji_priority_rules("Never use ➕ as a commit emoji.\n\n" + self.instructions)
+        self.assertEqual(ai_commit.select_priority_emoji(rules, "➕"), "")
 
     def test_branch_bug_emoji_reused_from_branch_only(self):
         def branch_git(*args):
@@ -218,12 +150,11 @@ Describe the staged change.
             if args == ("log", "main..HEAD", "--format=%s"):
                 return "🐞 Fix first handler\\n🐛 Fix later handler\\n".replace("\\n", "\n")
             raise AssertionError(args)
-        with patch.object(ai_commit, "ollama_json", return_value={"response": '{"result":"MATCH"}'}), \
-                patch.object(ai_commit, "current_branch", return_value="repair"), \
+        with patch.object(ai_commit, "current_branch", return_value="repair"), \
                 patch.object(ai_commit, "configured_default_branch", return_value="main"), \
                 patch.object(ai_commit, "git_output", side_effect=branch_git) as history, \
                 patch.object(ai_commit.secrets, "choice") as pick:
-            self.assertEqual(ai_commit.select_priority_emoji("local", self.rules, "", "", "", ""), "🐛")
+            self.assertEqual(ai_commit.select_priority_emoji(self.rules, "🐞"), "🐛")
             pick.assert_not_called()
             self.assertEqual(history.call_count, 2)
 
@@ -275,16 +206,16 @@ Describe the staged change.
                                 ("staged_file_context", "Change totals: 1 modified"),
                                 ("recent_subjects", "➕ Add a handler")]:
                 stack.enter_context(patch.object(ai_commit, name, return_value=value))
-            generate = stack.enter_context(patch.object(ai_commit, "ollama_json", side_effect=[
-                {"response": '{"result":"NO_MATCH"}'},
-                {"response": '{"result":"MATCH"}'},
-                {"response": '{"subject":"➕ Add handler wiring","description":""}'},
-            ]))
+            generate = stack.enter_context(patch.object(ai_commit, "ollama_json", return_value={
+                "response": '{"subject":"➕ Add handler wiring","description":"","emoji":"🔩"}'
+            }))
             self.assertEqual(ai_commit.generate_message("", "+connect(handler)", ["app.py"]),
                              ("🔩 Add handler wiring", ""))
-            classification_prompt = generate.call_args_list[0].args[1]["prompt"]
-            self.assertNotIn("➕", classification_prompt)
-            self.assertNotIn("Recent repository subjects", classification_prompt)
+            generate.assert_called_once()
+            payload = generate.call_args.args[1]
+            self.assertIn("emoji", payload["format"]["required"])
+            self.assertEqual(payload["format"]["properties"]["emoji"]["enum"], ["🐛", "🐞", "🔩", "🔧", "📦", "➕"])
+            self.assertIn("first applicable priority rule", payload["prompt"])
 
 
 class InstructionFileTests(unittest.TestCase):

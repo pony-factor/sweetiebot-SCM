@@ -56,6 +56,24 @@ class TitleTests(unittest.TestCase):
         self.assertIsNone(ai_commit.GENERATION_DEADLINE.get())
         self.assertIsNone(ai_commit.GENERATION_OPTIONS.get())
 
+    def test_generation_timeout_warns_without_replaying_the_request(self):
+        warnings = []
+        with ExitStack() as stack:
+            stack.enter_context(patch.object(ai_commit, "configured_backends", return_value=("ollama",)))
+            stack.enter_context(patch.object(ai_commit, "commit_fallback_enabled", return_value=True))
+            stack.enter_context(patch.object(ai_commit, "installed_local_model_names", return_value={"local"}))
+            stack.enter_context(patch.object(ai_commit, "configured_models", return_value=("local", "local")))
+            stack.enter_context(patch.object(ai_commit, "recent_subjects", return_value=""))
+            stack.enter_context(patch.object(ai_commit, "log_event"))
+            request = stack.enter_context(patch.object(ai_commit.inference_ipc, "request_manager",
+                return_value={"manager_error": "timeout", "queue_wait_ms": 0}))
+            stack.callback(ai_commit.OLLAMA_WARNING.reset, ai_commit.OLLAMA_WARNING.set(warnings.append))
+            title, _ = ai_commit.generate_message("", "+Fix handler", ["app.py"], file_context_override="")
+        request.assert_called_once()
+        self.assertTrue(title)
+        self.assertEqual(len(warnings), 1)
+        self.assertIn("Ollama timed out", warnings[0])
+
     def test_transient_failures_retry_then_accept_success(self):
         with ExitStack() as stack:
             for name, value in [

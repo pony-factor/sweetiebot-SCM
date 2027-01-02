@@ -23,6 +23,9 @@ const { registerBranchCommands } = require('../../extension/branches/actions');
   registerBranchCommands(vscode, context);
   try {
     const refresh = commands.get('sweetiebot.refreshRepository');
+    const resolve = commands.get('sweetiebot.resolveDefaultBranch');
+    assert.equal(await resolve(uri, { background: true }), null);
+    await assert.rejects(resolve(uri), /selected Git repository is unavailable/);
     assert.equal(await refresh(), false);
     assert.equal(await refresh(uri), false, 'No repositories during a workspace switch is normal');
     repository = { async status() { reads++; } };

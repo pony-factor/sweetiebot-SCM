@@ -1958,7 +1958,8 @@ function registerBranchCommands(vscode, context) {
     }),
     vscode.commands.registerCommand('sweetiebot.resolveDefaultBranch', async (uri, options) => {
       try {
-        const repository = await resolveRepository(uri);
+        const repository = await resolveRepository(uri, options?.background === true);
+        if (!repository) return null;
         return await resolveDefaultBranch(repository, options?.remote || 'origin');
       } catch (error) {
         throw explainGitError(error);

@@ -307,8 +307,16 @@ test('standalone bridge shares the real stage model, rejects stale views and com
     assert.deepEqual(await model(), two);
     assert.deepEqual(groups.map(group => group.resourceStates.length), [2, 1, 0]);
     const move = commands.get('sweetiebot.moveStagingGroup');
-    await move(groups[0]);
-    assert.deepEqual(groups.map(group => group.resourceStates.length), [0, 3, 0]);
+    // A header can provide a separate group object with only visible rows.
+    const header = { id: groups[0].id, resourceStates: groups[0].resourceStates.slice(0, 1) };
+    await write('old.txt', 'new edit');
+    await move(header);
+    assert.deepEqual(groups.map(group => group.resourceStates.length), [1, 3, 0]);
+    assert.equal(git('show', ':old.txt'), 'new edit');
+    assert.equal(git('show', ':second.txt'), 'second staged');
+    await commands.get('sweetiebot.unstageGroupedFiles')(groups[0]);
+    await write('old.txt', 'renamed contents\n');
+    await assert.rejects(move(header), /group changed/);
     await commands.get('sweetiebot.demoteStagingGroup')(groups[1].resourceStates.filter(
       resource => !resource.resourceUri.toString().endsWith('second.txt')));
     assert.deepEqual(await model(), two);
@@ -336,7 +344,6 @@ test('standalone bridge shares the real stage model, rejects stale views and com
     assert.equal(git('diff', '--name-only'), '');
     assert.equal(git('show', ':second.txt'), 'second staged');
     await write('second.txt', 'second unstaged\n');
-    const before = await fs.readFile(path.join(root, '.git', 'index'));
     standalone = true;
     changeConfig(configuration);
     assert.equal(visibleProviders, 0);
@@ -347,13 +354,17 @@ test('standalone bridge shares the real stage model, rejects stale views and com
     ]);
     assert.equal(three.entries[0].promote, true);
     assert.equal(three.entries[2].promote, false);
+    await write('new.txt', 'untracked');
     await model({ type: 'move', token: three.token, number: 1, direction: 1 });
     const advanced = await model();
-    assert.deepEqual(advanced.entries.map(entry => entry.number), [2, 2, 3]);
-    assert.deepEqual(await fs.readFile(path.join(root, '.git', 'index')), before);
+    assert.deepEqual(advanced.entries.map(entry => entry.number), [1, 2, 2, 3]);
+    assert.equal(advanced.entries[0].key, 'new.txt');
+    assert.equal(git('show', ':new.txt'), 'untracked');
+    assert.equal(git('show', ':second.txt'), 'second staged');
     await model({ type: 'commit', token: advanced.token, number: 3, message: 'only stage three' });
     assert.equal(requests, 1);
     assert.equal(git('show', 'HEAD:second.txt'), 'second staged');
+    await model({ type: 'unstage', token: (await model()).token, number: 1 });
     assert.equal(git('diff', '--cached', '--name-only'), 'first.txt\nthird.txt');
     assert.equal(git('diff', '--name-only'), 'second.txt');
     assert.equal(repo.inputBox.value, 'native draft');
